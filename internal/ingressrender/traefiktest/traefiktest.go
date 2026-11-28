@@ -35,7 +35,7 @@ import (
 const (
 	// TraefikImage is the proxy under test, pinned by its index digest. The tag is the release the
 	// static file was written against; the digest is what makes the run repeatable.
-	TraefikImage = "traefik:v3.7.19@sha256:aa942a00bce033c909bf1f7e861d93761be4b31a035f10d2410d33e38a8f41cf"
+	TraefikImage = "traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28"
 	// WhoamiImage is the echo backend: it prints the request line, the Host and every header it got,
 	// and the container's hostname. Pinned by its index digest.
 	WhoamiImage = "traefik/whoami:v1.10@sha256:1699d99cb4b9acc17f74ca670b3d8d0b7ba27c948b3445f0593b58ebece92f04"
