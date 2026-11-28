@@ -9,7 +9,7 @@ TierPlan is an open-source, web-based manager for Docker: many Docker Swarm clus
 
 Licence: [AGPL-3.0-or-later](LICENSE). Anyone who runs a modified version as a network service must offer its users the source.
 
-**Status: early (0.x).** The current release is v0.1.1. Breaking changes are allowed between 0.x minors until 1.0.0. This build lets you install TierPlan, sign in, and look at the Docker host it runs on: a dashboard, containers, images, volumes and networks (read-only), a live event feed, an audit log and settings, users and teams with Viewer, Operator and Admin roles per environment, and encrypted backups you can restore. On a Docker Swarm it also manages services (scale, edit, force update, roll back, create and remove), nodes (drain, promote, label and remove), secrets and configs, shows where tasks run, and merges a service's logs and live stats across its tasks. It also manages **compose stacks**: write a stack in the editor, review what will change, and deploy it to a swarm or a standalone host, with every image pinned to a digest and nothing left behind when you remove it ([docs/stacks.md](docs/stacks.md)). It also shows where each environment's network address space has gone, warns before a swarm pool or overlay runs out, finds orphaned networks and picks right-sized subnets ([docs/networks.md](docs/networks.md)).
+**Status: early (0.x).** The current release is v0.2.0. Breaking changes are allowed between 0.x minors until 1.0.0. This build lets you install TierPlan, sign in, and look at the Docker host it runs on: a dashboard, containers, images, volumes and networks (read-only), a live event feed, an audit log and settings, users and teams with Viewer, Operator and Admin roles per environment, and encrypted backups you can restore. On a Docker Swarm it also manages services (scale, edit, force update, roll back, create and remove), nodes (drain, promote, label and remove), secrets and configs, shows where tasks run, and merges a service's logs and live stats across its tasks. It also manages **compose stacks**: write a stack in the editor, review what will change, and deploy it to a swarm or a standalone host, with every image pinned to a digest and nothing left behind when you remove it ([docs/stacks.md](docs/stacks.md)). It also shows where each environment's network address space has gone, warns before a swarm pool or overlay runs out, finds orphaned networks and picks right-sized subnets ([docs/networks.md](docs/networks.md)).
 
 ## Before you install
 
@@ -25,7 +25,7 @@ docker run -d --name tierplan --restart unless-stopped \
   -v tierplan-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /proc/1/net/route:/host/route:ro \
-  ghcr.io/ianglennon/tierplan:0.1
+  ghcr.io/ianglennon/tierplan:0.2
 ```
 
 The last `-v` is optional: it lets the subnet picker check TierPlan's own host's routes against a subnet you choose; without it that check is skipped and says so.
@@ -35,7 +35,7 @@ The same thing as a Compose file:
 ```yaml
 services:
   tierplan:
-    image: ghcr.io/ianglennon/tierplan:0.1
+    image: ghcr.io/ianglennon/tierplan:0.2
     container_name: tierplan
     restart: unless-stopped
     ports:
@@ -52,7 +52,7 @@ volumes:
 Image tags:
 
 - `:edge` is built from the `main` branch and is not a supported release.
-- From a release on, `X.Y.Z` is that exact version and `X.Y` follows the patch releases of one minor line. Use `:X.Y` (for example `:0.1`).
+- From a release on, `X.Y.Z` is that exact version and `X.Y` follows the patch releases of one minor line. Use `:X.Y` (for example `:0.2`).
 - There is **no `:latest` tag** while TierPlan is 0.x. Every 0.x minor may break the one before it, so a command you copy must name the line it was written for. The in-app "no Docker socket" screens show the same command, with the tag that matches the running build.
 
 The image is published for `linux/amd64` and `linux/arm64`. It is based on distroless `static` (no shell, no package manager).
