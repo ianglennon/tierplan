@@ -260,20 +260,34 @@ func keepVolumes(message string, _ bool) (bool, error) {
 	return false, nil
 }
 
-// composeService builds the SDK for one deploy over this client, wrapped in the guard. Each deploy gets an
-// instance of its own, so the events of one reach only its callback.
-func (c *Client) composeService(p *types.Project, on func(ComposeEvent)) (api.Compose, error) {
+// composeService builds the SDK for one Compose call. The call gets an SDK instance and an engine client of
+// its own, over the same transport as this client, and the client is wrapped in the guard. The events of one
+// call reach only its callback.
+//
+// The Docker CLI the SDK uses initialises the client it is given by pinging it with forced negotiation,
+// which rewrites the client's API version even when a fixed version was set. On the shared client that write
+// raced with every call reading the version. A client of the call's own takes the write alone. It
+// negotiates from the newest version down to the engine's, as Probe does, so the call uses the same version.
+//
+// The caller runs release once the SDK call has returned. The client has its own connection pool, and over
+// an agent each idle connection holds one of the tunnel's streams.
+func (c *Client) composeService(p *types.Project, on func(ComposeEvent)) (api.Compose, func(), error) {
 	if !composeReady() {
-		return nil, ErrComposeNotReady
+		return nil, nil, ErrComposeNotReady
+	}
+	mc, err := newMoby(c.t)
+	if err != nil {
+		return nil, nil, err
 	}
 	cli, err := command.NewDockerCli(
-		command.WithAPIClient(guardClient{APIClient: c.cur()}),
+		command.WithAPIClient(guardClient{APIClient: mc}),
 		command.WithInputStream(io.NopCloser(strings.NewReader(""))),
 		command.WithOutputStream(io.Discard),
 		command.WithErrorStream(io.Discard),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("build the Docker CLI for the Compose SDK: %w", err)
+		_ = mc.Close()
+		return nil, nil, fmt.Errorf("build the Docker CLI for the Compose SDK: %w", err)
 	}
 	// The API client is already set, so the host and the context are never looked up; naming a host
 	// keeps DOCKER_HOST and DOCKER_CONTEXT of the server's environment out of it (Pitfall 11). The
@@ -282,7 +296,8 @@ func (c *Client) composeService(p *types.Project, on func(ComposeEvent)) (api.Co
 	opts := cliflags.NewClientOptions()
 	opts.Hosts = []string{hostURL}
 	if err := cli.Initialize(opts); err != nil {
-		return nil, fmt.Errorf("initialise the Docker CLI for the Compose SDK: %w", err)
+		_ = mc.Close()
+		return nil, nil, fmt.Errorf("initialise the Docker CLI for the Compose SDK: %w", err)
 	}
 	svc, err := compose.NewComposeService(cli,
 		compose.WithMaxConcurrency(composeMaxConcurrency),
@@ -291,9 +306,10 @@ func (c *Client) composeService(p *types.Project, on func(ComposeEvent)) (api.Co
 		compose.WithEventProcessor(&eventBridge{project: p, on: on}),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("build the Compose SDK: %w", err)
+		_ = mc.Close()
+		return nil, nil, fmt.Errorf("build the Compose SDK: %w", err)
 	}
-	return svc, nil
+	return svc, func() { _ = mc.Close() }, nil
 }
 
 // ComposeUp brings the project up on this engine the way `docker compose up --detach --wait
@@ -309,10 +325,11 @@ func (c *Client) composeService(p *types.Project, on func(ComposeEvent)) (api.Co
 // person who started it. The project must already be sandboxed: no build, no file-backed secret or config,
 // no relative bind mount (stacks.PrepareStandalone).
 func (c *Client) ComposeUp(ctx context.Context, p *types.Project, o ComposeUpOptions, on func(ComposeEvent)) error {
-	svc, err := c.composeService(p, on)
+	svc, release, err := c.composeService(p, on)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return svc.Up(ctx, p, composeUpOptions(p, o))
 }
 
@@ -345,10 +362,11 @@ func composeUpOptions(p *types.Project, o ComposeUpOptions) api.UpOptions {
 // has sent SIGKILL, before the container has exited, so a start right after it would find a dependency still dying
 // and refuse it ("exited (137)").
 func (c *Client) ComposeStop(ctx context.Context, p *types.Project) error {
-	svc, err := c.composeService(p, nil)
+	svc, release, err := c.composeService(p, nil)
 	if err != nil {
 		return err
 	}
+	defer release()
 	if err := svc.Stop(ctx, p.Name, api.StopOptions{Project: p}); err != nil {
 		return err
 	}
@@ -392,10 +410,11 @@ func (c *Client) waitComposeStopped(ctx context.Context, project string) error {
 // depends_on order, and waits until they run (and are healthy, where a service has a health check). It
 // creates nothing: a service without a container is not started.
 func (c *Client) ComposeStart(ctx context.Context, p *types.Project) error {
-	svc, err := c.composeService(p, nil)
+	svc, release, err := c.composeService(p, nil)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return svc.Start(ctx, p.Name, api.StartOptions{Project: p, Wait: true})
 }
 
@@ -404,10 +423,11 @@ func (c *Client) ComposeStart(ctx context.Context, p *types.Project) error {
 // Images): what a stack keeps is for the person who removes the stack to choose. The project is found by
 // its name, from the labels of what the host holds.
 func (c *Client) ComposeDown(ctx context.Context, projectName string) error {
-	svc, err := c.composeService(&types.Project{Name: projectName}, nil)
+	svc, release, err := c.composeService(&types.Project{Name: projectName}, nil)
 	if err != nil {
 		return err
 	}
+	defer release()
 	return svc.Down(ctx, projectName, api.DownOptions{RemoveOrphans: true})
 }
 
