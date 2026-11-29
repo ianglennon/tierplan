@@ -24,6 +24,18 @@ func (d NodeDetail) HostAddress() string {
 	return hostAddress(d.Address, d.ManagerAddr)
 }
 
+// AddressFromManager reports whether HostAddress came from the manager address because Docker reported
+// Status.Addr as unspecified. Such an address is not the one swarm matches node.ip constraints against.
+func (n NodeRow) AddressFromManager() bool {
+	return n.HostAddress() != n.Address
+}
+
+// AddressFromManager reports whether HostAddress came from the manager address because Docker reported
+// Status.Addr as unspecified. Such an address is not the one swarm matches node.ip constraints against.
+func (d NodeDetail) AddressFromManager() bool {
+	return d.HostAddress() != d.Address
+}
+
 // hostAddress is the host of the manager address when the status address is unspecified and the manager address
 // carries a specified IP host, and the status address as reported otherwise.
 func hostAddress(status, manager string) string {

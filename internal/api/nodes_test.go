@@ -510,6 +510,21 @@ func TestNodesShowTheManagerAddressForAnUnspecifiedOne(t *testing.T) {
 	if d := decode[ndDetail](t, rec); d.Address != "10.0.0.1" || d.ManagerAddr != "10.0.0.1:2377" {
 		t.Errorf("detail address %q manager address %q, want 10.0.0.1 and 10.0.0.1:2377", d.Address, d.ManagerAddr)
 	}
+	if !strings.Contains(string(rec.body), `"addressFromManager":true`) {
+		t.Errorf("detail body = %s, want addressFromManager true", rec.body)
+	}
+	flags := map[string]bool{}
+	for _, raw := range decode[struct {
+		Items []struct {
+			Hostname           string `json:"hostname"`
+			AddressFromManager bool   `json:"addressFromManager"`
+		} `json:"items"`
+	}](t, f.get(t, e, "nodes")).Items {
+		flags[raw.Hostname] = raw.AddressFromManager
+	}
+	if !flags["mgr-1"] || flags["wrk-ready"] || flags["wrk-down"] {
+		t.Errorf("addressFromManager = %v, want true only for mgr-1", flags)
+	}
 
 	for _, tc := range []struct {
 		query string

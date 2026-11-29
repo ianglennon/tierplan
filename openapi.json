@@ -15340,8 +15340,12 @@
         "additionalProperties": false,
         "properties": {
           "address": {
-            "description": "The address the swarm reaches the node at; empty when unknown",
+            "description": "The address the swarm reaches the node at, or the host of the manager address when Docker reports it as 0.0.0.0 (addressFromManager); empty when unknown",
             "type": "string"
+          },
+          "addressFromManager": {
+            "description": "True when address is the host of the manager address because Docker reported the node at 0.0.0.0 or ::. Swarm matches node.ip constraints against the reported address, so a node.ip constraint naming this address does not match the node",
+            "type": "boolean"
           },
           "agent": {
             "$ref": "#/components/schemas/NodeAgentBody",
@@ -15460,6 +15464,7 @@
           "availability",
           "reachability",
           "address",
+          "addressFromManager",
           "managerAddr",
           "engineVersion",
           "os",
@@ -15623,8 +15628,12 @@
         "additionalProperties": false,
         "properties": {
           "address": {
-            "description": "The address the swarm reaches the node at; empty when unknown",
+            "description": "The address the swarm reaches the node at, or the host of the manager address when Docker reports it as 0.0.0.0 (addressFromManager); empty when unknown",
             "type": "string"
+          },
+          "addressFromManager": {
+            "description": "True when address is the host of the manager address because Docker reported the node at 0.0.0.0 or ::. Swarm matches node.ip constraints against the reported address, so a node.ip constraint naming this address does not match the node",
+            "type": "boolean"
           },
           "agentReporting": {
             "description": "True when TierPlan reaches the node now: a connected agent runs on it, or it is the local socket's own node",
@@ -15718,6 +15727,7 @@
           "availability",
           "reachability",
           "address",
+          "addressFromManager",
           "engineVersion",
           "os",
           "arch",
