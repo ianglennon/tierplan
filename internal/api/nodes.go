@@ -357,13 +357,13 @@ func nodeCounts(rows []dockerx.NodeRow) NodeStatusCountsBody {
 }
 
 // nodeMatchesQuery says whether q (already lower-cased) occurs in the host name, the address
-// or any label key or value of the node or of its engine. An empty q matches every node.
+// as shown (HostAddress) or any label key or value of the node or of its engine. An empty q matches every node.
 func nodeMatchesQuery(n dockerx.NodeRow, q string) bool {
 	if q == "" {
 		return true
 	}
 	has := func(s string) bool { return strings.Contains(strings.ToLower(s), q) }
-	if has(n.Hostname) || has(n.Address) {
+	if has(n.Hostname) || has(n.HostAddress()) {
 		return true
 	}
 	for _, labels := range []map[string]string{n.Labels, n.EngineLabels} {
@@ -502,7 +502,7 @@ func listNodes(ctx context.Context, d NodesDeps, envID string, in *NodesListInpu
 		ref, reporting := targets[n.ID]
 		body.Items = append(body.Items, NodeItem{
 			ID: n.ID, Hostname: cleanTaskText(n.Hostname), Role: n.Role, Leader: n.Leader, RunsTierPlan: n.ID == runs,
-			State: n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.Address,
+			State: n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.HostAddress(),
 			EngineVersion: n.EngineVersion, OS: n.OS, Arch: n.Arch, Cpus: float64(n.NanoCPUs) / 1e9, MemoryBytes: n.MemoryBytes,
 			TasksRunning: running[n.ID], TasksNotRunning: notRunning[n.ID], AgentReporting: reporting, TargetNodeID: ref.ID,
 		})
@@ -556,7 +556,7 @@ func getNode(ctx context.Context, d NodesDeps, envID, nodeID string) (NodeDetail
 	b := NodeDetailBody{
 		ID: n.ID, Version: n.Version, Hostname: cleanTaskText(n.Hostname), Role: n.Role, Leader: n.Leader,
 		RunsTierPlan: n.ID == tierplanNode(ctx, d, envID, targets),
-		State:        n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.Address, ManagerAddr: n.ManagerAddr,
+		State:        n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.HostAddress(), ManagerAddr: n.ManagerAddr,
 		EngineVersion: n.EngineVersion, OS: n.OS, Arch: n.Arch, Cpus: float64(n.NanoCPUs) / 1e9, MemoryBytes: n.MemoryBytes,
 		Labels: n.Labels, EngineLabels: n.EngineLabels, CreatedAt: rfc3339(n.CreatedAt), UpdatedAt: rfc3339(n.UpdatedAt),
 		Agent: NodeAgentBody{Reporting: reporting}, TargetNodeID: ref.ID,
