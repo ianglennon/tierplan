@@ -33,6 +33,7 @@ const node = (extra: Partial<NodeItem> = {}): NodeItem => ({
   availability: "active",
   reachability: "reachable",
   address: "10.0.0.1",
+  addressFromManager: false,
   engineVersion: "29.1.0",
   os: "linux",
   arch: "aarch64",

@@ -36,7 +36,23 @@ function NodeCard({ detail, t, missing }: { detail: NodeDetail; t: Translate; mi
       value: <CopyableCode code={detail.id} label={t(`${key}.node.idLabel`)} />,
     },
     { key: t(`${key}.node.hostname`), value: detail.hostname || missing },
-    { key: t(`${key}.node.address`), value: detail.address || missing },
+    {
+      key: t(`${key}.node.address`),
+      value: detail.address ? (
+        detail.addressFromManager ? (
+          <div className="flex flex-col gap-1">
+            <span>{detail.address}</span>
+            <span className="text-xs text-muted-foreground">
+              {t(`${key}.node.addressFromManager`)}
+            </span>
+          </div>
+        ) : (
+          detail.address
+        )
+      ) : (
+        missing
+      ),
+    },
     {
       key: t(`${key}.node.role`),
       value: detail.role === "manager" ? t("nodes.role.manager") : t("nodes.role.worker"),

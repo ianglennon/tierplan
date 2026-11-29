@@ -24,6 +24,7 @@ export function nodeDetail(extra: Partial<NodeDetailBody> = {}): NodeDetailBody 
     availability: "active",
     reachability: "reachable",
     address: "10.0.0.1",
+    addressFromManager: false,
     managerAddr: "10.0.0.1:2377",
     engineVersion: "29.1.0",
     os: "linux",
