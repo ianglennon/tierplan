@@ -275,3 +275,25 @@ func TestPlacementIsForASwarmAndForAViewer(t *testing.T) {
 		t.Errorf("a standalone host = %d %s (%s), want 409 not_a_swarm", rec.code, rec.body, rec.ptyp)
 	}
 }
+
+// The placement view carries the address Docker reports, which node.ip constraints are matched against, also for a
+// leader reported at 0.0.0.0 whose manager address names its real one. The Nodes page shows that real one instead.
+func TestPlacementKeepsTheReportedAddressOfAnUnspecifiedNode(t *testing.T) {
+	t.Parallel()
+	nodes := ndNodes()
+	nodes[0].Address = "0.0.0.0"
+	f, e := ndEnvNodes(t, nodes, plServices())
+	found := false
+	for _, n := range plGet(t, f, e, "").Nodes {
+		if n.ID != "node-1" {
+			continue
+		}
+		found = true
+		if n.Address != "0.0.0.0" {
+			t.Errorf("placement address of node-1 = %q, want the reported 0.0.0.0", n.Address)
+		}
+	}
+	if !found {
+		t.Fatal("placement lists no node-1")
+	}
+}
