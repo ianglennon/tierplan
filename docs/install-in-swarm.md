@@ -25,7 +25,7 @@ Save this as `tierplan.yml`, and replace `NODE-HOSTNAME` with the host name of t
 ```yaml
 services:
   tierplan:
-    image: ghcr.io/ianglennon/tierplan:0.1
+    image: ghcr.io/ianglennon/tierplan:0.2
     ports:
       - target: 7480
         published: 7480
@@ -53,7 +53,7 @@ What each part is for:
 
 | Line | Why it is there |
 |------|-----------------|
-| `image: ghcr.io/ianglennon/tierplan:0.1` | An `X.Y` tag, which follows the patch releases of one minor line. There is no `:latest` tag while TierPlan is 0.x. |
+| `image: ghcr.io/ianglennon/tierplan:0.2` | An `X.Y` tag, which follows the patch releases of one minor line. There is no `:latest` tag while TierPlan is 0.x. |
 | `replicas: 1` | TierPlan keeps its data in SQLite, which has one writer. Two replicas would fight over one database. Never raise this number. |
 | `update_config.order: stop-first` | When the service is updated, the old task stops before the new one starts. With `start-first` two TierPlans would run on the same data for a moment. |
 | `tierplan-data:/data` | A named volume holds the database and the encryption key. A named volume lives on one node, so it also ties TierPlan to that node. |

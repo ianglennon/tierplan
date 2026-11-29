@@ -27,10 +27,11 @@ func forbidden(method string) error {
 	return fmt.Errorf("%w: %s", ErrComposeForbidden, method)
 }
 
-// guardClient is the engine client the Compose SDK is given. It is TierPlan's own client with the calls
-// listed below overridden to fail before anything is sent: the agent's allowlist and host policy are the
-// second gate on a host that has an agent, and this is the first, and the only one on the server's own
-// socket. Everything else passes through to the embedded client, so the SDK sees one engine.
+// guardClient is the engine client the Compose SDK is given. It wraps the engine client that composeService
+// makes for one Compose call, with the calls listed below overridden to fail before anything is sent: the
+// agent's allowlist and host policy are the second gate on a host that has an agent, and this is the first,
+// and the only one on the server's own socket. Everything else passes through to the embedded client, so the
+// SDK sees one engine.
 //
 // The list is closed against the whole of client.APIClient by TestEveryClientMethodIsDecided: a method a
 // later client version adds must be put in the refused list or the forwarded one, so a new capability is
@@ -39,8 +40,8 @@ type guardClient struct {
 	client.APIClient
 }
 
-// Close does nothing: the engine client belongs to the dockerx.Client that made it, which is still using
-// it, and the SDK closes the client it was given when it is closed.
+// Close does nothing: composeService's release closes the call's client once the SDK call has returned, and
+// the SDK must not close it while the call may still use it.
 func (guardClient) Close() error { return nil }
 
 // Building images: the Compose SDK builds an image from a build context. TierPlan strips every `build` key before

@@ -59,7 +59,7 @@ docker run -d --name tierplan --restart unless-stopped \
   -p 7480:7480 -p 80:7480 \
   -v tierplan-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  ghcr.io/ianglennon/tierplan:0.1
+  ghcr.io/ianglennon/tierplan:0.2
 ```
 
 `-p 80:7480` sends port 80 on the host to TierPlan's usual port. TierPlan answers on 7480 for both TLS and plain requests, and the plain listener answers exactly one thing: `/.well-known/acme-challenge/`, and only while an order is in progress. Every other plain request gets no answer at all. Check your firewall and router as well.
@@ -138,7 +138,7 @@ A whole setup for DNS-01, with the token from a Docker secret. The token file ho
 ```yaml
 services:
   tierplan:
-    image: ghcr.io/ianglennon/tierplan:0.1
+    image: ghcr.io/ianglennon/tierplan:0.2
     container_name: tierplan
     restart: unless-stopped
     ports:

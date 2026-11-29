@@ -77,7 +77,7 @@ func TestJanitorStandaloneIntegration(t *testing.T) {
 
 	janitorCompose(t, host, "live", longRunning("a", "b"), "up -d")
 	janitorCompose(t, host, "live", longRunning("a", "b"), "stop b")
-	live := strings.TrimSpace(sh(t, host, "docker ps -aq --no-trunc --filter label=com.docker.compose.project=live --filter status=exited"))
+	live := strings.TrimSpace(sh(t, host, "docker ps -aq --no-trunc --filter label=com.docker.compose.project=live --filter label=com.docker.compose.service=b"))
 
 	oneoffFile := "services:\n  job:\n    image: " + base + "\n    command: [\"true\"]\n"
 	for range 3 {
@@ -92,6 +92,20 @@ func TestJanitorStandaloneIntegration(t *testing.T) {
 		if id == "" || strings.ContainsAny(id, " \n") {
 			t.Fatalf("%s: expected exactly one container, found %q", name, id)
 		}
+	}
+	// An engine older than 28 answers a stop that ran out its timeout as soon as it has sent SIGKILL,
+	// before the container has exited. sleep as PID 1 ignores SIGTERM, so both stops end that way. The
+	// janitor judges a container by its state, so the test waits for the engine to report the exit. A
+	// minute is far beyond what a SIGKILL takes.
+	for _, c := range []struct{ name, id string }{{"lonely", lonely}, {"live", live}} {
+		dockertest.Wait(t, time.Minute, c.name+" ("+c.id+") to read exited after docker compose stop", func() (bool, string) {
+			out, err := host.Sh(execCtx(t, time.Minute), "docker inspect -f '{{.State.Status}}' "+c.id)
+			state := strings.TrimSpace(out)
+			if err != nil {
+				return false, err.Error()
+			}
+			return state == "exited", state
+		})
 	}
 	if len(oneoffs) != 3 {
 		t.Fatalf("one-offs of runner = %v, want three", oneoffs)

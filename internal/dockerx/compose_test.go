@@ -9,12 +9,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +28,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -233,6 +238,116 @@ func TestComposeStopStartAndDownAskTheEngineForTheProjectsContainers(t *testing.
 			}
 		})
 	}
+}
+
+// composeEveryCall runs each of the four Compose calls once, for project demo, and fails the test only when
+// a call was refused before it reached the engine. The fake engine cannot create containers, so the up's
+// other errors are expected.
+func composeEveryCall(t *testing.T, c *Client) {
+	t.Helper()
+	p := &types.Project{Name: "demo", Services: types.Services{"web": types.ServiceConfig{Name: "web", Image: "nginx:1.27"}}}
+	ctx := testsupport.Context(t)
+	for name, err := range map[string]error{
+		"up":    c.ComposeUp(ctx, p, ComposeUpOptions{}, nil),
+		"stop":  c.ComposeStop(ctx, p),
+		"start": c.ComposeStart(ctx, p),
+		"down":  c.ComposeDown(ctx, "demo"),
+	} {
+		if errors.Is(err, ErrComposeForbidden) || errors.Is(err, ErrComposeNotReady) {
+			t.Fatalf("%s was refused before it reached the engine: %v", name, err)
+		}
+	}
+}
+
+func TestAComposeCallNeverWritesTheSharedClientsAPIVersion(t *testing.T) {
+	initCompose(t)
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{})
+	c, err := New(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := c.Probe(testsupport.Context(t)); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+
+	// The Docker CLI the SDK uses pings the client it is given with forced negotiation, which writes the
+	// client's API version. Every request of the shared client reads that same field.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = c.cur().ClientVersion()
+			}
+		}
+	})
+	composeEveryCall(t, c)
+	close(stop)
+	wg.Wait()
+
+	if got := c.cur().ClientVersion(); got != "1.52" {
+		t.Errorf("shared client version = %q, want the fake engine's 1.52", got)
+	}
+}
+
+// openCountingTransport counts the connections it dials and how many of them are still open.
+type openCountingTransport struct {
+	engine.Transport
+	dials atomic.Int64
+	open  atomic.Int64
+}
+
+func (o *openCountingTransport) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := o.Transport.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	o.dials.Add(1)
+	o.open.Add(1)
+	return &openCountingConn{Conn: conn, open: &o.open}, nil
+}
+
+type openCountingConn struct {
+	net.Conn
+	open *atomic.Int64
+	once sync.Once
+}
+
+func (c *openCountingConn) Close() error {
+	c.once.Do(func() { c.open.Add(-1) })
+	return c.Conn.Close()
+}
+
+func TestAComposeCallClosesTheConnectionsItDials(t *testing.T) {
+	initCompose(t)
+	ot := &openCountingTransport{Transport: dockertest.NewFake(t, dockertest.FakeConfig{})}
+	c, err := New(ot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := c.Probe(testsupport.Context(t)); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	dialsBefore, openBefore := ot.dials.Load(), ot.open.Load()
+
+	if err := c.ComposeDown(testsupport.Context(t), "demo"); errors.Is(err, ErrComposeForbidden) || errors.Is(err, ErrComposeNotReady) {
+		t.Fatalf("down was refused before it reached the engine: %v", err)
+	}
+	// A client of the call's own has no pooled connection, so the call must dial.
+	if got := ot.dials.Load() - dialsBefore; got < 1 {
+		t.Errorf("the call dialled %d connections, want at least one over a client of its own", got)
+	}
+	// Idle connections of that client would otherwise stay open for the idle timeout of 30 seconds, and over
+	// an agent each holds one of the tunnel's streams.
+	dockertest.Wait(t, 10*time.Second, "every connection the call dialled to be closed", func() (bool, string) {
+		open := ot.open.Load()
+		return open <= openBefore, fmt.Sprintf("open connections %d, before the call %d", open, openBefore)
+	})
 }
 
 func TestServiceOfContainerReadsTheNamesComposeGives(t *testing.T) {
