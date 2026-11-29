@@ -280,4 +280,26 @@ func TestVIPPreflightUnspecifiedNodeAddress(t *testing.T) {
 			t.Errorf("items = %v, want [manager-1]", f.Items)
 		}
 	})
+	t.Run("a worker at 0.0.0.0 is unknown", func(t *testing.T) {
+		v := newVIPEnableRig(t, func(c *dockertest.FakeConfig) {
+			c.NodeRows = append(c.NodeRows, dockertest.FakeNode{ID: "node-4", Hostname: "worker-1", Address: "0.0.0.0"})
+		}, nil)
+		wantNoSubnetRefusal(t, v)
+	})
+	t.Run("a leader at 0.0.0.0 with no manager address is unknown", func(t *testing.T) {
+		v := newVIPEnableRig(t, leader(""), nil)
+		wantNoSubnetRefusal(t, v)
+	})
+}
+
+// wantNoSubnetRefusal fails the test when the preview of the test address refuses anything or names the node subnet.
+func wantNoSubnetRefusal(t *testing.T, v *vipEnableRig) {
+	t.Helper()
+	pv, err := v.svc.PreviewVIP(testsupport.Context(t), v.envID, ingressdeploy.VIPRequest{Address: vipTestAddress})
+	if err != nil {
+		t.Fatalf("PreviewVIP: %v", err)
+	}
+	if errs := codesOf(pv.Findings, ingressdeploy.SeverityError); len(errs) > 0 {
+		t.Fatalf("refusals = %v, want none", errs)
+	}
 }
