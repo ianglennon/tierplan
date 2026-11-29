@@ -134,9 +134,15 @@ func ndNodes() []dockertest.FakeNode {
 // ndEnv is a local environment whose socket is node-1 of a swarm of four nodes.
 func ndEnv(t *testing.T, services []dockertest.FakeService, tasks ...swarm.Task) (*envFix, envBody) {
 	t.Helper()
+	return ndEnvNodes(t, ndNodes(), services, tasks...)
+}
+
+// ndEnvNodes is ndEnv over the given nodes.
+func ndEnvNodes(t *testing.T, nodes []dockertest.FakeNode, services []dockertest.FakeService, tasks ...swarm.Task) (*envFix, envBody) {
+	t.Helper()
 	cfg := swarmManagerEngine(services...)
 	cfg.SwarmNodeID, cfg.SwarmClusterID = "node-1", "cluster-1"
-	cfg.NodeRows = ndNodes()
+	cfg.NodeRows = nodes
 	cfg.Tasks = tasks
 	f := newEnvFix(t, cfg)
 	f.clusters = envs.NewClusters(f.svc, f.snaps, envs.ClusterOptions{Now: f.clk.now})
@@ -477,5 +483,58 @@ func TestRunsTierPlanNode(t *testing.T) {
 	ghost := decode[ndDetail](t, s.get(t, s.env.ID, "nodes/node-ghost"))
 	if ghost.Agent != (ndAgent{}) {
 		t.Errorf("node-ghost agent = %+v, want not reporting with no version and no last seen", ghost.Agent)
+	}
+}
+
+// Docker can report a leader's address as 0.0.0.0 with the real one in its manager address: the list, the detail and the
+// search show and match that host, while a worker at 0.0.0.0 keeps what Docker reports.
+func TestNodesShowTheManagerAddressForAnUnspecifiedOne(t *testing.T) {
+	t.Parallel()
+	nodes := ndNodes()
+	nodes[0].Address = "0.0.0.0"
+	nodes[2].Address = "0.0.0.0"
+	f, e := ndEnvNodes(t, nodes, plServices(), ndFixtureTasks()...)
+
+	addrs := map[string]string{}
+	for _, n := range ndList1(t, f, e, "").Items {
+		addrs[n.Hostname] = n.Address
+	}
+	if addrs["mgr-1"] != "10.0.0.1" || addrs["wrk-ready"] != "0.0.0.0" {
+		t.Errorf("addresses = %v, want mgr-1 at 10.0.0.1 and wrk-ready at 0.0.0.0", addrs)
+	}
+
+	rec := f.get(t, e, "nodes/node-1")
+	if rec.code != http.StatusOK {
+		t.Fatalf("GET node: %d %s", rec.code, rec.body)
+	}
+	if d := decode[ndDetail](t, rec); d.Address != "10.0.0.1" || d.ManagerAddr != "10.0.0.1:2377" {
+		t.Errorf("detail address %q manager address %q, want 10.0.0.1 and 10.0.0.1:2377", d.Address, d.ManagerAddr)
+	}
+	if !strings.Contains(string(rec.body), `"addressFromManager":true`) {
+		t.Errorf("detail body = %s, want addressFromManager true", rec.body)
+	}
+	flags := map[string]bool{}
+	for _, raw := range decode[struct {
+		Items []struct {
+			Hostname           string `json:"hostname"`
+			AddressFromManager bool   `json:"addressFromManager"`
+		} `json:"items"`
+	}](t, f.get(t, e, "nodes")).Items {
+		flags[raw.Hostname] = raw.AddressFromManager
+	}
+	if !flags["mgr-1"] || flags["wrk-ready"] || flags["wrk-down"] {
+		t.Errorf("addressFromManager = %v, want true only for mgr-1", flags)
+	}
+
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"?q=10.0.0.1", []string{"mgr-1"}},
+		{"?q=0.0.0.0", []string{"wrk-ready"}},
+	} {
+		if got := ndHosts(ndList1(t, f, e, tc.query).Items); !slices.Equal(got, tc.want) {
+			t.Errorf("search %s = %v, want %v", tc.query, got, tc.want)
+		}
 	}
 }

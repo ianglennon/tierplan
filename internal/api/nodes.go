@@ -80,24 +80,25 @@ func (d NodesDeps) services() ServicesDeps {
 
 // NodeItem is one swarm node as the list shows it.
 type NodeItem struct {
-	ID              string  `json:"id" doc:"The swarm node ID"`
-	Hostname        string  `json:"hostname" doc:"The node's host name"`
-	Role            string  `json:"role" enum:"manager,worker" doc:"The node's role"`
-	Leader          bool    `json:"leader" doc:"True for the manager that leads the swarm"`
-	RunsTierPlan    bool    `json:"runsTierPlan" doc:"True for the node whose engine hosts TierPlan's own container (or, on the local socket, the node the socket is)"`
-	State           string  `json:"state" doc:"The swarm's word for the node: ready, down, disconnected or unknown"`
-	Availability    string  `json:"availability" enum:"active,pause,drain" doc:"What the node's spec lets the swarm do with it"`
-	Reachability    string  `json:"reachability" doc:"A manager's reachability (reachable, unreachable or unknown); empty for a worker"`
-	Address         string  `json:"address" doc:"The address the swarm reaches the node at; empty when unknown"`
-	EngineVersion   string  `json:"engineVersion" doc:"The Docker Engine version the node reports"`
-	OS              string  `json:"os" doc:"The node's operating system (node.platform.os)"`
-	Arch            string  `json:"arch" doc:"The node's architecture as the engine reports it (x86_64, aarch64)"`
-	Cpus            float64 `json:"cpus" doc:"The CPUs the node reports; 0 when it reports none"`
-	MemoryBytes     int64   `json:"memoryBytes" doc:"The memory the node reports, in bytes; 0 when it reports none"`
-	TasksRunning    int     `json:"tasksRunning" doc:"Tasks whose desired state is running that are running on the node. 0 when tasksKnown is false"`
-	TasksNotRunning int     `json:"tasksNotRunning" doc:"Tasks whose desired state is running that are not: still starting, failed to place, or on a node that is not ready and so cannot say. 0 when tasksKnown is false"`
-	AgentReporting  bool    `json:"agentReporting" doc:"True when TierPlan reaches the node now: a connected agent runs on it, or it is the local socket's own node"`
-	TargetNodeID    string  `json:"targetNodeId" doc:"The node ID the container routes of this environment take (?node= of the container page) for this node; empty when nothing reaches it now"`
+	ID                 string  `json:"id" doc:"The swarm node ID"`
+	Hostname           string  `json:"hostname" doc:"The node's host name"`
+	Role               string  `json:"role" enum:"manager,worker" doc:"The node's role"`
+	Leader             bool    `json:"leader" doc:"True for the manager that leads the swarm"`
+	RunsTierPlan       bool    `json:"runsTierPlan" doc:"True for the node whose engine hosts TierPlan's own container (or, on the local socket, the node the socket is)"`
+	State              string  `json:"state" doc:"The swarm's word for the node: ready, down, disconnected or unknown"`
+	Availability       string  `json:"availability" enum:"active,pause,drain" doc:"What the node's spec lets the swarm do with it"`
+	Reachability       string  `json:"reachability" doc:"A manager's reachability (reachable, unreachable or unknown); empty for a worker"`
+	Address            string  `json:"address" doc:"The address the swarm reaches the node at, or the host of the manager address when Docker reports it as 0.0.0.0 (addressFromManager); empty when unknown"`
+	AddressFromManager bool    `json:"addressFromManager" doc:"True when address is the host of the manager address because Docker reported the node at 0.0.0.0 or ::. Swarm matches node.ip constraints against the reported address, so a node.ip constraint naming this address does not match the node"`
+	EngineVersion      string  `json:"engineVersion" doc:"The Docker Engine version the node reports"`
+	OS                 string  `json:"os" doc:"The node's operating system (node.platform.os)"`
+	Arch               string  `json:"arch" doc:"The node's architecture as the engine reports it (x86_64, aarch64)"`
+	Cpus               float64 `json:"cpus" doc:"The CPUs the node reports; 0 when it reports none"`
+	MemoryBytes        int64   `json:"memoryBytes" doc:"The memory the node reports, in bytes; 0 when it reports none"`
+	TasksRunning       int     `json:"tasksRunning" doc:"Tasks whose desired state is running that are running on the node. 0 when tasksKnown is false"`
+	TasksNotRunning    int     `json:"tasksNotRunning" doc:"Tasks whose desired state is running that are not: still starting, failed to place, or on a node that is not ready and so cannot say. 0 when tasksKnown is false"`
+	AgentReporting     bool    `json:"agentReporting" doc:"True when TierPlan reaches the node now: a connected agent runs on it, or it is the local socket's own node"`
+	TargetNodeID       string  `json:"targetNodeId" doc:"The node ID the container routes of this environment take (?node= of the container page) for this node; empty when nothing reaches it now"`
 }
 
 // NodeStatusCountsBody is how many nodes each status chip counts.
@@ -147,28 +148,29 @@ type NodeAgentBody struct {
 
 // NodeDetailBody is one swarm node.
 type NodeDetailBody struct {
-	ID            string            `json:"id" doc:"The swarm node ID"`
-	Version       uint64            `json:"version" doc:"The node's object version, which a change to the node must send back"`
-	Hostname      string            `json:"hostname" doc:"The node's host name"`
-	Role          string            `json:"role" enum:"manager,worker" doc:"The node's role"`
-	Leader        bool              `json:"leader" doc:"True for the manager that leads the swarm"`
-	RunsTierPlan  bool              `json:"runsTierPlan" doc:"True for the node whose engine hosts TierPlan's own container (or, on the local socket, the node the socket is)"`
-	State         string            `json:"state" doc:"The swarm's word for the node: ready, down, disconnected or unknown"`
-	Availability  string            `json:"availability" enum:"active,pause,drain" doc:"What the node's spec lets the swarm do with it"`
-	Reachability  string            `json:"reachability" doc:"A manager's reachability (reachable, unreachable or unknown); empty for a worker"`
-	Address       string            `json:"address" doc:"The address the swarm reaches the node at; empty when unknown"`
-	ManagerAddr   string            `json:"managerAddr" doc:"The address a manager listens on for the swarm; empty for a worker"`
-	EngineVersion string            `json:"engineVersion" doc:"The Docker Engine version the node reports"`
-	OS            string            `json:"os" doc:"The node's operating system"`
-	Arch          string            `json:"arch" doc:"The node's architecture as the engine reports it (x86_64, aarch64)"`
-	Cpus          float64           `json:"cpus" doc:"The CPUs the node reports; 0 when it reports none"`
-	MemoryBytes   int64             `json:"memoryBytes" doc:"The memory the node reports, in bytes; 0 when it reports none"`
-	Labels        map[string]string `json:"labels" doc:"The node's labels (node.labels.*), which can be changed; an empty object when it has none"`
-	EngineLabels  map[string]string `json:"engineLabels" doc:"The labels of the node's engine (engine.labels.*), set in its daemon settings; an empty object when it has none"`
-	CreatedAt     string            `json:"createdAt" format:"date-time" doc:"When the node joined the swarm"`
-	UpdatedAt     string            `json:"updatedAt" format:"date-time" doc:"When the node last changed"`
-	Agent         NodeAgentBody     `json:"agent" doc:"The TierPlan agent on the node"`
-	TargetNodeID  string            `json:"targetNodeId" doc:"The node ID the container routes of this environment take (?node= of the container page) for this node; empty when nothing reaches it now"`
+	ID                 string            `json:"id" doc:"The swarm node ID"`
+	Version            uint64            `json:"version" doc:"The node's object version, which a change to the node must send back"`
+	Hostname           string            `json:"hostname" doc:"The node's host name"`
+	Role               string            `json:"role" enum:"manager,worker" doc:"The node's role"`
+	Leader             bool              `json:"leader" doc:"True for the manager that leads the swarm"`
+	RunsTierPlan       bool              `json:"runsTierPlan" doc:"True for the node whose engine hosts TierPlan's own container (or, on the local socket, the node the socket is)"`
+	State              string            `json:"state" doc:"The swarm's word for the node: ready, down, disconnected or unknown"`
+	Availability       string            `json:"availability" enum:"active,pause,drain" doc:"What the node's spec lets the swarm do with it"`
+	Reachability       string            `json:"reachability" doc:"A manager's reachability (reachable, unreachable or unknown); empty for a worker"`
+	Address            string            `json:"address" doc:"The address the swarm reaches the node at, or the host of the manager address when Docker reports it as 0.0.0.0 (addressFromManager); empty when unknown"`
+	AddressFromManager bool              `json:"addressFromManager" doc:"True when address is the host of the manager address because Docker reported the node at 0.0.0.0 or ::. Swarm matches node.ip constraints against the reported address, so a node.ip constraint naming this address does not match the node"`
+	ManagerAddr        string            `json:"managerAddr" doc:"The address a manager listens on for the swarm; empty for a worker"`
+	EngineVersion      string            `json:"engineVersion" doc:"The Docker Engine version the node reports"`
+	OS                 string            `json:"os" doc:"The node's operating system"`
+	Arch               string            `json:"arch" doc:"The node's architecture as the engine reports it (x86_64, aarch64)"`
+	Cpus               float64           `json:"cpus" doc:"The CPUs the node reports; 0 when it reports none"`
+	MemoryBytes        int64             `json:"memoryBytes" doc:"The memory the node reports, in bytes; 0 when it reports none"`
+	Labels             map[string]string `json:"labels" doc:"The node's labels (node.labels.*), which can be changed; an empty object when it has none"`
+	EngineLabels       map[string]string `json:"engineLabels" doc:"The labels of the node's engine (engine.labels.*), set in its daemon settings; an empty object when it has none"`
+	CreatedAt          string            `json:"createdAt" format:"date-time" doc:"When the node joined the swarm"`
+	UpdatedAt          string            `json:"updatedAt" format:"date-time" doc:"When the node last changed"`
+	Agent              NodeAgentBody     `json:"agent" doc:"The TierPlan agent on the node"`
+	TargetNodeID       string            `json:"targetNodeId" doc:"The node ID the container routes of this environment take (?node= of the container page) for this node; empty when nothing reaches it now"`
 }
 
 // NodeDetailOutput wraps NodeDetailBody for huma.
@@ -357,13 +359,13 @@ func nodeCounts(rows []dockerx.NodeRow) NodeStatusCountsBody {
 }
 
 // nodeMatchesQuery says whether q (already lower-cased) occurs in the host name, the address
-// or any label key or value of the node or of its engine. An empty q matches every node.
+// as shown (HostAddress) or any label key or value of the node or of its engine. An empty q matches every node.
 func nodeMatchesQuery(n dockerx.NodeRow, q string) bool {
 	if q == "" {
 		return true
 	}
 	has := func(s string) bool { return strings.Contains(strings.ToLower(s), q) }
-	if has(n.Hostname) || has(n.Address) {
+	if has(n.Hostname) || has(n.HostAddress()) {
 		return true
 	}
 	for _, labels := range []map[string]string{n.Labels, n.EngineLabels} {
@@ -502,7 +504,7 @@ func listNodes(ctx context.Context, d NodesDeps, envID string, in *NodesListInpu
 		ref, reporting := targets[n.ID]
 		body.Items = append(body.Items, NodeItem{
 			ID: n.ID, Hostname: cleanTaskText(n.Hostname), Role: n.Role, Leader: n.Leader, RunsTierPlan: n.ID == runs,
-			State: n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.Address,
+			State: n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.HostAddress(), AddressFromManager: n.AddressFromManager(),
 			EngineVersion: n.EngineVersion, OS: n.OS, Arch: n.Arch, Cpus: float64(n.NanoCPUs) / 1e9, MemoryBytes: n.MemoryBytes,
 			TasksRunning: running[n.ID], TasksNotRunning: notRunning[n.ID], AgentReporting: reporting, TargetNodeID: ref.ID,
 		})
@@ -556,7 +558,7 @@ func getNode(ctx context.Context, d NodesDeps, envID, nodeID string) (NodeDetail
 	b := NodeDetailBody{
 		ID: n.ID, Version: n.Version, Hostname: cleanTaskText(n.Hostname), Role: n.Role, Leader: n.Leader,
 		RunsTierPlan: n.ID == tierplanNode(ctx, d, envID, targets),
-		State:        n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.Address, ManagerAddr: n.ManagerAddr,
+		State:        n.State, Availability: n.Availability, Reachability: n.Reachability, Address: n.HostAddress(), AddressFromManager: n.AddressFromManager(), ManagerAddr: n.ManagerAddr,
 		EngineVersion: n.EngineVersion, OS: n.OS, Arch: n.Arch, Cpus: float64(n.NanoCPUs) / 1e9, MemoryBytes: n.MemoryBytes,
 		Labels: n.Labels, EngineLabels: n.EngineLabels, CreatedAt: rfc3339(n.CreatedAt), UpdatedAt: rfc3339(n.UpdatedAt),
 		Agent: NodeAgentBody{Reporting: reporting}, TargetNodeID: ref.ID,

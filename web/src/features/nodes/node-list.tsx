@@ -104,6 +104,28 @@ function RoleCell({ node, pending }: { node: NodeItem; pending?: NodeAction }) {
   );
 }
 
+// AddressCell is the node's address. One taken from the manager address, because Docker reports the node at
+// 0.0.0.0, is marked and says why in its tooltip: node.ip constraints are matched against what Docker reports.
+function AddressCell({ node }: { node: NodeItem }) {
+  const t = useT();
+  if (!node.addressFromManager) return <TruncatedText mono>{node.address}</TruncatedText>;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          className="cursor-default rounded-sm font-mono outline-none underline decoration-dotted underline-offset-4 focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {node.address}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs">
+        {t("nodes.list.columns.addressFromManager")}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 // TasksCell is the node's running tasks, with the ones that are not running in its tooltip. The
 // number is a button with nothing to do, so the tooltip opens from the keyboard too.
 function TasksCell({ node }: { node: NodeItem }) {
@@ -194,7 +216,7 @@ function columnsOf(
       id: "address",
       header: t("nodes.list.columns.address"),
       className: "w-36 min-w-36",
-      cell: (n) => (n.address ? <TruncatedText mono>{n.address}</TruncatedText> : missing),
+      cell: (n) => (n.address ? <AddressCell node={n} /> : missing),
     },
     {
       id: "engine",

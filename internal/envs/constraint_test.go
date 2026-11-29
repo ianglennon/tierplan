@@ -125,3 +125,26 @@ func TestNodeFactsOfReadsTheClusterRow(t *testing.T) {
 		t.Errorf("facts labels = %v, engine labels = %v", got.Labels, got.EngineLabels)
 	}
 }
+
+// Swarm matches node.ip against the address Docker reports, so a node reported at 0.0.0.0 keeps that address as its
+// fact even when its manager address names another: a node.ip constraint naming the manager address's host does not
+// match it, as it does not in swarm.
+func TestNodeFactsOfKeepsTheReportedAddressForNodeIP(t *testing.T) {
+	row := dockerx.NodeRow{ID: "n1", Hostname: "mgr-a", Role: "manager", Address: "0.0.0.0", ManagerAddr: "192.168.4.12:2377"}
+	facts := NodeFactsOf(row)
+	if facts.IP != "0.0.0.0" {
+		t.Fatalf("facts.IP = %q, want the reported 0.0.0.0", facts.IP)
+	}
+	for s, want := range map[string]bool{
+		"node.ip==192.168.4.12": false,
+		"node.ip!=192.168.4.12": true,
+	} {
+		c, err := ParseConstraint(s)
+		if err != nil {
+			t.Fatalf("ParseConstraint(%q): %v", s, err)
+		}
+		if got := c.Matches(facts); got != want {
+			t.Errorf("%s matches = %v, want %v", s, got, want)
+		}
+	}
+}

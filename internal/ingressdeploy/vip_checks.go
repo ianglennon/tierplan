@@ -47,7 +47,9 @@ const (
 type VIPNode struct {
 	ID       string
 	Hostname string
-	// Address is the node's own address (Status.Addr). It is the zero Addr when the swarm did not report one.
+	// Address is the node's host address (dockerx NodeRow.HostAddress: Status.Addr, or the host of the manager address
+	// when Status.Addr is unspecified). It is the zero Addr when the swarm reported none, one that does not parse, or an
+	// unspecified one.
 	Address netip.Addr
 }
 
@@ -150,7 +152,7 @@ func checkIsNodeAddress(in VIPAddressInput) *Finding {
 	addr := in.Prefix.Addr()
 	var names []string
 	for _, n := range sortedNodes(in.Nodes) {
-		if n.Address.IsValid() && n.Address.Unmap() == addr {
+		if n.addressKnown() && n.Address.Unmap() == addr {
 			names = append(names, vipNodeLabel(n))
 		}
 	}
@@ -250,11 +252,12 @@ func sortedNodes(nodes []VIPNode) []VIPNode {
 }
 
 // checkOutsideNodeSubnet refuses an address that some node's address is not inside the prefix of. A node whose
-// address the swarm did not report cannot be compared, so it is left to the nodes' own check when they start.
+// address the swarm did not report, or reported as unspecified, cannot be compared, so it is left to the nodes' own
+// check when they start.
 func checkOutsideNodeSubnet(in VIPAddressInput) *Finding {
 	var outside []VIPNode
 	for _, n := range sortedNodes(in.Nodes) {
-		if !n.Address.IsValid() {
+		if !n.addressKnown() {
 			continue
 		}
 		if !in.Prefix.Contains(n.Address.Unmap()) {
@@ -274,6 +277,11 @@ func checkOutsideNodeSubnet(in VIPAddressInput) *Finding {
 		Items:    cutAll(names),
 		Severity: SeverityError,
 	}
+}
+
+// addressKnown reports whether the node has an address to compare: one that is valid and not unspecified.
+func (n VIPNode) addressKnown() bool {
+	return n.Address.IsValid() && !n.Address.Unmap().IsUnspecified()
 }
 
 // vipNodeLabel is the name a node is quoted by: its host name, or its ID when the swarm gave none.

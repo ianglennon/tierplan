@@ -342,6 +342,24 @@ describe("the Overview tab", () => {
     expect(node.getByText("Active")).toBeTruthy();
   });
 
+  it("says an address taken from the manager address is not the one node.ip constraints match", async () => {
+    state.detail = () => node(nodeDetail({ addressFromManager: true }));
+    renderAt();
+    await screen.findByRole("heading", { name: "mgr-1" });
+    const card = within(await screen.findByRole("region", { name: "Node" }));
+    expect(card.getByText("10.0.0.1")).toBeTruthy();
+    expect(
+      card.getByText(/From the manager address\. Docker reports this node at 0\.0\.0\.0/),
+    ).toBeTruthy();
+  });
+
+  it("adds no note to an address Docker reported itself", async () => {
+    renderAt();
+    await screen.findByRole("heading", { name: "mgr-1" });
+    const card = within(await screen.findByRole("region", { name: "Node" }));
+    expect(card.queryByText(/From the manager address/)).toBeNull();
+  });
+
   it("shows the System card with the engine, operating system, architecture, CPUs and memory", async () => {
     renderAt();
     const system = within(await screen.findByRole("region", { name: "System" }));

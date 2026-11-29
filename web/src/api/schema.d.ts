@@ -12722,8 +12722,10 @@ export interface components {
             volumes: number;
         };
         NodeDetailBody: {
-            /** @description The address the swarm reaches the node at; empty when unknown */
+            /** @description The address the swarm reaches the node at, or the host of the manager address when Docker reports it as 0.0.0.0 (addressFromManager); empty when unknown */
             address: string;
+            /** @description True when address is the host of the manager address because Docker reported the node at 0.0.0.0 or ::. Swarm matches node.ip constraints against the reported address, so a node.ip constraint naming this address does not match the node */
+            addressFromManager: boolean;
             /** @description The TierPlan agent on the node */
             agent: components["schemas"]["NodeAgentBody"];
             /** @description The node's architecture as the engine reports it (x86_64, aarch64) */
@@ -12856,8 +12858,10 @@ export interface components {
             };
         };
         NodeItem: {
-            /** @description The address the swarm reaches the node at; empty when unknown */
+            /** @description The address the swarm reaches the node at, or the host of the manager address when Docker reports it as 0.0.0.0 (addressFromManager); empty when unknown */
             address: string;
+            /** @description True when address is the host of the manager address because Docker reported the node at 0.0.0.0 or ::. Swarm matches node.ip constraints against the reported address, so a node.ip constraint naming this address does not match the node */
+            addressFromManager: boolean;
             /** @description True when TierPlan reaches the node now: a connected agent runs on it, or it is the local socket's own node */
             agentReporting: boolean;
             /** @description The node's architecture as the engine reports it (x86_64, aarch64) */

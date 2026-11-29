@@ -67,8 +67,9 @@ type NodeRow struct {
 	// Reachability is the manager's reachability (reachable, unreachable or
 	// unknown), empty for a worker.
 	Reachability string
-	// Address is the address the swarm reaches the node at (Status.Addr), the one the
-	// node.ip constraint is matched against.
+	// Address is Status.Addr exactly as Docker reports it, the one the node.ip constraint
+	// is matched against. It can be unspecified (0.0.0.0) on a manager: HostAddress is the
+	// address to show or compare.
 	Address string
 	// Arch is the platform architecture the engine reports (x86_64, aarch64).
 	Arch string

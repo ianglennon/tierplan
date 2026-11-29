@@ -481,3 +481,39 @@ func TestRouterIDCollision(t *testing.T) {
 		}
 	})
 }
+
+// A node at an unspecified address cannot be compared, so the subnet check skips it as it skips one with no address, while
+// a real node outside the network beside it is still refused and named alone.
+func TestVIPAddressUnspecifiedNodeIsUnknown(t *testing.T) {
+	t.Run("unspecified nodes give no finding", func(t *testing.T) {
+		fs := ingressdeploy.CheckVIPAddress(ingressdeploy.VIPAddressInput{
+			Prefix: parseVIP(t, "192.168.1.50/24"),
+			Nodes: []ingressdeploy.VIPNode{
+				vipNode("n1", "node-a", "192.168.1.10"),
+				vipNode("n2", "worker", "0.0.0.0"),
+				vipNode("n3", "v6", "::"),
+			},
+		})
+		if f := findCode(fs, ingressdeploy.CodeVIPOutsideNodeSubnet); f != nil {
+			t.Errorf("got vip_outside_node_subnet %v, want none", f.Items)
+		}
+	})
+
+	t.Run("a real node outside is still refused alone", func(t *testing.T) {
+		fs := ingressdeploy.CheckVIPAddress(ingressdeploy.VIPAddressInput{
+			Prefix: parseVIP(t, "192.168.1.50/24"),
+			Nodes: []ingressdeploy.VIPNode{
+				vipNode("n1", "node-a", "192.168.1.10"),
+				vipNode("n2", "worker", "0.0.0.0"),
+				vipNode("n3", "node-b", "192.168.2.7"),
+			},
+		})
+		f := findCode(fs, ingressdeploy.CodeVIPOutsideNodeSubnet)
+		if f == nil {
+			t.Fatalf("no vip_outside_node_subnet in %v", findingCodes(fs))
+		}
+		if len(f.Items) != 1 || f.Items[0] != "node-b" {
+			t.Errorf("items = %v, want [node-b]", f.Items)
+		}
+	})
+}

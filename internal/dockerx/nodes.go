@@ -27,7 +27,8 @@ type NodeDetail struct {
 	// Hostname is what the engine reports, Role and Availability are the spec's, State is
 	// the manager's view of the node (ready, down, ...).
 	Hostname, Role, Availability, State string
-	// Address is the address the swarm reaches the node at.
+	// Address is Status.Addr exactly as Docker reports it. It can be unspecified (0.0.0.0) on a manager:
+	// HostAddress is the address to show.
 	Address string
 	// Reachability and ManagerAddr are those of a manager, empty for a worker.
 	Reachability, ManagerAddr string

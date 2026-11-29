@@ -37,6 +37,7 @@ const node = (extra: Partial<NodeItem> = {}): NodeItem => ({
   availability: "active",
   reachability: "reachable",
   address: "10.0.0.1",
+  addressFromManager: false,
   engineVersion: "29.1.0",
   os: "linux",
   arch: "aarch64",
@@ -304,6 +305,17 @@ describe("NodeList", () => {
     const row = rowOf("wkr-2");
     expect(within(row).getByText("linux/amd64")).toBeTruthy();
     expect(within(row).getByText("0.5")).toBeTruthy();
+  });
+
+  it("marks an address taken from the manager address and says in its tooltip why node.ip will not match it", async () => {
+    items = [node({ addressFromManager: true })];
+    mount();
+    await screen.findByRole("link", { name: "mgr-1" });
+    const address = within(rowOf("mgr-1")).getByRole("button", { name: "10.0.0.1" });
+    fireEvent.focus(address);
+    expect(
+      (await screen.findAllByText(/node\.ip constraints are matched against that/)).length,
+    ).toBeGreaterThan(0);
   });
 
   it("gives the running tasks with a tooltip of how many are not running, and a dash when the tasks could not be read", async () => {
