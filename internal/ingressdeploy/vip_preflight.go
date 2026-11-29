@@ -215,13 +215,14 @@ func (s *Service) readVIPView(ctx context.Context, envID string) (vipView, error
 	return v, err
 }
 
-// vipNodes is the node list as the address checks read it. An address the swarm gives that does not parse is left out of
-// the comparison, as one it did not give is.
+// vipNodes is the node list as the address checks read it. A node is compared by its host address (dockerx
+// NodeRow.HostAddress). An address the swarm gives that does not parse is left out of the comparison, as one it did not
+// give is.
 func vipNodes(rows []dockerx.NodeRow) []VIPNode {
 	out := make([]VIPNode, 0, len(rows))
 	for _, n := range rows {
 		node := VIPNode{ID: n.ID, Hostname: n.Hostname}
-		if a, err := netip.ParseAddr(n.Address); err == nil {
+		if a, err := netip.ParseAddr(n.HostAddress()); err == nil {
 			node.Address = a
 		}
 		out = append(out, node)

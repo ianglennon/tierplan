@@ -246,3 +246,38 @@ func TestEnableVIPWarnings(t *testing.T) {
 		t.Errorf("row router ID = %d derived %v, want the override 255 as chosen", row.RouterID, row.RouterDerived)
 	}
 }
+
+// A leader the swarm reports at 0.0.0.0 is compared by the host of its manager address: inside the typed prefix it is no
+// refusal, outside it is refused by name, and its real address is refused as a node's own.
+func TestVIPPreflightUnspecifiedNodeAddress(t *testing.T) {
+	leader := func(managerAddr string) func(*dockertest.FakeConfig) {
+		return func(c *dockertest.FakeConfig) {
+			c.NodeRows[0].Address = "0.0.0.0"
+			c.NodeRows[0].ManagerAddr = managerAddr
+		}
+	}
+	t.Run("manager address inside the prefix", func(t *testing.T) {
+		v := newVIPEnableRig(t, leader("10.9.0.11:2377"), nil)
+		pv, err := v.svc.PreviewVIP(testsupport.Context(t), v.envID, ingressdeploy.VIPRequest{Address: vipTestAddress})
+		if err != nil {
+			t.Fatalf("PreviewVIP: %v", err)
+		}
+		if errs := codesOf(pv.Findings, ingressdeploy.SeverityError); len(errs) > 0 {
+			t.Fatalf("refusals = %v, want none", errs)
+		}
+	})
+	t.Run("manager address outside the prefix", func(t *testing.T) {
+		v := newVIPEnableRig(t, leader("10.8.0.11:2377"), nil)
+		f := wantRefused(t, v, ingressdeploy.VIPRequest{Address: vipTestAddress}, ingressdeploy.CodeVIPOutsideNodeSubnet)
+		if !slices.Equal(f.Items, []string{"manager-1"}) {
+			t.Errorf("items = %v, want [manager-1]", f.Items)
+		}
+	})
+	t.Run("the real address is the node's own", func(t *testing.T) {
+		v := newVIPEnableRig(t, leader("10.9.0.11:2377"), nil)
+		f := wantRefused(t, v, ingressdeploy.VIPRequest{Address: "10.9.0.11/24"}, ingressdeploy.CodeVIPIsNodeAddress)
+		if !slices.Equal(f.Items, []string{"manager-1"}) {
+			t.Errorf("items = %v, want [manager-1]", f.Items)
+		}
+	})
+}
