@@ -826,12 +826,11 @@ func TestInstallCarriesNoAllowInsecureLine(t *testing.T) {
 // with (D-10): the IDs the label list returns, whether a service is named tierplan-agent, and the
 // service the command must then act on ("" when it must refuse and change nothing).
 type agentLookupCase struct {
-	name     string
-	ls       string
-	named    bool
-	target   string
-	refusal  string
-	lookupOK bool
+	name    string
+	ls      string
+	named   bool
+	target  string
+	refusal string
 }
 
 var agentLookupCases = []agentLookupCase{
