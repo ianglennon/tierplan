@@ -96,6 +96,17 @@ func vipInsidePoolText(network, pool netip.Prefix) string {
 		"). A network created later could take this address range."
 }
 
+// vipOverlapsRouteText is the sentence of the vip_inside_pool warning for a network the nodes have a host route to
+// (CONTEXT A-11). network is the masked prefix, route the destination it overlaps. When the two are the same range, the
+// usual case of a node's own LAN, the range is named once.
+func vipOverlapsRouteText(network, route netip.Prefix) string {
+	lead := network.String() + " overlaps " + route.String() + ", a network the nodes have a route to. "
+	if network == route {
+		lead = network.String() + " is a network the nodes have a route to. "
+	}
+	return lead + "Docker avoids ranges the nodes route to for the local networks it picks itself, but a swarm network or a network created with an explicit subnet could still take it."
+}
+
 // vipUnverifiedText is the line that says the server cannot tell whether the address is unused (CONTEXT D-08). It is a
 // warning and never a refusal.
 func vipUnverifiedText(addr netip.Addr) string {

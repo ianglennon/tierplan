@@ -127,7 +127,7 @@ export function ReviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={change}>
-      <DialogContent aria-describedby={undefined} showCloseButton={false}>
+      <DialogContent aria-describedby={undefined} showCloseButton={false} className="sm:max-w-xl">
         {open ? (
           <ReviewBody
             envId={envId}

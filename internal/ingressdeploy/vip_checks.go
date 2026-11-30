@@ -78,8 +78,11 @@ type VIPAddressInput struct {
 	Others []VIPOther
 	// Allocated are the subnets of the networks that exist on the swarm. Only an overlap with these refuses (A-11).
 	Allocated []VIPNetwork
-	// Pools are the address pools and host routes. An overlap with these only warns (A-11).
+	// Pools are the bases of the swarm's address pools, ranges Docker may hand to networks. An overlap with these only warns (A-11).
 	Pools []netip.Prefix
+	// Routes are the destinations of the nodes' host routes. An overlap with these only warns too (A-11): Docker avoids them
+	// only for the local networks it picks a subnet for itself, never for a swarm network or an explicit subnet.
+	Routes []netip.Prefix
 }
 
 // VIPMinPrefixLen is the shortest prefix length a virtual IP's network may have (the widest private range is a /8).
@@ -211,30 +214,46 @@ func checkOverlapsDocker(in VIPAddressInput) []Finding {
 	return out
 }
 
-// checkInsidePool warns about each address pool or host route the prefix overlaps (A-11), once however many nodes report it.
+// checkInsidePool warns once for each address pool and once for each host route the prefix overlaps, each in its own
+// sentence (A-11), however many nodes report a route. A range that is both a pool and a route gets both findings.
 func checkInsidePool(in VIPAddressInput) []Finding {
 	network := in.Prefix.Masked()
-	pools := make([]netip.Prefix, 0, len(in.Pools))
-	for _, p := range in.Pools {
+	var out []Finding
+	for _, pool := range overlapping(network, in.Pools) {
+		out = append(out, Finding{
+			Code: CodeVIPInsidePool, Message: vipInsidePoolText(network, pool),
+			Items: []string{pool.String()}, Severity: SeverityWarning,
+		})
+	}
+	for _, route := range overlapping(network, in.Routes) {
+		out = append(out, Finding{
+			Code: CodeVIPInsidePool, Message: vipOverlapsRouteText(network, route),
+			Items: []string{route.String()}, Severity: SeverityWarning,
+		})
+	}
+	return out
+}
+
+// overlapping returns the ranges the network overlaps, masked, ordered by address then length and each once. A range that is
+// not valid is skipped.
+func overlapping(network netip.Prefix, ranges []netip.Prefix) []netip.Prefix {
+	masked := make([]netip.Prefix, 0, len(ranges))
+	for _, p := range ranges {
 		if p.IsValid() {
-			pools = append(pools, p.Masked())
+			masked = append(masked, p.Masked())
 		}
 	}
-	slices.SortFunc(pools, func(a, b netip.Prefix) int {
+	slices.SortFunc(masked, func(a, b netip.Prefix) int {
 		if c := a.Addr().Compare(b.Addr()); c != 0 {
 			return c
 		}
 		return a.Bits() - b.Bits()
 	})
-	var out []Finding
-	for _, pool := range slices.Compact(pools) {
-		if !network.Overlaps(pool) {
-			continue
+	var out []netip.Prefix
+	for _, p := range slices.Compact(masked) {
+		if network.Overlaps(p) {
+			out = append(out, p)
 		}
-		out = append(out, Finding{
-			Code: CodeVIPInsidePool, Message: vipInsidePoolText(network, pool),
-			Items: []string{pool.String()}, Severity: SeverityWarning,
-		})
 	}
 	return out
 }

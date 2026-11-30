@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
@@ -299,18 +300,95 @@ func TestVIPAddressChecks(t *testing.T) {
 		}
 	})
 
-	t.Run("a range several nodes report is listed once", func(t *testing.T) {
+	t.Run("a host route only warns, with the route sentence", func(t *testing.T) {
 		in := base()
-		// The same host route as three nodes report it, one of them with host bits set, and another range.
-		in.Pools = []netip.Prefix{pfx("192.168.1.0/24"), pfx("192.168.0.0/16"), netip.MustParsePrefix("192.168.1.7/24"), pfx("192.168.1.0/24"), {}}
-		var got []string
-		for _, f := range ingressdeploy.CheckVIPAddress(in) {
-			if f.Code == ingressdeploy.CodeVIPInsidePool {
-				got = append(got, f.Items...)
+		in.Routes = []netip.Prefix{pfx("192.168.1.0/24")}
+		fs := ingressdeploy.CheckVIPAddress(in)
+		for _, f := range fs {
+			if f.Severity == ingressdeploy.SeverityError {
+				t.Fatalf("a host route refused: %v", findingCodes(fs))
 			}
 		}
-		if want := []string{"192.168.0.0/16", "192.168.1.0/24"}; !slices.Equal(got, want) {
-			t.Errorf("ranges = %v, want each once: %v", got, want)
+		var got []ingressdeploy.Finding
+		for _, f := range fs {
+			if f.Code == ingressdeploy.CodeVIPInsidePool {
+				got = append(got, f)
+			}
+		}
+		if len(got) != 1 {
+			t.Fatalf("vip_inside_pool findings = %+v, want one", got)
+		}
+		f := got[0]
+		if f.Severity != ingressdeploy.SeverityWarning {
+			t.Errorf("severity = %q, want warning", f.Severity)
+		}
+		if want := []string{"192.168.1.0/24"}; !slices.Equal(f.Items, want) {
+			t.Errorf("items = %v, want %v", f.Items, want)
+		}
+		want := "192.168.1.0/24 is a network the nodes have a route to. Docker avoids ranges the nodes route to for the local networks it picks itself, but a swarm network or a network created with an explicit subnet could still take it."
+		if f.Message != want {
+			t.Errorf("message = %q, want %q", f.Message, want)
+		}
+		if strings.Contains(f.Message, "may hand to networks") {
+			t.Errorf("a host route was worded as a pool: %q", f.Message)
+		}
+	})
+
+	t.Run("a wider route is named beside the address range", func(t *testing.T) {
+		in := base()
+		in.Pools = nil
+		in.Routes = []netip.Prefix{pfx("192.168.0.0/16")}
+		var msgs []string
+		for _, f := range ingressdeploy.CheckVIPAddress(in) {
+			if f.Code == ingressdeploy.CodeVIPInsidePool {
+				msgs = append(msgs, f.Message)
+			}
+		}
+		want := "192.168.1.0/24 overlaps 192.168.0.0/16, a network the nodes have a route to. Docker avoids ranges the nodes route to for the local networks it picks itself, but a swarm network or a network created with an explicit subnet could still take it."
+		if len(msgs) != 1 || msgs[0] != want {
+			t.Errorf("messages = %q, want [%q]", msgs, want)
+		}
+	})
+
+	t.Run("a range several nodes report is listed once", func(t *testing.T) {
+		in := base()
+		// The same host route as three nodes report it, one of them with host bits set, and a pool listed twice.
+		in.Routes = []netip.Prefix{pfx("192.168.1.0/24"), netip.MustParsePrefix("192.168.1.7/24"), pfx("192.168.1.0/24"), {}}
+		in.Pools = []netip.Prefix{pfx("192.168.0.0/16"), pfx("192.168.0.0/16")}
+		var items []string
+		var messages []string
+		for _, f := range ingressdeploy.CheckVIPAddress(in) {
+			if f.Code == ingressdeploy.CodeVIPInsidePool {
+				items = append(items, f.Items...)
+				messages = append(messages, f.Message)
+			}
+		}
+		if want := []string{"192.168.0.0/16", "192.168.1.0/24"}; !slices.Equal(items, want) {
+			t.Fatalf("ranges = %v, want each once, pools first: %v", items, want)
+		}
+		if !strings.Contains(messages[0], "may hand to networks") {
+			t.Errorf("the pool finding = %q, want the pool sentence", messages[0])
+		}
+		if !strings.Contains(messages[1], "a network the nodes have a route to") {
+			t.Errorf("the route finding = %q, want the route sentence", messages[1])
+		}
+	})
+
+	t.Run("a range that is both a pool and a route gets both sentences", func(t *testing.T) {
+		in := base()
+		in.Pools = []netip.Prefix{pfx("192.168.1.0/24")}
+		in.Routes = []netip.Prefix{pfx("192.168.1.0/24")}
+		var messages []string
+		for _, f := range ingressdeploy.CheckVIPAddress(in) {
+			if f.Code == ingressdeploy.CodeVIPInsidePool {
+				messages = append(messages, f.Message)
+			}
+		}
+		if len(messages) != 2 {
+			t.Fatalf("vip_inside_pool messages = %q, want two", messages)
+		}
+		if !strings.Contains(messages[0], "may hand to networks") || !strings.Contains(messages[1], "a network the nodes have a route to") {
+			t.Errorf("messages = %q, want the pool sentence then the route sentence", messages)
 		}
 	})
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -131,6 +132,8 @@ func (f fakeStacks) WithRoutes(context.Context, string) ([]ingressdeploy.StackRe
 type fakeAddressing struct {
 	cli *dockerx.Client
 	mu  sync.Mutex
+	// avoid is the destinations of the nodes' host routes the allocation inputs carry. The zero value has none.
+	avoid []netip.Prefix
 }
 
 func (a *fakeAddressing) LockAllocation(string) func() {
@@ -143,7 +146,10 @@ func (a *fakeAddressing) AllocationInputs(ctx context.Context, _ string, _ bool)
 	if err != nil {
 		return envs.AllocationInputs{}, err
 	}
-	in := envs.AllocationInputs{Pools: []netspace.Pool{{Base: netip.MustParsePrefix("10.0.0.0/8"), Size: 24}}}
+	in := envs.AllocationInputs{
+		Pools: []netspace.Pool{{Base: netip.MustParsePrefix("10.0.0.0/8"), Size: 24}},
+		Avoid: slices.Clone(a.avoid),
+	}
 	for _, r := range rows {
 		for _, s := range r.Subnets {
 			if p, err := netip.ParsePrefix(s); err == nil {
