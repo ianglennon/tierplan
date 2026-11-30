@@ -185,7 +185,7 @@ func TestHostRouteMountCommand(t *testing.T) {
 	p := goldenParams()
 	p.Token = "" // an agent that is already installed has its identity; the fix carries no join token
 
-	const swarm = " docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro tierplan-agent"
+	const swarm = ` A=$(docker service ls -q --filter label=tierplan.agent=true) || A=; [ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; }; case "$A" in "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;; *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;; *) docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro "$A";; esac`
 	if got := agents.HostRouteMountCommand("swarm", p); got != swarm {
 		t.Errorf("swarm = %q, want %q", got, swarm)
 	}
@@ -491,8 +491,18 @@ func TestManualUpdateCommandTargetsTheAgentOfTheEnvironmentType(t *testing.T) {
 	p := goldenParams()
 	image := agents.AgentImage(p.ServerVersion)
 
-	if got, want := agents.ManualUpdateCommand("swarm", image, p), " docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 tierplan-agent"; got != want {
-		t.Errorf("swarm update = %q, want %q", got, want)
+	// The swarm update finds the agent service by its label (the name is the fallback) and updates that.
+	swarmUpdate := agents.ManualUpdateCommand("swarm", image, p)
+	for _, want := range []string{
+		"A=$(docker service ls -q --filter label=tierplan.agent=true)", "docker service inspect tierplan-agent",
+		`*) docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 "$A";; esac`,
+	} {
+		if !strings.Contains(swarmUpdate, want) {
+			t.Errorf("swarm update lacks %q:\n%s", want, swarmUpdate)
+		}
+	}
+	if !strings.HasPrefix(swarmUpdate, " A=") || strings.HasPrefix(swarmUpdate, "  ") || strings.Contains(swarmUpdate, "\n") {
+		t.Errorf("swarm update is not a one-liner with one leading space: %q", swarmUpdate)
 	}
 
 	got := agents.ManualUpdateCommand("standalone", image, p)
@@ -525,7 +535,7 @@ func TestManualUpdateCommandUpdateHintCarriesTheCommandForTheEnvironmentType(t *
 	p := goldenParams()
 	p.Token = "" // a refusal has no join token to give
 	swarm := agents.UpdateHint(true, "swarm", p)
-	if want := "docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 tierplan-agent"; !strings.Contains(swarm, want) {
+	if want := `docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 "$A"`; !strings.Contains(swarm, want) || !strings.Contains(swarm, "label=tierplan.agent=true") {
 		t.Errorf("swarm hint = %q, want it to hold %q", swarm, want)
 	}
 	standalone := agents.UpdateHint(true, "standalone", p)
@@ -905,4 +915,58 @@ func TestSwarmRotateCommandResolvesTheAgentServiceByLabel(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The update and the host-route mount are real shell too (D-10): each acts on the service the
+// label found, falls back to the name, refuses on none or several, and running the update twice
+// against one service calls docker service update twice with the same arguments and nothing else.
+func TestSwarmUpdateAndMountCommandsResolveTheAgentServiceByLabel(t *testing.T) {
+	p := goldenParams()
+	p.Token = ""
+	image := agents.AgentImage(p.ServerVersion)
+	const ls = "service ls -q --filter label=tierplan.agent=true"
+	const inspectName = "service inspect tierplan-agent"
+	for _, cmdCase := range []struct {
+		name, cmd, update string // update is the service update call without its target
+	}{
+		{"update", agents.ManualUpdateCommand("swarm", image, p), "service update --image " + image},
+		{"host-route mount", agents.HostRouteMountCommand("swarm", p), "service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro"},
+	} {
+		for _, tc := range agentLookupCases {
+			for _, shell := range shells(t) {
+				t.Run(cmdCase.name+"/"+tc.name+"/"+filepath.Base(shell), func(t *testing.T) {
+					out, failed, calls := runWithStub(t, shell, cmdCase.cmd, tc.env()...)
+					if tc.target == "" {
+						checkRefusal(t, tc, out, failed, calls)
+						return
+					}
+					if failed {
+						t.Fatalf("the command failed; output:\n%s", out)
+					}
+					want := []string{ls}
+					if tc.ls == "" {
+						want = append(want, inspectName)
+					}
+					want = append(want, cmdCase.update+" "+tc.target)
+					if got := normalized(calls); got != strings.Join(want, "\n") {
+						t.Errorf("docker calls =\n%s\nwant\n%s", got, strings.Join(want, "\n"))
+					}
+				})
+			}
+		}
+	}
+
+	t.Run("running the update twice repeats the same call", func(t *testing.T) {
+		cmd := agents.ManualUpdateCommand("swarm", image, p)
+		for _, shell := range shells(t) {
+			out, failed, calls := runWithStub(t, shell, cmd+"; "+cmd, "STUB_LS=abc123")
+			if failed {
+				t.Fatalf("the command failed; output:\n%s", out)
+			}
+			want := []string{ls, "service update --image " + image + " abc123", ls, "service update --image " + image + " abc123"}
+			if got := normalized(calls); got != strings.Join(want, "\n") {
+				t.Errorf("%s: docker calls =\n%s\nwant\n%s", filepath.Base(shell), got, strings.Join(want, "\n"))
+			}
+		}
+	})
 }

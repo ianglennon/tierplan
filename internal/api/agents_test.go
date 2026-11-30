@@ -1051,8 +1051,12 @@ func TestTheNodeListGivesTheManualUpdateCommandWhenTheHostRefusesSelfUpdate(t *t
 	f.srv.Events.WaitLen(t, 2)
 
 	n := f.node(t, env.ID, refusing.id)
-	if !strings.Contains(n.ManualUpdateCommand, "docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.1") {
-		t.Errorf("an agent behind on a host that refuses: manualUpdateCommand = %q", n.ManualUpdateCommand)
+	// The command finds the agent service by its label and updates the one it found, so a
+	// stack-deployed <stack>_tierplan-agent is reached (D-10).
+	for _, want := range []string{`docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.1 "$A"`, "label=tierplan.agent=true"} {
+		if !strings.Contains(n.ManualUpdateCommand, want) {
+			t.Errorf("an agent behind on a host that refuses: manualUpdateCommand = %q, want it to hold %q", n.ManualUpdateCommand, want)
+		}
 	}
 	if n := f.node(t, env.ID, letting.id); n.ManualUpdateCommand != "" {
 		t.Errorf("an agent that can update itself was given the manual command %q", n.ManualUpdateCommand)
@@ -1133,8 +1137,9 @@ func TestRotateAndManualUpdateCarryNoRemovedSwitchLine(t *testing.T) {
 	env2 := f.srv.NewEnvironment(t, "DevSwarm")
 	node := f.connect(t, env2, dockertest.FakeConfig{Hostname: "node", SwarmState: "active"}, swarmFacts("node", true, false))
 	f.srv.Events.WaitLen(t, 2)
-	if cmd := f.node(t, env2.ID, node.id).ManualUpdateCommand; !strings.Contains(cmd, "docker service update") || strings.Contains(cmd, name) {
-		t.Errorf("the swarm manual update = %q, want a service update without the removed switch", cmd)
+	cmd = f.node(t, env2.ID, node.id).ManualUpdateCommand
+	if !strings.Contains(cmd, `docker service update --image `) || !strings.Contains(cmd, `"$A"`) || !strings.Contains(cmd, "label=tierplan.agent=true") || strings.Contains(cmd, name) {
+		t.Errorf("the swarm manual update = %q, want a service update of the label-resolved service without the removed switch", cmd)
 	}
 }
 

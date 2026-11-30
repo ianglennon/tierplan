@@ -290,7 +290,7 @@ func ManualUpdateCommand(envType, image string, p InstallParams) string {
 	}
 	switch envType {
 	case "swarm":
-		return " docker service update --image " + image + " " + ServiceName
+		return agentServiceScript("docker service update --image " + image + ` "$A"`)
 	case "standalone":
 		if p.Endpoint == "" {
 			return "" // a recreated container with no address to dial would never connect
@@ -317,7 +317,7 @@ func ManualUpdateCommand(envType, image string, p InstallParams) string {
 func HostRouteMountCommand(envType string, p InstallParams) string {
 	switch envType {
 	case "swarm":
-		return " docker service update --mount-add type=bind,src=" + hostRouteSrc + ",dst=" + hostRouteDst + ",ro " + ServiceName
+		return agentServiceScript("docker service update --mount-add type=bind,src=" + hostRouteSrc + ",dst=" + hostRouteDst + `,ro "$A"`)
 	case "standalone":
 		return ManualUpdateCommand("standalone", AgentImage(p.ServerVersion), p)
 	}
