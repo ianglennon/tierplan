@@ -158,6 +158,13 @@ function confirmOf(dialog: HTMLElement, name: string): HTMLButtonElement {
 }
 
 describe("turning ingress on", () => {
+  it("is wide enough for the virtual IP review: up to sm:max-w-xl, and the screen width less 2rem on a phone", async () => {
+    const dialog = await open("Turn on ingress", "Turn on ingress?");
+    expect(dialog.className).toContain("sm:max-w-xl");
+    expect(dialog.className).toContain("max-w-[calc(100%-2rem)]");
+    expect(dialog.className).not.toContain("sm:max-w-sm");
+  });
+
   it("shows Off, checks first, posts nothing before the confirm, follows the job and ends with the card On", async () => {
     let release: (answer: Response) => void = () => {};
     previewAnswer = () =>
