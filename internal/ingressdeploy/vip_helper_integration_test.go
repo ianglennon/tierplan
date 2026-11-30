@@ -29,6 +29,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/ingressrender/traefiktest"
 	"github.com/ianglennon/tierplan/proto/ingressbundle"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The helper and image regression of the virtual IP (D-29, plan 26-25): the S3 spike's cases, run through the
@@ -99,9 +100,7 @@ func vhHostClient(t testing.TB) *client.Client {
 func newVIPHelperRig(t *testing.T) *vipHelperRig {
 	t.Helper()
 	host := vhHostClient(t)
-	ictx, icancel := context.WithTimeout(context.Background(), time.Minute)
-	defer icancel()
-	if _, err := host.ImageInspect(ictx, vhImage); err != nil {
+	if _, err := host.ImageInspect(testsupport.Context(t), vhImage); err != nil {
 		t.Skipf("the keepalived image %s is not on this machine's engine (%v): run `make keepalived-image` first", vhImage, err)
 	}
 	sw := dockertest.StartSwarm(t, dockertest.EngineFromEnv(), 1, 2)
@@ -114,7 +113,7 @@ func newVIPHelperRig(t *testing.T) *vipHelperRig {
 		}
 	})
 
-	nres, err := host.NetworkInspect(ictx, sw.Network, client.NetworkInspectOptions{})
+	nres, err := host.NetworkInspect(testsupport.Context(t), sw.Network, client.NetworkInspectOptions{})
 	if err != nil {
 		t.Fatalf("inspect the nodes' network %s: %v", sw.Network, err)
 	}
@@ -845,23 +844,21 @@ func randBytes(t testing.TB, n int) []byte {
 // node at a time, the old task first, ten seconds apart) and waits until every node runs a task of the new generation.
 func (r *vipHelperRig) forceUpdate(svc *vhService) {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	cur, err := r.mgr.ServiceInspect(ctx, svc.id, client.ServiceInspectOptions{})
+	cur, err := r.mgr.ServiceInspect(testsupport.Context(r.t), svc.id, client.ServiceInspectOptions{})
 	if err != nil {
 		r.t.Fatalf("inspect %s: %v", svc.name, err)
 	}
 	spec := cur.Service.Spec
 	spec.TaskTemplate.ForceUpdate++
 	want := spec.TaskTemplate.ForceUpdate
-	if _, err := r.mgr.ServiceUpdate(ctx, svc.id, client.ServiceUpdateOptions{Version: cur.Service.Version, Spec: spec}); err != nil {
+	if _, err := r.mgr.ServiceUpdate(testsupport.Context(r.t), svc.id, client.ServiceUpdateOptions{Version: cur.Service.Version, Spec: spec}); err != nil {
 		r.t.Fatalf("update %s: %v", svc.name, err)
 	}
 	// The status of the update before still says completed for a moment, so the new generation is what is awaited first.
 	dockertest.Wait(r.t, vhSettle, "every node to run a task of generation "+strconv.FormatUint(want, 10), func() (bool, string) {
 		filters := make(client.Filters)
 		filters.Add("service", svc.id)
-		res, err := r.mgr.TaskList(ctx, client.TaskListOptions{Filters: filters})
+		res, err := r.mgr.TaskList(testsupport.Context(r.t), client.TaskListOptions{Filters: filters})
 		if err != nil {
 			return false, err.Error()
 		}
