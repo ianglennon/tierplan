@@ -4,6 +4,9 @@
 package scantest
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,5 +67,45 @@ func TestFixtureDBShelfLife(t *testing.T) {
 	}
 	if err := CheckShelfLife(meta, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWriteScannerCacheModes(t *testing.T) {
+	// t.TempDir is 0700 itself, so the root of the cache must be widened too.
+	dir := t.TempDir()
+	if err := WriteScannerCache(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"", "db", "java-db"} {
+		info, err := os.Stat(filepath.Join(dir, d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); !info.IsDir() || got != 0o755 {
+			t.Errorf("%q: dir=%v mode %o, want a directory with 0755", d, info.IsDir(), got)
+		}
+	}
+	if len(scannerCacheFiles) != 4 {
+		t.Fatalf("%d cache files, want 4", len(scannerCacheFiles))
+	}
+	for _, f := range scannerCacheFiles {
+		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.cache)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := scannerCache.ReadFile(f.embedded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s differs from the embedded %s", f.cache, f.embedded)
+		}
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.cache)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o644 {
+			t.Errorf("%s: mode %o, want 0644", f.cache, got)
+		}
 	}
 }

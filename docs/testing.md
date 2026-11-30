@@ -125,6 +125,20 @@ The marker needs a reason; an empty one fails. A good reason says why the budget
 
 **What it cannot see.** A context stored in a struct field; a slow call it does not know by name; a package-local helper that wraps a listed call (a test's own `loadAll(t)` that calls `LoadImage`); a shell command built by `fmt.Sprintf` or held in a variable. Review catches those, and a helper that is wrapped often is a reason to add the wrapper's name to the list.
 
+### Scan test fixtures
+
+Tests of the image scan feature never reach a registry, a scanner download or the network. `proto/scantest` (standard library only, imported by test files and test helper packages only) supplies the pieces:
+
+- **The fake scanner.** `scantest.Run` answers the way the real wrapper's Trivy call does (`image --input PATH`, or the tar on stdin) and writes the canned Trivy report for the image whose identity it reads from the tar's `manifest.json`. Call it in process with `scantest.Run`, or as a real subprocess: a test binary that needs one calls `scantest.MaybeRunFake()` first in `TestMain`, and `scantest.Command(args...)` then starts it.
+- **The fixture image.** `scantest.FixtureTar()` is a tiny Alpine 3.12 docker-archive, built the same byte for byte on every call; `scantest.FixtureIdentity()` is its identity key (the config digest) and `scantest.FixtureCVE` the vulnerability the canned report lists for zlib.
+- **The fixture DB and the Java stub.** `scantest.WriteScannerCache(dir)` writes a trimmed Trivy vulnerability DB and an empty Java DB stub into `dir` in Trivy's cache layout (`db/trivy.db`, `db/metadata.json`, `java-db/trivy-java.db`, `java-db/metadata.json`), for a test that runs the real scanner with `--cache-dir dir --skip-db-update --skip-java-db-update --offline-scan`. It sets directories to 0755 and files to 0644 itself, so the process umask cannot narrow them: the production scan profile runs the scanner as uid 65532, which must be able to read what a root or developer test process wrote. A scanner that only works as root would hide a real failure.
+
+**Regenerating the DB.** Run `scripts/scan-fixture-db.sh` by hand when the shelf-life guard fails, or when the Trivy pin moves (`scantest.TrivyVersion`, `scantest.TrivyImage`). It needs the network, rebuilds `proto/scantest/testdata/trivy-db`, `java-db` and `fixture-db.provenance.json`, and checks the result against the real scanner; `--verify` repeats that check offline. CI never runs it: CI scans offline with the committed files. Commit the regenerated files with the change that needed them.
+
+**The shelf-life rule.** Trivy itself applies no age rule offline: with `--skip-db-update` it checks only that the DB's schema `Version` equals its own (2 for the pinned Trivy), so an old DB still scans. The age limit is the project's, a maximum of 365 days since the DB's `UpdatedAt`, to keep the fixture's record format close to current Trivy output. `TestFixtureDBShelfLife` fails 60 days before that, and at once when the schema version differs from `scantest.TrivyDBSchemaVersion`. Its message names `scripts/scan-fixture-db.sh` and the date the fixture ages out.
+
+**Staleness tests inject a clock.** The rule is the pure function `scantest.CheckShelfLife(meta, now)`, tested on both sides of the deadline with a fixed `now` and a fixed `DBMetadata`. No test reads the fixture's real age to decide its behaviour; only `TestFixtureDBShelfLife` reads the real clock, because that is its job. A new test that needs an old or a new DB builds a `DBMetadata` and passes the time it wants.
+
 ## Tests run over verified TLS
 
 TierPlan serves HTTPS only, so no suite talks plain HTTP to it, and none turns certificate verification off:

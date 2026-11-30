@@ -7,6 +7,8 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -81,6 +83,47 @@ func CheckShelfLife(m DBMetadata, now time.Time) error {
 		return fmt.Errorf("the fixture DB (built %s) ages out %s and the guard fails %d days ahead of that, since %s; run %s",
 			m.UpdatedAt.Format(time.DateOnly), agesOut.Format(time.DateOnly), int(ShelfLifeLead/(24*time.Hour)),
 			deadline.Format(time.DateOnly), RegenerateCommand)
+	}
+	return nil
+}
+
+// scannerCacheFiles maps each embedded file to its place in Trivy's cache layout.
+var scannerCacheFiles = []struct{ embedded, cache string }{
+	{"testdata/trivy-db/trivy.db", "db/trivy.db"},
+	{"testdata/trivy-db/metadata.json", "db/metadata.json"},
+	{"testdata/java-db/trivy-java.db", "java-db/trivy-java.db"},
+	{"testdata/java-db/metadata.json", "java-db/metadata.json"},
+}
+
+// WriteScannerCache writes the fixture vulnerability DB and the empty Java DB stub into
+// dir in the layout Trivy reads with --cache-dir dir: db/trivy.db, db/metadata.json,
+// java-db/trivy-java.db and java-db/metadata.json. It sets dir and every directory under it to 0755 and
+// every file to 0644 after creating it, so the process umask cannot narrow them and the
+// non-root scanner (uid 65532) of the production profile can read them.
+func WriteScannerCache(dir string) error {
+	// dir itself too: t.TempDir is 0700, and the scanner must traverse it.
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // G302: the scanner runs as another uid and must traverse the directory
+		return fmt.Errorf("scantest: chmod %s: %w", dir, err)
+	}
+	for _, f := range scannerCacheFiles {
+		b, err := scannerCache.ReadFile(f.embedded)
+		if err != nil {
+			return fmt.Errorf("scantest: read embedded %s: %w", f.embedded, err)
+		}
+		target := filepath.Join(dir, filepath.FromSlash(f.cache))
+		sub := filepath.Dir(target)
+		if err := os.MkdirAll(sub, 0o755); err != nil { //nolint:gosec // G301: the scanner runs as another uid and must read the directory
+			return fmt.Errorf("scantest: create %s: %w", sub, err)
+		}
+		if err := os.Chmod(sub, 0o755); err != nil { //nolint:gosec // G302: as above
+			return fmt.Errorf("scantest: chmod %s: %w", sub, err)
+		}
+		if err := os.WriteFile(target, b, 0o644); err != nil { //nolint:gosec // G306: the scanner runs as another uid and must read the file
+			return fmt.Errorf("scantest: write %s: %w", target, err)
+		}
+		if err := os.Chmod(target, 0o644); err != nil { //nolint:gosec // G302: as above
+			return fmt.Errorf("scantest: chmod %s: %w", target, err)
+		}
 	}
 	return nil
 }
