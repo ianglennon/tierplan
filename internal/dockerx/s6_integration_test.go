@@ -15,6 +15,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The two environment strings spike S6 (D-01) puts in a global service's spec. Phase 24's deployer writes the same
@@ -36,12 +37,11 @@ func TestS6NodeIDTemplateExpandsOnEachNode(t *testing.T) {
 	manager := sw.Managers[0]
 	cli := manager.Client(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 
 	grace := time.Second
 	const name = "s6-node-id"
-	created, err := cli.ServiceCreate(ctx, client.ServiceCreateOptions{Spec: swarm.ServiceSpec{
+	created, err := cli.ServiceCreate(step(), client.ServiceCreateOptions{Spec: swarm.ServiceSpec{
 		Annotations: swarm.Annotations{Name: name},
 		TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{
 			Image:   dockertest.ServiceTestImage,
@@ -66,13 +66,13 @@ func TestS6NodeIDTemplateExpandsOnEachNode(t *testing.T) {
 	}
 	var seen []observed
 	for _, n := range nodes {
-		info, err := n.Info(ctx, t)
+		info, err := n.Info(step(), t)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var ctr string
 		dockertest.Wait(t, 3*time.Minute, "the task container of "+name+" on "+n.Hostname, func() (bool, string) {
-			out, err := n.Exec(ctx, "docker", "ps", "-q", "--filter", "label=com.docker.swarm.service.name="+name)
+			out, err := n.Exec(step(), "docker", "ps", "-q", "--filter", "label=com.docker.swarm.service.name="+name)
 			if err != nil {
 				return false, err.Error()
 			}
@@ -83,11 +83,11 @@ func TestS6NodeIDTemplateExpandsOnEachNode(t *testing.T) {
 			ctr = ids[0]
 			return true, ""
 		})
-		gotID, err := n.Exec(ctx, "docker", "exec", ctr, "printenv", "TIERPLAN_INGRESS_NODE_ID")
+		gotID, err := n.Exec(step(), "docker", "exec", ctr, "printenv", "TIERPLAN_INGRESS_NODE_ID")
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotName, err := n.Exec(ctx, "docker", "exec", ctr, "printenv", "TIERPLAN_INGRESS_NODE_NAME")
+		gotName, err := n.Exec(step(), "docker", "exec", ctr, "printenv", "TIERPLAN_INGRESS_NODE_NAME")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +110,7 @@ func TestS6NodeIDTemplateExpandsOnEachNode(t *testing.T) {
 	}
 
 	// A2: the spec keeps the template, the task container holds the expansion.
-	res, err := cli.ServiceInspect(ctx, created.ID, client.ServiceInspectOptions{})
+	res, err := cli.ServiceInspect(step(), created.ID, client.ServiceInspectOptions{})
 	if err != nil {
 		t.Fatalf("inspect %s: %v", name, err)
 	}
