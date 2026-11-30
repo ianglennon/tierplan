@@ -858,6 +858,7 @@ if ! sort -t: -k2,2 -k3,3n -c "${scratch}/bc-run1.out" 2>/dev/null; then
   echo "SCRIPT TEST FAIL: boundedctx-ordering (findings are not sorted by file then line)"
   failures=$((failures + 1))
 fi
+expect pass "boundedctx-check-repository" scripts/boundedctx-check.sh
 
 # IN-01 (06.1-48): in default mode a tracked test file deleted from the working tree is skipped
 # by poll-check, quarantine-check and wallclock-check, and an explicit missing file still fails.

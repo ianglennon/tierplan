@@ -21,7 +21,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -136,6 +136,30 @@ STRESS_SHARD ?= api
 STRESS_BUDGET := 330m
 test-stress:
 	@GOTESTSUM='$(GOTESTSUM)' TEST_RESULTS=$(TEST_RESULTS) TEST_BUDGET=$(STRESS_BUDGET) scripts/stress.sh $(STRESS_SHARD)
+
+# Repeats chosen integration or swarm tests under load (D-05, D-05a). make test-stress
+# passes no build tags, so it never runs these tests; this target does, and only the ones
+# named. RECHECK_RUN is a go test -run pattern and RECHECK_PKGS the packages, both
+# required. It runs the test binary beside RECHECK_LOAD CPU busy loops (scripts/with-load.sh),
+# shuffled and with -race. It is run by hand on an idle CI runner, one runner at a time,
+# and is not part of any CI job (scripts/timeouts-check.sh does not count it).
+# make reads a $ in a value as a variable, so a pattern with a $ before a / (a subtest
+# pattern such as '^TestSwarmShared$/^Janitor$') must reach the recipe through the
+# environment, not the command line: RECHECK_RUN='^TestSwarmShared$/^Janitor$' make test-recheck ...
+# The recipe hands the value to go test through the shell, unchanged.
+# Example: RECHECK_RUN='^TestS3NoPreempt$' make test-recheck RECHECK_PKGS=./internal/dockerx/
+RECHECK_TAGS ?= integration
+RECHECK_COUNT ?= 10
+RECHECK_RUN ?=
+RECHECK_PKGS ?=
+RECHECK_TIMEOUT ?= 180m
+RECHECK_LOAD ?= 2
+test-recheck:
+	@if [ -z "$$RECHECK_RUN" ] || [ -z '$(RECHECK_PKGS)' ]; then \
+	  echo "usage: make test-recheck RECHECK_RUN='<go test -run pattern>' RECHECK_PKGS='<packages>' [RECHECK_TAGS=integration] [RECHECK_COUNT=10] [RECHECK_TIMEOUT=180m] [RECHECK_LOAD=2]" >&2; \
+	  echo "test-recheck: RECHECK_RUN and RECHECK_PKGS are both required" >&2; exit 2; \
+	fi
+	scripts/with-load.sh $(RECHECK_LOAD) -- go test -tags=$(RECHECK_TAGS) -race -count=$(RECHECK_COUNT) -shuffle=on -timeout $(RECHECK_TIMEOUT) -v -run "$$RECHECK_RUN" $(RECHECK_PKGS)
 
 # Takes the fixed-name e2e stack (project tierplan-e2e, subnet 172.30.0.0/24, ports
 # 8443 and 8444, two privileged dind containers) down with its volumes and any
@@ -327,6 +351,7 @@ lint:
 	scripts/poll-check.sh
 	scripts/quarantine-check.sh
 	scripts/wallclock-check.sh
+	scripts/boundedctx-check.sh
 	pnpm -C web exec biome ci .
 	pnpm -C web exec tsc --noEmit
 
