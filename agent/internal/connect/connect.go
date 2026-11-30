@@ -712,9 +712,11 @@ const takenBackLog = "TierPlan did not accept the enrolment with the join token 
 // agent's: it will pass, so the agent retries instead of ending. A node the server
 // has not seen in a node list yet (node_not_in_swarm) is such a lag: the server reads
 // the list again within about a minute, and a node that just joined the swarm is
-// accepted at the retry after that.
+// accepted at the retry after that. A host name the server cannot accept
+// (hostname_mismatch) passes once the host is renamed or the list is read again.
 func transient(code string) bool {
-	return code == wire.RefuseRateLimited || code == wire.RefuseInternal || code == wire.RefuseNodeNotInSwarm
+	return code == wire.RefuseRateLimited || code == wire.RefuseInternal || code == wire.RefuseNodeNotInSwarm ||
+		code == wire.RefuseHostnameMismatch
 }
 
 // waitsAtMax reports whether a refusal is one the agent can do nothing about but
@@ -756,6 +758,9 @@ func (r *runner) hint(code string) string {
 	case wire.RefuseNodeNotInSwarm:
 		return "this node is not in the swarm's node list as TierPlan last read it; a node that just joined enrols by itself within about a minute; " +
 			"a node that was removed from the swarm must join it again, or remove the agent from the host"
+	case wire.RefuseHostnameMismatch:
+		return "the host name Docker reports for this host is not a valid DNS name (letters, digits and hyphens, labels of at most 63 characters, RFC 1123, no underscores or spaces), " +
+			"or on a swarm it is not the host name the swarm lists for this node; rename the host and restart Docker, or wait about a minute if the host was just renamed; this agent keeps trying"
 	case wire.ReasonCertExpired:
 		return "the agent's certificate expired; start the agent with a join token (TIERPLAN_AGENT_JOIN_TOKEN_FILE or TIERPLAN_AGENT_JOIN_TOKEN) to enrol again"
 	case wire.ReasonAuthRejected:
