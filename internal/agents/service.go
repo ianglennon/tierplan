@@ -172,8 +172,10 @@ type LiveSessions interface {
 	Live(agentID string) bool
 }
 
-// NodeLists says which nodes a swarm environment's managers last listed. envs.Clusters is one.
-type NodeLists interface {
+// NodeIDLists says which node IDs a swarm environment's managers last listed. It is what the
+// node check shared with the ingress enrolment needs (CheckSwarmNode): the ingress enrolment
+// checks the node ID only and holds this narrower interface.
+type NodeIDLists interface {
 	// SwarmNodeIDs is the node IDs of the swarm of envID in the node list last read, and
 	// when it was read. ok is false when no list is held, the quorum is lost, or the list
 	// does not name the manager that answered it: the rule the reaper applies to a list
@@ -182,6 +184,17 @@ type NodeLists interface {
 	// RefreshSwarmNodeIDs is SwarmNodeIDs after one more read of the swarm's cluster, made
 	// only when the last attempt is at least minAge old and no read is running; ctx bounds it.
 	RefreshSwarmNodeIDs(ctx context.Context, envID string, minAge time.Duration) (ids []string, fetchedAt time.Time, ok bool)
+}
+
+// NodeLists says which nodes a swarm environment's managers last listed, and under which host
+// names. envs.Clusters is one. The agent enrolment holds it, to compare an agent's host name
+// with the node's (D-06).
+type NodeLists interface {
+	NodeIDLists
+	// SwarmNodeHostnames is the host name (Description.Hostname) of each node of the swarm of
+	// envID in the node list last read, by node ID, and when it was read. It does no I/O. ok
+	// follows the rule of SwarmNodeIDs: a list that is not believed gives ok false.
+	SwarmNodeHostnames(envID string) (hosts map[string]string, fetchedAt time.Time, ok bool)
 }
 
 // nodeNotInSwarmRetryAfter is how long an agent that does not know node_not_in_swarm is
@@ -280,8 +293,9 @@ func (s *Service) WithNodeLists(n NodeLists) *Service {
 // holds the node is listed. A fresh list that lacks it is refused node_not_in_swarm, or
 // rate_limited for an agent that does not know that code (nodeNotInSwarmRefusal): the node
 // the agent claims is not in the swarm, or joined since the list was read and enrols at a
-// retry. The check is on the node ID only; a hostname is as visible as a node ID, so
-// comparing it would prove nothing and would refuse a renamed host.
+// retry. This check is on the node ID only; Enrol then compares the host name with the
+// node's own (CheckSwarmNodeHostname, D-06) when the verdict is listed, and the ingress
+// enrolment still checks the node ID alone.
 //
 // A fresh list that lacks the node and is at least nodeListRefreshAfter old is read again
 // once before the refusal, so a node that joined since the last read is usually accepted at
@@ -620,6 +634,12 @@ func (s *Service) Enrol(ctx context.Context, req tunnel.EnrolRequest) (tunnel.En
 	verdict, err := s.checkSwarmNode(ctx, envID, req.Facts, req.AgentVersion)
 	if err != nil {
 		return tunnel.EnrolResult{}, err
+	}
+	// On a swarm whose list holds the node, the host name must be the one the swarm lists for it
+	// (D-06). With no fresh list only the format rule above applied, and a name several agents
+	// share is allowed.
+	if verdict == nodeListed && CheckSwarmNodeHostname(ctx, s.nodes, s.now, envID, req.Facts.Swarm.NodeID, cleanName(req.Facts.Hostname)) == HostnameDiffers {
+		return tunnel.EnrolResult{}, hostnameMismatchRefusal(req.AgentVersion, auditHostnameNotNode)
 	}
 	if err := tunnel.CheckClock(req.ClockOffset); err != nil {
 		return tunnel.EnrolResult{}, err

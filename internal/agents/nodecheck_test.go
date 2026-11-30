@@ -5,6 +5,7 @@ package agents_test
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -23,8 +24,10 @@ import (
 // nodeList is what a fake provider holds for one environment.
 type nodeList struct {
 	ids []string
-	at  time.Time
-	ok  bool
+	// hosts is the host name the list gives each node, by node ID.
+	hosts map[string]string
+	at    time.Time
+	ok    bool
 }
 
 // fakeNodeLists is a NodeLists with lists a test sets, and a count of the questions asked. A
@@ -75,16 +78,30 @@ func (f *fakeNodeLists) SwarmNodeIDs(envID string) ([]string, time.Time, bool) {
 	return l.ids, l.at, l.ok
 }
 
+// SwarmNodeHostnames is the host names of the list held, a copy, with the ok rule of SwarmNodeIDs.
+func (f *fakeNodeLists) SwarmNodeHostnames(envID string) (map[string]string, time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked++
+	l := f.lists[envID]
+	return maps.Clone(l.hosts), l.at, l.ok
+}
+
 func (f *fakeNodeLists) questions() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked
 }
 
-// freshList is a list read just now that holds the nodes of the swarm env of newSwarmEnv.
+// freshList is a list read just now that holds the nodes of the swarm env of newSwarmEnv, with
+// the host names newSwarmEnv enrols them under (an extra node node-wN-name is host wrk-N).
 func freshList(r *rig, name string, extra ...string) nodeList {
 	ids := append([]string{"node-m-" + name, "node-w1-" + name, "node-w2-" + name}, extra...)
-	return nodeList{ids: ids, at: r.clock, ok: true}
+	hosts := map[string]string{"node-m-" + name: "mgr-1", "node-w1-" + name: "wrk-1", "node-w2-" + name: "wrk-2"}
+	for _, id := range extra {
+		hosts[id] = "wrk-" + strings.TrimPrefix(strings.SplitN(id, "-", 3)[1], "w")
+	}
+	return nodeList{ids: ids, hosts: hosts, at: r.clock, ok: true}
 }
 
 // swarmWithProvider is a swarm of one manager and two workers, enrolled before any provider is
@@ -406,5 +423,34 @@ func TestNodeCheckTheHubTellsAnOlderAgentRateLimitedWithTheWait(t *testing.T) {
 	var reason string
 	if err := srv.Store.Read.QueryRow(`SELECT reason FROM audit_log WHERE action = 'agent.enrol_refused' ORDER BY seq DESC LIMIT 1`).Scan(&reason); err != nil || reason != wire.RefuseNodeNotInSwarm {
 		t.Fatalf("audit reason = %q, %v, want node_not_in_swarm", reason, err)
+	}
+}
+
+// On a swarm whose fresh list holds the agent's node, the host name the agent reports must be the
+// one the list gives that node, ASCII case-insensitively (D-06). Anything else is refused
+// hostname_mismatch, audited hostname_not_node, before anything is written.
+func TestEnrolRefusesAHostnameThatIsNotTheNodes(t *testing.T) {
+	r := newRig(t)
+	c := r.create(t, "prod")
+	p := &fakeNodeLists{}
+	p.set(c.EnvID, nodeList{ids: []string{"n1"}, hosts: map[string]string{"n1": "wrk-1"}, at: r.clock, ok: true})
+	r.svc.WithNodeLists(p)
+	agentsBefore := count(t, r.st, `SELECT COUNT(*) FROM agents WHERE env_id = ?`, c.EnvID)
+
+	_, err := r.enrolVersion(t, c.JoinToken, "0.3.0", worker("ENG:W1", "n1", "other"))
+	ref := refusal(t, err)
+	if ref.Code != wire.RefuseHostnameMismatch || ref.AuditReason != "hostname_not_node" {
+		t.Fatalf("refusal = %+v, want hostname_mismatch with the audit reason hostname_not_node", ref)
+	}
+	if strings.Contains(ref.Detail, "other") || strings.Contains(ref.Detail, "wrk-1") {
+		t.Errorf("the detail %q echoes a host name", ref.Detail)
+	}
+	if got := count(t, r.st, `SELECT COUNT(*) FROM agents WHERE env_id = ?`, c.EnvID); got != agentsBefore {
+		t.Errorf("agent rows = %d, want %d: a refused enrolment writes no row", got, agentsBefore)
+	}
+
+	m := r.enrolFacts(t, c, worker("ENG:W1", "n1", "WRK-1"))
+	if a := r.agentRow(t, m.id); a.status != "active" {
+		t.Fatalf("the agent that reports WRK-1 is %+v, want active", a)
 	}
 }

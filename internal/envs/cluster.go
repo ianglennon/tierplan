@@ -292,6 +292,24 @@ func (c *Clusters) SwarmNodeIDs(envID string) (ids []string, fetchedAt time.Time
 	return ids, st.FetchedAt, true
 }
 
+// SwarmNodeHostnames is the host name (Description.Hostname) of each swarm node in the node
+// list last read for envID, by node ID, and when that list was read. ok follows SwarmNodeIDs,
+// the same believability rule on the same cached state: false when no list is held, the quorum
+// is lost, or the list does not name the manager that answered it. It does no I/O and takes no
+// refresh lock. The map is the caller's own. The agents service compares an enrolling agent's
+// host name with it.
+func (c *Clusters) SwarmNodeHostnames(envID string) (hosts map[string]string, fetchedAt time.Time, ok bool) {
+	st, found := c.Cached(envID)
+	if !found || !st.Known() || !st.Read.ListsAnswerer(st.AnsweredBy) {
+		return nil, time.Time{}, false
+	}
+	hosts = make(map[string]string, len(st.Read.Nodes))
+	for _, n := range st.Read.Nodes {
+		hosts[n.ID] = n.Hostname
+	}
+	return hosts, st.FetchedAt, true
+}
+
 // NodeList is the swarm's node list as last read for envID, with each node's role, and when it
 // was read. It is believed under the one rule SwarmNodeIDs applies: ok is false when nothing was
 // read yet, the quorum is lost, or the list does not name the manager that answered it (which

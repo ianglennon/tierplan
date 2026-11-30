@@ -49,6 +49,12 @@ func (v *verdictLists) RefreshSwarmNodeIDs(ctx context.Context, envID string, mi
 	return v.SwarmNodeIDs(envID)
 }
 
+// SwarmNodeHostnames has no host names: these tests are about node IDs.
+func (v *verdictLists) SwarmNodeHostnames(envID string) (map[string]string, time.Time, bool) {
+	l := v.lists[envID]
+	return map[string]string{}, l.at, l.ok
+}
+
 var verdictNow = time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 
 func verdictClock() time.Time { return verdictNow }
