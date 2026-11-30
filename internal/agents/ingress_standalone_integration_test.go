@@ -53,7 +53,6 @@ var tokenFileHeader = regexp.MustCompile(`^-r--r--r--\s+(0/0|root/root|0\s+0)\s`
 // development image `make ingress-image` builds is pushed there as the tag a development server installs.
 func serveReleaseImage(t *testing.T, host *dockertest.Node) {
 	t.Helper()
-	ctx := testsupport.Context(t)
 	dockertest.LoadImage(t, "tierplan-ingress:dev", host)
 	dockertest.LoadImage(t, dockertest.RegistryImage, host)
 	image := ingressdeploy.ImageRepository + ":edge"
@@ -64,7 +63,7 @@ func serveReleaseImage(t *testing.T, host *dockertest.Node) {
 	for path, data := range map[string][]byte{
 		releaseDir + "/tls.crt": chain, releaseDir + "/tls.key": key, "/etc/docker/certs.d/" + releaseRegistry + "/ca.crt": ca.PEM(),
 	} {
-		if err := host.WriteFile(ctx, path, data); err != nil {
+		if err := host.WriteFile(testsupport.Context(t), path, data); err != nil {
 			t.Fatalf("write %s on the host: %v", path, err)
 		}
 	}
@@ -73,13 +72,13 @@ func serveReleaseImage(t *testing.T, host *dockertest.Node) {
 		"-v "+releaseDir+"/tls.crt:/certs/tls.crt:ro -v "+releaseDir+"/tls.key:/certs/tls.key:ro "+dockertest.RegistryImage)
 	ip := strings.TrimSpace(sh(t, host, "docker inspect -f '{{(index .NetworkSettings.Networks \"bridge\").IPAddress}}' "+releaseFixture))
 	dockertest.Wait(t, 90*time.Second, "the release registry fixture to listen on 443", func() (bool, string) {
-		out, err := host.Sh(ctx, "nc -z "+ip+" 443")
+		out, err := host.Sh(testsupport.Context(t), "nc -z "+ip+" 443")
 		return err == nil, strings.TrimSpace(out)
 	})
 	sh(t, host, "grep -v '"+releaseRegistry+"' /etc/hosts > /tmp/hosts.new; echo '"+ip+" "+releaseRegistry+"' >> /tmp/hosts.new; cat /tmp/hosts.new > /etc/hosts")
 	// The engine re-reads its hosts file on its own schedule, so the first push may still go to the old address.
 	dockertest.Wait(t, 2*time.Minute, "the engine to push the proxy image to the release registry fixture", func() (bool, string) {
-		out, err := host.Sh(ctx, "docker push "+image)
+		out, err := host.Sh(testsupport.Context(t), "docker push "+image)
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		return err == nil, strings.TrimSpace(lines[len(lines)-1])
 	})
