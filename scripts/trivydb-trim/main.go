@@ -175,7 +175,12 @@ func runTrim(args []string) error {
 
 // copyTrimmed copies the named package sub-buckets of the OS bucket, that
 // bucket's data-source entry and the vulnerability records of the IDs found
-// into dst, in key order inside one transaction.
+// into dst, in key order.
+//
+// Every bucket is written in its own transaction. bbolt spills the child
+// buckets a transaction touched in Go map order, so one transaction touching
+// two buckets lays their pages out in a random order and two runs on the same
+// source would differ. One bucket per transaction keeps the file byte-identical.
 func copyTrimmed(in, dst *bolt.DB, osBucket string, pkgs []string, prov *provenance) error {
 	return in.View(func(rtx *bolt.Tx) error {
 		srcOS := rtx.Bucket([]byte(osBucket))
@@ -187,65 +192,72 @@ func copyTrimmed(in, dst *bolt.DB, osBucket string, pkgs []string, prov *provena
 		if srcVuln == nil || srcDS == nil {
 			return fmt.Errorf("source DB lacks the %q or %q bucket", vulnerabilityBucket, dataSourceBucket)
 		}
-		return dst.Update(func(wtx *bolt.Tx) error {
-			dstOS, err := wtx.CreateBucket([]byte(osBucket))
-			if err != nil {
-				return err
+
+		ids := map[string]struct{}{}
+		for _, p := range pkgs {
+			sp := srcOS.Bucket([]byte(p))
+			if sp == nil {
+				return fmt.Errorf("bucket %q has no package %q", osBucket, p)
 			}
-			ids := map[string]struct{}{}
-			for _, p := range pkgs {
-				sp := srcOS.Bucket([]byte(p))
-				if sp == nil {
-					return fmt.Errorf("bucket %q has no package %q", osBucket, p)
+			err := dst.Update(func(wtx *bolt.Tx) error {
+				dstOS, err := wtx.CreateBucketIfNotExists([]byte(osBucket))
+				if err != nil {
+					return err
 				}
 				dp, err := dstOS.CreateBucket([]byte(p))
 				if err != nil {
 					return err
 				}
-				if err := copyBucket(dp, sp); err != nil {
-					return err
-				}
-				if err := sp.ForEach(func(k, v []byte) error {
-					if v != nil {
-						ids[string(k)] = struct{}{}
-					}
-					return nil
-				}); err != nil {
-					return err
-				}
-			}
-
-			dDS, err := wtx.CreateBucket([]byte(dataSourceBucket))
+				return copyBucket(dp, sp)
+			})
 			if err != nil {
 				return err
 			}
-			ds := srcDS.Get([]byte(osBucket))
-			if ds == nil {
-				return fmt.Errorf("source DB has no data-source entry for %q", osBucket)
-			}
-			if err := dDS.Put([]byte(osBucket), append([]byte(nil), ds...)); err != nil {
+			if err := sp.ForEach(func(k, v []byte) error {
+				if v != nil {
+					ids[string(k)] = struct{}{}
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
-			prov.DataSources = []json.RawMessage{append(json.RawMessage(nil), ds...)}
+		}
 
-			dVuln, err := wtx.CreateBucket([]byte(vulnerabilityBucket))
+		ds := srcDS.Get([]byte(osBucket))
+		if ds == nil {
+			return fmt.Errorf("source DB has no data-source entry for %q", osBucket)
+		}
+		err := dst.Update(func(wtx *bolt.Tx) error {
+			b, err := wtx.CreateBucket([]byte(dataSourceBucket))
 			if err != nil {
 				return err
 			}
-			sorted := make([]string, 0, len(ids))
-			for id := range ids {
-				sorted = append(sorted, id)
+			return b.Put([]byte(osBucket), append([]byte(nil), ds...))
+		})
+		if err != nil {
+			return err
+		}
+		prov.DataSources = []json.RawMessage{append(json.RawMessage(nil), ds...)}
+
+		sorted := make([]string, 0, len(ids))
+		for id := range ids {
+			sorted = append(sorted, id)
+		}
+		sort.Strings(sorted)
+		prov.VulnerabilityIDs = sorted
+		prov.MissingVulnRecords = []string{}
+		return dst.Update(func(wtx *bolt.Tx) error {
+			b, err := wtx.CreateBucket([]byte(vulnerabilityBucket))
+			if err != nil {
+				return err
 			}
-			sort.Strings(sorted)
-			prov.VulnerabilityIDs = sorted
-			prov.MissingVulnRecords = []string{}
 			for _, id := range sorted {
 				rec := srcVuln.Get([]byte(id))
 				if rec == nil {
 					prov.MissingVulnRecords = append(prov.MissingVulnRecords, id)
 					continue
 				}
-				if err := dVuln.Put([]byte(id), append([]byte(nil), rec...)); err != nil {
+				if err := b.Put([]byte(id), append([]byte(nil), rec...)); err != nil {
 					return err
 				}
 			}
