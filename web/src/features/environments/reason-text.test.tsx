@@ -34,6 +34,7 @@ const ENROLMENT = [
   "host_mismatch",
   "host_already_connected",
   "node_not_in_swarm",
+  "hostname_mismatch",
 ];
 const EXTRA = ["cert_expiring", "address_space_full", "folded_node_gone"];
 // Said when an agent holds a certificate the environment issued but is not in the
@@ -222,6 +223,20 @@ describe("ReasonText", () => {
     expect(container.textContent).not.toContain("{{");
   });
 
+  it("says what hostname_mismatch is, with or without the node", () => {
+    const { rerender, container } = render(
+      <ReasonText code="hostname_mismatch" params={{ node: "wrk_2" }} />,
+    );
+    expect(container.textContent).toContain("wrk_2 reported a host name TierPlan can't accept.");
+    expect(container.textContent).toContain("letters, digits and hyphens");
+    expect(container.textContent).toContain("labels of at most 63 characters");
+    rerender(<ReasonText code="hostname_mismatch" />);
+    expect(container.textContent).toContain(
+      "This host reported a host name TierPlan can't accept.",
+    );
+    expect(container.textContent).not.toContain("{{");
+  });
+
   it("names the cloned VM in the hint of host_already_connected", () => {
     const { container } = render(
       <ReasonText code="host_already_connected" params={{ node: "edge-1" }} />,
@@ -322,7 +337,7 @@ describe("ReasonText", () => {
       });
     }
 
-    it("covers 15 D-40 codes and the five enrolment refusals", () => {
+    it("covers 15 D-40 codes and the six enrolment refusals", () => {
       expect(D40).toHaveLength(15);
       expect(ENROLMENT).toEqual([
         "duplicate_environment",
@@ -330,6 +345,7 @@ describe("ReasonText", () => {
         "host_mismatch",
         "host_already_connected",
         "node_not_in_swarm",
+        "hostname_mismatch",
       ]);
     });
   });
