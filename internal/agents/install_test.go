@@ -418,9 +418,10 @@ func TestInstallCommandRotationSwapsTheSecretInPlace(t *testing.T) {
 		t.Fatalf("SecretName = %q, want tierplan-agent-token-g2-%s", in.SecretName, goldenTag)
 	}
 	for _, want := range []string{
-		`OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' tierplan-agent)`,
+		`OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' "$A")`,
+		"docker service ls -q --filter label=tierplan.agent=true",
 		"docker secret create tierplan-agent-token-g2-" + goldenTag + " -",
-		`docker service update --secret-rm "$OLD" --secret-add source=tierplan-agent-token-g2-` + goldenTag + `,target=tierplan-agent-token,mode=0400 tierplan-agent`,
+		`docker service update --secret-rm "$OLD" --secret-add source=tierplan-agent-token-g2-` + goldenTag + `,target=tierplan-agent-token,mode=0400 "$A"`,
 		`docker secret rm "$OLD"`,
 	} {
 		if !strings.Contains(in.SwarmRotateCommand, want) {
@@ -808,5 +809,100 @@ func TestInstallCarriesNoAllowInsecureLine(t *testing.T) {
 	}
 	if strings.Contains(standalone, p.Token) {
 		t.Error("a manual update command carries the join token")
+	}
+}
+
+// agentLookupCase is one answer the swarm gives to the lookup every label-resolving command starts
+// with (D-10): the IDs the label list returns, whether a service is named tierplan-agent, and the
+// service the command must then act on ("" when it must refuse and change nothing).
+type agentLookupCase struct {
+	name     string
+	ls       string
+	named    bool
+	target   string
+	refusal  string
+	lookupOK bool
+}
+
+var agentLookupCases = []agentLookupCase{
+	{name: "one label match under a stack name", ls: "abc123", target: "abc123"},
+	{name: "the label wins over the name", ls: "abc123", named: true, target: "abc123"},
+	{name: "no label match, the name exists", named: true, target: "tierplan-agent"},
+	{name: "no label match and no name", refusal: "no agent service found"},
+	{name: "two label matches", ls: "abc123 def456", refusal: "more than one service"},
+	{name: "two label matches, listed the other way", ls: "def456 abc123", named: true, refusal: "more than one service"},
+}
+
+func (tc agentLookupCase) env(extra ...string) []string {
+	env := append([]string{"STUB_LS=" + tc.ls, "STUB_SECRETS=old-secret"}, extra...)
+	if tc.named {
+		env = append(env, "STUB_NAMED=1")
+	}
+	return env
+}
+
+// normalized drops the padding the stub's secret answer leaves, so a call compares by its words.
+func normalized(calls []string) string {
+	out := make([]string, len(calls))
+	for i, c := range calls {
+		out[i] = strings.Join(strings.Fields(c), " ")
+	}
+	return strings.Join(out, "\n")
+}
+
+// checkRefusal asserts a command that found zero or several agent services said so on stderr (the
+// stub run merges it with stdout), ended non-zero and ran nothing that changes the swarm.
+func checkRefusal(t *testing.T, tc agentLookupCase, out string, failed bool, calls []string) {
+	t.Helper()
+	if !failed {
+		t.Errorf("the command ended with status zero, want a refusal; output:\n%s", out)
+	}
+	if !strings.Contains(out, tc.refusal) || !strings.Contains(out, "nothing was changed") {
+		t.Errorf("output %q, want %q and a note that nothing was changed", out, tc.refusal)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "secret ") || strings.HasPrefix(c, "service update") || strings.HasPrefix(c, "service inspect -f") {
+			t.Errorf("the refusal still ran %q", c)
+		}
+	}
+}
+
+// The rotate command is real shell: it finds the agent service by its label, so a stack-deployed
+// <stack>_tierplan-agent is rotated; the name is the fallback; none or several matches change
+// nothing, whatever order the services are listed in.
+func TestSwarmRotateCommandResolvesTheAgentServiceByLabel(t *testing.T) {
+	p := goldenParams()
+	p.Generation = 2
+	in := mustBuild(t, p)
+	const ls = "service ls -q --filter label=tierplan.agent=true"
+	const inspectName = "service inspect tierplan-agent"
+	const readSecret = "service inspect -f {{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}} "
+	flag := "source=" + in.SecretName + ",target=tierplan-agent-token,mode=0400"
+
+	for _, tc := range agentLookupCases {
+		for _, shell := range shells(t) {
+			t.Run(tc.name+"/"+filepath.Base(shell), func(t *testing.T) {
+				out, failed, calls := runWithStub(t, shell, in.SwarmRotateCommand, tc.env()...)
+				if tc.target == "" {
+					checkRefusal(t, tc, out, failed, calls)
+					return
+				}
+				if failed {
+					t.Fatalf("the command failed; output:\n%s", out)
+				}
+				want := []string{ls}
+				if tc.ls == "" {
+					want = append(want, inspectName)
+				}
+				want = append(want,
+					readSecret+tc.target,
+					"secret create "+in.SecretName+" -",
+					"service update --secret-rm old-secret --secret-add "+flag+" "+tc.target,
+					"secret rm old-secret")
+				if got := normalized(calls); got != strings.Join(want, "\n") {
+					t.Errorf("docker calls =\n%s\nwant\n%s", got, strings.Join(want, "\n"))
+				}
+			})
+		}
 	}
 }
