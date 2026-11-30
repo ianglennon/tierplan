@@ -4,11 +4,16 @@
 package agents_test
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -153,5 +158,185 @@ func TestHelloNodeRaceRevokesOnce(t *testing.T) {
 	}
 	if n := len(nodeChangedEntries(t, r, m.id)); n != 1 {
 		t.Fatalf("%d agent.auto_revoked entries, want 1", n)
+	}
+}
+
+// clearNodeID is a row enrolled before node IDs were stored: its swarm_node_id is NULL.
+func clearNodeID(t *testing.T, r *rig, agentID string) {
+	t.Helper()
+	if _, err := r.st.Write.Exec(`UPDATE agents SET swarm_node_id = NULL WHERE id = ?`, agentID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// storedNodeID is the swarm_node_id of the row, "" when NULL.
+func storedNodeID(t *testing.T, r *rig, agentID string) string {
+	t.Helper()
+	var id sql.NullString
+	if err := r.st.Read.QueryRow(`SELECT swarm_node_id FROM agents WHERE id = ?`, agentID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id.String
+}
+
+// listing makes the node list the environment's managers last read hold ids, read just now.
+func listing(r *rig, envID string, ids ...string) {
+	p := &fakeNodeLists{}
+	p.set(envID, nodeList{ids: ids, at: r.clock, ok: true})
+	r.svc.WithNodeLists(p)
+}
+
+func swarmFacts(state, node string) wire.Facts {
+	return wire.Facts{
+		EngineID: "ENG:W1", Hostname: "wrk-1", EngineReachable: true,
+		Swarm: &wire.SwarmFacts{State: state, NodeID: node, ManagerIDs: []string{"mgr-node"}},
+	}
+}
+
+func TestHelloBackfillsAnEmptyNodeIDOnAListedNode(t *testing.T) {
+	r, m, _, envID := nodeRig(t)
+	clearNodeID(t, r, m.id)
+	listing(r, envID, "n1")
+
+	if _, err := r.helloWith(m, swarmFacts("active", "n1")); err != nil {
+		t.Fatalf("Hello: %v", err)
+	}
+	if got := storedNodeID(t, r, m.id); got != "n1" {
+		t.Fatalf("stored node = %q, want n1", got)
+	}
+	_, err := r.helloWith(m, swarmFacts("active", "n2"))
+	if re := refusal(t, err); re.Code != wire.ReasonRevoked {
+		t.Fatalf("a hello of another node after the backfill: %+v, want revoked", re)
+	}
+	if a := r.agentRow(t, m.id); a.reason != "node_changed" {
+		t.Fatalf("row = %+v, want node_changed", a)
+	}
+}
+
+func TestHelloLeavesAnEmptyNodeIDWhenUnlisted(t *testing.T) {
+	for name, setup := range map[string]func(r *rig, envID string){
+		"no list at all":          func(r *rig, envID string) {},
+		"a list without the node": func(r *rig, envID string) { listing(r, envID, "n9") },
+		"a list that is too old to use": func(r *rig, envID string) {
+			p := &fakeNodeLists{}
+			p.set(envID, nodeList{ids: []string{"n1"}, at: r.clock.Add(-time.Hour), ok: true})
+			r.svc.WithNodeLists(p)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, m, _, envID := nodeRig(t)
+			clearNodeID(t, r, m.id)
+			setup(r, envID)
+
+			if _, err := r.helloWith(m, swarmFacts("active", "n1")); err != nil {
+				t.Fatalf("Hello: %v", err)
+			}
+			if got := storedNodeID(t, r, m.id); got != "" {
+				t.Fatalf("stored node = %q, want it left empty", got)
+			}
+			if a := r.agentRow(t, m.id); a.status != "active" {
+				t.Fatalf("row = %+v, want active", a)
+			}
+		})
+	}
+}
+
+func TestHelloBackfillIsIdempotent(t *testing.T) {
+	r, m, _, envID := nodeRig(t)
+	clearNodeID(t, r, m.id)
+	listing(r, envID, "n1")
+
+	for i := range 2 {
+		if _, err := r.helloWith(m, swarmFacts("active", "n1")); err != nil {
+			t.Fatalf("hello %d: %v", i, err)
+		}
+	}
+	if got := storedNodeID(t, r, m.id); got != "n1" {
+		t.Fatalf("stored node = %q, want n1", got)
+	}
+	// The column is filled, so the query changes no row, whatever ID it is given.
+	changed, err := r.st.Q.BackfillAgentSwarmNodeID(r.ctx, sqlc.BackfillAgentSwarmNodeIDParams{
+		SwarmNodeID: sql.NullString{String: "n2", Valid: true}, ID: m.id,
+	})
+	if err != nil || changed != 0 {
+		t.Fatalf("a third backfill changed %d rows (%v), want 0", changed, err)
+	}
+	if got := storedNodeID(t, r, m.id); got != "n1" {
+		t.Fatalf("stored node = %q after the third backfill, want n1", got)
+	}
+}
+
+func TestHelloSkips(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		standalone bool // the row is a standalone row
+		noStored   bool // the row has no stored node ID
+		facts      wire.Facts
+	}{
+		{name: "a standalone row with swarm facts", standalone: true, facts: swarmFacts("active", "n2")},
+		{name: "a standalone row with no swarm", standalone: true, facts: standalone("ENG:W1", "wrk-1")},
+		{name: "an engine that did not answer", facts: wire.Facts{}},
+		{name: "pending with another node", facts: swarmFacts("pending", "n2")},
+		{name: "locked with no node", facts: swarmFacts("locked", "")},
+		{name: "error with another node", facts: swarmFacts("error", "n2")},
+		{name: "a state that is not known", facts: swarmFacts("quantum", "n2")},
+		{name: "no stored node and no swarm", noStored: true, facts: standalone("ENG:W1", "wrk-1")},
+		{name: "no stored node and another node reported", noStored: true, facts: swarmFacts("active", "n2")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			c := r.create(t, "prod")
+			enrolled := worker("ENG:W1", "n1", "wrk-1")
+			if tc.standalone {
+				enrolled = standalone("ENG:W1", "wrk-1")
+			}
+			m := r.enrolFacts(t, c, enrolled)
+			if tc.noStored {
+				clearNodeID(t, r, m.id)
+			}
+
+			if _, err := r.helloWith(m, tc.facts); err != nil {
+				t.Fatalf("Hello: %v", err)
+			}
+			if a := r.agentRow(t, m.id); a.status != "active" {
+				t.Fatalf("row = %+v, want active", a)
+			}
+			if n := len(nodeChangedEntries(t, r, m.id)); n != 0 {
+				t.Fatalf("%d agent.auto_revoked entries, want none", n)
+			}
+		})
+	}
+}
+
+func TestHelloChecksTheHelloAfterATransitionalOne(t *testing.T) {
+	r, m, _, _ := nodeRig(t)
+
+	if _, err := r.helloWith(m, swarmFacts("pending", "n2")); err != nil {
+		t.Fatalf("the pending hello: %v", err)
+	}
+	_, err := r.helloWith(m, swarmFacts("active", "n2"))
+	if re := refusal(t, err); re.Code != wire.ReasonRevoked {
+		t.Fatalf("the next, active hello: %+v, want revoked", re)
+	}
+	if a := r.agentRow(t, m.id); a.reason != "node_changed" {
+		t.Fatalf("row = %+v, want node_changed", a)
+	}
+}
+
+func TestHelloBadSignatureNeverRevokes(t *testing.T) {
+	r, m, _, _ := nodeRig(t)
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+
+	req := m.hello(m.cert, other)
+	req.Facts = worker("ENG:W1", "n2", "wrk-1")
+	_, err := r.svc.Hello(r.ctx, req)
+	if re := refusal(t, err); re.Code != wire.ReasonAuthRejected || re.AuditReason != "bad_signature" {
+		t.Fatalf("refusal = %+v, want auth_rejected for bad_signature", re)
+	}
+	if a := r.agentRow(t, m.id); a.status != "active" {
+		t.Fatalf("row = %+v, want active", a)
+	}
+	if n := len(nodeChangedEntries(t, r, m.id)); n != 0 {
+		t.Fatalf("%d agent.auto_revoked entries, want none", n)
 	}
 }

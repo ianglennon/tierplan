@@ -132,6 +132,26 @@ func (q *Queries) AgentEnvironmentExists(ctx context.Context, id string) (int64,
 	return count, err
 }
 
+const backfillAgentSwarmNodeID = `-- name: BackfillAgentSwarmNodeID :execrows
+UPDATE agents SET swarm_node_id = ? WHERE id = ? AND status = 'active' AND IFNULL(swarm_node_id, '') = ''
+`
+
+type BackfillAgentSwarmNodeIDParams struct {
+	SwarmNodeID sql.NullString
+	ID          string
+}
+
+// D-08: a swarm agent that has no stored node ID is bound to the one its hello reports, once a
+// fresh node list holds it. Only an empty column of an active row is filled, so a stored ID is
+// never overwritten and a second hello changes nothing.
+func (q *Queries) BackfillAgentSwarmNodeID(ctx context.Context, arg BackfillAgentSwarmNodeIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, backfillAgentSwarmNodeID, arg.SwarmNodeID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const bindEnvironmentCluster = `-- name: BindEnvironmentCluster :execrows
 UPDATE environments SET swarm_cluster_id = ?, updated_at = ? WHERE id = ? AND swarm_cluster_id IS NULL
 `

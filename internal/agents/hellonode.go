@@ -5,8 +5,10 @@ package agents
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/rbac"
@@ -29,7 +31,8 @@ const nodeChangedDetail = "this agent's identity was used from another swarm nod
 // The rule, in order (D-08a):
 //   - a standalone row, or a hello whose engine did not answer, is not checked: a Docker
 //     restart must never revoke an agent;
-//   - a row with no stored node ID is never refused;
+//   - a row with no stored node ID is never refused; an active swarm whose node ID a fresh
+//     node list holds is bound to it (backfillNodeID, D-08);
 //   - a reported swarm that is absent (the node left it) is a mismatch;
 //   - a reported swarm that is active is a mismatch when its node ID is empty or differs;
 //   - any other state (pending, locked, error, or one not known) is not checked, and the next
@@ -47,6 +50,7 @@ func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Age
 		stored = row.SwarmNodeID.String
 	}
 	if stored == "" {
+		s.backfillNodeID(ctx, envID, row, f)
 		return nil
 	}
 	reported := ""
@@ -80,4 +84,28 @@ func (s *Service) revokeNodeChanged(ctx context.Context, envID string, row sqlc.
 			"reported_node": reported,
 			"source":        "hello",
 		})
+}
+
+// backfillNodeID binds a swarm row that has no stored node ID to the one its hello reports,
+// when the swarm is active and a fresh node list holds that ID (D-08). Nothing else fills it:
+// no list, a list that lacks the ID, an unreachable swarm or a transitional state leave the
+// row as it is, and it is never refused for having no ID (D-08a). An ID that enrolment
+// stored is never overwritten (the query fills an empty column of an active row only).
+func (s *Service) backfillNodeID(ctx context.Context, envID string, row sqlc.Agent, f wire.Facts) {
+	if f.Swarm == nil || f.Swarm.State != "active" || f.Swarm.NodeID == "" {
+		return
+	}
+	if CheckSwarmNode(ctx, s.nodes, s.now, envID, f.Swarm.NodeID) != NodeListed {
+		return
+	}
+	changed, err := s.st.Q.BackfillAgentSwarmNodeID(ctx, sqlc.BackfillAgentSwarmNodeIDParams{
+		SwarmNodeID: sql.NullString{String: f.Swarm.NodeID, Valid: true}, ID: row.ID,
+	})
+	if err != nil {
+		slog.Warn("could not bind an agent to its swarm node", "agent", row.ID, "env", envID, "err", err)
+		return
+	}
+	if changed > 0 {
+		slog.Info("bound an agent to its swarm node", "agent", row.ID, "env", envID, "node", f.Swarm.NodeID)
+	}
 }
