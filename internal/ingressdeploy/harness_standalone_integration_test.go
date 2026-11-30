@@ -220,7 +220,6 @@ func startHostEnv(t *testing.T, local bool, opts ...func(*hostEnv, *ingressdeplo
 func (e *hostEnv) serveReleaseImage() {
 	t := e.t
 	t.Helper()
-	ctx := testsupport.Context(t)
 	dockertest.LoadImage(t, devIngressImage, e.host)
 	dockertest.LoadImage(t, dockertest.RegistryImage, e.host)
 	image := ingressdeploy.ImageRepository + ":edge"
@@ -231,7 +230,7 @@ func (e *hostEnv) serveReleaseImage() {
 	for path, data := range map[string][]byte{
 		releaseDir + "/tls.crt": chain, releaseDir + "/tls.key": key, "/etc/docker/certs.d/" + releaseRegistry + "/ca.crt": e.ca.PEM(),
 	} {
-		if err := e.host.WriteFile(ctx, path, data); err != nil {
+		if err := e.host.WriteFile(testsupport.Context(t), path, data); err != nil {
 			t.Fatalf("write %s on the host: %v", path, err)
 		}
 	}
@@ -240,14 +239,14 @@ func (e *hostEnv) serveReleaseImage() {
 		"-v " + releaseDir + "/tls.crt:/certs/tls.crt:ro -v " + releaseDir + "/tls.key:/certs/tls.key:ro " + dockertest.RegistryImage)
 	ip := strings.TrimSpace(e.sh("docker inspect -f '{{(index .NetworkSettings.Networks \"bridge\").IPAddress}}' " + releaseFixture))
 	dockertest.Wait(t, 90*time.Second, "the release registry fixture to listen on 443", func() (bool, string) {
-		out, err := e.host.Sh(ctx, "nc -z "+ip+" 443")
+		out, err := e.host.Sh(testsupport.Context(t), "nc -z "+ip+" 443")
 		return err == nil, strings.TrimSpace(out)
 	})
 	// The container's hosts file is the one the engine inside reads; the release registry's name was set to the loopback.
 	e.sh("grep -v '" + releaseRegistry + "' /etc/hosts > /tmp/hosts.new; echo '" + ip + " " + releaseRegistry + "' >> /tmp/hosts.new; cat /tmp/hosts.new > /etc/hosts")
 	// The engine re-reads its hosts file on its own schedule, so the first push may still go to the old address.
 	dockertest.Wait(t, 2*time.Minute, "the engine to push the proxy image to the release registry fixture", func() (bool, string) {
-		out, err := e.host.Sh(ctx, "docker push "+image)
+		out, err := e.host.Sh(testsupport.Context(t), "docker push "+image)
 		return err == nil, lastLine(out)
 	})
 }
