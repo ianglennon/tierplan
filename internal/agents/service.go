@@ -599,12 +599,20 @@ func (s *Service) Enrol(ctx context.Context, req tunnel.EnrolRequest) (tunnel.En
 	// holds a valid token before it is told it is blocked or is a duplicate, so
 	// the answer is nothing a probe could use. The identity is read here to refuse
 	// early, before a certificate is made, and decided again inside the
-	// transaction that inserts the agent, which is the decision that binds.
+	// transaction that inserts the agent, which is the decision that binds. The host name
+	// format (D-06) follows the identity checks and comes before the swarm node check.
 	if err := s.checkBlocked(ctx, s.st.RQ, envID, req.Facts); err != nil {
 		return tunnel.EnrolResult{}, err
 	}
 	if dec, err := CheckIdentity(ctx, s.st.RQ, envID, req.Facts); err != nil {
 		return tunnel.EnrolResult{}, s.identityRefused(ctx, envID, dec, err)
+	}
+	// The host name an agent reports is untrusted input. In every environment it must be a valid
+	// DNS host name once cleaned (D-06); a name that is not is refused before anything is
+	// written, hostname_mismatch for an agent that knows the code and rate_limited for one that
+	// does not (D-07, D-07a).
+	if !validHostname(cleanName(req.Facts.Hostname)) {
+		return tunnel.EnrolResult{}, hostnameMismatchRefusal(req.AgentVersion, auditHostnameInvalid)
 	}
 	// The node an agent reports is a claim of a join-token holder. A fresh node list that lacks
 	// it refuses the enrolment before anything is written; with no fresh list the enrolment
