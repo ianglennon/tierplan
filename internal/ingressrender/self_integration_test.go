@@ -242,22 +242,62 @@ func TestRenderedCarveOutReachesThePlainListener(t *testing.T) {
 // TierPlan's certificate changes under the proxy.
 const swapPace = 100 * time.Millisecond
 
-// selfAnswer is one paced request: its status, or its transport error, and whether it was sent after
-// the stub reported the new certificate.
+// The states of the certificate swap, as the pacer reads them around each request.
+const (
+	swapNotStarted int32 = iota // SwapCert has not been called
+	swapRunning                 // SwapCert is running: the stub may already serve the new leaf
+	swapDone                    // SwapCert has returned
+)
+
+// swapPhase says where one paced request lies against the swap.
+type swapPhase int
+
+const (
+	// phaseBefore: the request was sent and answered while SwapCert had not been called.
+	phaseBefore swapPhase = iota
+	// phaseDuring: the request may have met either leaf, because the swap began or ended while it was in flight (or it ran
+	// inside SwapCert).
+	phaseDuring
+	// phaseAfter: SwapCert had already returned when the request was sent.
+	phaseAfter
+)
+
+// phaseOf labels a request from the swap state read just before it was sent and just after its answer came back. Only a
+// request sent after SwapCert returned is after, and only one that was over before SwapCert began is before; a request in
+// flight at either moment, or sent inside SwapCert, is during.
+func phaseOf(pre, post int32) swapPhase {
+	switch {
+	case pre == swapDone:
+		return phaseAfter
+	case pre == swapNotStarted && post == swapNotStarted:
+		return phaseBefore
+	default:
+		return phaseDuring
+	}
+}
+
+// selfAnswer is one paced request: its status, or its transport error, and where it lies against the swap.
 type selfAnswer struct {
-	status    int
-	err       error
-	afterSwap bool
+	status int
+	err    error
+	phase  swapPhase
 }
 
 // pacer sends GET / for TierPlan's host every swapPace until halted, and keeps every answer.
 type pacer struct {
 	mu      sync.Mutex
 	answers []selfAnswer
-	swapped atomic.Bool
+	swap    atomic.Int32 // swapNotStarted, swapRunning or swapDone
 	cancel  context.CancelFunc
 	done    chan struct{}
 	once    sync.Once
+}
+
+// swapCert runs do, which swaps the certificate, with the state at swapRunning while it runs and swapDone once it returns.
+func (p *pacer) swapCert(do func()) {
+	p.swap.Store(swapRunning)
+	do()
+	p.swap.Store(swapDone)
 }
 
 // startPacer starts the requests. They run until halt, which the test's clean-up also calls.
@@ -275,10 +315,11 @@ func (s *selfSite) startPacer(t *testing.T) *pacer {
 				return
 			case <-tick.C:
 			}
-			after := p.swapped.Load()
+			pre := p.swap.Load()
 			status, err := s.statusOf(selfFront, "/")
+			post := p.swap.Load()
 			p.mu.Lock()
-			p.answers = append(p.answers, selfAnswer{status: status, err: err, afterSwap: after})
+			p.answers = append(p.answers, selfAnswer{status: status, err: err, phase: phaseOf(pre, post)})
 			p.mu.Unlock()
 		}
 	}()
@@ -310,6 +351,20 @@ func (p *pacer) awaitAnswers(t *testing.T, n int) {
 	})
 }
 
+// awaitAfter polls until the pacer holds at least n answers sent after the swap returned.
+func (p *pacer) awaitAfter(t *testing.T, n int) {
+	t.Helper()
+	testsupport.Poll(t, testsupport.Deadline, strconv.Itoa(n)+" paced answers after the swap", func() (bool, string) { // testsupport: external, each answer is a real request through Traefik
+		got := 0
+		for _, a := range p.snapshot() {
+			if a.phase == phaseAfter {
+				got++
+			}
+		}
+		return got >= n, strconv.Itoa(got) + " so far"
+	})
+}
+
 // String is the answer for a log line.
 func (a selfAnswer) String() string {
 	if a.err != nil {
@@ -337,24 +392,29 @@ func TestTrustBundleFollowsACertificateSwap(t *testing.T) {
 		s.awaitGet(t, selfFront, "/")
 		p := s.startPacer(t)
 		p.awaitAnswers(t, before)
-		s.stub.SwapCert(t, newCert, key)
-		p.swapped.Store(true)
-		p.awaitAnswers(t, len(p.snapshot())+after)
+		p.swapCert(func() { s.stub.SwapCert(t, newCert, key) })
+		p.awaitAfter(t, after)
 		p.halt()
 
 		answers := p.snapshot()
-		n := 0
+		var nBefore, nDuring, nAfter int
 		for i, a := range answers {
-			if a.afterSwap {
-				n++
+			switch a.phase {
+			case phaseBefore:
+				nBefore++
+			case phaseDuring:
+				nDuring++
+			case phaseAfter:
+				nAfter++
 			}
+			// Both leaves are trusted, so every answer is 200 whichever leaf it met.
 			if a.err != nil || a.status != http.StatusOK {
-				t.Errorf("answer %d (after the swap: %v) was %s, want 200: the route broke while the certificate changed", i, a.afterSwap, a)
+				t.Errorf("answer %d (phase %d: 0 before, 1 during, 2 after the swap) was %s, want 200: the route broke while the certificate changed", i, a.phase, a)
 			}
 		}
-		t.Logf("%d answers, %d of them after the stub served the new leaf, all checked for 200", len(answers), n)
-		if n < after {
-			t.Fatalf("only %d answers after the swap, want at least %d", n, after)
+		t.Logf("%d answers: %d before the swap, %d while it ran, %d after the stub served the new leaf, all checked for 200", len(answers), nBefore, nDuring, nAfter)
+		if nAfter < after {
+			t.Fatalf("only %d answers after the swap, want at least %d", nAfter, after)
 		}
 	})
 
@@ -363,8 +423,7 @@ func TestTrustBundleFollowsACertificateSwap(t *testing.T) {
 		s.awaitGet(t, selfFront, "/")
 		p := s.startPacer(t)
 		p.awaitAnswers(t, before)
-		s.stub.SwapCert(t, newCert, key)
-		p.swapped.Store(true)
+		p.swapCert(func() { s.stub.SwapCert(t, newCert, key) })
 		status := s.awaitFailure(t, "/")
 		t.Logf("with the old leaf only, GET / answered %d after the swap and Traefik logged x509", status)
 		mark := len(p.snapshot())
@@ -374,11 +433,33 @@ func TestTrustBundleFollowsACertificateSwap(t *testing.T) {
 		answers := p.snapshot()
 		for i, a := range answers {
 			switch {
-			case !a.afterSwap && (a.err != nil || a.status != http.StatusOK):
+			case a.phase == phaseBefore && (a.err != nil || a.status != http.StatusOK):
 				t.Errorf("answer %d, before the swap, was %s, want 200", i, a)
-			case i >= mark && (a.err != nil || a.status < http.StatusInternalServerError):
+			// A request in flight while the swap began or ended may meet either leaf: it is not checked.
+			case a.phase == phaseAfter && i >= mark && (a.err != nil || a.status < http.StatusInternalServerError):
 				t.Errorf("answer %d, after the proxy refused the new leaf, was %s, want a server error: an unverified backend was served", i, a)
 			}
 		}
 	})
+}
+
+// TestPacerLabelsTheRequestInFlightAtTheSwap pins the labelling: only a request sent after SwapCert returned is after, only one
+// that was over before SwapCert began is before, and a request in flight at either moment is during.
+func TestPacerLabelsTheRequestInFlightAtTheSwap(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		pre, post int32
+		want      swapPhase
+	}{
+		{"over before the swap began", swapNotStarted, swapNotStarted, phaseBefore},
+		{"in flight when SwapCert was called", swapNotStarted, swapRunning, phaseDuring},
+		{"in flight across the whole of SwapCert", swapNotStarted, swapDone, phaseDuring},
+		{"sent inside SwapCert, answered inside it", swapRunning, swapRunning, phaseDuring},
+		{"in flight when SwapCert returned", swapRunning, swapDone, phaseDuring},
+		{"sent after SwapCert returned", swapDone, swapDone, phaseAfter},
+	} {
+		if got := phaseOf(c.pre, c.post); got != c.want {
+			t.Errorf("%s: phaseOf(%d, %d) = %d, want %d", c.name, c.pre, c.post, got, c.want)
+		}
+	}
 }
