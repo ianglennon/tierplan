@@ -50,7 +50,7 @@ func ReportFor(identity string) ([]byte, bool) {
 func Run(stdin io.Reader, args []string, stdout, stderr io.Writer) int {
 	src := stdin
 	if path, ok := inputPath(args); ok && path != "-" {
-		f, err := os.Open(path)
+		f, err := os.Open(path) //nolint:gosec // G304: the path is the --input a test passed, as the real scanner reads it
 		if err != nil {
 			fmt.Fprintf(stderr, "scantest: open input: %v\n", err)
 			return exitBadInput
