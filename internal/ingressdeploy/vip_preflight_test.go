@@ -272,7 +272,7 @@ func TestPreviewVIPWordsAHostRouteApartFromAPool(t *testing.T) {
 		},
 		{
 			Code: ingressdeploy.CodeVIPInsidePool, Severity: ingressdeploy.SeverityWarning, Items: []string{"10.9.0.0/24"},
-			Message: "10.9.0.0/24 is a network the nodes have a route to. Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it.",
+			Message: "10.9.0.0/24 is a network the nodes have a route to. Docker avoids ranges the nodes route to for the local networks it picks itself, but a swarm network or a network created with an explicit subnet could still take it.",
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

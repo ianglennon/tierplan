@@ -325,7 +325,7 @@ func TestVIPAddressChecks(t *testing.T) {
 		if want := []string{"192.168.1.0/24"}; !slices.Equal(f.Items, want) {
 			t.Errorf("items = %v, want %v", f.Items, want)
 		}
-		want := "192.168.1.0/24 is a network the nodes have a route to. Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it."
+		want := "192.168.1.0/24 is a network the nodes have a route to. Docker avoids ranges the nodes route to for the local networks it picks itself, but a swarm network or a network created with an explicit subnet could still take it."
 		if f.Message != want {
 			t.Errorf("message = %q, want %q", f.Message, want)
 		}
@@ -344,7 +344,7 @@ func TestVIPAddressChecks(t *testing.T) {
 				msgs = append(msgs, f.Message)
 			}
 		}
-		want := "192.168.1.0/24 overlaps 192.168.0.0/16, a network the nodes have a route to. Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it."
+		want := "192.168.1.0/24 overlaps 192.168.0.0/16, a network the nodes have a route to. Docker avoids ranges the nodes route to for the local networks it picks itself, but a swarm network or a network created with an explicit subnet could still take it."
 		if len(msgs) != 1 || msgs[0] != want {
 			t.Errorf("messages = %q, want [%q]", msgs, want)
 		}

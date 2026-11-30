@@ -697,8 +697,9 @@ same findings. Nothing is written when one appears.
 | `operation_locked` | Another operation holds the environment. The detail names it. |
 
 Two findings are warnings and never refuse. `vip_inside_pool` says the address sits inside a range Docker may hand to networks,
-so a network created later could take it, or that it overlaps a network the nodes have a route to, which Docker avoids when it
-picks a subnet but a network created with an explicit subnet could still take. `vip_unverified` is always present: TierPlan
+so a network created later could take it, or that it overlaps a network the nodes have a route to, which Docker avoids only for
+the local networks it picks a subnet for itself, so a swarm network or a network created with an explicit subnet could still
+take it. `vip_unverified` is always present: TierPlan
 cannot tell from the server whether the address is unused, so each node checks when it starts (see
 [the address check](#interfaces-addresses-and-the-address-check)).
 

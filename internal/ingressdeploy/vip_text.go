@@ -104,7 +104,7 @@ func vipOverlapsRouteText(network, route netip.Prefix) string {
 	if network == route {
 		lead = network.String() + " is a network the nodes have a route to. "
 	}
-	return lead + "Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it."
+	return lead + "Docker avoids ranges the nodes route to for the local networks it picks itself, but a swarm network or a network created with an explicit subnet could still take it."
 }
 
 // vipUnverifiedText is the line that says the server cannot tell whether the address is unused (CONTEXT D-08). It is a

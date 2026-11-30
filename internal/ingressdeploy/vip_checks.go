@@ -81,7 +81,7 @@ type VIPAddressInput struct {
 	// Pools are the bases of the swarm's address pools, ranges Docker may hand to networks. An overlap with these only warns (A-11).
 	Pools []netip.Prefix
 	// Routes are the destinations of the nodes' host routes. An overlap with these only warns too (A-11): Docker avoids them
-	// when it picks a subnet itself.
+	// only for the local networks it picks a subnet for itself, never for a swarm network or an explicit subnet.
 	Routes []netip.Prefix
 }
 
