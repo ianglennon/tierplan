@@ -1062,7 +1062,7 @@ func (s *Service) Revoke(ctx context.Context, actor audit.Actor, envID, agentID,
 //
 // An agent that is already revoked is ErrAlreadyRevoked and nothing changes.
 func (s *Service) AutoRevoke(ctx context.Context, envID, agentID string) error {
-	return s.revokeKeepingHost(ctx, rbac.System(reaperActor).AuditActor(), envID, agentID, leftSwarmReason, audit.ActionAgentAutoRevoked, "", "")
+	return s.revokeKeepingHost(ctx, rbac.System(reaperActor).AuditActor(), envID, agentID, leftSwarmReason, audit.ActionAgentAutoRevoked, "", "", nil)
 }
 
 // RevokeRemovedNode revokes the agent of a node an administrator has just removed from its
@@ -1074,13 +1074,14 @@ func (s *Service) AutoRevoke(ctx context.Context, envID, agentID string) error {
 //
 // An agent that is already revoked is ErrAlreadyRevoked and nothing changes.
 func (s *Service) RevokeRemovedNode(ctx context.Context, actor audit.Actor, envID, agentID, ip, ua string) error {
-	return s.revokeKeepingHost(ctx, actor, envID, agentID, removedNodeReason, audit.ActionAgentRevoked, ip, ua)
+	return s.revokeKeepingHost(ctx, actor, envID, agentID, removedNodeReason, audit.ActionAgentRevoked, ip, ua, nil)
 }
 
 // revokeKeepingHost is the revoke that makes no block, for an agent whose node has gone from its
 // swarm: its row becomes revoked and one audit row says why, in one transaction. After the commit
-// the agent's session is closed and the environment is told.
-func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envID, agentID, reason, action, ip, ua string) error {
+// the agent's session is closed and the environment is told. extra is added to the audit entry's
+// details; a key the entry already sets keeps its own value.
+func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envID, agentID, reason, action, ip, ua string, extra map[string]string) error {
 	ts := s.now().UTC().UnixNano()
 
 	tx, err := s.st.Write.BeginTx(ctx, nil)
@@ -1103,12 +1104,17 @@ func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envI
 	if changed == 0 {
 		return ErrAlreadyRevoked
 	}
+	details := map[string]string{
+		"node": row.Name, "fingerprint": row.CertFingerprint, "reason": reason, "swarm_node": row.SwarmNodeID.String,
+	}
+	for k, v := range extra {
+		if _, set := details[k]; !set {
+			details[k] = v
+		}
+	}
 	if err := s.aud.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: action, TargetType: targetAgent, TargetID: agentID,
-		EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua,
-		Details: map[string]string{
-			"node": row.Name, "fingerprint": row.CertFingerprint, "reason": reason, "swarm_node": row.SwarmNodeID.String,
-		},
+		EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua, Details: details,
 	}); err != nil {
 		return fmt.Errorf("audit %s: %w", action, err)
 	}
@@ -1618,8 +1624,11 @@ func (s *Service) Hello(ctx context.Context, req tunnel.HelloRequest) (tunnel.He
 	}
 	if row.Status != statusActive {
 		detail := "an administrator revoked this agent"
-		if row.RevokeReason.String == replacedReason {
+		switch row.RevokeReason.String {
+		case replacedReason:
 			detail = "this host enrolled again as a new agent, which replaced this one"
+		case nodeChangedReason:
+			detail = nodeChangedDetail
 		}
 		return tunnel.HelloResult{}, &tunnel.Refusal{
 			Code:        wire.ReasonRevoked,
@@ -1641,6 +1650,12 @@ func (s *Service) Hello(ctx context.Context, req tunnel.HelloRequest) (tunnel.He
 	// recorded for an admin to adopt (D-14).
 	if dec, err := CheckCluster(ctx, s.st.RQ, envID, req.Facts); err != nil {
 		return tunnel.HelloResult{}, s.identityRefused(ctx, envID, dec, err)
+	}
+	// An identity used from another swarm node than the one it enrolled on is revoked
+	// (D-08, D-09). After the signature and clock checks, so only a holder of the agent's
+	// key can ever cause it.
+	if err := s.checkHelloNode(ctx, envID, row, req.Facts); err != nil {
+		return tunnel.HelloResult{}, err
 	}
 	return tunnel.HelloResult{AgentID: agentID, EnvID: envID, NotAfter: leaf.NotAfter}, nil
 }
