@@ -21,6 +21,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/ingressrender/traefiktest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // Spike S2 (D-01): what Phases 26 and 28 may rely on when the ingress proxy publishes ports 80 and 443 in host mode on
@@ -186,14 +187,12 @@ func TestS2HostModeOnLoopback(t *testing.T) {
 	sw, _ := s2Swarm(t)
 	nodes := sw.Nodes()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
 	for _, n := range nodes {
 		for _, port := range []int{80, 443} {
 			line := fmt.Sprintf("wget -qO- http://127.0.0.1:%d/", port)
 			var body string
 			dockertest.Wait(t, s2Settle, fmt.Sprintf("host-mode %d to answer on the loopback of %s", port, n.Hostname), func() (bool, string) {
-				out, err := n.Sh(ctx, line)
+				out, err := n.Sh(testsupport.Context(t), line)
 				body = out
 				if err != nil {
 					return false, err.Error()

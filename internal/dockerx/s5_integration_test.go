@@ -19,6 +19,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // Spike S5 (D-01, D-05): the network Phase 24's deployer creates for the ingress proxy and the routed backends is fixed
@@ -268,17 +269,16 @@ func TestS5ConnectRunningTask(t *testing.T) {
 	})
 	before := s5Networks(t, cli, first)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 
 	// Recorded, not asserted: the wording differs between engines. Nothing on either node uses the networks yet.
-	_, mAtt := cli.NetworkConnect(ctx, att, client.NetworkConnectOptions{Container: first})
-	_, mNon := cli.NetworkConnect(ctx, nonatt, client.NetworkConnectOptions{Container: first})
-	_, wAtt := wcli.NetworkConnect(ctx, att, client.NetworkConnectOptions{Container: wfirst})
+	_, mAtt := cli.NetworkConnect(step(), att, client.NetworkConnectOptions{Container: first})
+	_, mNon := cli.NetworkConnect(step(), nonatt, client.NetworkConnectOptions{Container: first})
+	_, wAtt := wcli.NetworkConnect(step(), att, client.NetworkConnectOptions{Container: wfirst})
 	t.Logf("networks no task uses yet, connecting a running task: on the manager to %s: %v; to %s: %v; on the worker to %s: %v",
 		att, mAtt, nonatt, mNon, att, wAtt)
 	// The manager now holds both networks: a plain container on the attachable one, a service task on the other.
-	plain, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+	plain, err := cli.ContainerCreate(step(), client.ContainerCreateOptions{
 		Config:           &container.Config{Image: dockertest.ServiceTestImage, Cmd: []string{"sleep", "3600"}},
 		HostConfig:       &container.HostConfig{NetworkMode: container.NetworkMode(att)},
 		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{att: {}}},
@@ -291,13 +291,13 @@ func TestS5ConnectRunningTask(t *testing.T) {
 		defer rcancel()
 		_, _ = cli.ContainerRemove(rctx, plain.ID, client.ContainerRemoveOptions{Force: true})
 	})
-	if _, err := cli.ContainerStart(ctx, plain.ID, client.ContainerStartOptions{}); err != nil {
+	if _, err := cli.ContainerStart(step(), plain.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("start a plain container on the attachable overlay %s: %v", att, err)
 	}
 	holderID := s5Service(t, cli, holder, []string{nonatt}, swarm.RestartPolicyConditionAny, []string{"node.role==manager"}, "sleep", "3600")
 	dockertest.WaitRunningTasks(t, manager, holderID, 1, s5Settle)
 
-	if _, err := cli.NetworkConnect(ctx, att, client.NetworkConnectOptions{Container: first}); err != nil {
+	if _, err := cli.NetworkConnect(step(), att, client.NetworkConnectOptions{Container: first}); err != nil {
 		t.Fatalf("connect the running task container to the attachable overlay %s: %v", att, err)
 	}
 	connected := s5Networks(t, cli, first)
@@ -306,13 +306,13 @@ func TestS5ConnectRunningTask(t *testing.T) {
 	}
 
 	// Force-update: a new spec version with a bumped ForceUpdate replaces the task.
-	cur, err := cli.ServiceInspect(ctx, svcID, client.ServiceInspectOptions{})
+	cur, err := cli.ServiceInspect(step(), svcID, client.ServiceInspectOptions{})
 	if err != nil {
 		t.Fatalf("inspect %s: %v", svc, err)
 	}
 	spec := cur.Service.Spec
 	spec.TaskTemplate.ForceUpdate++
-	if _, err := cli.ServiceUpdate(ctx, svcID, client.ServiceUpdateOptions{Version: cur.Service.Version, Spec: spec}); err != nil {
+	if _, err := cli.ServiceUpdate(step(), svcID, client.ServiceUpdateOptions{Version: cur.Service.Version, Spec: spec}); err != nil {
 		t.Fatalf("force-update %s: %v", svc, err)
 	}
 	var second string
@@ -330,7 +330,7 @@ func TestS5ConnectRunningTask(t *testing.T) {
 	}
 
 	// Recorded, not asserted (see the comment on the test): the node holds the non-attachable overlay for the holder.
-	_, nonErr := cli.NetworkConnect(ctx, nonatt, client.NetworkConnectOptions{Container: second})
+	_, nonErr := cli.NetworkConnect(step(), nonatt, client.NetworkConnectOptions{Container: second})
 	t.Logf("task container networks: before the connect %v, after connecting to %s %v, after the force-update (new container) %v",
 		before, att, connected, after)
 	if nonErr == nil {
