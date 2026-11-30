@@ -5,6 +5,8 @@ package ingressdeploy_test
 
 import (
 	"errors"
+	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -244,6 +246,40 @@ func TestEnableVIPWarnings(t *testing.T) {
 	}
 	if row.RouterID != 255 || row.RouterDerived {
 		t.Errorf("row router ID = %d derived %v, want the override 255 as chosen", row.RouterID, row.RouterDerived)
+	}
+}
+
+// A host route is worded as a route and a pool keeps the pool sentence, both as vip_inside_pool warnings.
+func TestPreviewVIPWordsAHostRouteApartFromAPool(t *testing.T) {
+	route := netip.MustParsePrefix("10.9.0.0/24")
+	v := newVIPEnableRig(t, nil, func(d *ingressdeploy.Deps) {
+		d.AddressSpaces.(*fakeAddressing).avoid = []netip.Prefix{route}
+	})
+	pv, err := v.svc.PreviewVIP(testsupport.Context(t), v.envID, ingressdeploy.VIPRequest{Address: vipTestAddress})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []ingressdeploy.Finding
+	for _, f := range pv.Findings {
+		if f.Code == ingressdeploy.CodeVIPInsidePool {
+			got = append(got, f)
+		}
+	}
+	want := []ingressdeploy.Finding{
+		{
+			Code: ingressdeploy.CodeVIPInsidePool, Severity: ingressdeploy.SeverityWarning, Items: []string{"10.0.0.0/8"},
+			Message: "10.9.0.0/24 sits inside a range Docker may hand to networks (10.0.0.0/8). A network created later could take this address range.",
+		},
+		{
+			Code: ingressdeploy.CodeVIPInsidePool, Severity: ingressdeploy.SeverityWarning, Items: []string{"10.9.0.0/24"},
+			Message: "10.9.0.0/24 overlaps 10.9.0.0/24, a network the nodes have a route to. Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it.",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("vip_inside_pool findings = %+v, want %+v", got, want)
+	}
+	if errs := codesOf(pv.Findings, ingressdeploy.SeverityError); len(errs) > 0 {
+		t.Fatalf("refusals = %v, want none", errs)
 	}
 }
 
