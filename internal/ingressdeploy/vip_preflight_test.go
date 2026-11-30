@@ -253,7 +253,11 @@ func TestEnableVIPWarnings(t *testing.T) {
 func TestPreviewVIPWordsAHostRouteApartFromAPool(t *testing.T) {
 	route := netip.MustParsePrefix("10.9.0.0/24")
 	v := newVIPEnableRig(t, nil, func(d *ingressdeploy.Deps) {
-		d.AddressSpaces.(*fakeAddressing).avoid = []netip.Prefix{route}
+		fa, ok := d.AddressSpaces.(*fakeAddressing)
+		if !ok {
+			t.Fatalf("AddressSpaces is %T, want *fakeAddressing", d.AddressSpaces)
+		}
+		fa.avoid = []netip.Prefix{route}
 	})
 	pv, err := v.svc.PreviewVIP(testsupport.Context(t), v.envID, ingressdeploy.VIPRequest{Address: vipTestAddress})
 	if err != nil {
