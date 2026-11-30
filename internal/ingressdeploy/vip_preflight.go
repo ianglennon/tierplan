@@ -142,12 +142,12 @@ func (s *Service) vipChecks(ctx context.Context, info EnvInfo, req VIPRequest, c
 		findings = append(findings, *f)
 	} else {
 		pv.Address = prefix
-		allocated, pools, err := s.vipAllocation(ctx, info.ID, view)
+		allocated, pools, routes, err := s.vipAllocation(ctx, info.ID, view)
 		if err != nil {
 			return pv, nil, err
 		}
 		findings = append(findings, CheckVIPAddress(VIPAddressInput{
-			Prefix: prefix, Nodes: vipNodes(view.nodes), Others: others, Allocated: allocated, Pools: pools,
+			Prefix: prefix, Nodes: vipNodes(view.nodes), Others: others, Allocated: allocated, Pools: pools, Routes: routes,
 		})...)
 	}
 
@@ -248,15 +248,16 @@ func (s *Service) vipOthers(ctx context.Context, self string, vips []ingressstor
 }
 
 // vipAllocation is what the address is compared with besides the nodes: the subnets of the networks that exist, which refuse
-// an overlap, and the swarm's address pools and the nodes' host routes, which only warn (A-11). A network is quoted by its
-// name when the manager lists it, and otherwise by its subnet. Without address spaces nothing is compared.
-func (s *Service) vipAllocation(ctx context.Context, envID string, view vipView) ([]VIPNetwork, []netip.Prefix, error) {
+// an overlap, and the swarm's address pools and, kept apart from them so each is worded for what it is, the nodes' host
+// routes, which only warn (A-11). A network is quoted by its name when the manager lists it, and otherwise by its subnet.
+// Without address spaces nothing is compared.
+func (s *Service) vipAllocation(ctx context.Context, envID string, view vipView) ([]VIPNetwork, []netip.Prefix, []netip.Prefix, error) {
 	if s.d.AddressSpaces == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	in, err := s.d.AddressSpaces.AllocationInputs(ctx, envID, true)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	names := map[netip.Prefix]string{}
 	for _, n := range view.nets {
@@ -276,11 +277,11 @@ func (s *Service) vipAllocation(ctx context.Context, envID string, view vipView)
 		}
 		allocated = append(allocated, VIPNetwork{Name: name, Subnet: p})
 	}
-	pools := make([]netip.Prefix, 0, len(in.Pools)+len(in.Avoid))
+	pools := make([]netip.Prefix, 0, len(in.Pools))
 	for _, p := range in.Pools {
 		pools = append(pools, p.Base)
 	}
-	return allocated, append(pools, in.Avoid...), nil
+	return allocated, pools, slices.Clone(in.Avoid), nil
 }
 
 // checkVIPNames refuses a swarm that holds a service named tierplan-keepalived, or a secret under the key secrets' prefix,
