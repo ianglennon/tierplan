@@ -264,11 +264,19 @@ Settings, Environments, the environment, **Join token**:
 For a swarm that already has agents, **Show install command** gives one command that swaps the secret instead of the install command: Docker secrets cannot be edited, so it creates the next secret, points the service at it and removes the old one:
 
 ```sh
- OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' tierplan-agent) \
-   && printf %s '<new token>' | docker secret create tierplan-agent-token-g2-<env> - \
-   && docker service update --secret-rm "$OLD" --secret-add source=tierplan-agent-token-g2-<env>,target=tierplan-agent-token,mode=0400 tierplan-agent \
-   && docker secret rm "$OLD"
+ A=$(docker service ls -q --filter label=tierplan.agent=true) || A=;
+ [ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; };
+ case "$A" in
+   "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;;
+   *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;;
+   *) OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' "$A") \
+        && printf %s '<new token>' | docker secret create tierplan-agent-token-g2-<env> - \
+        && docker service update --secret-rm "$OLD" --secret-add source=tierplan-agent-token-g2-<env>,target=tierplan-agent-token,mode=0400 "$A" \
+        && docker secret rm "$OLD";;
+ esac
 ```
+
+TierPlan shows this as one line; it is set out here to be read. It finds the agent service by its `tierplan.agent=true` label, so a service deployed from the stack file as `<stack>_tierplan-agent` is rotated too, and it falls back to the name `tierplan-agent` for a service made by hand without the label. When no service matches, or more than one carries the label, it says so and changes nothing: no secret is created, no service updated, no secret removed.
 
 The old secret's name is read from the service, so this works on a swarm installed before secret names carried `<env>` (`tierplan-agent-token-g1`) too. The swarm agents restart one at a time and reconnect.
 
@@ -314,8 +322,15 @@ The agent reads `/host/route` when TierPlan asks. Set `TIERPLAN_AGENT_HOST_ROUTE
 **An agent you installed before this release has no such mount, and cannot get one by updating itself.** An update changes the image, not the mounts. The subnet picker then skips the check for that host and says it can't read the host's routes. To add the mount, run one of these, on a manager for a swarm and on the host for a standalone agent:
 
 ```sh
-# swarm
-docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro tierplan-agent
+# swarm (TierPlan shows this as one line: it finds the agent service by its tierplan.agent=true label,
+# falls back to the name tierplan-agent, and changes nothing when none or several match)
+A=$(docker service ls -q --filter label=tierplan.agent=true) || A=
+[ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; }
+case "$A" in
+  "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;;
+  *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;;
+  *) docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro "$A";;
+esac
 
 # standalone: the same recreate as the update command, with the mount (add the TIERPLAN_AGENT_PIN line if your install had one)
 docker pull ghcr.io/ianglennon/tierplan-agent:<version> && docker rm -f tierplan-agent && docker run -d --name tierplan-agent --restart unless-stopped \
