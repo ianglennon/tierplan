@@ -79,6 +79,37 @@ func TestContextEndsWhenTheTestFinishes(t *testing.T) {
 	}
 }
 
+func TestStepsGivesAFreshContextEachCall(t *testing.T) {
+	t.Parallel()
+	step := Steps(t)
+	var inner context.Context
+	t.Run("holder", func(t *testing.T) {
+		inner = Steps(t)()
+		if err := inner.Err(); err != nil {
+			t.Fatalf("context is already done inside the test: %v", err)
+		}
+	})
+	if inner.Err() == nil {
+		t.Fatal("a context from a subtest's Steps was not cancelled when that subtest ended")
+	}
+	first, second := step(), step()
+	if first == second {
+		t.Fatal("two calls of the Steps function returned the same context, want a fresh one each")
+	}
+	for i, ctx := range []context.Context{first, second} {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatalf("context %d has no deadline", i)
+		}
+		if left := time.Until(deadline); left <= 0 || left > Deadline {
+			t.Fatalf("context %d ends in %s, want within (0, %s]", i, left, Deadline)
+		}
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("context %d is already done: %v", i, err)
+		}
+	}
+}
+
 func TestAwaitWithinFailsNamingWhatWasAwaited(t *testing.T) {
 	t.Parallel()
 	out, failed := runFailing(t, "await-within")

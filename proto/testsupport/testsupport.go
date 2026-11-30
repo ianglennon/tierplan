@@ -46,6 +46,20 @@ func Context(t testing.TB) context.Context {
 	return ctx
 }
 
+// Steps returns a function that hands out a fresh Context(t) on every call, for
+// a test that makes many engine calls or waits one after another. Call it at
+// each use: one bounded context made before slow setup (an image load, a swarm
+// start, a service create) and used after it has already spent its budget, so
+// every later call fails at once. scripts/boundedctx-check.sh finds that shape
+// and docs/testing.md "Bounded contexts in slow tests" says how to fix it.
+func Steps(t testing.TB) func() context.Context {
+	t.Helper()
+	return func() context.Context {
+		t.Helper()
+		return Context(t)
+	}
+}
+
 // Await receives from ch and returns the value, failing the test after
 // Deadline. A closed channel yields the zero value, so closing is a signal too.
 func Await[T any](t testing.TB, what string, ch <-chan T) T {

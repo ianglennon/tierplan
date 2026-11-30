@@ -31,10 +31,12 @@ func TestForcedUpdatePlainContainerRealEngine(t *testing.T) {
 	image := registry + "/tp/force:1"
 	digestA := dockertest.PushVariantCmd(t, node, dockertest.ServiceTestImage, image, "A", `["sleep","3600"]`, nil)
 
-	ctx := testsupport.Context(t)
+	// Every engine call and wait takes a fresh bounded context from step: one made up here would have spent its 30 s on the
+	// pushes below by the time the later calls used it (D-02 cause 1b, docs/testing.md "Bounded contexts in slow tests").
+	step := testsupport.Steps(t)
 	docker := func(args ...string) string {
 		t.Helper()
-		out, err := node.Exec(ctx, append([]string{"docker"}, args...)...)
+		out, err := node.Exec(step(), append([]string{"docker"}, args...)...)
 		if err != nil {
 			t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
@@ -56,16 +58,16 @@ func TestForcedUpdatePlainContainerRealEngine(t *testing.T) {
 	start := func(digest string, force bool) (updates.Run, jobs.Job, error) {
 		t.Helper()
 		r.heads.set(image, answer{digest: digest})
-		if _, _, err := r.applier.Aggregator.FreshSnapshot(ctx, r.envID); err != nil {
+		if _, _, err := r.applier.Aggregator.FreshSnapshot(step(), r.envID); err != nil {
 			t.Fatalf("read the node: %v", err)
 		}
 		req := r.containerRequest("app", digest)
 		req.Force = force
-		id, err := r.applier.Start(ctx, req)
+		id, err := r.applier.Start(step(), req)
 		if err != nil {
 			return updates.Run{}, jobs.Job{}, err
 		}
-		job, err := r.hub.Wait(ctx, id)
+		job, err := r.hub.Wait(step(), id)
 		if err != nil {
 			t.Fatalf("waiting for the job: %v", err)
 		}
@@ -80,10 +82,10 @@ func TestForcedUpdatePlainContainerRealEngine(t *testing.T) {
 	}
 	verdict := func() updates.Verdict {
 		t.Helper()
-		if _, _, err := r.applier.Aggregator.FreshSnapshot(ctx, r.envID); err != nil {
+		if _, _, err := r.applier.Aggregator.FreshSnapshot(step(), r.envID); err != nil {
 			t.Fatalf("read the node: %v", err)
 		}
-		sv, found, err := r.applier.Service.Find(ctx, r.envID, "container", "app")
+		sv, found, err := r.applier.Service.Find(step(), r.envID, "container", "app")
 		if err != nil || !found {
 			t.Fatalf("Find(app) = %v found %v", err, found)
 		}
@@ -115,7 +117,7 @@ func TestForcedUpdatePlainContainerRealEngine(t *testing.T) {
 	// The registry is back: force tries the version again, and it works.
 	docker("start", "tp-registry")
 	dockertest.Wait(t, 90*time.Second, "the registry to answer /v2/ again", func() (bool, string) {
-		out, err := node.Sh(ctx, "wget -S -O /dev/null -T 3 http://127.0.0.1:5000/v2/ 2>&1 | grep -q '^ *HTTP/'")
+		out, err := node.Sh(step(), "wget -S -O /dev/null -T 3 http://127.0.0.1:5000/v2/ 2>&1 | grep -q '^ *HTTP/'")
 		return err == nil, out
 	})
 	run, job, err = start(digestB, true)
