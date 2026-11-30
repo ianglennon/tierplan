@@ -68,10 +68,10 @@ func TestStandaloneDeployOnARealEngine(t *testing.T) {
 	compose := func(port string) string {
 		return "services:\n  web:\n    image: " + image + "\n    command: [\"httpd\", \"-f\", \"-p\", \"80\"]\n    ports:\n      - \"" + port + ":80\"\n"
 	}
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 	containers := func() []dockerx.ContainerRow {
 		t.Helper()
-		rows, err := cli.ContainersWithLabel(ctx, stacks.LabelComposeProject, name)
+		rows, err := cli.ContainersWithLabel(step(), stacks.LabelComposeProject, name)
 		if err != nil {
 			t.Fatalf("list the project's containers: %v", err)
 		}
@@ -79,7 +79,7 @@ func TestStandaloneDeployOnARealEngine(t *testing.T) {
 	}
 
 	// 1. The review of a stack nobody deployed: the service is added with a pin the registry gave.
-	rv, err := rig.deps.Review(ctx, rig.standaloneReviewInput(t, name, compose("18080"), pins))
+	rv, err := rig.deps.Review(step(), rig.standaloneReviewInput(t, name, compose("18080"), pins))
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestStandaloneDeployOnARealEngine(t *testing.T) {
 	}
 
 	// 3. Right after the deploy the review has nothing to do, and the digest is kept.
-	rv, err = rig.deps.Review(ctx, rig.standaloneReviewInput(t, name, compose("18080"), pins))
+	rv, err = rig.deps.Review(step(), rig.standaloneReviewInput(t, name, compose("18080"), pins))
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestStandaloneDeployOnARealEngine(t *testing.T) {
 	}
 
 	// 5. An edit recreates it: the review says changed, the deploy replaces the container.
-	rv, err = rig.deps.Review(ctx, rig.standaloneReviewInput(t, name, compose("18081"), pins))
+	rv, err = rig.deps.Review(step(), rig.standaloneReviewInput(t, name, compose("18081"), pins))
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
