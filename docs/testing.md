@@ -87,6 +87,44 @@ What the gate cannot see is a short duration held somewhere else and used as a d
 
 When a flake turns out to be a real race or ordering bug in the product, fix the product code and add a regression test that fails every time without the fix. A test-only workaround that hides a product race is not acceptable.
 
+### Bounded contexts in slow tests
+
+The shape is one context made with a deadline before slow setup and used after it. `ctx := testsupport.Context(t)` (or `context.WithTimeout`) starts a 30 second clock; an image load, a swarm start and a service create then spend it, and every engine call that uses `ctx` afterwards fails at once, with a deadline error that names none of that setup. The wall-clock gate cannot see it, because each line is fine on its own (`testsupport.` and a literal of 30 s or more both pass).
+
+Fix it in this order:
+
+1. **Call `testsupport.Context(t)` where the context is used.** Each call is a fresh context, bounded by `testsupport.Deadline` and cancelled when the test ends: `h.Sh(testsupport.Context(t), "true")`.
+2. **Use `testsupport.Steps(t)` for many calls.** `step := testsupport.Steps(t)` returns a function; `step()` is `testsupport.Context(t)`. It suits a closure that makes an engine call each time it runs: `node.Exec(step(), ...)`.
+3. **Make the context after the slow setup.** A context made once the load and the start are done has all its budget left.
+4. **Let slow-setup helpers make their own contexts.** A helper that loads an image or starts a swarm takes `t`, not a context, and bounds its own work; its caller has nothing to carry across it.
+
+Do not lengthen the deadline, retry or skip the test instead. A longer budget only moves the failure to a slower runner.
+
+**The gate.** `scripts/boundedctx-check.sh` (part of `make lint`) reads every `_test.go` whose first `//go:build` line names `integration` or `swarm` without negating it; other files are not read. It uses Go's own scoping, so a `ctx` declared again inside a closure is a different variable. A variable is a bounded context when it is assigned from `testsupport.Context`, `context.WithTimeout`, `context.WithDeadline`, or a call of a variable assigned from `testsupport.Steps`. It is a finding when a slow-setup call ends after the declaration and the variable is used after that call ended. A context passed into the slow call itself is not reuse. A closure assigned to a local variable counts where it is called or passed, not where it is written, so `poll := func() { ... ctx ... }` followed by `dockertest.Wait(t, d, "...", poll)` after a load is a finding at the `Wait`.
+
+The slow-setup calls are matched by name (a selector's last name or a plain identifier), in four groups kept in `slowCalls` at the top of `scripts/boundedctx-check.go`:
+
+- `dockertest` loads, Docker-in-Docker starts, pushes, service creates and engine waits (`LoadImage`, `StartSwarm`, `StartHost`, `PushVariant`, `CreateLoggingService`, `WaitRunningTasks`, `Wait` with an argument, and the others listed there), plus `testsupport.Poll` and `WaitFor`.
+- `traefiktest` and `acmetest` container and image starts (`NewEnv`, `StartTraefik`, `StartPebble` and the others listed there).
+- Engine API client methods that create, pull, load, push or build: `ServiceCreate`, `ImagePull`, `ImageLoad`, `ImagePush`, `ImageBuild`, `SwarmInit`, `SwarmJoin`.
+- Shell-driven setup: a call named `sh` or `Sh` whose command is a string literal, or a `+` concatenation that starts with one, beginning with `docker service create`, `docker pull`, `docker image pull`, `docker load`, `docker image load`, `docker push`, `docker image push`, `docker build`, `docker swarm init` or `docker swarm join` (the list `slowShell`).
+
+A declaration that is right as it stands carries `// bounded-context: <reason>` at the end of its line or on the line above:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // bounded-context: one hour covers every step of this smoke test; each step is far shorter
+```
+
+The marker needs a reason; an empty one fails. A good reason says why the budget cannot run out before the last use (a deadline an order of magnitude past the whole test, or setup that does nothing on this path), not that the test is slow.
+
+**Adding a slow-setup helper.** A new helper in `dockertest`, `testsupport`, `traefiktest` or `acmetest` that starts a container, pulls, loads or pushes an image, creates a service or waits on the engine belongs in the list in the same change that adds it:
+
+1. Add its name to `slowCalls` (or a shell command prefix to `slowShell`) in `scripts/boundedctx-check.go`.
+2. Add a function that uses it to `scripts/testdata/boundedctx/unmarked_test.go.txt`, and an `expect_out` line for its declaration line in `scripts/test-scripts.sh`.
+3. Run `make test-scripts` and `scripts/boundedctx-check.sh`.
+
+**What it cannot see.** A context stored in a struct field; a slow call it does not know by name; a package-local helper that wraps a listed call (a test's own `loadAll(t)` that calls `LoadImage`); a shell command built by `fmt.Sprintf` or held in a variable. Review catches those, and a helper that is wrapped often is a reason to add the wrapper's name to the list.
+
 ## Tests run over verified TLS
 
 TierPlan serves HTTPS only, so no suite talks plain HTTP to it, and none turns certificate verification off:
