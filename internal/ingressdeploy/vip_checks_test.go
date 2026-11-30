@@ -325,12 +325,28 @@ func TestVIPAddressChecks(t *testing.T) {
 		if want := []string{"192.168.1.0/24"}; !slices.Equal(f.Items, want) {
 			t.Errorf("items = %v, want %v", f.Items, want)
 		}
-		want := "192.168.1.0/24 overlaps 192.168.1.0/24, a network the nodes have a route to. Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it."
+		want := "192.168.1.0/24 is a network the nodes have a route to. Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it."
 		if f.Message != want {
 			t.Errorf("message = %q, want %q", f.Message, want)
 		}
 		if strings.Contains(f.Message, "may hand to networks") {
 			t.Errorf("a host route was worded as a pool: %q", f.Message)
+		}
+	})
+
+	t.Run("a wider route is named beside the address range", func(t *testing.T) {
+		in := base()
+		in.Pools = nil
+		in.Routes = []netip.Prefix{pfx("192.168.0.0/16")}
+		var msgs []string
+		for _, f := range ingressdeploy.CheckVIPAddress(in) {
+			if f.Code == ingressdeploy.CodeVIPInsidePool {
+				msgs = append(msgs, f.Message)
+			}
+		}
+		want := "192.168.1.0/24 overlaps 192.168.0.0/16, a network the nodes have a route to. Docker avoids ranges the nodes route to when it picks one, but a network created with an explicit subnet could still take it."
+		if len(msgs) != 1 || msgs[0] != want {
+			t.Errorf("messages = %q, want [%q]", msgs, want)
 		}
 	})
 
