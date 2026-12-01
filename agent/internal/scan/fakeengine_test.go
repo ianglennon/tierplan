@@ -5,6 +5,7 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -43,8 +44,10 @@ type fakeEngine struct {
 
 	// errs makes a method fail: the key is the method name.
 	errs map[string]error
-	// mutate, when set, edits the next ContainerInspect answer and is then cleared.
-	mutate func(*container.InspectResponse)
+	// mutate edits the next mutateLeft ContainerInspect answers of a container that
+	// exists.
+	mutate     func(*container.InspectResponse)
+	mutateLeft int
 }
 
 func newFakeEngine() *fakeEngine {
@@ -199,9 +202,9 @@ func (f *fakeEngine) ContainerInspect(_ context.Context, idOrName string) (conta
 		return container.InspectResponse{}, fmt.Errorf("%w: container %s", ErrNotFound, idOrName)
 	}
 	in := f.inspectOf(c)
-	if f.mutate != nil {
+	if f.mutateLeft > 0 {
 		f.mutate(&in)
-		f.mutate = nil
+		f.mutateLeft--
 	}
 	return in, nil
 }
@@ -279,3 +282,25 @@ func (f *fakeEngine) VolumeRemove(_ context.Context, name string) error {
 	delete(f.volumes, name)
 	return nil
 }
+
+// corrupt makes the next times inspects of an existing container answer with fn
+// applied, as an engine that did not honour a setting would.
+func (f *fakeEngine) corrupt(times int, fn func(*container.InspectResponse)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mutate, f.mutateLeft = fn, times
+}
+
+// seed places a running container built from spec, as if an earlier agent had
+// created it.
+func (f *fakeEngine) seed(spec ContainerSpec, running bool) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	id := fmt.Sprintf("c%063d", f.nextID)
+	f.containers[id] = &fakeContainer{id: id, spec: spec, running: running}
+	return id
+}
+
+// errInjected is the error tests inject.
+var errInjected = errors.New("injected engine failure")

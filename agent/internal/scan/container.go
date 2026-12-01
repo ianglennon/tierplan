@@ -220,9 +220,12 @@ func (s *Service) ensureContainer(ctx context.Context, eff Effective) (string, e
 
 	var last error
 	for range profileTries {
-		id, _, err := s.eng.ContainerCreate(ctx, want)
+		id, warnings, err := s.eng.ContainerCreate(ctx, want)
 		if err != nil {
 			return "", fmt.Errorf("scan: create the scanner container: %w", err)
+		}
+		for _, w := range warnings {
+			s.log.Warn("the engine warned while creating the scanner container", "warning", w)
 		}
 		if err := s.eng.ContainerStart(ctx, id); err != nil {
 			_ = s.eng.ContainerRemove(ctx, id, true)

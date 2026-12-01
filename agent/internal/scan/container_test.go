@@ -4,17 +4,20 @@
 package scan
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 
 	"github.com/ianglennon/tierplan/agent/internal/scan/pin"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 const (
@@ -38,6 +41,10 @@ func publishedPin() *pin.Pin {
 		TrivyVersion: "0.76.2",
 		DBSchema:     2,
 	}
+}
+
+func unpublishedPin() *pin.Pin {
+	return &pin.Pin{V: 1, Repository: testRepo, ConfigDigests: map[string]string{}, TrivyVersion: "0.76.2", DBSchema: 2}
 }
 
 // pinnedImage is the local image a pull of the pinned reference leaves.
@@ -72,6 +79,19 @@ func testLimits(t *testing.T) Effective {
 		t.Fatalf("Defaults: %v", err)
 	}
 	return eff
+}
+
+// wantScanError asserts err is a *scanError with the code and returns it.
+func wantScanError(t *testing.T, err error, code string) *scanError {
+	t.Helper()
+	var se *scanError
+	if !errors.As(err, &se) {
+		t.Fatalf("error %v is not a *scanError", err)
+	}
+	if se.Code != code {
+		t.Fatalf("error code = %q, want %q (%v)", se.Code, code, err)
+	}
+	return se
 }
 
 func TestEnsureCreatesOneContainerWithTheProfile(t *testing.T) {
@@ -167,5 +187,236 @@ func TestEnsureCreatesOneContainerWithTheProfile(t *testing.T) {
 	}
 	if !eng.containers[id].running {
 		t.Error("the container was not started")
+	}
+}
+
+func TestEnsureReusesAMatchingRunningContainer(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = pinnedImage()
+	s := newTestService(t, eng, nil)
+	eff := testLimits(t)
+
+	first, err := s.ensureContainer(testsupport.Context(t), eff)
+	if err != nil {
+		t.Fatalf("first ensureContainer: %v", err)
+	}
+	second, err := s.ensureContainer(testsupport.Context(t), eff)
+	if err != nil {
+		t.Fatalf("second ensureContainer: %v", err)
+	}
+	if first != second {
+		t.Errorf("second call returned %s, want the same container %s", second, first)
+	}
+	if eng.creates != 1 || eng.removes != 0 {
+		t.Errorf("creates=%d removes=%d, want 1 and 0", eng.creates, eng.removes)
+	}
+}
+
+func TestEnsureRecreatesADriftedContainer(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = pinnedImage()
+	eff := testLimits(t)
+	old := containerSpec(testRef, eff)
+	old.HostConfig.NetworkMode = "bridge"
+	oldID := eng.seed(old, true)
+
+	s := newTestService(t, eng, nil)
+	id, err := s.ensureContainer(testsupport.Context(t), eff)
+	if err != nil {
+		t.Fatalf("ensureContainer: %v", err)
+	}
+	if id == oldID {
+		t.Error("the drifted container was reused")
+	}
+	if eng.creates != 1 || eng.removes != 1 {
+		t.Errorf("creates=%d removes=%d, want 1 and 1", eng.creates, eng.removes)
+	}
+	if got := eng.containers[id].spec.HostConfig.NetworkMode; got != "none" {
+		t.Errorf("the new container's network = %q, want none", got)
+	}
+}
+
+func TestEnsureRemovesAStoppedContainerBeforeCreating(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = pinnedImage()
+	eff := testLimits(t)
+	eng.seed(containerSpec(testRef, eff), false)
+
+	s := newTestService(t, eng, nil)
+	if _, err := s.ensureContainer(testsupport.Context(t), eff); err != nil {
+		t.Fatalf("ensureContainer: %v", err)
+	}
+	if eng.creates != 1 || eng.removes != 1 {
+		t.Errorf("creates=%d removes=%d, want 1 and 1", eng.creates, eng.removes)
+	}
+}
+
+func TestEnsureRecreatesOnceThenRefusesWithSandboxMismatch(t *testing.T) {
+	eff := testLimits(t)
+	wrongNetwork := func(in *container.InspectResponse) { in.HostConfig.NetworkMode = "bridge" }
+
+	t.Run("one bad read-back is cured by one recreate", func(t *testing.T) {
+		eng := newFakeEngine()
+		eng.images[testRef] = pinnedImage()
+		eng.corrupt(1, wrongNetwork)
+		s := newTestService(t, eng, nil)
+		if _, err := s.ensureContainer(testsupport.Context(t), eff); err != nil {
+			t.Fatalf("ensureContainer: %v", err)
+		}
+		if eng.creates != 2 || eng.removes != 1 {
+			t.Errorf("creates=%d removes=%d, want 2 and 1", eng.creates, eng.removes)
+		}
+	})
+
+	t.Run("a second bad read-back refuses and names the field", func(t *testing.T) {
+		eng := newFakeEngine()
+		eng.images[testRef] = pinnedImage()
+		eng.corrupt(2, wrongNetwork)
+		s := newTestService(t, eng, nil)
+		_, err := s.ensureContainer(testsupport.Context(t), eff)
+		se := wantScanError(t, err, scanwire.ErrSandboxMismatch)
+		if !strings.Contains(se.Detail, "HostConfig.NetworkMode") {
+			t.Errorf("detail %q does not name the field", se.Detail)
+		}
+		if eng.creates != 2 {
+			t.Errorf("creates = %d, want exactly one recreate", eng.creates)
+		}
+		if len(eng.containers) != 0 {
+			t.Errorf("%d containers left behind, want none", len(eng.containers))
+		}
+	})
+}
+
+func TestEnsureRefusesDigestMismatch(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = ImageInfo{
+		ID:          "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+		RepoDigests: []string{testRepo + "@" + otherDigest},
+	}
+	s := newTestService(t, eng, nil)
+	_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+	se := wantScanError(t, err, scanwire.ErrScannerDigestMismatch)
+	if !strings.Contains(se.Detail, testRef) {
+		t.Errorf("detail %q does not name the reference", se.Detail)
+	}
+	if eng.creates != 0 {
+		t.Errorf("created %d containers from an unpinned image", eng.creates)
+	}
+}
+
+func TestEnsureAcceptsAClassicStoreLoadedImage(t *testing.T) {
+	for _, tc := range []struct{ arch, config string }{
+		{"amd64", testAmd64Config},
+		{"arm64", testArm64Config},
+	} {
+		t.Run(tc.arch, func(t *testing.T) {
+			eng := newFakeEngine()
+			eng.images[testRef] = ImageInfo{ID: tc.config, Architecture: tc.arch}
+			s := newTestService(t, eng, func(c *Config) { c.Arch = tc.arch })
+			if _, err := s.ensureContainer(testsupport.Context(t), testLimits(t)); err != nil {
+				t.Fatalf("ensureContainer: %v", err)
+			}
+			if eng.creates != 1 {
+				t.Errorf("creates = %d, want 1", eng.creates)
+			}
+		})
+	}
+}
+
+func TestEnsureRefusesAnotherArchitecturesConfigDigest(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = ImageInfo{ID: testArm64Config}
+	s := newTestService(t, eng, func(c *Config) { c.Arch = "amd64" })
+	_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+	_ = wantScanError(t, err, scanwire.ErrScannerDigestMismatch)
+}
+
+func TestEnsurePullsWhenMissing(t *testing.T) {
+	eng := newFakeEngine()
+	eng.pullable[testRef] = pinnedImage()
+	s := newTestService(t, eng, nil)
+	if _, err := s.ensureContainer(testsupport.Context(t), testLimits(t)); err != nil {
+		t.Fatalf("ensureContainer: %v", err)
+	}
+	if len(eng.pullRefs) != 1 || eng.pullRefs[0] != testRef {
+		t.Errorf("pulled %v, want exactly the pinned reference %s", eng.pullRefs, testRef)
+	}
+	if eng.creates != 1 {
+		t.Errorf("creates = %d, want 1", eng.creates)
+	}
+}
+
+func TestEnsurePullFailureIsUnavailableNamingTheReference(t *testing.T) {
+	eng := newFakeEngine()
+	s := newTestService(t, eng, nil)
+	_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+	se := wantScanError(t, err, scanwire.ErrScannerUnavailable)
+	if !strings.Contains(se.Detail, "pull "+testRef) {
+		t.Errorf("detail %q does not name \"pull %s\"", se.Detail, testRef)
+	}
+	if se.Reason != wire.ScanReasonScannerUnavailable {
+		t.Errorf("reason = %q, want %q", se.Reason, wire.ScanReasonScannerUnavailable)
+	}
+	if eng.creates != 0 {
+		t.Errorf("created %d containers without an image", eng.creates)
+	}
+}
+
+func TestEnsureUnpublishedPinInARelease(t *testing.T) {
+	eng := newFakeEngine()
+	s := newTestService(t, eng, func(c *Config) {
+		c.Version = "v0.3.0"
+		c.Pin = unpublishedPin()
+		c.Override = "tierplan-scanner:dev" // a release build ignores the override
+	})
+	_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+	se := wantScanError(t, err, scanwire.ErrScannerUnavailable)
+	if se.Reason != wire.ScanReasonScannerUnpublished {
+		t.Errorf("reason = %q, want %q", se.Reason, wire.ScanReasonScannerUnpublished)
+	}
+	if eng.pulls != 0 || eng.creates != 0 {
+		t.Errorf("pulls=%d creates=%d, want none", eng.pulls, eng.creates)
+	}
+}
+
+func TestEnsureDevOverrideWithoutDigest(t *testing.T) {
+	const override = "tierplan-scanner:dev"
+	eng := newFakeEngine()
+	eng.images[override] = ImageInfo{ID: "sha256:6666666666666666666666666666666666666666666666666666666666666666"}
+	s := newTestService(t, eng, func(c *Config) {
+		c.Version = "dev"
+		c.Pin = unpublishedPin()
+		c.Override = override
+	})
+	if _, err := s.ensureContainer(testsupport.Context(t), testLimits(t)); err != nil {
+		t.Fatalf("ensureContainer: %v", err)
+	}
+	if got := eng.lastSpec.Config.Image; got != override {
+		t.Errorf("created from %q, want the override %q", got, override)
+	}
+}
+
+func TestEnsureCreateWarningsDoNotFail(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = pinnedImage()
+	eng.warnings = []string{"Your kernel does not support CPU shares"}
+	s := newTestService(t, eng, nil)
+	if _, err := s.ensureContainer(testsupport.Context(t), testLimits(t)); err != nil {
+		t.Fatalf("a create warning failed the ensure: %v", err)
+	}
+}
+
+func TestEnsureCreateErrorIsNotASandboxMismatch(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = pinnedImage()
+	eng.errs["ContainerCreate"] = errInjected
+	s := newTestService(t, eng, nil)
+	_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+	if !errors.Is(err, errInjected) {
+		t.Fatalf("error = %v, want it to wrap the engine's", err)
+	}
+	var se *scanError
+	if errors.As(err, &se) {
+		t.Errorf("a create failure was reported as scan error %q", se.Code)
 	}
 }

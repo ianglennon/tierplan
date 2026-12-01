@@ -175,7 +175,7 @@ test-recheck:
 # line, so the step cannot pass with the network silently present. TEST_BUDGET is the
 # step's one budget (the offline CI job allows 20 minutes); each binary gets at most 5
 # minutes of it.
-OFFLINE_PKGS := proto:./scantest
+OFFLINE_PKGS := proto:./scantest agent:./internal/scan
 OFFLINE_IMAGE := tierplan-empty:offline
 test-offline:
 	@TEST_BUDGET=10m; rc=0; \
