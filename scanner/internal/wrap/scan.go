@@ -74,18 +74,31 @@ type Env struct {
 	// Ready, when set, is called by Idle once the layout is made, the job
 	// scratch is swept and its signal handlers are installed.
 	Ready func()
+	// SysNet is the directory whose entries are the network interfaces, for
+	// selfcheck.
+	SysNet string
+	// DockerSockets are the paths selfcheck looks for a Docker socket at.
+	DockerSockets []string
+	// RootFS is the directory selfcheck probes to see if the root is read-only.
+	RootFS string
+	// CreateProbe tries to create a file in a directory; selfcheck calls it
+	// on RootFS and treats EROFS as a read-only root. Nil means a real create.
+	CreateProbe func(dir string) error
 }
 
 // ProductionEnv is the Env of the scanner image.
 func ProductionEnv() Env {
 	return Env{
-		Root:   DefaultRoot,
-		Trivy:  "/usr/local/bin/trivy",
-		JavaDB: DefaultJavaDB,
-		Cgroup: "/sys/fs/cgroup",
-		Statfs: statfs,
-		Now:    time.Now,
-		After:  time.After,
+		Root:          DefaultRoot,
+		Trivy:         "/usr/local/bin/trivy",
+		JavaDB:        DefaultJavaDB,
+		Cgroup:        "/sys/fs/cgroup",
+		SysNet:        DefaultSysNet,
+		RootFS:        DefaultRootFS,
+		DockerSockets: DefaultDockerSockets,
+		Statfs:        statfs,
+		Now:           time.Now,
+		After:         time.After,
 		Tick: func() (<-chan time.Time, func()) {
 			t := time.NewTicker(500 * time.Millisecond)
 			return t.C, t.Stop

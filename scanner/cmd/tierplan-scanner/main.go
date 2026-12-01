@@ -9,7 +9,8 @@
 // scan writes Trivy's JSON report to stdout and a stats trailer to stderr, and
 // exits 0 only when Trivy produced a report. The container's own command is
 // idle, a PID 1 that sweeps the job scratch and reaps children. sweep empties
-// the job scratch once. Any other subcommand, or a missing one, prints the usage
+// the job scratch once, selfcheck prints the sandbox as seen from inside and
+// stats the cgroup's OOM count and memory. Any other subcommand, or a missing one, prints the usage
 // to stderr and exits 2.
 package main
 
@@ -26,7 +27,7 @@ import (
 	"github.com/ianglennon/tierplan/scanner/internal/wrap"
 )
 
-const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]\n       tierplan-scanner idle | sweep"
+const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]\n       tierplan-scanner idle | sweep | selfcheck | stats"
 
 const (
 	defaultBudget   = 10 * time.Minute
@@ -50,23 +51,36 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	switch args[0] {
 	case "scan":
 		return runScan(ctx, args[1:], stdin, stdout, stderr)
-	case "idle", "sweep":
+	case "idle", "sweep", "selfcheck", "stats":
 		if len(args) != 1 {
 			fmt.Fprintln(stderr, usage)
 			return 2
 		}
-		if args[0] == "idle" {
-			return wrap.Idle(ctx, wrap.ProductionEnv())
-		}
-		if err := wrap.Sweep(wrap.DefaultRoot); err != nil {
-			fmt.Fprintf(stderr, "tierplan-scanner sweep: %v\n", err)
-			return 1
-		}
-		return 0
+		return runPlain(ctx, args[0], wrap.ProductionEnv(), stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
+}
+
+// runPlain runs a subcommand that takes no arguments.
+func runPlain(ctx context.Context, name string, env wrap.Env, stdout, stderr io.Writer) int {
+	var err error
+	switch name {
+	case "idle":
+		return wrap.Idle(ctx, env)
+	case "sweep":
+		err = wrap.Sweep(env.Root)
+	case "selfcheck":
+		err = wrap.SelfCheck(env, stdout)
+	case "stats":
+		err = wrap.Stats(env, stdout)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "tierplan-scanner %s: %v\n", name, err)
+		return 1
+	}
+	return 0
 }
 
 // runScan parses the scan flags and runs the scan.
