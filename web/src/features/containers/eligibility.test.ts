@@ -19,7 +19,10 @@ const STATES: State[] = [
 
 const subject = (
   state: State,
-  extra: { selfKind?: "" | "server" | "agent" | "ingress" | "ingress_vip"; isSelf?: boolean } = {},
+  extra: {
+    selfKind?: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner";
+    isSelf?: boolean;
+  } = {},
 ) => ({
   state,
   selfKind: extra.selfKind ?? "",
@@ -93,6 +96,7 @@ describe("ownKind", () => {
     expect(ownKind({ selfKind: "server", isSelf: false })).toBe("server");
     expect(ownKind({ selfKind: "ingress", isSelf: false })).toBe("ingress");
     expect(ownKind({ selfKind: "ingress_vip", isSelf: false })).toBe("ingress_vip");
+    expect(ownKind({ selfKind: "scanner", isSelf: false })).toBe("scanner");
     expect(ownKind({ selfKind: "", isSelf: true })).toBe("server");
     expect(ownKind({ selfKind: "", isSelf: false })).toBe("");
   });

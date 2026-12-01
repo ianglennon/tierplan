@@ -84,6 +84,7 @@ const (
 	ownAgent            = "agent"
 	ownIngress          = "ingress"
 	ownVIP              = "ingress_vip"
+	ownScanner          = "scanner"
 
 	// A bulk runs at most perNodeCalls calls at once on one node and bulkParallel
 	// targets at once overall, so 25 targets cannot flood one engine (T-04-25).
@@ -920,6 +921,10 @@ func actOnOne(ctx context.Context, d ContainersDeps, isSelf func(string) bool, e
 		// Not refused either: Swarm replaces a stopped keepalived task (D-14). It gets the same care, a typed
 		// name for a single action and a skip in a bulk.
 		res.own = ownVIP
+	case isScanner(own.Labels):
+		// Not refused: the agent starts the scanner again for the next scan (D-20). It gets the same care, a
+		// typed name for a single action and a skip in a bulk, from this fresh inspect and not from the list.
+		res.own = ownScanner
 	}
 	recorded := false // the initiated row of an action on an own container is written
 	if res.own != "" && op.disruptive() {
