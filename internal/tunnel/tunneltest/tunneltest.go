@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -338,11 +339,17 @@ func (s *Server) Exec(t testing.TB, query string, args ...any) {
 	}
 }
 
-// Identity is what an enrolled agent holds: the IDs, the key and the certificate.
+// Identity is what an enrolled agent holds: the IDs, the key and the certificate,
+// and the facts it was last welcomed with.
 type Identity struct {
 	AgentID, EnvID string
 	Key            ed25519.PrivateKey
 	Cert           []byte
+	// Facts are the facts the agent reported in its last welcomed handshake. A hello
+	// that sets no Facts of its own reports these again, as a real agent on the same
+	// host does: a swarm agent's hello names the node it enrolled from, so the hello
+	// node check (D-08a) does not read a plain reconnect as the node leaving the swarm.
+	Facts *wire.Facts
 }
 
 // Public is the public key of the identity's private key.
@@ -369,8 +376,9 @@ type Agent struct {
 	Cert []byte
 	// Proto is the protocol version sent. Zero means wire.ProtoVersion.
 	Proto int
-	// Facts are the facts reported. Nil means a reachable standalone engine whose ID
-	// is the environment's: see defaultHost.
+	// Facts are the facts reported. Nil means the Identity's facts on a hello, and
+	// otherwise a reachable standalone engine whose ID is the environment's: see
+	// defaultHost.
 	Facts *wire.Facts
 	// NoMux leaves the WebSocket unwrapped after the welcome, so a test can read
 	// the server's close frame itself.
@@ -525,8 +533,11 @@ func (p *Pending) Finish() *Conn {
 	// is how a test enrols several agents into one environment, and two
 	// environments never share one (an engine ID belongs to one environment).
 	facts := wire.Facts{EngineID: "ENG:" + defaultHost(a), Hostname: "test-host", EngineReachable: true}
-	if a.Facts != nil {
-		facts = *a.Facts
+	switch {
+	case a.Facts != nil:
+		facts = cloneFacts(*a.Facts)
+	case a.Identity != nil && a.Identity.Facts != nil:
+		facts = cloneFacts(*a.Identity.Facts)
 	}
 	if a.HostNet != "" {
 		facts.HostNet = a.HostNet
@@ -595,6 +606,8 @@ func (p *Pending) Finish() *Conn {
 		_ = json.Unmarshal(data, &w)
 		c.Welcome = &w
 		c.Identity.AgentID, c.Identity.EnvID = w.AgentID, w.EnvID
+		welcomed := cloneFacts(facts)
+		c.Identity.Facts = &welcomed
 		if mode == wire.ModeEnrol {
 			c.Identity.Cert = w.Cert
 		}
@@ -620,6 +633,17 @@ func (p *Pending) Finish() *Conn {
 	return c
 }
 
+// cloneFacts copies f deeply enough that the copy shares nothing a test may
+// change: the swarm facts and their manager list.
+func cloneFacts(f wire.Facts) wire.Facts {
+	if f.Swarm != nil {
+		sw := *f.Swarm
+		sw.ManagerIDs = slices.Clone(sw.ManagerIDs)
+		f.Swarm = &sw
+	}
+	return f
+}
+
 // Enrol enrols a new agent in env and returns its connection.
 func (s *Server) Enrol(t testing.TB, env Environment) *Conn {
 	t.Helper()
@@ -630,7 +654,7 @@ func (s *Server) Enrol(t testing.TB, env Environment) *Conn {
 	return c
 }
 
-// Hello says hello with an identity.
+// Hello says hello with an identity, reporting the facts it was last welcomed with.
 func (s *Server) Hello(t testing.TB, id Identity) *Conn {
 	t.Helper()
 	return s.Dial(t, Agent{Identity: &id})
