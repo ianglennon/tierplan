@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // The rules for a swarm task container, in the order ClassifyContainer tries them (plan 11-01,
@@ -703,6 +704,58 @@ func TestStandaloneScaledServiceUntouched(t *testing.T) {
 		cs[2] = inState(cs[2], "running")
 		if got := planOf(hostOf(nil, cs...), optIn(true)); len(got.Items) != 0 || len(got.NotRemoved) != 0 {
 			t.Fatalf("plan = %+v, want none listed", got)
+		}
+	})
+}
+
+// TestScannerContainerIsKeptAtZeroGrace pins D-20 (SCAN-02): the stopped scanner container, carrying the
+// two labels the agent sets, is protected with kept_label however long it has been stopped and with no
+// grace period at all. The unlabelled control is removable under the very same input, so the test fails if
+// the kept-label rule stops protecting it. The scanner is a plain container, not a swarm task, so it is
+// judged by the standalone rules on a standalone host and on a swarm node alike.
+func TestScannerContainerIsKeptAtZeroGrace(t *testing.T) {
+	t.Parallel()
+	scannerLabels := func() map[string]string {
+		return map[string]string{scanwire.RoleLabel: scanwire.RoleScanner, scanwire.KeepLabel: "true"}
+	}
+	scanner := func(labels map[string]string) Container {
+		c := box("scanner1", 0, labels)
+		c.Name = "/" + scanwire.ContainerName
+		return c
+	}
+	input := func(labels map[string]string) ContainerInput {
+		return ContainerInput{
+			Container: scanner(labels), Standalone: true, StacksRead: true, OptIn: true, Grace: 0, Inspected: true,
+			End: ContainerEnd{FinishedAt: t0.Add(-30 * 24 * time.Hour), SizeRw: -1},
+		}
+	}
+	t.Run("kept at zero grace", func(t *testing.T) {
+		t.Parallel()
+		item, listed := ClassifyContainer(input(scannerLabels()), t0)
+		if !listed || item.Class != ClassProtected || item.Reason.Code != ReasonKeptLabel {
+			t.Fatalf("item = %+v listed = %v, want protected kept_label", item, listed)
+		}
+		if item.Name != scanwire.ContainerName {
+			t.Errorf("name = %q, want %q", item.Name, scanwire.ContainerName)
+		}
+	})
+	t.Run("control: the same container without the labels is removable", func(t *testing.T) {
+		t.Parallel()
+		item, listed := ClassifyContainer(input(map[string]string{}), t0)
+		if !listed || item.Class != ClassRemovable || item.Reason.Code != ReasonStoppedStandalone {
+			t.Fatalf("item = %+v listed = %v, want removable stopped_standalone", item, listed)
+		}
+	})
+	t.Run("through a whole plan on a standalone host", func(t *testing.T) {
+		t.Parallel()
+		got := planOf(hostOf(nil, scanner(scannerLabels())), optIn(true))
+		if len(got.Items) != 0 || len(got.NotRemoved) != 1 ||
+			got.NotRemoved[0].Class != ClassProtected || got.NotRemoved[0].Reason.Code != ReasonKeptLabel {
+			t.Fatalf("plan = %+v, want the scanner protected kept_label and nothing removable", got)
+		}
+		ctl := planOf(hostOf(nil, scanner(map[string]string{})), optIn(true))
+		if len(ctl.Items) != 1 || ctl.Items[0].Class != ClassRemovable {
+			t.Fatalf("control plan = %+v, want the unlabelled container removable", ctl)
 		}
 	})
 }
