@@ -640,7 +640,9 @@ func TestInstallCommandCreatesNothingWhileAnAgentServiceExists(t *testing.T) {
 // its arguments, to STUB_LOG, and answers from the environment: service ls prints STUB_LS
 // (fails with STUB_LS_FAIL set), service inspect -f prints STUB_SECRETS, service inspect by
 // name succeeds only with STUB_NAMED set, service rm of STUB_RM_FAIL fails, and secret rm of
-// STUB_SECRET_RM_FAIL fails. Anything else reads its input and succeeds.
+// STUB_SECRET_RM_FAIL fails. ps -aq prints STUB_PS (fails with STUB_PS_FAIL set), volume ls
+// -q prints STUB_VOLS, rm -f of STUB_CRM_FAIL fails and volume rm of STUB_VOL_RM_FAIL fails.
+// Anything else reads its input and succeeds.
 const stubDocker = `#!/bin/sh
 echo "$*" >> "$STUB_LOG"
 case "$1 $2" in
@@ -648,6 +650,10 @@ case "$1 $2" in
 "service inspect") if [ "$3" = "-f" ]; then for n in $STUB_SECRETS; do printf '%s ' "$n"; done; echo; exit 0; fi; [ -n "$STUB_NAMED" ] && exit 0; exit 1 ;;
 "service rm") [ "$3" = "$STUB_RM_FAIL" ] && exit 1; echo "$3"; exit 0 ;;
 "secret rm") [ "$3" = "$STUB_SECRET_RM_FAIL" ] && exit 1; echo "$3"; exit 0 ;;
+"ps -aq") [ -n "$STUB_PS_FAIL" ] && exit 1; for id in $STUB_PS; do echo "$id"; done; exit 0 ;;
+"volume ls") for n in $STUB_VOLS; do echo "$n"; done; exit 0 ;;
+"volume rm") [ "$3" = "$STUB_VOL_RM_FAIL" ] && exit 1; exit 0 ;;
+"rm -f") [ "$3" = "$STUB_CRM_FAIL" ] && exit 1; exit 0 ;;
 esac
 cat >/dev/null; exit 0
 `
@@ -792,6 +798,58 @@ func TestSwarmCleanupRunsInAShell(t *testing.T) {
 					t.Errorf("output %q, want it to hold %q", out, tc.wantOut)
 				}
 				checkCalls(t, calls, tc.wantCalls)
+			})
+		}
+	}
+}
+
+// The cleanup also takes the scanner off the node (D-05): the swarm's per-node line and the
+// standalone command remove the container, then the volume, by the tierplan.role=scanner label,
+// and a failed removal still gives a non-zero status. A host that never scanned has no such
+// object, which is not an error.
+func TestCleanupRemovesTheScannerByLabelInAShell(t *testing.T) {
+	swarm, standalone := agents.CleanupCommands()
+	_, perNode, _ := strings.Cut(swarm, "\n")
+	const ps = "ps -aq --filter label=tierplan.role=scanner"
+	const vls = "volume ls -q --filter label=tierplan.role=scanner"
+	for _, c := range []struct{ name, script, agentCalls string }{
+		{"swarm per-node line", perNode, "volume rm tierplan-agent"},
+		{"standalone", standalone, "rm -f tierplan-agent\nvolume rm tierplan-agent"},
+	} {
+		agent := strings.Split(c.agentCalls, "\n")
+		for _, tc := range []struct {
+			name      string
+			env       []string
+			wantFail  bool
+			wantCalls []string
+		}{
+			{"a node that ran a scan", []string{"STUB_PS=sc4nner0001", "STUB_VOLS=tierplan-scanner"}, false,
+				[]string{ps, "rm -f sc4nner0001", vls, "volume rm tierplan-scanner"}},
+			{"a node that never scanned", nil, false, []string{ps, vls}},
+			{"the container removal fails", []string{"STUB_PS=sc4nner0001", "STUB_VOLS=tierplan-scanner", "STUB_CRM_FAIL=sc4nner0001"}, true,
+				[]string{ps, "rm -f sc4nner0001", vls, "volume rm tierplan-scanner"}},
+			{"the volume removal fails", []string{"STUB_VOLS=tierplan-scanner", "STUB_VOL_RM_FAIL=tierplan-scanner"}, true,
+				[]string{ps, vls, "volume rm tierplan-scanner"}},
+			{"the list fails", []string{"STUB_PS_FAIL=1"}, true, []string{ps, vls}},
+		} {
+			for _, shell := range shells(t) {
+				t.Run(c.name+"/"+tc.name+"/"+filepath.Base(shell), func(t *testing.T) {
+					out, failed, calls := runWithStub(t, shell, c.script, tc.env...)
+					if failed != tc.wantFail {
+						t.Fatalf("failed = %v, want %v; output:\n%s", failed, tc.wantFail, out)
+					}
+					checkCalls(t, calls, append(append([]string(nil), agent...), tc.wantCalls...))
+				})
+			}
+		}
+	}
+	// A failure removing the agent's own volume is not hidden by the scanner part that follows.
+	for _, shell := range shells(t) {
+		for name, script := range map[string]string{"swarm": perNode, "standalone": standalone} {
+			t.Run("the agent volume removal fails/"+name+"/"+filepath.Base(shell), func(t *testing.T) {
+				if _, failed, _ := runWithStub(t, shell, script, "STUB_VOL_RM_FAIL=tierplan-agent"); !failed {
+					t.Fatal("the status is zero although the agent volume was not removed")
+				}
 			})
 		}
 	}

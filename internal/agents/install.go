@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // The names an installed agent identifies itself by. The self-update and uninstall
@@ -257,6 +259,18 @@ func agentServiceScript(use string) string {
 		` esac`
 }
 
+// scannerLabelFilter selects the scanner's objects by the label every one of them carries.
+const scannerLabelFilter = "--filter label=" + scanwire.RoleLabel + "=" + scanwire.RoleScanner
+
+// scannerCleanup removes the scanner's container and then its volume, by label, on the node
+// it runs on (D-05). It sets rc to 1 when a list or a removal fails, and leaves it alone when
+// the node has no scanner object, which is the case of a host that never scanned. It is
+// POSIX sh and starts with a space.
+const scannerCleanup = ` C=$(docker ps -aq ` + scannerLabelFilter + `) || rc=1;` +
+	` for c in $C; do docker rm -f "$c" || rc=1; done;` +
+	` V=$(docker volume ls -q ` + scannerLabelFilter + `) || rc=1;` +
+	` for v in $V; do docker volume rm "$v" || rc=1; done;`
+
 // CleanupCommands are the commands that take the agent off a host by hand, for hosts
 // whose agent TierPlan could not uninstall: offline, refusing self-update, or no answer
 // (D-30). The swarm command finds the agent service by its label, so it removes a
@@ -266,13 +280,17 @@ func agentServiceScript(use string) string {
 // the swarm holds. Like the agent's own uninstall (agent/internal/selfmaint) it removes only
 // the secrets whose names start with SecretPrefix: another secret an operator attached to the
 // service, such as a CA bundle, is left alone. Its status is not zero when the list, a service
-// removal or a secret removal failed. It is POSIX sh. They carry no join token.
+// removal or a secret removal failed. They also remove the scanner's container and volume on
+// the node, by the tierplan.role=scanner label; a host that never scanned has none, which is
+// not an error. The swarm command's second line is the per-node one and holds that part,
+// because the scanner runs on every node that ran the agent. It is POSIX sh. They carry no
+// join token.
 func CleanupCommands() (swarm, standalone string) {
 	swarm = " if L=$(" + agentServicesList + "); then rc=0; [ -n \"$L\" ] || echo 'no agent service (label " + labelPair + ") on this swarm' >&2; else rc=1; fi;" +
 		` for v in $L; do S=$(docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}} {{end}}' "$v") && docker service rm "$v" || { rc=1; continue; };` +
 		` for s in $S; do case $s in ` + SecretPrefix + `*) docker secret rm "$s" || rc=1;; esac; done; done; [ "$rc" = 0 ]` +
-		"\n docker volume rm " + VolumeName + "   # on every node that ran the agent"
-	standalone = " docker rm -f " + ServiceName + " && docker volume rm " + VolumeName
+		"\n rc=0; docker volume rm " + VolumeName + " || rc=1;" + scannerCleanup + " [ \"$rc\" = 0 ]   # on every node that ran the agent"
+	standalone = " docker rm -f " + ServiceName + " && docker volume rm " + VolumeName + "; rc=$?;" + scannerCleanup + ` [ "$rc" = 0 ]`
 	return swarm, standalone
 }
 

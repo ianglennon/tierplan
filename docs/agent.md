@@ -585,6 +585,8 @@ Update and uninstall work only over a verified `wss://` session.
 
 Removing an environment (Settings, Environments, the environment, **Remove environment**) revokes its agents and disables its token. Tick **Also uninstall the agent from the hosts** to have the agents that are online remove themselves: the service, its secret and the `tierplan-agent` volume on a swarm, the container and the volume on a standalone host. A swarm installed from a stack file leaves the stack's network behind (`<stack>_default`); remove it with `docker network rm`. Removal waits up to thirty seconds for the agents to answer, so a proxy in front of TierPlan must allow a response that takes that long.
 
+Uninstalling an agent also removes the scanner on that node: the `tierplan-scanner` container and the `tierplan-scanner` volume, which holds its copy of the vulnerability database. Each node's agent removes its own node's. Only objects carrying the `tierplan.role=scanner` label are removed. A removal that fails is logged by the agent with the object's name and does not stop the uninstall; the manual commands below remove what is left. A host that never scanned has no scanner objects, which is not an error.
+
 Containers, images, volumes and networks of your own are never touched.
 
 For an agent that was offline, or when you did not tick the box, run on each host:
@@ -597,13 +599,21 @@ for v in $L; do
   S=$(docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}} {{end}}' "$v") && docker service rm "$v" || { rc=1; continue; }
   for s in $S; do case $s in tierplan-agent-token-g*) docker secret rm "$s" || rc=1;; esac; done
 done; [ "$rc" = 0 ]
-docker volume rm tierplan-agent
+rc=0; docker volume rm tierplan-agent || rc=1
+C=$(docker ps -aq --filter label=tierplan.role=scanner) || rc=1
+for c in $C; do docker rm -f "$c" || rc=1; done
+V=$(docker volume ls -q --filter label=tierplan.role=scanner) || rc=1
+for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]
 ```
 
-Standalone host:
+The last lines remove the scanner's container and then its volume (`tierplan-scanner`), by label, and fail if a removal fails. Standalone host:
 
 ```sh
-docker rm -f tierplan-agent && docker volume rm tierplan-agent
+docker rm -f tierplan-agent && docker volume rm tierplan-agent; rc=$?
+C=$(docker ps -aq --filter label=tierplan.role=scanner) || rc=1
+for c in $C; do docker rm -f "$c" || rc=1; done
+V=$(docker volume ls -q --filter label=tierplan.role=scanner) || rc=1
+for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]
 ```
 
 A stack-file install can also be removed with `docker stack rm <stack>`; then remove the stack's network and the `tierplan-agent` volume if they are left behind.
