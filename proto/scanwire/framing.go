@@ -42,7 +42,7 @@ func WriteFrame(w io.Writer, v any) error {
 		return ErrFrameTooLarge
 	}
 	buf := make([]byte, headerLen+len(body))
-	binary.BigEndian.PutUint32(buf, uint32(len(body)))
+	binary.BigEndian.PutUint32(buf, uint32(len(body))) //nolint:gosec // len(body) <= MaxResultFrameBytes (32 MiB), checked above
 	copy(buf[headerLen:], body)
 	if _, err := w.Write(buf); err != nil {
 		return err
@@ -63,7 +63,7 @@ func ReadFrame(r io.Reader, max int) ([]byte, error) {
 	if n == 0 {
 		return nil, ErrEmptyFrame
 	}
-	if uint64(n) > uint64(max) {
+	if int64(n) > int64(max) {
 		return nil, ErrFrameTooLarge
 	}
 	body := make([]byte, n)

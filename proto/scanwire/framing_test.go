@@ -90,19 +90,22 @@ func TestFramingRoundTripsASuccessTranscript(t *testing.T) {
 
 	var accepted ScanAccepted
 	mustDecode(t, got[0], &accepted)
-	if accepted != frames[0].(ScanAccepted) {
+	wantAccepted, ok := frames[0].(ScanAccepted)
+	if !ok || accepted != wantAccepted {
 		t.Fatalf("accepted = %+v", accepted)
 	}
 	for i := 1; i <= 2; i++ {
 		var p ScanProgress
 		mustDecode(t, got[i], &p)
-		if p != frames[i].(ScanProgress) {
+		wantProgress, ok := frames[i].(ScanProgress)
+		if !ok || p != wantProgress {
 			t.Fatalf("progress %d = %+v, want %+v", i, p, frames[i])
 		}
 	}
 	var res ScanResult
 	mustDecode(t, got[3], &res)
-	if !reflect.DeepEqual(res, frames[3].(ScanResult)) {
+	wantResult, ok := frames[3].(ScanResult)
+	if !ok || !reflect.DeepEqual(res, wantResult) {
 		t.Fatalf("result differs:\n got  %+v\n want %+v", res, frames[3])
 	}
 	if res.Report == nil || len(res.Report.Findings) != 2 || res.Error != "" {
@@ -149,7 +152,7 @@ func TestReadFrameRefusesOversizeBeforeAllocating(t *testing.T) {
 func TestReadFrameAcceptsAFrameAtTheCap(t *testing.T) {
 	body := bytes.Repeat([]byte("x"), MaxRequestFrameBytes)
 	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(body))) //nolint:gosec // MaxRequestFrameBytes fits in uint32
 	got, err := ReadFrame(bytes.NewReader(append(hdr[:], body...)), MaxRequestFrameBytes)
 	if err != nil || len(got) != MaxRequestFrameBytes {
 		t.Fatalf("ReadFrame = %d bytes, %v", len(got), err)
