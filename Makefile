@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-image scanner-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-image scanner-image-multiarch scanner-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -552,6 +552,25 @@ scanner-image:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(SCANNER_ARCH) go -C scanner build -trimpath -ldflags "-s -w" \
 		-o $(abspath $(SCANNER_CTX))/linux/$(SCANNER_ARCH)/tierplan-scanner ./cmd/tierplan-scanner
 	docker buildx build --platform linux/$(SCANNER_ARCH) -f scanner/Dockerfile -t $(SCANNER_TAG) --load $(SCANNER_CTX)
+
+# Both architectures of the scanner image (SCAN-07), tagged tierplan-scanner:dev-amd64 and
+# tierplan-scanner:dev-arm64 and loaded into the local engine. Nothing is emulated: the
+# wrapper is cross-compiled, Trivy comes from the release tarball for each architecture
+# and the one RUN of the Dockerfile is in a stage that runs on the build platform. The
+# arm64 image is built and checked by its ELF headers only; no arm64 host runs it here.
+# `SCANNER_MULTIARCH=1 make scanner-image-smoke` checks both. Needs Docker with buildx,
+# cosign and curl.
+scanner-image-multiarch:
+	scripts/scanner-source.sh
+	rm -rf $(SCANNER_CTX)
+	mkdir -p $(SCANNER_CTX)/linux/amd64 $(SCANNER_CTX)/linux/arm64 $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
+	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
+	cp -R scanner/image $(SCANNER_CTX)/scanner/image
+	for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
+			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
+		docker buildx build --platform linux/$$arch -f scanner/Dockerfile -t tierplan-scanner:dev-$$arch --load $(SCANNER_CTX) || exit 1; \
+	done
 
 # Checks the scanner image (D-14, SCAN-07): labels, user and entrypoint; Trivy reports
 # 0.76.2; there is no shell; the sandbox as the agent runs it, seen from inside; a new

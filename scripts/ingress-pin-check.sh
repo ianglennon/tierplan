@@ -15,10 +15,11 @@
 #    behind fails. With --check-clone the checked-out tag is compared too: its HEAD
 #    must be the commit the notice records (a force-moved upstream tag changes it)
 #    and its LICENSE.md must equal the shipped one.
-# 2. The distroless "static" digest. Dockerfile, agent/Dockerfile, ingress/Dockerfile
-#    and keepalived/Dockerfile share one base and are bumped together; a bump that
-#    reaches only some of them fails. keepalived/Dockerfile has an Alpine build stage
-#    first, so its digest is read from its last FROM line (D-26, D-28).
+# 2. The distroless "static" digest. Dockerfile, agent/Dockerfile, ingress/Dockerfile,
+#    keepalived/Dockerfile and scanner/Dockerfile share one base and are bumped together;
+#    a bump that reaches only some of them fails. keepalived/Dockerfile and
+#    scanner/Dockerfile have an Alpine build stage first, so their digest is read from
+#    their last FROM line (D-26, D-28, D-14).
 #
 # Usage: scripts/ingress-pin-check.sh [--print-tag] [--check-clone <traefik-clone>] [directory]
 # The directory defaults to the repository root. With --print-tag, and only after
@@ -58,7 +59,7 @@ DOCKERFILE_TRAEFIK=ingress/Dockerfile
 HARNESS=internal/ingressrender/traefiktest/traefiktest.go
 NOTICE=ingress/image/doc/NOTICE.md
 LICENCE_FILE=ingress/image/doc/LICENSE.md
-BASES="Dockerfile agent/Dockerfile ingress/Dockerfile keepalived/Dockerfile"
+BASES="Dockerfile agent/Dockerfile ingress/Dockerfile keepalived/Dockerfile scanner/Dockerfile"
 
 REF='traefik:v[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}'
 BASE_REF='gcr\.io/distroless/static-debian13@sha256:[0-9a-f]{64}'
@@ -148,7 +149,7 @@ for f in ${BASES}; do
     first_file="${f}"
     first_digest="${d}"
   elif [ "${d}" != "${first_digest}" ]; then
-    echo "PIN CHECK: ${f} uses ${d} but ${first_file} uses ${first_digest}; bump the distroless digest in all four Dockerfiles together" >&2
+    echo "PIN CHECK: ${f} uses ${d} but ${first_file} uses ${first_digest}; bump the distroless digest in all five Dockerfiles together" >&2
     bad=1
   fi
 done
