@@ -70,3 +70,14 @@ go github.com/alibabacloud-go/darabonba-map Unknown  # v0.0.2 has no LICENSE fil
 go github.com/alibabacloud-go/darabonba-signature-util Unknown  # v0.0.7 has no LICENSE file; Apache-2.0 per the repository's default-branch LICENSE, accepted by the maintainer 2026-11-28
 go github.com/alibabacloud-go/darabonba-string Unknown  # v1.0.2 has no LICENSE file; Apache-2.0 per the repository's default-branch LICENSE, accepted by the maintainer 2026-11-28
 go github.com/alibabacloud-go/endpoint-util Unknown  # v1.1.0 has no LICENSE file; Apache-2.0 per the repository's default-branch LICENSE, accepted by the maintainer 2026-11-28
+
+# --- Reviewed 2026-12-01 (plan 30-17, maintainer decision), in the tierplan-scanner image ---
+
+# The tierplan-scanner image copies the Trivy v0.76.2 release binary (Apache-2.0). TierPlan does not
+# compile or link it: the agent drives it over the scanner container's stdin and stdout. It is
+# distributed, so its compiled-in modules are gated (scripts/licences-check.sh, the Trivy leg, the same
+# on linux/amd64 and linux/arm64). Three rows failed the allowlist; these three lines clear them. Each is
+# permissive or electable as Apache-2.0, so each holds whether TierPlan is AGPL-3.0 or Apache-2.0.
+go github.com/apparentlymart/go-textseg/v15 Unicode-DFS-2016  # LICENSE of v15.0.0: MIT for the code, Unicode-DFS-2016 for the generated grapheme tables; permissive, attribution only
+go github.com/spdx/tools-golang GPL-2.0  # LICENSE.code of v0.5.7: "Apache-2.0 OR GPL-2.0-or-later" at the user's option; TierPlan takes Apache-2.0
+go github.com/xi2/xz XZ  # LICENSE of 48954b6210f8: all files "put into the public domain. You can do whatever you want with these files"
