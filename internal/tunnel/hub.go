@@ -384,6 +384,12 @@ type Hub struct {
 	// hub serves.
 	updates UpdateObserver
 
+	// scanSetting answers what an environment's scan setting is, for the hello
+	// reconcile; nil until WithScanSetting, which reads as unset everywhere.
+	scanSetting ScanSettingSource
+	// onScanReconcile, when set by a test, hears each hello reconcile's decision.
+	onScanReconcile func(agentID string, send bool)
+
 	// life serializes session lifecycle transitions together with the Observer
 	// calls they cause, so for one agent the Observer hears Connected, then
 	// Disconnected, then Connected again, in that order, never a Disconnected

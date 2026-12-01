@@ -37,3 +37,11 @@ func (h *Hub) SetScanIdleGap(d time.Duration) *Hub {
 	h.scanIdleGap = d
 	return h
 }
+
+// OnScanReconcile sets a hook that hears each hello reconcile's decision: the agent
+// and whether a ScanOff was sent. It runs on the control-stream goroutine, before
+// the send is started.
+func (h *Hub) OnScanReconcile(f func(agentID string, send bool)) *Hub {
+	h.onScanReconcile = f
+	return h
+}
