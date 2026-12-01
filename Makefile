@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-image scanner-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -529,6 +529,35 @@ keepalived-image:
 # names and sizes from the archive docker cp makes, never contents. Needs Docker and tar.
 keepalived-image-smoke:
 	scripts/keepalived-image-smoke.sh
+
+# The scanner image for this machine's architecture (D-14, SCAN-07), tagged SCANNER_TAG
+# (default tierplan-scanner:dev) and loaded into the local engine. Trivy is not compiled:
+# scripts/scanner-source.sh fetches the release tarballs, verifies the signature of the
+# checksums file and each tarball's sha256, and the Dockerfile unpacks the one for the
+# target architecture and checks its hash again, so building needs the network once. The
+# context is laid out as goreleaser lays it out: $TARGETPLATFORM/tierplan-scanner (a plain
+# build of the wrapper), build/scanner/ with the tarballs and scanner/image (the Java DB
+# stub, the /data directory and the notice the Dockerfile copies). SCANNER_CTX is
+# overridable (a relative path or an absolute one) so two builds on one runner can use
+# separate contexts. Needs Docker with buildx, cosign and curl.
+SCANNER_ARCH ?= $(shell go env GOARCH)
+SCANNER_CTX ?= .devdata/scanner-image
+SCANNER_TAG ?= tierplan-scanner:dev
+scanner-image:
+	scripts/scanner-source.sh
+	rm -rf $(SCANNER_CTX)
+	mkdir -p $(SCANNER_CTX)/linux/$(SCANNER_ARCH) $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
+	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
+	cp -R scanner/image $(SCANNER_CTX)/scanner/image
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(SCANNER_ARCH) go -C scanner build -trimpath -ldflags "-s -w" \
+		-o $(abspath $(SCANNER_CTX))/linux/$(SCANNER_ARCH)/tierplan-scanner ./cmd/tierplan-scanner
+	docker buildx build --platform linux/$(SCANNER_ARCH) -f scanner/Dockerfile -t $(SCANNER_TAG) --load $(SCANNER_CTX)
+
+# Checks the scanner image (D-14, SCAN-07): labels, user and entrypoint; Trivy reports
+# 0.76.2; there is no shell; the sandbox as the agent runs it, seen from inside; a new
+# volume gets the layout and idle stops cleanly. Needs Docker and tar.
+scanner-image-smoke:
+	scripts/scanner-image-smoke.sh
 
 # Runs tierplan-ingress:dev as a node runs it, with and without the hardening
 # flags: UID and GID 1000, no capability, no-new-privileges set by the binary, no
