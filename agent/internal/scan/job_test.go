@@ -14,6 +14,7 @@ import (
 
 	"github.com/ianglennon/tierplan/proto/scantest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // fakeClock is a Clock whose waits never take real time. A wait for the exec poll
@@ -103,7 +104,7 @@ func (r *jobRig) request(mod func(*scanwire.ScanRequest)) scanwire.ScanRequest {
 	return req
 }
 
-// run runs one job and fails the test if it does not end in 20 s of real time.
+// run runs one job and fails the test if it does not end before the shared deadline.
 func (r *jobRig) run(t *testing.T, req scanwire.ScanRequest) jobResult {
 	t.Helper()
 	return r.runCtx(t, context.Background(), req, nil)
@@ -119,13 +120,7 @@ func (r *jobRig) runCtx(t *testing.T, ctx context.Context, req scanwire.ScanRequ
 	go func() {
 		out <- r.svc.runJob(ctx, r.containerID, apiVersion, job{req: req, eff: r.eff, progress: progress})
 	}()
-	select {
-	case res := <-out:
-		return res
-	case <-time.After(20 * time.Second):
-		t.Fatal("the job did not end")
-		return jobResult{}
-	}
+	return testsupport.Await(t, "the job to end", out)
 }
 
 // cannedScannerVersion is the Trivy version the canned report names.

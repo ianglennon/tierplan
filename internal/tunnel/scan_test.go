@@ -296,7 +296,7 @@ func TestScanCancelEndsAtOnce(t *testing.T) {
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	// The idle gap is the shipped minute, so a cancel that did not end the read
-	// would show as a long wait.
+	// would end in the idle-gap error (or the shared deadline), never in context.Canceled.
 	_, _, s := scanAgent(t, scanFacts(), func(req scanwire.ScanRequest) []any {
 		return []any{
 			scanwire.ScanAccepted{T: scanwire.TypeScanAccepted, JobID: req.JobID},
@@ -312,13 +312,9 @@ func TestScanCancelEndsAtOnce(t *testing.T) {
 		<-queued
 		cancel()
 	}()
-	start := time.Now()
 	_, err := s.Scan(ctx, scanwire.ScanRequest{JobID: "job-1", Image: "nginx"}, func(scanwire.ScanProgress) { once.Do(func() { close(queued) }) })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Scan = %v, want context.Canceled", err)
-	}
-	if d := time.Since(start); d > 10*time.Second {
-		t.Fatalf("Scan took %v to end after the cancel, want at once", d)
 	}
 }
 

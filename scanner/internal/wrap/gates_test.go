@@ -26,14 +26,13 @@ import (
 // The helper modes a gate test selects with WRAP_TEST_TRIVY, so the test binary
 // can stand in for a Trivy that hangs or is killed.
 const (
-	helperEnv    = "WRAP_TEST_TRIVY"
-	modeHang     = "hang"    // start a grandchild in the process group, say "ready", block
-	modeSleeper  = "sleeper" // the grandchild: block
-	modeOOM      = "oom"     // raise oom_kill in memory.events, then kill itself with SIGKILL
-	pidFileEnv   = "WRAP_TEST_PIDFILE"
-	eventsEnv    = "WRAP_TEST_EVENTS"
-	helperReady  = "ready\n"
-	helperHangOn = time.Hour
+	helperEnv   = "WRAP_TEST_TRIVY"
+	modeHang    = "hang"    // start a grandchild in the process group, say "ready", block
+	modeSleeper = "sleeper" // the grandchild: block
+	modeOOM     = "oom"     // raise oom_kill in memory.events, then kill itself with SIGKILL
+	pidFileEnv  = "WRAP_TEST_PIDFILE"
+	eventsEnv   = "WRAP_TEST_EVENTS"
+	helperReady = "ready\n"
 )
 
 // maybeRunHelper turns the test binary into a misbehaving Trivy when a gate test
@@ -52,17 +51,17 @@ func maybeRunHelper() {
 			os.Exit(3)
 		}
 		_, _ = os.Stdout.WriteString(helperReady)
-		<-time.After(helperHangOn)
+		<-time.After(time.Hour)
 		os.Exit(0)
 	case modeSleeper:
-		<-time.After(helperHangOn)
+		<-time.After(time.Hour)
 		os.Exit(0)
 	case modeOOM:
 		if err := os.WriteFile(os.Getenv(eventsEnv), []byte("oom 1\noom_kill 1\n"), 0o600); err != nil { //nolint:gosec // G703: a path the parent test passed in the environment
 			os.Exit(3)
 		}
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
-		<-time.After(helperHangOn)
+		<-time.After(time.Hour)
 		os.Exit(0)
 	}
 }
@@ -269,6 +268,7 @@ func TestWatchdogNoSpaceKillsTheGroupAndClearsTheCacheOnce(t *testing.T) {
 	if r.code == 0 || r.trailer.Error != scanwire.ErrNoSpace || r.trailer.Signal != "killed" {
 		t.Fatalf("exit %d, trailer %+v, want no_space with Trivy killed", r.code, r.trailer)
 	}
+	// testsupport: external, the grandchild is a separate OS process; its exit reaches the test only as the kernel dropping its pid, with no channel to receive on
 	testsupport.WaitFor(t, "the grandchild in Trivy's process group to be gone", func() bool { return processGone(h.pid) })
 	if _, err := os.Stat(fanal); !os.IsNotExist(err) {
 		t.Fatalf("the scan cache was not cleared: %v", err)
@@ -307,6 +307,7 @@ func TestBudgetKillsTheProcessGroup(t *testing.T) {
 	if r.code == 0 || r.trailer.Error != scanwire.ErrTimeout || r.trailer.Signal != "killed" {
 		t.Fatalf("exit %d, trailer %+v, want timeout with Trivy killed", r.code, r.trailer)
 	}
+	// testsupport: external, the grandchild is a separate OS process; its exit reaches the test only as the kernel dropping its pid, with no channel to receive on
 	testsupport.WaitFor(t, "the grandchild in Trivy's process group to be gone", func() bool { return processGone(h.pid) })
 	if r.trailer.PeakMemoryBytes != 1000 || r.trailer.PeakAnonBytes != 700 || r.trailer.ContainerPeakBytes != 2000 {
 		t.Fatalf("memory = %d / %d / %d, want 1000 / 700 / 2000", r.trailer.PeakMemoryBytes, r.trailer.PeakAnonBytes, r.trailer.ContainerPeakBytes)
@@ -331,6 +332,7 @@ func TestBudgetTimerEndsTheWaitWhenNoBeatComes(t *testing.T) {
 	if r.trailer.Error != scanwire.ErrTimeout {
 		t.Fatalf("trailer %+v, want timeout", r.trailer)
 	}
+	// testsupport: external, the grandchild is a separate OS process; its exit reaches the test only as the kernel dropping its pid, with no channel to receive on
 	testsupport.WaitFor(t, "the grandchild to be gone", func() bool { return processGone(h.pid) })
 	noJobs(t, te)
 }
@@ -540,6 +542,7 @@ func TestInterruptedScanIsScannerError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// testsupport: external, the grandchild is a separate OS process; its exit reaches the test only as the kernel dropping its pid, with no channel to receive on
 	testsupport.WaitFor(t, "the grandchild to be gone", func() bool { return processGone(pid) })
 	noJobs(t, te)
 }

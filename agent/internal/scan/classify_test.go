@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/agent/internal/scan/normalise"
 	"github.com/ianglennon/tierplan/proto/scantest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // fire releases every wait that is not an exec poll.
@@ -232,20 +233,11 @@ func TestHardDeadlineKillsAndRemovesTheContainer(t *testing.T) {
 	go func() { out <- r.svc.runJob(t.Context(), r.containerID, "1.56", job{req: r.request(nil), eff: r.eff}) }()
 
 	// The job asks the clock for its deadline once it is running; wait for that
-	// (bounded), then let it pass.
-	select {
-	case <-r.clk.armed:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the job never asked for its deadline")
-	}
+	// (bounded by the shared deadline), then let it pass.
+	testsupport.Await(t, "the job to ask for its deadline", r.clk.armed)
 	r.clk.fire()
 
-	var res jobResult
-	select {
-	case res = <-out:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the job did not end after its deadline")
-	}
+	res := testsupport.Await(t, "the job to end after its deadline", out)
 
 	if res.Result.Error != scanwire.ErrTimeout || res.Result.Report != nil {
 		t.Errorf("result = %+v, want a timeout", res.Result)
