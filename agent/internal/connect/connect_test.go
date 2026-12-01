@@ -34,6 +34,7 @@ import (
 
 	"github.com/ianglennon/tierplan/agent/internal/state"
 	"github.com/ianglennon/tierplan/proto/authn"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -140,6 +141,10 @@ type reply struct {
 	// fenceAfterRenew makes the server send a fence (see fenceLine) right after it
 	// answers a renew, so a test can wait for the agent to have handled the answer.
 	fenceAfterRenew bool
+	// scanFrames are frames the server sends, one per stream of kind 0x04 it opens
+	// after the welcome. What the agent answers on each stream reaches
+	// fakeServer.scanned.
+	scanFrames []any
 }
 
 // fenceID is the id of the update the fake server sends as a fence.
@@ -172,11 +177,14 @@ type fakeServer struct {
 	// answered gets one value each time the agent answers a Docker request the
 	// server sent (see reply.dockerRequests).
 	answered chan struct{}
+	// scanned gets, per scan stream the server opened, the frames the agent wrote on
+	// it before the stream ended (none for a stream the agent closed unanswered).
+	scanned chan [][]byte
 }
 
 // newFakeCore is a fake server that is not started.
 func newFakeCore(script func(n int, a wire.Auth) reply) *fakeServer {
-	return &fakeServer{script: script, changed: make(chan struct{}), beats: make(chan wire.Heartbeat, 256), denied: make(chan wire.Denied, 256), results: make(chan wire.UpdateResult, 64), started: make(chan int, 64), answered: make(chan struct{}, 64)}
+	return &fakeServer{script: script, changed: make(chan struct{}), beats: make(chan wire.Heartbeat, 256), denied: make(chan wire.Denied, 256), results: make(chan wire.UpdateResult, 64), started: make(chan int, 64), answered: make(chan struct{}, 64), scanned: make(chan [][]byte, 16)}
 }
 
 // newFakeServer is a fake server over TLS with the certificate httptest makes. An
@@ -344,6 +352,27 @@ func (f *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			_, _ = io.Copy(io.Discard, ds)
+		}()
+	}
+	for _, frame := range rep.scanFrames {
+		go func() {
+			ds, err := ym.OpenStream()
+			if err != nil {
+				return
+			}
+			defer func() { _ = ds.Close() }()
+			_, _ = ds.Write([]byte{wire.StreamKindScan})
+			_ = scanwire.WriteFrame(ds, frame)
+			var got [][]byte
+			for {
+				_ = ds.SetReadDeadline(time.Now().Add(testsupport.Deadline))
+				body, err := scanwire.ReadFrame(ds, scanwire.MaxRequestFrameBytes)
+				if err != nil {
+					break
+				}
+				got = append(got, body)
+			}
+			f.scanned <- got
 		}()
 	}
 	sc := bufio.NewScanner(br)
@@ -1539,7 +1568,7 @@ func TestServeStreamHostNet(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serveStream(srv, http.NotFoundHandler(), route, slog.New(slog.DiscardHandler))
+		serveStream(context.Background(), srv, http.NotFoundHandler(), route, nil, slog.New(slog.DiscardHandler))
 	}()
 	_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := cli.Write([]byte{wire.StreamKindHostNet}); err != nil {
@@ -1570,7 +1599,7 @@ func TestServeStreamHostNet(t *testing.T) {
 
 func TestServeStreamHostNetAnswersUnreadableWhenTheFileIsGone(t *testing.T) {
 	srv, cli := net.Pipe()
-	go serveStream(srv, http.NotFoundHandler(), filepath.Join(t.TempDir(), "absent"), slog.New(slog.DiscardHandler))
+	go serveStream(context.Background(), srv, http.NotFoundHandler(), filepath.Join(t.TempDir(), "absent"), nil, slog.New(slog.DiscardHandler))
 	_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 	_, _ = cli.Write([]byte{wire.StreamKindHostNet})
 	var doc wire.HostNetDoc
@@ -1587,7 +1616,7 @@ func TestServeStreamUnknownKindStillClosed(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serveStream(srv, http.NotFoundHandler(), "/nonexistent", slog.New(slog.DiscardHandler))
+		serveStream(context.Background(), srv, http.NotFoundHandler(), "/nonexistent", nil, slog.New(slog.DiscardHandler))
 	}()
 	_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := cli.Write([]byte{0x07}); err != nil {
@@ -1603,7 +1632,7 @@ func TestServeStreamUnknownKindStillClosed(t *testing.T) {
 func TestServeStreamDockerHTTPStillGoesToTheProxy(t *testing.T) {
 	srv, cli := net.Pipe()
 	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("proxied")) })
-	go serveStream(srv, h, "/nonexistent", slog.New(slog.DiscardHandler))
+	go serveStream(context.Background(), srv, h, "/nonexistent", nil, slog.New(slog.DiscardHandler))
 	_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := cli.Write([]byte{wire.StreamKindDockerHTTP}); err != nil {
 		t.Fatal(err)

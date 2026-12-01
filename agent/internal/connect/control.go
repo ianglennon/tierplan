@@ -96,6 +96,9 @@ type controlHooks struct {
 	// means the agent has no self-maintenance, and answers self_update_disabled. On a
 	// session that was not verified it is an unverifiedMaint, whatever the agent has.
 	maint selfmaint.Service
+	// scan answers a scan stream (kind 0x04). On a session that was not verified it
+	// refuses with insecure_session and runs nothing. Nil means scan streams are closed.
+	scan func(context.Context, net.Conn)
 }
 
 // unverifiedMaint answers every update and uninstall with insecure_session and does

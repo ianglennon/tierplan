@@ -46,6 +46,7 @@ import (
 	"github.com/ianglennon/tierplan/agent/internal/facts"
 	"github.com/ianglennon/tierplan/agent/internal/hostnet"
 	"github.com/ianglennon/tierplan/agent/internal/proxy"
+	"github.com/ianglennon/tierplan/agent/internal/scan"
 	"github.com/ianglennon/tierplan/agent/internal/selfmaint"
 	"github.com/ianglennon/tierplan/agent/internal/state"
 	"github.com/ianglennon/tierplan/proto/authn"
@@ -91,6 +92,17 @@ type Config struct {
 	// the agent reads when the server asks for the host's routes. Empty means
 	// hostnet.DefaultRouteFile.
 	HostRouteFile string
+	// Scan answers the server's scan streams (kind 0x04) and reports the agent's scan
+	// capability in every hello (D-17, D-19). Nil means the hello has no scan facts and
+	// a scan stream is closed like one of an unknown kind.
+	Scan ScanService
+}
+
+// ScanService is the scan service as the connect path sees it: the cached facts the
+// hello carries, which never wait on the engine, and the handler of one scan stream.
+type ScanService interface {
+	Facts() *wire.ScanFacts
+	Serve(ctx context.Context, st net.Conn)
 }
 
 // runEnv is what a test replaces: the wait between attempts, the jitter and the
@@ -801,6 +813,12 @@ func (r *runner) once(ctx context.Context) (welcomed bool, err error) {
 	// for the host's routes (stream kind 0x03). An agent older than this field
 	// sends nothing and is never asked.
 	reported.HostNet = hostnet.Probe(r.routeFile())
+
+	// The scan capability comes from the service's cache and makes no engine call, so
+	// the hello never waits on it (D-19).
+	if r.cfg.Scan != nil {
+		reported.Scan = r.cfg.Scan.Facts()
+	}
 	if reported.HostNet == wire.HostNetUnmounted {
 		r.log.Info("the host's route file is not mounted; the subnet picker skips this host's route check", "path", r.routeFile())
 	}
@@ -917,8 +935,18 @@ func (r *runner) hooks(verified bool) controlHooks {
 	if !verified {
 		maint = &unverifiedMaint{log: r.log}
 	}
+	var scanFn func(context.Context, net.Conn)
+	switch {
+	case r.cfg.Scan == nil:
+	case verified:
+		scanFn = r.cfg.Scan.Serve
+	default:
+		log := r.log
+		scanFn = func(_ context.Context, st net.Conn) { scan.RefuseServe(st, log) }
+	}
 	return controlHooks{
 		maint: maint,
+		scan:  scanFn,
 		renew: newRenewer(cur.Cert, cur.AgentID, cur.Key, r.env.now, r.env.rnd, r.log, r.saveCert),
 		urls: func(u wire.URLUpdate) {
 			if !verified {
@@ -1343,14 +1371,16 @@ func serve(ctx context.Context, c *websocket.Conn, socketPath, routeFile string,
 			}
 			return fmt.Errorf("the connection to TierPlan ended: %w", err)
 		}
-		go serveStream(st, handler, routeFile, log)
+		go serveStream(ctx, st, handler, routeFile, hooks.scan, log)
 	}
 }
 
 // serveStream reads the kind byte and answers the stream by its kind: Docker
 // HTTP goes to the allowlisting proxy, a host-net request gets one document read
-// from the route file. Any other kind is closed.
-func serveStream(st net.Conn, h http.Handler, routeFile string, log *slog.Logger) {
+// from the route file, a scan stream goes to the scan service (or to its refusal on
+// a session that was not verified). Any other kind is closed. A nil scanFn closes a
+// scan stream like an unknown kind.
+func serveStream(ctx context.Context, st net.Conn, h http.Handler, routeFile string, scanFn func(context.Context, net.Conn), log *slog.Logger) {
 	defer func() { _ = st.Close() }()
 	_ = st.SetReadDeadline(time.Now().Add(kindTimeout))
 	var kind [1]byte
@@ -1366,6 +1396,14 @@ func serveStream(st net.Conn, h http.Handler, routeFile string, log *slog.Logger
 		// that does not read the answer cannot hold the stream open.
 		_ = st.SetWriteDeadline(time.Now().Add(hostNetWriteTimeout))
 		_ = json.NewEncoder(st).Encode(hostnet.Read(routeFile))
+	case wire.StreamKindScan:
+		if scanFn == nil {
+			log.Warn("closed a scan stream: this agent has no scan service")
+			return
+		}
+		// A scan outlives the kind deadline; the service sets its own read deadlines.
+		_ = st.SetReadDeadline(time.Time{})
+		scanFn(ctx, st)
 	default:
 		log.Warn("closed a stream of an unknown kind", "kind", kind[0])
 	}
