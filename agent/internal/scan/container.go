@@ -269,29 +269,3 @@ func (s *Service) reuse(ctx context.Context, want ContainerSpec, imageID string)
 	}
 	return "", false, nil
 }
-
-// ProfileError names the isolation field that read back wrong.
-type ProfileError struct {
-	Field string
-	Got   string
-	Want  string
-}
-
-func (e *ProfileError) Error() string {
-	return fmt.Sprintf("scanner container %s is %s, want %s", e.Field, e.Got, e.Want)
-}
-
-// checkProfile compares an inspected container with the profile the agent asked
-// for. The full read-back is in profile.go.
-func checkProfile(in container.InspectResponse, want ContainerSpec, imageID string) error {
-	if in.HostConfig == nil || in.Config == nil {
-		return &ProfileError{Field: "HostConfig", Got: "missing", Want: "present"}
-	}
-	if in.Image != imageID {
-		return &ProfileError{Field: "Image", Got: in.Image, Want: imageID}
-	}
-	if got := string(in.HostConfig.NetworkMode); got != string(want.HostConfig.NetworkMode) {
-		return &ProfileError{Field: "HostConfig.NetworkMode", Got: got, Want: string(want.HostConfig.NetworkMode)}
-	}
-	return nil
-}
