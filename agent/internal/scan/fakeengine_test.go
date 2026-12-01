@@ -4,15 +4,23 @@
 package scan
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"github.com/ianglennon/tierplan/proto/scantest"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // fakeContainer is one container the fake holds.
@@ -48,6 +56,48 @@ type fakeEngine struct {
 	// exists.
 	mutate     func(*container.InspectResponse)
 	mutateLeft int
+
+	// apiVersion is what Ping answers; empty means 1.56.
+	apiVersion string
+	// saves holds the tar an ImageSave of a name returns; saveCalls records the
+	// calls.
+	saves     map[string][]byte
+	saveCalls []saveCall
+	// script is the far side of every exec; nil means wrapper.
+	script func(x *execRun) int
+	execs  []*fakeExec
+	// oomKill is what the stats command prints.
+	oomKill int64
+	// events records kills, exec inspects and removes, in order.
+	events []string
+}
+
+// saveCall is one ImageSave the fake answered.
+type saveCall struct {
+	ref      string
+	platform *ocispec.Platform
+}
+
+// fakeExec is one exec created in the fake.
+type fakeExec struct {
+	id     string
+	cmd    []string
+	env    []string
+	done   chan struct{}
+	exit   int
+	killed chan struct{}
+	once   sync.Once
+}
+
+// execRun is what the far side of an exec gets: its command line and the three
+// streams, and a channel that closes when the container is killed.
+type execRun struct {
+	Cmd    []string
+	Env    []string
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Killed <-chan struct{}
 }
 
 func newFakeEngine() *fakeEngine {
@@ -59,6 +109,7 @@ func newFakeEngine() *fakeEngine {
 		containers: map[string]*fakeContainer{},
 		volumes:    map[string]map[string]string{},
 		errs:       map[string]error{},
+		saves:      map[string][]byte{},
 	}
 }
 
@@ -71,6 +122,9 @@ func (f *fakeEngine) Ping(context.Context) (string, error) {
 	defer f.mu.Unlock()
 	if err := f.fail("Ping"); err != nil {
 		return "", err
+	}
+	if f.apiVersion != "" {
+		return f.apiVersion, nil
 	}
 	return "1.56", nil
 }
@@ -229,17 +283,22 @@ func (f *fakeEngine) ContainerList(context.Context, string) ([]ContainerRef, err
 func (f *fakeEngine) ContainerKill(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.events = append(f.events, "kill")
 	c := f.find(id)
 	if c == nil {
 		return fmt.Errorf("%w: container %s", ErrNotFound, id)
 	}
 	c.running = false
+	for _, x := range f.execs {
+		x.once.Do(func() { close(x.killed) })
+	}
 	return nil
 }
 
 func (f *fakeEngine) ContainerRemove(_ context.Context, id string, _ bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.events = append(f.events, "remove")
 	if err := f.fail("ContainerRemove"); err != nil {
 		return err
 	}
@@ -304,3 +363,184 @@ func (f *fakeEngine) seed(spec ContainerSpec, running bool) string {
 
 // errInjected is the error tests inject.
 var errInjected = errors.New("injected engine failure")
+
+func (f *fakeEngine) ImageSave(_ context.Context, ref string, platform *ocispec.Platform) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveCalls = append(f.saveCalls, saveCall{ref: ref, platform: platform})
+	if err := f.fail("ImageSave"); err != nil {
+		return nil, err
+	}
+	b, ok := f.saves[ref]
+	if !ok {
+		return nil, fmt.Errorf("%w: image %s", ErrNotFound, ref)
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (f *fakeEngine) ExecCreate(_ context.Context, _ string, cmd, env []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail("ExecCreate"); err != nil {
+		return "", err
+	}
+	x := &fakeExec{
+		id:     fmt.Sprintf("exec%d", len(f.execs)+1),
+		cmd:    slices.Clone(cmd),
+		env:    slices.Clone(env),
+		done:   make(chan struct{}),
+		killed: make(chan struct{}),
+	}
+	f.execs = append(f.execs, x)
+	return x.id, nil
+}
+
+func (f *fakeEngine) execByID(id string) *fakeExec {
+	for _, x := range f.execs {
+		if x.id == id {
+			return x
+		}
+	}
+	return nil
+}
+
+// fakeConn is the agent's end of an exec: two pipes, one each way.
+type fakeConn struct {
+	out *io.PipeReader
+	in  *io.PipeWriter
+}
+
+func (c *fakeConn) Read(p []byte) (int, error)  { return c.out.Read(p) }
+func (c *fakeConn) Write(p []byte) (int, error) { return c.in.Write(p) }
+func (c *fakeConn) CloseWrite() error           { return c.in.Close() }
+func (c *fakeConn) Close() error {
+	_ = c.in.Close()
+	return c.out.Close()
+}
+
+func (f *fakeEngine) ExecAttach(_ context.Context, execID string) (ExecConn, error) {
+	f.mu.Lock()
+	if err := f.fail("ExecAttach"); err != nil {
+		f.mu.Unlock()
+		return nil, err
+	}
+	x := f.execByID(execID)
+	script := f.script
+	f.mu.Unlock()
+	if x == nil {
+		return nil, fmt.Errorf("%w: exec %s", ErrNotFound, execID)
+	}
+	if script == nil {
+		script = f.wrapper
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	go func() {
+		run := &execRun{
+			Cmd:    x.cmd,
+			Env:    x.env,
+			Stdin:  inR,
+			Stdout: &stdWriter{w: outW, stream: 1},
+			Stderr: &stdWriter{w: outW, stream: 2},
+			Killed: x.killed,
+		}
+		exit := script(run)
+		f.mu.Lock()
+		x.exit = exit
+		f.mu.Unlock()
+		close(x.done)
+		// An exec that ends closes its stdin and its output.
+		_ = inR.CloseWithError(io.ErrClosedPipe)
+		_ = outW.Close()
+	}()
+	return &fakeConn{out: outR, in: inW}, nil
+}
+
+func (f *fakeEngine) ExecInspect(_ context.Context, execID string) (bool, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "exec-inspect")
+	if err := f.fail("ExecInspect"); err != nil {
+		return false, 0, err
+	}
+	x := f.execByID(execID)
+	if x == nil {
+		return false, 0, fmt.Errorf("%w: exec %s", ErrNotFound, execID)
+	}
+	select {
+	case <-x.done:
+		return false, x.exit, nil
+	default:
+		return true, 0, nil
+	}
+}
+
+// stdWriter frames what is written to it as the engine's multiplexed stream: an
+// 8-byte header (the stream, three zero bytes, the length big-endian) and the
+// payload. (api v1.56 only has the reading half, stdcopy.StdCopy.)
+type stdWriter struct {
+	w      io.Writer
+	stream byte
+}
+
+func (s *stdWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		chunk := p[:min(len(p), 1<<20)]
+		frame := make([]byte, 8, 8+len(chunk))
+		frame[0] = s.stream
+		binary.BigEndian.PutUint32(frame[4:], uint32(len(chunk))) //nolint:gosec // chunk is at most 1 MiB
+		if _, err := s.w.Write(append(frame, chunk...)); err != nil {
+			return 0, err
+		}
+		p = p[len(chunk):]
+	}
+	return n, nil
+}
+
+// countReader counts what passes through it.
+type countReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// wrapper is the default far side: the real wrapper's output over the fake
+// scanner. A "stats" command prints the oom_kill count; a "scan" prints the start
+// line, runs scantest.Run over stdin, and prints a trailer.
+func (f *fakeEngine) wrapper(x *execRun) int {
+	if len(x.Cmd) > 1 && x.Cmd[1] == "stats" {
+		f.mu.Lock()
+		n := f.oomKill
+		f.mu.Unlock()
+		_ = json.NewEncoder(x.Stdout).Encode(map[string]int64{"oomKill": n, "memoryCurrent": 0, "memoryPeak": 0})
+		return 0
+	}
+	writeLine(x.Stderr, scanwire.StartPrefix, scanwire.Start{V: 1})
+	in := &countReader{r: x.Stdin}
+	exit := scantest.Run(in, []string{"image"}, x.Stdout, x.Stderr)
+	// Take the rest of the input, as the real wrapper does before it exits.
+	_, _ = io.Copy(io.Discard, in)
+	writeLine(x.Stderr, scanwire.TrailerPrefix, scanwire.Trailer{
+		V:           1,
+		Bytes:       in.n,
+		Exit:        exit,
+		DBSchema:    2,
+		DBUpdatedAt: "2026-11-30T18:59:40Z",
+	})
+	return exit
+}
+
+// writeLine writes prefix, the JSON of v and a newline as one write.
+func writeLine(w io.Writer, prefix string, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	_, _ = w.Write(append([]byte(prefix), append(b, '\n')...))
+}

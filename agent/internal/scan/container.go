@@ -49,6 +49,9 @@ type Config struct {
 	// compiled-in pin.
 	Engine Engine
 	Pin    *pin.Pin
+	// Clock drives every wait of the scan code (the hard deadline, the exit-code
+	// poll); nil means the real clock, so tests never wait on real time.
+	Clock Clock
 }
 
 // Service owns the scanner container of this host. A caller serialises calls to
@@ -58,11 +61,12 @@ type Service struct {
 	eng Engine
 	pin pin.Pin
 	log *slog.Logger
+	clk Clock
 }
 
 // New builds a Service. It makes no request of the engine.
 func New(cfg Config) (*Service, error) {
-	s := &Service{cfg: cfg, eng: cfg.Engine, log: cfg.Log}
+	s := &Service{cfg: cfg, eng: cfg.Engine, log: cfg.Log, clk: cfg.Clock}
 	if s.eng == nil {
 		e, err := newDockerEngine(cfg.SocketPath)
 		if err != nil {
@@ -84,6 +88,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	if s.log == nil {
 		s.log = slog.Default()
+	}
+	if s.clk == nil {
+		s.clk = realClock{}
 	}
 	return s, nil
 }

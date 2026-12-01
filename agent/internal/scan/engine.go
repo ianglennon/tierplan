@@ -14,11 +14,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 // ErrNotFound is returned (wrapped) by an Engine when the engine answers that
@@ -47,8 +49,19 @@ type ContainerRef struct {
 	State string
 }
 
-// Engine is the Docker engine as the scan package uses it. Exec, image save and
-// copy-from-container are added where they are first needed.
+// ExecConn is the hijacked connection of an attached exec. Read yields the
+// multiplexed stdout and stderr (demultiplex it with stdcopy), Write feeds the
+// process's stdin, CloseWrite ends the stdin without closing the output, and Close
+// drops the connection.
+type ExecConn interface {
+	io.Reader
+	io.Writer
+	CloseWrite() error
+	Close() error
+}
+
+// Engine is the Docker engine as the scan package uses it. Copy-from-container is
+// added where it is first needed.
 type Engine interface {
 	// Ping returns the API version the client negotiated with the engine.
 	Ping(ctx context.Context) (apiVersion string, err error)
@@ -69,6 +82,20 @@ type Engine interface {
 	// VolumeList lists the names of the volumes that carry the label key=value.
 	VolumeList(ctx context.Context, label string) ([]string, error)
 	VolumeRemove(ctx context.Context, name string) error
+
+	// ImageSave exports an image as a docker-archive tar. platform is passed only
+	// when the engine's API version allows it (see saveOptions). This is the only
+	// image export in the agent: it goes straight to the engine's own socket and
+	// never through the allowlisting proxy (D-10).
+	ImageSave(ctx context.Context, ref string, platform *ocispec.Platform) (io.ReadCloser, error)
+	// ExecCreate creates an exec in a running container with stdin, stdout and
+	// stderr attached and no TTY.
+	ExecCreate(ctx context.Context, containerID string, cmd, env []string) (execID string, err error)
+	// ExecAttach starts the exec and returns its hijacked connection.
+	ExecAttach(ctx context.Context, execID string) (ExecConn, error)
+	// ExecInspect says whether the exec still runs. The exit code means something
+	// only when running is false: a running exec reports 0.
+	ExecInspect(ctx context.Context, execID string) (running bool, exit int, err error)
 }
 
 // dockerEngine is the production Engine, over the engine's Unix socket.
@@ -217,4 +244,56 @@ func (e *dockerEngine) VolumeList(ctx context.Context, label string) ([]string, 
 func (e *dockerEngine) VolumeRemove(ctx context.Context, name string) error {
 	_, err := e.cli.VolumeRemove(ctx, name, client.VolumeRemoveOptions{})
 	return wrap(err)
+}
+
+func (e *dockerEngine) ImageSave(ctx context.Context, ref string, platform *ocispec.Platform) (io.ReadCloser, error) {
+	var opts []client.ImageSaveOption
+	if platform != nil {
+		opts = append(opts, client.ImageSaveWithPlatforms(*platform))
+	}
+	res, err := e.cli.ImageSave(ctx, []string{ref}, opts...)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return res, nil
+}
+
+func (e *dockerEngine) ExecCreate(ctx context.Context, containerID string, cmd, env []string) (string, error) {
+	res, err := e.cli.ExecCreate(ctx, containerID, client.ExecCreateOptions{
+		AttachStdin:  true,
+		AttachStdout: true,
+		AttachStderr: true,
+		Env:          env,
+		Cmd:          cmd,
+	})
+	if err != nil {
+		return "", wrap(err)
+	}
+	return res.ID, nil
+}
+
+// hijacked adapts the client's hijacked response to ExecConn.
+type hijacked struct {
+	resp client.HijackedResponse
+}
+
+func (h *hijacked) Read(p []byte) (int, error)  { return h.resp.Reader.Read(p) }
+func (h *hijacked) Write(p []byte) (int, error) { return h.resp.Conn.Write(p) }
+func (h *hijacked) CloseWrite() error           { return h.resp.CloseWrite() }
+func (h *hijacked) Close() error                { h.resp.Close(); return nil }
+
+func (e *dockerEngine) ExecAttach(ctx context.Context, execID string) (ExecConn, error) {
+	res, err := e.cli.ExecAttach(ctx, execID, client.ExecAttachOptions{})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return &hijacked{resp: res.HijackedResponse}, nil
+}
+
+func (e *dockerEngine) ExecInspect(ctx context.Context, execID string) (bool, int, error) {
+	res, err := e.cli.ExecInspect(ctx, execID, client.ExecInspectOptions{})
+	if err != nil {
+		return false, 0, wrap(err)
+	}
+	return res.Running, res.ExitCode, nil
 }
