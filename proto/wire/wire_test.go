@@ -290,3 +290,119 @@ func TestAURLUpdateHasTheShapeBothEndsRead(t *testing.T) {
 		t.Fatalf("TypeURLs = %q", TypeURLs)
 	}
 }
+
+func TestStreamKindScanIs0x04(t *testing.T) {
+	if StreamKindScan != 0x04 {
+		t.Fatalf("StreamKindScan = %#x, want 0x04", StreamKindScan)
+	}
+	kinds := map[byte]string{
+		StreamKindDockerHTTP: "docker", StreamKindControl: "control",
+		StreamKindHostNet: "hostnet", StreamKindScan: "scan",
+	}
+	if len(kinds) != 4 {
+		t.Fatalf("two stream kinds share a byte: %v", kinds)
+	}
+}
+
+func TestFactsScanIsOptionalAndAbsentMeansAnAgentTooOldToScan(t *testing.T) {
+	b, err := json.Marshal(Facts{EngineReachable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"scan"`) {
+		t.Fatalf("a Facts without Scan carries the key: %s", b)
+	}
+	var f Facts
+	if err := json.Unmarshal([]byte(`{"engineReachable":true,"policy":{"readOnly":false,"selfUpdate":false}}`), &f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Scan != nil {
+		t.Fatalf("Scan = %+v, want nil for a hello from an older agent", f.Scan)
+	}
+	in := Facts{Scan: &ScanFacts{V: ScanProtoVersion, Scanner: "trivy", ScannerVersion: "0.76.2", DB: ScanDBPresent, State: ScanStateIdle}}
+	if out := roundTrip(t, in); !reflect.DeepEqual(out, in) {
+		t.Fatalf("round trip = %+v, want %+v", out.Scan, in.Scan)
+	}
+}
+
+// TestALargestScanFactsHelloFitsTheHandshakeLimit builds the biggest hello the
+// agent can send: every existing field at a realistic size and every ScanFacts
+// string at MaxScanFactText. The handshake is read through a 16 KiB limit.
+func TestALargestScanFactsHelloFitsTheHandshakeLimit(t *testing.T) {
+	long := strings.Repeat("x", MaxScanFactText)
+	ids := make([]string, 7) // a swarm has at most 7 managers
+	for i := range ids {
+		ids[i] = strings.Repeat("n", 25)
+	}
+	facts := Facts{
+		EngineID: strings.Repeat("E", 64), Hostname: strings.Repeat("h", 253), EngineReachable: true,
+		APIVersion: "1.56", EngineVersion: strings.Repeat("2", 64),
+		Swarm:   &SwarmFacts{State: "active", NodeID: strings.Repeat("n", 25), ClusterID: strings.Repeat("c", 25), Control: true, ManagerIDs: ids},
+		Policy:  PolicyFacts{ReadOnly: true, SelfUpdate: true, PrivilegedServices: true},
+		HostNet: HostNetUnmounted,
+		Scan: &ScanFacts{
+			V: ScanProtoVersion, Scanner: long, ScannerVersion: long, ScannerDigest: long, DB: long,
+			DBSchema: 1 << 30, DBUpdatedAt: long, State: long, Reason: long, Container: true, Volume: true,
+			Limits: ScanLimits{MemoryBytes: 1<<62 - 1, NanoCPUs: 1<<62 - 1, Concurrency: 1 << 30, MaxImageBytes: 1<<62 - 1, BudgetSeconds: 1 << 30},
+		},
+	}
+	auth := Auth{
+		T: TypeAuth, Mode: ModeEnrol, Proto: ProtoVersion, AgentVersion: strings.Repeat("v", 64),
+		AgentID: strings.Repeat("a", 36), Aud: strings.Repeat("a", 253) + ":443", Nonce: bytes.Repeat([]byte{7}, 32), TS: 1700000000001,
+		Cert: bytes.Repeat([]byte{4}, 1200), Pub: bytes.Repeat([]byte{1}, 32), Token: strings.Repeat("t", 128),
+		EKM: bytes.Repeat([]byte{2}, 32), Sig: bytes.Repeat([]byte{9}, 64), Facts: facts,
+	}
+	b, err := json.Marshal(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The scan block alone is small, so the margin is the point of the test.
+	scan, _ := json.Marshal(facts.Scan)
+	if len(b) >= MaxHandshakeBytes {
+		t.Fatalf("largest hello is %d bytes, limit %d (scan block %d)", len(b), MaxHandshakeBytes, len(scan))
+	}
+	t.Logf("largest hello %d bytes of %d, scan block %d", len(b), MaxHandshakeBytes, len(scan))
+}
+
+func TestValidScanStateAndReason(t *testing.T) {
+	states := []string{ScanStateOff, ScanStateDisabledByHost, ScanStateUnavailable, ScanStateIdle, ScanStateRunning}
+	for _, s := range states {
+		if !ValidScanState(s) {
+			t.Errorf("ValidScanState(%q) = false", s)
+		}
+	}
+	reasons := []string{ScanReasonReadOnly, ScanReasonHostOff, ScanReasonHostTooSmall,
+		ScanReasonScannerUnpublished, ScanReasonScannerUnavailable, ScanReasonEngineUnreachable}
+	for _, r := range reasons {
+		if !ValidScanReason(r) {
+			t.Errorf("ValidScanReason(%q) = false", r)
+		}
+	}
+	for _, bad := range []string{"", "OFF", "clean", "Idle", " idle", "idle ", "ok"} {
+		if ValidScanState(bad) {
+			t.Errorf("ValidScanState(%q) = true", bad)
+		}
+	}
+	for _, bad := range []string{"", "READ_ONLY", "clean", "off", "host off"} {
+		if ValidScanReason(bad) {
+			t.Errorf("ValidScanReason(%q) = true", bad)
+		}
+	}
+	// A state is not a reason and a reason is not a state.
+	if ValidScanState(ScanReasonHostOff) || ValidScanReason(ScanStateOff) {
+		t.Error("a state and a reason are interchangeable")
+	}
+	seen := map[string]bool{}
+	for _, v := range append(append([]string{}, states...), reasons...) {
+		if seen[v] {
+			t.Errorf("value %q is defined twice", v)
+		}
+		seen[v] = true
+	}
+}
+
+func TestScanDBValuesAreDistinct(t *testing.T) {
+	if ScanDBPresent == ScanDBAbsent || ScanDBAbsent == ScanDBUnknown || ScanDBPresent == ScanDBUnknown {
+		t.Fatal("the DB values must differ: a failed probe is unknown, never absent")
+	}
+}
