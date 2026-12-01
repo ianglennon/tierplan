@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/hashicorp/yamux"
@@ -331,5 +334,190 @@ func validateScanRequest(req scanwire.ScanRequest) error {
 	return nil
 }
 
-// validateResult is where the result of an agent is checked. Task 3 fills it in.
-func validateResult(*scanwire.ScanResult) {}
+// Caps on the strings of a result. They match what the agent's normaliser cuts to,
+// so a report from an honest agent passes through unchanged.
+const (
+	maxErrCodeEcho = 32  // how much of an unknown error code is named in Detail
+	maxFindingID   = 128 // Finding.ID
+	maxPkgName     = 256 // Finding.Pkg
+	maxVersion     = 128 // Finding.Installed, Finding.Fixed, scanner and OS names
+	maxShortText   = 32  // Finding.Status, Finding.PkgType, a CVSS source key
+	maxDataSource  = 64  // Finding.DataSource
+	maxVector      = 128 // a CVSS vector
+	maxDigest      = 80  // a digest ("sha256:" and 64 hex, with room)
+	maxPlatform    = 64  // Image.Platform
+	maxCVSSScore   = 10.0
+)
+
+// validateResult checks the result of an agent, which is authenticated but not
+// trusted, and makes it safe to keep and show. It changes f in place and never
+// lets what it could not check read as a clean scan:
+//
+//   - exactly one of Report and Error is set, else the result is scanner_error;
+//   - an error code the wire does not define becomes scanner_error;
+//   - a report over scanwire.MaxFindings becomes result_too_large, with the counts
+//     recomputed from the findings that were read and no report;
+//   - every string is stripped of control characters and cut, a severity outside
+//     the five is UNKNOWN, the counts are recomputed from the findings, and a
+//     negative number is zero (an OOM kill delta of -1 stays: it means unknown).
+func validateResult(f *scanwire.ScanResult) {
+	f.Detail = cleanText(f.Detail, scanwire.MaxDetailLen, true)
+	f.Counts = clampCounts(f.Counts)
+
+	switch {
+	case f.Report != nil && f.Error != "":
+		f.Report, f.Counts = nil, nil
+		f.Error = scanwire.ErrScannerError
+		f.Detail = "the agent sent a result with both a report and an error"
+		return
+	case f.Report == nil && f.Error == "":
+		f.Counts = nil
+		f.Error = scanwire.ErrScannerError
+		f.Detail = "the agent sent a result with neither a report nor an error"
+		return
+	}
+
+	if f.Report == nil {
+		if !scanwire.ValidCode(f.Error) {
+			f.Detail = fmt.Sprintf("the agent sent an error code the server does not know: %q", cleanText(f.Error, maxErrCodeEcho, false))
+			f.Error = scanwire.ErrScannerError
+		}
+		if f.Error != scanwire.ErrResultTooLarge {
+			f.Counts = nil // only a too-large result carries counts
+		}
+		return
+	}
+
+	r := f.Report
+	if len(r.Findings) > scanwire.MaxFindings {
+		counts := countFindings(r.Findings)
+		f.Report = nil
+		f.Error = scanwire.ErrResultTooLarge
+		f.Detail = fmt.Sprintf("the report has %d findings, more than the %d the server keeps", len(r.Findings), scanwire.MaxFindings)
+		f.Counts = &counts
+		return
+	}
+	cleanReport(r)
+}
+
+// cleanReport caps and checks every field of a report in place.
+func cleanReport(r *scanwire.Report) {
+	r.Image.Ref = cleanText(r.Image.Ref, wire.MaxImageLen, false)
+	r.Image.ConfigDigest = cleanText(r.Image.ConfigDigest, maxDigest, false)
+	r.Image.ManifestDigest = cleanText(r.Image.ManifestDigest, maxDigest, false)
+	r.Image.Platform = cleanText(r.Image.Platform, maxPlatform, false)
+	r.Scanner.Name = cleanText(r.Scanner.Name, maxVersion, false)
+	r.Scanner.Version = cleanText(r.Scanner.Version, maxVersion, false)
+	r.DB.Schema = max(r.DB.Schema, 0)
+	if r.OS != nil {
+		r.OS.Family = cleanText(r.OS.Family, maxVersion, false)
+		r.OS.Name = cleanText(r.OS.Name, maxVersion, false)
+	}
+	r.DurationMs = max(r.DurationMs, 0)
+	r.Stats.BytesReceived = max(r.Stats.BytesReceived, 0)
+	r.Stats.PeakMemoryBytes = max(r.Stats.PeakMemoryBytes, 0)
+	r.Stats.PeakAnonBytes = max(r.Stats.PeakAnonBytes, 0)
+	r.Stats.ContainerPeakBytes = max(r.Stats.ContainerPeakBytes, 0)
+	r.Stats.OOMKillDelta = max(r.Stats.OOMKillDelta, -1)
+
+	if r.Findings == nil {
+		r.Findings = []scanwire.Finding{}
+	}
+	for i := range r.Findings {
+		fd := &r.Findings[i]
+		fd.ID = cleanText(fd.ID, maxFindingID, false)
+		fd.Pkg = cleanText(fd.Pkg, maxPkgName, false)
+		fd.PkgType = cleanText(fd.PkgType, maxShortText, false)
+		fd.Installed = cleanText(fd.Installed, maxVersion, false)
+		fd.Fixed = cleanText(fd.Fixed, maxVersion, false)
+		fd.Status = cleanText(fd.Status, maxShortText, false)
+		fd.DataSource = cleanText(fd.DataSource, maxDataSource, false)
+		fd.Severity = cleanSeverity(fd.Severity)
+		if len(fd.CVSS) > 0 {
+			clean := make(map[string]scanwire.CVSS, len(fd.CVSS))
+			for k, v := range fd.CVSS {
+				clean[cleanText(k, maxShortText, false)] = cleanCVSS(v)
+			}
+			fd.CVSS = clean
+		}
+	}
+	r.Counts = countFindings(r.Findings)
+}
+
+// cleanCVSS caps the vectors of one source and zeroes a score outside 0 to 10.
+func cleanCVSS(c scanwire.CVSS) scanwire.CVSS {
+	score := func(v float64) float64 {
+		if v >= 0 && v <= maxCVSSScore { // false for NaN as well
+			return v
+		}
+		return 0
+	}
+	return scanwire.CVSS{
+		V2Score: score(c.V2Score), V3Score: score(c.V3Score), V40Score: score(c.V40Score),
+		V2Vector: cleanText(c.V2Vector, maxVector, false), V3Vector: cleanText(c.V3Vector, maxVector, false),
+		V40Vector: cleanText(c.V40Vector, maxVector, false),
+	}
+}
+
+// cleanSeverity returns s when it is one of the five severities, UNKNOWN otherwise.
+func cleanSeverity(s string) string {
+	switch s {
+	case "CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN":
+		return s
+	}
+	return "UNKNOWN"
+}
+
+// countFindings counts findings by severity, for findings whose severity is
+// already clean or not: anything that is not one of the four named is unknown.
+func countFindings(fs []scanwire.Finding) scanwire.Counts {
+	var c scanwire.Counts
+	for i := range fs {
+		switch fs[i].Severity {
+		case "CRITICAL":
+			c.Critical++
+		case "HIGH":
+			c.High++
+		case "MEDIUM":
+			c.Medium++
+		case "LOW":
+			c.Low++
+		default:
+			c.Unknown++
+		}
+	}
+	return c
+}
+
+// clampCounts returns the counts of a too-large result with negatives zeroed, as a
+// pointer, or nil when there were none.
+func clampCounts(c *scanwire.Counts) *scanwire.Counts {
+	if c == nil {
+		return nil
+	}
+	return &scanwire.Counts{Critical: max(c.Critical, 0), High: max(c.High, 0), Medium: max(c.Medium, 0), Low: max(c.Low, 0), Unknown: max(c.Unknown, 0)}
+}
+
+// cleanText makes s valid UTF-8, removes every control character (a newline and a
+// tab stay when keepLines is set, for a stderr tail) and cuts it to at most n
+// bytes at a character boundary.
+func cleanText(s string, n int, keepLines bool) string {
+	s = strings.ToValidUTF8(s, "")
+	drop := func(r rune) bool {
+		return unicode.IsControl(r) && (!keepLines || r != '\n' && r != '\t')
+	}
+	if !strings.ContainsFunc(s, drop) && len(s) <= n {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if drop(r) {
+			continue
+		}
+		if b.Len()+utf8.RuneLen(r) > n {
+			break
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}

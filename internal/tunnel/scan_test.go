@@ -5,13 +5,17 @@ package tunnel_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/tunnel/tunneltest"
@@ -219,7 +223,7 @@ func TestScanStreamBudget(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			// The fake ends each stream without a result once released.
-			_, _ = s.Scan(ctx, scanwire.ScanRequest{JobID: "job-" + string(rune('a'+i)), Image: "nginx"}, nil)
+			_, _ = s.Scan(ctx, scanwire.ScanRequest{JobID: "job-" + strconv.Itoa(i), Image: "nginx"}, nil)
 		}()
 	}
 	t.Cleanup(func() {
@@ -315,5 +319,234 @@ func TestScanCancelEndsAtOnce(t *testing.T) {
 	}
 	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("Scan took %v to end after the cancel, want at once", d)
+	}
+}
+
+// scanOnce answers one scan with the given frames and returns what Scan made of it.
+func scanOnce(t *testing.T, frames func(jobID string) []any) (scanwire.ScanResult, error) {
+	t.Helper()
+	_, _, s := scanAgent(t, scanFacts(), func(req scanwire.ScanRequest) []any { return frames(req.JobID) }, nil)
+	return s.Scan(testsupport.Context(t), scanwire.ScanRequest{JobID: "job-1", Image: "nginx"}, nil)
+}
+
+func TestScanKnownErrorCodePassesThrough(t *testing.T) {
+	res, err := scanOnce(t, func(job string) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: job, Error: scanwire.ErrDBMissing, Detail: "line one\nline two\x1b[31m"}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Error != scanwire.ErrDBMissing || res.Report != nil {
+		t.Fatalf("result = %+v, want db_missing as the agent sent it", res)
+	}
+	if res.Detail != "line one\nline two[31m" {
+		t.Errorf("detail = %q, want the escape byte stripped and the newline kept", res.Detail)
+	}
+}
+
+func TestScanUnknownCodeBecomesScannerError(t *testing.T) {
+	res, err := scanOnce(t, func(job string) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: job, Error: "the_disk_is_on_fire\x1b[2J" + strings.Repeat("x", 500), Detail: "whatever"}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Error != scanwire.ErrScannerError || res.Report != nil {
+		t.Fatalf("result = %+v, want scanner_error", res)
+	}
+	if !strings.Contains(res.Detail, "the_disk_is_on_fire") || strings.ContainsRune(res.Detail, 0x1b) || len(res.Detail) > 200 {
+		t.Errorf("detail = %q, want the code named, cut and free of control characters", res.Detail)
+	}
+}
+
+func TestScanBothOrNeitherIsScannerError(t *testing.T) {
+	for name, res := range map[string]scanwire.ScanResult{
+		"both":    {Report: goodReport(), Error: scanwire.ErrTimeout},
+		"neither": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := scanOnce(t, func(job string) []any {
+				res.T, res.JobID = scanwire.TypeScanResult, job
+				return []any{res}
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Error != scanwire.ErrScannerError || got.Report != nil {
+				t.Fatalf("result = %+v, want scanner_error and no report: a result that is not one thing must never read as a clean scan", got)
+			}
+			if got.Detail == "" {
+				t.Error("want a detail that says what was wrong")
+			}
+		})
+	}
+}
+
+func TestScanOversizeFrameIsRefused(t *testing.T) {
+	// A header that promises 33 MiB, then nothing: the server must refuse on the
+	// header and never allocate or wait for the body.
+	_, err := scanOnce(t, func(string) []any {
+		hdr := []byte{0, 0, 0, 0}
+		binary.BigEndian.PutUint32(hdr, 33<<20)
+		return []any{tunneltest.RawFrame(hdr)}
+	})
+	if !errors.Is(err, scanwire.ErrFrameTooLarge) || !errors.Is(err, tunnel.ErrTooLarge) {
+		t.Fatalf("Scan = %v, want ErrTooLarge wrapping ErrFrameTooLarge", err)
+	}
+}
+
+func TestScanStreamEndingWithoutAResultIsIncomplete(t *testing.T) {
+	res, err := scanOnce(t, func(job string) []any {
+		return []any{scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: job, State: scanwire.StateScanning}}
+	})
+	if !errors.Is(err, tunnel.ErrScanIncomplete) {
+		t.Fatalf("Scan = %v, want ErrScanIncomplete", err)
+	}
+	if res.Report != nil || res.Error != "" {
+		t.Errorf("a stream with no result produced %+v", res)
+	}
+}
+
+func TestScanRefusesAFrameForAnotherJob(t *testing.T) {
+	_, err := scanOnce(t, func(string) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: "someone-else", Report: goodReport()}}
+	})
+	if err == nil {
+		t.Fatal("Scan accepted a result for another job")
+	}
+}
+
+func TestScanIgnoresAFrameTypeItDoesNotKnow(t *testing.T) {
+	res, err := scanOnce(t, func(job string) []any {
+		return []any{
+			map[string]any{"t": "scan_telemetry", "jobId": job},
+			scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: job, State: "defragmenting"},
+			scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: job, Report: goodReport()},
+		}
+	})
+	if err != nil || res.Report == nil {
+		t.Fatalf("Scan = %+v, %v; want the report after the frames it does not know", res, err)
+	}
+}
+
+// checkText fails the test when s is longer than max or holds a control character.
+func checkText(t *testing.T, name, s string, max int) {
+	t.Helper()
+	if len(s) > max {
+		t.Errorf("%s is %d bytes, want at most %d", name, len(s), max)
+	}
+	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		t.Errorf("%s = %q holds a control character", name, s)
+	}
+}
+
+func TestScanReportStringsAreCapped(t *testing.T) {
+	long := strings.Repeat("A", 10000) + "\x1b[31m\x07"
+	dirty := "ab\x1b[2Jcd\x00ef"
+	r := goodReport()
+	r.Image = scanwire.ImageInfo{Ref: long, ConfigDigest: long, ManifestDigest: long, Platform: long}
+	r.Scanner = scanwire.ScannerInfo{Name: long, Version: long}
+	r.OS = &scanwire.OSInfo{Family: long, Name: long}
+	r.DB.Schema = -4
+	r.DurationMs = -1
+	r.Stats = scanwire.Stats{BytesReceived: -1, PeakMemoryBytes: -2, PeakAnonBytes: -3, ContainerPeakBytes: -4, OOMKillDelta: -1}
+	r.Findings = []scanwire.Finding{{
+		ID: long, Pkg: long, PkgType: long, Installed: long, Fixed: long, Status: long, DataSource: long,
+		Severity: "high" + "\x1b[31m",
+		CVSS: map[string]scanwire.CVSS{
+			long:  {V3Score: 7.5, V3Vector: long, V2Vector: long, V40Vector: long},
+			dirty: {V3Score: 99, V2Score: -1},
+		},
+	}}
+	res, err := scanOnce(t, func(job string) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: job, Report: r, Detail: long}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.Report
+	if got == nil {
+		t.Fatalf("result = %+v, want a report", res)
+	}
+	checkText(t, "Detail", res.Detail, scanwire.MaxDetailLen)
+	checkText(t, "Image.Ref", got.Image.Ref, wire.MaxImageLen)
+	checkText(t, "Image.ConfigDigest", got.Image.ConfigDigest, 80)
+	checkText(t, "Image.ManifestDigest", got.Image.ManifestDigest, 80)
+	checkText(t, "Image.Platform", got.Image.Platform, 64)
+	checkText(t, "Scanner.Name", got.Scanner.Name, 128)
+	checkText(t, "Scanner.Version", got.Scanner.Version, 128)
+	checkText(t, "OS.Family", got.OS.Family, 128)
+	checkText(t, "OS.Name", got.OS.Name, 128)
+	f := got.Findings[0]
+	checkText(t, "ID", f.ID, 128)
+	checkText(t, "Pkg", f.Pkg, 256)
+	checkText(t, "PkgType", f.PkgType, 32)
+	checkText(t, "Installed", f.Installed, 128)
+	checkText(t, "Fixed", f.Fixed, 128)
+	checkText(t, "Status", f.Status, 32)
+	checkText(t, "DataSource", f.DataSource, 64)
+	if f.Severity != "UNKNOWN" {
+		t.Errorf("severity = %q, want UNKNOWN for one that is not one of the five", f.Severity)
+	}
+	if len(f.CVSS) != 2 {
+		t.Fatalf("cvss has %d sources, want 2", len(f.CVSS))
+	}
+	for k, v := range f.CVSS {
+		checkText(t, "CVSS key", k, 32)
+		checkText(t, "V2Vector", v.V2Vector, 128)
+		checkText(t, "V3Vector", v.V3Vector, 128)
+		checkText(t, "V40Vector", v.V40Vector, 128)
+		if v.V3Score != 0 && v.V3Score != 7.5 || v.V2Score != 0 {
+			t.Errorf("cvss scores = %+v, want 7.5 kept and a score outside 0 to 10 zeroed", v)
+		}
+	}
+	if _, ok := f.CVSS["ab[2Jcdef"]; !ok {
+		t.Errorf("cvss keys = %v, want the dirty key stripped to ab[2Jcdef", f.CVSS)
+	}
+	if got.DB.Schema != 0 || got.DurationMs != 0 || got.Stats.BytesReceived != 0 || got.Stats.PeakMemoryBytes != 0 ||
+		got.Stats.PeakAnonBytes != 0 || got.Stats.ContainerPeakBytes != 0 {
+		t.Errorf("negative numbers survived: db %+v duration %d stats %+v", got.DB, got.DurationMs, got.Stats)
+	}
+	if got.Stats.OOMKillDelta != -1 {
+		t.Errorf("OOMKillDelta = %d, want -1 (could not be read) kept", got.Stats.OOMKillDelta)
+	}
+}
+
+func TestScanTooManyFindingsBecomesResultTooLarge(t *testing.T) {
+	r := goodReport()
+	r.Findings = make([]scanwire.Finding, scanwire.MaxFindings+1)
+	for i := range r.Findings {
+		r.Findings[i] = scanwire.Finding{ID: "CVE-1", Pkg: "p", Severity: "CRITICAL"}
+	}
+	r.Findings[0].Severity = "LOW"
+	res, err := scanOnce(t, func(job string) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: job, Report: r}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Error != scanwire.ErrResultTooLarge || res.Report != nil {
+		t.Fatalf("result error %q report %v, want result_too_large and no report", res.Error, res.Report != nil)
+	}
+	if res.Counts == nil || res.Counts.Critical != scanwire.MaxFindings || res.Counts.Low != 1 {
+		t.Errorf("counts = %+v, want the counts recomputed from the findings that were read", res.Counts)
+	}
+}
+
+func TestScanCountsAreRecomputed(t *testing.T) {
+	r := goodReport()
+	r.Findings = []scanwire.Finding{
+		{ID: "1", Severity: "CRITICAL"}, {ID: "2", Severity: "CRITICAL"}, {ID: "3", Severity: "HIGH"},
+		{ID: "4", Severity: "MEDIUM"}, {ID: "5", Severity: "LOW"}, {ID: "6", Severity: "UNKNOWN"}, {ID: "7", Severity: "bogus"},
+	}
+	r.Counts = scanwire.Counts{Critical: 0, High: 900, Medium: -3, Low: 0, Unknown: 0} // the agent lies
+	res, err := scanOnce(t, func(job string) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: job, Report: r}}
+	})
+	if err != nil || res.Report == nil {
+		t.Fatalf("Scan = %+v, %v; want a report", res, err)
+	}
+	if want := (scanwire.Counts{Critical: 2, High: 1, Medium: 1, Low: 1, Unknown: 2}); res.Report.Counts != want {
+		t.Errorf("counts = %+v, want %+v", res.Report.Counts, want)
 	}
 }
