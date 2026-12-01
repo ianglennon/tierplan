@@ -85,6 +85,9 @@ func (j job) report(state string, bytes int64) {
 type jobResult struct {
 	Result          scanwire.ScanResult
 	ContainerKilled bool
+	// Trailer is the wrapper's trailer when the job got as far as reading one; it
+	// says what DB the scan used (D-19a).
+	Trailer *scanwire.Trailer
 }
 
 // jobName makes the scanner's job directory name. The agent generates it: the
@@ -297,7 +300,7 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 	if demuxErr != nil {
 		copyErr = errors.Join(copyErr, fmt.Errorf("read the scanner's output: %w", demuxErr))
 	}
-	return finish(classify(classifyInput{
+	out := finish(classify(classifyInput{
 		exportErr: exportErr,
 		copyErr:   copyErr,
 		exit:      exit,
@@ -308,6 +311,8 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 		report:    rep,
 		tail:      tail,
 	}), false)
+	out.Trailer = trailer
+	return out
 }
 
 // completeReport adds what only the wrapper knows: the DB the scan used and the

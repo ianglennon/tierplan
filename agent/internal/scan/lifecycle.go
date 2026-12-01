@@ -105,6 +105,8 @@ func (s *Service) IsOff() bool {
 // scan_off tries again.
 func (s *Service) Off(ctx context.Context) scanwire.ScanOffResult {
 	res := scanwire.ScanOffResult{T: scanwire.TypeScanOffResult}
+	// Registered first, so it runs after the life slot is released.
+	defer s.refreshAsync()
 	fail := func(what string, err error) scanwire.ScanOffResult {
 		s.log.Warn("scanning off: could not remove the scanner's "+what, "error", err)
 		res.Error = scanwire.OffErrRemoveFailed
@@ -183,4 +185,5 @@ func (s *Service) idleStop() {
 	if err := s.removeContainer(ctx); err != nil {
 		s.log.Warn("could not remove the idle scanner container", "container", scanwire.ContainerName, "error", err)
 	}
+	s.refreshAsync()
 }

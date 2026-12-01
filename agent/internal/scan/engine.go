@@ -60,8 +60,7 @@ type ExecConn interface {
 	Close() error
 }
 
-// Engine is the Docker engine as the scan package uses it. Copy-from-container is
-// added where it is first needed.
+// Engine is the Docker engine as the scan package uses it.
 type Engine interface {
 	// Ping returns the API version the client negotiated with the engine.
 	Ping(ctx context.Context) (apiVersion string, err error)
@@ -88,6 +87,10 @@ type Engine interface {
 	// image export in the agent: it goes straight to the engine's own socket and
 	// never through the allowlisting proxy (D-10).
 	ImageSave(ctx context.Context, ref string, platform *ocispec.Platform) (io.ReadCloser, error)
+	// CopyFromContainer returns a tar of path in the container, which may be
+	// stopped or never started. ErrNotFound means the path or the container is not
+	// there.
+	CopyFromContainer(ctx context.Context, id, path string) (io.ReadCloser, error)
 	// ExecCreate creates an exec in a running container with stdin, stdout and
 	// stderr attached and no TTY.
 	ExecCreate(ctx context.Context, containerID string, cmd, env []string) (execID string, err error)
@@ -256,6 +259,14 @@ func (e *dockerEngine) ImageSave(ctx context.Context, ref string, platform *ocis
 		return nil, wrap(err)
 	}
 	return res, nil
+}
+
+func (e *dockerEngine) CopyFromContainer(ctx context.Context, id, path string) (io.ReadCloser, error) {
+	res, err := e.cli.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: path})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return res.Content, nil
 }
 
 func (e *dockerEngine) ExecCreate(ctx context.Context, containerID string, cmd, env []string) (string, error) {

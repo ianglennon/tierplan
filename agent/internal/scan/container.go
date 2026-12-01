@@ -71,7 +71,7 @@ type Service struct {
 	wake chan struct{}
 
 	// mu guards q, closed, host, apiVersion, hostSet, containerID, haveContainer,
-	// contEff, off and stopping.
+	// contEff, off, stopping and facts.
 	mu     sync.Mutex
 	q      queue
 	closed bool
@@ -92,6 +92,10 @@ type Service struct {
 	// and never cleared.
 	off      bool
 	stopping bool
+	// facts is the scan facts the hello reports (facts.go); probeMu keeps two
+	// Refresh calls from probing at once.
+	facts   factsCache
+	probeMu sync.Mutex
 	// life serialises the changes to the container and the volume (ensure, idle
 	// stop, off, stop): a channel with one slot, so a waiter can give up.
 	life chan struct{}

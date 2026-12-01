@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 const (
@@ -47,15 +48,15 @@ func (s *Service) limits(ctx context.Context) (Effective, error) {
 
 	api, err := s.eng.Ping(ctx)
 	if err != nil {
-		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Detail: "ask the engine for its API version: " + err.Error()}
+		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Reason: wire.ScanReasonEngineUnreachable, Detail: "ask the engine for its API version: " + err.Error()}
 	}
 	mem, ncpu, err := s.eng.Info(ctx)
 	if err != nil {
-		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Detail: "ask the engine about the host: " + err.Error()}
+		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Reason: wire.ScanReasonEngineUnreachable, Detail: "ask the engine about the host: " + err.Error()}
 	}
 	def, err := Defaults(mem, ncpu)
 	if errors.Is(err, ErrHostTooSmall) {
-		return Effective{}, &scanError{Code: scanwire.ErrHostTooSmall, Detail: err.Error()}
+		return Effective{}, &scanError{Code: scanwire.ErrHostTooSmall, Reason: wire.ScanReasonHostTooSmall, Detail: err.Error()}
 	}
 	if err != nil {
 		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Detail: err.Error()}
@@ -96,6 +97,7 @@ func (s *Service) admit(ctx context.Context, req scanwire.ScanRequest) (*listene
 		return nil, nil, 0, &res
 	}
 	host, err := s.limits(cctx)
+	s.noteHost(err)
 	if err != nil {
 		res := resultOf(err)
 		return nil, nil, 0, &res
@@ -318,6 +320,7 @@ func (s *Service) dispatchOne() bool {
 			progress:   func(p scanwire.ScanProgress) { s.report(e, p) },
 			beforeKill: func() { s.containerKilled(e) },
 		})
+		s.noteTrailer(res.Trailer)
 		if res.ContainerKilled {
 			s.log.Warn("the scanner container was killed at a job's deadline; the other jobs in it ended as stopped")
 		}
@@ -332,17 +335,25 @@ func (s *Service) dispatchOne() bool {
 func (s *Service) prepareContainer(eff Effective, recreate bool) (string, error) {
 	ctx, cancel := context.WithTimeout(s.ctx, ensureTimeout)
 	defer cancel()
+	s.mu.Lock()
+	had := s.haveContainer
+	s.mu.Unlock()
 	if recreate {
 		if err := s.removeContainer(ctx); err != nil {
 			return "", fmt.Errorf("scan: remove the scanner container before it is made again with other limits: %w", err)
 		}
 	}
 	id, err := s.ensureContainer(ctx, eff)
+	s.noteEnsure(err)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.haveContainer = err == nil
 	if err == nil {
 		s.contEff, s.containerID = eff, id
+	}
+	s.mu.Unlock()
+	if err == nil && (!had || recreate) {
+		// A container was made: the hello's container and volume flags change.
+		s.refreshAsync()
 	}
 	return id, err
 }

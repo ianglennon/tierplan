@@ -4,6 +4,7 @@
 package scan
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -51,9 +52,9 @@ type fakeEngine struct {
 	removed chan string
 	// volumeRemoves are the names VolumeRemove was called with, whatever the answer.
 	volumeRemoves []string
-	pullRefs                        []string
-	lastSpec                        ContainerSpec
-	warnings                        []string
+	pullRefs      []string
+	lastSpec      ContainerSpec
+	warnings      []string
 
 	// errs makes a method fail: the key is the method name.
 	errs map[string]error
@@ -79,6 +80,15 @@ type fakeEngine struct {
 	// 0" even for an exec that has ended, as an engine that has not yet recorded the
 	// exit does.
 	stillRunning int
+	// volumeFiles are the files on each volume, by volume name and then by path
+	// relative to the volume's root: what a container that mounts it can copy out.
+	volumeFiles map[string]map[string][]byte
+	// onCopy, when set, runs at the start of every CopyFromContainer; removeCtxErrs
+	// records the error of the context each ContainerRemove ran with.
+	onCopy        func()
+	removeCtxErrs []error
+	// copies records the container ID of every CopyFromContainer call.
+	copies []string
 	// calls records the name of each method called, in order (not every method:
 	// the ones that consult errs).
 	calls []string
@@ -114,15 +124,16 @@ type execRun struct {
 
 func newFakeEngine() *fakeEngine {
 	return &fakeEngine{
-		memTotal:   8 << 30,
-		ncpu:       4,
-		images:     map[string]ImageInfo{},
-		pullable:   map[string]ImageInfo{},
-		containers: map[string]*fakeContainer{},
-		volumes:    map[string]map[string]string{},
-		errs:       map[string]error{},
-		saves:      map[string][]byte{},
-		removed:    make(chan string, 64),
+		memTotal:    8 << 30,
+		ncpu:        4,
+		images:      map[string]ImageInfo{},
+		pullable:    map[string]ImageInfo{},
+		containers:  map[string]*fakeContainer{},
+		volumes:     map[string]map[string]string{},
+		errs:        map[string]error{},
+		saves:       map[string][]byte{},
+		volumeFiles: map[string]map[string][]byte{},
+		removed:     make(chan string, 64),
 	}
 }
 
@@ -321,9 +332,10 @@ func (f *fakeEngine) ContainerKill(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeEngine) ContainerRemove(_ context.Context, id string, _ bool) error {
+func (f *fakeEngine) ContainerRemove(ctx context.Context, id string, _ bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.removeCtxErrs = append(f.removeCtxErrs, ctx.Err())
 	f.events = append(f.events, "remove")
 	if err := f.fail("ContainerRemove"); err != nil {
 		return err
@@ -344,6 +356,9 @@ func (f *fakeEngine) ContainerRemove(_ context.Context, id string, _ bool) error
 func (f *fakeEngine) VolumeInspect(_ context.Context, name string) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fail("VolumeInspect"); err != nil {
+		return nil, err
+	}
 	l, ok := f.volumes[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: volume %s", ErrNotFound, name)
@@ -416,6 +431,63 @@ func (f *fakeEngine) ImageSave(_ context.Context, ref string, platform *ocispec.
 		return nil, fmt.Errorf("%w: image %s", ErrNotFound, ref)
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+// putVolumeFile puts a file on a volume, which the fake registers when it is not
+// there yet.
+func (f *fakeEngine) putVolumeFile(volume, rel string, body []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.volumes[volume]; !ok {
+		f.volumes[volume] = map[string]string{}
+	}
+	if f.volumeFiles[volume] == nil {
+		f.volumeFiles[volume] = map[string][]byte{}
+	}
+	f.volumeFiles[volume][rel] = body
+}
+
+// CopyFromContainer answers as an engine does for a container, started or not: a
+// tar of the file at path, read from the volume mounted at its directory, or
+// not found for a container or a file that is not there.
+func (f *fakeEngine) CopyFromContainer(_ context.Context, id, path string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.onCopy != nil {
+		f.onCopy()
+	}
+	f.copies = append(f.copies, id)
+	if err := f.fail("CopyFromContainer"); err != nil {
+		return nil, err
+	}
+	c := f.find(id)
+	if c == nil {
+		return nil, fmt.Errorf("%w: container %s", ErrNotFound, id)
+	}
+	for _, m := range c.spec.HostConfig.Mounts {
+		rel, ok := strings.CutPrefix(path, m.Target+"/")
+		if m.Type != mount.TypeVolume || !ok {
+			continue
+		}
+		body, ok := f.volumeFiles[m.Source][rel]
+		if !ok {
+			break
+		}
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		name := path[strings.LastIndex(path, "/")+1:]
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write(body); err != nil {
+			return nil, err
+		}
+		if err := tw.Close(); err != nil {
+			return nil, err
+		}
+		return io.NopCloser(&buf), nil
+	}
+	return nil, fmt.Errorf("%w: path %s in container %s", ErrNotFound, path, id)
 }
 
 func (f *fakeEngine) ExecCreate(_ context.Context, _ string, cmd, env []string) (string, error) {
