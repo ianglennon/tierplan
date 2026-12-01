@@ -1,0 +1,1 @@
+{"v":1,"bytes":104857600,"freeBytes":2147483648,"exit":124,"signal":"SIGTERM","oomKillDelta":0,"peakMemoryBytes":536870912,"peakAnonBytes":268435456,"containerPeakBytes":603979776,"dbSchema":2,"dbUpdatedAt":"2026-11-30T18:59:40Z","durationMs":600000,"error":"timeout"}

@@ -1,0 +1,1 @@
+{"t":"scan_request","v":1,"jobId":"job-1","image":"docker.io/library/nginx:1.27","platform":"linux/arm64","budgetSeconds":600,"limits":{"memoryBytes":1073741824,"nanoCpus":1000000000,"maxImageBytes":4294967296}}
