@@ -70,6 +70,10 @@ type fakeEngine struct {
 	oomKill int64
 	// events records kills, exec inspects and removes, in order.
 	events []string
+	// stillRunning makes the next that many ExecInspect calls answer "running, exit
+	// 0" even for an exec that has ended, as an engine that has not yet recorded the
+	// exit does.
+	stillRunning int
 }
 
 // saveCall is one ImageSave the fake answered.
@@ -466,6 +470,10 @@ func (f *fakeEngine) ExecInspect(_ context.Context, execID string) (bool, int, e
 	x := f.execByID(execID)
 	if x == nil {
 		return false, 0, fmt.Errorf("%w: exec %s", ErrNotFound, execID)
+	}
+	if f.stillRunning > 0 {
+		f.stillRunning--
+		return true, 0, nil
 	}
 	select {
 	case <-x.done:

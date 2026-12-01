@@ -23,10 +23,12 @@ type fakeClock struct {
 	now     time.Time
 	pending []chan time.Time
 	asked   []time.Duration
+	// armed receives a value each time a wait that is not an exec poll starts.
+	armed chan struct{}
 }
 
 func newFakeClock() *fakeClock {
-	return &fakeClock{now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	return &fakeClock{now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC), armed: make(chan struct{}, 16)}
 }
 
 func (c *fakeClock) Now() time.Time {
@@ -45,6 +47,10 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 		return ch
 	}
 	c.pending = append(c.pending, ch)
+	select {
+	case c.armed <- struct{}{}:
+	default:
+	}
 	return ch
 }
 
