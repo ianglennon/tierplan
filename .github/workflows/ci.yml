@@ -665,9 +665,9 @@ jobs:
   # and arm64, signed with keyless cosign. It is the only tag a push can move;
   # versioned tags come from release.yml. This job runs only on main and never
   # for a pull request, so fork code never gets the package or id-token
-  # permissions. It waits for every gate that runs on a push: the licence and
-  # SPDX gates, the integration matrix and e2e must block a public image
-  # (D-70, D-74), and so must the upgrade proof (D-34) and the swarm legs: the
+  # permissions. It waits for every gate that runs on a push: the offline scan
+  # tests (D-22), the licence and SPDX gates, the integration matrix and e2e
+  # must block a public image (D-70, D-74), and so must the upgrade proof (D-34) and the swarm legs: the
   # multi-node suite is deterministic now (Phase 6.1), so a red swarm leg is a
   # real defect and must not publish :edge (D-23). dco runs only for pull
   # requests, so it cannot be needed here.
@@ -675,7 +675,7 @@ jobs:
   # :edge pushed but unsigned (WR-11).
   edge:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, test, web, gen-check, licences, spdx, build, integration, swarm, release-check, e2e, proxy-smoke, upgrade]
+    needs: [lint, test, offline, web, gen-check, licences, spdx, build, integration, swarm, release-check, e2e, proxy-smoke, upgrade]
     concurrency:
       group: edge-publish
       cancel-in-progress: false
