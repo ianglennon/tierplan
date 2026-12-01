@@ -7,9 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"runtime"
+	"sync"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -54,14 +54,37 @@ type Config struct {
 	Clock Clock
 }
 
-// Service owns the scanner container of this host. A caller serialises calls to
-// ensureContainer.
+// Service owns the scanner container of this host and the queue of scans that run
+// in it. Its scheduler goroutine is the only caller of ensureContainer.
 type Service struct {
 	cfg Config
 	eng Engine
 	pin pin.Pin
 	log *slog.Logger
 	clk Clock
+
+	// ctx ends when the Service is closed; the scheduler and every job run under it.
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	// wake tells the scheduler that the queue or the running set changed.
+	wake chan struct{}
+
+	// mu guards q, closed, host, apiVersion, hostSet and containerID.
+	mu     sync.Mutex
+	q      queue
+	closed bool
+	// host are the host's effective limits and apiVersion the engine's, both read
+	// once (limits); hostMu keeps two first requests from reading them twice.
+	host       Effective
+	apiVersion string
+	hostSet    bool
+	hostMu     sync.Mutex
+	// containerID is the scanner container the last started job ran in.
+	containerID string
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // New builds a Service. It makes no request of the engine.
@@ -92,15 +115,12 @@ func New(cfg Config) (*Service, error) {
 	if s.clk == nil {
 		s.clk = realClock{}
 	}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.wake = make(chan struct{}, 1)
+	s.q = newQueue()
+	s.wg.Add(1)
+	go s.schedule()
 	return s, nil
-}
-
-// Close releases the engine client.
-func (s *Service) Close() error {
-	if c, ok := s.eng.(io.Closer); ok {
-		return c.Close()
-	}
-	return nil
 }
 
 // scanError is a refusal that carries its scan error code. Reason is the

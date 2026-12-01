@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package scan
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/ianglennon/tierplan/proto/scanwire"
+)
+
+const (
+	// ProgressEvery is the longest a queued or running job's stream goes without a
+	// progress frame, so the server's 60 s idle gap never fires on a healthy agent.
+	ProgressEvery = 15 * time.Second
+	// MaxConcurrency is the most scans the agent runs at once, whatever the host
+	// owner asked for (D-06).
+	MaxConcurrency = 4
+	// ensureTimeout bounds one ensureContainer, which may pull the scanner image.
+	ensureTimeout = 10 * time.Minute
+)
+
+// limits returns the host's effective limits and fixes the engine's API version,
+// both read from the engine once. A host below 1 GiB answers host_too_small.
+func (s *Service) limits(ctx context.Context) (Effective, error) {
+	s.mu.Lock()
+	if s.hostSet {
+		h := s.host
+		s.mu.Unlock()
+		return h, nil
+	}
+	s.mu.Unlock()
+
+	s.hostMu.Lock()
+	defer s.hostMu.Unlock()
+	s.mu.Lock()
+	if s.hostSet {
+		h := s.host
+		s.mu.Unlock()
+		return h, nil
+	}
+	s.mu.Unlock()
+
+	api, err := s.eng.Ping(ctx)
+	if err != nil {
+		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Detail: "ask the engine for its API version: " + err.Error()}
+	}
+	mem, ncpu, err := s.eng.Info(ctx)
+	if err != nil {
+		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Detail: "ask the engine about the host: " + err.Error()}
+	}
+	def, err := Defaults(mem, ncpu)
+	if errors.Is(err, ErrHostTooSmall) {
+		return Effective{}, &scanError{Code: scanwire.ErrHostTooSmall, Detail: err.Error()}
+	}
+	if err != nil {
+		return Effective{}, &scanError{Code: scanwire.ErrScannerError, Detail: err.Error()}
+	}
+	eff := Apply(def, s.cfg.Ceilings)
+	if eff.Concurrency > MaxConcurrency {
+		eff.Concurrency = MaxConcurrency
+		eff = eff.finish()
+	}
+	s.mu.Lock()
+	s.host, s.apiVersion, s.hostSet = eff, api, true
+	s.mu.Unlock()
+	return eff, nil
+}
+
+// resultOf turns an error into the result that carries its code.
+func resultOf(err error) scanwire.ScanResult {
+	var se *scanError
+	if errors.As(err, &se) {
+		return failure(se.Code, se.Detail)
+	}
+	return failure(scanwire.ErrScannerError, err.Error())
+}
+
+// admit validates nothing: it takes a request that passed validateRequest, finds
+// the image in the engine, derives the job's limits and queues it. It returns the
+// stream's listener, the entry and its queue position, or the result that ends
+// the request at once (image_gone, host_too_small, busy, stopped).
+func (s *Service) admit(ctx context.Context, req scanwire.ScanRequest) (*listener, *entry, int, *scanwire.ScanResult) {
+	cctx, cancel := context.WithTimeout(ctx, engineCallTimeout)
+	defer cancel()
+	img, err := s.eng.ImageInspect(cctx, req.Image)
+	if err != nil {
+		res := resultOf(err)
+		if errors.Is(err, ErrNotFound) {
+			res = failure(scanwire.ErrImageGone, "the image is no longer on this host")
+		}
+		return nil, nil, 0, &res
+	}
+	host, err := s.limits(cctx)
+	if err != nil {
+		res := resultOf(err)
+		return nil, nil, 0, &res
+	}
+	eff := ForRequest(host, req.Limits, req.BudgetSeconds)
+	key := joinKey(img.ID, req.Platform, eff)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		res := failure(scanwire.ErrStopped, "the agent is stopping")
+		return nil, nil, 0, &res
+	}
+	l, e, code := s.q.enqueue(req, key, eff)
+	if code != "" {
+		res := failure(code, "the agent already holds as many waiting scans as it takes")
+		return nil, nil, 0, &res
+	}
+	pos := s.q.position(e)
+	s.pushLocked(l, scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: l.jobID, State: scanwire.StateQueued, QueuePosition: pos})
+	s.signalLocked()
+	return l, e, pos, nil
+}
+
+// signalLocked wakes the scheduler.
+func (s *Service) signalLocked() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// pushLocked queues a progress frame for a listener. A frame of the state the last
+// pending one has replaces it.
+func (s *Service) pushLocked(l *listener, p scanwire.ScanProgress) {
+	if n := len(l.pending); n > 0 && l.pending[n-1].State == p.State {
+		l.pending[n-1] = p
+	} else {
+		l.pending = append(l.pending, p)
+	}
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+// nextPending takes the oldest pending frame of a listener.
+func (s *Service) nextPending(l *listener) (scanwire.ScanProgress, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(l.pending) == 0 {
+		return scanwire.ScanProgress{}, false
+	}
+	p := l.pending[0]
+	l.pending = l.pending[1:]
+	return p, true
+}
+
+// snapshot is the entry's state right now, for a listener's periodic frame.
+func (s *Service) snapshot(e *entry, l *listener) scanwire.ScanProgress {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: l.jobID, State: e.state, Bytes: e.bytes}
+	if !e.started {
+		p.State = scanwire.StateQueued
+		p.QueuePosition = s.q.position(e)
+	}
+	return p
+}
+
+// report records what a running job says about itself and tells its listeners.
+func (s *Service) report(e *entry, p scanwire.ScanProgress) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e.state, e.bytes = p.State, p.Bytes
+	for _, l := range e.listeners {
+		s.pushLocked(l, scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: l.jobID, State: p.State, Bytes: p.Bytes})
+	}
+}
+
+// renumberLocked tells the waiting jobs their new positions after the head left.
+func (s *Service) renumberLocked() {
+	for i, e := range s.q.waiting {
+		for _, l := range e.listeners {
+			s.pushLocked(l, scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: l.jobID, State: scanwire.StateQueued, QueuePosition: i})
+		}
+	}
+}
+
+// detach removes a listener whose stream ended. A waiting job nobody listens to is
+// dropped; a running one is cancelled, so its export stops and nothing is sent or
+// kept for it.
+func (s *Service) detach(e *entry, l *listener) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, x := range e.listeners {
+		if x == l {
+			e.listeners = append(e.listeners[:i:i], e.listeners[i+1:]...)
+			break
+		}
+	}
+	if len(e.listeners) > 0 {
+		return
+	}
+	if !e.started {
+		s.q.removeWaiting(e)
+		s.renumberLocked()
+		return
+	}
+	if e.cancel != nil {
+		e.cancel()
+	}
+}
+
+// finish ends an entry: it frees its slot, keeps its result for the listeners and
+// wakes the scheduler.
+func (s *Service) finish(e *entry, res scanwire.ScanResult) {
+	res.T = scanwire.TypeScanResult
+	if s.ctx.Err() != nil && res.Report == nil {
+		res = failure(scanwire.ErrStopped, "the agent is stopping")
+		res.T = scanwire.TypeScanResult
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.q.running, e)
+	e.result = res
+	if e.cancel != nil {
+		e.cancel()
+	}
+	close(e.done)
+	s.signalLocked()
+}
+
+// schedule is the scheduler: it starts the head of the queue whenever fewer than
+// Concurrency jobs run, and only after ensureContainer says the one scanner
+// container is there (SC2).
+func (s *Service) schedule() {
+	defer s.wg.Done()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.wake:
+		}
+		for s.dispatchOne() {
+		}
+	}
+}
+
+// dispatchOne starts one job if there is room and one waits.
+func (s *Service) dispatchOne() bool {
+	s.mu.Lock()
+	if s.closed || len(s.q.waiting) == 0 || len(s.q.running) >= max(s.host.Concurrency, 1) {
+		s.mu.Unlock()
+		return false
+	}
+	e := s.q.pop()
+	e.ctx, e.cancel = context.WithCancel(s.ctx)
+	host, api := s.host, s.apiVersion
+	s.renumberLocked()
+	s.mu.Unlock()
+
+	ectx, cancel := context.WithTimeout(s.ctx, ensureTimeout)
+	id, err := s.ensureContainer(ectx, host)
+	cancel()
+	if err != nil {
+		s.log.Warn("could not get the scanner container ready", "error", err)
+		s.finish(e, resultOf(err))
+		return true
+	}
+	if e.ctx.Err() != nil {
+		// Every listener went while the container was being made ready.
+		s.finish(e, failure(scanwire.ErrScannerError, "the job was cancelled"))
+		return true
+	}
+	s.mu.Lock()
+	s.containerID = id
+	s.mu.Unlock()
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		res := s.runJob(e.ctx, id, api, job{
+			req:      e.req,
+			eff:      e.eff,
+			progress: func(p scanwire.ScanProgress) { s.report(e, p) },
+		})
+		if res.ContainerKilled {
+			s.log.Warn("the scanner container was killed at a job's deadline; the other jobs in it were lost")
+		}
+		s.finish(e, res.Result)
+	}()
+	return true
+}
+
+// Close stops the scheduler and every running job, ends the waiting ones with
+// code stopped and releases the engine client. It is safe to call twice.
+func (s *Service) Close() error {
+	s.closeOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		s.cancel()
+		s.wg.Wait()
+
+		s.mu.Lock()
+		for _, e := range s.q.waiting {
+			e.result = failure(scanwire.ErrStopped, "the agent is stopping")
+			e.result.T = scanwire.TypeScanResult
+			close(e.done)
+		}
+		s.q.waiting = nil
+		s.mu.Unlock()
+
+		if c, ok := s.eng.(io.Closer); ok {
+			s.closeErr = c.Close()
+		}
+	})
+	return s.closeErr
+}

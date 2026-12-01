@@ -74,6 +74,9 @@ type fakeEngine struct {
 	// 0" even for an exec that has ended, as an engine that has not yet recorded the
 	// exit does.
 	stillRunning int
+	// calls records the name of each method called, in order (not every method:
+	// the ones that consult errs).
+	calls []string
 }
 
 // saveCall is one ImageSave the fake answered.
@@ -119,7 +122,10 @@ func newFakeEngine() *fakeEngine {
 
 var _ Engine = (*fakeEngine)(nil)
 
-func (f *fakeEngine) fail(method string) error { return f.errs[method] }
+func (f *fakeEngine) fail(method string) error {
+	f.calls = append(f.calls, method)
+	return f.errs[method]
+}
 
 func (f *fakeEngine) Ping(context.Context) (string, error) {
 	f.mu.Lock()

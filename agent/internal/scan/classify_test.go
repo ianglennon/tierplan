@@ -24,7 +24,7 @@ func (c *fakeClock) fire() {
 	for _, ch := range c.pending {
 		ch <- c.now
 	}
-	c.pending = nil
+	c.pending, c.pendingD = nil, nil
 }
 
 // waits returns how many waits are held and what was asked for so far.

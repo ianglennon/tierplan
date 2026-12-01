@@ -69,6 +69,7 @@ func newTestService(t *testing.T, eng *fakeEngine, mod func(*Config)) *Service {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 

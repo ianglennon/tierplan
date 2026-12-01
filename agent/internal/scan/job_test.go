@@ -22,7 +22,11 @@ type fakeClock struct {
 	mu      sync.Mutex
 	now     time.Time
 	pending []chan time.Time
-	asked   []time.Duration
+	// pendingD is the duration each pending wait was asked for.
+	pendingD []time.Duration
+	asked    []time.Duration
+	// watchers are told whenever a wait starts.
+	watchers []chan struct{}
 	// armed receives a value each time a wait that is not an exec poll starts.
 	armed chan struct{}
 }
@@ -47,9 +51,16 @@ func (c *fakeClock) After(d time.Duration) <-chan time.Time {
 		return ch
 	}
 	c.pending = append(c.pending, ch)
+	c.pendingD = append(c.pendingD, d)
 	select {
 	case c.armed <- struct{}{}:
 	default:
+	}
+	for _, w := range c.watchers {
+		select {
+		case w <- struct{}{}:
+		default:
+		}
 	}
 	return ch
 }
