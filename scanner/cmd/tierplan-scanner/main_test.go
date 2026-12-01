@@ -11,7 +11,7 @@ import (
 )
 
 func TestRunRefusesAnUnknownOrMissingSubcommand(t *testing.T) {
-	for _, args := range [][]string{nil, {"idle"}, {"--version"}, {"scan"}, {"scan", "--job", "j"}, {"scan", "--job", "j", "--db-schema", "2", "extra"}} {
+	for _, args := range [][]string{nil, {"idle", "now"}, {"sweep", "--all"}, {"bogus"}, {"--version"}, {"scan"}, {"scan", "--job", "j"}, {"scan", "--job", "j", "--db-schema", "2", "extra"}} {
 		var out, errb bytes.Buffer
 		if code := run(context.Background(), args, strings.NewReader(""), &out, &errb); code != 2 {
 			t.Fatalf("run(%q) = %d, want 2; stderr %q", args, code, errb.String())

@@ -22,6 +22,7 @@ import (
 func TestMain(m *testing.M) {
 	scantest.MaybeRunFake()
 	maybeRunHelper()
+	maybeRunIdleHelper()
 	os.Exit(m.Run())
 }
 

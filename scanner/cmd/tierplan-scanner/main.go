@@ -7,8 +7,10 @@
 //	tierplan-scanner scan --job ID --budget 10m --max-bytes N --db-schema 2
 //
 // scan writes Trivy's JSON report to stdout and a stats trailer to stderr, and
-// exits 0 only when Trivy produced a report. Any other subcommand, or a missing
-// one, prints the usage to stderr and exits 2.
+// exits 0 only when Trivy produced a report. The container's own command is
+// idle, a PID 1 that sweeps the job scratch and reaps children. sweep empties
+// the job scratch once. Any other subcommand, or a missing one, prints the usage
+// to stderr and exits 2.
 package main
 
 import (
@@ -24,7 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/scanner/internal/wrap"
 )
 
-const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]"
+const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]\n       tierplan-scanner idle | sweep"
 
 const (
 	defaultBudget   = 10 * time.Minute
@@ -41,10 +43,34 @@ func main() {
 
 // run dispatches the subcommand and returns the process exit status.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "scan" {
+	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
+	switch args[0] {
+	case "scan":
+		return runScan(ctx, args[1:], stdin, stdout, stderr)
+	case "idle", "sweep":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		if args[0] == "idle" {
+			return wrap.Idle(ctx, wrap.ProductionEnv())
+		}
+		if err := wrap.Sweep(wrap.DefaultRoot); err != nil {
+			fmt.Fprintf(stderr, "tierplan-scanner sweep: %v\n", err)
+			return 1
+		}
+		return 0
+	default:
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+}
+
+// runScan parses the scan flags and runs the scan.
+func runScan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var opts wrap.Options
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -54,7 +80,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.Int64Var(&opts.Reserve, "reserve", defaultReserve, "free space that must stay on the volume")
 	fs.Int64Var(&opts.Estimate, "estimate", 0, "the image's on-disk size")
 	fs.IntVar(&opts.DBSchema, "db-schema", 0, "the DB schema version the scanner reads")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if opts.Job == "" || opts.DBSchema <= 0 || opts.Budget <= 0 || opts.MaxBytes <= 0 || opts.Reserve < 0 || opts.Estimate < 0 || fs.NArg() != 0 {

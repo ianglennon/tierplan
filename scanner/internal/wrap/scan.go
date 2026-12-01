@@ -71,6 +71,9 @@ type Env struct {
 	// CheckEvery is how many streamed bytes pass between free-space checks;
 	// zero means 64 MiB.
 	CheckEvery int64
+	// Ready, when set, is called by Idle once the layout is made, the job
+	// scratch is swept and its signal handlers are installed.
+	Ready func()
 }
 
 // ProductionEnv is the Env of the scanner image.
