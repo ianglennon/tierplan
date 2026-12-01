@@ -17,6 +17,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
 
@@ -75,6 +76,13 @@ func (m *Maint) Uninstall(ctx context.Context, msg wire.Uninstall) wire.UpdateRe
 	}
 
 	m.log.Info("uninstall requested", "remove_data", msg.RemoveData, "service", msg.Service)
+	// The scanner goes before the helper starts: it is labelled, per node, and an
+	// agent removes only what is on its own node. A failure here is logged and never
+	// stops the uninstall (D-05).
+	if m.cfg.Scanner != nil {
+		m.cfg.Scanner.Stop(ctx)
+	}
+	m.removeScanner(ctx, cli)
 	if svc := self.Config.Labels[swarmServiceLabel]; svc != "" {
 		if code := m.uninstallSwarm(ctx, cli, self, svc, msg); code != "" {
 			return refuse(res, code)
@@ -84,6 +92,47 @@ func (m *Maint) Uninstall(ctx context.Context, msg wire.Uninstall) wire.UpdateRe
 	}
 	res.OK = true
 	return res
+}
+
+// removeScanner removes every container and then every volume labelled
+// tierplan.role=scanner on this node. Containers go first: a volume in use cannot be
+// removed. Only the label selects an object, so nothing that is not the scanner's is
+// touched. A removal that fails is logged with the object's name and the rest go on;
+// the manual cleanup commands remove what is left.
+func (m *Maint) removeScanner(ctx context.Context, cli *client.Client) {
+	filter := client.Filters{}.Add("label", scanwire.RoleLabel+"="+scanwire.RoleScanner)
+	var failed []string
+
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filter})
+	if err != nil {
+		m.log.Warn("uninstall: cannot list the scanner's containers", "error", err)
+		failed = append(failed, "containers (list failed)")
+	}
+	for _, c := range containers.Items {
+		name := c.ID
+		if len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		if _, err := cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
+			m.log.Warn("uninstall: cannot remove a scanner container", "container", name, "error", err)
+			failed = append(failed, "container "+name)
+		}
+	}
+
+	volumes, err := cli.VolumeList(ctx, client.VolumeListOptions{Filters: filter})
+	if err != nil {
+		m.log.Warn("uninstall: cannot list the scanner's volumes", "error", err)
+		failed = append(failed, "volumes (list failed)")
+	}
+	for _, v := range volumes.Items {
+		if _, err := cli.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{Force: true}); err != nil {
+			m.log.Warn("uninstall: cannot remove a scanner volume", "volume", v.Name, "error", err)
+			failed = append(failed, "volume "+v.Name)
+		}
+	}
+	if len(failed) > 0 {
+		m.log.Warn("uninstall: the scanner was not removed completely; the manual cleanup commands remove the rest", "left", failed)
+	}
 }
 
 // uninstallSwarm handles a swarm agent. It returns an update_result error code, or "".
