@@ -541,6 +541,24 @@ func TestCheckSwarmNodeHostnameUnverifiedWithoutAFreshList(t *testing.T) {
 			t.Errorf("%q against Wrk-1 = %d, want %d", host, got, want)
 		}
 	}
+	// One trailing dot, which the format rule accepts, is trimmed from both sides (review 29
+	// IN-01): "wrk-1." and "wrk-1" are one name whichever side has the dot. Two dots are not.
+	for _, tc := range []struct {
+		listed, reported string
+		want             agents.HostnameVerdict
+	}{
+		{"wrk-1", "wrk-1.", agents.HostnameMatches},
+		{"wrk-1.", "wrk-1", agents.HostnameMatches},
+		{"wrk-1.", "WRK-1.", agents.HostnameMatches},
+		{"wrk-1", "wrk-1..", agents.HostnameDiffers},
+		{"wrk-1..", "wrk-1", agents.HostnameDiffers},
+	} {
+		p := &fakeNodeLists{}
+		p.set(env, hostList(verdictNow, tc.listed))
+		if got := agents.CheckSwarmNodeHostname(context.Background(), p, verdictClock, env, "n1", tc.reported); got != tc.want {
+			t.Errorf("%q against %q = %d, want %d", tc.reported, tc.listed, got, tc.want)
+		}
+	}
 }
 
 // An enrolment with no fresh list goes on the format rule alone.

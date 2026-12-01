@@ -105,10 +105,14 @@ const (
 )
 
 // CheckSwarmNodeHostname says whether hostname is the host name the swarm lists for node nodeID
-// of envID (D-06). Both names are compared whole, with only the surrounding space trimmed, and
-// not as cleanName cuts them for storage, ASCII case-insensitively (strings.EqualFold): names
-// that differ in letter case only are equal, any other difference is not. Pass hostname as the
-// agent reported it, after the format rule (validHostname) has accepted it.
+// of envID (D-06). Both names are compared whole, not as cleanName cuts them for storage, with
+// the surrounding space and one trailing dot trimmed from each (the dot the format rule
+// accepts, so "node1." and "node1" are the same name on either side), and case-insensitively
+// with strings.EqualFold: names that differ in letter case only are equal, any other difference
+// is not. EqualFold uses Unicode simple folding, not ASCII folding only, so a swarm name with
+// the Kelvin sign U+212A equals one with "k"; the reported name has passed the format rule and
+// is ASCII, so only the swarm's side can hold such a character. Pass hostname as the agent
+// reported it, after the format rule (validHostname) has accepted it.
 //
 // A nil nodes is HostnameNotChecked. A caller that reports no node ID, a swarm with no fresh
 // list (none held, the quorum lost, or older than nodeListMaxAge), and a node the list gives no
@@ -141,7 +145,7 @@ func CheckSwarmNodeHostname(ctx context.Context, nodes NodeLists, now func() tim
 		if held && listed == "" {
 			return HostnameUnverified, at, true
 		}
-		if held && strings.EqualFold(strings.TrimSpace(listed), strings.TrimSpace(hostname)) {
+		if held && strings.EqualFold(comparableHostname(listed), comparableHostname(hostname)) {
 			return HostnameMatches, at, true
 		}
 		return HostnameDiffers, at, false
@@ -157,4 +161,10 @@ func CheckSwarmNodeHostname(ctx context.Context, nodes NodeLists, now func() tim
 		v, _, _ = verdict()
 	}
 	return v
+}
+
+// comparableHostname is a host name as CheckSwarmNodeHostname compares it: the surrounding space
+// and one trailing dot trimmed.
+func comparableHostname(name string) string {
+	return strings.TrimSuffix(strings.TrimSpace(name), ".")
 }
