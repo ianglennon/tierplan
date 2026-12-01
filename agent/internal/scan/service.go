@@ -6,6 +6,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -104,10 +105,13 @@ func (s *Service) admit(ctx context.Context, req scanwire.ScanRequest) (*listene
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.stopping {
 		res := failure(scanwire.ErrStopped, "the agent is stopping")
 		return nil, nil, 0, &res
 	}
+	// A request after scanning was turned off makes the container and the volume
+	// again, lazily, in the scheduler.
+	s.off = false
 	l, e, code := s.q.enqueue(req, key, eff)
 	if code != "" {
 		res := failure(code, "the agent already holds as many waiting scans as it takes")
@@ -210,15 +214,23 @@ func (s *Service) detach(e *entry, l *listener) {
 }
 
 // finish ends an entry: it frees its slot, keeps its result for the listeners and
-// wakes the scheduler.
+// wakes the scheduler. A result that is not a report becomes stopped when the job
+// was ended on purpose (scanning off, a stop, another job's deadline) or the agent
+// is closing.
 func (s *Service) finish(e *entry, res scanwire.ScanResult) {
 	res.T = scanwire.TypeScanResult
-	if s.ctx.Err() != nil && res.Report == nil {
-		res = failure(scanwire.ErrStopped, "the agent is stopping")
-		res.T = scanwire.TypeScanResult
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if res.Report == nil {
+		switch {
+		case e.stopDetail != "":
+			res = failure(scanwire.ErrStopped, e.stopDetail)
+			res.T = scanwire.TypeScanResult
+		case s.ctx.Err() != nil:
+			res = failure(scanwire.ErrStopped, "the agent is stopping")
+			res.T = scanwire.TypeScanResult
+		}
+	}
 	delete(s.q.running, e)
 	e.result = res
 	if e.cancel != nil {
@@ -230,16 +242,30 @@ func (s *Service) finish(e *entry, res scanwire.ScanResult) {
 
 // schedule is the scheduler: it starts the head of the queue whenever fewer than
 // Concurrency jobs run, and only after ensureContainer says the one scanner
-// container is there (SC2).
+// container is there (SC2). It also stops the container once it has been idle for
+// IdleTimeout (D-02).
 func (s *Service) schedule() {
 	defer s.wg.Done()
+	var idle <-chan time.Time
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-s.wake:
+		case <-idle:
+			idle = nil
+			s.idleStop()
 		}
 		for s.dispatchOne() {
+		}
+		// The timer runs while the container sits unused and is dropped as soon as
+		// there is work or no container; a new request cancels it by being work.
+		if s.idleNow() {
+			if idle == nil {
+				idle = s.clk.After(IdleTimeout)
+			}
+		} else {
+			idle = nil
 		}
 	}
 }
@@ -247,19 +273,31 @@ func (s *Service) schedule() {
 // dispatchOne starts one job if there is room and one waits.
 func (s *Service) dispatchOne() bool {
 	s.mu.Lock()
-	if s.closed || len(s.q.waiting) == 0 || len(s.q.running) >= max(s.host.Concurrency, 1) {
+	if s.closed || s.stopping || len(s.q.waiting) == 0 || len(s.q.running) >= max(s.host.Concurrency, 1) {
+		s.mu.Unlock()
+		return false
+	}
+	head := s.q.waiting[0]
+	// A job whose limits differ from the container's waits until the container is
+	// empty, then the container is made again with the job's limits.
+	recreate := s.haveContainer && !sameContainerLimits(s.contEff, head.eff)
+	if recreate && len(s.q.running) > 0 {
 		s.mu.Unlock()
 		return false
 	}
 	e := s.q.pop()
 	e.ctx, e.cancel = context.WithCancel(s.ctx)
-	host, api := s.host, s.apiVersion
+	api := s.apiVersion
 	s.renumberLocked()
 	s.mu.Unlock()
 
-	ectx, cancel := context.WithTimeout(s.ctx, ensureTimeout)
-	id, err := s.ensureContainer(ectx, host)
-	cancel()
+	if !s.acquireLife(e.ctx) {
+		// Scanning was turned off, the agent is stopping, or every listener went.
+		s.finish(e, failure(scanwire.ErrScannerError, "the job was cancelled"))
+		return true
+	}
+	id, err := s.prepareContainer(e.eff, recreate)
+	s.releaseLife()
 	if err != nil {
 		s.log.Warn("could not get the scanner container ready", "error", err)
 		s.finish(e, resultOf(err))
@@ -270,24 +308,68 @@ func (s *Service) dispatchOne() bool {
 		s.finish(e, failure(scanwire.ErrScannerError, "the job was cancelled"))
 		return true
 	}
-	s.mu.Lock()
-	s.containerID = id
-	s.mu.Unlock()
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		res := s.runJob(e.ctx, id, api, job{
-			req:      e.req,
-			eff:      e.eff,
-			progress: func(p scanwire.ScanProgress) { s.report(e, p) },
+			req:        e.req,
+			eff:        e.eff,
+			progress:   func(p scanwire.ScanProgress) { s.report(e, p) },
+			beforeKill: func() { s.containerKilled(e) },
 		})
 		if res.ContainerKilled {
-			s.log.Warn("the scanner container was killed at a job's deadline; the other jobs in it were lost")
+			s.log.Warn("the scanner container was killed at a job's deadline; the other jobs in it ended as stopped")
 		}
 		s.finish(e, res.Result)
 	}()
 	return true
+}
+
+// prepareContainer makes the container ready for a job under eff and records
+// what it was made with. With recreate it first removes the container, which has
+// no running job. The caller holds the life slot.
+func (s *Service) prepareContainer(eff Effective, recreate bool) (string, error) {
+	ctx, cancel := context.WithTimeout(s.ctx, ensureTimeout)
+	defer cancel()
+	if recreate {
+		if err := s.removeContainer(ctx); err != nil {
+			return "", fmt.Errorf("scan: remove the scanner container before it is made again with other limits: %w", err)
+		}
+	}
+	id, err := s.ensureContainer(ctx, eff)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.haveContainer = err == nil
+	if err == nil {
+		s.contEff, s.containerID = eff, id
+	}
+	return id, err
+}
+
+// sameContainerLimits says whether two jobs can share one container: it is made
+// with a memory and a CPU limit, and a job with other ones needs another.
+func sameContainerLimits(a, b Effective) bool {
+	return a.ContainerMemory == b.ContainerMemory && a.NanoCPUs == b.NanoCPUs
+}
+
+// containerKilled is called when a job's hard deadline passed, before the
+// container is killed. Every other job in the container ends as stopped, not as
+// the scanner error the kill would make of it (D-09a); the job that overran keeps
+// its timeout. The next job gets a fresh container.
+func (s *Service) containerKilled(killer *entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for e := range s.q.running {
+		if e == killer {
+			continue
+		}
+		e.stopDetail = "the scanner container was restarted after another job overran its budget"
+		if e.cancel != nil {
+			e.cancel()
+		}
+	}
+	s.haveContainer = false
 }
 
 // Close stops the scheduler and every running job, ends the waiting ones with

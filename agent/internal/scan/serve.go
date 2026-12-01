@@ -140,7 +140,8 @@ func validateRequest(req scanwire.ScanRequest) string {
 
 // Serve serves one scan stream (D-17): it reads one frame, and for a scan request
 // answers scan_accepted, scan_progress frames and one scan_result, then closes the
-// stream. A frame of any other type closes the stream. The caller has verified the
+// stream; for a scan_off it answers one scan_off_result. A frame of any other type
+// closes the stream. The caller has verified the
 // session; on one that is not verified it calls RefuseServe instead.
 func (s *Service) Serve(ctx context.Context, st net.Conn) {
 	defer func() { _ = st.Close() }()
@@ -160,9 +161,27 @@ func (s *Service) Serve(ctx context.Context, st net.Conn) {
 		_ = writeResult(w, refusal("", scanwire.ErrInvalidRequest, "the request is not a frame with a type"))
 		return
 	}
-	if typ == scanwire.TypeScanRequest {
+	switch typ {
+	case scanwire.TypeScanRequest:
 		s.handleRequest(ctx, st, w, body)
+	case scanwire.TypeScanOff:
+		s.handleOff(ctx, w, body)
 	}
+}
+
+// handleOff answers a scan_off: it turns scanning off and says whether the
+// container and the volume are gone. The removal is not cut short by the server
+// closing the stream; offTimeout bounds it.
+func (s *Service) handleOff(ctx context.Context, w io.Writer, body []byte) {
+	var off scanwire.ScanOff
+	if err := json.Unmarshal(body, &off); err != nil {
+		return
+	}
+	octx, cancel := context.WithTimeout(context.WithoutCancel(ctx), offTimeout)
+	defer cancel()
+	res := s.Off(octx)
+	res.ID = echoID(off.ID)
+	_ = scanwire.WriteFrame(w, res)
 }
 
 // handleRequest answers one scan request.

@@ -40,8 +40,11 @@ type entry struct {
 	// its last listener went.
 	ctx    context.Context
 	cancel context.CancelFunc
-	done   chan struct{}
-	result scanwire.ScanResult
+	// stopDetail, when set, says why the job must end with code stopped: a result
+	// that is not a report is replaced by it (finish).
+	stopDetail string
+	done       chan struct{}
+	result     scanwire.ScanResult
 }
 
 // queue holds the waiting jobs in arrival order and the running ones. It has no

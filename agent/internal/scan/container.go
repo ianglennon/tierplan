@@ -70,7 +70,8 @@ type Service struct {
 	// wake tells the scheduler that the queue or the running set changed.
 	wake chan struct{}
 
-	// mu guards q, closed, host, apiVersion, hostSet and containerID.
+	// mu guards q, closed, host, apiVersion, hostSet, containerID, haveContainer,
+	// contEff, off and stopping.
 	mu     sync.Mutex
 	q      queue
 	closed bool
@@ -82,6 +83,18 @@ type Service struct {
 	hostMu     sync.Mutex
 	// containerID is the scanner container the last started job ran in.
 	containerID string
+	// haveContainer says the agent made or reused the scanner container and has not
+	// removed it since; contEff are the limits it was made with. A job whose limits
+	// differ waits until no job runs and gets a new container (lifecycle.go).
+	haveContainer bool
+	contEff       Effective
+	// off is set by Off and cleared by the next request; stopping is set by Stop
+	// and never cleared.
+	off      bool
+	stopping bool
+	// life serialises the changes to the container and the volume (ensure, idle
+	// stop, off, stop): a channel with one slot, so a waiter can give up.
+	life chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -118,6 +131,7 @@ func New(cfg Config) (*Service, error) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.wake = make(chan struct{}, 1)
 	s.q = newQueue()
+	s.life = make(chan struct{}, 1)
 	s.wg.Add(1)
 	go s.schedule()
 	return s, nil

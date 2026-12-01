@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package scan
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/ianglennon/tierplan/proto/scanwire"
+)
+
+const (
+	// offTimeout bounds one scan_off: it waits for the jobs to end and for the
+	// engine to remove the container and the volume.
+	offTimeout = 3 * time.Minute
+	// idleRemoveTimeout bounds the removal of an idle container.
+	idleRemoveTimeout = 30 * time.Second
+
+	offDetail  = "scanning was turned off on this host"
+	stopDetail = "the agent is being removed"
+)
+
+// acquireLife takes the slot that serialises changes to the scanner's container
+// and volume. It returns false if ctx ended first.
+func (s *Service) acquireLife(ctx context.Context) bool {
+	select {
+	case s.life <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *Service) releaseLife() { <-s.life }
+
+// removeContainer removes the scanner container by name, forced. A container that
+// is not there counts as removed. The caller holds the life slot.
+func (s *Service) removeContainer(ctx context.Context) error {
+	err := s.eng.ContainerRemove(ctx, scanwire.ContainerName, true)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	s.mu.Lock()
+	s.haveContainer = false
+	s.mu.Unlock()
+	s.signal()
+	return nil
+}
+
+func (s *Service) signal() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.signalLocked()
+}
+
+// endJobsLocked ends every waiting job with stopped and cancels every running one,
+// whose result then becomes stopped too (finish). It returns the done channels of
+// the running jobs, so the caller can wait for them.
+func (s *Service) endJobsLocked(detail string) []chan struct{} {
+	for _, e := range s.q.waiting {
+		e.result = failure(scanwire.ErrStopped, detail)
+		e.result.T = scanwire.TypeScanResult
+		close(e.done)
+	}
+	s.q.waiting = nil
+	var dones []chan struct{}
+	for e := range s.q.running {
+		e.stopDetail = detail
+		if e.cancel != nil {
+			e.cancel()
+		}
+		dones = append(dones, e.done)
+	}
+	return dones
+}
+
+// waitDone waits for every channel, or for ctx.
+func waitDone(ctx context.Context, dones []chan struct{}) bool {
+	for _, d := range dones {
+		select {
+		case <-d:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
+}
+
+// IsOff says whether scanning was turned off by a scan_off and no request has
+// come since: the container and the volume are gone, and the next request makes
+// them again.
+func (s *Service) IsOff() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.off
+}
+
+// Off turns scanning off on this host (D-03, D-17a): every waiting and running job
+// ends with stopped, then the container is removed, then the volume with the DB
+// copy. A container or volume that is not there counts as removed. The service
+// reports off until the next request, which makes both again lazily. A removal
+// the engine refuses answers Removed false with OffErrRemoveFailed, and the next
+// scan_off tries again.
+func (s *Service) Off(ctx context.Context) scanwire.ScanOffResult {
+	res := scanwire.ScanOffResult{T: scanwire.TypeScanOffResult}
+	fail := func(what string, err error) scanwire.ScanOffResult {
+		s.log.Warn("scanning off: could not remove the scanner's "+what, "error", err)
+		res.Error = scanwire.OffErrRemoveFailed
+		return res
+	}
+
+	s.mu.Lock()
+	s.off = true
+	dones := s.endJobsLocked(offDetail)
+	s.mu.Unlock()
+
+	// Holding the slot keeps the scheduler from making a container while the
+	// volume is taken away; a job that was starting gives up on it.
+	if !s.acquireLife(ctx) {
+		return fail("container (waited for the engine too long)", ctx.Err())
+	}
+	defer s.releaseLife()
+	if !waitDone(ctx, dones) {
+		return fail("container (the running jobs did not end)", ctx.Err())
+	}
+	if err := s.removeContainer(ctx); err != nil {
+		return fail("container "+scanwire.ContainerName, err)
+	}
+	if err := s.eng.VolumeRemove(ctx, scanwire.VolumeName); err != nil && !errors.Is(err, ErrNotFound) {
+		return fail("volume "+scanwire.VolumeName, err)
+	}
+	res.Removed = true
+	return res
+}
+
+// Stop implements selfmaint.ScannerStopper for the agent's uninstall (D-05): from
+// now on every request is refused with stopped, the waiting and running jobs end
+// with stopped and the container is removed. The volume stays; the uninstall
+// removes it by label.
+func (s *Service) Stop(ctx context.Context) {
+	s.mu.Lock()
+	s.stopping = true
+	dones := s.endJobsLocked(stopDetail)
+	s.mu.Unlock()
+
+	if !s.acquireLife(ctx) {
+		s.log.Warn("stop: the scanner container was not removed, the engine did not answer in time")
+		return
+	}
+	defer s.releaseLife()
+	if !waitDone(ctx, dones) {
+		s.log.Warn("stop: the running scans did not end in time")
+	}
+	if err := s.removeContainer(ctx); err != nil {
+		s.log.Warn("stop: could not remove the scanner container", "container", scanwire.ContainerName, "error", err)
+	}
+}
+
+// idleNow says whether the container exists and nothing runs or waits.
+func (s *Service) idleNow() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.haveContainer && len(s.q.running) == 0 && len(s.q.waiting) == 0 && !s.closed && !s.stopping
+}
+
+// idleStop removes the container after IdleTimeout without a job (D-02). The
+// volume stays: the DB and Trivy's cache are what make the restart cheap. It
+// checks again that nothing runs or waits, because a request may have come as the
+// timer fired. Only the scheduler goroutine calls it, and only that goroutine
+// starts jobs, so a job cannot start between the check and the removal.
+func (s *Service) idleStop() {
+	if !s.acquireLife(s.ctx) {
+		return
+	}
+	defer s.releaseLife()
+	if !s.idleNow() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, idleRemoveTimeout)
+	defer cancel()
+	if err := s.removeContainer(ctx); err != nil {
+		s.log.Warn("could not remove the idle scanner container", "container", scanwire.ContainerName, "error", err)
+	}
+}

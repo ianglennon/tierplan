@@ -61,6 +61,10 @@ type job struct {
 	// progress is called with the job's state while it runs; nil is allowed. It
 	// is called from the export goroutine and must not block.
 	progress func(scanwire.ScanProgress)
+	// beforeKill, if set, is called when the hard deadline passed and before the
+	// container is killed, so the service can mark the other jobs in it as stopped
+	// before the kill ends them (D-08, D-09a).
+	beforeKill func()
 }
 
 func (j job) report(state string, bytes int64) {
@@ -268,6 +272,9 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 	case <-deadline:
 		// The Engine API cannot kill one exec, so the container goes (D-08). The
 		// exec's exit is read before the container is removed (Pitfall 1).
+		if j.beforeKill != nil {
+			j.beforeKill()
+		}
 		s.killScanner(ctx, containerID, execID)
 		stop()
 		return finish(classify(classifyInput{deadline: true}), true)

@@ -46,6 +46,11 @@ type fakeEngine struct {
 	nextID     int
 
 	creates, starts, removes, pulls int
+	// removed receives the ID of each container removed, without blocking, so a test
+	// can wait for a removal the agent makes on its own.
+	removed chan string
+	// volumeRemoves are the names VolumeRemove was called with, whatever the answer.
+	volumeRemoves []string
 	pullRefs                        []string
 	lastSpec                        ContainerSpec
 	warnings                        []string
@@ -117,6 +122,7 @@ func newFakeEngine() *fakeEngine {
 		volumes:    map[string]map[string]string{},
 		errs:       map[string]error{},
 		saves:      map[string][]byte{},
+		removed:    make(chan string, 64),
 	}
 }
 
@@ -273,7 +279,14 @@ func (f *fakeEngine) ContainerInspect(_ context.Context, idOrName string) (conta
 	return in, nil
 }
 
-func (f *fakeEngine) ContainerList(context.Context, string) ([]ContainerRef, error) {
+// hasLabel says whether labels carry the label key=value.
+func hasLabel(labels map[string]string, label string) bool {
+	k, v, _ := strings.Cut(label, "=")
+	got, ok := labels[k]
+	return ok && got == v
+}
+
+func (f *fakeEngine) ContainerList(_ context.Context, label string) ([]ContainerRef, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.fail("ContainerList"); err != nil {
@@ -281,6 +294,9 @@ func (f *fakeEngine) ContainerList(context.Context, string) ([]ContainerRef, err
 	}
 	var refs []ContainerRef
 	for _, c := range f.containers {
+		if !hasLabel(c.spec.Config.Labels, label) {
+			continue
+		}
 		state := "created"
 		if c.running {
 			state = "running"
@@ -318,6 +334,10 @@ func (f *fakeEngine) ContainerRemove(_ context.Context, id string, _ bool) error
 	}
 	delete(f.containers, c.id)
 	f.removes++
+	select {
+	case f.removed <- c.id:
+	default:
+	}
 	return nil
 }
 
@@ -331,12 +351,17 @@ func (f *fakeEngine) VolumeInspect(_ context.Context, name string) (map[string]s
 	return l, nil
 }
 
-func (f *fakeEngine) VolumeList(context.Context, string) ([]string, error) {
+func (f *fakeEngine) VolumeList(_ context.Context, label string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fail("VolumeList"); err != nil {
+		return nil, err
+	}
 	var names []string
-	for n := range f.volumes {
-		names = append(names, n)
+	for n, labels := range f.volumes {
+		if hasLabel(labels, label) {
+			names = append(names, n)
+		}
 	}
 	slices.Sort(names)
 	return names, nil
@@ -345,6 +370,11 @@ func (f *fakeEngine) VolumeList(context.Context, string) ([]string, error) {
 func (f *fakeEngine) VolumeRemove(_ context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.events = append(f.events, "volume-remove")
+	f.volumeRemoves = append(f.volumeRemoves, name)
+	if err := f.fail("VolumeRemove"); err != nil {
+		return err
+	}
 	if _, ok := f.volumes[name]; !ok {
 		return fmt.Errorf("%w: volume %s", ErrNotFound, name)
 	}
