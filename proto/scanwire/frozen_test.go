@@ -452,7 +452,10 @@ func TestEveryErrConstantIsInTheCodeList(t *testing.T) {
 			continue
 		}
 		for _, s := range gd.Specs {
-			vs := s.(*ast.ValueSpec)
+			vs, ok := s.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
 			for i, n := range vs.Names {
 				if !strings.HasPrefix(n.Name, "Err") || i >= len(vs.Values) {
 					continue
