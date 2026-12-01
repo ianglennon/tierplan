@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -119,11 +121,14 @@ func trivyArgs(jobDir, cache string, budget time.Duration) []string {
 // wrapper's own lines always start on a fresh one even after Trivy printed an
 // unterminated message.
 type lineWriter struct {
+	mu   sync.Mutex
 	w    io.Writer
 	last byte
 }
 
 func (l *lineWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	n, err := l.w.Write(p)
 	if n > 0 {
 		l.last = p[n-1]
@@ -186,78 +191,168 @@ func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, s
 		errw.line(scanwire.TrailerPrefix, tr)
 	}()
 
-	fail := func(code, format string, args ...any) int {
-		tr.Error = code
-		errw.message(format, args...)
+	fail := func(g *gateError) int {
+		tr.Error = g.code
+		errw.message("%s", g.msg)
 		return 1
+	}
+	// noSpace clears the scan cache once, as D-13 says of a full disk; the DB stays.
+	cleared := false
+	noSpace := func(g *gateError) int {
+		if !cleared {
+			if err := clearCache(env.Root); err == nil {
+				cleared = true
+				errw.message("cleared the Trivy scan cache")
+			}
+		}
+		return fail(g)
+	}
+	// refuse ends a job that was turned away before its stream was read: the
+	// agent's copy is drained so it ends cleanly instead of on a broken pipe.
+	refuse := func(g *gateError) int {
+		_, _ = io.Copy(io.Discard, io.LimitReader(stdin, opts.MaxBytes))
+		if g.code == scanwire.ErrNoSpace {
+			return noSpace(g)
+		}
+		return fail(g)
 	}
 
 	if err := EnsureLayout(env.Root, env.JavaDB); err != nil {
-		return fail(scanwire.ErrScannerError, "prepare the volume: %v", err)
+		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("prepare the volume: %v", err)})
 	}
 	if err := os.MkdirAll(filepath.Join(jobDir, "tmp"), 0o755); err != nil { //nolint:gosec // G301: the job directory is on the scanner's own volume
-		return fail(scanwire.ErrScannerError, "create the job directory: %v", err)
+		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("create the job directory: %v", err)})
 	}
 
 	before := oomKill(env.Cgroup)
 	errw.line(scanwire.StartPrefix, scanwire.Start{V: scanwire.ProtoVersion, OOMKill: before})
 
-	n, err := copyToFile(filepath.Join(jobDir, "in.tar"), stdin)
-	tr.Bytes = n
-	if err != nil {
-		return fail(scanwire.ErrScannerError, "receive the image: %v", err)
+	// Clear the cache first when it is over its cap, so the space check below
+	// sees what that freed.
+	if over, err := capCache(env.Root); err != nil {
+		errw.message("check the Trivy scan cache: %v", err)
+	} else if over {
+		errw.message("cleared the Trivy scan cache, it was over its cap")
 	}
 
-	exit, signal, err := runTrivy(ctx, env, opts, jobDir, stdout, errw)
-	tr.Exit, tr.Signal = exit, signal
+	free, err := env.free()
 	if err != nil {
-		return fail(scanwire.ErrScannerError, "run trivy: %v", err)
+		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("read the free space: %v", err)})
 	}
-	after := oomKill(env.Cgroup)
-	if before >= 0 && after >= 0 {
+	tr.FreeBytes = free
+	if free < opts.needsSpace() {
+		return refuse(&gateError{scanwire.ErrNoSpace, fmt.Sprintf("the volume has %d bytes free, the job needs %d", free, opts.needsSpace())})
+	}
+	db, gerr := checkDB(env.Root, opts.DBSchema)
+	if db.schema != 0 {
+		tr.DBSchema, tr.DBUpdatedAt = db.schema, db.updatedAt.UTC().Format(time.RFC3339)
+	}
+	if gerr != nil {
+		return refuse(gerr)
+	}
+
+	n, gerr := receive(env, opts, filepath.Join(jobDir, "in.tar"), stdin, &tr.FreeBytes)
+	tr.Bytes = n
+	if gerr != nil {
+		if gerr.code == scanwire.ErrNoSpace {
+			return noSpace(gerr)
+		}
+		return fail(gerr)
+	}
+
+	res, err := runTrivy(ctx, env, opts, jobDir, tr.FreeBytes, stdout, errw)
+	tr.Exit, tr.Signal = res.exit, res.signal
+	if res.cleared {
+		cleared = true
+		errw.message("cleared the Trivy scan cache")
+	}
+	tr.PeakMemoryBytes, tr.PeakAnonBytes, tr.FreeBytes = res.peakMemory, res.peakAnon, res.free
+	if err != nil {
+		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("run trivy: %v", err)})
+	}
+	if after := oomKill(env.Cgroup); before >= 0 && after >= 0 {
 		tr.OOMKillDelta = int(after - before)
 	}
 	tr.ContainerPeakBytes = lifetimePeak(env.Cgroup)
-	if signal != "" {
+
+	switch {
+	case res.code == scanwire.ErrNoSpace:
+		return noSpace(&gateError{res.code, "the volume ran below its free-space reserve while Trivy ran, Trivy was stopped"})
+	case res.code != "":
+		return fail(&gateError{res.code, "Trivy ran past its budget and was stopped"})
+	case ctx.Err() != nil:
+		return fail(&gateError{scanwire.ErrScannerError, "the scan was interrupted"})
+	case res.signal != "":
+		// Killed by something else, most likely the kernel's OOM killer: the
+		// agent classifies it with the oom_kill delta.
 		return 1
-	}
-	if exit != 0 {
-		tr.Error = scanwire.ErrScannerError
-		return 1
+	case res.exit != 0:
+		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("trivy exited with status %d", res.exit)})
 	}
 	return 0
 }
 
-// copyToFile writes r to a new file at path and returns the bytes copied.
-func copyToFile(path string, r io.Reader) (int64, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: a path under the validated job directory
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.CopyBuffer(f, r, make([]byte, copyBuf))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	return n, err
+// trivyResult is how one Trivy run ended.
+type trivyResult struct {
+	exit   int
+	signal string
+	// code is the gate the watchdog stopped it for, empty otherwise.
+	code                 string
+	peakMemory, peakAnon int64
+	free                 int64
+	cleared              bool
 }
 
-// runTrivy runs Trivy in its own process group in the job directory and returns
-// its exit code and, when a signal ended it, the signal's name.
-func runTrivy(ctx context.Context, env Env, opts Options, jobDir string, stdout io.Writer, stderr io.Writer) (exit int, signal string, err error) {
+// runTrivy runs Trivy in its own process group in the job directory, with the
+// watchdog beside it, and reports how it ended.
+func runTrivy(ctx context.Context, env Env, opts Options, jobDir string, free int64, stdout, stderr io.Writer) (trivyResult, error) {
+	res := trivyResult{exit: -1, peakMemory: -1, peakAnon: -1, free: free}
 	cmd := exec.CommandContext(ctx, env.Trivy, trivyArgs(jobDir, filepath.Join(env.Root, cacheDir), opts.Budget)...) //nolint:gosec // G204: the binary is the image's own Trivy and the arguments are the fixed set
 	cmd.Dir = jobDir
-	cmd.Env = append(append([]string(nil), env.TrivyEnv...), "TMPDIR="+filepath.Join(jobDir, "tmp"), "HOME="+os.Getenv("HOME"))
+	cmd.Env = trivyEnv(env, jobDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd.Process) }
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if !errors.As(err, &ee) {
-			return -1, "", err
+
+	started := env.Now()
+	if err := cmd.Start(); err != nil {
+		return res, err
+	}
+	done := make(chan struct{})
+	seen := make(chan watched, 1)
+	go func() { seen <- watch(env, opts, cmd.Process, started, free, done) }()
+	werr := cmd.Wait()
+	close(done)
+	w := <-seen
+	res.code, res.peakMemory, res.peakAnon, res.free, res.cleared = w.code, w.peakMemory, w.peakAnon, w.free, w.cleared
+
+	var err error
+	res.exit, res.signal, err = exitOf(cmd.ProcessState)
+	// An exit status or a signal is a result; any other error from Wait is a
+	// failure to carry the report out (a broken stdout, a pipe held open).
+	var ee *exec.ExitError
+	if werr != nil && !errors.As(werr, &ee) && err == nil {
+		err = werr
+	}
+	return res, err
+}
+
+// trivyEnv is Trivy's environment: the caller's, then TMPDIR in the job
+// directory (the root filesystem is read-only), HOME from the process, and a Go
+// memory limit of 75% of the container's unless one is already set (D-06).
+func trivyEnv(env Env, jobDir string) []string {
+	out := append([]string(nil), env.TrivyEnv...)
+	out = append(out, "TMPDIR="+filepath.Join(jobDir, "tmp"), "HOME="+os.Getenv("HOME"))
+	for _, e := range env.TrivyEnv {
+		if strings.HasPrefix(e, "GOMEMLIMIT=") {
+			return out
 		}
 	}
-	return exitOf(cmd.ProcessState)
+	if limit := memoryMax(env.Cgroup); limit > 0 {
+		out = append(out, "GOMEMLIMIT="+strconv.FormatInt(limit/memoryHeadroomDen*memoryHeadroomNum, 10))
+	}
+	return out
 }
 
 // exitOf reads how a finished process ended.

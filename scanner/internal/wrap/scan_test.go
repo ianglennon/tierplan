@@ -6,6 +6,7 @@ package wrap
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 func TestMain(m *testing.M) {
 	scantest.MaybeRunFake()
+	maybeRunHelper()
 	os.Exit(m.Run())
 }
 
@@ -144,8 +146,14 @@ type result struct {
 // scan runs Scan to the end with the beat idle.
 func scan(t *testing.T, te *testEnv, opts Options, stdin []byte) result {
 	t.Helper()
+	return scanReader(t, te, opts, bytes.NewReader(stdin))
+}
+
+// scanReader is scan with the image on any reader.
+func scanReader(t *testing.T, te *testEnv, opts Options, stdin io.Reader) result {
+	t.Helper()
 	var out, errb bytes.Buffer
-	code := Scan(testsupport.Context(t), opts, te.Env, bytes.NewReader(stdin), &out, &errb)
+	code := Scan(testsupport.Context(t), opts, te.Env, stdin, &out, &errb)
 	return parse(t, code, out.Bytes(), errb.String())
 }
 
