@@ -13,6 +13,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/ingress"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // The labels the container list reads. They are the only labels that reach a
@@ -103,8 +104,8 @@ func statusCounts(rows []envs.ContainerRow) StatusCountsBody {
 
 // selfKindOf says whether a container is TierPlan's own server ("server"), one of
 // its agents ("agent"), a task of its swarm ingress proxy or its standalone proxy
-// container ("ingress"), a task of its virtual IP service ("ingress_vip") or none of
-// them (""). A label can be set by anyone, so this
+// container ("ingress"), a task of its virtual IP service ("ingress_vip"), the vulnerability scanner container
+// its agent runs on a host ("scanner") or none of them (""). A label can be set by anyone, so this
 // only adds care in the UI; the action endpoint decides ownership again from a fresh
 // inspect (T-04-32).
 func selfKindOf(isSelf bool, labels map[string]string) string {
@@ -117,8 +118,18 @@ func selfKindOf(isSelf bool, labels map[string]string) string {
 		return "ingress"
 	case isKeepalivedTask(labels):
 		return "ingress_vip"
+	case isScanner(labels):
+		return "scanner"
 	}
 	return ""
+}
+
+// isScanner says whether a container's labels are those of TierPlan's vulnerability scanner: the role label
+// with the scanner value (D-20). Anyone can set a label, so a row that carries it is only marked in the UI; the
+// action, network and shell paths decide again from a fresh inspect, and a container that only looks like the
+// scanner costs its owner a typed name, never a refusal of the action.
+func isScanner(labels map[string]string) bool {
+	return labels[scanwire.RoleLabel] == scanwire.RoleScanner
 }
 
 // isIngressStandalone says whether a container's labels are those of the standalone ingress proxy: the

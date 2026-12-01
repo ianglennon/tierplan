@@ -197,7 +197,8 @@ export function DetailLayout({ envId, containerId, node }: DetailLayoutProps) {
                 {data.selfKind === "server" ||
                 data.selfKind === "agent" ||
                 data.selfKind === "ingress" ||
-                data.selfKind === "ingress_vip" ? (
+                data.selfKind === "ingress_vip" ||
+                data.selfKind === "scanner" ? (
                   <SelfContainerBadge kind={data.selfKind} />
                 ) : null}
               </div>

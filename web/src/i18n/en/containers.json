@@ -56,7 +56,8 @@
         "server": "TierPlan (this instance)",
         "agent": "TierPlan agent",
         "ingress": "TierPlan ingress",
-        "ingress_vip": "TierPlan ingress"
+        "ingress_vip": "TierPlan ingress",
+        "scanner": "TierPlan scanner"
       },
       "ports": {
         "more": "+{{count}}"

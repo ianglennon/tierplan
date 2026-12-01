@@ -495,7 +495,8 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
             {kind === "server" ||
             kind === "agent" ||
             kind === "ingress" ||
-            kind === "ingress_vip" ? (
+            kind === "ingress_vip" ||
+            kind === "scanner" ? (
               <SelfContainerBadge kind={kind} />
             ) : null}
             {c.restartLoop ? <RestartLoopBadge loop={c.restartLoop} kind="container" /> : null}
