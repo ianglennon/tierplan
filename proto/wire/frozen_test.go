@@ -9,6 +9,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -142,5 +143,93 @@ func TestCapIDCutsToTheLimitOnACharacterBoundary(t *testing.T) {
 	got := CapID(multi)
 	if len(got) > MaxMessageIDLen || !strings.HasPrefix(multi, got) || strings.ContainsRune(got, '�') {
 		t.Fatalf("the cut split a character: %q (%d bytes)", got, len(got))
+	}
+}
+
+// fixedScanFacts is a frozen vector: the hello an agent that can scan sends.
+func fixedScanFacts() Facts {
+	return Facts{
+		EngineReachable: true, APIVersion: "1.56", EngineVersion: "29.9.2",
+		Policy:  PolicyFacts{SelfUpdate: true},
+		HostNet: HostNetOK,
+		Scan: &ScanFacts{
+			V: ScanProtoVersion, Scanner: "trivy", ScannerVersion: "0.76.2",
+			ScannerDigest: "sha256:" + strings.Repeat("b", 64),
+			DB:            ScanDBPresent, DBSchema: 2, DBUpdatedAt: "2026-11-30T18:59:40Z",
+			State: ScanStateIdle, Container: true, Volume: true,
+			Limits: ScanLimits{MemoryBytes: 1 << 30, NanoCPUs: 1e9, Concurrency: 1, MaxImageBytes: 4 << 30, BudgetSeconds: 600},
+		},
+	}
+}
+
+func TestFrozenHelloFactsMatchTheirGoldenFiles(t *testing.T) {
+	with := fixedScanFacts()
+	golden(t, "facts_scan", with)
+
+	without := fixedScanFacts()
+	without.Scan = nil
+	got := golden(t, "facts_no_scan", without)
+	if strings.Contains(string(got), `"scan"`) {
+		t.Fatalf("an agent that cannot scan must omit the scan key: %s", got)
+	}
+}
+
+func TestFrozenScanFactsIgnoreUnknownFieldsAndKeepTheKnownOnes(t *testing.T) {
+	want := fixedScanFacts()
+	line := golden(t, "facts_scan", want)
+
+	// An unknown field at the top of the hello and one inside scan, as a later version would send.
+	s := strings.TrimSpace(string(line))
+	s = strings.Replace(s, `"scan":{`, `"scan":{"futureScanField":{"a":[1]},`, 1)
+	var got Facts
+	if err := json.Unmarshal(withExtra(t, []byte(s)), &got); err != nil {
+		t.Fatalf("an unknown field must not fail the parse: %v", err)
+	}
+	if got.Scan == nil {
+		t.Fatal("the scan facts were lost")
+	}
+	if !reflect.DeepEqual(got.Scan, want.Scan) {
+		t.Fatalf("known scan fields lost:\n got: %+v\nwant: %+v", got.Scan, want.Scan)
+	}
+	if got.EngineVersion != want.EngineVersion || got.HostNet != want.HostNet || !got.Policy.SelfUpdate {
+		t.Fatalf("known hello fields lost: %+v", got)
+	}
+
+	// The hello without scan decodes to a nil Scan: an agent too old to scan.
+	var old Facts
+	if err := json.Unmarshal(golden(t, "facts_no_scan", func() Facts { f := fixedScanFacts(); f.Scan = nil; return f }()), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Scan != nil {
+		t.Fatalf("a hello without scan decoded to %+v", old.Scan)
+	}
+}
+
+func TestFrozenScanFactsNamesDoNotChange(t *testing.T) {
+	for _, p := range [][2]string{
+		{ScanStateOff, "off"},
+		{ScanStateDisabledByHost, "disabled_by_host"},
+		{ScanStateUnavailable, "unavailable"},
+		{ScanStateIdle, "idle"},
+		{ScanStateRunning, "running"},
+		{ScanDBPresent, "present"},
+		{ScanDBAbsent, "absent"},
+		{ScanDBUnknown, "unknown"},
+		{ScanReasonReadOnly, "read_only"},
+		{ScanReasonHostOff, "host_off"},
+		{ScanReasonHostTooSmall, "host_too_small"},
+		{ScanReasonScannerUnpublished, "scanner_unpublished"},
+		{ScanReasonScannerUnavailable, "scanner_unavailable"},
+		{ScanReasonEngineUnreachable, "engine_unreachable"},
+	} {
+		if p[0] != p[1] {
+			t.Errorf("a frozen name changed: %q, want %q", p[0], p[1])
+		}
+	}
+	if StreamKindScan != 0x04 {
+		t.Errorf("StreamKindScan = %#x, want 0x04", StreamKindScan)
+	}
+	if ScanProtoVersion != 1 {
+		t.Errorf("ScanProtoVersion = %d, want 1", ScanProtoVersion)
 	}
 }
