@@ -89,7 +89,7 @@ func TestWriteScannerCacheModes(t *testing.T) {
 		t.Fatalf("%d cache files, want 4", len(scannerCacheFiles))
 	}
 	for _, f := range scannerCacheFiles {
-		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.cache)))
+		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.cache))) //nolint:gosec // G304: a file this test wrote under its own t.TempDir, named by the embedded cache table
 		if err != nil {
 			t.Fatal(err)
 		}
