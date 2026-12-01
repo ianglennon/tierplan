@@ -76,6 +76,32 @@ func taskBoxes(t *testing.T, f *swarmFix, service string) ([]swarmTaskBox, error
 	return out, nil
 }
 
+// taskDesiredStates reads the desired state of every task of the services (shutdown, running, ...) from a manager,
+// keyed by full task ID. Engine 24 leaves the container of a task the swarm has already shut down in the created
+// state when the task never started, and the engine's own view cannot tell that box from one about to start.
+func taskDesiredStates(t *testing.T, mgr *dockertest.Node, services ...string) (map[string]string, error) {
+	t.Helper()
+	raw, err := mgr.Sh(execCtx(t, time.Minute),
+		"docker service ps --no-trunc --format '{{.ID}} {{.DesiredState}}' "+strings.Join(services, " "))
+	if err != nil {
+		return nil, fmt.Errorf("read the desired states of %s: %w", strings.Join(services, ", "), err)
+	}
+	out := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSpace(raw), "\n") {
+		if id, state, ok := strings.Cut(strings.TrimSpace(l), " "); ok {
+			out[id] = strings.ToLower(strings.TrimSpace(state))
+		}
+	}
+	return out, nil
+}
+
+// taskBoxSettled is true for a container that will not change again: exited, or created while its task's desired
+// state is shutdown (a task the swarm gave up on before its container started). The janitor still removes only
+// exited containers, so a created one is neither expected nor listed.
+func taskBoxSettled(b swarmTaskBox, desired string) bool {
+	return b.state == "exited" || (b.state == "created" && desired == "shutdown")
+}
+
 // exitedBySlot groups the exited containers of a service by replica slot, oldest first by the second the
 // engine created them in and then by ID: the order the janitor ranks them in.
 func exitedBySlot(boxes []swarmTaskBox) map[string][]swarmTaskBox {
@@ -192,9 +218,13 @@ func sharedJanitor(t *testing.T, f *swarmFix) {
 		if err != nil {
 			return false, err.Error()
 		}
+		desired, err := taskDesiredStates(t, mgr, "jn-crash", "jn-keep")
+		if err != nil {
+			return false, err.Error()
+		}
 		for _, b := range append(slices.Clone(before), keptBefore...) {
-			if b.state != "exited" {
-				return false, fmt.Sprintf("%s is %s, waiting for every task to stop", b.taskName, b.state)
+			if !taskBoxSettled(b, desired[b.taskID]) {
+				return false, fmt.Sprintf("%s is %s with desired state %q, waiting for every task to stop", b.taskName, b.state, desired[b.taskID])
 			}
 		}
 		code, body := f.srv.Do(http.MethodPost, base+"/preview", nil)
@@ -212,7 +242,13 @@ func sharedJanitor(t *testing.T, f *swarmFix) {
 		if boxIDs(before) != boxIDs(after) {
 			return false, "the swarm was still removing containers while the preview was read"
 		}
-		want, wantKept, allCrash = nil, keptBefore, after
+		// A created box of jn-keep (Engine 24, task shut down before it started) is not the janitor's to list.
+		want, wantKept, allCrash = nil, nil, after
+		for _, b := range keptBefore {
+			if b.state == "exited" {
+				wantKept = append(wantKept, b)
+			}
+		}
 		for _, s := range exitedBySlot(after) {
 			if len(s) > 2 {
 				want = append(want, s[:len(s)-2]...)

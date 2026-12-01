@@ -514,10 +514,12 @@ func sharedRevokeBlocksReenrol(t *testing.T, f *swarmFix) {
 	}
 }
 
-// TestSwarmNodeRemovalAutoRevokes makes the worker leave the swarm and removes it
-// with docker node rm. The reaper revokes its agent under system:agent-reaper, with
-// no block; when the host rejoins, an agent of the global service enrols again
-// (D-10).
+// TestSwarmNodeRemovalAutoRevokes first restarts the worker's engine: the hello node
+// check (D-08a) must not read that as a changed node, so the agent reconnects as the same
+// agent, still active, and nothing is revoked as node_changed. It then makes the worker
+// leave the swarm and removes it with docker node rm. The reaper revokes its agent under
+// system:agent-reaper, with no block; when the host rejoins, an agent of the global service
+// enrols again as a new agent bound to the worker's new node ID (D-08, D-09, D-10).
 func TestSwarmNodeRemovalAutoRevokes(t *testing.T) {
 	f := startSwarmFix(t, 3, 1)
 	mgr, worker := f.sw.Managers[0], f.sw.Workers[0]
@@ -526,6 +528,59 @@ func TestSwarmNodeRemovalAutoRevokes(t *testing.T) {
 	old, ok := f.agentOn(worker)
 	if !ok || old.Status != "active" {
 		t.Fatalf("the worker's agent = %+v, want active", old)
+	}
+	oldRow := f.srv.AgentRow(old.ID)
+	oldNode := oldRow.SwarmNodeID.String
+	if !oldRow.SwarmNodeID.Valid || oldNode == "" {
+		t.Fatalf("the worker's agent row has no swarm node ID (%+v), so the hello node check has nothing to compare", oldRow.SwarmNodeID)
+	}
+	if got := strings.TrimSpace(sh(t, worker, "docker info --format '{{.Swarm.NodeID}}'")); got != oldNode {
+		t.Fatalf("the agent row's swarm node ID = %q, the worker's own = %q", oldNode, got)
+	}
+
+	// D-08a: the worker's engine restarts. While it comes back its hello may carry a
+	// swarm that is not yet active; the rule skips those states, so the agent must come
+	// back as the same agent, active, with no node_changed revoke. A restart is not a
+	// changed node and must never revoke an agent.
+	hub := f.srv.Core().Tunnel()
+	before := hub.Session(old.ID)
+	if before == nil {
+		t.Fatalf("the worker's agent %s has no session before the restart", old.ID)
+	}
+	t.Logf("restarting the worker's engine (%s); the hello before it carried swarm %+v", worker.Hostname, before.Facts.Swarm)
+	if err := dockertest.StopNode(execCtx(t, 5*time.Minute), worker); err != nil {
+		t.Fatal(err)
+	}
+	if err := dockertest.StartNode(execCtx(t, 5*time.Minute), worker); err != nil {
+		t.Fatal(err)
+	}
+	// The agent comes back with a new session as soon as the engine, the swarm task and
+	// the tunnel are up. The wait takes the facts of each new session it sees.
+	var seen []string
+	f.srv.WaitFor("the worker's agent to reconnect after its engine restarted (D-08a)", recoverWait, func() (bool, string) {
+		s := hub.Session(old.ID)
+		if s == nil || s == before {
+			a, _ := f.agentOn(worker)
+			return false, fmt.Sprintf("row: %+v\nagent.auto_revoked entries: %+v", a, f.audit(t, "agent.auto_revoked"))
+		}
+		seen = append(seen, fmt.Sprintf("engineReachable=%v swarm=%+v", s.Facts.EngineReachable, s.Facts.Swarm))
+		return true, ""
+	})
+	t.Logf("the hello after the engine restart carried: %s", strings.Join(seen, "; "))
+	f.waitSwarmOnlineWithin(t, 4, recoverWait)
+	if a, _ := f.agentOn(worker); a.ID != old.ID || a.Status != "active" || !a.Connected {
+		t.Errorf("after the engine restart the worker's agent = %+v, want the same agent %s, active and connected", a, old.ID)
+	}
+	for _, e := range f.audit(t, "agent.auto_revoked") {
+		if e.Reason == "node_changed" || e.Details["reason"] == "node_changed" {
+			t.Errorf("an agent.auto_revoked entry says node_changed after an engine restart (D-08a): %+v", e)
+		}
+	}
+	if n := len(f.audit(t, "agent.auto_revoked")); n != 0 {
+		t.Errorf("agent.auto_revoked entries after an engine restart = %d, want none", n)
+	}
+	if n := len(f.srv.Agents(f.env.ID)); n != 4 {
+		t.Errorf("agent rows after an engine restart = %d, want 4 (no re-enrolment)", n)
 	}
 
 	sh(t, worker, "docker swarm leave")
@@ -591,8 +646,21 @@ func TestSwarmNodeRemovalAutoRevokes(t *testing.T) {
 	if blocks := f.audit(t, "agent.blocked"); len(blocks) != 0 {
 		t.Errorf("agent.blocked entries after the rejoin = %+v, want none", blocks)
 	}
-	if oldNow := f.srv.AgentRow(old.ID); oldNow.Status != "revoked" {
+	// D-08, D-09: the old row stays revoked (left_swarm by the reaper, or node_changed by
+	// the hello check) and the new row is bound to the node ID the worker has now.
+	oldNow := f.srv.AgentRow(old.ID)
+	if oldNow.Status != "revoked" {
 		t.Errorf("the old agent is %q after the rejoin, want it to stay revoked", oldNow.Status)
+	}
+	if r := oldNow.RevokeReason.String; r != "left_swarm" && r != "node_changed" {
+		t.Errorf("the old agent's revoke reason = %q, want left_swarm or node_changed", r)
+	}
+	newNode := strings.TrimSpace(sh(t, worker, "docker info --format '{{.Swarm.NodeID}}'"))
+	if newNode == "" || newNode == oldNode {
+		t.Errorf("the worker's node ID after the rejoin = %q (before: %q), want a new one", newNode, oldNode)
+	}
+	if freshRow := f.srv.AgentRow(fresh.ID); freshRow.Status != "active" || freshRow.SwarmNodeID.String != newNode {
+		t.Errorf("the new agent row = status %q, swarm node ID %q, want active and the worker's new node ID %q", freshRow.Status, freshRow.SwarmNodeID.String, newNode)
 	}
 	// It got there by itself: the old agent's hello was refused revoked, the agent
 	// says it dropped the identity, and its state volume was never removed.

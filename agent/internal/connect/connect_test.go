@@ -1036,6 +1036,35 @@ func TestANodeThatIsNotInTheSwarmsNodeListBacksOffAndNeverEnds(t *testing.T) {
 	}
 }
 
+// TierPlan refuses an enrolment whose host name is not a valid DNS name, or not the one the swarm
+// lists for the node (hostname_mismatch). It passes once the host is renamed, so the agent backs
+// off in the ordinary way, logs the code once with its hint, and never ends.
+func TestHostnameMismatchBacksOffAndHintsOnce(t *testing.T) {
+	dir := t.TempDir()
+	srv := newFakeServer(t, func(int, wire.Auth) reply { return reply{refuse: wire.RefuseHostnameMismatch} })
+	var logs lockedBuffer
+	sl, err := runUntilSleeps(t, Config{
+		URL: srv.url(), JoinToken: "tpjt_tok", StateDir: dir, Log: slog.New(slog.NewTextHandler(&logs, nil)),
+		SocketPath: filepath.Join(dir, "none.sock"), BackoffMin: time.Second, BackoffMax: 60 * time.Second,
+	}, 3)
+	if err != nil {
+		t.Fatalf("Run = %v; hostname_mismatch must make the agent back off, not end", err)
+	}
+	for i, d := range sl.all() {
+		step := time.Second << i
+		if d < step/2 || d > step {
+			t.Errorf("wait %d = %v, want the ordinary backoff of %v to %v, not pinned at the maximum", i+1, d, step/2, step)
+		}
+	}
+	out := logs.String()
+	if n := strings.Count(out, "code="+wire.RefuseHostnameMismatch); n != 1 {
+		t.Errorf("the code was logged %d times, want once:\n%s", n, out)
+	}
+	if !strings.Contains(out, "valid DNS name") || !strings.Contains(out, "swarm lists for this node") {
+		t.Errorf("the hint does not name the DNS rule and the swarm node's host name:\n%s", out)
+	}
+}
+
 func TestTheDuplicateHostHintNamesAClonedVMAndTheEngineIDFix(t *testing.T) {
 	dir := t.TempDir()
 	srv := newFakeServer(t, func(int, wire.Auth) reply { return reply{refuse: wire.RefuseHostAlreadyConnected} })

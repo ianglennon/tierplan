@@ -1,0 +1,117 @@
+//go:build integration
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+// Clean fixture for scripts/test-scripts.sh (boundedctx-check): stored as .txt so the tree's
+// Go tools never compile it. Every function below is allowed, each for its own reason.
+package probe
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+// A fresh context at each use.
+func TestContextAtEachUse(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	h.Sh(testsupport.Context(t), "true")
+	h.Sh(testsupport.Context(t), "true")
+}
+
+// A Steps factory called at each use.
+func TestStepsAtEachUse(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	step := testsupport.Steps(t)
+	h.Sh(step(), "true")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	h.Sh(step(), "true")
+	poll := func() (bool, string) {
+		_, err := h.Exec(step(), "true")
+		return err == nil, ""
+	}
+	dockertest.Wait(t, 90*time.Second, "the host to answer", poll)
+}
+
+// A context made after the slow call.
+func TestContextAfterTheSlowCall(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	ctx := testsupport.Context(t)
+	h.Sh(ctx, "true")
+	h.Sh(ctx, "true")
+}
+
+// A ctx declared again inside a closure written after the slow call is a different variable.
+func TestShadowedContextInAClosure(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	h.Sh(ctx, "true")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	check := func() {
+		ctx := testsupport.Context(t)
+		h.Sh(ctx, "true")
+	}
+	check()
+	check()
+}
+
+// A context used before the slow call, and by a closure that is called before it, is spent in time.
+func TestUsedOnlyBeforeTheSlowCall(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	run := func() { h.Sh(ctx, "true") }
+	run()
+	h.Sh(ctx, "true")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+}
+
+// A context passed only into the slow call itself.
+func TestOnlyInTheSlowCall(t *testing.T) {
+	raw := dockertest.RawClient(t, dockertest.StartHost(t, ""))
+	ctx := testsupport.Context(t)
+	raw.ServiceCreate(ctx, client.ServiceCreateOptions{})
+}
+
+// A context passed only into a waiting closure's own call.
+func TestClosureInsideTheSlowCall(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	dockertest.Wait(t, 90*time.Second, "the host to answer", func() (bool, string) {
+		_, err := h.Exec(ctx, "true")
+		return err == nil, ""
+	})
+}
+
+// A new context taken for the variable after the slow call ends the old one's life.
+func TestContextTakenAgain(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	h.Sh(ctx, "true")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	ctx = testsupport.Context(t)
+	h.Sh(ctx, "true")
+}
+
+// A bad shape with a reason on the line above.
+func TestMarkedAbove(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	// bounded-context: the load below is a no-op on this host, so the budget is not spent
+	ctx := testsupport.Context(t)
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	h.Sh(ctx, "true")
+}
+
+// A bad shape with a reason at the end of the line.
+func TestMarkedAtTheEnd(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // bounded-context: an hour covers every step here
+	defer cancel()
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	h.Sh(ctx, "true")
+}

@@ -41,18 +41,17 @@ func TestIntegrationProbeAgainstARealEngine(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 	raw := dockertest.RawClient(t, host)
 
 	// What the engine reports about itself, for the record: these are the strings
 	// that classification reads (rootless and Docker Desktop detection are
 	// assumptions until someone runs this against those engines).
-	if info, err := raw.Info(ctx, client.InfoOptions{}); err == nil {
+	if info, err := raw.Info(step(), client.InfoOptions{}); err == nil {
 		t.Logf("observed Info.SecurityOptions = %q", info.Info.SecurityOptions)
 		t.Logf("observed Info.OperatingSystem = %q, ServerVersion = %q", info.Info.OperatingSystem, info.Info.ServerVersion)
 	}
-	if ver, err := raw.ServerVersion(ctx, client.ServerVersionOptions{}); err == nil {
+	if ver, err := raw.ServerVersion(step(), client.ServerVersionOptions{}); err == nil {
 		t.Logf("observed /version Platform.Name = %q, API = %s (min %s)", ver.Platform.Name, ver.APIVersion, ver.MinAPIVersion)
 		for _, c := range ver.Components {
 			t.Logf("observed /version component %q = %s", c.Name, c.Version)
@@ -60,7 +59,7 @@ func TestIntegrationProbeAgainstARealEngine(t *testing.T) {
 	}
 
 	t.Run("a fresh engine is a supported standalone host", func(t *testing.T) {
-		res, err := cli.Probe(ctx)
+		res, err := cli.Probe(testsupport.Context(t))
 		if err != nil {
 			t.Fatalf("Probe: %v", err)
 		}
@@ -86,11 +85,11 @@ func TestIntegrationProbeAgainstARealEngine(t *testing.T) {
 	})
 
 	t.Run("probing again renegotiates and gives the same answer", func(t *testing.T) {
-		first, err := cli.Probe(ctx)
+		first, err := cli.Probe(testsupport.Context(t))
 		if err != nil {
 			t.Fatalf("first Probe: %v", err)
 		}
-		second, err := cli.Probe(ctx)
+		second, err := cli.Probe(testsupport.Context(t))
 		if err != nil {
 			t.Fatalf("second Probe: %v", err)
 		}
@@ -100,7 +99,7 @@ func TestIntegrationProbeAgainstARealEngine(t *testing.T) {
 	})
 
 	t.Run("after swarm init the host is a swarm manager", func(t *testing.T) {
-		if _, err := raw.SwarmInit(ctx, client.SwarmInitOptions{ListenAddr: "0.0.0.0:2377", AdvertiseAddr: "127.0.0.1"}); err != nil {
+		if _, err := raw.SwarmInit(testsupport.Context(t), client.SwarmInitOptions{ListenAddr: "0.0.0.0:2377", AdvertiseAddr: "127.0.0.1"}); err != nil {
 			t.Fatalf("swarm init: %v", err)
 		}
 		t.Cleanup(func() {
@@ -108,7 +107,7 @@ func TestIntegrationProbeAgainstARealEngine(t *testing.T) {
 			defer cancel()
 			_, _ = raw.SwarmLeave(leave, client.SwarmLeaveOptions{Force: true})
 		})
-		res, err := cli.Probe(ctx)
+		res, err := cli.Probe(testsupport.Context(t))
 		if err != nil {
 			t.Fatalf("Probe: %v", err)
 		}
@@ -168,8 +167,7 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 	raw := dockertest.RawClient(t, host)
 	cleanup := func(f func(context.Context)) {
 		t.Cleanup(func() {
@@ -179,18 +177,12 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 		})
 	}
 
-	pull, err := raw.ImagePull(ctx, "alpine:3", client.ImagePullOptions{})
-	if err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
-	if err := pull.Wait(ctx); err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
+	pullImage(t, pullContext(t), raw, "alpine:3")
 
 	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
 	running, stopped, vol, net := "tp-run-"+sfx, "tp-stop-"+sfx, "tp-vol-"+sfx, "tp-net-"+sfx
 	for _, name := range []string{running, stopped} {
-		if _, err := raw.ContainerCreate(ctx, client.ContainerCreateOptions{
+		if _, err := raw.ContainerCreate(step(), client.ContainerCreateOptions{
 			Name:   name,
 			Config: &container.Config{Image: "alpine:3", Cmd: []string{"sleep", "300"}},
 		}); err != nil {
@@ -200,20 +192,20 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 			_, _ = raw.ContainerRemove(c, name, client.ContainerRemoveOptions{Force: true})
 		})
 	}
-	if _, err := raw.ContainerStart(ctx, running, client.ContainerStartOptions{}); err != nil {
+	if _, err := raw.ContainerStart(step(), running, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("start %s: %v", running, err)
 	}
-	if _, err := raw.VolumeCreate(ctx, client.VolumeCreateOptions{Name: vol}); err != nil {
+	if _, err := raw.VolumeCreate(step(), client.VolumeCreateOptions{Name: vol}); err != nil {
 		t.Fatalf("create volume: %v", err)
 	}
 	cleanup(func(c context.Context) { _, _ = raw.VolumeRemove(c, vol, client.VolumeRemoveOptions{Force: true}) })
-	if _, err := raw.NetworkCreate(ctx, net, client.NetworkCreateOptions{}); err != nil {
+	if _, err := raw.NetworkCreate(step(), net, client.NetworkCreateOptions{}); err != nil {
 		t.Fatalf("create network: %v", err)
 	}
 	cleanup(func(c context.Context) { _, _ = raw.NetworkRemove(c, net, client.NetworkRemoveOptions{}) })
 
 	// The client negotiates in Probe, as the monitor does before any read.
-	if _, err := cli.Probe(ctx); err != nil {
+	if _, err := cli.Probe(step()); err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
 
@@ -230,7 +222,7 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 	}
 
 	t.Run("a standalone engine lists what was created", func(t *testing.T) {
-		snap, err := cli.Snapshot(ctx, false)
+		snap, err := cli.Snapshot(testsupport.Context(t), false)
 		if err != nil {
 			t.Fatalf("Snapshot: %v", err)
 		}
@@ -260,11 +252,11 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 	})
 
 	t.Run("a swarm manager also counts its node and service", func(t *testing.T) {
-		if _, err := raw.SwarmInit(ctx, client.SwarmInitOptions{ListenAddr: "0.0.0.0:2377", AdvertiseAddr: "127.0.0.1"}); err != nil {
+		if _, err := raw.SwarmInit(testsupport.Context(t), client.SwarmInitOptions{ListenAddr: "0.0.0.0:2377", AdvertiseAddr: "127.0.0.1"}); err != nil {
 			t.Fatalf("swarm init: %v", err)
 		}
 		cleanup(func(c context.Context) { _, _ = raw.SwarmLeave(c, client.SwarmLeaveOptions{Force: true}) })
-		svc, err := raw.ServiceCreate(ctx, client.ServiceCreateOptions{Spec: swarm.ServiceSpec{
+		svc, err := raw.ServiceCreate(testsupport.Context(t), client.ServiceCreateOptions{Spec: swarm.ServiceSpec{
 			Annotations:  swarm.Annotations{Name: "tp-svc-" + sfx},
 			TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: "alpine:3", Command: []string{"sleep", "300"}}},
 		}})
@@ -275,11 +267,11 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 
 		// The engine now reports itself as a manager; the probe is what tells
 		// the monitor to pass true.
-		res, err := cli.Probe(ctx)
+		res, err := cli.Probe(testsupport.Context(t))
 		if err != nil || res.Type != dockerx.TypeSwarmManager {
 			t.Fatalf("Probe type = %q, err %v, want swarm-manager", res.Type, err)
 		}
-		snap, err := cli.Snapshot(ctx, true)
+		snap, err := cli.Snapshot(testsupport.Context(t), true)
 		if err != nil {
 			t.Fatalf("Snapshot: %v", err)
 		}
@@ -298,35 +290,31 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 // product.
 func TestIntegrationEventsHubSeesAContainerStart(t *testing.T) {
 	host := dockertest.DockerHost(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	// sctx is the monitor's and the subscription's lifetime: the test, not a deadline.
+	sctx, scancel := context.WithCancel(context.Background())
+	defer scancel()
+	step := testsupport.Steps(t)
 	raw := dockertest.RawClient(t, host)
 
-	pull, err := raw.ImagePull(ctx, "alpine:3", client.ImagePullOptions{})
-	if err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
-	if err := pull.Wait(ctx); err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
+	pullImage(t, pullContext(t), raw, "alpine:3")
 
 	const env = "it-env"
 	mon := envs.NewMonitor(slog.New(slog.DiscardHandler), nil, nil)
 	hub := envs.NewHub(mon, nil, slog.New(slog.DiscardHandler), time.Now)
 	t.Cleanup(mon.StopAll)
 	t.Cleanup(hub.Close)
-	if err := mon.Start(ctx, env, dockertest.TCPTransportFor(host)); err != nil {
+	if err := mon.Start(sctx, env, dockertest.TCPTransportFor(host)); err != nil {
 		t.Fatalf("start the monitor: %v", err)
 	}
 	if _, err := mon.AwaitStatus(testsupport.Context(t), env, func(st envs.Status) bool { return st.State == envs.StateOnline }); err != nil {
 		t.Fatalf("the environment never came online: %v; last status %+v", err, mon.Status(env))
 	}
 
-	backlog, ch, stop := hub.Subscribe(ctx, env)
+	backlog, ch, stop := hub.Subscribe(sctx, env)
 	defer func() { stop() }()
 
 	name := "tp-ev-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if _, err := raw.ContainerCreate(ctx, client.ContainerCreateOptions{
+	if _, err := raw.ContainerCreate(step(), client.ContainerCreateOptions{
 		Name:   name,
 		Config: &container.Config{Image: "alpine:3", Cmd: []string{"sleep", "60"}, Labels: map[string]string{"tierplan.test.secret": "hunter2"}},
 	}); err != nil {
@@ -337,7 +325,7 @@ func TestIntegrationEventsHubSeesAContainerStart(t *testing.T) {
 		defer cancel()
 		_, _ = raw.ContainerRemove(c, name, client.ContainerRemoveOptions{Force: true})
 	})
-	if _, err := raw.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+	if _, err := raw.ContainerStart(step(), name, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
@@ -374,7 +362,7 @@ func TestIntegrationEventsHubSeesAContainerStart(t *testing.T) {
 		case ev, ok := <-ch:
 			if !ok {
 				stop()
-				backlog, ch, stop = hub.Subscribe(ctx, env)
+				backlog, ch, stop = hub.Subscribe(sctx, env)
 				continue
 			}
 			if isStart(ev) {
@@ -394,34 +382,27 @@ func TestIntegrationEventsHubSeesAContainerStart(t *testing.T) {
 // (D-61) and a secret-looking label does not.
 func TestEventsSwarmTypesOnStandalone(t *testing.T) {
 	host := dockertest.DockerHost(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 	raw := dockertest.RawClient(t, host)
-	if res, err := raw.Info(ctx, client.InfoOptions{}); err != nil {
+	if res, err := raw.Info(step(), client.InfoOptions{}); err != nil {
 		t.Fatalf("info: %v", err)
 	} else if res.Info.Swarm.LocalNodeState != swarm.LocalNodeStateInactive {
 		t.Fatalf("the engine is in a swarm (%q); this test is about a standalone engine", res.Info.Swarm.LocalNodeState)
 	}
 
-	pull, err := raw.ImagePull(ctx, "alpine:3", client.ImagePullOptions{})
-	if err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
-	if err := pull.Wait(ctx); err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
+	pullImage(t, pullContext(t), raw, "alpine:3")
 
 	cli, err := dockerx.New(dockertest.TCPTransportFor(host))
 	if err != nil {
 		t.Fatalf("dockerx.New: %v", err)
 	}
 	t.Cleanup(func() { _ = cli.Close() })
-	sctx, scancel := context.WithCancel(ctx)
+	sctx, scancel := context.WithCancel(context.Background())
 	defer scancel()
 	rows, errc := cli.Events(sctx, time.Time{})
 
 	name := "tp-evt-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if _, err := raw.ContainerCreate(ctx, client.ContainerCreateOptions{
+	if _, err := raw.ContainerCreate(step(), client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{Image: "alpine:3", Cmd: []string{"sleep", "60"}, Labels: map[string]string{
 			"tierplan.test.secret": "hunter2", "com.docker.compose.project": "tp-test",
@@ -434,7 +415,7 @@ func TestEventsSwarmTypesOnStandalone(t *testing.T) {
 		defer cancel()
 		_, _ = raw.ContainerRemove(c, name, client.ContainerRemoveOptions{Force: true})
 	})
-	if _, err := raw.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+	if _, err := raw.ContainerStart(step(), name, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
@@ -474,20 +455,13 @@ func TestContainerHealthInList(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 	raw := dockertest.RawClient(t, host)
 
-	pull, err := raw.ImagePull(ctx, "alpine:3", client.ImagePullOptions{})
-	if err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
-	if err := pull.Wait(ctx); err != nil {
-		t.Fatalf("pull alpine: %v", err)
-	}
+	pullImage(t, pullContext(t), raw, "alpine:3")
 
 	name := "tp-health-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	if _, err := raw.ContainerCreate(ctx, client.ContainerCreateOptions{
+	if _, err := raw.ContainerCreate(step(), client.ContainerCreateOptions{
 		Name: name,
 		Config: &container.Config{
 			Image: "alpine:3", Cmd: []string{"sleep", "300"},
@@ -502,15 +476,15 @@ func TestContainerHealthInList(t *testing.T) {
 		defer cancel()
 		_, _ = raw.ContainerRemove(c, name, client.ContainerRemoveOptions{Force: true})
 	})
-	if _, err := raw.ContainerStart(ctx, name, client.ContainerStartOptions{}); err != nil {
+	if _, err := raw.ContainerStart(step(), name, client.ContainerStartOptions{}); err != nil {
 		t.Fatalf("start %s: %v", name, err)
 	}
-	if _, err := cli.Probe(ctx); err != nil {
+	if _, err := cli.Probe(step()); err != nil {
 		t.Fatalf("Probe: %v", err)
 	}
 
 	testsupport.Poll(t, 90*time.Second, "the failing container to read unhealthy in the list", func() (bool, string) {
-		snap, err := cli.Snapshot(ctx, false)
+		snap, err := cli.Snapshot(testsupport.Context(t), false)
 		if err != nil {
 			t.Fatalf("Snapshot: %v", err)
 		}

@@ -143,7 +143,10 @@ func sharedWorkerShellAndLogs(t *testing.T, f *swarmFix) {
 
 	// The same container's log streams over SSE: at least one tick.
 	logURL := f.srv.URL + base + "/containers/" + task.ID + "/logs/stream?sid=swarm-worker-logs-0001&nodeId=" + task.NodeID + "&tail=20"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, logURL, nil)
+	// The log stream's own context, made after the wait for the audit row, so the shell's budget is not what it runs on.
+	logCtx, logCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer logCancel()
+	req, err := http.NewRequestWithContext(logCtx, http.MethodGet, logURL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

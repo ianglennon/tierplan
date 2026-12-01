@@ -583,7 +583,7 @@ export interface paths {
         put?: never;
         /**
          * Adopt the new cluster of a re-initialised swarm
-         * @description A manager reported a swarm cluster ID different from the one the environment was bound to, so the environment is cluster_changed and nothing was rebound. This binds it to the new cluster (the pendingClusterId the environment shows), clears cluster_changed and audits environment.cluster_adopted with the cluster it was and the one it is. The environment's agents are not changed. 404 environment_not_found; 409 no_cluster_change when none is recorded, or cluster_in_use when another environment manages the new cluster. Needs environments.configure on the environment (env Admin or instance admin).
+         * @description A manager reported a swarm cluster ID different from the one the environment was bound to, so the environment is cluster_changed and nothing was rebound. This binds it to the new cluster (the pendingClusterId the environment shows), clears cluster_changed and audits environment.cluster_adopted with the cluster it was and the one it is. A re-initialised swarm gives every node a new ID, so the stored swarm node ID of each of the environment's active agents is cleared and each agent is bound to its new node at a later hello whose node ID a recent node list holds; the audit entry counts them as agents_unbound. 404 environment_not_found; 409 no_cluster_change when none is recorded, or cluster_in_use when another environment manages the new cluster. Needs environments.configure on the environment (env Admin or instance admin).
          */
         post: operations["adoptEnvironmentCluster"];
         delete?: never;

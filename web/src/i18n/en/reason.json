@@ -135,6 +135,11 @@
         "textGeneric": "This node isn't in the swarm's node list yet.",
         "hint": "A node that just joined the swarm enrols by itself within a minute. A node that was removed from the swarm must join it again."
       },
+      "hostname_mismatch": {
+        "text": "{{node}} reported a host name TierPlan can't accept.",
+        "textGeneric": "This host reported a host name TierPlan can't accept.",
+        "hint": "The host name must be a valid DNS name (letters, digits and hyphens, labels of at most 63 characters) and, on a swarm, the name the swarm lists for this node. Rename the host and restart Docker; a host renamed a moment ago enrols by itself within a minute."
+      },
       "unreachable": {
         "text": "Docker isn't answering on the local socket.",
         "hint": "Check that `/var/run/docker.sock` is mounted into TierPlan and that the Docker daemon is running."

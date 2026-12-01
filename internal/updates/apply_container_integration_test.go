@@ -34,7 +34,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 	image := registry + "/tp/app:1"
 	digestA := dockertest.PushVariantCmd(t, node, dockertest.ServiceTestImage, image, "A", `["sleep","3600"]`, nil)
 
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 	cli, err := dockerx.New(dockertest.TCPTransportFor(node.Host()))
 	if err != nil {
 		t.Fatalf("dockerx.New: %v", err)
@@ -42,7 +42,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 	t.Cleanup(func() { _ = cli.Close() })
 	docker := func(args ...string) string {
 		t.Helper()
-		out, err := node.Exec(ctx, append([]string{"docker"}, args...)...)
+		out, err := node.Exec(step(), append([]string{"docker"}, args...)...)
 		if err != nil {
 			t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
@@ -69,7 +69,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 	docker("network", "connect", "--alias", "backend", "tp-n2", "app")
 	docker("exec", "app", "sh", "-c", "echo marker > /cache/marker && echo data > /data/file")
 
-	before, err := cli.ContainerInspectFull(ctx, "app")
+	before, err := cli.ContainerInspectFull(step(), "app")
 	if err != nil {
 		t.Fatalf("inspect the container before: %v", err)
 	}
@@ -91,15 +91,15 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 		t.Helper()
 		r.heads.set(headKey, answer{digest: digest})
 		// The cached read of the node is from before the containers existed.
-		if _, _, err := r.applier.Aggregator.FreshSnapshot(ctx, r.envID); err != nil {
+		if _, _, err := r.applier.Aggregator.FreshSnapshot(step(), r.envID); err != nil {
 			t.Fatalf("read the node: %v", err)
 		}
 		req := r.containerRequest("app", digest)
-		id, err := r.applier.Start(ctx, req)
+		id, err := r.applier.Start(step(), req)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		job, err := r.hub.Wait(ctx, id)
+		job, err := r.hub.Wait(step(), id)
 		if err != nil {
 			t.Fatalf("waiting for the job: %v", err)
 		}
@@ -122,7 +122,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 	if job.State != jobs.JobDone || run.State != updates.RunDone {
 		t.Fatalf("the update: job %s run %s %q steps %s", job.State, run.State, run.Reason, describe(job))
 	}
-	after, err := cli.ContainerInspectFull(ctx, "app")
+	after, err := cli.ContainerInspectFull(step(), "app")
 	if err != nil {
 		t.Fatalf("inspect the container after: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 	if after.Config.Image != image+"@"+digestB {
 		t.Errorf("image = %q, want the tag pinned to the new digest", after.Config.Image)
 	}
-	if d, _, err := cli.ImageDetail(ctx, after.Image); err != nil || !slices.Contains(d.RepoDigests, registry+"/tp/app@"+digestB) {
+	if d, _, err := cli.ImageDetail(step(), after.Image); err != nil || !slices.Contains(d.RepoDigests, registry+"/tp/app@"+digestB) {
 		t.Errorf("the replacement's image = %+v %v, want the new digest among its repo digests", d, err)
 	}
 	if after.Config.Labels["team"] != "core" || !slices.Contains(after.Config.Env, "MODE=prod") || !slices.ContainsFunc(after.Config.Env, func(e string) bool { return strings.HasPrefix(e, "PATH=") }) {
@@ -172,7 +172,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 	if names := containerNames(); !slices.Equal(names, []string{"app"}) {
 		t.Errorf("containers after the update = %v, want app alone: no old or temporary container is left", names)
 	}
-	if _, err := cli.ContainerInspectFull(ctx, before.ID); !dockerx.IsNotFound(err) {
+	if _, err := cli.ContainerInspectFull(step(), before.ID); !dockerx.IsNotFound(err) {
 		t.Errorf("inspect of the old container = %v, want not found", err)
 	}
 
@@ -182,7 +182,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 	if job.State == jobs.JobDone || run.State != updates.RunRolledBack || run.Reason != updates.ReasonDidntStart {
 		t.Fatalf("the bad update: job %s run %s %q steps %s, want rolled_back didnt_start", job.State, run.State, run.Reason, describe(job))
 	}
-	kept, err := cli.ContainerInspectFull(ctx, "app")
+	kept, err := cli.ContainerInspectFull(step(), "app")
 	if err != nil {
 		t.Fatalf("inspect the container after the failure: %v", err)
 	}

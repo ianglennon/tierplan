@@ -826,11 +826,45 @@ fi
 expect pass "wallclock-go-needs-no-web-thresholds" env WALLCLOCK_VITEST_CONFIG="${scratch}/no-thresholds.ts" scripts/wallclock-check.sh "${wc}/marked_test.go.txt"
 expect pass "wallclock-check-repository" scripts/wallclock-check.sh
 
+# --- Bounded-context guard (29-05, D-04): one bounded context made before slow setup and used after it ---
+bc=scripts/testdata/boundedctx
+expect fail "boundedctx-go-unmarked" scripts/boundedctx-check.sh "${bc}/unmarked_test.go.txt"
+for n in 23 30 41 54 62 71 79; do
+  expect_out "boundedctx-go-unmarked names the file and line ${n}" "unmarked_test.go.txt:${n}: "
+done
+# Line 62 carries a marker with no reason, which excuses nothing. Line 41 is the closure shape:
+# the poll closure is passed to a wait after the load, which is where it runs.
+expect_out "boundedctx-go-unmarked closure shape is read where the closure runs" "made before LoadImage (line 46) and used again at line 47"
+expect_out "boundedctx-go-unmarked shell shape names the command" 'sh("docker service create")'
+expect pass "boundedctx-go-marked" scripts/boundedctx-check.sh "${bc}/marked_test.go.txt"
+# The bad shape in a file with no integration or swarm build tag is not read.
+sed '1,2d' "${bc}/unmarked_test.go.txt" >"${scratch}/notag_test.go"
+expect pass "boundedctx-no-build-tag" scripts/boundedctx-check.sh "${scratch}/notag_test.go"
+{ printf '//go:build !integration\n'; sed '1d' "${bc}/unmarked_test.go.txt"; } >"${scratch}/negated_test.go"
+expect pass "boundedctx-negated-tag-is-not-a-tag" scripts/boundedctx-check.sh "${scratch}/negated_test.go"
+{ printf '//go:build swarm\n'; sed '1d' "${bc}/unmarked_test.go.txt"; } >"${scratch}/swarm_test.go"
+expect fail "boundedctx-swarm-tag-is-read" scripts/boundedctx-check.sh "${scratch}/swarm_test.go"
+expect fail "boundedctx-missing-file" scripts/boundedctx-check.sh "${scratch}/no-such_test.go"
+# Findings come out sorted, so two runs over the same input print the same text.
+scripts/boundedctx-check.sh "${bc}/unmarked_test.go.txt" "${bc}/marked_test.go.txt" >"${scratch}/bc-run1.out" 2>&1 || true
+scripts/boundedctx-check.sh "${bc}/unmarked_test.go.txt" "${bc}/marked_test.go.txt" >"${scratch}/bc-run2.out" 2>&1 || true
+if ! cmp -s "${scratch}/bc-run1.out" "${scratch}/bc-run2.out" || [ ! -s "${scratch}/bc-run1.out" ]; then
+  echo "SCRIPT TEST FAIL: boundedctx-ordering (two runs over the same input differ, or print nothing)"
+  failures=$((failures + 1))
+else
+  echo "ok boundedctx-ordering"
+fi
+if ! sort -t: -k2,2 -k3,3n -c "${scratch}/bc-run1.out" 2>/dev/null; then
+  echo "SCRIPT TEST FAIL: boundedctx-ordering (findings are not sorted by file then line)"
+  failures=$((failures + 1))
+fi
+expect pass "boundedctx-check-repository" scripts/boundedctx-check.sh
+
 # IN-01 (06.1-48): in default mode a tracked test file deleted from the working tree is skipped
 # by poll-check, quarantine-check and wallclock-check, and an explicit missing file still fails.
 del="${scratch}/deleted-repo"
 mkdir -p "${del}/scripts" "${del}/docs" "${del}/web/src"
-cp scripts/poll-check.sh scripts/quarantine-check.sh scripts/wallclock-check.sh "${del}/scripts/"
+cp scripts/poll-check.sh scripts/quarantine-check.sh scripts/wallclock-check.sh scripts/boundedctx-check.sh scripts/boundedctx-check.go "${del}/scripts/"
 cp docs/testing.md "${del}/docs/"
 cp web/vitest.config.ts "${del}/web/"
 cp web/src/test-setup.ts "${del}/web/src/"
@@ -839,7 +873,7 @@ printf 'export {};\n' >"${del}/web/src/probe.test.ts"
 git -C "${del}" init -q
 git -C "${del}" add -A
 rm "${del}/probe_test.go" "${del}/web/src/probe.test.ts"
-for gate in poll-check quarantine-check wallclock-check; do
+for gate in poll-check quarantine-check wallclock-check boundedctx-check; do
   expect pass "${gate}-skips-a-deleted-tracked-file" "${del}/scripts/${gate}.sh"
   if grep -qiE -- "no such file|awk:" <<<"${LAST_OUT}"; then
     echo "SCRIPT TEST FAIL: ${gate}-skips-a-deleted-tracked-file (it complained about the deleted file)"
@@ -847,6 +881,7 @@ for gate in poll-check quarantine-check wallclock-check; do
   fi
 done
 expect fail "wallclock-explicit-deleted-file-still-fails" "${del}/scripts/wallclock-check.sh" probe_test.go
+expect fail "boundedctx-explicit-deleted-file-still-fails" "${del}/scripts/boundedctx-check.sh" probe_test.go
 expect fail "poll-explicit-deleted-file-still-fails" "${del}/scripts/poll-check.sh" probe_test.go
 
 # --- Quarantine guard (06.1-24, D-12, D-13): call sites and the docs/testing.md table agree ---

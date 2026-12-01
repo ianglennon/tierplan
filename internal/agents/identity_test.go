@@ -326,8 +326,9 @@ func TestAnEnvironmentTheAdminNamedKeepsItsNameAndAnOverlongHostnameStillFitsThe
 		t.Fatalf("state = %+v", s)
 	}
 
+	// A valid but overlong host name: two labels of 60 and 39 characters, cut to 64 by cleanName.
 	long := r.create(t, "")
-	if _, err := r.enrolWith(t, long.JoinToken, manager("ENG:M9", "node-m9", "CL9", strings.Repeat("h", 100))); err != nil {
+	if _, err := r.enrolWith(t, long.JoinToken, manager("ENG:M9", "node-m9", "CL9", strings.Repeat("h", 60)+"."+strings.Repeat("h", 39))); err != nil {
 		t.Fatal(err)
 	}
 	if s := r.state(t, long.EnvID); len([]rune(s.name)) > 64 || !strings.HasSuffix(s.name, " swarm") {

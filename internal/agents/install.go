@@ -219,10 +219,11 @@ func BuildInstall(p InstallParams) (Install, error) {
 		" " + image
 
 	if p.Generation > 1 {
-		in.SwarmRotateCommand = ` OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' ` + ServiceName + `)` +
-			" && printf %s " + sq(p.Token) + " | docker secret create " + secret + " -" +
-			` && docker service update --secret-rm "$OLD" --secret-add ` + secretFlag + " " + ServiceName +
-			` && docker secret rm "$OLD"`
+		in.SwarmRotateCommand = agentServiceScript(
+			`OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' "$A")` +
+				" && printf %s " + sq(p.Token) + " | docker secret create " + secret + " -" +
+				` && docker service update --secret-rm "$OLD" --secret-add ` + secretFlag + ` "$A"` +
+				` && docker secret rm "$OLD"`)
 	}
 
 	in.SwarmStackFile = swarmStack(p, image, secret)
@@ -235,6 +236,26 @@ func BuildInstall(p InstallParams) (Install, error) {
 // agentServicesList lists the IDs of the swarm's agent services, by the label every install
 // puts on the service, whatever the service is called.
 const agentServicesList = "docker service ls -q --filter label=" + labelPair
+
+// agentServiceScript wraps use, a command that refers to the agent service as "$A", in the
+// lookup the rotate, update and host-route commands share (D-10). The service is found by the
+// label every install puts on it, so a stack-deployed <stack>_tierplan-agent is reached as well as
+// tierplan-agent; the name ServiceName is the fallback only when no service has the label (a
+// service someone made by hand). When none is found, or when more than one carries the label,
+// it says so on stderr, changes nothing and ends with a non-zero status. A list of several IDs
+// holds a newline, which is not in the set a single ID or the name is made of, so it takes the
+// refusing branch whatever order docker lists them in. The lookup takes no user value, and the
+// messages have no apostrophe, so they sit inside single quotes. It is one line with one leading
+// space, in POSIX sh.
+func agentServiceScript(use string) string {
+	return " A=$(" + agentServicesList + ") || A=;" +
+		" [ -n \"$A\" ] || { docker service inspect " + ServiceName + " >/dev/null 2>&1 && A=" + ServiceName + "; };" +
+		` case "$A" in` +
+		` "") echo 'no agent service found (label ` + labelPair + `, or the name ` + ServiceName + `), so nothing was changed' >&2; false;;` +
+		` *[!A-Za-z0-9_-]*) echo 'more than one service has the label ` + labelPair + `, so nothing was changed. Remove the extra one first' >&2; false;;` +
+		` *) ` + use + `;;` +
+		` esac`
+}
 
 // CleanupCommands are the commands that take the agent off a host by hand, for hosts
 // whose agent TierPlan could not uninstall: offline, refusing self-update, or no answer
@@ -269,7 +290,7 @@ func ManualUpdateCommand(envType, image string, p InstallParams) string {
 	}
 	switch envType {
 	case "swarm":
-		return " docker service update --image " + image + " " + ServiceName
+		return agentServiceScript("docker service update --image " + image + ` "$A"`)
 	case "standalone":
 		if p.Endpoint == "" {
 			return "" // a recreated container with no address to dial would never connect
@@ -296,7 +317,7 @@ func ManualUpdateCommand(envType, image string, p InstallParams) string {
 func HostRouteMountCommand(envType string, p InstallParams) string {
 	switch envType {
 	case "swarm":
-		return " docker service update --mount-add type=bind,src=" + hostRouteSrc + ",dst=" + hostRouteDst + ",ro " + ServiceName
+		return agentServiceScript("docker service update --mount-add type=bind,src=" + hostRouteSrc + ",dst=" + hostRouteDst + `,ro "$A"`)
 	case "standalone":
 		return ManualUpdateCommand("standalone", AgentImage(p.ServerVersion), p)
 	}

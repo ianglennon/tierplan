@@ -24,6 +24,10 @@ const (
 	// replacedReason is the reason recorded for an agent whose host enrolled again into the
 	// same environment (Service.Enrol, review 17 CR-02).
 	replacedReason = "replaced"
+	// nodeChangedReason is the reason recorded for an agent whose hello reported another swarm
+	// node than the one it enrolled on, or no swarm at all (D-08, D-09): its identity is in use
+	// from somewhere else.
+	nodeChangedReason = "node_changed"
 )
 
 // Reaper revokes the agents of nodes that have left their swarm (D-10). A node that

@@ -579,6 +579,12 @@ func TestSubnetCheckRouteStates(t *testing.T) {
 		{Node: "mgr-2", State: "old_agent"},
 		{Node: "wrk-1", State: "unmounted", Fix: agents.HostRouteMountCommand("swarm", agents.InstallParams{})},
 	}
+	// The fix finds the agent service by its label and adds the mount to the one it found (D-10).
+	for _, part := range []string{"label=tierplan.agent=true", "--mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro \"$A\""} {
+		if !strings.Contains(want[2].Fix, part) {
+			t.Errorf("the swarm host-route fix = %q, want it to hold %q", want[2].Fix, part)
+		}
+	}
 	if len(got.RouteChecks) != len(want) {
 		t.Fatalf("routeChecks = %+v, want %+v", got.RouteChecks, want)
 	}

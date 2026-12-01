@@ -26,6 +26,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/ingressrender/traefiktest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // Spike S3, leg 1a (D-01): what the virtual IP's design assumes about failover, measured on a real dind swarm with the
@@ -137,9 +138,7 @@ func s3HostClient(t testing.TB) *client.Client {
 func newS3Swarm(t *testing.T) *s3Rig {
 	t.Helper()
 	host := s3HostClient(t)
-	ictx, icancel := context.WithTimeout(context.Background(), time.Minute)
-	defer icancel()
-	if _, err := host.ImageInspect(ictx, s3Image); err != nil {
+	if _, err := host.ImageInspect(testsupport.Context(t), s3Image); err != nil {
 		t.Skipf("the keepalived image %s is not on this machine's engine (%v): run `make keepalived-image` first", s3Image, err)
 	}
 	sw := dockertest.StartSwarm(t, dockertest.EngineFromEnv(), 1, 2)
@@ -153,7 +152,7 @@ func newS3Swarm(t *testing.T) *s3Rig {
 	})
 
 	// The address: .250 of the nodes' network, which no node holds (the harness hands out .10 up).
-	nres, err := host.NetworkInspect(ictx, sw.Network, client.NetworkInspectOptions{})
+	nres, err := host.NetworkInspect(testsupport.Context(t), sw.Network, client.NetworkInspectOptions{})
 	if err != nil {
 		t.Fatalf("inspect the nodes' network %s: %v", sw.Network, err)
 	}
@@ -352,9 +351,9 @@ func (r *s3Rig) updateConfig(o s3Opts) {
 // address, so the next service on the same swarm starts from a clean host.
 func (r *s3Rig) remove() {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	if _, err := r.mgr.ServiceRemove(ctx, r.svcID, client.ServiceRemoveOptions{}); err != nil {
+	rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer rcancel()
+	if _, err := r.mgr.ServiceRemove(rctx, r.svcID, client.ServiceRemoveOptions{}); err != nil {
 		r.t.Fatalf("remove the keepalived service: %v", err)
 	}
 	dockertest.Wait(r.t, s3Settle, "every keepalived container to be gone and the address released", func() (bool, string) {
@@ -369,7 +368,9 @@ func (r *s3Rig) remove() {
 		}
 		return len(left) == 0, strings.Join(left, "; ")
 	})
-	if _, err := r.mgr.SecretRemove(ctx, r.secret.SecretID, client.SecretRemoveOptions{}); err != nil {
+	sctx, scancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer scancel()
+	if _, err := r.mgr.SecretRemove(sctx, r.secret.SecretID, client.SecretRemoveOptions{}); err != nil {
 		r.t.Fatalf("remove the secret: %v", err)
 	}
 }

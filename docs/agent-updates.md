@@ -32,8 +32,16 @@ The node list under Settings, Environments shows the one-line command for each s
 On a swarm, from a manager:
 
 ```sh
-docker service update --image ghcr.io/ianglennon/tierplan-agent:<version> tierplan-agent
+A=$(docker service ls -q --filter label=tierplan.agent=true) || A=
+[ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; }
+case "$A" in
+  "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;;
+  *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;;
+  *) docker service update --image ghcr.io/ianglennon/tierplan-agent:<version> "$A";;
+esac
 ```
+
+The node list shows this as one line. It finds the agent service by its `tierplan.agent=true` label, so a service deployed from the stack file as `<stack>_tierplan-agent` is updated too, and it falls back to the name `tierplan-agent`. When none or several match, it says so and changes nothing.
 
 On a standalone host, the node list gives the full command. It pulls the image, removes the
 old container and starts a new one with the same flags. The agent's state volume holds its

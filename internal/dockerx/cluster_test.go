@@ -94,3 +94,43 @@ func TestListsAnswererNeedsTheAnsweringNodeInTheList(t *testing.T) {
 		}
 	}
 }
+
+// A service is a TierPlan agent service when it carries the label tierplan.agent=true or has the exact
+// name the install command gives it (D-10). A stack deploy names the service <stack>_tierplan-agent, so
+// the label is what finds it; the same name without the label is not one, and the plain name needs no
+// label (an agent installed before the label existed).
+func TestIsAgentServiceFindsAStackDeployedAgentByLabel(t *testing.T) {
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{
+		SwarmState: "active", SwarmControl: true,
+		ServiceRows: []dockertest.FakeService{
+			{ID: "stack-labelled", Name: "mystack_tierplan-agent", Mode: "global", Labels: map[string]string{"tierplan.agent": "true"}},
+			{ID: "stack-bare", Name: "mystack_tierplan-agent", Mode: "global"},
+			{ID: "plain-bare", Name: "tierplan-agent", Mode: "global"},
+			{ID: "other", Name: "web", Mode: "replicated"},
+		},
+	})
+	c := newClient(t, fake)
+	want := map[string]bool{"stack-labelled": true, "stack-bare": false, "plain-bare": true, "other": false}
+
+	got, err := c.Cluster(context.Background())
+	if err != nil {
+		t.Fatalf("Cluster: %v", err)
+	}
+	if len(got.Services) != len(want) {
+		t.Fatalf("services = %+v, want %d", got.Services, len(want))
+	}
+	for _, r := range got.Services {
+		if r.Agent != want[r.ID] {
+			t.Errorf("row %s (%s): Agent = %v, want %v", r.ID, r.Name, r.Agent, want[r.ID])
+		}
+	}
+	for id, w := range want {
+		d, _, err := c.ServiceInspect(context.Background(), id)
+		if err != nil {
+			t.Fatalf("ServiceInspect %s: %v", id, err)
+		}
+		if d.Agent != w {
+			t.Errorf("detail %s: Agent = %v, want %v", id, d.Agent, w)
+		}
+	}
+}

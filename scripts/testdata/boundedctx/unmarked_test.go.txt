@@ -1,0 +1,83 @@
+//go:build integration
+
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+// Fail-first fixture for scripts/test-scripts.sh (boundedctx-check): stored as .txt so the
+// tree's Go tools never compile it. Every function below makes one bounded context, spends
+// time on slow setup, and then uses the context again, so each declaration is a finding.
+package probe
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+// Shape 1: testsupport.Context before an image load.
+func TestContextThenLoadImage(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	h.Sh(ctx, "true")
+}
+
+// Shape 2: context.WithTimeout before a swarm start and a load.
+func TestWithTimeoutThenStartSwarm(t *testing.T) {
+	ictx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	sw := dockertest.StartSwarm(t, "", 1, 0)
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, sw.Nodes()...)
+	host := sw.Managers[0].Client(t)
+	host.NetworkInspect(ictx, "ingress")
+}
+
+// Shape 3: a poll closure captures the context and is passed to a wait after a load.
+func TestClosureCapturesTheContext(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	poll := func() (bool, string) {
+		_, err := h.Exec(ctx, "true")
+		return err == nil, ""
+	}
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	dockertest.Wait(t, 90*time.Second, "the host to answer", poll)
+}
+
+// Shape 4: a context taken from a Steps factory is a bound context like any other.
+func TestStepsContextBoundTooEarly(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	step := testsupport.Steps(t)
+	c := step()
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	h.Sh(c, "true")
+}
+
+// Shape 5: a marker with no reason excuses nothing.
+func TestEmptyMarker(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t) // bounded-context:
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, h)
+	h.Sh(ctx, "true")
+}
+
+// Shape 6: a shell command that creates a service is slow setup.
+func TestShellServiceCreate(t *testing.T) {
+	sw := dockertest.StartSwarm(t, "", 1, 0)
+	mgr := sw.Managers[0]
+	ctx := testsupport.Context(t)
+	sh(t, mgr, "docker service create --name probe busybox sleep 60")
+	mgr.Sh(ctx, "docker service ls")
+}
+
+// Shape 7: another context in the slow call does not excuse the first.
+func TestOtherContextInTheSlowCall(t *testing.T) {
+	raw := dockertest.RawClient(t, dockertest.StartHost(t, ""))
+	ctx := testsupport.Context(t)
+	pctx := testsupport.Context(t)
+	raw.ImagePull(pctx, "alpine:3", client.ImagePullOptions{})
+	raw.ServiceList(ctx, client.ServiceListOptions{})
+}

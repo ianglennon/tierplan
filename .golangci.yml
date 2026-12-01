@@ -103,9 +103,12 @@ linters:
             - "!**/internal/server/servertest/**"
             - "!**/internal/store/storetest/**"
             - "!**/proto/testsupport/**"
+            - "!**/proto/scantest/**"
           deny:
             - pkg: github.com/ianglennon/tierplan/proto/testsupport
               desc: test helpers are for _test.go files and the test helper packages (acmetest, traefiktest, ingresstest, dockertest, tunneltest, servertest, storetest) only, so they never reach a shipped binary (docs/testing.md)
+            - pkg: github.com/ianglennon/tierplan/proto/scantest
+              desc: scan test support (the fake scanner, the fixture image and the canned report) is for _test.go files and the test helper packages only, so a scanner that always answers "clean" never reaches a shipped binary
         forbidden-libraries:
           list-mode: lax
           files:

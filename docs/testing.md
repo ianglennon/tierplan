@@ -87,6 +87,68 @@ What the gate cannot see is a short duration held somewhere else and used as a d
 
 When a flake turns out to be a real race or ordering bug in the product, fix the product code and add a regression test that fails every time without the fix. A test-only workaround that hides a product race is not acceptable.
 
+### Bounded contexts in slow tests
+
+The shape is one context made with a deadline before slow setup and used after it. `ctx := testsupport.Context(t)` (or `context.WithTimeout`) starts a 30 second clock; an image load, a swarm start and a service create then spend it, and every engine call that uses `ctx` afterwards fails at once, with a deadline error that names none of that setup. The wall-clock gate cannot see it, because each line is fine on its own (`testsupport.` and a literal of 30 s or more both pass).
+
+Fix it in this order:
+
+1. **Call `testsupport.Context(t)` where the context is used.** Each call is a fresh context, bounded by `testsupport.Deadline` and cancelled when the test ends: `h.Sh(testsupport.Context(t), "true")`.
+2. **Use `testsupport.Steps(t)` for many calls.** `step := testsupport.Steps(t)` returns a function; `step()` is `testsupport.Context(t)`. It suits a closure that makes an engine call each time it runs: `node.Exec(step(), ...)`.
+3. **Make the context after the slow setup.** A context made once the load and the start are done has all its budget left.
+4. **Let slow-setup helpers make their own contexts.** A helper that loads an image or starts a swarm takes `t`, not a context, and bounds its own work; its caller has nothing to carry across it.
+
+Do not lengthen the deadline, retry or skip the test instead. A longer budget only moves the failure to a slower runner.
+
+**The gate.** `scripts/boundedctx-check.sh` (part of `make lint`) reads every `_test.go` whose first `//go:build` line names `integration` or `swarm` without negating it; other files are not read. It uses Go's own scoping, so a `ctx` declared again inside a closure is a different variable. A variable is a bounded context when it is assigned from `testsupport.Context`, `context.WithTimeout`, `context.WithDeadline`, or a call of a variable assigned from `testsupport.Steps`. It is a finding when a slow-setup call ends after the declaration and the variable is used after that call ended. A context passed into the slow call itself is not reuse. A closure assigned to a local variable counts where it is called or passed, not where it is written, so `poll := func() { ... ctx ... }` followed by `dockertest.Wait(t, d, "...", poll)` after a load is a finding at the `Wait`.
+
+The slow-setup calls are matched by name (a selector's last name or a plain identifier), in four groups kept in `slowCalls` at the top of `scripts/boundedctx-check.go`:
+
+- `dockertest` loads, Docker-in-Docker starts, pushes, service creates and engine waits (`LoadImage`, `StartSwarm`, `StartHost`, `PushVariant`, `CreateLoggingService`, `WaitRunningTasks`, `Wait` with an argument, and the others listed there), plus `testsupport.Poll` and `WaitFor`.
+- `traefiktest` and `acmetest` container and image starts (`NewEnv`, `StartTraefik`, `StartPebble` and the others listed there).
+- Engine API client methods that create, pull, load, push or build: `ServiceCreate`, `ImagePull`, `ImageLoad`, `ImagePush`, `ImageBuild`, `SwarmInit`, `SwarmJoin`.
+- Shell-driven setup: a call named `sh` or `Sh` whose command is a string literal, or a `+` concatenation that starts with one, beginning with `docker service create`, `docker pull`, `docker image pull`, `docker load`, `docker image load`, `docker push`, `docker image push`, `docker build`, `docker swarm init` or `docker swarm join` (the list `slowShell`).
+
+A declaration that is right as it stands carries `// bounded-context: <reason>` at the end of its line or on the line above:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), time.Hour) // bounded-context: one hour covers every step of this smoke test; each step is far shorter
+```
+
+The marker needs a reason; an empty one fails. A good reason says why the budget cannot run out before the last use (a deadline an order of magnitude past the whole test, or setup that does nothing on this path), not that the test is slow.
+
+**Adding a slow-setup helper.** A new helper in `dockertest`, `testsupport`, `traefiktest` or `acmetest` that starts a container, pulls, loads or pushes an image, creates a service or waits on the engine belongs in the list in the same change that adds it:
+
+1. Add its name to `slowCalls` (or a shell command prefix to `slowShell`) in `scripts/boundedctx-check.go`.
+2. Add a function that uses it to `scripts/testdata/boundedctx/unmarked_test.go.txt`, and an `expect_out` line for its declaration line in `scripts/test-scripts.sh`.
+3. Run `make test-scripts` and `scripts/boundedctx-check.sh`.
+
+**What it cannot see.** A context stored in a struct field; a slow call it does not know by name; a package-local helper that wraps a listed call (a test's own `loadAll(t)` that calls `LoadImage`); a shell command built by `fmt.Sprintf` or held in a variable. Review catches those, and a helper that is wrapped often is a reason to add the wrapper's name to the list.
+
+### Scan test fixtures
+
+Tests of the image scan feature never reach a registry, a scanner download or the network. `proto/scantest` (standard library only, imported by test files and test helper packages only) supplies the pieces:
+
+- **The fake scanner.** `scantest.Run` answers the way the real wrapper's Trivy call does (`image --input PATH`, or the tar on stdin) and writes the canned Trivy report for the image whose identity it reads from the tar's `manifest.json`. Call it in process with `scantest.Run`, or as a real subprocess: a test binary that needs one calls `scantest.MaybeRunFake()` first in `TestMain`, and `scantest.Command(args...)` then starts it.
+- **The fixture image.** `scantest.FixtureTar()` is a tiny Alpine 3.12 docker-archive, built the same byte for byte on every call; `scantest.FixtureIdentity()` is its identity key (the config digest) and `scantest.FixtureCVE` the vulnerability the canned report lists for zlib.
+- **The fixture DB and the Java stub.** `scantest.WriteScannerCache(dir)` writes a trimmed Trivy vulnerability DB and an empty Java DB stub into `dir` in Trivy's cache layout (`db/trivy.db`, `db/metadata.json`, `java-db/trivy-java.db`, `java-db/metadata.json`), for a test that runs the real scanner with `--cache-dir dir --skip-db-update --skip-java-db-update --offline-scan`. It sets directories to 0755 and files to 0644 itself, so the process umask cannot narrow them: the production scan profile runs the scanner as uid 65532, which must be able to read what a root or developer test process wrote. A scanner that only works as root would hide a real failure.
+
+**Regenerating the DB.** Run `scripts/scan-fixture-db.sh` by hand when the shelf-life guard fails, or when the Trivy pin moves (`scantest.TrivyVersion`, `scantest.TrivyImage`). It needs the network, rebuilds `proto/scantest/testdata/trivy-db`, `java-db` and `fixture-db.provenance.json`, and checks the result against the real scanner; `--verify` repeats that check offline. CI never runs it: CI scans offline with the committed files. Commit the regenerated files with the change that needed them.
+
+**The shelf-life rule.** Trivy itself applies no age rule offline: with `--skip-db-update` it checks only that the DB's schema `Version` equals its own (2 for the pinned Trivy), so an old DB still scans. The age limit is the project's, a maximum of 365 days since the DB's `UpdatedAt`, to keep the fixture's record format close to current Trivy output. `TestFixtureDBShelfLife` fails 60 days before that, and at once when the schema version differs from `scantest.TrivyDBSchemaVersion`. Its message names `scripts/scan-fixture-db.sh` and the date the fixture ages out.
+
+**Staleness tests inject a clock.** The rule is the pure function `scantest.CheckShelfLife(meta, now)`, tested on both sides of the deadline with a fixed `now` and a fixed `DBMetadata`. No test reads the fixture's real age to decide its behaviour; only `TestFixtureDBShelfLife` reads the real clock, because that is its job. A new test that needs an old or a new DB builds a `DBMetadata` and passes the time it wants.
+
+### Scan tests run offline
+
+`make test-offline` (CI job `offline`) runs the scan test packages with the network removed, so a hidden network dependency (a registry, a DB download, a DNS lookup) fails CI instead of passing on a runner that happens to be online. For each entry of `OFFLINE_PKGS` in the Makefile it builds the package as a static test binary on the host (`CGO_ENABLED=0 go test -c`, because compiling needs the module cache), then runs it in `docker run --network none --read-only` as uid 65532 on an empty image made locally with `docker import` (no pull), with `TIERPLAN_EXPECT_OFFLINE=1`. There is no `-race` in this step (the race detector needs cgo); `make test-go` runs the same packages with it. Docker is used rather than `unshare -n` because unprivileged user namespaces are refused on hosts with AppArmor's restriction on, and every runner has the Docker that `make ci-preflight` checks.
+
+**Adding a package.** Append a `module:package` pair to `OFFLINE_PKGS`, for example `agent:./internal/scan`. The module is the directory of its `go.mod` (`.` for the server). An empty list, a malformed pair or a package with no test files fails the target. The target requires the probe below to pass in every binary it runs, so the new package's tests must contain `TestNetworkIsBlocked` too: copy it from `proto/scantest/offline_test.go` (it needs only the standard library and `proto/testsupport`).
+
+**The probe.** `TestNetworkIsBlocked` (`proto/scantest/offline_test.go`) skips unless `TIERPLAN_EXPECT_OFFLINE=1`. Under it, a TCP dial to `1.1.1.1:443` and a lookup of `example.com` must both fail, and only a loopback interface may be up. The target fails a package whose output lacks `--- PASS: TestNetworkIsBlocked`, so the step cannot pass with the network silently present, and the probe cannot pass by skipping. Run on a machine with a network, `TIERPLAN_EXPECT_OFFLINE=1 go test ./scantest -run TestNetworkIsBlocked` (in `proto/`) fails: that is the check that the probe can fail.
+
+**Real-scanner tests.** A test that runs the real Trivy runs it with `--network none` as well, the production scan profile (read-only root, `--cap-drop ALL`, no new privileges, uid 65532, memory and process limits), against the committed fixture DB. `TestRealScannerAgreesWithTheFakeOffline` (`internal/dockerx`, `make test-int`) does that inside a dind engine and checks that the real report, normalised, equals the fake's canned one, so the fake cannot drift from the scanner it stands in for. `TestScanFixtureLoadsWithItsIdentity` checks that `dockertest.LoadScanFixture` loads the fixture with `ImageLoad` (no pull, no registry) and that the engine saves it back with the same identity, on the classic and the containerd image store.
+
 ## Tests run over verified TLS
 
 TierPlan serves HTTPS only, so no suite talks plain HTTP to it, and none turns certificate verification off:

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package agents
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/tunnel"
+	"github.com/ianglennon/tierplan/proto/wire"
+)
+
+// nodeChangedDetail is what an agent is told when its hello was refused because it reported
+// another swarm node than the one it enrolled on.
+const nodeChangedDetail = "this agent's identity was used from another swarm node than the one it enrolled on, " +
+	"so it was revoked; the agent enrols again as a new agent"
+
+// checkHelloNode compares the swarm node an authenticated hello reports with the one the agent
+// enrolled on (D-08, D-08a). A copied identity (key and certificate) used on another node
+// reports that node's facts, and this is where it is caught; no node list is needed for the
+// compare. Call it only after authn.Verify and CheckClock have passed, so that nobody without
+// the agent's key can cause a revoke.
+//
+// The rule, in order (D-08a):
+//   - a standalone row, or a hello whose engine did not answer, is not checked: a Docker
+//     restart must never revoke an agent;
+//   - a row with no stored node ID is never refused; an active swarm whose node ID a fresh
+//     node list holds is bound to it (backfillNodeID, D-08). Such a row is one enrolled before
+//     node IDs were stored, or one whose environment adopted a re-initialised swarm's cluster
+//     (AdoptCluster);
+//   - a reported swarm that is absent (the node left it) is a mismatch;
+//   - a reported swarm that is active is a mismatch when its node ID is empty or differs;
+//   - any other state (pending, locked, error, or one not known) is not checked, and the next
+//     hello is.
+//
+// A mismatch revokes the row (reason node_changed, one security-tagged audit entry) and is
+// answered with wire.ReasonRevoked, which every shipped agent handles (D-09). A row another
+// hello revoked first is answered the same way, with one audit entry in all.
+func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Agent, f wire.Facts) error {
+	if (row.Role != "manager" && row.Role != "worker") || !f.EngineReachable {
+		return nil
+	}
+	stored := ""
+	if row.SwarmNodeID.Valid {
+		stored = row.SwarmNodeID.String
+	}
+	if stored == "" {
+		s.backfillNodeID(ctx, envID, row, f)
+		return nil
+	}
+	reported := ""
+	switch {
+	case f.Swarm == nil:
+		// The node is no longer in a swarm: reported stays empty and it is a mismatch.
+	case f.Swarm.State == "active":
+		reported = f.Swarm.NodeID
+		if reported != "" && reported == stored {
+			return nil
+		}
+	default:
+		return nil
+	}
+
+	err := s.revokeNodeChanged(ctx, envID, row, stored, reported)
+	if err != nil && !errors.Is(err, ErrAlreadyRevoked) {
+		return fmt.Errorf("revoke the agent whose node changed: %w", err)
+	}
+	return &tunnel.Refusal{Code: wire.ReasonRevoked, Detail: nodeChangedDetail, AuditReason: wire.ReasonRevoked}
+}
+
+// revokeNodeChanged revokes row for reason node_changed as the reaper's principal does an
+// automatic revoke, with no block (the host can enrol again), and tags the audit entry
+// security with the two node IDs (D-09). The IDs are node IDs the swarm gave, not secrets.
+func (s *Service) revokeNodeChanged(ctx context.Context, envID string, row sqlc.Agent, stored, reported string) error {
+	return s.revokeKeepingHost(ctx, rbac.System(reaperActor).AuditActor(), envID, row.ID,
+		nodeChangedReason, audit.ActionAgentAutoRevoked, "", "", map[string]string{
+			audit.DetailTag: audit.TagSecurity,
+			"stored_node":   stored,
+			"reported_node": reported,
+			"source":        "hello",
+		})
+}
+
+// backfillNodeID binds a swarm row that has no stored node ID to the one its hello reports,
+// when the swarm is active and a fresh node list holds that ID (D-08). Nothing else fills it:
+// no list, a list that lacks the ID, an unreachable swarm or a transitional state leave the
+// row as it is, and it is never refused for having no ID (D-08a). An ID that enrolment
+// stored is never overwritten (the query fills an empty column of an active row only).
+func (s *Service) backfillNodeID(ctx context.Context, envID string, row sqlc.Agent, f wire.Facts) {
+	if f.Swarm == nil || f.Swarm.State != "active" || f.Swarm.NodeID == "" {
+		return
+	}
+	if CheckSwarmNode(ctx, s.nodes, s.now, envID, f.Swarm.NodeID) != NodeListed {
+		return
+	}
+	changed, err := s.st.Q.BackfillAgentSwarmNodeID(ctx, sqlc.BackfillAgentSwarmNodeIDParams{
+		SwarmNodeID: sql.NullString{String: f.Swarm.NodeID, Valid: true}, ID: row.ID,
+	})
+	if err != nil {
+		slog.Warn("could not bind an agent to its swarm node", "agent", row.ID, "env", envID, "err", err)
+		return
+	}
+	if changed > 0 {
+		slog.Info("bound an agent to its swarm node", "agent", row.ID, "env", envID, "node", f.Swarm.NodeID)
+	}
+}

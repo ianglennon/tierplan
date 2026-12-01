@@ -105,7 +105,6 @@ func (e *hostEnv) proxyOnSelfNet() bool {
 // route goes, TierPlan's container is taken off and the bridge removed, leaving nothing behind.
 func TestSelfNetworkOnAStandaloneHost(t *testing.T) {
 	e := startHostEnv(t, true, withHostSelf)
-	ctx := testsupport.Context(t)
 
 	image := traefiktest.SelfStubImage(t)
 	dockertest.LoadImage(t, image, e.host)
@@ -142,7 +141,7 @@ func TestSelfNetworkOnAStandaloneHost(t *testing.T) {
 			fmt.Sprintf("proxy on it %v, observation %+v", proxyOn, o)
 	})
 	// A pass over a host that is as wanted connects nothing again.
-	e.deploy.Round(ctx)
+	e.deploy.Round(testsupport.Context(t))
 	if n := e.selfAttachedRows(); n != 1 {
 		t.Errorf("%d %s audit rows after a quiet pass, want still one", n, audit.ActionIngressSelfNetworkAttached)
 	}

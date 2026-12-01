@@ -154,6 +154,7 @@ func TestS9ShellWebSocketThroughTraefik(t *testing.T) {
 	s := startS9(t, traefiktest.StubOptions{PingEvery: time.Second}, s9SelfName, true)
 	s.awaitStatus(t, s9Front, "/", http.StatusOK)
 
+	// bounded-context: this bounds the WebSocket session, not a step. The reader goroutine's Read and echo's Write use it across the pong Poll by design, and a context per call would close the connection.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "wss://"+s9Front+"/ws", &websocket.DialOptions{HTTPClient: s.tr.StreamClient(s.ca.Pool(), s9Front)}) //nolint:bodyclose // a WebSocket upgrade response has no body to close

@@ -94,6 +94,15 @@ func (s *screen) awaitOutput(t *testing.T, want string) {
 	}
 }
 
+// pullContext is a context for one image pull. A pull can take minutes on a cold engine, so it gets its own five
+// minutes, made where it is used and not spent on anything else.
+func pullContext(t testing.TB) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func pullImage(t *testing.T, ctx context.Context, raw *client.Client, ref string) {
 	t.Helper()
 	pull, err := raw.ImagePull(ctx, ref, client.ImagePullOptions{})
@@ -135,19 +144,17 @@ func TestIntegrationExecSession(t *testing.T) {
 		t.Fatalf("dockerx.New: %v", err)
 	}
 	t.Cleanup(func() { _ = cli.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
 	raw := dockertest.RawClient(t, host)
-	pullImage(t, ctx, raw, "alpine:3")
-	pullImage(t, ctx, raw, "busybox:1")
+	pullImage(t, pullContext(t), raw, "alpine:3")
+	pullImage(t, pullContext(t), raw, "busybox:1")
 
 	t.Run("type, read, resize and the exit code", func(t *testing.T) {
-		name := runningContainer(t, ctx, raw, "alpine:3")
+		name := runningContainer(t, testsupport.Context(t), raw, "alpine:3")
 		cmd, err := dockerx.ShellCommand("auto", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := cli.StartExec(ctx, name, dockerx.ExecOptions{Cmd: cmd, Cols: 80, Rows: 24})
+		s, err := cli.StartExec(testsupport.Context(t), name, dockerx.ExecOptions{Cmd: cmd, Cols: 80, Rows: 24})
 		if err != nil {
 			t.Fatalf("StartExec: %v", err)
 		}
@@ -164,7 +171,7 @@ func TestIntegrationExecSession(t *testing.T) {
 		}
 		out.awaitOutput(t, "24 80")
 
-		if err := s.Resize(ctx, 100, 30); err != nil {
+		if err := s.Resize(testsupport.Context(t), 100, 30); err != nil {
 			t.Fatalf("Resize: %v", err)
 		}
 		if _, err := s.Write([]byte("stty size\n")); err != nil {
@@ -172,7 +179,7 @@ func TestIntegrationExecSession(t *testing.T) {
 		}
 		out.awaitOutput(t, "30 100")
 
-		if st, err := s.Inspect(ctx); err != nil || !st.Running {
+		if st, err := s.Inspect(testsupport.Context(t)); err != nil || !st.Running {
 			t.Fatalf("Inspect while open = %+v, %v; want running", st, err)
 		}
 
@@ -188,7 +195,7 @@ func TestIntegrationExecSession(t *testing.T) {
 		if err != nil || st.Running || st.ExitCode != 3 {
 			t.Fatalf("Wait = %+v, %v; want not running with exit code 3", st, err)
 		}
-		if st, err := s.Inspect(ctx); err != nil || st.Running || st.ExitCode != 3 {
+		if st, err := s.Inspect(testsupport.Context(t)); err != nil || st.Running || st.ExitCode != 3 {
 			t.Fatalf("Inspect after exit = %+v, %v", st, err)
 		}
 		if err := s.Close(); err != nil && !errors.Is(err, io.ErrClosedPipe) {
@@ -198,9 +205,9 @@ func TestIntegrationExecSession(t *testing.T) {
 	})
 
 	t.Run("an image without bash is no shell", func(t *testing.T) {
-		name := runningContainer(t, ctx, raw, "busybox:1")
+		name := runningContainer(t, testsupport.Context(t), raw, "busybox:1")
 		start := time.Now()
-		s, err := cli.StartExec(ctx, name, dockerx.ExecOptions{Cmd: []string{"/bin/bash"}, Cols: 80, Rows: 24})
+		s, err := cli.StartExec(testsupport.Context(t), name, dockerx.ExecOptions{Cmd: []string{"/bin/bash"}, Cols: 80, Rows: 24})
 		if err != nil {
 			if !errors.Is(err, dockerx.ErrNoShell) {
 				t.Fatalf("StartExec = %v, want ErrNoShell", err)

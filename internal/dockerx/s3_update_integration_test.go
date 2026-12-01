@@ -18,6 +18,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 const (
@@ -189,13 +190,11 @@ func TestS3RollingUpdate(t *testing.T) {
 			settle()
 
 			// An address change: a new configuration naming .251, the router ID unchanged.
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer cancel()
 			oldAddr := r.vip.Addr()
 			a := oldAddr.As4()
 			a[3] = 251
 			next := netip.PrefixFrom(netip.AddrFrom4(a), r.vip.Bits())
-			cfg := r.config(ctx, s3Opts{vip: next}.withDefaults())
+			cfg := r.config(testsupport.Context(t), s3Opts{vip: next}.withDefaults())
 			addr := r.rollUpdate(delay, []netip.Addr{oldAddr, next.Addr()}, func(s *swarm.ServiceSpec) {
 				s.TaskTemplate.ContainerSpec.Configs = []*swarm.ConfigReference{cfg}
 			})
@@ -204,7 +203,7 @@ func TestS3RollingUpdate(t *testing.T) {
 			settle()
 
 			// A router-ID change: a new configuration with VRID 52, the address as it now is.
-			cfg = r.config(ctx, s3Opts{vip: next, routerID: 52}.withDefaults())
+			cfg = r.config(testsupport.Context(t), s3Opts{vip: next, routerID: 52}.withDefaults())
 			rid := r.rollUpdate(delay, []netip.Addr{next.Addr()}, func(s *swarm.ServiceSpec) {
 				s.TaskTemplate.ContainerSpec.Configs = []*swarm.ConfigReference{cfg}
 			})

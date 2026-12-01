@@ -480,6 +480,15 @@ const MaxEvidenceValue = 64 << 10
 // with ErrInvalidEntry when cleaning would alter it, because a changed copy is no evidence.
 var evidenceKeys = map[string]string{ActionNetworkInspectSaved: "inspect"}
 
+// DetailTag is the Details key of an entry's tag, and TagSecurity the value that marks an entry
+// as security-relevant: a copied agent identity caught on a hello, for one. The audit log
+// filters on Details[DetailTag] == TagSecurity (HARD-03), so a writer sets exactly this key
+// and value.
+const (
+	DetailTag   = "tag"
+	TagSecurity = "security"
+)
+
 // secretWords are the (case-insensitive) fragments that make a detail key
 // ineligible: secret values are never recorded (D-39, T-01-28).
 var secretWords = []string{"password", "token", "secret", "key", "cookie", "session", "csrf"}

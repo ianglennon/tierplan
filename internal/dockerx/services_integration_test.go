@@ -20,6 +20,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // facadeFix is one dind engine that is a one-node swarm, with a registry on it and a dockerx client
@@ -54,9 +55,9 @@ func startFacadeFix(t *testing.T) *facadeFix {
 }
 
 // tasksOf reads the tasks of one service the way the product does.
-func (f *facadeFix) tasksOf(t *testing.T, ctx context.Context, id string) []dockerx.TaskRow {
+func (f *facadeFix) tasksOf(t *testing.T, id string) []dockerx.TaskRow {
 	t.Helper()
-	rows, err := f.cli.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{id}})
+	rows, err := f.cli.Tasks(testsupport.Context(t), dockerx.TaskFilter{ServiceIDs: []string{id}})
 	if err != nil {
 		t.Fatalf("Tasks of %s: %v", id, err)
 	}
@@ -76,15 +77,15 @@ func running(rows []dockerx.TaskRow) []dockerx.TaskRow {
 
 // waitRunning polls the product's own task read until the service has want running tasks, all of them on
 // the template the service names now, and returns them.
-func (f *facadeFix) waitRunning(t *testing.T, ctx context.Context, id string, want int) []dockerx.TaskRow {
+func (f *facadeFix) waitRunning(t *testing.T, id string, want int) []dockerx.TaskRow {
 	t.Helper()
 	var got []dockerx.TaskRow
 	dockertest.Wait(t, 3*time.Minute, "service "+id+" to have its tasks running on the current template", func() (bool, string) {
-		d, _, err := f.cli.ServiceInspect(ctx, id)
+		d, _, err := f.cli.ServiceInspect(testsupport.Context(t), id)
 		if err != nil {
 			return false, err.Error()
 		}
-		rows, err := f.cli.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{id}})
+		rows, err := f.cli.Tasks(testsupport.Context(t), dockerx.TaskFilter{ServiceIDs: []string{id}})
 		if err != nil {
 			return false, err.Error()
 		}
@@ -131,24 +132,23 @@ func decodeSpec(t *testing.T, raw json.RawMessage) swarm.ServiceSpec {
 // tests use assume each of these answers (RESEARCH A7 on Engine 24, E1, E5, E8, E10, E16).
 func TestServiceFacadeOnARealEngine(t *testing.T) {
 	f := startFacadeFix(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 
 	ref := f.registry + "/facade/app:1"
 	first := dockertest.PushVariant(t, f.node, dockertest.ServiceTestImage, ref, "first", nil)
 
 	// ResolveImage: the tag's digest as the registry holds it, the platforms the image is built for.
-	res, err := f.cli.ResolveImage(ctx, ref, "")
+	res, err := f.cli.ResolveImage(step(), ref, "")
 	if err != nil {
 		t.Fatalf("ResolveImage: %v", err)
 	}
 	if res.Digest != first || res.Ref != ref+"@"+first || res.Tag != "1" {
 		t.Fatalf("ResolveImage = %+v, want the pushed digest %s pinned on %s", res, first, ref)
 	}
-	if _, err := f.cli.ResolveImage(ctx, f.registry+"/facade/app@"+first, ""); !errors.Is(err, dockerx.ErrDigestOnly) {
+	if _, err := f.cli.ResolveImage(step(), f.registry+"/facade/app@"+first, ""); !errors.Is(err, dockerx.ErrDigestOnly) {
 		t.Errorf("ResolveImage of a digest alone = %v, want ErrDigestOnly", err)
 	}
-	if _, err := f.cli.ResolveImage(ctx, f.registry+"/facade/missing:1", ""); err == nil {
+	if _, err := f.cli.ResolveImage(step(), f.registry+"/facade/missing:1", ""); err == nil {
 		t.Error("ResolveImage of an image the registry does not have succeeded")
 	} else if code := dockerx.PullFailure(err); code == "" {
 		t.Errorf("ResolveImage of a missing image = %v, which PullFailure does not classify", err)
@@ -173,7 +173,7 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 		RollbackConfig: &swarm.UpdateConfig{Parallelism: 3, Monitor: time.Second},
 		Mode:           swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
 	}
-	id, warnings, err := f.cli.ServiceCreate(ctx, specOf(t, spec), "")
+	id, warnings, err := f.cli.ServiceCreate(step(), specOf(t, spec), "")
 	if err != nil {
 		t.Fatalf("ServiceCreate: %v (warnings %v)", err, warnings)
 	}
@@ -182,22 +182,22 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 		defer cancel()
 		_, _ = f.raw.ServiceRemove(c, id, client.ServiceRemoveOptions{})
 	})
-	if _, _, err := f.cli.ServiceCreate(ctx, specOf(t, spec), ""); !errors.Is(err, dockerx.ErrServiceNameTaken) {
+	if _, _, err := f.cli.ServiceCreate(step(), specOf(t, spec), ""); !errors.Is(err, dockerx.ErrServiceNameTaken) {
 		t.Errorf("ServiceCreate of a name that is taken = %v, want ErrServiceNameTaken", err)
 	}
-	if _, _, err := f.cli.ServiceCreate(ctx, json.RawMessage(`{"Name":"x","NoSuchField":1}`), ""); !errors.Is(err, dockerx.ErrServiceSpecInvalid) {
+	if _, _, err := f.cli.ServiceCreate(step(), json.RawMessage(`{"Name":"x","NoSuchField":1}`), ""); !errors.Is(err, dockerx.ErrServiceSpecInvalid) {
 		t.Errorf("ServiceCreate of a spec with an unknown field = %v, want ErrServiceSpecInvalid", err)
 	}
 	bad := spec
 	bad.Name = "facade-bad-network"
 	bad.TaskTemplate.Networks = []swarm.NetworkAttachmentConfig{{Target: "tp-no-such-network"}}
 	var rejected *dockerx.SpecRejectedError
-	if _, _, err := f.cli.ServiceCreate(ctx, specOf(t, bad), ""); !errors.As(err, &rejected) {
+	if _, _, err := f.cli.ServiceCreate(step(), specOf(t, bad), ""); !errors.As(err, &rejected) {
 		t.Errorf("ServiceCreate naming a network that does not exist = %v, want a *SpecRejectedError", err)
 	}
 
 	// ServiceInspect.
-	d, raw, err := f.cli.ServiceInspect(ctx, "facade-web")
+	d, raw, err := f.cli.ServiceInspect(step(), "facade-web")
 	if err != nil {
 		t.Fatalf("ServiceInspect by name: %v", err)
 	}
@@ -205,12 +205,12 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 		d.Stack != "" || d.Agent || d.Labels["team"] != "a" || d.PreviousSpec != nil || d.TemplateHash == "" || len(raw) == 0 {
 		t.Fatalf("ServiceInspect = %+v", d)
 	}
-	if _, _, err := f.cli.ServiceInspect(ctx, "facade-nope"); !errors.Is(err, dockerx.ErrServiceNotFound) {
+	if _, _, err := f.cli.ServiceInspect(step(), "facade-nope"); !errors.Is(err, dockerx.ErrServiceNotFound) {
 		t.Errorf("ServiceInspect of a missing service = %v, want ErrServiceNotFound", err)
 	}
 
 	// Tasks, and the hash that says a task runs the service's current template (RESEARCH E10).
-	tasks := f.waitRunning(t, ctx, id, 2)
+	tasks := f.waitRunning(t, id, 2)
 	slots := map[int]bool{}
 	for _, tk := range tasks {
 		slots[tk.Slot] = true
@@ -221,49 +221,49 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 	if len(slots) != 2 {
 		t.Errorf("running slots = %v, want two", slots)
 	}
-	if _, err := f.cli.Tasks(ctx, dockerx.TaskFilter{}); !errors.Is(err, dockerx.ErrUnfilteredTasks) {
+	if _, err := f.cli.Tasks(step(), dockerx.TaskFilter{}); !errors.Is(err, dockerx.ErrUnfilteredTasks) {
 		t.Errorf("Tasks with no filter = %v, want ErrUnfilteredTasks", err)
 	}
-	if byNode, err := f.cli.Tasks(ctx, dockerx.TaskFilter{NodeIDs: []string{tasks[0].NodeID}, DesiredState: "running"}); err != nil || len(byNode) < 2 {
+	if byNode, err := f.cli.Tasks(step(), dockerx.TaskFilter{NodeIDs: []string{tasks[0].NodeID}, DesiredState: "running"}); err != nil || len(byNode) < 2 {
 		t.Errorf("Tasks of the node = %d rows, %v, want at least the service's two", len(byNode), err)
 	}
-	if limit, err := f.cli.TaskHistoryLimit(ctx); err != nil || limit != dockerx.DefaultTaskHistoryLimit {
+	if limit, err := f.cli.TaskHistoryLimit(step()); err != nil || limit != dockerx.DefaultTaskHistoryLimit {
 		t.Errorf("TaskHistoryLimit = %d, %v, want the cluster's default of %d", limit, err, dockerx.DefaultTaskHistoryLimit)
 	}
 
 	// ServiceScale: up, then the same count again writes nothing.
-	prev, changed, err := f.cli.ServiceScale(ctx, id, 3, "")
+	prev, changed, err := f.cli.ServiceScale(step(), id, 3, "")
 	if err != nil || prev != 2 || !changed {
 		t.Fatalf("ServiceScale to 3 = previous %d, changed %v, %v", prev, changed, err)
 	}
-	f.waitRunning(t, ctx, id, 3)
-	after, _, err := f.cli.ServiceInspect(ctx, id)
+	f.waitRunning(t, id, 3)
+	after, _, err := f.cli.ServiceInspect(step(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if after.Replicas != 3 || after.Version <= d.Version || after.Image != res.Ref {
 		t.Errorf("after a scale: replicas %d version %d (was %d) image %s", after.Replicas, after.Version, d.Version, after.Image)
 	}
-	if prev, changed, err = f.cli.ServiceScale(ctx, id, 3, ""); err != nil || prev != 3 || changed {
+	if prev, changed, err = f.cli.ServiceScale(step(), id, 3, ""); err != nil || prev != 3 || changed {
 		t.Errorf("ServiceScale to the same count = previous %d, changed %v, %v, want nothing written", prev, changed, err)
 	}
-	if v, _, _ := f.cli.ServiceInspect(ctx, id); v.Version != after.Version {
+	if v, _, _ := f.cli.ServiceInspect(step(), id); v.Version != after.Version {
 		t.Errorf("a scale to the same count moved the version from %d to %d", after.Version, v.Version)
 	}
 
 	// ServiceUpdate: an edited env, the stale version refused (RESEARCH E8), a spec the manager rejects.
 	edited := decodeSpec(t, after.Spec)
 	edited.TaskTemplate.ContainerSpec.Env = []string{"MODE=two"}
-	warn, err := f.cli.ServiceUpdate(ctx, id, after.Version, specOf(t, edited), "")
+	warn, err := f.cli.ServiceUpdate(step(), id, after.Version, specOf(t, edited), "")
 	if err != nil {
 		t.Fatalf("ServiceUpdate: %v (warnings %v)", err, warn)
 	}
-	if _, err := f.cli.ServiceUpdate(ctx, id, after.Version, specOf(t, edited), ""); !errors.Is(err, dockerx.ErrServiceChanged) {
+	if _, err := f.cli.ServiceUpdate(step(), id, after.Version, specOf(t, edited), ""); !errors.Is(err, dockerx.ErrServiceChanged) {
 		t.Errorf("ServiceUpdate with a version that is no longer current = %v, want ErrServiceChanged", err)
 	}
-	f.waitRunning(t, ctx, id, 3)
+	f.waitRunning(t, id, 3)
 	dockertest.WaitServiceUpdateState(t, f.node, id, "completed", 3*time.Minute)
-	edit, _, err := f.cli.ServiceInspect(ctx, id)
+	edit, _, err := f.cli.ServiceInspect(step(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 	var unknown *dockerx.SpecRejectedError
 	broken := decodeSpec(t, edit.Spec)
 	broken.TaskTemplate.Networks = []swarm.NetworkAttachmentConfig{{Target: "tp-no-such-network"}}
-	if _, err := f.cli.ServiceUpdate(ctx, id, edit.Version, specOf(t, broken), ""); !errors.As(err, &unknown) {
+	if _, err := f.cli.ServiceUpdate(step(), id, edit.Version, specOf(t, broken), ""); !errors.As(err, &unknown) {
 		t.Errorf("ServiceUpdate naming a network that does not exist = %v, want a *SpecRejectedError", err)
 	}
 
@@ -285,24 +285,24 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 	if second == first {
 		t.Fatalf("pushing a different image under the tag answered the same digest %s", first)
 	}
-	moved, err := f.cli.ResolveImage(ctx, ref+"@"+first, "")
+	moved, err := f.cli.ResolveImage(step(), ref+"@"+first, "")
 	if err != nil || moved.Digest != second {
 		t.Fatalf("ResolveImage after the tag moved = %+v, %v, want the new digest %s (a digest on the reference is dropped)", moved, err, second)
 	}
 	oldTasks := map[string]bool{}
-	for _, tk := range f.tasksOf(t, ctx, id) {
+	for _, tk := range f.tasksOf(t, id) {
 		oldTasks[tk.ID] = true
 	}
-	err = f.cli.ServiceForceUpdate(ctx, id, dockerx.ForceUpdateOptions{Version: edit.Version - 1, Image: moved.Ref, Platforms: moved.Platforms})
+	err = f.cli.ServiceForceUpdate(step(), id, dockerx.ForceUpdateOptions{Version: edit.Version - 1, Image: moved.Ref, Platforms: moved.Platforms})
 	if !errors.Is(err, dockerx.ErrServiceChanged) {
 		t.Errorf("ServiceForceUpdate with a stale version = %v, want ErrServiceChanged", err)
 	}
-	if err := f.cli.ServiceForceUpdate(ctx, id, dockerx.ForceUpdateOptions{Version: edit.Version, Image: moved.Ref, Platforms: moved.Platforms}); err != nil {
+	if err := f.cli.ServiceForceUpdate(step(), id, dockerx.ForceUpdateOptions{Version: edit.Version, Image: moved.Ref, Platforms: moved.Platforms}); err != nil {
 		t.Fatalf("ServiceForceUpdate: %v", err)
 	}
 	dockertest.WaitServiceUpdateState(t, f.node, id, "completed", 3*time.Minute)
-	f.waitRunning(t, ctx, id, 3)
-	forced, _, err := f.cli.ServiceInspect(ctx, id)
+	f.waitRunning(t, id, 3)
+	forced, _, err := f.cli.ServiceInspect(step(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 	if got := decodeSpec(t, forced.Spec).TaskTemplate.ForceUpdate; got != decodeSpec(t, edit.Spec).TaskTemplate.ForceUpdate+1 {
 		t.Errorf("ForceUpdate counter = %d, want one more than before", got)
 	}
-	for _, tk := range running(f.tasksOf(t, ctx, id)) {
+	for _, tk := range running(f.tasksOf(t, id)) {
 		if oldTasks[tk.ID] {
 			t.Errorf("task %s survived a force update", tk.ID)
 		}
@@ -320,15 +320,15 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 
 	// ServiceRollback: the stale version is refused, a service that was never updated has nothing to go back to,
 	// and the right one returns to the image before.
-	if err := f.cli.ServiceRollback(ctx, id, forced.Version-1, ""); !errors.Is(err, dockerx.ErrServiceChanged) {
+	if err := f.cli.ServiceRollback(step(), id, forced.Version-1, ""); !errors.Is(err, dockerx.ErrServiceChanged) {
 		t.Errorf("ServiceRollback with a stale version = %v, want ErrServiceChanged", err)
 	}
-	if err := f.cli.ServiceRollback(ctx, id, forced.Version, ""); err != nil {
+	if err := f.cli.ServiceRollback(step(), id, forced.Version, ""); err != nil {
 		t.Fatalf("ServiceRollback: %v", err)
 	}
 	dockertest.WaitServiceUpdateState(t, f.node, id, "rollback_completed", 3*time.Minute)
-	f.waitRunning(t, ctx, id, 3)
-	back, _, err := f.cli.ServiceInspect(ctx, id)
+	f.waitRunning(t, id, 3)
+	back, _, err := f.cli.ServiceInspect(step(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,32 +345,32 @@ func TestServiceFacadeOnARealEngine(t *testing.T) {
 		},
 		Mode: swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: new(uint64)}},
 	}
-	freshID, _, err := f.cli.ServiceCreate(ctx, specOf(t, single), "")
+	freshID, _, err := f.cli.ServiceCreate(step(), specOf(t, single), "")
 	if err != nil {
 		t.Fatalf("ServiceCreate of the fresh service: %v", err)
 	}
-	fresh, _, err := f.cli.ServiceInspect(ctx, freshID)
+	fresh, _, err := f.cli.ServiceInspect(step(), freshID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.cli.ServiceRollback(ctx, freshID, fresh.Version, ""); !errors.Is(err, dockerx.ErrNoPreviousSpec) {
+	if err := f.cli.ServiceRollback(step(), freshID, fresh.Version, ""); !errors.Is(err, dockerx.ErrNoPreviousSpec) {
 		t.Errorf("ServiceRollback of a service that was never updated = %v, want ErrNoPreviousSpec", err)
 	}
-	if _, _, err := f.cli.ServiceScale(ctx, freshID, 0, ""); err != nil {
+	if _, _, err := f.cli.ServiceScale(step(), freshID, 0, ""); err != nil {
 		t.Errorf("ServiceScale of a service already at 0 = %v", err)
 	}
 
 	// ServiceRemove, and what is left: nothing of the service, and a second remove says so.
-	if err := f.cli.ServiceRemove(ctx, id); err != nil {
+	if err := f.cli.ServiceRemove(step(), id); err != nil {
 		t.Fatalf("ServiceRemove: %v", err)
 	}
-	if err := f.cli.ServiceRemove(ctx, id); !errors.Is(err, dockerx.ErrServiceNotFound) {
+	if err := f.cli.ServiceRemove(step(), id); !errors.Is(err, dockerx.ErrServiceNotFound) {
 		t.Errorf("ServiceRemove of a service that is gone = %v, want ErrServiceNotFound", err)
 	}
-	if _, _, err := f.cli.ServiceInspect(ctx, id); !errors.Is(err, dockerx.ErrServiceNotFound) {
+	if _, _, err := f.cli.ServiceInspect(step(), id); !errors.Is(err, dockerx.ErrServiceNotFound) {
 		t.Errorf("ServiceInspect after a remove = %v, want ErrServiceNotFound", err)
 	}
-	if err := f.cli.ServiceRemove(ctx, freshID); err != nil {
+	if err := f.cli.ServiceRemove(step(), freshID); err != nil {
 		t.Errorf("ServiceRemove of the fresh service: %v", err)
 	}
 }
@@ -391,8 +391,7 @@ func platformsOf(in []string) []swarm.Platform {
 // logged anything ends clean.
 func TestServiceLogsOnARealEngine(t *testing.T) {
 	f := startFacadeFix(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
+	step := testsupport.Steps(t)
 
 	id := dockertest.CreateLoggingService(t, f.node, "facade-logs", 2)
 	t.Cleanup(func() {
@@ -400,12 +399,12 @@ func TestServiceLogsOnARealEngine(t *testing.T) {
 		defer cancel()
 		_, _ = f.raw.ServiceRemove(c, id, client.ServiceRemoveOptions{})
 	})
-	tasks := f.waitRunning(t, ctx, id, 2)
+	tasks := f.waitRunning(t, id, 2)
 
 	// Wait until each task has written enough lines for a tail of 3 to be full.
 	read := func(o dockerx.ServiceLogOptions) []dockerx.ServiceLogRecord {
 		t.Helper()
-		rc, tty, err := f.cli.ServiceLogs(ctx, id, o)
+		rc, tty, err := f.cli.ServiceLogs(step(), id, o)
 		if err != nil {
 			t.Fatalf("ServiceLogs: %v", err)
 		}
@@ -443,7 +442,7 @@ func TestServiceLogsOnARealEngine(t *testing.T) {
 	}
 
 	// One task on its own.
-	rc, tty, err := f.cli.TaskLogs(ctx, tasks[0].ID, dockerx.ServiceLogOptions{Tail: "2"})
+	rc, tty, err := f.cli.TaskLogs(step(), tasks[0].ID, dockerx.ServiceLogOptions{Tail: "2"})
 	if err != nil {
 		t.Fatalf("TaskLogs: %v", err)
 	}
@@ -457,18 +456,18 @@ func TestServiceLogsOnARealEngine(t *testing.T) {
 			t.Errorf("a line of task %s in the log of task %s", r.TaskID, tasks[0].ID)
 		}
 	}
-	if _, _, err := f.cli.TaskLogs(ctx, "nosuchtaskid0000000000000", dockerx.ServiceLogOptions{}); !errors.Is(err, dockerx.ErrTaskNotFound) {
+	if _, _, err := f.cli.TaskLogs(step(), "nosuchtaskid0000000000000", dockerx.ServiceLogOptions{}); !errors.Is(err, dockerx.ErrTaskNotFound) {
 		t.Errorf("TaskLogs of a task that is not there = %v, want ErrTaskNotFound", err)
 	}
-	if _, _, err := f.cli.ServiceLogs(ctx, "facade-no-such-service", dockerx.ServiceLogOptions{}); !errors.Is(err, dockerx.ErrServiceNotFound) {
+	if _, _, err := f.cli.ServiceLogs(step(), "facade-no-such-service", dockerx.ServiceLogOptions{}); !errors.Is(err, dockerx.ErrServiceNotFound) {
 		t.Errorf("ServiceLogs of a service that is not there = %v, want ErrServiceNotFound", err)
 	}
 
 	// The lines of a task that was replaced stay in the service's log while the history keeps it (RESEARCH E5).
-	if err := f.cli.ServiceForceUpdate(ctx, id, dockerx.ForceUpdateOptions{Version: serviceVersion(t, ctx, f.cli, id)}); err != nil {
+	if err := f.cli.ServiceForceUpdate(step(), id, dockerx.ForceUpdateOptions{Version: serviceVersion(t, f.cli, id)}); err != nil {
 		t.Fatalf("ServiceForceUpdate: %v", err)
 	}
-	newTasks := f.waitRunning(t, ctx, id, 2)
+	newTasks := f.waitRunning(t, id, 2)
 	dockertest.Wait(t, 2*time.Minute, "the replaced tasks' lines to still be in the service log", func() (bool, string) {
 		counts := byTask(read(dockerx.ServiceLogOptions{}))
 		for _, tk := range append(slices.Clone(tasks), newTasks...) {
@@ -480,9 +479,9 @@ func TestServiceLogsOnARealEngine(t *testing.T) {
 	})
 }
 
-func serviceVersion(t *testing.T, ctx context.Context, cli *dockerx.Client, id string) uint64 {
+func serviceVersion(t *testing.T, cli *dockerx.Client, id string) uint64 {
 	t.Helper()
-	d, _, err := cli.ServiceInspect(ctx, id)
+	d, _, err := cli.ServiceInspect(testsupport.Context(t), id)
 	if err != nil {
 		t.Fatal(err)
 	}

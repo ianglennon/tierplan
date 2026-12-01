@@ -248,7 +248,7 @@ func (cutAt) Failed(string, error)   {}
 // TestPebbleResumeAfterACut: a run cut short after its challenge was submitted is picked up by a new
 // Orderer over the same store, with the same order URL and no second order row.
 func TestPebbleResumeAfterACut(t *testing.T) {
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 
 	// The token handler is the relay's target: a plain HTTP server, as the sniffing listener hands it.
 	tokens := acme.NewChallenges()
@@ -269,19 +269,19 @@ func TestPebbleResumeAfterACut(t *testing.T) {
 		t.Fatalf("NewDirectory: %v", err)
 	}
 	client := acme.NewClient(dir, store, stackops.RealClock(), "tierplan-test/0")
-	if _, err := client.Register(ctx, "", true); err != nil {
+	if _, err := client.Register(step(), "", true); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	req := acme.OrderRequest{Kind: acme.KindIssue, Names: []string{publicName}, Profile: profile}
 	solver := cutSolver{tokens}
 
-	cutCtx, cut := context.WithCancel(ctx)
+	cutCtx, cut := context.WithCancel(step())
 	defer cut()
 	_, err = acme.NewOrderer(client, store, solver, stackops.RealClock()).Run(cutCtx, req, cutAt{step: acme.StepValidate, cancel: cut})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("the cut run returned %v; want the context's cancellation", err)
 	}
-	open, _, found, err := store.OpenOrder(ctx)
+	open, _, found, err := store.OpenOrder(step())
 	if err != nil || !found {
 		t.Fatalf("OpenOrder after the cut = found %v, %v; want the order kept open", found, err)
 	}
@@ -290,7 +290,7 @@ func TestPebbleResumeAfterACut(t *testing.T) {
 	}
 
 	// What a restarted process builds: a new Orderer over the same store and the same answers.
-	issued, err := acme.NewOrderer(client, store, solver, stackops.RealClock()).Run(ctx, req, nil)
+	issued, err := acme.NewOrderer(client, store, solver, stackops.RealClock()).Run(step(), req, nil)
 	if err != nil {
 		t.Fatalf("the resumed run: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestPebbleResumeAfterACut(t *testing.T) {
 		t.Errorf("the resumed run issued a certificate not for %s: %v", publicName, err)
 	}
 
-	rows, err := db.Read.QueryContext(ctx, `SELECT order_url FROM acme_orders`)
+	rows, err := db.Read.QueryContext(step(), `SELECT order_url FROM acme_orders`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestPebbleResumeAfterACut(t *testing.T) {
 	if len(urls) != 1 || urls[0] != open.URL {
 		t.Errorf("order rows after the resume = %v; want exactly the order URL from before the cut, %s", urls, open.URL)
 	}
-	if _, _, found, err := store.OpenOrder(ctx); found || err != nil {
+	if _, _, found, err := store.OpenOrder(step()); found || err != nil {
 		t.Errorf("OpenOrder after the resume = found %v, %v; want the order closed", found, err)
 	}
 }

@@ -185,7 +185,7 @@ func TestHostRouteMountCommand(t *testing.T) {
 	p := goldenParams()
 	p.Token = "" // an agent that is already installed has its identity; the fix carries no join token
 
-	const swarm = " docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro tierplan-agent"
+	const swarm = ` A=$(docker service ls -q --filter label=tierplan.agent=true) || A=; [ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; }; case "$A" in "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;; *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;; *) docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro "$A";; esac`
 	if got := agents.HostRouteMountCommand("swarm", p); got != swarm {
 		t.Errorf("swarm = %q, want %q", got, swarm)
 	}
@@ -418,9 +418,10 @@ func TestInstallCommandRotationSwapsTheSecretInPlace(t *testing.T) {
 		t.Fatalf("SecretName = %q, want tierplan-agent-token-g2-%s", in.SecretName, goldenTag)
 	}
 	for _, want := range []string{
-		`OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' tierplan-agent)`,
+		`OLD=$(docker service inspect -f '{{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}}' "$A")`,
+		"docker service ls -q --filter label=tierplan.agent=true",
 		"docker secret create tierplan-agent-token-g2-" + goldenTag + " -",
-		`docker service update --secret-rm "$OLD" --secret-add source=tierplan-agent-token-g2-` + goldenTag + `,target=tierplan-agent-token,mode=0400 tierplan-agent`,
+		`docker service update --secret-rm "$OLD" --secret-add source=tierplan-agent-token-g2-` + goldenTag + `,target=tierplan-agent-token,mode=0400 "$A"`,
 		`docker secret rm "$OLD"`,
 	} {
 		if !strings.Contains(in.SwarmRotateCommand, want) {
@@ -490,8 +491,18 @@ func TestManualUpdateCommandTargetsTheAgentOfTheEnvironmentType(t *testing.T) {
 	p := goldenParams()
 	image := agents.AgentImage(p.ServerVersion)
 
-	if got, want := agents.ManualUpdateCommand("swarm", image, p), " docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 tierplan-agent"; got != want {
-		t.Errorf("swarm update = %q, want %q", got, want)
+	// The swarm update finds the agent service by its label (the name is the fallback) and updates that.
+	swarmUpdate := agents.ManualUpdateCommand("swarm", image, p)
+	for _, want := range []string{
+		"A=$(docker service ls -q --filter label=tierplan.agent=true)", "docker service inspect tierplan-agent",
+		`*) docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 "$A";; esac`,
+	} {
+		if !strings.Contains(swarmUpdate, want) {
+			t.Errorf("swarm update lacks %q:\n%s", want, swarmUpdate)
+		}
+	}
+	if !strings.HasPrefix(swarmUpdate, " A=") || strings.HasPrefix(swarmUpdate, "  ") || strings.Contains(swarmUpdate, "\n") {
+		t.Errorf("swarm update is not a one-liner with one leading space: %q", swarmUpdate)
 	}
 
 	got := agents.ManualUpdateCommand("standalone", image, p)
@@ -524,7 +535,7 @@ func TestManualUpdateCommandUpdateHintCarriesTheCommandForTheEnvironmentType(t *
 	p := goldenParams()
 	p.Token = "" // a refusal has no join token to give
 	swarm := agents.UpdateHint(true, "swarm", p)
-	if want := "docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 tierplan-agent"; !strings.Contains(swarm, want) {
+	if want := `docker service update --image ghcr.io/ianglennon/tierplan-agent:0.2.0 "$A"`; !strings.Contains(swarm, want) || !strings.Contains(swarm, "label=tierplan.agent=true") {
 		t.Errorf("swarm hint = %q, want it to hold %q", swarm, want)
 	}
 	standalone := agents.UpdateHint(true, "standalone", p)
@@ -809,4 +820,152 @@ func TestInstallCarriesNoAllowInsecureLine(t *testing.T) {
 	if strings.Contains(standalone, p.Token) {
 		t.Error("a manual update command carries the join token")
 	}
+}
+
+// agentLookupCase is one answer the swarm gives to the lookup every label-resolving command starts
+// with (D-10): the IDs the label list returns, whether a service is named tierplan-agent, and the
+// service the command must then act on ("" when it must refuse and change nothing).
+type agentLookupCase struct {
+	name    string
+	ls      string
+	named   bool
+	target  string
+	refusal string
+}
+
+var agentLookupCases = []agentLookupCase{
+	{name: "one label match under a stack name", ls: "abc123", target: "abc123"},
+	{name: "the label wins over the name", ls: "abc123", named: true, target: "abc123"},
+	{name: "no label match, the name exists", named: true, target: "tierplan-agent"},
+	{name: "no label match and no name", refusal: "no agent service found"},
+	{name: "two label matches", ls: "abc123 def456", refusal: "more than one service"},
+	{name: "two label matches, listed the other way", ls: "def456 abc123", named: true, refusal: "more than one service"},
+}
+
+func (tc agentLookupCase) env(extra ...string) []string {
+	env := append([]string{"STUB_LS=" + tc.ls, "STUB_SECRETS=old-secret"}, extra...)
+	if tc.named {
+		env = append(env, "STUB_NAMED=1")
+	}
+	return env
+}
+
+// normalized drops the padding the stub's secret answer leaves, so a call compares by its words.
+func normalized(calls []string) string {
+	out := make([]string, len(calls))
+	for i, c := range calls {
+		out[i] = strings.Join(strings.Fields(c), " ")
+	}
+	return strings.Join(out, "\n")
+}
+
+// checkRefusal asserts a command that found zero or several agent services said so on stderr (the
+// stub run merges it with stdout), ended non-zero and ran nothing that changes the swarm.
+func checkRefusal(t *testing.T, tc agentLookupCase, out string, failed bool, calls []string) {
+	t.Helper()
+	if !failed {
+		t.Errorf("the command ended with status zero, want a refusal; output:\n%s", out)
+	}
+	if !strings.Contains(out, tc.refusal) || !strings.Contains(out, "nothing was changed") {
+		t.Errorf("output %q, want %q and a note that nothing was changed", out, tc.refusal)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "secret ") || strings.HasPrefix(c, "service update") || strings.HasPrefix(c, "service inspect -f") {
+			t.Errorf("the refusal still ran %q", c)
+		}
+	}
+}
+
+// The rotate command is real shell: it finds the agent service by its label, so a stack-deployed
+// <stack>_tierplan-agent is rotated; the name is the fallback; none or several matches change
+// nothing, whatever order the services are listed in.
+func TestSwarmRotateCommandResolvesTheAgentServiceByLabel(t *testing.T) {
+	p := goldenParams()
+	p.Generation = 2
+	in := mustBuild(t, p)
+	const ls = "service ls -q --filter label=tierplan.agent=true"
+	const inspectName = "service inspect tierplan-agent"
+	const readSecret = "service inspect -f {{(index .Spec.TaskTemplate.ContainerSpec.Secrets 0).SecretName}} "
+	flag := "source=" + in.SecretName + ",target=tierplan-agent-token,mode=0400"
+
+	for _, tc := range agentLookupCases {
+		for _, shell := range shells(t) {
+			t.Run(tc.name+"/"+filepath.Base(shell), func(t *testing.T) {
+				out, failed, calls := runWithStub(t, shell, in.SwarmRotateCommand, tc.env()...)
+				if tc.target == "" {
+					checkRefusal(t, tc, out, failed, calls)
+					return
+				}
+				if failed {
+					t.Fatalf("the command failed; output:\n%s", out)
+				}
+				want := []string{ls}
+				if tc.ls == "" {
+					want = append(want, inspectName)
+				}
+				want = append(want,
+					readSecret+tc.target,
+					"secret create "+in.SecretName+" -",
+					"service update --secret-rm old-secret --secret-add "+flag+" "+tc.target,
+					"secret rm old-secret")
+				if got := normalized(calls); got != strings.Join(want, "\n") {
+					t.Errorf("docker calls =\n%s\nwant\n%s", got, strings.Join(want, "\n"))
+				}
+			})
+		}
+	}
+}
+
+// The update and the host-route mount are real shell too (D-10): each acts on the service the
+// label found, falls back to the name, refuses on none or several, and running the update twice
+// against one service calls docker service update twice with the same arguments and nothing else.
+func TestSwarmUpdateAndMountCommandsResolveTheAgentServiceByLabel(t *testing.T) {
+	p := goldenParams()
+	p.Token = ""
+	image := agents.AgentImage(p.ServerVersion)
+	const ls = "service ls -q --filter label=tierplan.agent=true"
+	const inspectName = "service inspect tierplan-agent"
+	for _, cmdCase := range []struct {
+		name, cmd, update string // update is the service update call without its target
+	}{
+		{"update", agents.ManualUpdateCommand("swarm", image, p), "service update --image " + image},
+		{"host-route mount", agents.HostRouteMountCommand("swarm", p), "service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro"},
+	} {
+		for _, tc := range agentLookupCases {
+			for _, shell := range shells(t) {
+				t.Run(cmdCase.name+"/"+tc.name+"/"+filepath.Base(shell), func(t *testing.T) {
+					out, failed, calls := runWithStub(t, shell, cmdCase.cmd, tc.env()...)
+					if tc.target == "" {
+						checkRefusal(t, tc, out, failed, calls)
+						return
+					}
+					if failed {
+						t.Fatalf("the command failed; output:\n%s", out)
+					}
+					want := []string{ls}
+					if tc.ls == "" {
+						want = append(want, inspectName)
+					}
+					want = append(want, cmdCase.update+" "+tc.target)
+					if got := normalized(calls); got != strings.Join(want, "\n") {
+						t.Errorf("docker calls =\n%s\nwant\n%s", got, strings.Join(want, "\n"))
+					}
+				})
+			}
+		}
+	}
+
+	t.Run("running the update twice repeats the same call", func(t *testing.T) {
+		cmd := agents.ManualUpdateCommand("swarm", image, p)
+		for _, shell := range shells(t) {
+			out, failed, calls := runWithStub(t, shell, cmd+"; "+cmd, "STUB_LS=abc123")
+			if failed {
+				t.Fatalf("the command failed; output:\n%s", out)
+			}
+			want := []string{ls, "service update --image " + image + " abc123", ls, "service update --image " + image + " abc123"}
+			if got := normalized(calls); got != strings.Join(want, "\n") {
+				t.Errorf("%s: docker calls =\n%s\nwant\n%s", filepath.Base(shell), got, strings.Join(want, "\n"))
+			}
+		}
+	})
 }

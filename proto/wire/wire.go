@@ -375,6 +375,14 @@ const (
 	// release 0.1.1 or later, which knows it; an older agent would exit on it at its first
 	// enrolment, so it is sent RefuseRateLimited with a wait instead.
 	RefuseNodeNotInSwarm = "node_not_in_swarm"
+	// RefuseHostnameMismatch means the host name the enrolling agent reports is not a valid DNS
+	// host name (RFC 1123 labels), or, on a swarm, is not the host name the swarm's node list
+	// gives for the node the agent reports. It passes once the host is renamed or the list is
+	// read again, so the agent retries with ordinary backoff. The server sends it only to an
+	// agent of release 0.3.0 or later, which knows it; an older agent would exit on it at its
+	// first enrolment, so it is sent RefuseRateLimited with a wait instead. The audit keeps the
+	// specific reason, hostname_invalid or hostname_not_node.
+	RefuseHostnameMismatch = "hostname_mismatch"
 	// RefuseInternal means the server failed while handling an otherwise valid
 	// handshake. The agent should retry with backoff.
 	RefuseInternal = "internal_error"

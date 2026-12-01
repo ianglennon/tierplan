@@ -172,8 +172,10 @@ type LiveSessions interface {
 	Live(agentID string) bool
 }
 
-// NodeLists says which nodes a swarm environment's managers last listed. envs.Clusters is one.
-type NodeLists interface {
+// NodeIDLists says which node IDs a swarm environment's managers last listed. It is what the
+// node check shared with the ingress enrolment needs (CheckSwarmNode): the ingress enrolment
+// checks the node ID only and holds this narrower interface.
+type NodeIDLists interface {
 	// SwarmNodeIDs is the node IDs of the swarm of envID in the node list last read, and
 	// when it was read. ok is false when no list is held, the quorum is lost, or the list
 	// does not name the manager that answered it: the rule the reaper applies to a list
@@ -182,6 +184,17 @@ type NodeLists interface {
 	// RefreshSwarmNodeIDs is SwarmNodeIDs after one more read of the swarm's cluster, made
 	// only when the last attempt is at least minAge old and no read is running; ctx bounds it.
 	RefreshSwarmNodeIDs(ctx context.Context, envID string, minAge time.Duration) (ids []string, fetchedAt time.Time, ok bool)
+}
+
+// NodeLists says which nodes a swarm environment's managers last listed, and under which host
+// names. envs.Clusters is one. The agent enrolment holds it, to compare an agent's host name
+// with the node's (D-06).
+type NodeLists interface {
+	NodeIDLists
+	// SwarmNodeHostnames is the host name (Description.Hostname) of each node of the swarm of
+	// envID in the node list last read, by node ID, and when it was read. It does no I/O. ok
+	// follows the rule of SwarmNodeIDs: a list that is not believed gives ok false.
+	SwarmNodeHostnames(envID string) (hosts map[string]string, fetchedAt time.Time, ok bool)
 }
 
 // nodeNotInSwarmRetryAfter is how long an agent that does not know node_not_in_swarm is
@@ -280,8 +293,9 @@ func (s *Service) WithNodeLists(n NodeLists) *Service {
 // holds the node is listed. A fresh list that lacks it is refused node_not_in_swarm, or
 // rate_limited for an agent that does not know that code (nodeNotInSwarmRefusal): the node
 // the agent claims is not in the swarm, or joined since the list was read and enrols at a
-// retry. The check is on the node ID only; a hostname is as visible as a node ID, so
-// comparing it would prove nothing and would refuse a renamed host.
+// retry. This check is on the node ID only; Enrol then compares the host name with the
+// node's own (CheckSwarmNodeHostname, D-06) when the verdict is listed, and the ingress
+// enrolment still checks the node ID alone.
 //
 // A fresh list that lacks the node and is at least nodeListRefreshAfter old is read again
 // once before the refusal, so a node that joined since the last read is usually accepted at
@@ -599,12 +613,24 @@ func (s *Service) Enrol(ctx context.Context, req tunnel.EnrolRequest) (tunnel.En
 	// holds a valid token before it is told it is blocked or is a duplicate, so
 	// the answer is nothing a probe could use. The identity is read here to refuse
 	// early, before a certificate is made, and decided again inside the
-	// transaction that inserts the agent, which is the decision that binds.
+	// transaction that inserts the agent, which is the decision that binds. The host name
+	// format (D-06) follows the identity checks and comes before the swarm node check.
 	if err := s.checkBlocked(ctx, s.st.RQ, envID, req.Facts); err != nil {
 		return tunnel.EnrolResult{}, err
 	}
 	if dec, err := CheckIdentity(ctx, s.st.RQ, envID, req.Facts); err != nil {
 		return tunnel.EnrolResult{}, s.identityRefused(ctx, envID, dec, err)
+	}
+	// The host name an agent reports is untrusted input. In every environment it must be a valid
+	// DNS host name as reported, with only the surrounding space trimmed (D-06): the rule sees the
+	// whole name, before cleanName cuts it to the stored length or drops control characters, so a
+	// bad character past the cut, a control character, or a name over 253 bytes is refused, and a
+	// valid name longer than the stored length is accepted and stored cut. A name that is not
+	// valid is refused before anything is written, hostname_mismatch for an agent that knows the
+	// code and rate_limited for one that does not (D-07, D-07a).
+	reportedHost := strings.TrimSpace(req.Facts.Hostname)
+	if !validHostname(reportedHost) {
+		return tunnel.EnrolResult{}, hostnameMismatchRefusal(req.AgentVersion, auditHostnameInvalid)
 	}
 	// The node an agent reports is a claim of a join-token holder. A fresh node list that lacks
 	// it refuses the enrolment before anything is written; with no fresh list the enrolment
@@ -612,6 +638,12 @@ func (s *Service) Enrol(ctx context.Context, req tunnel.EnrolRequest) (tunnel.En
 	verdict, err := s.checkSwarmNode(ctx, envID, req.Facts, req.AgentVersion)
 	if err != nil {
 		return tunnel.EnrolResult{}, err
+	}
+	// On a swarm whose list holds the node, the host name must be the one the swarm lists for it
+	// (D-06). With no fresh list only the format rule above applied, and a name several agents
+	// share is allowed.
+	if verdict == nodeListed && CheckSwarmNodeHostname(ctx, s.nodes, s.now, envID, req.Facts.Swarm.NodeID, reportedHost) == HostnameDiffers {
+		return tunnel.EnrolResult{}, hostnameMismatchRefusal(req.AgentVersion, auditHostnameNotNode)
 	}
 	if err := tunnel.CheckClock(req.ClockOffset); err != nil {
 		return tunnel.EnrolResult{}, err
@@ -1034,7 +1066,7 @@ func (s *Service) Revoke(ctx context.Context, actor audit.Actor, envID, agentID,
 //
 // An agent that is already revoked is ErrAlreadyRevoked and nothing changes.
 func (s *Service) AutoRevoke(ctx context.Context, envID, agentID string) error {
-	return s.revokeKeepingHost(ctx, rbac.System(reaperActor).AuditActor(), envID, agentID, leftSwarmReason, audit.ActionAgentAutoRevoked, "", "")
+	return s.revokeKeepingHost(ctx, rbac.System(reaperActor).AuditActor(), envID, agentID, leftSwarmReason, audit.ActionAgentAutoRevoked, "", "", nil)
 }
 
 // RevokeRemovedNode revokes the agent of a node an administrator has just removed from its
@@ -1046,13 +1078,14 @@ func (s *Service) AutoRevoke(ctx context.Context, envID, agentID string) error {
 //
 // An agent that is already revoked is ErrAlreadyRevoked and nothing changes.
 func (s *Service) RevokeRemovedNode(ctx context.Context, actor audit.Actor, envID, agentID, ip, ua string) error {
-	return s.revokeKeepingHost(ctx, actor, envID, agentID, removedNodeReason, audit.ActionAgentRevoked, ip, ua)
+	return s.revokeKeepingHost(ctx, actor, envID, agentID, removedNodeReason, audit.ActionAgentRevoked, ip, ua, nil)
 }
 
 // revokeKeepingHost is the revoke that makes no block, for an agent whose node has gone from its
 // swarm: its row becomes revoked and one audit row says why, in one transaction. After the commit
-// the agent's session is closed and the environment is told.
-func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envID, agentID, reason, action, ip, ua string) error {
+// the agent's session is closed and the environment is told. extra is added to the audit entry's
+// details; a key the entry already sets keeps its own value.
+func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envID, agentID, reason, action, ip, ua string, extra map[string]string) error {
 	ts := s.now().UTC().UnixNano()
 
 	tx, err := s.st.Write.BeginTx(ctx, nil)
@@ -1075,12 +1108,17 @@ func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envI
 	if changed == 0 {
 		return ErrAlreadyRevoked
 	}
+	details := map[string]string{
+		"node": row.Name, "fingerprint": row.CertFingerprint, "reason": reason, "swarm_node": row.SwarmNodeID.String,
+	}
+	for k, v := range extra {
+		if _, set := details[k]; !set {
+			details[k] = v
+		}
+	}
 	if err := s.aud.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: action, TargetType: targetAgent, TargetID: agentID,
-		EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua,
-		Details: map[string]string{
-			"node": row.Name, "fingerprint": row.CertFingerprint, "reason": reason, "swarm_node": row.SwarmNodeID.String,
-		},
+		EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua, Details: details,
 	}); err != nil {
 		return fmt.Errorf("audit %s: %w", action, err)
 	}
@@ -1166,6 +1204,13 @@ type Adopted struct {
 // environment.cluster_adopted with the cluster it was and the one it is, in one
 // transaction, and then tells the broker so every overview updates at once.
 //
+// A re-initialised swarm gives every node a new ID, so the same transaction clears the
+// stored node ID of the environment's active swarm agents. Otherwise the first hello of
+// each would be revoked node_changed (checkHelloNode) and the reaper would revoke them
+// for old IDs the new swarm no longer lists. Each is bound to its new node at a later
+// hello whose ID a fresh node list holds (backfillNodeID, D-08). The audit entry counts
+// the rows cleared as agents_unbound.
+//
 // ErrNoClusterChange means there is nothing recorded to adopt, for example because
 // another admin just did. ErrClusterInUse means another environment has bound the
 // cluster since.
@@ -1204,10 +1249,17 @@ func (s *Service) AdoptCluster(ctx context.Context, actor audit.Actor, envID, ip
 	if rows == 0 {
 		return Adopted{}, ErrNoClusterChange
 	}
+	unbound, err := q.UnbindEnvironmentSwarmAgents(ctx, envID)
+	if err != nil {
+		return Adopted{}, fmt.Errorf("unbind the environment's agents from their swarm nodes: %w", err)
+	}
 	if err := s.aud.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: audit.ActionEnvironmentClusterAdopted, TargetType: targetEnvironment, TargetID: envID,
 		EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua,
-		Details: map[string]string{"from": env.SwarmClusterID.String, "to": pending},
+		Details: map[string]string{
+			"from": env.SwarmClusterID.String, "to": pending,
+			"agents_unbound": strconv.FormatInt(unbound, 10),
+		},
 	}); err != nil {
 		return Adopted{}, fmt.Errorf("audit cluster adopted: %w", err)
 	}
@@ -1229,7 +1281,8 @@ type Node struct {
 	// Role is manager, worker or standalone.
 	Role string
 	// SwarmNodeID is the swarm node the agent reported when it enrolled, and empty for
-	// a standalone host.
+	// a standalone host. It is also empty after a cluster adopt, until a hello binds the
+	// agent to its new node again.
 	SwarmNodeID string
 	// Status is active or revoked.
 	Status string
@@ -1590,8 +1643,11 @@ func (s *Service) Hello(ctx context.Context, req tunnel.HelloRequest) (tunnel.He
 	}
 	if row.Status != statusActive {
 		detail := "an administrator revoked this agent"
-		if row.RevokeReason.String == replacedReason {
+		switch row.RevokeReason.String {
+		case replacedReason:
 			detail = "this host enrolled again as a new agent, which replaced this one"
+		case nodeChangedReason:
+			detail = nodeChangedDetail
 		}
 		return tunnel.HelloResult{}, &tunnel.Refusal{
 			Code:        wire.ReasonRevoked,
@@ -1613,6 +1669,12 @@ func (s *Service) Hello(ctx context.Context, req tunnel.HelloRequest) (tunnel.He
 	// recorded for an admin to adopt (D-14).
 	if dec, err := CheckCluster(ctx, s.st.RQ, envID, req.Facts); err != nil {
 		return tunnel.HelloResult{}, s.identityRefused(ctx, envID, dec, err)
+	}
+	// An identity used from another swarm node than the one it enrolled on is revoked
+	// (D-08, D-09). After the signature and clock checks, so only a holder of the agent's
+	// key can ever cause it.
+	if err := s.checkHelloNode(ctx, envID, row, req.Facts); err != nil {
+		return tunnel.HelloResult{}, err
 	}
 	return tunnel.HelloResult{AgentID: agentID, EnvID: envID, NotAfter: leaf.NotAfter}, nil
 }

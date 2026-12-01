@@ -6,6 +6,7 @@ package agents
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -48,8 +49,8 @@ const (
 // A nil nodes is NodeNotChecked. A caller that reports no node ID, and a swarm with no fresh
 // list (none held, the quorum lost, or older than nodeListMaxAge), is NodeUnverified. A fresh
 // list that holds the node is NodeListed. A fresh list that lacks it is NodeNotListed. The
-// check is on the node ID only; a hostname is as visible as a node ID, so comparing it would
-// prove nothing and would refuse a renamed host.
+// check is on the node ID only. The agent enrolment then compares the host name with the
+// node's own (CheckSwarmNodeHostname, D-06); the ingress enrolment does not.
 //
 // A fresh list that lacks the node and is at least nodeListRefreshAfter old is read again
 // once, bounded by nodeListRefreshTimeout, before the verdict, so a node that joined since
@@ -57,7 +58,7 @@ const (
 //
 // The residual risk is stated in D-04: a listed node proves the node exists in the swarm, not
 // that the caller runs on it.
-func CheckSwarmNode(ctx context.Context, nodes NodeLists, now func() time.Time, envID, nodeID string) NodeVerdict {
+func CheckSwarmNode(ctx context.Context, nodes NodeIDLists, now func() time.Time, envID, nodeID string) NodeVerdict {
 	if nodes == nil {
 		return NodeNotChecked
 	}
@@ -84,4 +85,86 @@ func CheckSwarmNode(ctx context.Context, nodes NodeLists, now func() time.Time, 
 		}
 	}
 	return NodeNotListed
+}
+
+// HostnameVerdict is what the node list says about the host name an enrolling agent reports for
+// the swarm node it reports.
+type HostnameVerdict int
+
+const (
+	// HostnameNotChecked: no NodeLists provider is set.
+	HostnameNotChecked HostnameVerdict = iota
+	// HostnameUnverified: no fresh list to check against, no node ID was reported, or the list
+	// gives no host name for the node.
+	HostnameUnverified
+	// HostnameMatches: a fresh list gives the node this host name.
+	HostnameMatches
+	// HostnameDiffers: a fresh list gives the node another host name, or does not hold the node,
+	// after at most one read of the list again.
+	HostnameDiffers
+)
+
+// CheckSwarmNodeHostname says whether hostname is the host name the swarm lists for node nodeID
+// of envID (D-06). Both names are compared whole, not as cleanName cuts them for storage, with
+// the surrounding space and one trailing dot trimmed from each (the dot the format rule
+// accepts, so "node1." and "node1" are the same name on either side), and case-insensitively
+// with strings.EqualFold: names that differ in letter case only are equal, any other difference
+// is not. EqualFold uses Unicode simple folding, not ASCII folding only, so a swarm name with
+// the Kelvin sign U+212A equals one with "k"; the reported name has passed the format rule and
+// is ASCII, so only the swarm's side can hold such a character. Pass hostname as the agent
+// reported it, after the format rule (validHostname) has accepted it.
+//
+// A nil nodes is HostnameNotChecked. A caller that reports no node ID, a swarm with no fresh
+// list (none held, the quorum lost, or older than nodeListMaxAge), and a node the list gives no
+// host name, are HostnameUnverified: only the format rule applies. A fresh list that gives the
+// node this name is HostnameMatches.
+//
+// A fresh list that disagrees and is at least nodeListRefreshAfter old is read again once,
+// bounded by nodeListRefreshTimeout, before the verdict, so a host renamed since the last read
+// passes at the agent's retry; a younger list is not read again, which keeps hostname checks
+// from making the managers read their cluster more than once per nodeListRefreshAfter. A list
+// still disagreeing after that is HostnameDiffers.
+//
+// The residual risk is the one D-04 states for the node ID: the name and the node ID are both
+// visible to anyone who can list the swarm's nodes, so a match proves the node exists with that
+// name, not that the caller runs on it.
+func CheckSwarmNodeHostname(ctx context.Context, nodes NodeLists, now func() time.Time, envID, nodeID, hostname string) HostnameVerdict {
+	if nodes == nil {
+		return HostnameNotChecked
+	}
+	if nodeID == "" {
+		return HostnameUnverified
+	}
+	// verdict reads the hostnames held now: done is true when it decides.
+	verdict := func() (v HostnameVerdict, fetchedAt time.Time, done bool) {
+		hosts, at, ok := nodes.SwarmNodeHostnames(envID)
+		if !ok || now().Sub(at) > nodeListMaxAge {
+			return HostnameUnverified, at, true
+		}
+		listed, held := hosts[nodeID]
+		if held && listed == "" {
+			return HostnameUnverified, at, true
+		}
+		if held && strings.EqualFold(comparableHostname(listed), comparableHostname(hostname)) {
+			return HostnameMatches, at, true
+		}
+		return HostnameDiffers, at, false
+	}
+	v, at, done := verdict()
+	if done {
+		return v
+	}
+	if now().Sub(at) >= nodeListRefreshAfter {
+		rctx, cancel := context.WithTimeout(ctx, nodeListRefreshTimeout)
+		nodes.RefreshSwarmNodeIDs(rctx, envID, nodeListRefreshAfter)
+		cancel()
+		v, _, _ = verdict()
+	}
+	return v
+}
+
+// comparableHostname is a host name as CheckSwarmNodeHostname compares it: the surrounding space
+// and one trailing dot trimmed.
+func comparableHostname(name string) string {
+	return strings.TrimSuffix(strings.TrimSpace(name), ".")
 }

@@ -70,7 +70,7 @@ type Service struct {
 	st     *store.Store
 	aud    *audit.Writer
 	now    func() time.Time
-	nodes  agents.NodeLists
+	nodes  agents.NodeIDLists
 	kicker Kicker
 
 	// seen is when each node's last_seen_at was last written, so a heartbeat costs the single writer at most
@@ -93,7 +93,7 @@ func NewService(st *store.Store, w *audit.Writer, now func() time.Time) *Service
 // WithNodeLists tells the service where the node lists of swarm environments are, so an enrolment checks the
 // swarm node a node reports against the list of a manager (envs.Clusters in production). Without one a swarm
 // node cannot be confirmed and is refused node_unverified. Call it before the service is used.
-func (s *Service) WithNodeLists(n agents.NodeLists) *Service {
+func (s *Service) WithNodeLists(n agents.NodeIDLists) *Service {
 	s.nodes = n
 	return s
 }

@@ -214,3 +214,70 @@ func TestFoldNodeListIsNilWithoutClustersAWholeListOrAFreshOne(t *testing.T) {
 		t.Fatalf("a list older than foldNodeListMaxAge: %v, want nil", got)
 	}
 }
+
+// SwarmNodeHostnames is SwarmNodeIDs with each node's host name, under the same believability
+// rule: the agents service compares an enrolling agent's host name with it (D-06).
+func TestSwarmNodeHostnamesFollowsTheNodeListTrustRule(t *testing.T) {
+	// Nothing read, and an environment nobody knows: no list.
+	bare := newSwarmRigBare(t, managerNodes(), nil)
+	if hosts, at, ok := bare.c.SwarmNodeHostnames(bare.env.ID); ok || hosts != nil || !at.IsZero() {
+		t.Fatalf("before any read: %v %v %v, want no list", hosts, at, ok)
+	}
+	if _, _, ok := bare.c.SwarmNodeHostnames("no-such-environment"); ok {
+		t.Error("an unknown environment has host names")
+	}
+
+	extra := dockertest.FakeNode{ID: "node-w1", Hostname: "wrk-1", Role: "worker", EngineVersion: "29.1.0", OS: "linux"}
+	nodes := managerNodes(extra)
+	s := newSwarmRig(t, nodes, nil)
+	ctx := context.Background()
+	if err := s.c.Refresh(ctx, s.env.ID); err != nil {
+		t.Fatal(err)
+	}
+	hosts, at, ok := s.c.SwarmNodeHostnames(s.env.ID)
+	st, _ := s.c.Cached(s.env.ID)
+	want := map[string]string{"node-m1": "mgr-1", "node-m2": "mgr-2", "node-m3": "mgr-3", "node-w1": "wrk-1"}
+	if !ok || !at.Equal(st.FetchedAt) || len(hosts) != len(want) {
+		t.Fatalf("after a read: %v at %v (%v), want %v at %v", hosts, at, ok, want, st.FetchedAt)
+	}
+	for id, host := range want {
+		if hosts[id] != host {
+			t.Errorf("node %s has host name %q, want %q", id, hosts[id], host)
+		}
+	}
+	// It answers for the same nodes as SwarmNodeIDs.
+	if ids, _, _ := s.c.SwarmNodeIDs(s.env.ID); len(ids) != len(hosts) {
+		t.Errorf("%d node IDs but %d host names", len(ids), len(hosts))
+	}
+
+	// The map is the caller's own: changing it does not change what is held.
+	hosts["node-w1"] = "tampered"
+	if again, _, _ := s.c.SwarmNodeHostnames(s.env.ID); again["node-w1"] != "wrk-1" {
+		t.Fatal("changing the returned map changed the held list")
+	}
+
+	// A list that leaves out the manager that answered it is not believed (T-02-68).
+	answerless := []dockertest.FakeNode{{ID: "node-w1", Hostname: "wrk-1", Role: "worker", EngineVersion: "29.1.0", OS: "linux"}}
+	for i, a := range s.m {
+		a.fake.Reconfigure(managerConfig(i+1, answerless, nil))
+	}
+	if err := s.c.Refresh(ctx, s.env.ID); err != nil {
+		t.Fatal(err)
+	}
+	if hosts, _, ok := s.c.SwarmNodeHostnames(s.env.ID); ok || hosts != nil {
+		t.Errorf("a list that leaves out its answerer: %v %v, want no list", hosts, ok)
+	}
+
+	// A lost quorum is no basis either.
+	for i, a := range s.m {
+		cfg := managerConfig(i+1, nodes, nil)
+		cfg.QuorumLost = true
+		a.fake.Reconfigure(cfg)
+	}
+	if err := s.c.Refresh(ctx, s.env.ID); err == nil || ReasonFor(err) != ReasonNoQuorum {
+		t.Fatalf("Refresh = %v, want no_quorum", err)
+	}
+	if hosts, _, ok := s.c.SwarmNodeHostnames(s.env.ID); ok || hosts != nil {
+		t.Errorf("while the quorum is lost: %v %v, want no list", hosts, ok)
+	}
+}

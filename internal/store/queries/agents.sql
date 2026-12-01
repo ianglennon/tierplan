@@ -102,6 +102,20 @@ INSERT INTO agents (id, env_id, name, role, engine_id, swarm_node_id, public_key
                     cert_fingerprint, cert_not_after, agent_version, status, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?);
 
+-- D-08: a swarm agent that has no stored node ID is bound to the one its hello reports, once a
+-- fresh node list holds it. Only an empty column of an active row is filled, so a stored ID is
+-- never overwritten and a second hello changes nothing.
+-- name: BackfillAgentSwarmNodeID :execrows
+UPDATE agents SET swarm_node_id = ? WHERE id = ? AND status = 'active' AND IFNULL(swarm_node_id, '') = '';
+
+-- A re-initialised swarm gives every node a new ID, so adopting its cluster (D-14) clears the
+-- stored node ID of the environment's active swarm agents. Each is bound again by
+-- BackfillAgentSwarmNodeID at a hello a fresh node list confirms (D-08). A revoked row keeps the
+-- ID it had, for its record.
+-- name: UnbindEnvironmentSwarmAgents :execrows
+UPDATE agents SET swarm_node_id = NULL
+WHERE env_id = ? AND status = 'active' AND role IN ('manager', 'worker') AND IFNULL(swarm_node_id, '') != '';
+
 -- The active agents of an environment that run on one host: the same engine ID and
 -- the same swarm node, or none for a standalone host. An enrolment from that host
 -- retires them in the transaction that inserts its own agent, so a host that enrols

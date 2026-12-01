@@ -202,7 +202,6 @@ func (e *swarmEnv) passUntil(what string, cond func() (bool, string)) {
 // update takes it off, the next pass removes the network, and switching ingress off leaves none.
 func TestSelfNetworkOnASwarm(t *testing.T) {
 	e := startSwarmEnv(t, withSwarmSelf)
-	ctx := testsupport.Context(t)
 
 	// The stub, as TierPlan's own swarm service, on the manager.
 	image := traefiktest.SelfStubImage(t)
@@ -235,7 +234,7 @@ func TestSelfNetworkOnASwarm(t *testing.T) {
 	}
 
 	// A plain container is refused the network (T-28-68): only service specs join it.
-	out, err := e.mgr.Sh(ctx, "docker run --rm --network "+ingress.SelfNetworkName+" --entrypoint true "+image+" 2>&1")
+	out, err := e.mgr.Sh(testsupport.Context(t), "docker run --rm --network "+ingress.SelfNetworkName+" --entrypoint true "+image+" 2>&1")
 	if err == nil {
 		t.Fatalf("a plain container joined %s: %s", ingress.SelfNetworkName, out)
 	}
@@ -263,7 +262,7 @@ func TestSelfNetworkOnASwarm(t *testing.T) {
 		return !e.proxyOnSelf(net.ID) && o.KeptInUse && !o.Wanted, fmt.Sprintf("%+v", o)
 	})
 	// Another pass changes nothing: the network is the person's to take out of TierPlan's service.
-	e.deploy.Round(ctx)
+	e.deploy.Round(testsupport.Context(t))
 	if now, ok := selfNetworkOn(t, e.mgr); !ok || now.ID != net.ID {
 		t.Fatalf("%s was removed while TierPlan's service is on it", ingress.SelfNetworkName)
 	}

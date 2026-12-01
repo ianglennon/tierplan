@@ -82,6 +82,42 @@ func TestCollectDescribesAWorkerWithItsNodeIDAndManagersButNoClusterID(t *testin
 	}
 }
 
+// TestCollectReportsTheSwarmStateTheHelloNodeCheckReadsAsItIs pins the swarm states the
+// server's hello node check (D-08a) reads. An engine that answers with no LocalNodeState or
+// "inactive" reports no swarm at all, even when a stale node ID is still in its answer, and
+// the server reads that as the node having left the swarm (review 29 WR-03). The transitional
+// states a restarting engine passes through are reported with their state, which the server
+// skips, so they must never collapse into "no swarm".
+func TestCollectReportsTheSwarmStateTheHelloNodeCheckReadsAsItIs(t *testing.T) {
+	for _, tc := range []struct {
+		name, swarm string
+		wantState   string // "" means no swarm facts
+	}{
+		{"no swarm object", `{}`, ""},
+		{"an empty state", `{"LocalNodeState":""}`, ""},
+		{"an empty state with a stale node ID", `{"LocalNodeState":"","NodeID":"w1n"}`, ""},
+		{"inactive", `{"LocalNodeState":"inactive"}`, ""},
+		{"inactive with a stale node ID", `{"LocalNodeState":"inactive","NodeID":"w1n"}`, ""},
+		{"pending", `{"LocalNodeState":"pending","NodeID":"w1n"}`, "pending"},
+		{"locked", `{"LocalNodeState":"locked"}`, "locked"},
+		{"error", `{"LocalNodeState":"error","NodeID":"w1n"}`, "error"},
+		{"active", `{"LocalNodeState":"active","NodeID":"w1n"}`, "active"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := Collect(context.Background(), engine(t, `{"ID":"E","Name":"w1","Swarm":`+tc.swarm+`}`))
+			if !f.EngineReachable {
+				t.Fatalf("facts = %+v, want the engine reachable", f)
+			}
+			switch {
+			case tc.wantState == "" && f.Swarm != nil:
+				t.Fatalf("swarm facts = %+v, want none", f.Swarm)
+			case tc.wantState != "" && (f.Swarm == nil || f.Swarm.State != tc.wantState):
+				t.Fatalf("swarm facts = %+v, want the state %q", f.Swarm, tc.wantState)
+			}
+		})
+	}
+}
+
 func TestCollectReportsAnEngineThatDoesNotAnswerAsUnreachableWithoutAnError(t *testing.T) {
 	if f := Collect(context.Background(), filepath.Join(t.TempDir(), "none.sock")); f.EngineReachable || f.EngineID != "" {
 		t.Fatalf("facts = %+v, want the engine unreachable", f)

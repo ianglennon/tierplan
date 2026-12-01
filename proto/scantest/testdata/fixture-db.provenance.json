@@ -1,0 +1,25 @@
+{
+  "SourceUpdatedAt": "2026-11-30T18:59:40.775340427Z",
+  "SourceNextUpdate": "2026-12-01T18:59:40.775340166Z",
+  "SchemaVersion": 2,
+  "TrivyVersion": "0.76.2",
+  "TrivyImage": "ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb",
+  "Bucket": "alpine 3.12",
+  "Packages": [
+    "zlib"
+  ],
+  "VulnerabilityIDs": [
+    "CVE-2018-25032",
+    "CVE-2022-37434"
+  ],
+  "MissingVulnRecords": [],
+  "DataSources": [
+    {
+      "ID": "alpine",
+      "Name": "Alpine Secdb",
+      "URL": "https://secdb.alpinelinux.org/"
+    }
+  ],
+  "Generator": "scripts/scan-fixture-db.sh",
+  "RegenerateWhenStale": "the guard in proto/scantest names this command when the DB nears its maximum age or the pinned Trivy's schema version changes"
+}
