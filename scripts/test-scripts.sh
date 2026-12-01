@@ -430,6 +430,33 @@ expect fail "pin-check-no-reference" scripts/ingress-pin-check.sh "${pinfix}"
 expect_out "pin-check-no-reference says so" "PIN CHECK: internal/ingressrender/traefiktest/traefiktest.go holds no Traefik reference"
 expect pass "pin-check-repository" scripts/ingress-pin-check.sh
 
+# --- Scanner pin (D-15, D-15a, D-15b): the compiled-in pin agrees with what is built and tested ---
+sp_dir="${scratch}/scanner-pin"
+mkdir -p "${sp_dir}"
+sp_idx="sha256:$(printf 'a%.0s' $(seq 1 64))"
+sp_amd="sha256:$(printf 'b%.0s' $(seq 1 64))"
+sp_arm="sha256:$(printf 'c%.0s' $(seq 1 64))"
+sp_unpub='{"v":1,"repository":"ghcr.io/ianglennon/tierplan-scanner","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2}'
+sp_pub="$(scripts/scanner-pin-check.sh --emit "${sp_idx}" "${sp_amd}" "${sp_arm}")"
+printf '%s\n' "${sp_unpub}" >"${sp_dir}/unpublished.json"
+expect pass "scanner-pin-unpublished-is-valid" scripts/scanner-pin-check.sh --pin "${sp_dir}/unpublished.json"
+expect fail "scanner-pin-unpublished-is-not-published" scripts/scanner-pin-check.sh --published --pin "${sp_dir}/unpublished.json"
+expect_out "scanner-pin-unpublished-is-not-published says so" "is unpublished"
+printf '%s\n' "${sp_pub}" | sed "s/${sp_idx}/sha256:nothex/" >"${sp_dir}/bad-digest.json"
+expect fail "scanner-pin-bad-digest" scripts/scanner-pin-check.sh --pin "${sp_dir}/bad-digest.json"
+expect_out "scanner-pin-bad-digest names the digest" "is not sha256:<64 hex>"
+printf '%s\n' "${sp_pub}" | jq -c 'del(.configDigests.arm64)' >"${sp_dir}/arm64-missing.json"
+expect fail "scanner-pin-arm64-missing" scripts/scanner-pin-check.sh --pin "${sp_dir}/arm64-missing.json"
+printf '%s\n' "${sp_pub}" | jq -c '.trivyVersion = "0.76.3"' >"${sp_dir}/version.json"
+expect fail "scanner-pin-version-disagrees" scripts/scanner-pin-check.sh --pin "${sp_dir}/version.json"
+expect_out "scanner-pin-version-disagrees says so" "pins Trivy '0.76.3'"
+printf '%s\n' "${sp_pub}" | jq -c '.dbSchema = 3' >"${sp_dir}/schema.json"
+expect fail "scanner-pin-schema-disagrees" scripts/scanner-pin-check.sh --pin "${sp_dir}/schema.json"
+printf '%s\n' "${sp_pub}" >"${sp_dir}/emitted.json"
+expect pass "scanner-pin-emit-roundtrip" scripts/scanner-pin-check.sh --published --pin "${sp_dir}/emitted.json"
+expect fail "scanner-pin-emit-bad-digest" scripts/scanner-pin-check.sh --emit "${sp_idx}" "${sp_amd}" "sha256:short"
+expect pass "scanner-pin-repository" scripts/scanner-pin-check.sh
+
 # --- Ingress dependency gate (D-42): the module imports a short list only ---
 ingress_deps() { printf '%s\n' "$@" | scripts/ingress-deps-check.sh --stdin; }
 expect pass "ingress-deps-allowed" ingress_deps \
