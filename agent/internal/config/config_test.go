@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 // env builds a lookup function from a map.
@@ -617,5 +619,62 @@ func TestLoadRefusesAHostRouteFileThatIsNotAnAbsoluteCleanPath(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "TIERPLAN_AGENT_HOST_ROUTE_FILE") {
 			t.Errorf("%q: error = %v, want one naming the variable", bad, err)
 		}
+	}
+}
+
+// scanEnv is the smallest environment Load accepts, plus extra variables.
+func scanEnv(extra map[string]string) func(string) string {
+	m := map[string]string{"TIERPLAN_AGENT_URL": goodURL, "TIERPLAN_AGENT_JOIN_TOKEN": "tok"}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return env(m)
+}
+
+// The reasons Config.Scan gives are the wire's own strings.
+func TestScanReasonsAreTheWireStrings(t *testing.T) {
+	if ScanReasonHostOff != wire.ScanReasonHostOff || ScanReasonReadOnly != wire.ScanReasonReadOnly {
+		t.Fatalf("ScanReasonHostOff %q, ScanReasonReadOnly %q: want %q and %q", ScanReasonHostOff, ScanReasonReadOnly, wire.ScanReasonHostOff, wire.ScanReasonReadOnly)
+	}
+}
+
+func TestLoadScanMode(t *testing.T) {
+	cases := []struct {
+		name       string
+		extra      map[string]string
+		wantOn     bool
+		wantReason string
+	}{
+		{"unset is on", nil, true, ""},
+		{"off", map[string]string{"TIERPLAN_AGENT_SCAN": "off"}, false, ScanReasonHostOff},
+		{"on", map[string]string{"TIERPLAN_AGENT_SCAN": "on"}, true, ""},
+		{"read-only and unset is off", map[string]string{"TIERPLAN_AGENT_READ_ONLY": "true"}, false, ScanReasonReadOnly},
+		{"read-only and explicit on is on", map[string]string{"TIERPLAN_AGENT_READ_ONLY": "true", "TIERPLAN_AGENT_SCAN": "on"}, true, ""},
+		{"read-only and explicit off says host_off", map[string]string{"TIERPLAN_AGENT_READ_ONLY": "true", "TIERPLAN_AGENT_SCAN": "off"}, false, ScanReasonHostOff},
+		{"surrounding space is trimmed", map[string]string{"TIERPLAN_AGENT_SCAN": " off "}, false, ScanReasonHostOff},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(scanEnv(tc.extra), files(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Scan.On != tc.wantOn || cfg.Scan.Reason != tc.wantReason {
+				t.Fatalf("Scan.On %v Reason %q, want %v and %q", cfg.Scan.On, cfg.Scan.Reason, tc.wantOn, tc.wantReason)
+			}
+			if cfg.Scan.MemoryBytes != 0 || cfg.Scan.NanoCPUs != 0 || cfg.Scan.Concurrency != 0 || cfg.Scan.MaxImageBytes != 0 {
+				t.Fatalf("unset numeric settings must stay zero, got %+v", cfg.Scan)
+			}
+		})
+	}
+
+	// The values are lower case: anything else stops the agent, naming the variable.
+	for _, value := range []string{"yes", "ON ", "1", "true", "On"} {
+		t.Run("refuses "+value, func(t *testing.T) {
+			_, err := Load(scanEnv(map[string]string{"TIERPLAN_AGENT_SCAN": value}), files(nil))
+			if err == nil || !strings.Contains(err.Error(), "TIERPLAN_AGENT_SCAN") {
+				t.Fatalf("error = %v, want one naming TIERPLAN_AGENT_SCAN", err)
+			}
+		})
 	}
 }
