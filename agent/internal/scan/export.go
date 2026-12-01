@@ -84,8 +84,13 @@ func parsePlatform(s string) *ocispec.Platform {
 // Two layouts exist: the classic "<hex>.json" and the containerd image store's
 // OCI layout "blobs/sha256/<hex>" (SC3).
 func configDigestOf(path string) (string, error) {
-	hex := strings.TrimPrefix(path, "blobs/sha256/")
-	hex = strings.TrimSuffix(hex, ".json")
+	var hex string
+	switch {
+	case strings.HasPrefix(path, "blobs/sha256/"):
+		hex = strings.TrimPrefix(path, "blobs/sha256/")
+	case strings.HasSuffix(path, ".json"):
+		hex = strings.TrimSuffix(path, ".json")
+	}
 	if len(hex) != 64 || strings.Trim(hex, "0123456789abcdef") != "" {
 		return "", fmt.Errorf("the image config path %q is not a sha256 digest", path)
 	}
