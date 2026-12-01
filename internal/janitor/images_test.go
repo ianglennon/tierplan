@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // What the janitor makes of an image (plan 11-10, JAN-05, D-07, RESEARCH F7 and Pitfall 1). Every
@@ -348,4 +350,46 @@ func TestIsDangling(t *testing.T) {
 			t.Errorf("IsDangling(%q, %q) = %v, want %v", c.tags, c.digests, got, c.want)
 		}
 	}
+}
+
+// TestScannerImageIsKept pins D-20 (SCAN-02): the scanner image carries the labels from its image config, so
+// when it is dangling it is protected with kept_label; a scanner image pulled by digest is never listed at
+// all (rule 1, it is not dangling). The unlabelled control is removable under the same input, so the test
+// fails if the kept-label rule stops protecting it.
+func TestScannerImageIsKept(t *testing.T) {
+	t.Parallel()
+	const digestOnly = "tierplan-scanner@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	scannerLabels := func() map[string]string {
+		return map[string]string{scanwire.RoleLabel: scanwire.RoleScanner, scanwire.KeepLabel: "true"}
+	}
+	t.Run("dangling and labelled: protected kept_label", func(t *testing.T) {
+		t.Parallel()
+		img := bareImage("5c", 30*24*time.Hour)
+		img.Labels = scannerLabels()
+		item, listed := ClassifyImage(img, false, false, true, DefaultPolicy(), t0)
+		if !listed || item.Class != ClassProtected || item.Reason.Code != ReasonKeptLabel {
+			t.Fatalf("item = %+v listed = %v, want protected kept_label", item, listed)
+		}
+	})
+	t.Run("pulled by digest: never listed", func(t *testing.T) {
+		t.Parallel()
+		img := bareImage("5d", 30*24*time.Hour)
+		img.Labels = scannerLabels()
+		img.RepoTags, img.RepoDigests = []string{"<none>:<none>"}, []string{digestOnly}
+		if item, listed := ClassifyImage(img, false, false, true, DefaultPolicy(), t0); listed {
+			t.Fatalf("item = %+v, want a digest-pulled scanner image left out of the plan", item)
+		}
+		img.RepoTags, img.RepoDigests = []string{"tierplan-scanner:1"}, nil
+		if item, listed := ClassifyImage(img, false, false, true, DefaultPolicy(), t0); listed {
+			t.Fatalf("item = %+v, want a tagged scanner image left out of the plan", item)
+		}
+	})
+	t.Run("control: a dangling unlabelled image of the same age is removable", func(t *testing.T) {
+		t.Parallel()
+		img := bareImage("5e", 30*24*time.Hour)
+		item, listed := ClassifyImage(img, false, false, true, DefaultPolicy(), t0)
+		if !listed || item.Class != ClassRemovable || item.Reason.Code != ReasonDanglingImage {
+			t.Fatalf("item = %+v listed = %v, want removable dangling_image", item, listed)
+		}
+	})
 }
