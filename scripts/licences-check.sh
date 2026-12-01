@@ -59,6 +59,25 @@ for arch in amd64 arm64; do
     | node ../scripts/licence-check.mjs --format go-csv)
 done
 
+# The scanner wrapper is a fourth module and ships as the entrypoint of the scanner image.
+# Today it is standard library plus the shared proto module (depguard keeps it that way),
+# which leaves go-licenses nothing to report, and licence-check.mjs rightly refuses an
+# empty report. So the report runs only when a third-party package has crept in; when none
+# has, the script says so and moves on.
+for arch in amd64 arm64; do
+  echo "licences: scanner go linux/${arch}"
+  third_party="$(cd scanner && CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+    go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./cmd/tierplan-scanner \
+    | grep -v '^github.com/ianglennon/tierplan' || true)"
+  if [ -z "${third_party}" ]; then
+    echo "licences: scanner has no third-party packages (standard library and TierPlan modules only)"
+    continue
+  fi
+  (cd scanner && CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+    "${TOOLS}/go-licenses" report ./cmd/tierplan-scanner --ignore github.com/ianglennon/tierplan \
+    | node ../scripts/licence-check.mjs --format go-csv)
+done
+
 # Traefik, from the tag held by the pinned image reference. The pin is read, never
 # copied here, from the Dockerfile that ships it; scripts/ingress-pin-check.sh
 # has first checked that the test harness pins the same reference (D-08) and that

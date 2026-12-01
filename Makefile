@@ -3,10 +3,11 @@
 
 PKG := github.com/ianglennon/tierplan/internal/buildinfo
 
-# The four Go modules: the server (the root), the agent, the ingress supervisor
-# and the shared wire protocol they import. Every Go gate (test, lint, tidy-check) loops over
-# them, so a new module is covered the day it is added to this list.
-GO_MODULES := . agent proto ingress
+# The five Go modules: the server (the root), the agent, the ingress supervisor,
+# the shared wire protocol they import and the scanner wrapper (Phase 30). Every Go gate
+# (test, lint, tidy-check) loops over them, so a new module is covered the day it is added
+# to this list.
+GO_MODULES := . agent proto ingress scanner
 
 # Set VERSION (and optionally COMMIT) for a release build, for example
 #   make build VERSION=v0.1.0
@@ -175,7 +176,7 @@ test-recheck:
 # line, so the step cannot pass with the network silently present. TEST_BUDGET is the
 # step's one budget (the offline CI job allows 20 minutes); each binary gets at most 5
 # minutes of it.
-OFFLINE_PKGS := proto:./scantest agent:./internal/scan
+OFFLINE_PKGS := proto:./scantest agent:./internal/scan scanner:./internal/wrap
 OFFLINE_IMAGE := tierplan-empty:offline
 test-offline:
 	@TEST_BUDGET=10m; rc=0; \

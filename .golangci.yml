@@ -88,6 +88,22 @@ linters:
           deny:
             - pkg: github.com/moby/moby/client
               desc: "the agent reaches the engine only through its allowlisting proxy (D-27); only agent/internal/selfmaint (self-maintenance, plan 27) may hold a Docker client, and agent/internal/scan holds its own for the scanner's lifecycle, image export and exec (D-10: the scan worker never uses the proxy route table)"
+        # The scanner wrapper runs in a container with no network and no socket (D-14):
+        # standard library plus proto/scanwire only. Its tests are held to the same rule,
+        # and the offline probe reads /sys/class/net and uses a raw socket instead of net.
+        scanner-stdlib-only:
+          list-mode: lax
+          files:
+            - "**/scanner/**"
+          deny:
+            - pkg: net
+              desc: the scanner wrapper runs inside a container with no network and no socket; it is standard library plus proto/scanwire only (D-14)
+            - pkg: net/http
+              desc: the scanner wrapper runs inside a container with no network and no socket; it is standard library plus proto/scanwire only (D-14)
+            - pkg: github.com/moby/moby
+              desc: the scanner wrapper runs inside a container with no network and no socket; it is standard library plus proto/scanwire only (D-14)
+            - pkg: github.com/docker
+              desc: the scanner wrapper runs inside a container with no network and no socket; it is standard library plus proto/scanwire only (D-14)
         # The shared test helpers (waits, quarantine) must not be linked into a
         # shipped binary: only test files, the test helper packages and the
         # package itself may import them.
