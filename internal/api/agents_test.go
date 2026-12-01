@@ -751,6 +751,7 @@ func TestAnAgentOfTheAdoptedClusterIsAcceptedOnItsNextHello(t *testing.T) {
 
 	reinit := swarmNode("alpha", true)
 	reinit.Swarm.ClusterID = "cluster-2"
+	reinit.Swarm.NodeID = "node-alpha-2" // a re-initialised swarm gives every node a new ID
 	if c := f.srv.Dial(t, tunneltest.Agent{Identity: &first.conn.Identity, Facts: reinit}); c.Refuse == nil || c.Refuse.Code != wire.ReasonClusterChanged {
 		t.Fatalf("hello after the swarm was re-initialised: %+v (err %v), want cluster_changed", c.Refuse, c.Err)
 	}

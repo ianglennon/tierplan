@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -207,6 +208,78 @@ func TestHelloBackfillsAnEmptyNodeIDOnAListedNode(t *testing.T) {
 	_, err := r.helloWith(m, swarmFacts("active", "n2"))
 	if re := refusal(t, err); re.Code != wire.ReasonRevoked {
 		t.Fatalf("a hello of another node after the backfill: %+v, want revoked", re)
+	}
+	if a := r.agentRow(t, m.id); a.reason != "node_changed" {
+		t.Fatalf("row = %+v, want node_changed", a)
+	}
+}
+
+func TestAdoptingAClusterUnbindsTheEnvironmentsSwarmAgentsAndTheirNextHelloRebindsThem(t *testing.T) {
+	r := newRig(t)
+	c := r.create(t, "prod")
+	m := r.enrolFacts(t, c, manager("ENG:M1", "n1", "CL1", "mgr-1"))
+	w := r.enrolFacts(t, c, worker("ENG:W1", "n2", "wrk-1"))
+	g := r.enrolFacts(t, c, worker("ENG:W3", "n3", "wrk-3"))
+	if _, err := r.st.Write.Exec(`UPDATE agents SET status = 'revoked', revoke_reason = 'admin' WHERE id = ?`, g.id); err != nil {
+		t.Fatal(err)
+	}
+	other := r.create(t, "other")
+	o := r.enrolFacts(t, other, manager("ENG:M9", "n9", "CL9", "mgr-9"))
+
+	// The swarm was re-initialised: the manager reports a new cluster and is refused until an admin adopts it.
+	_, err := r.helloWith(m, manager("ENG:M1", "n1b", "CL2", "mgr-1"))
+	if re := refusal(t, err); re.Code != wire.ReasonClusterChanged {
+		t.Fatalf("refusal = %+v, want cluster_changed", re)
+	}
+	if a := r.agentRow(t, m.id); a.status != "active" || storedNodeID(t, r, m.id) != "n1" {
+		t.Fatalf("row = %+v node %q, want it active and still on n1", a, storedNodeID(t, r, m.id))
+	}
+	if s := r.state(t, c.EnvID); s.pending != "CL2" {
+		t.Fatalf("pending cluster = %q, want CL2", s.pending)
+	}
+
+	if _, err := r.svc.AdoptCluster(r.ctx, ops, c.EnvID, "", ""); err != nil {
+		t.Fatalf("AdoptCluster: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+		want string
+	}{
+		{"manager", m.id, ""}, {"worker", w.id, ""},
+		{"a revoked row keeps its ID", g.id, "n3"}, {"another environment's row", o.id, "n9"},
+	} {
+		if got := storedNodeID(t, r, tc.id); got != tc.want {
+			t.Errorf("%s: stored node = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	rows := auditRows(t, r.st, "environment.cluster_adopted")
+	if len(rows) != 1 || !strings.Contains(rows[0], `"agents_unbound":"2"`) {
+		t.Fatalf("environment.cluster_adopted = %v, want one with agents_unbound 2", rows)
+	}
+
+	// The first hellos with the new node IDs are welcomed and bind them.
+	listing(r, c.EnvID, "n1b", "n2b")
+	if _, err := r.helloWith(m, manager("ENG:M1", "n1b", "CL2", "mgr-1")); err != nil {
+		t.Fatalf("manager hello after the adopt: %v", err)
+	}
+	if got := storedNodeID(t, r, m.id); got != "n1b" {
+		t.Fatalf("manager stored node = %q, want n1b", got)
+	}
+	if a := r.agentRow(t, m.id); a.status != "active" || len(nodeChangedEntries(t, r, m.id)) != 0 {
+		t.Fatalf("row = %+v, want it active with no node_changed entry", a)
+	}
+	if _, err := r.helloWith(w, worker("ENG:W1", "n2b", "wrk-1")); err != nil {
+		t.Fatalf("worker hello after the adopt: %v", err)
+	}
+	if got := storedNodeID(t, r, w.id); got != "n2b" {
+		t.Fatalf("worker stored node = %q, want n2b", got)
+	}
+
+	// From then on another node is revoked again.
+	_, err = r.helloWith(m, manager("ENG:M1", "n7", "CL2", "mgr-1"))
+	if re := refusal(t, err); re.Code != wire.ReasonRevoked {
+		t.Fatalf("refusal = %+v, want revoked", re)
 	}
 	if a := r.agentRow(t, m.id); a.reason != "node_changed" {
 		t.Fatalf("row = %+v, want node_changed", a)
