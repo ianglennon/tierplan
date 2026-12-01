@@ -1276,6 +1276,46 @@ chmod +x "${kasmoke}/docker"
 expect fail "keepalived-smoke-fake-docker" env PATH="${kasmoke}:${PATH}" scripts/keepalived-image-smoke.sh
 expect_out "keepalived-smoke-version-survives-long-output" "PASS: keepalived reports v2.4.3"
 
+# --- Scanner source (D-14, SC5): the Trivy checksums file's signature and the tarball hashes ---
+# The fixtures are the real Trivy and Grype release checksums files, their sigstore bundles and the public sigstore
+# trusted root, so --verify-only checks a genuine signature with no network. The Grype pair is the "signed by another
+# identity" case: a valid signature, but not by the pinned Trivy release workflow.
+if command -v cosign >/dev/null 2>&1; then
+  ss_fix="${ROOT}/scripts/testdata/scanner-source"
+  ss_run() { env SCANNER_SOURCE_TRUSTED_ROOT="${ss_fix}/trusted_root.json" scripts/scanner-source.sh --verify-only "$1"; }
+  ss_dir() {
+    local d
+    d="$(mktemp -d "${scratch}/scanner-source.XXXXXX")"
+    cp "${ss_fix}/trivy_0.76.2_checksums.txt" "${ss_fix}/trivy_0.76.2_checksums.txt.sigstore.json" "${d}/"
+    echo "${d}"
+  }
+
+  ss_ok="$(ss_dir)"
+  expect pass "scanner-source-accepts-the-pinned-release" ss_run "${ss_ok}"
+
+  ss_sha="$(ss_dir)"
+  head -c 16 /dev/zero >"${ss_sha}/trivy_0.76.2_Linux-64bit.tar.gz"
+  expect fail "scanner-source-wrong-sha256" ss_run "${ss_sha}"
+  expect_out "scanner-source-wrong-sha256 names both" "has sha256"
+  expect fail "scanner-source-wrong-sha256-file-removed" test -e "${ss_sha}/trivy_0.76.2_Linux-64bit.tar.gz"
+
+  ss_id="$(ss_dir)"
+  cp "${ss_fix}/grype_0.122.1_checksums.txt" "${ss_id}/trivy_0.76.2_checksums.txt"
+  cp "${ss_fix}/grype_0.122.1_checksums.txt.sigstore.json" "${ss_id}/trivy_0.76.2_checksums.txt.sigstore.json"
+  expect fail "scanner-source-wrong-identity" ss_run "${ss_id}"
+  expect_out "scanner-source-wrong-identity says so" "is not signed by"
+
+  ss_tamper="$(ss_dir)"
+  # One byte of the signed list changes: the first character of the first hash.
+  first="$(head -c 1 "${ss_tamper}/trivy_0.76.2_checksums.txt")"
+  if [ "${first}" = "0" ]; then swap="1"; else swap="0"; fi
+  { printf '%s' "${swap}"; tail -c +2 "${ss_fix}/trivy_0.76.2_checksums.txt"; } >"${ss_tamper}/trivy_0.76.2_checksums.txt"
+  expect fail "scanner-source-tampered-checksums" ss_run "${ss_tamper}"
+  expect_out "scanner-source-tampered-checksums says so" "is not signed by"
+else
+  echo "test-scripts: cosign is not on PATH; skipping the scanner-source cases"
+fi
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1
