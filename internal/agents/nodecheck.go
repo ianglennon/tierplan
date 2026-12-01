@@ -105,9 +105,10 @@ const (
 )
 
 // CheckSwarmNodeHostname says whether hostname is the host name the swarm lists for node nodeID
-// of envID (D-06). Both names are compared as cleanName leaves them, ASCII case-insensitively
-// (strings.EqualFold): names that differ in letter case only are equal, any other difference is
-// not. Pass hostname already cleaned.
+// of envID (D-06). Both names are compared whole, with only the surrounding space trimmed, and
+// not as cleanName cuts them for storage, ASCII case-insensitively (strings.EqualFold): names
+// that differ in letter case only are equal, any other difference is not. Pass hostname as the
+// agent reported it, after the format rule (validHostname) has accepted it.
 //
 // A nil nodes is HostnameNotChecked. A caller that reports no node ID, a swarm with no fresh
 // list (none held, the quorum lost, or older than nodeListMaxAge), and a node the list gives no
@@ -140,7 +141,7 @@ func CheckSwarmNodeHostname(ctx context.Context, nodes NodeLists, now func() tim
 		if held && listed == "" {
 			return HostnameUnverified, at, true
 		}
-		if held && strings.EqualFold(cleanName(listed), hostname) {
+		if held && strings.EqualFold(strings.TrimSpace(listed), strings.TrimSpace(hostname)) {
 			return HostnameMatches, at, true
 		}
 		return HostnameDiffers, at, false

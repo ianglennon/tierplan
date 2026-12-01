@@ -77,7 +77,15 @@ func TestEnrolRefusesAnInvalidHostname(t *testing.T) {
 		{"dev (abc1234)", wire.RefuseRateLimited, 15 * time.Second},
 		{"", wire.RefuseRateLimited, 15 * time.Second},
 	}
-	bad := []string{"", "   ", "wrk_1", "wrk 1", "héte", "-wrk", strings.Repeat("a", 64)}
+	bad := []string{
+		"", "   ", "wrk_1", "wrk 1", "héte", "-wrk", strings.Repeat("a", 64),
+		// The rule sees the name as reported, not as cleanName stores it (review WR-02): a bad
+		// character past the 64th, which the cut would drop, a control character, which
+		// cleaning would delete, and a name over 253 bytes whose first 64 make a valid name.
+		strings.Repeat("a", 30) + "." + strings.Repeat("b", 40) + "_x",
+		"wr\nk-1",
+		strings.Repeat(strings.Repeat("a", 63)+".", 4),
+	}
 
 	for _, kind := range []string{"standalone", "swarm"} {
 		for _, host := range bad {
@@ -123,7 +131,11 @@ func TestEnrolRefusesAnInvalidHostname(t *testing.T) {
 }
 
 func TestEnrolAcceptsAValidHostname(t *testing.T) {
-	for _, host := range []string{"node-1", "Host-1", "host.example.org", "host.example.org.", strings.Repeat("a", 63)} {
+	// A valid name longer than the 64 characters stored is accepted and stored cut (review
+	// WR-02), including one whose 64th character is a hyphen, which would not be valid cut.
+	long := strings.Repeat("a", 40) + "." + strings.Repeat("b", 40) + ".example.org"
+	cutAtHyphen := strings.Repeat("a", 30) + "." + strings.Repeat("b", 32) + "-c.example.org"
+	for _, host := range []string{"node-1", "Host-1", "host.example.org", "host.example.org.", strings.Repeat("a", 63), long, cutAtHyphen} {
 		t.Run(host, func(t *testing.T) {
 			r := newRig(t)
 			c := r.create(t, "Edge")
@@ -133,6 +145,13 @@ func TestEnrolAcceptsAValidHostname(t *testing.T) {
 			}
 			if res.AgentID == "" {
 				t.Fatal("no agent id")
+			}
+			var stored string
+			if err := r.st.Read.QueryRow(`SELECT name FROM agents WHERE id = ?`, res.AgentID).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if want := host[:min(len(host), 64)]; stored != want {
+				t.Errorf("stored host name = %q, want %q", stored, want)
 			}
 		})
 	}

@@ -622,10 +622,14 @@ func (s *Service) Enrol(ctx context.Context, req tunnel.EnrolRequest) (tunnel.En
 		return tunnel.EnrolResult{}, s.identityRefused(ctx, envID, dec, err)
 	}
 	// The host name an agent reports is untrusted input. In every environment it must be a valid
-	// DNS host name once cleaned (D-06); a name that is not is refused before anything is
-	// written, hostname_mismatch for an agent that knows the code and rate_limited for one that
-	// does not (D-07, D-07a).
-	if !validHostname(cleanName(req.Facts.Hostname)) {
+	// DNS host name as reported, with only the surrounding space trimmed (D-06): the rule sees the
+	// whole name, before cleanName cuts it to the stored length or drops control characters, so a
+	// bad character past the cut, a control character, or a name over 253 bytes is refused, and a
+	// valid name longer than the stored length is accepted and stored cut. A name that is not
+	// valid is refused before anything is written, hostname_mismatch for an agent that knows the
+	// code and rate_limited for one that does not (D-07, D-07a).
+	reportedHost := strings.TrimSpace(req.Facts.Hostname)
+	if !validHostname(reportedHost) {
 		return tunnel.EnrolResult{}, hostnameMismatchRefusal(req.AgentVersion, auditHostnameInvalid)
 	}
 	// The node an agent reports is a claim of a join-token holder. A fresh node list that lacks
@@ -638,7 +642,7 @@ func (s *Service) Enrol(ctx context.Context, req tunnel.EnrolRequest) (tunnel.En
 	// On a swarm whose list holds the node, the host name must be the one the swarm lists for it
 	// (D-06). With no fresh list only the format rule above applied, and a name several agents
 	// share is allowed.
-	if verdict == nodeListed && CheckSwarmNodeHostname(ctx, s.nodes, s.now, envID, req.Facts.Swarm.NodeID, cleanName(req.Facts.Hostname)) == HostnameDiffers {
+	if verdict == nodeListed && CheckSwarmNodeHostname(ctx, s.nodes, s.now, envID, req.Facts.Swarm.NodeID, reportedHost) == HostnameDiffers {
 		return tunnel.EnrolResult{}, hostnameMismatchRefusal(req.AgentVersion, auditHostnameNotNode)
 	}
 	if err := tunnel.CheckClock(req.ClockOffset); err != nil {
