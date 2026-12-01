@@ -6936,6 +6936,16 @@ export interface components {
              * @enum {string}
              */
             role: "leader" | "manager" | "worker" | "standalone" | "local";
+            /**
+             * @description Why the agent is off, disabled by its host or unavailable for scanning, when it gave a reason this server knows. read_only: the host owner set the agent read-only. host_off: the host owner turned scanning off. host_too_small: the host has less than 1 GiB of memory. scanner_unpublished: this release of the agent has no published scanner image yet. scanner_unavailable: the scanner image is not on the host and could not be pulled. engine_unreachable: the agent could not reach its Docker engine. Absent while the agent is not connected
+             * @enum {string}
+             */
+            scanReason?: "read_only" | "host_off" | "host_too_small" | "scanner_unpublished" | "scanner_unavailable" | "engine_unreachable";
+            /**
+             * @description What the connected agent said about vulnerability scanning in its hello. agent_too_old: the agent is older than scanning and needs an update; it is never read as clean or as not scanned yet. off: scanning was turned off and the agent holds no scanner. disabled_by_host: the host owner turned scanning off (TIERPLAN_AGENT_SCAN=off or read-only). unavailable: the agent cannot scan now; scanReason says why. idle and running: it can scan. Absent while the agent is not connected
+             * @enum {string}
+             */
+            scanState?: "agent_too_old" | "off" | "disabled_by_host" | "unavailable" | "idle" | "running";
             /** @description The host owner allowed the agent to update itself. Reported only while it is connected */
             selfUpdate: boolean;
             /** @description True for an agent that runs on the node of this TierPlan host after the host was folded into the swarm: TierPlan reaches that node through the Docker socket and does not use this agent, which keeps running as a standby (D-10) */

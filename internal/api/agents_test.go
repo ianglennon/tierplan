@@ -1285,3 +1285,71 @@ func TestTokenRotateStatesHowAgentsTrustTheServer(t *testing.T) {
 		})
 	}
 }
+
+// scanFacts is the scan block of a hello: the agent can say what it likes, and the
+// server decides what to show of it.
+func scanFacts(state, reason string) *wire.ScanFacts {
+	return &wire.ScanFacts{V: wire.ScanProtoVersion, Scanner: "trivy", ScannerVersion: "0.76.2", DB: wire.ScanDBUnknown, State: state, Reason: reason}
+}
+
+// TestAgentListReportsScanState is SC5 and D-19: the typed agent list shows an agent
+// that sent no scan facts as too old to scan, the others by what they reported, and
+// nothing at all for an agent that is not connected.
+func TestAgentListReportsScanState(t *testing.T) {
+	t.Parallel()
+	f := newAgentFix(t)
+	env := f.srv.NewEnvironment(t, "Swarm")
+	withScan := func(name string, sc *wire.ScanFacts) *wire.Facts {
+		facts := swarmNode(name, false)
+		facts.Scan = sc
+		return facts
+	}
+	old := f.connect(t, env, dockertest.FakeConfig{Hostname: "old", SwarmState: "active"}, withScan("old", nil))
+	idle := f.connect(t, env, dockertest.FakeConfig{Hostname: "idle", SwarmState: "active"}, withScan("idle", scanFacts(wire.ScanStateIdle, "")))
+	small := f.connect(t, env, dockertest.FakeConfig{Hostname: "small", SwarmState: "active"}, withScan("small", scanFacts(wire.ScanStateUnavailable, wire.ScanReasonHostTooSmall)))
+	gone := f.connect(t, env, dockertest.FakeConfig{Hostname: "gone", SwarmState: "active"}, withScan("gone", scanFacts(wire.ScanStateIdle, "")))
+	f.srv.Events.WaitLen(t, 4)
+	_ = gone.conn.WS.CloseNow()
+	f.srv.Events.WaitLen(t, 5)
+
+	rec := f.req(t, http.MethodGet, "/api/env/"+env.ID+"/agents", "")
+	if rec.code != http.StatusOK {
+		t.Fatalf("list agents: %d %s", rec.code, rec.body)
+	}
+	var raw struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.body, &raw); err != nil {
+		t.Fatalf("decode %s: %v", rec.body, err)
+	}
+	byID := map[string]map[string]any{}
+	for _, it := range raw.Items {
+		id, _ := it["id"].(string)
+		byID[id] = it
+	}
+	for _, c := range []struct {
+		name         string
+		id           string
+		state        string
+		reason       string
+		hasStateKeys bool
+	}{
+		{"old", old.id, "agent_too_old", "", true},
+		{"idle", idle.id, "idle", "", true},
+		{"small", small.id, "unavailable", "host_too_small", true},
+		{"gone", gone.id, "", "", false},
+	} {
+		it, ok := byID[c.id]
+		if !ok {
+			t.Fatalf("%s is not in the list: %s", c.name, rec.body)
+		}
+		state, hasState := it["scanState"]
+		reason, hasReason := it["scanReason"]
+		if hasState != c.hasStateKeys || (hasState && state != c.state) {
+			t.Errorf("%s scanState = %v (present %v), want %q (present %v)", c.name, state, hasState, c.state, c.hasStateKeys)
+		}
+		if hasReason != (c.reason != "") || (hasReason && reason != c.reason) {
+			t.Errorf("%s scanReason = %v (present %v), want %q", c.name, reason, hasReason, c.reason)
+		}
+	}
+}

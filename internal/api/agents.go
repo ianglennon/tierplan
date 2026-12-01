@@ -200,6 +200,8 @@ type AgentBody struct {
 	ReadOnly            bool            `json:"readOnly" doc:"The host owner set the agent to read-only. Reported only while it is connected"`
 	SelfUpdate          bool            `json:"selfUpdate" doc:"The host owner allowed the agent to update itself. Reported only while it is connected"`
 	LastDenial          *DenialBody     `json:"lastDenial,omitempty" doc:"The last request the agent refused by its own policy, while it is connected. Absent if it has refused none"`
+	ScanState           string          `json:"scanState,omitempty" enum:"agent_too_old,off,disabled_by_host,unavailable,idle,running" doc:"What the connected agent said about vulnerability scanning in its hello. agent_too_old: the agent is older than scanning and needs an update; it is never read as clean or as not scanned yet. off: scanning was turned off and the agent holds no scanner. disabled_by_host: the host owner turned scanning off (TIERPLAN_AGENT_SCAN=off or read-only). unavailable: the agent cannot scan now; scanReason says why. idle and running: it can scan. Absent while the agent is not connected"`
+	ScanReason          string          `json:"scanReason,omitempty" enum:"read_only,host_off,host_too_small,scanner_unpublished,scanner_unavailable,engine_unreachable" doc:"Why the agent is off, disabled by its host or unavailable for scanning, when it gave a reason this server knows. read_only: the host owner set the agent read-only. host_off: the host owner turned scanning off. host_too_small: the host has less than 1 GiB of memory. scanner_unpublished: this release of the agent has no published scanner image yet. scanner_unavailable: the scanner image is not on the host and could not be pulled. engine_unreachable: the agent could not reach its Docker engine. Absent while the agent is not connected"`
 	UpdateState         UpdateStateBody `json:"updateState" doc:"How the agent's update is going. Held in memory, so it is idle again after the server restarts"`
 	UpdateAvailable     bool            `json:"updateAvailable" doc:"True for an agent that is not revoked and runs an older release than this server, so an update would bring it up to date. Never true for a development build on either side, which cannot be compared"`
 	ManualUpdateCommand string          `json:"manualUpdateCommand,omitempty" doc:"The one-line command that updates this agent by hand, present when the agent is behind and TierPlan cannot update it: it is outside the server's version window, it is too old to update itself, or its host owner turned self-update off"`
@@ -252,6 +254,11 @@ func agentBodies(nodes []agents.Node, live AgentSessions, envID, leaderID string
 				lastSeen = v.LastSeen
 			}
 			b.Connected = v.Connected && n.Status == "active"
+			// Known only while connected, like ReadOnly: an agent with no scan facts
+			// reads agent_too_old, never as clean or as not scanned yet.
+			if b.Connected {
+				b.ScanState, b.ScanReason = v.Scan, v.ScanReason
+			}
 		}
 		if b.Connected && live != nil {
 			if s := live.Session(n.ID); s != nil {
