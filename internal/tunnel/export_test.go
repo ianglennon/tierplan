@@ -30,3 +30,10 @@ func ClassifyStreamRequest(p []byte) (kind string, ok bool) {
 
 // DialHostOf exposes dialHost to the black-box tests.
 func DialHostOf(aud string) string { return dialHost(aud) }
+
+// SetScanIdleGap sets how long a scan stream may stay silent on sessions this hub
+// accepts from now on, so a test need not wait the shipped minute.
+func (h *Hub) SetScanIdleGap(d time.Duration) *Hub {
+	h.scanIdleGap = d
+	return h
+}

@@ -42,6 +42,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/vault"
 	"github.com/ianglennon/tierplan/proto/authn"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -396,6 +397,10 @@ type Agent struct {
 	HostNet string
 	// HostRoutes are the routes AnswerHostNet writes on a host-net stream.
 	HostRoutes []wire.HostRoute
+	// Scan is the scan fact reported in the handshake. It overrides Facts.Scan when
+	// set; nil leaves an agent that reports no scan capability, as one older than
+	// Phase 30 does.
+	Scan *wire.ScanFacts
 	// LongLived keeps the connection open until the test ends. By default the connection lives for the minute a
 	// handshake is given, which is all a test of the tunnel itself needs; a test that holds an agent for a whole
 	// swarm operation sets it.
@@ -422,6 +427,9 @@ type Conn struct {
 	// HostNetStreams counts the streams among them that began with
 	// wire.StreamKindHostNet.
 	HostNetStreams atomic.Int32
+	// ScanStreams counts the streams among them that began with
+	// wire.StreamKindScan.
+	ScanStreams atomic.Int32
 
 	ctx        context.Context
 	hostRoutes []wire.HostRoute
@@ -542,6 +550,10 @@ func (p *Pending) Finish() *Conn {
 	if a.HostNet != "" {
 		facts.HostNet = a.HostNet
 	}
+	if a.Scan != nil {
+		sc := *a.Scan
+		facts.Scan = &sc
+	}
 
 	nonce := make([]byte, 32)
 	_, _ = rand.Read(nonce)
@@ -640,6 +652,10 @@ func cloneFacts(f wire.Facts) wire.Facts {
 		sw := *f.Swarm
 		sw.ManagerIDs = slices.Clone(sw.ManagerIDs)
 		f.Swarm = &sw
+	}
+	if f.Scan != nil {
+		sc := *f.Scan
+		f.Scan = &sc
 	}
 	return f
 }
@@ -751,6 +767,97 @@ func (c *Conn) AnswerHostNet(t testing.TB) {
 			}()
 		}
 	}()
+}
+
+// RawFrame is a value AnswerScan writes to the stream as it is, with no length
+// header added, so a test can send the agent's side of a hostile frame.
+type RawFrame []byte
+
+// Wait is a value AnswerScan blocks on, in the position it is returned, until the
+// channel is closed or the connection ends. It keeps a stream open and silent so a
+// test can end a wait by deadline or by cancel.
+type Wait <-chan struct{}
+
+// AnswerScan serves the streams the hub opens on this connection like an agent that
+// scans. A stream that begins with wire.StreamKindScan is read for one frame. A
+// scan_request is handed to onRequest, and each value it returns is written in
+// order: a RawFrame as it is, a Wait by blocking, anything else with
+// scanwire.WriteFrame; then the stream is closed. A scan_off is handed to onOff and
+// its result written (its type and ID filled in when empty). A stream of any other
+// kind is closed with nothing written, as a real agent does. Streams and ScanStreams
+// count what arrived. A nil handler answers nothing and closes the stream. It runs
+// until the connection ends.
+func (c *Conn) AnswerScan(t testing.TB, onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult) {
+	t.Helper()
+	if c.Mux == nil {
+		t.Fatal("tunneltest: no multiplexer on this connection")
+	}
+	go func() {
+		for {
+			st, err := c.Mux.Accept()
+			if err != nil {
+				return
+			}
+			c.Streams.Add(1)
+			go c.serveScan(st, onRequest, onOff)
+		}
+	}()
+}
+
+// serveScan answers one stream of AnswerScan.
+func (c *Conn) serveScan(st net.Conn, onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult) {
+	defer func() { _ = st.Close() }()
+	var kind [1]byte
+	if _, err := io.ReadFull(st, kind[:]); err != nil || kind[0] != wire.StreamKindScan {
+		return
+	}
+	c.ScanStreams.Add(1)
+	body, err := scanwire.ReadFrame(st, scanwire.MaxRequestFrameBytes)
+	if err != nil {
+		return
+	}
+	typ, err := scanwire.Peek(body)
+	if err != nil {
+		return
+	}
+	switch typ {
+	case scanwire.TypeScanRequest:
+		var req scanwire.ScanRequest
+		if onRequest == nil || json.Unmarshal(body, &req) != nil {
+			return
+		}
+		for _, f := range onRequest(req) {
+			switch v := f.(type) {
+			case RawFrame:
+				if _, err := st.Write(v); err != nil {
+					return
+				}
+			case Wait:
+				select {
+				case <-v:
+				case <-c.ctx.Done():
+					return
+				}
+			default:
+				if err := scanwire.WriteFrame(st, v); err != nil {
+					return
+				}
+			}
+		}
+	case scanwire.TypeScanOff:
+		var off scanwire.ScanOff
+		if onOff == nil || json.Unmarshal(body, &off) != nil {
+			return
+		}
+		res := onOff(off)
+		if res.T == "" {
+			res.T = scanwire.TypeScanOffResult
+		}
+		if res.ID == "" {
+			res.ID = off.ID
+		}
+		_ = scanwire.WriteFrame(st, res)
+	}
 }
 
 // ProxyDocker serves the Docker streams the hub opens on this connection by
