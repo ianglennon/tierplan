@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-image scanner-image-multiarch scanner-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -544,14 +544,24 @@ keepalived-image-smoke:
 SCANNER_ARCH ?= $(shell go env GOARCH)
 SCANNER_CTX ?= .devdata/scanner-image
 SCANNER_TAG ?= tierplan-scanner:dev
-scanner-image:
+
+# The build context of the scanner image for both architectures, without building an
+# image (the scanner release workflow builds the index from it, D-15, SCAN-07): the
+# source tarballs verified by scripts/scanner-source.sh, the wrapper cross-compiled for
+# linux/amd64 and linux/arm64 under $(SCANNER_CTX)/linux/<arch>/tierplan-scanner,
+# build/scanner/ and scanner/image.
+scanner-context:
 	scripts/scanner-source.sh
 	rm -rf $(SCANNER_CTX)
-	mkdir -p $(SCANNER_CTX)/linux/$(SCANNER_ARCH) $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
+	mkdir -p $(SCANNER_CTX)/linux/amd64 $(SCANNER_CTX)/linux/arm64 $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
 	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
 	cp -R scanner/image $(SCANNER_CTX)/scanner/image
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(SCANNER_ARCH) go -C scanner build -trimpath -ldflags "-s -w" \
-		-o $(abspath $(SCANNER_CTX))/linux/$(SCANNER_ARCH)/tierplan-scanner ./cmd/tierplan-scanner
+	for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
+			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
+	done
+
+scanner-image: scanner-context
 	docker buildx build --platform linux/$(SCANNER_ARCH) -f scanner/Dockerfile -t $(SCANNER_TAG) --load $(SCANNER_CTX)
 
 # Both architectures of the scanner image (SCAN-07), tagged tierplan-scanner:dev-amd64 and
@@ -561,15 +571,8 @@ scanner-image:
 # arm64 image is built and checked by its ELF headers only; no arm64 host runs it here.
 # `SCANNER_MULTIARCH=1 make scanner-image-smoke` checks both. Needs Docker with buildx,
 # cosign and curl.
-scanner-image-multiarch:
-	scripts/scanner-source.sh
-	rm -rf $(SCANNER_CTX)
-	mkdir -p $(SCANNER_CTX)/linux/amd64 $(SCANNER_CTX)/linux/arm64 $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
-	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
-	cp -R scanner/image $(SCANNER_CTX)/scanner/image
+scanner-image-multiarch: scanner-context
 	for arch in amd64 arm64; do \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
-			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
 		docker buildx build --platform linux/$$arch -f scanner/Dockerfile -t tierplan-scanner:dev-$$arch --load $(SCANNER_CTX) || exit 1; \
 	done
 
