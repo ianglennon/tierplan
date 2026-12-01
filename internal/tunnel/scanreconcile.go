@@ -3,7 +3,11 @@
 
 package tunnel
 
-import "context"
+import (
+	"context"
+
+	"github.com/ianglennon/tierplan/proto/wire"
+)
 
 // ScanAgentTooOld is the scan state of a connected agent that sent no scan facts
 // in its handshake. The UI and the API show it as "needs an update"; it is never
@@ -66,4 +70,21 @@ func (h *Hub) reconcileScan(s *Session) {
 		}
 		h.log.Info("told an agent to remove its scanner", "agent_id", s.AgentID, "environment_id", s.EnvID, "removed", res.Removed, "error_code", res.Error)
 	}()
+}
+
+// scanStateOf maps what an agent reported about scanning to the state the live view
+// carries. An agent without scan facts is too old; a state this server does not
+// know reads as unavailable, and a reason is kept only when it is one it knows.
+func scanStateOf(f *wire.ScanFacts) (state, reason string) {
+	if f == nil {
+		return ScanAgentTooOld, ""
+	}
+	state = wire.ScanStateUnavailable
+	if wire.ValidScanState(f.State) {
+		state = f.State
+	}
+	if wire.ValidScanReason(f.Reason) {
+		reason = f.Reason
+	}
+	return state, reason
 }

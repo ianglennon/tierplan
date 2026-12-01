@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/tunnel"
+	"github.com/ianglennon/tierplan/internal/tunnel/tunneltest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
@@ -97,5 +98,63 @@ func TestHelloScanReconcile(t *testing.T) {
 			default:
 			}
 		})
+	}
+}
+
+// enrolScanNode enrols an agent in env that reports itself as the swarm node name and
+// carries scan facts (nil for an agent too old to scan).
+func enrolScanNode(t *testing.T, srv *tunneltest.Server, env tunneltest.Environment, name string, scan *wire.ScanFacts) *tunneltest.Conn {
+	t.Helper()
+	c := srv.Dial(t, tunneltest.Agent{Token: env.Token, Facts: &wire.Facts{
+		EngineID: "ENG:" + name, Hostname: name, EngineReachable: true,
+		Swarm: &wire.SwarmFacts{State: "active", NodeID: name},
+		Scan:  scan,
+	}})
+	if c.Welcome == nil {
+		t.Fatalf("enrol of %s was refused: %+v (err %v)", name, c.Refuse, c.Err)
+	}
+	return c
+}
+
+// An agent that sent no scan facts reads as needing an update, never as clean; a
+// state the server does not know never passes through; and what is not connected
+// has no scan state at all (D-19, SC5).
+func TestScanFactsAbsentMeansAgentTooOld(t *testing.T) {
+	srv := timed(t, nil)
+	env := srv.NewEnvironment(t, "Production")
+
+	old := enrolScanNode(t, srv, env, "old", nil)
+	idle := scanFacts()
+	idleConn := enrolScanNode(t, srv, env, "idle", idle)
+	odd := scanFacts()
+	odd.State, odd.Reason = "clean", "<script>"
+	oddConn := enrolScanNode(t, srv, env, "odd", odd)
+	off := scanFacts()
+	off.State, off.Reason = wire.ScanStateDisabledByHost, wire.ScanReasonHostOff
+	offConn := enrolScanNode(t, srv, env, "off", off)
+	gone := enrolScanNode(t, srv, env, "gone", scanFacts())
+	srv.Events.WaitLen(t, 5)
+	_ = gone.WS.CloseNow()
+	srv.Events.WaitLen(t, 6)
+
+	for _, tc := range []struct {
+		name       string
+		conn       *tunneltest.Conn
+		wantScan   string
+		wantReason string
+	}{
+		{"no scan facts", old, tunnel.ScanAgentTooOld, ""},
+		{"idle", idleConn, wire.ScanStateIdle, ""},
+		{"a state the server does not know", oddConn, wire.ScanStateUnavailable, ""},
+		{"off by the host owner", offConn, wire.ScanStateDisabledByHost, wire.ScanReasonHostOff},
+		{"not connected", gone, "", ""},
+	} {
+		v := viewOf(t, srv, env.ID, tc.conn.Identity.AgentID)
+		if v.Scan != tc.wantScan || v.ScanReason != tc.wantReason {
+			t.Errorf("%s: view has Scan %q, ScanReason %q; want %q, %q", tc.name, v.Scan, v.ScanReason, tc.wantScan, tc.wantReason)
+		}
+	}
+	if tunnel.ScanAgentTooOld != "agent_too_old" {
+		t.Errorf("ScanAgentTooOld = %q, want agent_too_old", tunnel.ScanAgentTooOld)
 	}
 }

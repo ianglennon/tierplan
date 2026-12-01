@@ -622,6 +622,7 @@ func (h *Hub) Views(envID string) []AgentLive {
 			case wire.HostNetOK, wire.HostNetUnmounted:
 				v.HostNet = s.Facts.HostNet
 			}
+			v.Scan, v.ScanReason = scanStateOf(s.Facts.Scan)
 		}
 		out = append(out, v)
 	}
