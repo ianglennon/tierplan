@@ -13,6 +13,8 @@
 #     socket, a read-only root and the pids limit, so the sandbox is proven from inside;
 #   - `idle` on a fresh named volume creates the layout (owned so that 65532 can write it)
 #     and stops with exit code 0 on docker stop (SIGTERM handled, not killed);
+#   - the licence text and the notice are in the image with a size above zero (names and
+#     sizes from the archive docker cp makes, never contents);
 #   - with SCANNER_MULTIARCH=1, tierplan-scanner:dev-amd64 and :dev-arm64 (make
 #     scanner-image-multiarch) have the architecture they name, and the trivy and
 #     tierplan-scanner binaries in each are ELF files for that machine (e_machine 0x3e or
@@ -141,7 +143,22 @@ code="$(docker inspect -f '{{.State.ExitCode}}' "${name}")"
 [ "${code}" = "0" ] || fail "idle exited with ${code} on docker stop, want 0 (SIGTERM handled, not killed)"
 pass "idle stops cleanly on docker stop (exit code 0)"
 
-# 6. The two architecture variants, from `make scanner-image-multiarch`.
+# 6. The licence text and the notice, from the listing of the archive docker cp makes of
+#    a container that was created and never started.
+name="tierplan-scanner-smoke-$$-files"
+CONTAINERS+=("${name}")
+docker create --label "${OWNER_LABEL}" --name "${name}" "${SCANNER_TAG}" >/dev/null \
+  || fail "could not create a container from ${SCANNER_TAG}"
+docker cp "${name}:/" - | tar -tvf - >"${WORK}/listing" || fail "could not list the image filesystem"
+awk '{ n = $6; sub(/^\.?\/?/, "/", n); print $3, n }' "${WORK}/listing" >"${WORK}/sizes"
+for f in /licenses/trivy/LICENSE /usr/share/doc/tierplan-scanner/NOTICE.md; do
+  size="$(awk -v f="${f}" '$2 == f { print $1; exit }' "${WORK}/sizes")"
+  [ -n "${size}" ] || fail "${f} is missing from the image"
+  [ "${size}" -gt 0 ] || fail "${f} is empty"
+  pass "${f} is in the image (${size} bytes)"
+done
+
+# 7. The two architecture variants, from `make scanner-image-multiarch`.
 if [ "${SCANNER_MULTIARCH:-}" = "1" ]; then
   for pair in amd64:3e arm64:b7; do
     arch="${pair%%:*}"

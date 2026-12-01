@@ -23,6 +23,10 @@
 # helper is needed. The Java DB stub is baked in: it is an empty schema-1 database,
 # enough for Trivy to start offline when a scan does not look at Java archives.
 #
+# The image carries its evidence: Trivy's licence text at /licenses/trivy/LICENSE and a
+# notice at /usr/share/doc/tierplan-scanner/NOTICE.md naming the source, the hashes and the
+# signing identity. The build context needs scanner/image/ (data/, java-db/ and doc/).
+#
 # The Alpine build base is the one keepalived/Dockerfile uses, pinned by its multi-arch
 # index digest. Bump deliberately, never by tag.
 #
@@ -63,6 +67,7 @@ LABEL org.opencontainers.image.title="TierPlan scanner" \
 
 COPY --from=trivy /out/trivy /usr/local/bin/trivy
 COPY --from=trivy /out/LICENSE /licenses/trivy/LICENSE
+COPY scanner/image/doc/NOTICE.md /usr/share/doc/tierplan-scanner/NOTICE.md
 COPY $TARGETPLATFORM/tierplan-scanner /usr/local/bin/tierplan-scanner
 COPY scanner/image/java-db/ /usr/local/share/tierplan-scanner/java-db/
 COPY --chown=65532:65532 scanner/image/data/ /data/

@@ -4,7 +4,8 @@
 #
 # Licence gate (D-70). Checks the Go dependencies of the server binary, the agent
 # and the ingress supervisor on both release architectures (the three images), the
-# Traefik binary the ingress image ships (D-01), then the production pnpm
+# Traefik binary the ingress image ships (D-01), the Trivy binary the scanner image
+# ships (D-14), then the production pnpm
 # dependencies of the SPA, against the allowlist in scripts/licence-check.mjs and
 # the reviewed exceptions in licence-exceptions.txt.
 #
@@ -97,6 +98,25 @@ for arch in amd64 arm64; do
   echo "licences: traefik go linux/${arch}"
   (cd "${TOOLS}/traefik" && CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
     "${TOOLS}/go-licenses" report ./cmd/traefik \
+    | node "${ROOT}/scripts/licence-check.mjs" --format go-csv)
+done
+
+# Trivy, from the release that scripts/scanner-source.sh pins. The tag is read from the
+# script's VERSION, never copied here. Trivy is shipped as the release binary, but go-licenses
+# reads the module tree it was built from, which is what the licence of every compiled-in
+# dependency is decided on. A refused licence is a decision for the maintainer: do not add
+# an exception for it here.
+trivy_version="$(sed -n 's/^VERSION=//p' scripts/scanner-source.sh | head -n 1)"
+if [ -z "${trivy_version}" ]; then
+  echo "licences: cannot read the Trivy version from scripts/scanner-source.sh" >&2
+  exit 1
+fi
+git clone -q --depth 1 --branch "v${trivy_version}" https://github.com/aquasecurity/trivy "${TOOLS}/trivy"
+echo "licences: trivy v${trivy_version} commit $(git -C "${TOOLS}/trivy" rev-parse HEAD)"
+for arch in amd64 arm64; do
+  echo "licences: trivy go linux/${arch}"
+  (cd "${TOOLS}/trivy" && CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+    "${TOOLS}/go-licenses" report ./cmd/trivy \
     | node "${ROOT}/scripts/licence-check.mjs" --format go-csv)
 done
 
