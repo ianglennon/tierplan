@@ -1204,6 +1204,13 @@ type Adopted struct {
 // environment.cluster_adopted with the cluster it was and the one it is, in one
 // transaction, and then tells the broker so every overview updates at once.
 //
+// A re-initialised swarm gives every node a new ID, so the same transaction clears the
+// stored node ID of the environment's active swarm agents. Otherwise the first hello of
+// each would be revoked node_changed (checkHelloNode) and the reaper would revoke them
+// for old IDs the new swarm no longer lists. Each is bound to its new node at a later
+// hello whose ID a fresh node list holds (backfillNodeID, D-08). The audit entry counts
+// the rows cleared as agents_unbound.
+//
 // ErrNoClusterChange means there is nothing recorded to adopt, for example because
 // another admin just did. ErrClusterInUse means another environment has bound the
 // cluster since.
@@ -1242,10 +1249,17 @@ func (s *Service) AdoptCluster(ctx context.Context, actor audit.Actor, envID, ip
 	if rows == 0 {
 		return Adopted{}, ErrNoClusterChange
 	}
+	unbound, err := q.UnbindEnvironmentSwarmAgents(ctx, envID)
+	if err != nil {
+		return Adopted{}, fmt.Errorf("unbind the environment's agents from their swarm nodes: %w", err)
+	}
 	if err := s.aud.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: audit.ActionEnvironmentClusterAdopted, TargetType: targetEnvironment, TargetID: envID,
 		EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua,
-		Details: map[string]string{"from": env.SwarmClusterID.String, "to": pending},
+		Details: map[string]string{
+			"from": env.SwarmClusterID.String, "to": pending,
+			"agents_unbound": strconv.FormatInt(unbound, 10),
+		},
 	}); err != nil {
 		return Adopted{}, fmt.Errorf("audit cluster adopted: %w", err)
 	}
@@ -1267,7 +1281,8 @@ type Node struct {
 	// Role is manager, worker or standalone.
 	Role string
 	// SwarmNodeID is the swarm node the agent reported when it enrolled, and empty for
-	// a standalone host.
+	// a standalone host. It is also empty after a cluster adopt, until a hello binds the
+	// agent to its new node again.
 	SwarmNodeID string
 	// Status is active or revoked.
 	Status string

@@ -32,7 +32,9 @@ const nodeChangedDetail = "this agent's identity was used from another swarm nod
 //   - a standalone row, or a hello whose engine did not answer, is not checked: a Docker
 //     restart must never revoke an agent;
 //   - a row with no stored node ID is never refused; an active swarm whose node ID a fresh
-//     node list holds is bound to it (backfillNodeID, D-08);
+//     node list holds is bound to it (backfillNodeID, D-08). Such a row is one enrolled before
+//     node IDs were stored, or one whose environment adopted a re-initialised swarm's cluster
+//     (AdoptCluster);
 //   - a reported swarm that is absent (the node left it) is a mismatch;
 //   - a reported swarm that is active is a mismatch when its node ID is empty or differs;
 //   - any other state (pending, locked, error, or one not known) is not checked, and the next

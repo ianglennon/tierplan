@@ -866,3 +866,20 @@ func (q *Queries) TouchAgentLastSeen(ctx context.Context, arg TouchAgentLastSeen
 	_, err := q.db.ExecContext(ctx, touchAgentLastSeen, arg.LastSeenAt, arg.ID)
 	return err
 }
+
+const unbindEnvironmentSwarmAgents = `-- name: UnbindEnvironmentSwarmAgents :execrows
+UPDATE agents SET swarm_node_id = NULL
+WHERE env_id = ? AND status = 'active' AND role IN ('manager', 'worker') AND IFNULL(swarm_node_id, '') != ''
+`
+
+// A re-initialised swarm gives every node a new ID, so adopting its cluster (D-14) clears the
+// stored node ID of the environment's active swarm agents. Each is bound again by
+// BackfillAgentSwarmNodeID at a hello a fresh node list confirms (D-08). A revoked row keeps the
+// ID it had, for its record.
+func (q *Queries) UnbindEnvironmentSwarmAgents(ctx context.Context, envID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, unbindEnvironmentSwarmAgents, envID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
