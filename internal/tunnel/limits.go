@@ -38,6 +38,10 @@ const (
 	// once. The rest stay for reads, actions and the events feed, so a crowd of log
 	// viewers cannot starve the dashboard or other users' actions (T-04-13).
 	MaxInteractiveStreams = 32
+	// MaxScanStreams is how many scan streams one session carries at once: the 16
+	// jobs an agent queues plus the 4 it runs. Scans never take one of the
+	// MaxSessionStreams, so a queue of them cannot starve shells, logs or reads.
+	MaxScanStreams = 20
 	// MaxResponseBytes caps one Docker response that is not a stream (the events
 	// feed, a log follow, an exec), so a hostile agent cannot exhaust server memory
 	// with a huge JSON list.
@@ -410,6 +414,31 @@ func (s *Session) releaseInteractive() {
 	}
 	select {
 	case <-s.interactive:
+	default:
+	}
+}
+
+// acquireScan takes one of the session's scan slots, or reports false when all
+// MaxScanStreams are in use. A scan holds this slot and no general stream slot.
+func (s *Session) acquireScan() bool {
+	if s.scans == nil {
+		return true
+	}
+	select {
+	case s.scans <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseScan gives a scan slot back.
+func (s *Session) releaseScan() {
+	if s.scans == nil {
+		return
+	}
+	select {
+	case <-s.scans:
 	default:
 	}
 }

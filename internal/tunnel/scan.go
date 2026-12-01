@@ -11,6 +11,9 @@ import (
 	"io"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/hashicorp/yamux"
+
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -34,6 +37,11 @@ const (
 	// minutes, and the agent sends a progress frame at least every 15 s while it
 	// does, so silence for this long means the agent is wedged. Every frame renews it.
 	ScanIdleGap = 60 * time.Second
+	// ScanOffTimeout is how long a ScanOff may take in all: the agent removes a
+	// container and a volume that holds a vulnerability DB.
+	ScanOffTimeout = 2 * time.Minute
+	// maxScanOffBytes is the most the server reads from a ScanOff stream.
+	maxScanOffBytes = 1 << 20
 	// MaxScanStreamBytes is the most the server reads from one scan stream in all:
 	// one result frame at its cap and a megabyte of progress frames around it.
 	MaxScanStreamBytes = scanwire.MaxResultFrameBytes + 1<<20
@@ -76,6 +84,11 @@ func (s *Session) Scan(ctx context.Context, req scanwire.ScanRequest, progress f
 	lr := io.LimitReader(st, MaxScanStreamBytes)
 	for {
 		_ = st.SetReadDeadline(time.Now().Add(s.scanGap()))
+		// The deadline just set may have overwritten the one a cancel put in the
+		// past, so the context is looked at after it is set, not before.
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
 		body, err := scanwire.ReadFrame(lr, scanwire.MaxResultFrameBytes)
 		if err != nil {
 			return zero, s.scanReadError(ctx, err)
@@ -135,6 +148,92 @@ func (h *Hub) Scan(ctx context.Context, agentID string, req scanwire.ScanRequest
 	return s.Scan(ctx, req, progress)
 }
 
+// ScanOff asks the agent to remove its scanner container and volume, the
+// vulnerability DB copy included: one stream of kind wire.StreamKindScan carrying
+// one ScanOff frame, answered with one ScanOffResult. It is bounded in all by
+// ScanOffTimeout, or by the context's own deadline when that is sooner. An agent
+// that reported no scan facts is never asked.
+func (s *Session) ScanOff(ctx context.Context) (scanwire.ScanOffResult, error) {
+	var zero scanwire.ScanOffResult
+	if s == nil {
+		return zero, fmt.Errorf("%w: no session", ErrAgentGone)
+	}
+	if s.Facts.Scan == nil {
+		return zero, fmt.Errorf("agent %s: %w", s.AgentID, ErrScanUnsupported)
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return zero, fmt.Errorf("make a scan-off ID: %w", err)
+	}
+	st, release, err := s.openScan(ctx)
+	if err != nil {
+		return zero, err
+	}
+	defer release()
+
+	deadline := time.Now().Add(ScanOffTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = st.SetDeadline(deadline)
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if _, err := st.Write([]byte{wire.StreamKindScan}); err != nil {
+		return zero, StreamTransport{s: s}.wrap(err)
+	}
+	if err := scanwire.WriteFrame(st, scanwire.ScanOff{T: scanwire.TypeScanOff, ID: id.String()}); err != nil {
+		return zero, StreamTransport{s: s}.wrap(err)
+	}
+	lr := io.LimitReader(st, maxScanOffBytes)
+	for {
+		body, err := scanwire.ReadFrame(lr, scanwire.MaxRequestFrameBytes)
+		if err != nil {
+			return zero, s.scanReadError(ctx, err)
+		}
+		typ, err := scanwire.Peek(body)
+		if err != nil {
+			return zero, fmt.Errorf("agent %s sent a scan frame that is not valid: %w", s.AgentID, err)
+		}
+		if typ != scanwire.TypeScanOffResult {
+			continue // another frame type is ignored
+		}
+		var res scanwire.ScanOffResult
+		if err := s.decodeScanFrame(body, &res); err != nil {
+			return zero, err
+		}
+		if res.ID != id.String() {
+			continue // not the answer to this request
+		}
+		return validateOffResult(res), nil
+	}
+}
+
+// ScanOff runs Session.ScanOff on the live session of agentID. ErrAgentGone when
+// the agent has none.
+func (h *Hub) ScanOff(ctx context.Context, agentID string) (scanwire.ScanOffResult, error) {
+	s := h.Session(agentID)
+	if s == nil {
+		return scanwire.ScanOffResult{}, fmt.Errorf("agent %s: %w", agentID, ErrAgentGone)
+	}
+	return s.ScanOff(ctx)
+}
+
+// validateOffResult checks the answer of an agent to a ScanOff. A code the server
+// does not know reads as a failed removal, and a failed removal is never Removed.
+func validateOffResult(res scanwire.ScanOffResult) scanwire.ScanOffResult {
+	if res.Error != "" {
+		if !scanwire.ValidOffCode(res.Error) {
+			res.Error = scanwire.OffErrRemoveFailed
+		}
+		res.Removed = false
+	}
+	return res
+}
+
 // scanGap is the idle gap this session applies.
 func (s *Session) scanGap() time.Duration {
 	if s.scanIdleGap > 0 {
@@ -145,17 +244,17 @@ func (s *Session) scanGap() time.Duration {
 
 // openScan takes a slot, opens one stream to the agent and arms the cancel. The
 // returned release closes the stream, disarms the cancel and gives the slot back.
-func (s *Session) openScan(ctx context.Context) (st scanStream, release func(), err error) {
+func (s *Session) openScan(ctx context.Context) (st *yamux.Stream, release func(), err error) {
 	t := StreamTransport{s: s}
 	if s.isGone() {
 		return nil, nil, fmt.Errorf("open a stream to agent %s: %w", s.AgentID, ErrAgentGone)
 	}
-	if !s.acquire() {
-		return nil, nil, fmt.Errorf("agent %s: %w (%d requests are in flight)", s.AgentID, ErrBusy, MaxSessionStreams)
+	if !s.acquireScan() {
+		return nil, nil, fmt.Errorf("agent %s: %w (%d scans are in flight)", s.AgentID, ErrBusy, MaxScanStreams)
 	}
 	ys, err := s.ym.OpenStream()
 	if err != nil {
-		s.releaseStream()
+		s.releaseScan()
 		return nil, nil, t.wrap(err)
 	}
 	// A cancelled context ends the read at once instead of at the idle gap.
@@ -163,14 +262,8 @@ func (s *Session) openScan(ctx context.Context) (st scanStream, release func(), 
 	return ys, func() {
 		stop()
 		_ = ys.Close()
-		s.releaseStream()
+		s.releaseScan()
 	}, nil
-}
-
-// scanStream is the part of a yamux stream a scan exchange uses.
-type scanStream interface {
-	io.ReadWriter
-	SetReadDeadline(time.Time) error
 }
 
 // scanReadError turns the error of a failed frame read into the one Scan returns.

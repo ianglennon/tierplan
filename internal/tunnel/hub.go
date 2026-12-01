@@ -213,6 +213,9 @@ type Session struct {
 	// interactive holds one token per log follow or shell in flight, which is
 	// also in streams; it keeps them to MaxInteractiveStreams of its 64.
 	interactive chan struct{}
+	// scans holds one token per scan stream in flight, kept apart from streams so
+	// queued scans cannot take a slot a shell or a read needs.
+	scans chan struct{}
 	// scanIdleGap is how long a scan stream may stay silent, copied from the hub.
 	scanIdleGap time.Duration
 
