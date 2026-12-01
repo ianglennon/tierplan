@@ -32,6 +32,8 @@ import (
 	"github.com/ianglennon/tierplan/agent/internal/config"
 	"github.com/ianglennon/tierplan/agent/internal/connect"
 	"github.com/ianglennon/tierplan/agent/internal/privdrop"
+	"github.com/ianglennon/tierplan/agent/internal/scan"
+	"github.com/ianglennon/tierplan/agent/internal/scan/pin"
 	"github.com/ianglennon/tierplan/agent/internal/selfmaint"
 	"github.com/ianglennon/tierplan/agent/internal/state"
 	"github.com/ianglennon/tierplan/agent/internal/version"
@@ -45,6 +47,9 @@ type deps struct {
 	readFile func(string) ([]byte, error)
 	drop     func(privdrop.Options) (privdrop.Result, error)
 	connect  func(context.Context, connect.Config) error
+	// newScan builds the scan service; newMaint builds the self-maintenance.
+	newScan  func(scan.Config) (*scan.Service, error)
+	newMaint func(selfmaint.Config) selfmaint.Service
 	recreate func(context.Context, selfmaint.RecreateOptions) error
 	// removeVolume is the removal helper of an uninstall.
 	removeVolume func(context.Context, selfmaint.RemoveVolumeOptions) error
@@ -53,6 +58,14 @@ type deps struct {
 	stdout       io.Writer
 	stderr       io.Writer
 }
+
+// How long the start-up sweep of stray scanner objects and the probe of the scanner
+// DB may take. Each runs under its own context, and a failure of either only gets
+// logged: the agent dials anyway (D-04, D-19a).
+const (
+	sweepTimeout   = 30 * time.Second
+	refreshTimeout = 15 * time.Second
+)
 
 func run(d deps) int {
 	for _, a := range d.args {
@@ -109,6 +122,11 @@ func run(d deps) int {
 		"gid", d.getgid(),
 		"docker_gid", res.GID,
 	)
+	scanAttrs, scanWarning := scanPolicy(cfg.Scan)
+	log.Info("scan policy on this host", scanAttrs...)
+	if scanWarning != "" {
+		log.Warn(scanWarning)
+	}
 
 	// The state directory belongs to UID 1000 in the image. Say so now if it
 	// is not writable, rather than when the first thing needs it.
@@ -119,12 +137,41 @@ func run(d deps) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// The scan service: stray scanner objects are swept and the scanner DB probed
+	// before the first dial, so the first hello carries the DB facts. Both are
+	// bounded and neither stops the agent from connecting (D-04, D-19a).
+	svc, err := d.newScan(scan.Config{
+		SocketPath: cfg.SocketPath, Version: version.Version, Override: cfg.Scan.ScannerImage,
+		On: cfg.Scan.On, OffReason: cfg.Scan.Reason,
+		Ceilings: scan.Ceilings{
+			MemoryBytes: cfg.Scan.MemoryBytes, NanoCPUs: cfg.Scan.NanoCPUs,
+			Concurrency: cfg.Scan.Concurrency, MaxImageBytes: cfg.Scan.MaxImageBytes,
+		},
+		Log: log,
+	})
+	if err != nil {
+		log.Error("the agent could not set up its scan service, so it will not start", "error", err)
+		return 1
+	}
+	defer func() { _ = svc.Close() }()
+	sweepCtx, cancelSweep := context.WithTimeout(ctx, sweepTimeout)
+	if err := svc.Sweep(sweepCtx); err != nil {
+		log.Warn("the start-up sweep of scanner objects did not finish; the agent starts anyway", "error", err)
+	}
+	cancelSweep()
+	refreshCtx, cancelRefresh := context.WithTimeout(ctx, refreshTimeout)
+	svc.Refresh(refreshCtx)
+	cancelRefresh()
+
 	err = d.connect(ctx, connect.Config{
 		URL: cfg.URL, JoinToken: cfg.JoinToken, SocketPath: cfg.SocketPath, Version: version.Version, Log: log,
 		StateDir: cfg.StateDir, BackoffMin: cfg.BackoffMin, BackoffMax: cfg.BackoffMax,
 		ReadOnly: cfg.ReadOnly, SelfUpdate: cfg.SelfUpdate, AllowPrivilegedServices: cfg.AllowPrivilegedServices, InstallPins: cfg.Pins, HostRouteFile: cfg.HostRouteFile,
-		Maint: selfmaint.New(selfmaint.Config{
+		Scan: svc,
+		Maint: d.newMaint(selfmaint.Config{
 			SocketPath: cfg.SocketPath, SelfUpdate: cfg.SelfUpdate, StateDir: cfg.StateDir, Log: log,
+			// An uninstall stops the scan service before it removes the scanner (D-05).
+			Scanner: svc,
 		}),
 	})
 	if err == nil {
@@ -141,6 +188,36 @@ func run(d deps) int {
 	// agent is retried inside connect.Run. A supervisor (the restart policy or the
 	// swarm) starts it again.
 	return 1
+}
+
+// scanPolicy is the effective scan policy of this host for the start log: on or off
+// with its reason, the ceilings (zero means the host-size default), the scanner
+// reference and whether the pin is published. The warning is for an override that is
+// ignored, or used without a digest, and is empty otherwise (D-07, D-07a, D-15).
+func scanPolicy(c config.ScanConfig) (attrs []any, warning string) {
+	state := "off"
+	if c.On {
+		state = "on"
+	}
+	attrs = []any{
+		"scan", state,
+		"scan_reason", c.Reason,
+		"scan_memory", c.MemoryBytes,
+		"scan_cpus", c.NanoCPUs,
+		"scan_concurrency", c.Concurrency,
+		"scan_max_image", c.MaxImageBytes,
+	}
+	p, err := pin.Load()
+	if err != nil {
+		// scan.New reports the same malformed pin and stops the agent.
+		return append(attrs, "scanner_image", "", "scanner_pinned", false), ""
+	}
+	choice, _ := pin.Select(p, version.Version, c.ScannerImage)
+	ref := choice.Ref
+	if ref == "" {
+		ref = p.Reference()
+	}
+	return append(attrs, "scanner_image", ref, "scanner_pinned", p.Published()), choice.Warning
 }
 
 // runHelper is the short-lived helper of a standalone self-update (D-24):
@@ -288,6 +365,8 @@ func main() {
 		readFile:     os.ReadFile,
 		drop:         privdrop.Drop,
 		connect:      connect.Run,
+		newScan:      scan.New,
+		newMaint:     func(c selfmaint.Config) selfmaint.Service { return selfmaint.New(c) },
 		recreate:     selfmaint.RecreateAgent,
 		removeVolume: selfmaint.RemoveVolumeAfter,
 		getuid:       os.Getuid,

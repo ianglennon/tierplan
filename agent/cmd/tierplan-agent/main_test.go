@@ -24,6 +24,7 @@ import (
 
 	"github.com/ianglennon/tierplan/agent/internal/connect"
 	"github.com/ianglennon/tierplan/agent/internal/privdrop"
+	"github.com/ianglennon/tierplan/agent/internal/scan"
 	"github.com/ianglennon/tierplan/agent/internal/selfmaint"
 	"github.com/ianglennon/tierplan/agent/internal/version"
 	"github.com/ianglennon/tierplan/proto/authn"
@@ -40,6 +41,8 @@ type harness struct {
 	dropErr error
 	dropOpt privdrop.Options
 	gotConn connect.Config
+	// gotMaint is the configuration the self-maintenance was built with.
+	gotMaint selfmaint.Config
 	// recreateErr is what the stubbed helper returns; gotRecreate what it was given.
 	recreateErr error
 	gotRecreate selfmaint.RecreateOptions
@@ -90,6 +93,16 @@ func (h *harness) deps(env map[string]string, files map[string]string) deps {
 			h.events = append(h.events, "connect")
 			h.gotConn = c
 			return nil
+		},
+		// A test never reaches the host's real Docker socket: the scan service sweeps
+		// and probes it at start, and the sweep removes what it finds.
+		newScan: func(c scan.Config) (*scan.Service, error) {
+			c.SocketPath = filepath.Join(os.TempDir(), "tierplan-agent-test-no-such-docker.sock")
+			return scan.New(c)
+		},
+		newMaint: func(c selfmaint.Config) selfmaint.Service {
+			h.gotMaint = c
+			return selfmaint.New(c)
 		},
 		recreate: func(_ context.Context, o selfmaint.RecreateOptions) error {
 			h.events = append(h.events, "recreate")
@@ -355,6 +368,37 @@ func TestThePolicyFlagsReachTheConnection(t *testing.T) {
 	}
 	if !h.gotConn.ReadOnly || h.gotConn.SelfUpdate {
 		t.Fatalf("connect got ReadOnly %v SelfUpdate %v, want true and false", h.gotConn.ReadOnly, h.gotConn.SelfUpdate)
+	}
+}
+
+func TestMainWiresTheScanService(t *testing.T) {
+	h := &harness{}
+	d := h.deps(map[string]string{
+		"TIERPLAN_AGENT_URL":        "wss://tierplan.example/agent/connect",
+		"TIERPLAN_AGENT_JOIN_TOKEN": secret,
+		"TIERPLAN_AGENT_READ_ONLY":  "true",
+	}, nil)
+	// The engine is unreachable (the harness points the scan service at a socket that
+	// does not exist): the sweep and the probe fail softly and the agent still dials.
+	if code := run(d); code != 0 {
+		t.Fatalf("exit %d, stderr: %s", code, h.stderr.String())
+	}
+	if !slices.Contains(h.events, "connect") {
+		t.Fatalf("the agent never dialed: %v", h.events)
+	}
+	f := h.gotConn.Scan.Facts()
+	if f == nil || f.State != wire.ScanStateDisabledByHost || f.Reason != wire.ScanReasonReadOnly {
+		t.Fatalf("scan facts = %+v, want disabled_by_host with reason read_only", f)
+	}
+	svc, ok := h.gotMaint.Scanner.(*scan.Service)
+	if !ok || svc != h.gotConn.Scan {
+		t.Fatalf("selfmaint scanner = %v, want the connection's scan service", h.gotMaint.Scanner)
+	}
+	log := h.stderr.String()
+	for _, want := range []string{"scan=off", "scan_reason=read_only", "scan_concurrency=", "scan_max_image=", "scanner_image=", "scanner_pinned="} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the start log lacks %q:\n%s", want, log)
+		}
 	}
 }
 
