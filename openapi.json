@@ -29115,7 +29115,7 @@
         "additionalProperties": false,
         "properties": {
           "code": {
-            "description": "Why a target failed. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message",
+            "description": "Why a target failed. scanner_owned: the volume is TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label); nothing was removed, and turning scanning off for the environment, or removing the agent, removes it. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message",
             "enum": [
               "volume_in_use",
               "not_found",
@@ -29123,6 +29123,7 @@
               "host_read_only",
               "agent_policy_denied",
               "ingress_owned",
+              "scanner_owned",
               "action_failed"
             ],
             "type": "string"
@@ -29238,6 +29239,10 @@
               "null"
             ]
           },
+          "scanner": {
+            "description": "True for TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label): it holds the scanner's DB copy and cache. Every delete is refused as scanner_owned; turning scanning off for the environment, or removing the agent, removes it",
+            "type": "boolean"
+          },
           "scope": {
             "description": "local, or global for a volume a cluster driver shares",
             "type": "string"
@@ -29274,6 +29279,7 @@
           "options",
           "labels",
           "ingress",
+          "scanner",
           "usedBy",
           "usedByContainers",
           "usedByServices",
@@ -29333,6 +29339,10 @@
             "description": "The compose project (com.docker.compose.project); empty when the volume has none",
             "type": "string"
           },
+          "scanner": {
+            "description": "True for TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label): it holds the scanner's DB copy and cache. Every delete is refused as scanner_owned; turning scanning off for the environment, or removing the agent, removes it",
+            "type": "boolean"
+          },
           "stack": {
             "description": "The swarm stack namespace (com.docker.stack.namespace); empty when the volume has none",
             "type": "string"
@@ -29358,7 +29368,8 @@
           "anonymous",
           "project",
           "stack",
-          "ingress"
+          "ingress",
+          "scanner"
         ],
         "type": "object"
       },

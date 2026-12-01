@@ -296,8 +296,9 @@ export function VolumeList({ envId, search, onSearchChange }: VolumeListProps) {
     isEligible: (k) => {
       const r = byKey.get(k);
       // The ingress cache volume is always in use, and is selectable so that a bulk lists it as
-      // skipped rather than leaving the person to wonder (D-29).
-      return r !== undefined && (r.ingress || !inUse(r));
+      // skipped rather than leaving the person to wonder (D-29). The scanner's volume is listed the same
+      // way (D-20).
+      return r !== undefined && (r.ingress || r.scanner || !inUse(r));
     },
   });
 
@@ -333,9 +334,11 @@ export function VolumeList({ envId, search, onSearchChange }: VolumeListProps) {
     needReason ??
     (v.ingress
       ? t("ingress.owned.reason")
-      : inUse(v)
-        ? t("volumes.list.inUseBy", { what: inUseWhat(t, v) })
-        : undefined);
+      : v.scanner
+        ? t("volumes.scanner.reason")
+        : inUse(v)
+          ? t("volumes.list.inUseBy", { what: inUseWhat(t, v) })
+          : undefined);
 
   const columns: Column<VolumeRow>[] = [
     {
@@ -354,6 +357,7 @@ export function VolumeList({ envId, search, onSearchChange }: VolumeListProps) {
           </Link>
           {v.anonymous ? <Badge variant="secondary">{t("volumes.list.anonymous")}</Badge> : null}
           {v.ingress ? <SelfContainerBadge kind="ingress" /> : null}
+          {v.scanner ? <SelfContainerBadge kind="scanner" /> : null}
         </span>
       ),
     },
@@ -430,7 +434,7 @@ export function VolumeList({ envId, search, onSearchChange }: VolumeListProps) {
       <SelectCheckbox
         checked={selection.isSelected(rowKeyOf(v))}
         label={t("actions.select.row", { name: v.name })}
-        reason={inUse(v) && !v.ingress ? t("volumes.list.select.inUse") : undefined}
+        reason={inUse(v) && !v.ingress && !v.scanner ? t("volumes.list.select.inUse") : undefined}
         onToggle={(shift) => selection.toggle(rowKeyOf(v), { shift })}
       />
     ),
@@ -443,11 +447,13 @@ export function VolumeList({ envId, search, onSearchChange }: VolumeListProps) {
       id: "delete",
       label: t("volumes.list.bulkDelete"),
       destructive: true,
-      // Only the ingress cache volume selected: nothing to delete, and the reason says why.
+      // Only TierPlan's own volumes selected: nothing to delete, and the reason says why.
       reason:
         needReason ??
-        (selectedRows.length > 0 && selectedRows.every((r) => r.ingress)
-          ? t("ingress.owned.reason")
+        (selectedRows.length > 0 && selectedRows.every((r) => r.ingress || r.scanner)
+          ? selectedRows.every((r) => r.scanner)
+            ? t("volumes.scanner.reason")
+            : t("ingress.owned.reason")
           : undefined),
       onClick: () => setDeleting({ rows: selectedRows, open: true }),
     },

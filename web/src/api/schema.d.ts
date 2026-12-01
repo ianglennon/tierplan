@@ -18386,10 +18386,10 @@ export interface components {
         };
         VolumeDeleteResult: {
             /**
-             * @description Why a target failed. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message
+             * @description Why a target failed. scanner_owned: the volume is TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label); nothing was removed, and turning scanning off for the environment, or removing the agent, removes it. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message
              * @enum {string}
              */
-            code?: "volume_in_use" | "not_found" | "node_unreachable" | "host_read_only" | "agent_policy_denied" | "ingress_owned" | "action_failed";
+            code?: "volume_in_use" | "not_found" | "node_unreachable" | "host_read_only" | "agent_policy_denied" | "ingress_owned" | "scanner_owned" | "action_failed";
             /** @description A plain sentence, or for action_failed the engine's message, at most 300 characters */
             detail?: string;
             /** @description The volume name the request named */
@@ -18432,6 +18432,8 @@ export interface components {
             notReporting: string[] | null;
             /** @description The driver options the volume was created with, by name. The values can be credentials: a caller without secrets.reveal on the environment gets each with masked true and no value */
             options: components["schemas"]["OptionVar"][] | null;
+            /** @description True for TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label): it holds the scanner's DB copy and cache. Every delete is refused as scanner_owned; turning scanning off for the environment, or removing the agent, removes it */
+            scanner: boolean;
             /** @description local, or global for a volume a cluster driver shares */
             scope: string;
             /** @description Every container on the volume's node, running or not, and every swarm service whose spec mounts a volume of this name. Containers first, by name, then services, by name */
@@ -18470,6 +18472,8 @@ export interface components {
             nodeId: string;
             /** @description The compose project (com.docker.compose.project); empty when the volume has none */
             project: string;
+            /** @description True for TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label): it holds the scanner's DB copy and cache. Every delete is refused as scanner_owned; turning scanning off for the environment, or removing the agent, removes it */
+            scanner: boolean;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the volume has none */
             stack: string;
             /**

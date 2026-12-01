@@ -1,5 +1,12 @@
 {
   "volumes": {
+    "scanner": {
+      "reason": "This is TierPlan's scanner volume. Turning scanning off for the environment, or removing the agent, removes it.",
+      "refused": "This is TierPlan's scanner volume. Turning scanning off for the environment, or removing the agent, removes it. Nothing was changed.",
+      "bulkNote": "TierPlan's scanner volume",
+      "alertTitle": "TierPlan's scanner volume",
+      "objectBody": "It holds the vulnerability scanner's database copy and cache on this host. TierPlan manages it: it can't be deleted here. Turning scanning off for the environment, or removing the agent, removes it."
+    },
     "list": {
       "empty": {
         "title": "No volumes",

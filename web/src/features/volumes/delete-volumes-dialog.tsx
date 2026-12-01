@@ -40,6 +40,8 @@ export interface VolumeTarget {
   nodeId: string;
   // TierPlan's ingress cache volume: listed as skipped in a bulk and never sent (D-29).
   ingress?: boolean;
+  // TierPlan's scanner volume: listed as skipped in a bulk and never sent (D-20).
+  scanner?: boolean;
 }
 
 // What a refusal comes to: the sentence, and whether it is the agent's policy, which
@@ -69,6 +71,8 @@ function reasonOf(t: Translate, who: VolumeTarget, result: VolumeDeleteResult): 
       return { message: t("actions.refusal.agent_policy_denied"), agentPolicy: true };
     case "ingress_owned":
       return { message: t("ingress.owned.refused"), agentPolicy: false };
+    case "scanner_owned":
+      return { message: t("volumes.scanner.refused"), agentPolicy: false };
     default:
       return { message: result.detail || t("volumes.errors.generic"), agentPolicy: false };
   }
@@ -87,7 +91,7 @@ function requestFailure(t: Translate, err: VolumeDeleteError): Failure {
 }
 
 // reportOf lines the results up with the volumes that were asked about. The results are of
-// the volumes that were sent: a volume TierPlan's ingress owns was not, and is reported as
+// the volumes that were sent: a volume TierPlan's ingress or scanner owns was not, and is reported as
 // skipped.
 function reportOf(
   t: Translate,
@@ -101,13 +105,13 @@ function reportOf(
     itemLabel: t("volumes.results.volume"),
     bulkId: results.bulkId,
     rows: rows.map((r) => {
-      if (r.ingress) {
+      if (r.ingress || r.scanner) {
         return {
           name: r.name,
           node: r.node,
           result: "skipped",
-          reason: t("ingress.owned.bulkNote"),
-          code: "ingress_owned",
+          reason: r.scanner ? t("volumes.scanner.bulkNote") : t("ingress.owned.bulkNote"),
+          code: r.scanner ? "scanner_owned" : "ingress_owned",
         };
       }
       const result = results[sentSoFar++];
@@ -168,8 +172,8 @@ export function DeleteVolumesDialog({
   const [error, setError] = useState<Failure | null>(null);
   // A second click can land before the pending state has rendered.
   const inFlight = useRef(false);
-  // The ingress cache volume is listed but never sent: the volumes acted on are the rest.
-  const acting = rows.filter((r) => !r.ingress);
+  // The ingress cache and scanner volumes are listed but never sent: the volumes acted on are the rest.
+  const acting = rows.filter((r) => !r.ingress && !r.scanner);
   const first = acting[0];
   const bulk = acting.length > 1;
   const count = acting.length;
@@ -269,8 +273,12 @@ export function DeleteVolumesDialog({
             rows={rows.map((r) => ({
               name: r.name,
               node: r.node,
-              note: r.ingress ? t("ingress.owned.bulkNote") : undefined,
-              skipped: r.ingress,
+              note: r.scanner
+                ? t("volumes.scanner.bulkNote")
+                : r.ingress
+                  ? t("ingress.owned.bulkNote")
+                  : undefined,
+              skipped: r.ingress || r.scanner,
             }))}
           />
         ) : null}
