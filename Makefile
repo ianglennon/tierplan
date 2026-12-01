@@ -21,7 +21,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -160,6 +160,57 @@ test-recheck:
 	  echo "test-recheck: RECHECK_RUN and RECHECK_PKGS are both required" >&2; exit 2; \
 	fi
 	scripts/with-load.sh $(RECHECK_LOAD) -- go test -tags=$(RECHECK_TAGS) -race -count=$(RECHECK_COUNT) -shuffle=on -timeout $(RECHECK_TIMEOUT) -v -run "$$RECHECK_RUN" $(RECHECK_PKGS)
+
+# D-22: the scan test packages run with the network removed, so a hidden network
+# dependency (a registry, a DB download, a lookup) fails CI instead of passing on a
+# runner that happens to be online. OFFLINE_PKGS lists module:package pairs (Phases 30
+# and 32 add the agent's and the server's scan packages); an empty list fails the target.
+# Each pair is built on the host as a static test binary (cgo off, so no -race here: the
+# race run stays in make test-go, and compiling needs the module cache, so it happens
+# before the network goes), then run in `docker run --network none` on an empty image made
+# locally with docker import (no pull). Docker, not `unshare -n`: unprivileged user
+# namespaces are refused by AppArmor on the dev host, and every runner has the Docker
+# that ci-preflight checks. TestNetworkIsBlocked (proto/scantest) fails when a dial or a
+# lookup succeeds in the run, and the target fails when a binary's output lacks its PASS
+# line, so the step cannot pass with the network silently present. TEST_BUDGET is the
+# step's one budget (the offline CI job allows 20 minutes); each binary gets at most 5
+# minutes of it.
+OFFLINE_PKGS := proto:./scantest
+OFFLINE_IMAGE := tierplan-empty:offline
+test-offline:
+	@TEST_BUDGET=10m; rc=0; \
+	if [ -z "$(strip $(OFFLINE_PKGS))" ]; then echo "test-offline: OFFLINE_PKGS is empty; list the scan test packages as module:package pairs" >&2; exit 1; fi; \
+	end=$$(( $$(date +%s) + $${TEST_BUDGET%m} * 60 )); \
+	dir=$$(mktemp -d) || exit 1; trap 'rm -rf "$$dir"' EXIT; \
+	mkdir "$$dir/bin" && chmod 0755 "$$dir/bin" || exit 1; \
+	if ! docker image inspect $(OFFLINE_IMAGE) >/dev/null 2>&1; then \
+	  echo "test-offline: creating the empty image $(OFFLINE_IMAGE) with docker import"; \
+	  tar -cf - -T /dev/null | docker import - $(OFFLINE_IMAGE) >/dev/null || { echo "test-offline: docker import failed" >&2; exit 1; }; \
+	fi; \
+	for pair in $(OFFLINE_PKGS); do \
+	  case "$$pair" in ?*:?*) ;; *) echo "test-offline: '$$pair' is not a module:package pair" >&2; rc=1; continue;; esac; \
+	  mod=$${pair%%:*}; pkg=$${pair#*:}; \
+	  name=$$(printf '%s/%s' "$$mod" "$$pkg" | sed -e 's/[^A-Za-z0-9]\{1,\}/-/g' -e 's/^-//' -e 's/-$$//'); \
+	  bin="$$dir/bin/$$name.test"; \
+	  echo "test-offline: building $$pkg in module $$mod as a static test binary"; \
+	  if ! CGO_ENABLED=0 go -C "$$mod" test -c -o "$$bin" "$$pkg"; then rc=1; continue; fi; \
+	  if [ ! -f "$$bin" ]; then echo "test-offline: $$pkg in $$mod has no test files" >&2; rc=1; continue; fi; \
+	  chmod 0755 "$$bin"; \
+	  left=$$(( end - $$(date +%s) )); \
+	  if [ "$$left" -le 0 ]; then echo "test-offline: the $$TEST_BUDGET budget was used up before $$pair" >&2; rc=1; continue; fi; \
+	  limit=$$left; [ "$$limit" -gt 300 ] && limit=300; \
+	  echo "test-offline: running $$pair with --network none ($${limit}s of the $${left}s left of the $$TEST_BUDGET budget)"; \
+	  { docker run --rm --pull never --network none --read-only --tmpfs /tmp --user 65532:65532 \
+	      $${TIERPLAN_CI_OWNER:+--label tierplan.ci.owner=$$TIERPLAN_CI_OWNER} \
+	      -e TIERPLAN_EXPECT_OFFLINE=1 -v "$$dir/bin":/t:ro $(OFFLINE_IMAGE) \
+	      "/t/$$name.test" -test.count=1 -test.timeout=$${limit}s -test.v 2>&1; echo $$? > "$$dir/$$name.rc"; } | tee "$$dir/$$name.log"; \
+	  st=$$(cat "$$dir/$$name.rc"); \
+	  if [ "$$st" != 0 ]; then echo "test-offline: $$pair failed with the network removed (exit $$st)" >&2; rc=1; fi; \
+	  if ! grep -q -e '--- PASS: TestNetworkIsBlocked ' "$$dir/$$name.log"; then \
+	    echo "test-offline: $$pair has no '--- PASS: TestNetworkIsBlocked' line, so the run did not prove the network was absent" >&2; rc=1; \
+	  fi; \
+	done; \
+	exit $$rc
 
 # Takes the fixed-name e2e stack (project tierplan-e2e, subnet 172.30.0.0/24, ports
 # 8443 and 8444, two privileged dind containers) down with its volumes and any

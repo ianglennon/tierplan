@@ -136,6 +136,34 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # D-22 (plan 29-18): the scan test packages (OFFLINE_PKGS) run as static test binaries in
+  # docker run --network none, so a hidden network dependency fails here. Its own job because
+  # the test job already sits at its budget; make test-offline has TEST_BUDGET=10m, so 20
+  # minutes keep the 10-minute margin scripts/timeouts-check.sh requires.
+  offline:
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 20
+    env:
+      TIERPLAN_CI_OWNER: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          # The runner VMs keep Go caches between runs; restoring the action cache
+          # over them while another job on the VM builds corrupts them.
+          cache: false
+      # D-23: the step needs the VM's Docker; a full disk or a daemon that does not
+      # answer is reported here, not as a test failure.
+      - name: Check the free disk
+        run: make ci-preflight
+      - run: make test-offline
+      # D-23: the offline containers are --rm and labelled with this job's owner; this
+      # removes any a cancelled run left behind, and nothing of another job's.
+      - name: Remove what this job left on the VM's Docker
+        if: always()
+        run: make ci-clean
+
   # D-18: the web unit suite in a job of its own, shuffled with a printed seed
   # (make test-web WEB_SEED=<seed> reproduces it). Its failing tests are named in
   # the summary the same way as the Go jobs' (D-21).
