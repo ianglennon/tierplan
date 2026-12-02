@@ -368,7 +368,7 @@ Smaller settings, rarely needed: `TIERPLAN_AGENT_SOCKET` (default `/var/run/dock
 
 TierPlan can check the images on a host for known vulnerabilities. The agent does the work on the host, so the image never leaves it: only the report, a list of findings, goes back to TierPlan.
 
-**What the agent creates.** On the first scan the agent starts one container, `tierplan-scanner`, from a scanner image that is pinned by digest. The container has no Docker socket and no network, a read-only root file system, no added capabilities and a memory and CPU limit. The agent exports the image from the host's engine and streams it in; it never unpacks a layer itself. The container is removed after 5 minutes without a scan and made again on the next one. A volume named `tierplan-scanner` holds the vulnerability database copy and the scanner's cache. It stays between scans, so a scan does not download the database again, and it is removed only when scanning is turned off for the environment in TierPlan or when the agent is uninstalled. Both carry the label `tierplan.role=scanner`, and the agent sweeps leftovers with that label when it starts. See [Uninstall and manual cleanup](#uninstall-and-manual-cleanup) for removing them by hand.
+**What the agent creates.** On the first scan the agent starts one container, `tierplan-scanner`, from a scanner image that is pinned by digest. The container has no Docker socket and no network, a read-only root file system, no added capabilities and a memory and CPU limit. The agent exports the image from the host's engine and streams it in; it never unpacks a layer itself. The container is removed after 5 minutes without a scan and made again on the next one. A volume named `tierplan-scanner` holds the vulnerability database copy and the scanner's cache. It stays between scans, so a scan does not download the database again, and it is removed only when scanning is turned off for the environment in TierPlan or when the agent is uninstalled. Both carry the label `tierplan.role=scanner`. When it starts, the agent removes a scanner container (and a probe container, `tierplan-scanner-probe-…`) left by an earlier run; it keeps the volume. It and the uninstall go by the exact name and the label together, so an object of yours that only copies the label is never touched. See [Uninstall and manual cleanup](#uninstall-and-manual-cleanup) for removing them by hand.
 
 **The limits, and who sets them.** The defaults follow the size of the host:
 
@@ -617,7 +617,7 @@ Update and uninstall work only over a verified `wss://` session.
 
 Removing an environment (Settings, Environments, the environment, **Remove environment**) revokes its agents and disables its token. Tick **Also uninstall the agent from the hosts** to have the agents that are online remove themselves: the service, its secret and the `tierplan-agent` volume on a swarm, the container and the volume on a standalone host. A swarm installed from a stack file leaves the stack's network behind (`<stack>_default`); remove it with `docker network rm`. Removal waits up to thirty seconds for the agents to answer, so a proxy in front of TierPlan must allow a response that takes that long.
 
-Uninstalling an agent also removes the scanner on that node: the `tierplan-scanner` container and the `tierplan-scanner` volume, which holds its copy of the vulnerability database. Each node's agent removes its own node's. Only objects carrying the `tierplan.role=scanner` label are removed. A removal that fails is logged by the agent with the object's name and does not stop the uninstall; the manual commands below remove what is left. A host that never scanned has no scanner objects, which is not an error.
+Uninstalling an agent also removes the scanner on that node: the `tierplan-scanner` container and the `tierplan-scanner` volume, which holds its copy of the vulnerability database. Each node's agent removes its own node's. Only objects with those names that also carry the `tierplan.role=scanner` label are removed (and a `tierplan-scanner-probe-…` container a stopped agent left, which would hold the volume). A removal that fails is logged by the agent with the object's name and does not stop the uninstall; the manual commands below remove what is left. A host that never scanned has no scanner objects, which is not an error.
 
 Containers, images, volumes and networks of your own are never touched.
 
@@ -632,19 +632,19 @@ for v in $L; do
   for s in $S; do case $s in tierplan-agent-token-g*) docker secret rm "$s" || rc=1;; esac; done
 done; [ "$rc" = 0 ]
 rc=0; docker volume rm tierplan-agent || rc=1
-C=$(docker ps -aq --filter label=tierplan.role=scanner) || rc=1
+C=$(docker ps -aq --filter label=tierplan.role=scanner --filter 'name=^/?tierplan-scanner$') || rc=1
 for c in $C; do docker rm -f "$c" || rc=1; done
-V=$(docker volume ls -q --filter label=tierplan.role=scanner) || rc=1
+V=$(docker volume ls -q --filter label=tierplan.role=scanner --filter 'name=^tierplan-scanner$') || rc=1
 for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]
 ```
 
-The last lines remove the scanner's container and then its volume (`tierplan-scanner`), by label, and fail if a removal fails. Standalone host:
+The last lines remove the scanner's container and then its volume (`tierplan-scanner`), by the exact name and the label together, and fail if a removal fails. Standalone host:
 
 ```sh
 docker rm -f tierplan-agent && docker volume rm tierplan-agent; rc=$?
-C=$(docker ps -aq --filter label=tierplan.role=scanner) || rc=1
+C=$(docker ps -aq --filter label=tierplan.role=scanner --filter 'name=^/?tierplan-scanner$') || rc=1
 for c in $C; do docker rm -f "$c" || rc=1; done
-V=$(docker volume ls -q --filter label=tierplan.role=scanner) || rc=1
+V=$(docker volume ls -q --filter label=tierplan.role=scanner --filter 'name=^tierplan-scanner$') || rc=1
 for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]
 ```
 
