@@ -202,6 +202,17 @@ func (s *Service) Stop(ctx context.Context) {
 	}
 }
 
+// Resume implements selfmaint.ScannerStopper: it undoes Stop when the uninstall
+// failed after it and the agent stays. Requests are taken again; the container and,
+// if the uninstall removed it, the volume are made again by the next scan.
+func (s *Service) Resume() {
+	s.mu.Lock()
+	s.stopping = false
+	s.signalLocked()
+	s.mu.Unlock()
+	s.refreshAsync()
+}
+
 // idleNow says whether the container exists and nothing runs or waits.
 func (s *Service) idleNow() bool {
 	s.mu.Lock()

@@ -64,9 +64,11 @@ type Service interface {
 
 // ScannerStopper is what Uninstall asks to stop the scan service before it removes the
 // scanner's container and volume: the scan service refuses new jobs and ends running
-// ones, so nothing is recreated while the agent takes the scanner away.
+// ones, so nothing is recreated while the agent takes the scanner away. Resume undoes
+// Stop when the uninstall failed after it and the agent stays.
 type ScannerStopper interface {
 	Stop(ctx context.Context)
+	Resume()
 }
 
 // Config is what New needs.

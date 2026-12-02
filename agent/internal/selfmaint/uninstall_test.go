@@ -370,10 +370,82 @@ func TestTokenSecretsFindsBothNamingsOfTheJoinTokenSecret(t *testing.T) {
 	}
 }
 
-// stopperFunc is a ScannerStopper made from a function.
+// stopperFunc is a ScannerStopper made from a function; its Resume does nothing.
 type stopperFunc func(context.Context)
 
 func (s stopperFunc) Stop(ctx context.Context) { s(ctx) }
+func (s stopperFunc) Resume()                  {}
+
+// stopRecorder is a ScannerStopper that records its calls in order.
+type stopRecorder struct{ calls []string }
+
+func (s *stopRecorder) Stop(context.Context) { s.calls = append(s.calls, "stop") }
+func (s *stopRecorder) Resume()              { s.calls = append(s.calls, "resume") }
+
+// A refusal found before anything changed leaves the scanner alone; a failure after
+// the scanner was stopped resumes it, so the agent that stays can scan (AG-05).
+func TestARefusedUninstallLeavesOrResumesTheScanner(t *testing.T) {
+	t.Run("a worker asked to remove the service", func(t *testing.T) {
+		f, m := swarmUninstallFixture(t, false, nil)
+		addScannerObjects(f)
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, ID: "w", RemoveData: true, Service: true})
+		if res.OK || res.Error != wire.UpdateErrNotAManager {
+			t.Fatalf("want %s: %+v", wire.UpdateErrNotAManager, res)
+		}
+		if len(rec.calls) != 0 {
+			t.Errorf("scanner calls = %v, want none: the refusal came before anything changed", rec.calls)
+		}
+		if w := f.writes(); len(w) != 0 {
+			t.Errorf("a refused uninstall wrote %v; the scanner's objects must stay", w)
+		}
+	})
+	t.Run("a service that cannot be read", func(t *testing.T) {
+		f, m := swarmUninstallFixture(t, true, nil)
+		addScannerObjects(f)
+		f.service = ""
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, RemoveData: true, Service: true})
+		if res.OK || res.Error != wire.UpdateErrFailed {
+			t.Fatalf("want %s: %+v", wire.UpdateErrFailed, res)
+		}
+		if len(rec.calls) != 0 {
+			t.Errorf("scanner calls = %v, want none", rec.calls)
+		}
+		if w := f.writes(); len(w) != 0 {
+			t.Errorf("a refused uninstall wrote %v", w)
+		}
+	})
+	t.Run("a standalone agent without the socket mount", func(t *testing.T) {
+		f, m := standaloneUninstallFixture(t)
+		addScannerObjects(f)
+		f.containers[oldLong].Mounts = f.containers[oldLong].Mounts[1:]
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, RemoveData: true})
+		if res.OK || res.Error != wire.UpdateErrFailed {
+			t.Fatalf("want %s: %+v", wire.UpdateErrFailed, res)
+		}
+		if len(rec.calls) != 0 {
+			t.Errorf("scanner calls = %v, want none", rec.calls)
+		}
+	})
+	t.Run("a helper that cannot start", func(t *testing.T) {
+		f, m := standaloneUninstallFixture(t)
+		f.failStart[fakeID(1)] = true
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, RemoveData: true})
+		if res.OK || res.Error != wire.UpdateErrFailed {
+			t.Fatalf("want %s: %+v", wire.UpdateErrFailed, res)
+		}
+		if want := []string{"stop", "resume"}; !slices.Equal(rec.calls, want) {
+			t.Errorf("scanner calls = %v, want %v: the agent stays, so it scans again", rec.calls, want)
+		}
+	})
+}
 
 var scannerLabels = map[string]string{"tierplan.role": "scanner"}
 

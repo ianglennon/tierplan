@@ -92,7 +92,7 @@ type Service struct {
 	// (profile.go): a reuse of that container accepts the same.
 	discarded discarded
 	// off is set by Off and cleared by the next request; stopping is set by Stop
-	// and never cleared.
+	// and cleared only by Resume, after an uninstall that failed.
 	off      bool
 	stopping bool
 	// facts is the scan facts the hello reports (facts.go); probeMu keeps two

@@ -351,6 +351,25 @@ func TestStopEndsEverythingAndRefusesNew(t *testing.T) {
 	}
 }
 
+// Resume undoes Stop after an uninstall that failed: the agent stays and scans
+// again in a container made anew (AG-05).
+func TestResumeAfterStopScansAgain(t *testing.T) {
+	r := newServeRig(t, 0, nil)
+	r.leaveScanner(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testsupport.Deadline)
+	defer cancel()
+	r.svc.Stop(ctx)
+	if got := r.open(r.request("refused", scantest.FixtureRef)).result(t); got.Error != scanwire.ErrStopped {
+		t.Fatalf("request after Stop: result = %+v, want stopped", got)
+	}
+
+	r.svc.Resume()
+	r.open(r.request("after-resume", scantest.FixtureRef)).resultOK(t, scantest.FixtureRef)
+	if n := r.eng.createCount(); n != 2 {
+		t.Errorf("containers created = %d, want 2: Stop removed the first", n)
+	}
+}
+
 // scan_off removes only what carries the scanner's label: a container or volume
 // that merely holds the scanner's name is left, and the off says remove_failed
 // (AG-04).
