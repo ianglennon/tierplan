@@ -212,12 +212,14 @@ func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, s
 	// is gone, so no sweep removes it while the job runs.
 	var lock *os.File
 
-	// The deferred cleanup depends on nothing the job's context carries.
+	// The deferred cleanup depends on nothing the job's context carries. It
+	// removes the directory only under the job's own lock: a claim that failed
+	// leaves whatever is there to the next sweep.
 	defer func() {
-		if err := os.RemoveAll(jobDir); err != nil {
-			errw.message("remove the job directory: %v", err)
-		}
 		if lock != nil {
+			if err := os.RemoveAll(jobDir); err != nil {
+				errw.message("remove the job directory: %v", err)
+			}
 			_ = lock.Close()
 		}
 		tr.DurationMs = env.Now().Sub(began).Milliseconds()
