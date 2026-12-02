@@ -31,6 +31,8 @@ const (
 	// stopped running after its stream ended: 100 polls of 50 ms is 5 s (Pitfall 1).
 	execPollInterval = 50 * time.Millisecond
 	execPollMax      = 100
+	// cancelPollInterval is how often a cancelled job asks whether its exec ended.
+	cancelPollInterval = time.Second
 	// killTimeout bounds the clean-up after the hard deadline.
 	killTimeout = 30 * time.Second
 	// statsTimeout bounds the OOM counter read.
@@ -65,6 +67,10 @@ type job struct {
 	// container is killed, so the service can mark the other jobs in it as stopped
 	// before the kill ends them (D-08, D-09a).
 	beforeKill func()
+	// stopped, if set, closes when the job is ended on purpose (scan_off, Stop,
+	// another job's deadline): the container is going, so a cancelled job does not
+	// hold its slot until its exec ends. Nil means it is never ended so.
+	stopped <-chan struct{}
 }
 
 func (j job) report(state string, bytes int64) {
@@ -283,6 +289,17 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 		return finish(classify(classifyInput{deadline: true}), true)
 	case <-ctx.Done():
 		stop()
+		// Closing the attach does not end the exec: once it has its input, the
+		// scanner runs on. The job keeps its slot until the exec ends, so the next
+		// job does not share a container limited for one (AG-03). An exec still
+		// running at the hard deadline is ended as at a deadline.
+		if !s.awaitExecEnd(execID, deadline, j.stopped) {
+			if j.beforeKill != nil {
+				j.beforeKill()
+			}
+			s.killScanner(ctx, containerID, execID)
+			return finish(failure(scanwire.ErrScannerError, "the job was cancelled"), true)
+		}
 		return finish(failure(scanwire.ErrScannerError, "the job was cancelled"), false)
 	}
 
@@ -355,6 +372,36 @@ func (s *Service) waitExit(ctx context.Context, execID string) int {
 		}
 	}
 	return -1
+}
+
+// awaitExecEnd waits, after a job was cancelled, for its exec to stop running. It
+// polls every cancelPollInterval and returns true when the exec ended, when its
+// state cannot be read, when the job was stopped on purpose (the container is
+// going anyway) or when the agent is closing. It returns false when the hard
+// deadline passed with the exec still running.
+func (s *Service) awaitExecEnd(execID string, deadline <-chan time.Time, stopped <-chan struct{}) bool {
+	for {
+		select {
+		case <-stopped:
+			return true
+		default:
+		}
+		ictx, cancel := context.WithTimeout(s.ctx, engineCallTimeout)
+		running, _, err := s.eng.ExecInspect(ictx, execID)
+		cancel()
+		if err != nil || !running {
+			return true
+		}
+		select {
+		case <-s.clk.After(cancelPollInterval):
+		case <-deadline:
+			return false
+		case <-stopped:
+			return true
+		case <-s.ctx.Done():
+			return true
+		}
+	}
 }
 
 // killScanner is the agent's backstop at the hard deadline: kill the container,

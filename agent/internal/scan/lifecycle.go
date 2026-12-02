@@ -67,10 +67,7 @@ func (s *Service) endJobsLocked(detail string) []chan struct{} {
 	s.q.waiting = nil
 	var dones []chan struct{}
 	for e := range s.q.running {
-		e.stopDetail = detail
-		if e.cancel != nil {
-			e.cancel()
-		}
+		e.stopLocked(detail)
 		dones = append(dones, e.done)
 	}
 	return dones

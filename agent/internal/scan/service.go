@@ -322,6 +322,7 @@ func (s *Service) dispatchOne() bool {
 			eff:        e.eff,
 			progress:   func(p scanwire.ScanProgress) { s.report(e, p) },
 			beforeKill: func() { s.containerKilled(e) },
+			stopped:    e.stopped,
 		})
 		s.noteTrailer(res.Trailer)
 		if res.ContainerKilled {
@@ -379,10 +380,7 @@ func (s *Service) containerKilled(killer *entry) {
 		if e == killer {
 			continue
 		}
-		e.stopDetail = "the scanner container was restarted after another job overran its budget"
-		if e.cancel != nil {
-			e.cancel()
-		}
+		e.stopLocked("the scanner container was restarted after another job overran its budget")
 	}
 	s.haveContainer = false
 }

@@ -43,8 +43,23 @@ type entry struct {
 	// stopDetail, when set, says why the job must end with code stopped: a result
 	// that is not a report is replaced by it (finish).
 	stopDetail string
-	done       chan struct{}
-	result     scanwire.ScanResult
+	// stopped closes when stopDetail is set (stopLocked): a job that holds its slot
+	// after a cancel stops holding it then, because the container is going anyway.
+	stopped chan struct{}
+	done    chan struct{}
+	result  scanwire.ScanResult
+}
+
+// stopLocked ends a started job on purpose: its result becomes stopped with
+// detail, and it is cancelled. The caller holds Service.mu.
+func (e *entry) stopLocked(detail string) {
+	if e.stopDetail == "" {
+		close(e.stopped)
+	}
+	e.stopDetail = detail
+	if e.cancel != nil {
+		e.cancel()
+	}
 }
 
 // queue holds the waiting jobs in arrival order and the running ones. It has no
@@ -85,6 +100,7 @@ func (q *queue) enqueue(req scanwire.ScanRequest, key string, eff Effective) (l 
 		eff:       eff,
 		listeners: []*listener{l},
 		state:     scanwire.StateQueued,
+		stopped:   make(chan struct{}),
 		done:      make(chan struct{}),
 	}
 	q.waiting = append(q.waiting, e)

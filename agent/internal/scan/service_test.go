@@ -37,6 +37,40 @@ func (f *fakeEngine) saveRefs() []string {
 	return refs
 }
 
+// execDone is the done channel of the i-th exec created.
+func (f *fakeEngine) execDone(i int) <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.execs[i].done
+}
+
+// A cancelled job whose exec is still running at the hard deadline is ended as at
+// a deadline: the container is killed and the next job gets a fresh one (AG-03).
+func TestACancelledJobWhoseExecRunsOnIsKilledAtTheDeadline(t *testing.T) {
+	r := newServeRig(t, 1, nil)
+	c1 := r.open(r.request("job-1", scantest.FixtureRef))
+	testsupport.Await(t, "the first scan to start", r.gate.started)
+	next := r.image()
+	c2 := r.open(r.request("job-2", next))
+	c2.accepted(t)
+
+	c1.closeAndWait(t)
+	r.clk.awaitHeld(t, cancelPollInterval, 1)
+	r.clk.fireFor(DefaultBudget + HardDeadlineGrace)
+
+	testsupport.Await(t, "the second scan to start", r.gate.started)
+	c2.resultOK(t, next)
+	r.eng.mu.Lock()
+	killed := slices.Contains(r.eng.events, "kill")
+	r.eng.mu.Unlock()
+	if !killed {
+		t.Error("the container was not killed although the cancelled scan's exec ran past the deadline")
+	}
+	if n := r.eng.createCount(); n != 2 {
+		t.Errorf("containers created = %d, want 2: the next job gets a fresh container", n)
+	}
+}
+
 // counts says how many jobs run and how many wait.
 func (s *Service) counts() (running, waiting int) {
 	s.mu.Lock()
@@ -286,11 +320,27 @@ func TestServerCloseCancelsARunningJob(t *testing.T) {
 	c2.accepted(t)
 
 	// The first scan is held in the scanner; its only listener goes. The export is
-	// cancelled, its slot frees, and the waiting job runs (the gate holds only the
-	// first scan).
+	// cancelled, but the exec runs on, so the job keeps its slot and polls the exec
+	// (AG-03): the waiting job does not start in the same container.
 	c1.closeAndWait(t)
+	r.clk.awaitHeld(t, cancelPollInterval, 1)
+	if running, waiting := r.svc.counts(); running != 1 || waiting != 1 {
+		t.Fatalf("running, waiting = %d, %d while the cancelled scan's exec runs, want 1, 1", running, waiting)
+	}
+	if n := r.eng.execCount(); n != 1 {
+		t.Fatalf("execs = %d while the cancelled scan's exec runs, want 1", n)
+	}
+
+	// The exec ends; the next poll sees it, the slot frees and the waiting job runs
+	// (the gate holds only the first scan).
+	r.gate.open()
+	testsupport.Await(t, "the cancelled scan's exec to end", r.eng.execDone(0))
+	r.clk.fireFor(cancelPollInterval)
 	testsupport.Await(t, "the second scan to start", r.gate.started)
 	c2.resultOK(t, next)
+	if n := r.eng.createCount(); n != 1 {
+		t.Errorf("containers created = %d, want 1: an exec that ended leaves the container usable", n)
+	}
 
 	for _, f := range c1.drain(t) {
 		if f.typ == scanwire.TypeScanResult {
