@@ -367,7 +367,12 @@ func runTrivy(ctx context.Context, env Env, opts Options, jobDir string, free in
 
 // trivyEnv is Trivy's environment: the caller's, then TMPDIR in the job
 // directory (the root filesystem is read-only), HOME from the process, and a Go
-// memory limit of 75% of the container's unless one is already set (D-06).
+// memory limit (D-06). The limit is the caller's when TrivyEnv sets one, else
+// the GOMEMLIMIT of this process, which the agent sets in the exec's environment
+// to 75% of one scan's memory, else 75% of the container's limit. The process's
+// value must win over the container's: with N scans at once the container has N
+// times one scan's memory, and a Trivy told it may use all of that would not
+// collect before the cgroup's OOM killer hits it or a neighbouring job.
 func trivyEnv(env Env, jobDir string) []string {
 	out := append([]string(nil), env.TrivyEnv...)
 	out = append(out, "TMPDIR="+filepath.Join(jobDir, "tmp"), "HOME="+os.Getenv("HOME"))
@@ -375,6 +380,11 @@ func trivyEnv(env Env, jobDir string) []string {
 		if strings.HasPrefix(e, "GOMEMLIMIT=") {
 			return out
 		}
+	}
+	// The wrapper is a Go program too: a malformed value would have stopped its
+	// own runtime before this line, so what is here parses.
+	if v := os.Getenv("GOMEMLIMIT"); v != "" {
+		return append(out, "GOMEMLIMIT="+v)
 	}
 	if limit := memoryMax(env.Cgroup); limit > 0 {
 		out = append(out, "GOMEMLIMIT="+strconv.FormatInt(limit/memoryHeadroomDen*memoryHeadroomNum, 10))

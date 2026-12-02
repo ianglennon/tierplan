@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +84,8 @@ func TestLifetimePeakAndMemoryMax(t *testing.T) {
 		{"absent", nil, -1, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// No GOMEMLIMIT from the test's own environment, so the cgroup decides.
+			t.Setenv("GOMEMLIMIT", "")
 			dir := cgroupDir(t, tc.files)
 			if got := lifetimePeak(dir); got != tc.wantPeak {
 				t.Fatalf("lifetimePeak = %d, want %d", got, tc.wantPeak)
@@ -99,7 +102,29 @@ func TestLifetimePeakAndMemoryMax(t *testing.T) {
 	}
 }
 
+// TestTrivyEnvPassesTheAgentsGOMEMLIMIT: the agent sets GOMEMLIMIT to 75% of one
+// scan's memory in the exec's environment, which is this process's environment,
+// and that is the value Trivy gets, not 75% of the container's limit, which is
+// the memory of every concurrent scan together.
+func TestTrivyEnvPassesTheAgentsGOMEMLIMIT(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "123456")
+	dir := cgroupDir(t, map[string]string{"memory.max": "4000000\n"})
+	env := ProductionEnv()
+	env.Cgroup = dir
+	got := trivyEnv(env, "/data/jobs/j")
+	var limits []string
+	for _, e := range got {
+		if strings.HasPrefix(e, "GOMEMLIMIT=") {
+			limits = append(limits, e)
+		}
+	}
+	if !slices.Equal(limits, []string{"GOMEMLIMIT=123456"}) {
+		t.Fatalf("trivyEnv GOMEMLIMIT = %q, want only the agent's GOMEMLIMIT=123456", limits)
+	}
+}
+
 func TestTrivyEnvKeepsACallerGOMEMLIMIT(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "123456")
 	dir := cgroupDir(t, map[string]string{"memory.max": "400\n"})
 	env := trivyEnv(Env{Cgroup: dir, TrivyEnv: []string{"GOMEMLIMIT=99"}}, "/data/jobs/j")
 	if !slices.Contains(env, "GOMEMLIMIT=99") || slices.Contains(env, "GOMEMLIMIT=300") {
