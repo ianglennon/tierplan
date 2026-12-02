@@ -10,6 +10,7 @@ A remote Docker host or swarm is managed through a small agent that you install 
 - [Rotate or disable the join token](#rotate-or-disable-the-join-token)
 - [Host routes](#host-routes)
 - [Settings on the host: read-only and self-update](#settings-on-the-host-read-only-and-self-update)
+- [Vulnerability scanning on this host](#vulnerability-scanning-on-this-host)
 - [A proxy with its own certificate: TIERPLAN_AGENT_PIN](#a-proxy-with-its-own-certificate-tierplan_agent_pin)
 - [Troubleshooting](#troubleshooting)
 - [Cloned machines and the engine ID](#cloned-machines-and-the-engine-id)
@@ -355,8 +356,37 @@ These are set by whoever owns the host, in the agent's environment (`-e` on a st
 | `TIERPLAN_AGENT_READ_ONLY` | `false` | The agent refuses every Docker request that is not a `GET` or `HEAD`, whatever the allowlist says. The node list shows **Read-only (set on host)**. On a read-only host TierPlan can still list and read, but it cannot start, stop or remove anything, create networks or volumes, or open a shell. It can still ask the host's engine to check that a registry image is reachable (the distribution check), which is an outbound connection. |
 | `TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES` | `false` | On a swarm manager, let the agent forward service specs that give tasks host access (and, on every agent-managed host, container creates that give the container host access, see [Container creates and host access](#container-creates-and-host-access)): a bind of the Docker socket or of a host path outside `/srv`, `/mnt` and `/media`, an added capability, a lowered sandbox, the host network (see [Service specs and host access](#service-specs-and-host-access)), and volumes that mount the host or use a volume plugin. Set it only on a swarm where you accept that a compromised TierPlan could then run a privileged service on every node, which is root on every node. It takes `true` or `false` (the other spellings Go's boolean parser reads, such as `1`, also work); any other value, a typo like `yes` included, stops the agent at start and names the variable, so the restriction is never dropped by mistake. On managers it covers service writes, including the volumes they name; on every agent-managed host it also covers volume creates. The server's own host has no agent; set it on the agent of every host where you need host-folder or plugin volumes outside `/srv`, `/mnt` and `/media`. |
 | `TIERPLAN_AGENT_SELF_UPDATE` | `true` | Whether the agent may update or uninstall itself when TierPlan asks. With `false` the node list gives you the update command to run by hand and removing the environment leaves the agent in place (see [Updates](#updates) and [Uninstall and manual cleanup](#uninstall-and-manual-cleanup)). |
+| `TIERPLAN_AGENT_SCAN` | `on` | Whether TierPlan may scan images on this host for vulnerabilities. `off` refuses every scan and the agent reports scanning as disabled by the host. A read-only host (`TIERPLAN_AGENT_READ_ONLY=true`) counts as `off` unless you set `on` yourself, because a scan pulls an image and creates a volume and a container. Anything other than `on` or `off` stops the agent at start. See [Vulnerability scanning on this host](#vulnerability-scanning-on-this-host). |
+| `TIERPLAN_AGENT_SCAN_MEMORY` | by host size | The most memory one scan may use, for example `1GiB`, from `256MiB` to `64GiB`. TierPlan can ask for less, never for more. |
+| `TIERPLAN_AGENT_SCAN_CPUS` | by host size | The most CPU the scanner may use, in cores, from `0.1` to `256`, for example `1.5`. |
+| `TIERPLAN_AGENT_SCAN_CONCURRENCY` | `1` | How many scans may run at once on this host, `1` to `4`. |
+| `TIERPLAN_AGENT_SCAN_MAX_IMAGE` | `4GiB` (`2GiB` on a host with under 4 GB of RAM) | The largest image the agent will export for a scan, from `64MiB` to `64GiB`. A larger image is refused with `too_large`. |
 
 Smaller settings, rarely needed: `TIERPLAN_AGENT_SOCKET` (default `/var/run/docker.sock`), `TIERPLAN_AGENT_STATE_DIR` (default `/var/lib/tierplan-agent`), `TIERPLAN_AGENT_DOCKER_GID` (the group of the socket, when it cannot be detected), `TIERPLAN_AGENT_BACKOFF_MIN` and `TIERPLAN_AGENT_BACKOFF_MAX` (reconnect delay, 1 s to 60 s by default), `TIERPLAN_AGENT_HOST_ROUTE_FILE` (default `/host/route`, an absolute path to a read-only mount of the host's `/proc/1/net/route`; when the agent can read it, the handshake says so and TierPlan can ask for the host's IPv4 routes to warn about a subnet that collides with a LAN or VPN route; when it cannot, the check is skipped and nothing else changes).
+
+## Vulnerability scanning on this host
+
+TierPlan can check the images on a host for known vulnerabilities. The agent does the work on the host, so the image never leaves it: only the report, a list of findings, goes back to TierPlan.
+
+**What the agent creates.** On the first scan the agent starts one container, `tierplan-scanner`, from a scanner image that is pinned by digest. The container has no Docker socket and no network, a read-only root file system, no added capabilities and a memory and CPU limit. The agent exports the image from the host's engine and streams it in; it never unpacks a layer itself. The container is removed after 5 minutes without a scan and made again on the next one. A volume named `tierplan-scanner` holds the vulnerability database copy and the scanner's cache. It stays between scans, so a scan does not download the database again, and it is removed only when scanning is turned off for the environment in TierPlan or when the agent is uninstalled. Both carry the label `tierplan.role=scanner`, and the agent sweeps leftovers with that label when it starts. See [Uninstall and manual cleanup](#uninstall-and-manual-cleanup) for removing them by hand.
+
+**The limits, and who sets them.** The defaults follow the size of the host:
+
+| Limit | Default |
+|-------|---------|
+| Memory for one scan | 25% of the host's memory, but not under 512 MiB (or half the host's memory, if that is less) and not over 2 GiB. A host with under 1 GiB of memory does not scan and reports `host_too_small`. |
+| CPU | 25% of the host's cores, not under 0.5 and not over 2 cores |
+| Scans at once | 1 |
+| Largest image | 4 GiB, or 2 GiB on a host with under 4 GB of RAM |
+| Time for one scan | 10 minutes |
+
+The container's memory is the memory for one scan times the number of scans at once. The values you set with `TIERPLAN_AGENT_SCAN_MEMORY`, `TIERPLAN_AGENT_SCAN_CPUS`, `TIERPLAN_AGENT_SCAN_CONCURRENCY` and `TIERPLAN_AGENT_SCAN_MAX_IMAGE` are ceilings: the server can ask for a lower limit on one scan but can never raise one. The agent says what it applies in its start log (the line `scan policy on this host`) and in what it reports to TierPlan, so the UI shows it.
+
+**Read-only hosts.** Scanning is off on a read-only host unless you set `TIERPLAN_AGENT_SCAN=on` yourself, because a scan pulls an image and creates a volume and a container. If you set it to `on`, the agent does those things for scans even though the read-only flag refuses them for everything else TierPlan asks. Set `TIERPLAN_AGENT_SCAN=off` on any host that must never create them.
+
+**The scanner image, and hosts with no internet.** Each agent release names the scanner image by digest, and the agent will use only that image: it pulls it on the first scan, and it refuses a local image that has a different digest (`scanner_digest_mismatch`). A host that cannot reach the registry has to get exactly that image by hand: `docker pull` it on another machine, then `docker save` and `docker load` it here. TierPlan does not send the image through the tunnel. When the pull fails, the scan reports `scanner_unavailable` and the error names the exact reference. A release build ignores `TIERPLAN_AGENT_SCANNER_IMAGE`; it is for development builds only, and the agent warns when it ignores it or when the reference has no digest.
+
+**Not measured on small boards.** These figures were sized on x86_64 hosts. They have not been measured on Raspberry Pi-class hardware, so on one, set the ceilings yourself and expect to tune them, or set `TIERPLAN_AGENT_SCAN=off`.
 
 ## A proxy with its own certificate: TIERPLAN_AGENT_PIN
 
