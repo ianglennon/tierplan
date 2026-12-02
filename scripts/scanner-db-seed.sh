@@ -57,6 +57,13 @@ mkdir -p "${STAGE}/db/trivy"
 cp "${DB_DIR}/trivy.db" "${DB_DIR}/metadata.json" "${STAGE}/db/trivy/"
 
 docker volume create --label tierplan.role=scanner --label tierplan.keep=true "${VOLUME}" >/dev/null
+# `docker volume create` returns an existing volume of that name unchanged, so check
+# it is the scanner's before copying into it (the agent refuses an unlabelled one too).
+role="$(docker volume inspect -f '{{index .Labels "tierplan.role"}}' "${VOLUME}")"
+if [ "${role}" != "scanner" ]; then
+  echo "scanner-db-seed: the volume ${VOLUME} exists without the label tierplan.role=scanner; it is not the scanner's, so nothing was copied" >&2
+  exit 1
+fi
 
 # The scanner's own isolation flags, so the seeding container is no wider than the scanner.
 CONTAINER="$(docker create \
