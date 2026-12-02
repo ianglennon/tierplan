@@ -481,7 +481,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
       className: "min-w-[200px]",
       sortKey: "name",
       cell: (c) => {
-        const kind = c.selfKind || (c.isSelf ? "server" : "");
+        const kind = ownKind(c);
         return (
           <span className="flex items-center gap-2">
             <Link
@@ -492,13 +492,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
             >
               <TruncatedText>{c.name}</TruncatedText>
             </Link>
-            {kind === "server" ||
-            kind === "agent" ||
-            kind === "ingress" ||
-            kind === "ingress_vip" ||
-            kind === "scanner" ? (
-              <SelfContainerBadge kind={kind} />
-            ) : null}
+            {kind !== "" ? <SelfContainerBadge kind={kind} /> : null}
             {c.restartLoop ? <RestartLoopBadge loop={c.restartLoop} kind="container" /> : null}
           </span>
         );

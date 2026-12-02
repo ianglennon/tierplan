@@ -264,6 +264,31 @@ describe("the page frame", () => {
     renderAt();
     expect(await screen.findByText("TierPlan ingress")).toBeTruthy();
   });
+
+  it("marks the TierPlan scanner container with the badge, and its Stop waits for the typed name", async () => {
+    answer = () => Response.json(detail({ name: "tierplan-scanner", selfKind: "scanner" }));
+    renderAt();
+    await screen.findByRole("heading", { name: "tierplan-scanner" });
+    expect(screen.getByText("TierPlan scanner")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Stop tierplan-scanner?" });
+    expect(dialog.textContent).toContain("This is the TierPlan scanner on node-1.");
+    const confirm = within(dialog).getByRole("button", { name: "Stop scanner" });
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
+    expect(posts()).toEqual([]);
+    fireEvent.change(within(dialog).getByLabelText("Type tierplan-scanner to confirm"), {
+      target: { value: "tierplan-scanner" },
+    });
+    expect(confirm.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(confirm);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]?.body).toMatchObject({
+      action: "stop",
+      confirm: "tierplan-scanner",
+      targets: [{ nodeId: "n1", id: "web-id" }],
+    });
+  });
 });
 
 describe("the header shows the container's update state (12-08)", () => {

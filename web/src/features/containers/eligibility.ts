@@ -36,21 +36,16 @@ export function appliesTo(verb: Verb, row: Pick<ContainerRow, "state">): boolean
   return STATES[verb].has(row.state);
 }
 
-// ownKind says whether a container is one TierPlan itself depends on: the server
-// it runs in, an agent, a task of its ingress proxy or its virtual IP service, or the vulnerability scanner. Acting on one asks for its
-// name to be typed, one at a time (D-11, D-46), and a bulk never includes one (D-12).
-export function ownKind(
-  row: Pick<ContainerRow, "selfKind" | "isSelf">,
-): "server" | "agent" | "ingress" | "ingress_vip" | "scanner" | "" {
-  if (
-    row.selfKind === "server" ||
-    row.selfKind === "agent" ||
-    row.selfKind === "ingress" ||
-    row.selfKind === "ingress_vip" ||
-    row.selfKind === "scanner"
-  ) {
-    return row.selfKind;
-  }
+// OwnKind names one of TierPlan's own containers: the server it runs in, an agent, a task of its
+// ingress proxy or its virtual IP service, or the vulnerability scanner. It is the server's selfKind
+// without the empty value, so a new kind the server adds reaches every surface from this one place.
+export type OwnKind = Exclude<ContainerRow["selfKind"], "">;
+
+// ownKind says whether a container is one TierPlan itself depends on, and which. Acting on one asks
+// for its name to be typed, one at a time (D-11, D-46), and a bulk never includes one (D-12). The
+// older isSelf flag reads as the server.
+export function ownKind(row: Pick<ContainerRow, "selfKind" | "isSelf">): OwnKind | "" {
+  if (row.selfKind) return row.selfKind;
   return row.isSelf ? "server" : "";
 }
 
