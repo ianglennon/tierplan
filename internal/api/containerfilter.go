@@ -105,10 +105,10 @@ func statusCounts(rows []envs.ContainerRow) StatusCountsBody {
 // selfKindOf says whether a container is TierPlan's own server ("server"), one of
 // its agents ("agent"), a task of its swarm ingress proxy or its standalone proxy
 // container ("ingress"), a task of its virtual IP service ("ingress_vip"), the vulnerability scanner container
-// its agent runs on a host ("scanner") or none of them (""). A label can be set by anyone, so this
-// only adds care in the UI; the action endpoint decides ownership again from a fresh
-// inspect (T-04-32).
-func selfKindOf(isSelf bool, labels map[string]string) string {
+// its agent runs on a host ("scanner") or none of them (""). name is the container's name without its leading
+// slash. A label can be set by anyone, so this only adds care in the UI; the action endpoint decides ownership
+// again from a fresh inspect (T-04-32).
+func selfKindOf(isSelf bool, name string, labels map[string]string) string {
 	switch {
 	case isSelf:
 		return "server"
@@ -118,18 +118,21 @@ func selfKindOf(isSelf bool, labels map[string]string) string {
 		return "ingress"
 	case isKeepalivedTask(labels):
 		return "ingress_vip"
-	case isScanner(labels):
+	case isScanner(name, labels):
 		return "scanner"
 	}
 	return ""
 }
 
-// isScanner says whether a container's labels are those of TierPlan's vulnerability scanner: the role label
-// with the scanner value (D-20). Anyone can set a label, so a row that carries it is only marked in the UI; the
-// action, network and shell paths decide again from a fresh inspect, and a container that only looks like the
-// scanner costs its owner a typed name, never a refusal of the action.
-func isScanner(labels map[string]string) bool {
-	return labels[scanwire.RoleLabel] == scanwire.RoleScanner
+// isScanner says whether a container is TierPlan's vulnerability scanner: the exact name the agent gives it
+// (scanwire.ContainerName, here without its leading slash) and the role label with the scanner value together
+// (D-20, SV-01), the same test the volume API makes of the scanner's volume (T-30-58). Anyone can set the label,
+// on a container or through an image's LABEL, so the label alone, or the name alone, is a user's own container:
+// it is neither marked, nor asked for a typed name, nor refused a shell. The action, network and shell paths
+// decide from a fresh inspect, not from the list row. The scanner itself is given the own-container care: a
+// typed name for a single action or a network change, a skip in a bulk, and no shell.
+func isScanner(name string, labels map[string]string) bool {
+	return name == scanwire.ContainerName && labels[scanwire.RoleLabel] == scanwire.RoleScanner
 }
 
 // isIngressStandalone says whether a container's labels are those of the standalone ingress proxy: the

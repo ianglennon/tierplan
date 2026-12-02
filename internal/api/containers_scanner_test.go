@@ -22,6 +22,9 @@ import (
 const (
 	scannerID   = "scanner-1"
 	scannerName = "tierplan-scanner"
+	// lookalikeID is a user's container that copies the scanner's labels under its own name (SV-01).
+	lookalikeID   = "lookalike-1"
+	lookalikeName = "my-app"
 )
 
 // scannerLabels are the labels the agent puts on the scanner container: the role and the keep label.
@@ -37,7 +40,17 @@ func scannerEngine() dockertest.FakeConfig {
 			// The keep label alone is not the scanner: anyone can set it.
 			{ID: "kept-1", Names: []string{"/kept"}, State: "running", Status: "Up 1 hour", Labels: map[string]string{scanwire.KeepLabel: "true"}},
 			{ID: "plain-1", Names: []string{"/plain"}, State: "running", Status: "Up 1 hour"},
+			lookalikeContainer(),
 		},
+	}
+}
+
+// lookalikeContainer is a user's container that carries every label of the scanner under another name. Anyone can
+// set a label, in a run command or in an image's LABEL, so it is not the scanner (SV-01).
+func lookalikeContainer() dockertest.FakeContainer {
+	return dockertest.FakeContainer{
+		ID: lookalikeID, Names: []string{"/" + lookalikeName}, Image: "example/app:1", State: "running", Status: "Up 1 hour",
+		Labels: scannerLabels(),
 	}
 }
 
@@ -45,7 +58,7 @@ func TestContainerListMarksTheScanner(t *testing.T) {
 	t.Parallel()
 	f, e := dashEnv(t, scannerEngine())
 
-	want := map[string]string{scannerName: "scanner", "kept": "", "plain": ""}
+	want := map[string]string{scannerName: "scanner", "kept": "", "plain": "", lookalikeName: ""}
 	kinds := map[string]string{}
 	for _, it := range listContainersFor(t, f, e, "").Items {
 		kinds[it.Name] = it.SelfKind
@@ -92,8 +105,9 @@ func TestScannerContainerActionsNeedTheTypedName(t *testing.T) {
 		t.Errorf("audit rows = %+v, want the stop recorded as an action on a scanner container", rows)
 	}
 
-	// A container that only carries the keep label stops with no name typed: the role label decides.
-	for _, id := range []string{"plain-1", "kept-1"} {
+	// A container that only carries the keep label stops with no name typed, and so does one that copies every
+	// scanner label under its own name: the name and the role label together decide.
+	for _, id := range []string{"plain-1", "kept-1", lookalikeID} {
 		if rec := f.act(t, e, actionJSON("stop", [2]string{e.ID, id})); rec.code != http.StatusOK {
 			t.Errorf("stop of %s = %d %s, want 200 with no name typed", id, rec.code, rec.body)
 		}
@@ -113,6 +127,16 @@ func TestBulkSkipsTheScanner(t *testing.T) {
 	}
 	if w := f.fake.Writes(); !slices.Equal(w, []string{"POST /containers/plain-1/stop"}) {
 		t.Errorf("bulk writes = %v, want only the plain container stopped", w)
+	}
+
+	// A container that only copies the scanner's labels is not skipped in a bulk.
+	g, ge := dashEnv(t, scannerEngine())
+	rec = g.act(t, ge, actionJSON("stop", [2]string{ge.ID, lookalikeID}, [2]string{ge.ID, "plain-1"}))
+	if rec.code != http.StatusOK {
+		t.Fatalf("bulk stop = %d %s", rec.code, rec.body)
+	}
+	if got := decode[actionBody](t, rec).Results; len(got) != 2 || got[0].Result != "done" || got[1].Result != "done" {
+		t.Errorf("bulk results = %+v, want the lookalike and the plain one done", got)
 	}
 }
 
@@ -135,6 +159,27 @@ func TestNoShellInTheScanner(t *testing.T) {
 		}
 	}
 	sf.refusedNothingStarted(t)
+}
+
+// A shell opens in a user's container that copies the scanner's labels under its own name, and in one that takes
+// the scanner's name without its label: only the two together are the scanner (SV-01).
+func TestAShellOpensInAContainerThatOnlyLooksLikeTheScanner(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]dockertest.FakeContainer{
+		"the labels under another name": lookalikeContainer(),
+		"the name without the label": {ID: "named-1", Names: []string{"/" + scannerName}, Image: "example/app:1",
+			State: "running", Status: "Up 1 hour", Labels: map[string]string{scanwire.KeepLabel: "true"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := actionEngine()
+			cfg.Containers = append(cfg.Containers, c)
+			sf := newShellFixOn(t, cfg, nil)
+			if rec := sf.open(t, c.ID, openBody); rec.code != http.StatusCreated {
+				t.Fatalf("open %s: %d %q, want 201: %s", c.ID, rec.code, rec.ptyp, rec.body)
+			}
+		})
+	}
 }
 
 func TestScannerNetworkChangeNeedsTheTypedName(t *testing.T) {
@@ -163,6 +208,14 @@ func TestScannerNetworkChangeNeedsTheTypedName(t *testing.T) {
 	if len(rows) != 3 || rows[0].Reason != "confirmation_required" || rows[0].Details["own"] != "scanner" ||
 		rows[1].Details["stage"] != "initiated" || rows[2].Details["stage"] != "completed" || rows[2].Details["own"] != "scanner" {
 		t.Fatalf("audit = %+v, want the refusal, then initiated, then completed, each naming scanner", rows)
+	}
+
+	// A container that only copies the scanner's labels connects with no name typed (SV-01).
+	cfgL := ownNetworkEngine()
+	cfgL.Containers = append(cfgL.Containers, lookalikeContainer())
+	l, le := dashEnv(t, cfgL)
+	if rec := l.connectNet(t, le, "br0", fmt.Sprintf(`{"containerId":%q}`, lookalikeID)); rec.code != http.StatusNoContent {
+		t.Fatalf("connect of the lookalike without a name: %d %q, want 204: %s", rec.code, rec.ptyp, rec.body)
 	}
 
 	// A disconnect needs it too.

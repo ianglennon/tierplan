@@ -640,18 +640,43 @@ func TestInstallCommandCreatesNothingWhileAnAgentServiceExists(t *testing.T) {
 // its arguments, to STUB_LOG, and answers from the environment: service ls prints STUB_LS
 // (fails with STUB_LS_FAIL set), service inspect -f prints STUB_SECRETS, service inspect by
 // name succeeds only with STUB_NAMED set, service rm of STUB_RM_FAIL fails, and secret rm of
-// STUB_SECRET_RM_FAIL fails. ps -aq prints STUB_PS (fails with STUB_PS_FAIL set), volume ls
-// -q prints STUB_VOLS, rm -f of STUB_CRM_FAIL fails and volume rm of STUB_VOL_RM_FAIL fails.
-// Anything else reads its input and succeeds.
+// STUB_SECRET_RM_FAIL fails. ps -aq (fails with STUB_PS_FAIL set) and volume ls -q answer from
+// STUB_PS and STUB_VOLS, whose entries are id:name:role (role is the tierplan.role label's value,
+// empty for none): they print the id of each entry that every --filter matches, as docker does,
+// ANDing a label=tierplan.role=<v> filter and a name=<regex> filter. A container's name is
+// matched with and without its leading slash, a volume's as it is. rm -f of STUB_CRM_FAIL fails
+// and volume rm of STUB_VOL_RM_FAIL fails. Anything else reads its input and succeeds.
 const stubDocker = `#!/bin/sh
 echo "$*" >> "$STUB_LOG"
+# matches says whether the entry $2 (id:name:role) of kind $1 (ctr or vol) passes every --filter in the rest.
+matches() {
+	kind=$1; name=${2#*:}; role=${name#*:}; name=${name%%:*}; shift 2; next=
+	for a; do
+		if [ -n "$next" ]; then
+			case $a in
+			label=tierplan.role=*) [ "$role" = "${a#label=tierplan.role=}" ] || return 1 ;;
+			name=*) printf '%s\n' "$name" | grep -Eq -- "${a#name=}" ||
+				{ [ "$kind" = ctr ] && printf '/%s\n' "$name" | grep -Eq -- "${a#name=}"; } || return 1 ;;
+			*) return 1 ;;
+			esac
+		fi
+		next=; [ "$a" = --filter ] && next=1
+	done
+	return 0
+}
+# list prints the id of each entry of kind $1 in $2 that matches the filters in the rest.
+list() {
+	kind=$1; objs=$2; shift 2
+	for o in $objs; do matches "$kind" "$o" "$@" && echo "${o%%:*}"; done
+	return 0
+}
 case "$1 $2" in
 "service ls") [ -n "$STUB_LS_FAIL" ] && exit 1; for id in $STUB_LS; do echo "$id"; done; exit 0 ;;
 "service inspect") if [ "$3" = "-f" ]; then for n in $STUB_SECRETS; do printf '%s ' "$n"; done; echo; exit 0; fi; [ -n "$STUB_NAMED" ] && exit 0; exit 1 ;;
 "service rm") [ "$3" = "$STUB_RM_FAIL" ] && exit 1; echo "$3"; exit 0 ;;
 "secret rm") [ "$3" = "$STUB_SECRET_RM_FAIL" ] && exit 1; echo "$3"; exit 0 ;;
-"ps -aq") [ -n "$STUB_PS_FAIL" ] && exit 1; for id in $STUB_PS; do echo "$id"; done; exit 0 ;;
-"volume ls") for n in $STUB_VOLS; do echo "$n"; done; exit 0 ;;
+"ps -aq") [ -n "$STUB_PS_FAIL" ] && exit 1; shift 2; list ctr "$STUB_PS" "$@"; exit 0 ;;
+"volume ls") shift 2; [ "$1" = -q ] && shift; list vol "$STUB_VOLS" "$@"; exit 0 ;;
 "volume rm") [ "$3" = "$STUB_VOL_RM_FAIL" ] && exit 1; exit 0 ;;
 "rm -f") [ "$3" = "$STUB_CRM_FAIL" ] && exit 1; exit 0 ;;
 esac
@@ -804,14 +829,24 @@ func TestSwarmCleanupRunsInAShell(t *testing.T) {
 }
 
 // The cleanup also takes the scanner off the node (D-05): the swarm's per-node line and the
-// standalone command remove the container, then the volume, by the tierplan.role=scanner label,
-// and a failed removal still gives a non-zero status. A host that never scanned has no such
-// object, which is not an error.
+// standalone command remove the container, then the volume, by the tierplan.role=scanner label
+// and the exact name tierplan-scanner together, and a failed removal still gives a non-zero
+// status. A host that never scanned has no such object, which is not an error. A user's
+// container or volume that copies the label under another name, or takes the name without the
+// label, is never removed (SV-01, T-30-58).
 func TestCleanupRemovesTheScannerByLabelInAShell(t *testing.T) {
 	swarm, standalone := agents.CleanupCommands()
 	_, perNode, _ := strings.Cut(swarm, "\n")
-	const ps = "ps -aq --filter label=tierplan.role=scanner"
-	const vls = "volume ls -q --filter label=tierplan.role=scanner"
+	const ps = "ps -aq --filter label=tierplan.role=scanner --filter name=^/?tierplan-scanner$"
+	const vls = "volume ls -q --filter label=tierplan.role=scanner --filter name=^tierplan-scanner$"
+	const (
+		scannerCtr = "sc4nner0001:tierplan-scanner:scanner"
+		scannerVol = "tierplan-scanner:tierplan-scanner:scanner"
+		// Decoys: the label copied under another name, a name that only starts or ends like the
+		// scanner's, and the name without the label.
+		decoyCtrs = "d3coy00001:my-app:scanner d3coy00002:tierplan-scanner-old:scanner d3coy00003:x-tierplan-scanner:scanner d3coy00004:tierplan-scanner:"
+		decoyVols = "my-data:my-data:scanner tierplan-scanner-old:tierplan-scanner-old:scanner x-tierplan-scanner:x-tierplan-scanner:scanner"
+	)
 	for _, c := range []struct{ name, script, agentCalls string }{
 		{"swarm per-node line", perNode, "volume rm tierplan-agent"},
 		{"standalone", standalone, "rm -f tierplan-agent\nvolume rm tierplan-agent"},
@@ -823,12 +858,15 @@ func TestCleanupRemovesTheScannerByLabelInAShell(t *testing.T) {
 			wantFail  bool
 			wantCalls []string
 		}{
-			{"a node that ran a scan", []string{"STUB_PS=sc4nner0001", "STUB_VOLS=tierplan-scanner"}, false,
+			{"a node that ran a scan", []string{"STUB_PS=" + scannerCtr, "STUB_VOLS=" + scannerVol}, false,
 				[]string{ps, "rm -f sc4nner0001", vls, "volume rm tierplan-scanner"}},
 			{"a node that never scanned", nil, false, []string{ps, vls}},
-			{"the container removal fails", []string{"STUB_PS=sc4nner0001", "STUB_VOLS=tierplan-scanner", "STUB_CRM_FAIL=sc4nner0001"}, true,
+			{"only lookalikes", []string{"STUB_PS=" + decoyCtrs, "STUB_VOLS=" + decoyVols}, false, []string{ps, vls}},
+			{"the scanner among lookalikes", []string{"STUB_PS=" + decoyCtrs + " " + scannerCtr, "STUB_VOLS=" + decoyVols + " " + scannerVol}, false,
 				[]string{ps, "rm -f sc4nner0001", vls, "volume rm tierplan-scanner"}},
-			{"the volume removal fails", []string{"STUB_VOLS=tierplan-scanner", "STUB_VOL_RM_FAIL=tierplan-scanner"}, true,
+			{"the container removal fails", []string{"STUB_PS=" + scannerCtr, "STUB_VOLS=" + scannerVol, "STUB_CRM_FAIL=sc4nner0001"}, true,
+				[]string{ps, "rm -f sc4nner0001", vls, "volume rm tierplan-scanner"}},
+			{"the volume removal fails", []string{"STUB_VOLS=" + scannerVol, "STUB_VOL_RM_FAIL=tierplan-scanner"}, true,
 				[]string{ps, vls, "volume rm tierplan-scanner"}},
 			{"the list fails", []string{"STUB_PS_FAIL=1"}, true, []string{ps, vls}},
 		} {
@@ -839,6 +877,12 @@ func TestCleanupRemovesTheScannerByLabelInAShell(t *testing.T) {
 						t.Fatalf("failed = %v, want %v; output:\n%s", failed, tc.wantFail, out)
 					}
 					checkCalls(t, calls, append(append([]string(nil), agent...), tc.wantCalls...))
+					// checkCalls matches prefixes: a list call carries exactly the two filters.
+					for _, call := range calls {
+						if (strings.HasPrefix(call, "ps -aq") && call != ps) || (strings.HasPrefix(call, "volume ls") && call != vls) {
+							t.Errorf("list call %q, want exactly %q or %q", call, ps, vls)
+						}
+					}
 				})
 			}
 		}

@@ -1279,7 +1279,7 @@ func ownContainerGate(ctx context.Context, d NetworksDeps, p *rbac.Principal, en
 		attempt.kind = ownIngress
 	case isKeepalivedTask(own.Labels):
 		attempt.kind = ownVIP
-	case isScanner(own.Labels):
+	case isScanner(own.Name, own.Labels):
 		attempt.kind = ownScanner
 	default:
 		return attempt, "", nil

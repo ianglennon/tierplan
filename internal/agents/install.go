@@ -259,16 +259,28 @@ func agentServiceScript(use string) string {
 		` esac`
 }
 
-// scannerLabelFilter selects the scanner's objects by the label every one of them carries.
-const scannerLabelFilter = "--filter label=" + scanwire.RoleLabel + "=" + scanwire.RoleScanner
+// scannerFilters select the scanner's objects by the label every one of them carries AND the
+// exact name the agent gives it (scanwire.ContainerName, scanwire.VolumeName). Docker ANDs
+// filters of different keys. Anyone can set the label, on a container or in an image's LABEL,
+// so the label alone could name a user's container or volume; the name and the label together
+// are what the volume API also requires before it treats a volume as the scanner's (T-30-58).
+// A container's name filter is matched with and without its leading slash, so the pattern
+// allows one; each pattern is anchored at both ends and sits in single quotes, which keep the
+// shell from globbing its ? and expanding its $.
+const (
+	scannerLabelFilter     = "--filter label=" + scanwire.RoleLabel + "=" + scanwire.RoleScanner
+	scannerContainerFilter = scannerLabelFilter + " --filter 'name=^/?" + scanwire.ContainerName + "$'"
+	scannerVolumeFilter    = scannerLabelFilter + " --filter 'name=^" + scanwire.VolumeName + "$'"
+)
 
-// scannerCleanup removes the scanner's container and then its volume, by label, on the node
-// it runs on (D-05). It sets rc to 1 when a list or a removal fails, and leaves it alone when
-// the node has no scanner object, which is the case of a host that never scanned. It is
-// POSIX sh and starts with a space.
-const scannerCleanup = ` C=$(docker ps -aq ` + scannerLabelFilter + `) || rc=1;` +
+// scannerCleanup removes the scanner's container and then its volume, by label and exact name,
+// on the node it runs on (D-05). A container or volume that only copies the label is left
+// alone. It sets rc to 1 when a list or a removal fails, and leaves it alone when the node has
+// no scanner object, which is the case of a host that never scanned. It is POSIX sh and starts
+// with a space.
+const scannerCleanup = ` C=$(docker ps -aq ` + scannerContainerFilter + `) || rc=1;` +
 	` for c in $C; do docker rm -f "$c" || rc=1; done;` +
-	` V=$(docker volume ls -q ` + scannerLabelFilter + `) || rc=1;` +
+	` V=$(docker volume ls -q ` + scannerVolumeFilter + `) || rc=1;` +
 	` for v in $V; do docker volume rm "$v" || rc=1; done;`
 
 // CleanupCommands are the commands that take the agent off a host by hand, for hosts
@@ -281,10 +293,11 @@ const scannerCleanup = ` C=$(docker ps -aq ` + scannerLabelFilter + `) || rc=1;`
 // the secrets whose names start with SecretPrefix: another secret an operator attached to the
 // service, such as a CA bundle, is left alone. Its status is not zero when the list, a service
 // removal or a secret removal failed. They also remove the scanner's container and volume on
-// the node, by the tierplan.role=scanner label; a host that never scanned has none, which is
-// not an error. The swarm command's second line is the per-node one and holds that part,
-// because the scanner runs on every node that ran the agent. It is POSIX sh. They carry no
-// join token.
+// the node, by the tierplan.role=scanner label and the exact name tierplan-scanner together,
+// so a user's object that only copies the label is kept; a host that never scanned has none,
+// which is not an error. The swarm command's second line is the per-node one and holds that
+// part, because the scanner runs on every node that ran the agent. It is POSIX sh. They carry
+// no join token.
 func CleanupCommands() (swarm, standalone string) {
 	swarm = " if L=$(" + agentServicesList + "); then rc=0; [ -n \"$L\" ] || echo 'no agent service (label " + labelPair + ") on this swarm' >&2; else rc=1; fi;" +
 		` for v in $L; do S=$(docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}} {{end}}' "$v") && docker service rm "$v" || { rc=1; continue; };` +

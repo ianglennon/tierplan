@@ -178,7 +178,7 @@ type ContainerItem struct {
 	Ports           []string `json:"ports" doc:"Ports as 0.0.0.0:8080->80/tcp, or 80/tcp when not published"`
 	IsSelf          bool     `json:"isSelf" doc:"True for the container TierPlan itself runs in (D-27)"`
 	Health          string   `json:"health" enum:"none,starting,healthy,unhealthy" doc:"The container's health: none when it has no healthcheck"`
-	SelfKind        string   `json:"selfKind" enum:",server,agent,ingress,ingress_vip,scanner" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the role label tierplan.role=scanner), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect"`
+	SelfKind        string   `json:"selfKind" enum:",server,agent,ingress,ingress_vip,scanner" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect"`
 	IngressOwned    bool     `json:"ingressOwned" doc:"True for TierPlan's standalone ingress proxy container: read-only, every write is refused with ingress_owned. Switch ingress off to remove it"`
 	ReadOnly        bool     `json:"readOnly" doc:"True when the host of this container's node is read-only, so no change to it will be accepted"`
 	Project         string   `json:"project" doc:"The compose project (com.docker.compose.project); empty when the container has none"`
@@ -530,7 +530,7 @@ func RegisterDashboard(r *httpx.Router, d DashboardDeps) {
 					RestartLoop: loop,
 					Node:        c.Node, NodeID: c.NodeID, ID: c.ID, Name: c.Name, State: c.State, Status: c.Status, Image: c.Image,
 					Created: rfc3339(c.Created), Ports: c.Ports, IsSelf: isSelf(c.ID),
-					Health: c.Health, SelfKind: selfKindOf(isSelf(c.ID), c.Labels), IngressOwned: isIngressStandalone(c.Labels), ReadOnly: readOnly[c.NodeID],
+					Health: c.Health, SelfKind: selfKindOf(isSelf(c.ID), c.Name, c.Labels), IngressOwned: isIngressStandalone(c.Labels), ReadOnly: readOnly[c.NodeID],
 					Project: c.Labels[labelProject], Stack: c.Labels[labelStack], Service: c.Labels[labelService],
 					TierPlanStackID: known.confirmedFor(containerStack(c.Labels), c.Labels),
 					Update:          updateOfContainer(judged, c.ID, known),
