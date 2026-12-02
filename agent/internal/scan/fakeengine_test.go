@@ -210,7 +210,7 @@ func (f *fakeEngine) ContainerCreate(_ context.Context, spec ContainerSpec) (str
 	}
 	f.nextID++
 	id := fmt.Sprintf("c%063d", f.nextID)
-	f.containers[id] = &fakeContainer{id: id, spec: spec}
+	f.containers[id] = &fakeContainer{id: id, spec: f.applyDiscards(spec)}
 	for _, m := range spec.HostConfig.Mounts {
 		if m.Type == mount.TypeVolume && m.VolumeOptions != nil {
 			f.volumes[m.Source] = m.VolumeOptions.Labels
@@ -219,6 +219,39 @@ func (f *fakeEngine) ContainerCreate(_ context.Context, spec ContainerSpec) (str
 	f.creates++
 	f.lastSpec = spec
 	return id, slices.Clone(f.warnings), nil
+}
+
+// The warnings dockerd returns from a create on a kernel that lacks a resource
+// control (daemon/daemon_unix.go), each with what it does to the setting.
+const (
+	warnNoMemory = "Your kernel does not support memory limit capabilities or the cgroup is not mounted. Limitation discarded."
+	warnNoSwap   = "Your kernel does not support swap limit capabilities or the cgroup is not mounted. Memory limited without swap."
+	warnNoShares = "Your kernel does not support CPU shares or the cgroup is not mounted. Shares discarded."
+	warnNoPids   = "Your kernel does not support PIDs limit capabilities or the cgroup is not mounted. PIDs limit discarded."
+	warnNoBlkio  = "Your kernel does not support Block I/O weight or the cgroup is not mounted. Weight discarded."
+)
+
+// applyDiscards returns the spec as the engine stores it when it emits f.warnings:
+// each warned control is reset as dockerd resets it. The caller's spec is not
+// changed.
+func (f *fakeEngine) applyDiscards(spec ContainerSpec) ContainerSpec {
+	hc := *spec.HostConfig
+	for _, w := range f.warnings {
+		switch w {
+		case warnNoMemory:
+			hc.Memory, hc.MemorySwap = 0, -1
+		case warnNoSwap:
+			hc.MemorySwap = -1
+		case warnNoShares:
+			hc.CPUShares = 0
+		case warnNoPids:
+			hc.PidsLimit = nil
+		case warnNoBlkio:
+			hc.BlkioWeight = 0
+		}
+	}
+	spec.HostConfig = &hc
+	return spec
 }
 
 func (f *fakeEngine) ContainerStart(_ context.Context, id string) error {

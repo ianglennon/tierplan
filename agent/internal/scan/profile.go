@@ -35,7 +35,14 @@ func bad(field string, got, want any) error {
 // after every create and before every reuse: what the engine reports, not what the
 // agent sent, decides whether the container is trusted. imageID is the ID of the
 // inspected pinned image.
-func checkProfile(in container.InspectResponse, want ContainerSpec, imageID string) error {
+//
+// The isolation fields and the memory limit are always required. The memory-swap,
+// CPU-shares, pids and block-I/O weight controls are best effort: a kernel without
+// them makes dockerd warn and discard the value instead of failing the create
+// (cgroup v1 hosts, "No swap limit support" kernels, some NAS and Pi kernels). The
+// controls the engine said it discarded (disc) are accepted when the read-back
+// shows exactly the discarded value; without such a warning a mismatch is drift.
+func checkProfile(in container.InspectResponse, want ContainerSpec, imageID string, disc discarded) error {
 	if in.HostConfig == nil || in.Config == nil {
 		return bad("HostConfig", "missing", "present")
 	}
@@ -92,7 +99,7 @@ func checkProfile(in container.InspectResponse, want ContainerSpec, imageID stri
 	if hc.Memory != wantHC.Memory {
 		return bad("HostConfig.Memory", hc.Memory, wantHC.Memory)
 	}
-	if hc.MemorySwap != wantHC.Memory {
+	if hc.MemorySwap != wantHC.Memory && (!disc.swap || hc.MemorySwap != -1) {
 		return bad("HostConfig.MemorySwap", hc.MemorySwap, wantHC.Memory)
 	}
 	if hc.PidsLimit == nil || *hc.PidsLimit != PidsLimit {
@@ -100,18 +107,68 @@ func checkProfile(in container.InspectResponse, want ContainerSpec, imageID stri
 		if hc.PidsLimit != nil {
 			got = fmt.Sprint(*hc.PidsLimit)
 		}
-		return bad("HostConfig.PidsLimit", got, PidsLimit)
+		if !disc.pids || (hc.PidsLimit != nil && *hc.PidsLimit != 0) {
+			return bad("HostConfig.PidsLimit", got, PidsLimit)
+		}
 	}
 	if hc.NanoCPUs != wantHC.NanoCPUs {
 		return bad("HostConfig.NanoCPUs", hc.NanoCPUs, wantHC.NanoCPUs)
 	}
-	if hc.CPUShares != CPUShares {
+	if hc.CPUShares != CPUShares && (!disc.cpuShares || hc.CPUShares != 0) {
 		return bad("HostConfig.CPUShares", hc.CPUShares, CPUShares)
 	}
-	if hc.BlkioWeight != BlkioWeight {
+	if hc.BlkioWeight != BlkioWeight && (!disc.blkioWeight || hc.BlkioWeight != 0) {
 		return bad("HostConfig.BlkioWeight", hc.BlkioWeight, BlkioWeight)
 	}
 	return nil
+}
+
+// discarded are the best-effort resource controls the engine said, in the
+// warnings of a container create, that this host's kernel does not support and
+// that it dropped. dockerd resets each to its "unset" value: MemorySwap -1,
+// CPUShares 0, PidsLimit unset and BlkioWeight 0. The memory limit itself is never
+// in this set: a host that cannot limit the scanner's memory does not scan.
+type discarded struct {
+	swap, cpuShares, pids, blkioWeight bool
+}
+
+func (d discarded) any() bool { return d.swap || d.cpuShares || d.pids || d.blkioWeight }
+
+// names lists the discarded controls for a log line.
+func (d discarded) names() []string {
+	var n []string
+	for _, c := range []struct {
+		on   bool
+		name string
+	}{{d.swap, "MemorySwap"}, {d.cpuShares, "CPUShares"}, {d.pids, "PidsLimit"}, {d.blkioWeight, "BlkioWeight"}} {
+		if c.on {
+			n = append(n, c.name)
+		}
+	}
+	return n
+}
+
+// discardedBy reads the warnings dockerd returns from a container create for the
+// controls it dropped. The texts are dockerd's (daemon/daemon_unix.go), for
+// example "Your kernel does not support swap limit capabilities or the cgroup is
+// not mounted. Memory limited without swap." The weight_device warning is about a
+// setting the scanner does not use and is not the weight's.
+func discardedBy(warnings []string) discarded {
+	var d discarded
+	for _, w := range warnings {
+		lw := strings.ToLower(w)
+		switch {
+		case strings.Contains(lw, "swap limit"):
+			d.swap = true
+		case strings.Contains(lw, "cpu shares"):
+			d.cpuShares = true
+		case strings.Contains(lw, "pids limit"):
+			d.pids = true
+		case strings.Contains(lw, "block i/o weight") && !strings.Contains(lw, "weight_device"):
+			d.blkioWeight = true
+		}
+	}
+	return d
 }
 
 // checkMounts requires the one scanner volume at /data and nothing else: no bind,

@@ -71,7 +71,7 @@ type Service struct {
 	wake chan struct{}
 
 	// mu guards q, closed, host, apiVersion, hostSet, containerID, haveContainer,
-	// contEff, off, stopping and facts.
+	// contEff, discarded, off, stopping and facts.
 	mu     sync.Mutex
 	q      queue
 	closed bool
@@ -88,6 +88,9 @@ type Service struct {
 	// differ waits until no job runs and gets a new container (lifecycle.go).
 	haveContainer bool
 	contEff       Effective
+	// discarded are the best-effort controls the engine dropped at the last create
+	// (profile.go): a reuse of that container accepts the same.
+	discarded discarded
 	// off is set by Off and cleared by the next request; stopping is set by Stop
 	// and never cleared.
 	off      bool
@@ -269,9 +272,15 @@ func (s *Service) ensureContainer(ctx context.Context, eff Effective) (string, e
 		if err != nil {
 			return "", fmt.Errorf("scan: create the scanner container: %w", err)
 		}
-		for _, w := range warnings {
-			s.log.Warn("the engine warned while creating the scanner container", "warning", w)
+		disc := discardedBy(warnings)
+		if len(warnings) > 0 {
+			// One line per create: what the engine said, and which best-effort
+			// controls the read-back accepts as dropped by this host's kernel.
+			s.log.Warn("the engine warned while creating the scanner container", "warnings", warnings, "discarded", disc.names())
 		}
+		s.mu.Lock()
+		s.discarded = disc
+		s.mu.Unlock()
 		if err := s.eng.ContainerStart(ctx, id); err != nil {
 			_ = s.eng.ContainerRemove(ctx, id, true)
 			return "", fmt.Errorf("scan: start the scanner container: %w", err)
@@ -280,7 +289,7 @@ func (s *Service) ensureContainer(ctx context.Context, eff Effective) (string, e
 		if err != nil {
 			return "", fmt.Errorf("scan: inspect the scanner container: %w", err)
 		}
-		if last = checkProfile(in, want, img.ID); last == nil {
+		if last = checkProfile(in, want, img.ID, disc); last == nil {
 			return id, nil
 		}
 		s.log.Warn("scanner container profile is wrong, recreating it", "error", last)
@@ -303,7 +312,12 @@ func (s *Service) reuse(ctx context.Context, want ContainerSpec, imageID string)
 		return "", false, fmt.Errorf("scan: inspect the scanner container: %w", err)
 	}
 	if in.State != nil && in.State.Running {
-		perr := checkProfile(in, want, imageID)
+		// The controls the engine dropped at the last create on this host are dropped
+		// in this container too: a reuse accepts what that create accepted.
+		s.mu.Lock()
+		disc := s.discarded
+		s.mu.Unlock()
+		perr := checkProfile(in, want, imageID, disc)
 		if perr == nil {
 			return in.ID, true, nil
 		}

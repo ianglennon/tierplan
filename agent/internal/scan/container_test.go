@@ -400,11 +400,92 @@ func TestEnsureDevOverrideWithoutDigest(t *testing.T) {
 func TestEnsureCreateWarningsDoNotFail(t *testing.T) {
 	eng := newFakeEngine()
 	eng.images[testRef] = pinnedImage()
-	eng.warnings = []string{"Your kernel does not support CPU shares"}
+	eng.warnings = []string{"Your kernel does not support cgroup blkio weight_device"}
 	s := newTestService(t, eng, nil)
 	if _, err := s.ensureContainer(testsupport.Context(t), testLimits(t)); err != nil {
 		t.Fatalf("a create warning failed the ensure: %v", err)
 	}
+}
+
+// A kernel without a best-effort control makes dockerd warn and drop the value
+// instead of failing the create (AG-01). The agent scans with what is left; the
+// memory limit is not best effort.
+func TestEnsureAcceptsBestEffortControlsTheEngineDiscarded(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		warnings []string
+	}{
+		{"no swap limit", []string{warnNoSwap}},
+		{"no CPU shares", []string{warnNoShares}},
+		{"no pids limit", []string{warnNoPids}},
+		{"no block I/O weight", []string{warnNoBlkio}},
+		{"all four", []string{warnNoSwap, warnNoShares, warnNoPids, warnNoBlkio}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			eng.images[testRef] = pinnedImage()
+			eng.warnings = tc.warnings
+			s := newTestService(t, eng, nil)
+			eff := testLimits(t)
+			first, err := s.ensureContainer(testsupport.Context(t), eff)
+			if err != nil {
+				t.Fatalf("ensureContainer on a host that dropped a best-effort control: %v", err)
+			}
+			if eng.creates != 1 || eng.removes != 0 {
+				t.Errorf("creates=%d removes=%d, want 1 and 0: the dropped control is not drift", eng.creates, eng.removes)
+			}
+			// The next job reuses the container: the read-back of a reuse accepts
+			// what the create accepted.
+			second, err := s.ensureContainer(testsupport.Context(t), eff)
+			if err != nil || second != first {
+				t.Fatalf("second ensureContainer = %s, %v, want the same container %s", second, err, first)
+			}
+			if eng.creates != 1 || eng.removes != 0 {
+				t.Errorf("after a reuse creates=%d removes=%d, want 1 and 0", eng.creates, eng.removes)
+			}
+		})
+	}
+}
+
+func TestEnsureRefusesAControlThatWasNotWarnedAbout(t *testing.T) {
+	eff := testLimits(t)
+	for _, tc := range []struct {
+		name, field string
+		warnings    []string
+		mut         func(*container.InspectResponse)
+	}{
+		{"swap gone without a warning", "HostConfig.MemorySwap", nil, func(in *container.InspectResponse) { in.HostConfig.MemorySwap = -1 }},
+		{"shares gone without a warning", "HostConfig.CPUShares", nil, func(in *container.InspectResponse) { in.HostConfig.CPUShares = 0 }},
+		{"pids gone without a warning", "HostConfig.PidsLimit", nil, func(in *container.InspectResponse) { in.HostConfig.PidsLimit = nil }},
+		{"weight gone without a warning", "HostConfig.BlkioWeight", nil, func(in *container.InspectResponse) { in.HostConfig.BlkioWeight = 0 }},
+		{"another warning does not excuse it", "HostConfig.CPUShares", []string{warnNoSwap}, func(in *container.InspectResponse) { in.HostConfig.CPUShares = 0 }},
+		{"a warned control raised, not dropped", "HostConfig.CPUShares", []string{warnNoShares}, func(in *container.InspectResponse) { in.HostConfig.CPUShares = 1024 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newFakeEngine()
+			eng.images[testRef] = pinnedImage()
+			eng.warnings = tc.warnings
+			eng.corrupt(2, tc.mut)
+			s := newTestService(t, eng, nil)
+			_, err := s.ensureContainer(testsupport.Context(t), eff)
+			se := wantScanError(t, err, scanwire.ErrSandboxMismatch)
+			if !strings.Contains(se.Detail, tc.field) {
+				t.Errorf("detail %q does not name %s", se.Detail, tc.field)
+			}
+		})
+	}
+
+	t.Run("no memory limit is never accepted", func(t *testing.T) {
+		eng := newFakeEngine()
+		eng.images[testRef] = pinnedImage()
+		eng.warnings = []string{warnNoMemory}
+		s := newTestService(t, eng, nil)
+		_, err := s.ensureContainer(testsupport.Context(t), eff)
+		se := wantScanError(t, err, scanwire.ErrSandboxMismatch)
+		if !strings.Contains(se.Detail, "HostConfig.Memory") {
+			t.Errorf("detail %q does not name HostConfig.Memory", se.Detail)
+		}
+	})
 }
 
 func TestEnsureCreateErrorIsNotASandboxMismatch(t *testing.T) {

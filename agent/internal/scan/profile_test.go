@@ -31,7 +31,7 @@ func matchingInspect(t *testing.T) (container.InspectResponse, ContainerSpec, st
 
 func TestProfileReadBackAcceptsTheAgentsOwnContainer(t *testing.T) {
 	in, spec, imageID := matchingInspect(t)
-	if err := checkProfile(in, spec, imageID); err != nil {
+	if err := checkProfile(in, spec, imageID, discarded{}); err != nil {
 		t.Fatalf("checkProfile on an honest inspect: %v", err)
 	}
 }
@@ -40,8 +40,58 @@ func TestProfileReadBackAcceptsEngineSpellings(t *testing.T) {
 	in, spec, imageID := matchingInspect(t)
 	in.HostConfig.CapDrop = []string{"all"}
 	in.HostConfig.SecurityOpt = []string{"no-new-privileges:true"}
-	if err := checkProfile(in, spec, imageID); err != nil {
+	if err := checkProfile(in, spec, imageID, discarded{}); err != nil {
 		t.Fatalf("checkProfile on the engine's spellings: %v", err)
+	}
+}
+
+func TestProfileReadBackAcceptsOnlyTheDiscardedValue(t *testing.T) {
+	all := discarded{swap: true, cpuShares: true, pids: true, blkioWeight: true}
+	in, spec, imageID := matchingInspect(t)
+	in.HostConfig.MemorySwap, in.HostConfig.CPUShares, in.HostConfig.PidsLimit, in.HostConfig.BlkioWeight = -1, 0, nil, 0
+	if err := checkProfile(in, spec, imageID, all); err != nil {
+		t.Fatalf("checkProfile with every best-effort control dropped as warned: %v", err)
+	}
+	zero := int64(0)
+	in.HostConfig.PidsLimit = &zero
+	if err := checkProfile(in, spec, imageID, all); err != nil {
+		t.Fatalf("checkProfile with a pids limit of 0 after its warning: %v", err)
+	}
+
+	two := int64(2)
+	for _, tc := range []struct {
+		field string
+		mut   func(*container.InspectResponse)
+	}{
+		{"HostConfig.MemorySwap", func(in *container.InspectResponse) { in.HostConfig.MemorySwap = 1 << 40 }},
+		{"HostConfig.CPUShares", func(in *container.InspectResponse) { in.HostConfig.CPUShares = 1024 }},
+		{"HostConfig.PidsLimit", func(in *container.InspectResponse) { in.HostConfig.PidsLimit = &two }},
+		{"HostConfig.BlkioWeight", func(in *container.InspectResponse) { in.HostConfig.BlkioWeight = 500 }},
+	} {
+		in, spec, imageID := matchingInspect(t)
+		tc.mut(&in)
+		var pe *ProfileError
+		if err := checkProfile(in, spec, imageID, all); !errors.As(err, &pe) || pe.Field != tc.field {
+			t.Errorf("checkProfile with %s changed to another value = %v, want a *ProfileError for it", tc.field, err)
+		}
+	}
+}
+
+func TestDiscardedByReadsDockerdsWarnings(t *testing.T) {
+	got := discardedBy([]string{
+		"Your kernel does not support swap limit capabilities or the cgroup is not mounted. Memory limited without swap.",
+		"Your kernel does not support CPU shares or the cgroup is not mounted. Shares discarded.",
+		"Your kernel does not support PIDs limit capabilities or the cgroup is not mounted. PIDs limit discarded.",
+		"Your kernel does not support Block I/O weight or the cgroup is not mounted. Weight discarded.",
+	})
+	if want := (discarded{swap: true, cpuShares: true, pids: true, blkioWeight: true}); got != want {
+		t.Errorf("discardedBy = %+v, want %+v", got, want)
+	}
+	if got := discardedBy([]string{
+		"Your kernel does not support memory limit capabilities or the cgroup is not mounted. Limitation discarded.",
+		"Your kernel does not support Block I/O weight_device or the cgroup is not mounted. Weight-device discarded.",
+	}); got.any() {
+		t.Errorf("discardedBy(memory, weight_device) = %+v, want nothing: neither is a best-effort control the agent sets", got)
 	}
 }
 
@@ -97,7 +147,7 @@ func TestProfileReadBackRefuses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			in, spec, imageID := matchingInspect(t)
 			tc.mut(&in)
-			err := checkProfile(in, spec, imageID)
+			err := checkProfile(in, spec, imageID, discarded{})
 			var pe *ProfileError
 			if !errors.As(err, &pe) {
 				t.Fatalf("checkProfile = %v, want a *ProfileError", err)
