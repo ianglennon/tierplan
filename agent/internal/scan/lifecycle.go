@@ -146,7 +146,8 @@ func (s *Service) IsOff() bool {
 // copy. A container or volume that is not there counts as removed. The service
 // reports off until the next request, which makes both again lazily. A removal
 // the engine refuses answers Removed false with OffErrRemoveFailed, and the next
-// scan_off tries again.
+// scan_off tries again. A read-only agent ends the jobs but removes nothing, and
+// answers Removed false with OffErrRemoveFailed.
 func (s *Service) Off(ctx context.Context) scanwire.ScanOffResult {
 	res := scanwire.ScanOffResult{T: scanwire.TypeScanOffResult}
 	// Registered first, so it runs after the life slot is released.
@@ -170,6 +171,14 @@ func (s *Service) Off(ctx context.Context) scanwire.ScanOffResult {
 	defer s.releaseLife()
 	if !waitDone(ctx, dones) {
 		return fail("container (the running jobs did not end)", ctx.Err())
+	}
+	if s.cfg.ReadOnly {
+		// A read-only agent never removes Docker objects (IN-01): the scans are
+		// ended, and the answer says the scanner was not removed.
+		s.log.Warn("scanning off: the agent is read-only, so it leaves the scanner's container and volume; remove them by hand if they should go",
+			"container", scanwire.ContainerName, "volume", scanwire.VolumeName)
+		res.Error = scanwire.OffErrRemoveFailed
+		return res
 	}
 	if err := s.removeContainer(ctx); err != nil {
 		return fail("container "+scanwire.ContainerName, err)

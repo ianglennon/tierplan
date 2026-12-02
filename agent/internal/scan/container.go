@@ -40,7 +40,11 @@ type Config struct {
 	// On says whether scanning is allowed on this host; OffReason says why not.
 	On        bool
 	OffReason string
-	Ceilings  Ceilings
+	// ReadOnly is TIERPLAN_AGENT_READ_ONLY: the agent never removes Docker objects,
+	// so the start-up sweep removes nothing and a scan_off ends the scans but leaves
+	// the scanner's container and volume (IN-01).
+	ReadOnly bool
+	Ceilings Ceilings
 	// Arch is the CPU architecture the pin is checked for; empty means this
 	// process's.
 	Arch string

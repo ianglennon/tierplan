@@ -143,6 +143,9 @@ func run(d deps) int {
 	svc, err := d.newScan(scan.Config{
 		SocketPath: cfg.SocketPath, Version: version.Version, Override: cfg.Scan.ScannerImage,
 		On: cfg.Scan.On, OffReason: cfg.Scan.Reason,
+		// A read-only agent never removes Docker objects: no start-up sweep, and a
+		// scan_off leaves the scanner in place (IN-01).
+		ReadOnly: cfg.ReadOnly,
 		Ceilings: scan.Ceilings{
 			MemoryBytes: cfg.Scan.MemoryBytes, NanoCPUs: cfg.Scan.NanoCPUs,
 			Concurrency: cfg.Scan.Concurrency, MaxImageBytes: cfg.Scan.MaxImageBytes,

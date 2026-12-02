@@ -43,6 +43,8 @@ type harness struct {
 	gotConn connect.Config
 	// gotMaint is the configuration the self-maintenance was built with.
 	gotMaint selfmaint.Config
+	// gotScan is the configuration the scan service was built with.
+	gotScan scan.Config
 	// recreateErr is what the stubbed helper returns; gotRecreate what it was given.
 	recreateErr error
 	gotRecreate selfmaint.RecreateOptions
@@ -97,6 +99,7 @@ func (h *harness) deps(env map[string]string, files map[string]string) deps {
 		// A test never reaches the host's real Docker socket: the scan service sweeps
 		// and probes it at start, and the sweep removes what it finds.
 		newScan: func(c scan.Config) (*scan.Service, error) {
+			h.gotScan = c
 			c.SocketPath = filepath.Join(os.TempDir(), "tierplan-agent-test-no-such-docker.sock")
 			return scan.New(c)
 		},
@@ -368,6 +371,10 @@ func TestThePolicyFlagsReachTheConnection(t *testing.T) {
 	}
 	if !h.gotConn.ReadOnly || h.gotConn.SelfUpdate {
 		t.Fatalf("connect got ReadOnly %v SelfUpdate %v, want true and false", h.gotConn.ReadOnly, h.gotConn.SelfUpdate)
+	}
+	// A read-only agent never removes Docker objects, the scanner's included (IN-01).
+	if !h.gotScan.ReadOnly {
+		t.Error("the scan service was not told the agent is read-only")
 	}
 }
 

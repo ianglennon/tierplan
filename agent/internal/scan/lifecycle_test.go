@@ -423,6 +423,40 @@ func TestNoJobStartsWhileTheContainerIsBeingKilled(t *testing.T) {
 	}
 }
 
+// A read-only agent never removes Docker objects (IN-01): scan_off ends the scans
+// but leaves the scanner's container and volume and says it did not remove them,
+// and the start-up sweep removes nothing.
+func TestAReadOnlyAgentRemovesNothing(t *testing.T) {
+	r := newServeRig(t, 1, func(c *Config) { c.ReadOnly = true })
+	running := r.open(r.request("job-1", scantest.FixtureRef))
+	testsupport.Await(t, "the scan to start", r.gate.started)
+
+	res := r.offResult(t, "off-ro")
+	if res.Removed || res.Error != scanwire.OffErrRemoveFailed {
+		t.Fatalf("scan_off_result = %+v, want removed false with remove_failed", res)
+	}
+	if got := running.result(t); got.Error != scanwire.ErrStopped {
+		t.Errorf("the running job's result = %+v, want stopped", got)
+	}
+	if n, vol := r.eng.state(); n != 1 || !vol {
+		t.Errorf("after a read-only scan_off the host holds %d containers and volume=%v, want both left", n, vol)
+	}
+	if order := r.eng.removalOrder(); len(order) != 0 {
+		t.Errorf("a read-only scan_off removed %v", order)
+	}
+
+	eng := newFakeEngine()
+	seedHost(eng)
+	before := len(eng.containerNames())
+	s := newTestService(t, eng, func(c *Config) { c.ReadOnly = true })
+	if err := s.Sweep(testsupport.Context(t)); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if after := len(eng.containerNames()); after != before || eng.removes != 0 || len(eng.volumeRemoves) != 0 {
+		t.Errorf("a read-only sweep removed objects: containers %d -> %d, volume removals %v", before, after, eng.volumeRemoves)
+	}
+}
+
 // Resume undoes Stop after an uninstall that failed: the agent stays and scans
 // again in a container made anew (AG-05).
 func TestResumeAfterStopScansAgain(t *testing.T) {

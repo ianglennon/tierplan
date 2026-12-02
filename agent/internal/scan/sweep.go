@@ -22,7 +22,13 @@ import (
 // Only the label selects what goes, so nothing that is not the scanner's is
 // touched. A removal that fails is logged with the object's name and the sweep
 // goes on; the returned error joins the failures.
+//
+// A read-only agent sweeps nothing: it never removes Docker objects (IN-01).
 func (s *Service) Sweep(ctx context.Context) error {
+	if s.cfg.ReadOnly {
+		s.log.Info("the agent is read-only, so the start-up sweep of scanner objects removes nothing")
+		return nil
+	}
 	if !s.acquireLife(ctx) {
 		return fmt.Errorf("scan: sweep: %w", ctx.Err())
 	}
