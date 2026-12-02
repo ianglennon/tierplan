@@ -4,7 +4,9 @@
 package scan
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -529,6 +531,42 @@ func TestEnsureRefusesToMountAForeignVolumeOfTheScannersName(t *testing.T) {
 	if eng.creates != 0 {
 		t.Errorf("creates = %d, want 0: a foreign volume is not mounted into the scanner", eng.creates)
 	}
+}
+
+// A container the ensure created and then gives up on is removed, so nothing runs
+// that the agent does not track; the removal does not use the ensure's context,
+// which may be the reason it gave up (AG-09).
+func TestEnsureRemovesTheContainerItGivesUpOn(t *testing.T) {
+	t.Run("inspect fails after the start", func(t *testing.T) {
+		eng := newFakeEngine()
+		eng.images[testRef] = pinnedImage()
+		eng.inspectErrs = map[string]error{fmt.Sprintf("c%063d", 1): errInjected}
+		s := newTestService(t, eng, nil)
+		_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+		if !errors.Is(err, errInjected) {
+			t.Fatalf("error = %v, want the inspect's", err)
+		}
+		if eng.creates != 1 || len(eng.containers) != 0 {
+			t.Errorf("creates=%d, containers left=%d: want the started container removed", eng.creates, len(eng.containers))
+		}
+	})
+	t.Run("start fails under a cancelled context", func(t *testing.T) {
+		eng := newFakeEngine()
+		eng.images[testRef] = pinnedImage()
+		eng.errs["ContainerStart"] = errInjected
+		s := newTestService(t, eng, nil)
+		ctx, cancel := context.WithCancel(testsupport.Context(t))
+		cancel()
+		if _, err := s.ensureContainer(ctx, testLimits(t)); !errors.Is(err, errInjected) {
+			t.Fatalf("error = %v, want the start's", err)
+		}
+		if len(eng.containers) != 0 {
+			t.Errorf("containers left = %d, want 0", len(eng.containers))
+		}
+		if n := len(eng.removeCtxErrs); n == 0 || eng.removeCtxErrs[n-1] != nil {
+			t.Errorf("remove contexts = %v, want the removal on a live context", eng.removeCtxErrs)
+		}
+	})
 }
 
 func TestEnsureCreateErrorIsNotASandboxMismatch(t *testing.T) {

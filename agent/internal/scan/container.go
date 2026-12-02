@@ -293,23 +293,39 @@ func (s *Service) ensureContainer(ctx context.Context, eff Effective) (string, e
 		s.mu.Lock()
 		s.discarded = disc
 		s.mu.Unlock()
+		// From here every error return removes the container just made, so nothing
+		// is left running that the agent does not track (AG-09).
 		if err := s.eng.ContainerStart(ctx, id); err != nil {
-			_ = s.eng.ContainerRemove(ctx, id, true)
+			s.discardContainer(ctx, id)
 			return "", fmt.Errorf("scan: start the scanner container: %w", err)
 		}
 		in, err := s.eng.ContainerInspect(ctx, id)
 		if err != nil {
+			s.discardContainer(ctx, id)
 			return "", fmt.Errorf("scan: inspect the scanner container: %w", err)
 		}
 		if last = checkProfile(in, want, img.ID, disc); last == nil {
 			return id, nil
 		}
 		s.log.Warn("scanner container profile is wrong, recreating it", "error", last)
-		if err := s.eng.ContainerRemove(ctx, id, true); err != nil && !errors.Is(err, ErrNotFound) {
+		if err := s.discardContainer(ctx, id); err != nil {
 			return "", fmt.Errorf("scan: remove the drifted scanner container: %w", err)
 		}
 	}
 	return "", &scanError{Code: scanwire.ErrSandboxMismatch, Detail: last.Error()}
+}
+
+// discardContainer removes a container the agent has just created and will not
+// use. It runs on a context of its own, so a job cancelled during the ensure still
+// cleans up. A container already gone counts as removed; a failure is logged.
+func (s *Service) discardContainer(ctx context.Context, id string) error {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), idleRemoveTimeout)
+	defer cancel()
+	if err := s.eng.ContainerRemove(rctx, id, true); err != nil && !errors.Is(err, ErrNotFound) {
+		s.log.Warn("could not remove a scanner container the agent created and does not use", "container", id, "error", err)
+		return err
+	}
+	return nil
 }
 
 // reuse returns the existing scanner container when it is running and passes the

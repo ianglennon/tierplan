@@ -58,6 +58,8 @@ type fakeEngine struct {
 
 	// errs makes a method fail: the key is the method name.
 	errs map[string]error
+	// inspectErrs makes ContainerInspect of one ID or name fail.
+	inspectErrs map[string]error
 	// mutate edits the next mutateLeft ContainerInspect answers of a container that
 	// exists.
 	mutate     func(*container.InspectResponse)
@@ -322,6 +324,9 @@ func (f *fakeEngine) ContainerInspect(_ context.Context, idOrName string) (conta
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.fail("ContainerInspect"); err != nil {
+		return container.InspectResponse{}, err
+	}
+	if err := f.inspectErrs[idOrName]; err != nil {
 		return container.InspectResponse{}, err
 	}
 	c := f.find(idOrName)
