@@ -100,7 +100,7 @@ func ProductionEnv() Env {
 		Now:           time.Now,
 		After:         time.After,
 		Tick: func() (<-chan time.Time, func()) {
-			t := time.NewTicker(500 * time.Millisecond)
+			t := time.NewTicker(WatchdogEvery)
 			return t.C, t.Stop
 		},
 	}

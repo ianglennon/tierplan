@@ -193,7 +193,7 @@ func TestMaxBytesBoundary(t *testing.T) {
 func TestPreflightNoSpace(t *testing.T) {
 	tarball := scantest.FixtureTar()
 	const estimate, reserve = 1000, 4096
-	needs := uint64(estimate*12/10 + reserve)
+	needs := uint64(estimate*12/10 + reserve + BurstMargin)
 
 	for _, tc := range []struct {
 		name    string
@@ -283,6 +283,39 @@ func TestWatchdogNoSpaceKillsTheGroupAndClearsTheCacheOnce(t *testing.T) {
 			t.Fatalf("the DB was touched: %v", err)
 		}
 	}
+	noJobs(t, te)
+}
+
+// TestWatchdogFloorIsTheReservePlusTheBurstMargin: the watchdog beats every
+// 100 ms and stops Trivy below the reserve plus 256 MiB, so a write that lands
+// between two beats eats the margin before the reserve (SC-04). Exactly the floor
+// passes a beat; one byte under it is no_space.
+func TestWatchdogFloorIsTheReservePlusTheBurstMargin(t *testing.T) {
+	if WatchdogEvery != 100*time.Millisecond || BurstMargin != 256<<20 {
+		t.Fatalf("WatchdogEvery %v, BurstMargin %d: want 100ms and 256 MiB, or update docs/threat-model.md with them", WatchdogEvery, BurstMargin)
+	}
+	te := newTestEnv(t)
+	placeDB(t, te)
+	opts := defaultOptions()
+	floor := uint64(opts.Reserve + BurstMargin) //nolint:gosec // G115: small positive test values
+
+	h := startHung(t, te, opts)
+	te.setFree(floor)
+	h.fire(t)
+	te.setFree(floor - 1)
+	h.fire(t)
+	r := h.wait(t)
+
+	if r.trailer.Error != scanwire.ErrNoSpace || r.trailer.Signal != "killed" {
+		t.Fatalf("trailer %+v, want no_space with Trivy killed", r.trailer)
+	}
+	// The kill came on the second beat: a kill on the first would have kept
+	// the first beat's reading.
+	if uint64(r.trailer.FreeBytes) != floor-1 { //nolint:gosec // G115: a small test value
+		t.Fatalf("FreeBytes = %d, want %d: the beat at exactly the floor must not stop Trivy", r.trailer.FreeBytes, floor-1)
+	}
+	// testsupport: external, the grandchild is a separate OS process; its exit reaches the test only as the kernel dropping its pid, with no channel to receive on
+	testsupport.WaitFor(t, "the grandchild in Trivy's process group to be gone", func() bool { return processGone(h.pid) })
 	noJobs(t, te)
 }
 

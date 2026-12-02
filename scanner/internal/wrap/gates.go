@@ -27,6 +27,19 @@ const (
 	// are safe while other jobs run because none of them has it open.
 	CacheCap = 1 << 30
 
+	// WatchdogEvery is the watchdog's beat while Trivy runs. A beat is one
+	// statfs and two small cgroup reads, so it is cheap, and a short one bounds
+	// how far a fast write gets between two readings of the free space.
+	WatchdogEvery = 100 * time.Millisecond
+	// BurstMargin is the free space the gates keep above the agent's reserve, so
+	// that a write that lands between two readings eats into the margin and not
+	// into the reserve, which the engine and the host's other containers share
+	// (the volume is on the engine's file system). 256 MiB is one beat of
+	// WatchdogEvery at 2.5 GB/s, faster than Trivy unpacks a layer on hardware
+	// TierPlan targets. A faster write can still pass it: docs/threat-model.md
+	// names that residual risk.
+	BurstMargin = 256 << 20
+
 	// tarEndLen is how many trailing bytes must be zero: a tar ends with two
 	// empty 512-byte blocks.
 	tarEndLen = 1024
@@ -52,9 +65,18 @@ func (e Env) free() (int64, error) {
 }
 
 // needsSpace is the free space a job needs before its tar is accepted: the
-// image's on-disk estimate times 1.2 plus the reserve (D-13).
+// image's on-disk estimate times 1.2 plus the floor (D-13).
 func (o Options) needsSpace() int64 {
-	return o.Estimate*12/10 + o.Reserve
+	return o.Estimate*12/10 + o.floor()
+}
+
+// floor is the free space below which a job stops with no_space while its image
+// streams in and while Trivy runs: the reserve plus BurstMargin.
+func (o Options) floor() int64 {
+	if o.Reserve > math.MaxInt64-BurstMargin {
+		return math.MaxInt64
+	}
+	return o.Reserve + BurstMargin
 }
 
 // gateError is a failure a gate decided, with the trailer code and the line
@@ -186,7 +208,7 @@ func receive(env Env, opts Options, path string, r io.Reader, free *int64) (int6
 					return total, &gateError{scanwire.ErrScannerError, fmt.Sprintf("read the free space: %v", ferr)}
 				}
 				*free = left
-				if left < opts.Reserve {
+				if left < opts.floor() {
 					return total, &gateError{scanwire.ErrNoSpace, "the volume ran below its free-space reserve while the image streamed in"}
 				}
 			}
@@ -235,8 +257,10 @@ type watched struct {
 
 // watch runs the watchdog for one Trivy process until done is closed. On every
 // beat it samples memory, kills the process group at the budget, and kills it
-// when free space falls below the reserve (D-13a); a decompression bomb unpacks
-// after the stream gate and this is what stops it. After(Budget) ends the wait
+// when free space falls below the floor, the reserve plus BurstMargin (D-13a); a
+// decompression bomb unpacks after the stream gate and this is what stops it.
+// The check is sampled, once per beat: a write faster than BurstMargin per beat
+// can still reach into the reserve before the kill. After(Budget) ends the wait
 // even if no beat comes. The scan cache is cleared once after a no_space kill and
 // the DB stays.
 func watch(env Env, opts Options, proc *os.Process, started time.Time, free int64, done <-chan struct{}) watched {
@@ -279,7 +303,7 @@ func watch(env Env, opts Options, proc *os.Process, started time.Time, free int6
 				continue
 			}
 			w.free = left
-			if left < opts.Reserve {
+			if left < opts.floor() {
 				kill(scanwire.ErrNoSpace)
 				if err := clearCache(env.Root); err == nil {
 					w.cleared = true
