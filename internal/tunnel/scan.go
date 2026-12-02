@@ -78,6 +78,14 @@ func (s *Session) Scan(ctx context.Context, req scanwire.ScanRequest, progress f
 	}
 	defer release()
 
+	// The request is written under the idle gap, as ScanOff writes under its own
+	// deadline, so an agent that stops reading cannot hold the write (IN-03). The
+	// deadline just set may have overwritten the one a cancel put in the past, so
+	// the context is looked at after it is set.
+	_ = st.SetWriteDeadline(time.Now().Add(s.scanGap()))
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	if _, err := st.Write([]byte{wire.StreamKindScan}); err != nil {
 		return zero, StreamTransport{s: s}.wrap(err)
 	}
