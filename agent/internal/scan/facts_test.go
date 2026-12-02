@@ -8,6 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/moby/moby/api/types/container"
+
 	"github.com/ianglennon/tierplan/agent/internal/scan/pin"
 	"github.com/ianglennon/tierplan/proto/scantest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
@@ -153,6 +155,56 @@ func TestFactsScannerUnavailableEndsWhenAnEnsureSucceeds(t *testing.T) {
 
 	if f := r.svc.Facts(); f.State != wire.ScanStateIdle || f.Reason != "" {
 		t.Errorf("after a later ensure succeeded: state %q reason %q, want idle", f.State, f.Reason)
+	}
+}
+
+// A refusal that lasts until somebody acts is reported in the hello as
+// unavailable, not idle, and clears with the next ensure that succeeds (AG-11).
+func TestFactsPersistentRefusalsAreUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		code  string
+		spoil func(r *serveRig)
+		mend  func(r *serveRig)
+	}{
+		{
+			name: "scanner digest mismatch",
+			code: scanwire.ErrScannerDigestMismatch,
+			spoil: func(r *serveRig) {
+				r.eng.images[testRef] = ImageInfo{ID: "sha256:" + strings.Repeat("5", 64), RepoDigests: []string{testRepo + "@" + otherDigest}}
+			},
+			mend: func(r *serveRig) { r.eng.images[testRef] = pinnedImage() },
+		},
+		{
+			name: "sandbox mismatch",
+			code: scanwire.ErrSandboxMismatch,
+			spoil: func(r *serveRig) {
+				r.eng.mutate = func(in *container.InspectResponse) { in.HostConfig.NetworkMode = "bridge" }
+				r.eng.mutateLeft = 2
+			},
+			mend: func(r *serveRig) { r.eng.mutateLeft = 0 },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newServeRig(t, 0, nil)
+			r.eng.mu.Lock()
+			tc.spoil(r)
+			r.eng.mu.Unlock()
+			if res := r.open(r.request("refused", scantest.FixtureRef)).result(t); res.Error != tc.code {
+				t.Fatalf("scan error = %q, want %s", res.Error, tc.code)
+			}
+			if f := r.svc.Facts(); f.State != wire.ScanStateUnavailable || f.Reason != wire.ScanReasonScannerUnavailable {
+				t.Fatalf("after %s: state %q reason %q, want unavailable with scanner_unavailable", tc.code, f.State, f.Reason)
+			}
+
+			r.eng.mu.Lock()
+			tc.mend(r)
+			r.eng.mu.Unlock()
+			r.open(r.request("mended", scantest.FixtureRef)).resultOK(t, scantest.FixtureRef)
+			if f := r.svc.Facts(); f.State != wire.ScanStateIdle || f.Reason != "" {
+				t.Errorf("after a later ensure succeeded: state %q reason %q, want idle", f.State, f.Reason)
+			}
+		})
 	}
 }
 

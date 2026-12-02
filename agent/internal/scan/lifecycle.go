@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 const (
@@ -45,7 +46,8 @@ func isScanner(labels map[string]string) bool {
 // scanner's label: it is somebody else's and the agent leaves it (AG-04).
 func errNotScanners(kind, name string) error {
 	return &scanError{
-		Code: scanwire.ErrScannerError,
+		Code:   scanwire.ErrScannerError,
+		Reason: wire.ScanReasonScannerUnavailable,
 		Detail: fmt.Sprintf("a %s named %s exists without the label %s=%s; it is not the scanner's, so the agent leaves it. Rename or remove it to let the agent scan",
 			kind, name, scanwire.RoleLabel, scanwire.RoleScanner),
 	}

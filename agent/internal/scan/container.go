@@ -233,7 +233,8 @@ func (s *Service) image(ctx context.Context, choice pin.Choice) (ImageInfo, erro
 	facts := pin.ImageFacts{ID: img.ID, RepoDigests: img.RepoDigests}
 	if !pin.AcceptsChoice(choice, s.pin, facts, s.cfg.Arch) {
 		return ImageInfo{}, &scanError{
-			Code: scanwire.ErrScannerDigestMismatch,
+			Code:   scanwire.ErrScannerDigestMismatch,
+			Reason: wire.ScanReasonScannerUnavailable,
 			Detail: fmt.Sprintf("the local image %s (ID %s) is not the pinned scanner; accepted: repository@%s in RepoDigests, or an image ID equal to that index digest or to the %s config digest",
 				choice.Ref, img.ID, s.pin.IndexDigest, s.cfg.Arch),
 		}
@@ -312,7 +313,7 @@ func (s *Service) ensureContainer(ctx context.Context, eff Effective) (string, e
 			return "", fmt.Errorf("scan: remove the drifted scanner container: %w", err)
 		}
 	}
-	return "", &scanError{Code: scanwire.ErrSandboxMismatch, Detail: last.Error()}
+	return "", &scanError{Code: scanwire.ErrSandboxMismatch, Reason: wire.ScanReasonScannerUnavailable, Detail: last.Error()}
 }
 
 // discardContainer removes a container the agent has just created and will not

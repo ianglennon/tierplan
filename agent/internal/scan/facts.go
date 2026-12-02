@@ -127,10 +127,13 @@ func (s *Service) noteHost(err error) {
 	s.mu.Unlock()
 }
 
-// noteEnsure records the outcome of making the scanner container ready: a failed
-// pull makes the scanner unavailable until a later ensure succeeds. Other
-// failures say something about the container, not the scanner image, and leave
-// the reason as it was.
+// noteEnsure records the outcome of making the scanner container ready. A refusal
+// that lasts until somebody acts makes the scanner unavailable until a later
+// ensure succeeds (AG-11): a failed pull, a local image that is not the pinned one
+// (scanner_digest_mismatch), a sandbox read-back that stayed wrong
+// (sandbox_mismatch), and a foreign object holding the scanner's name. Each of
+// those carries the reason scanner_unavailable. Other failures (an engine error
+// while creating) leave the reason as it was.
 func (s *Service) noteEnsure(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
