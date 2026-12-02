@@ -5,6 +5,7 @@ package tunnel
 
 import (
 	"context"
+	"time"
 
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -70,6 +71,47 @@ func (h *Hub) reconcileScan(s *Session) {
 		}
 		h.log.Info("told an agent to remove its scanner", "agent_id", s.AgentID, "environment_id", s.EnvID, "removed", res.Removed, "error_code", res.Error)
 	}()
+}
+
+// cleanScanFacts makes the scan facts of a handshake safe to keep, as
+// wire.ScanFacts documents: every string is stripped of control and format
+// characters and cut to wire.MaxScanFactText at a character boundary; a DB value
+// other than present, absent or unknown is unknown; a DBUpdatedAt that is not RFC
+// 3339 is dropped; a State that does not check is unavailable and a Reason that
+// does not check is dropped; and a negative number is zero. It returns a new
+// value, or nil for nil (an agent too old to scan).
+func cleanScanFacts(f *wire.ScanFacts) *wire.ScanFacts {
+	if f == nil {
+		return nil
+	}
+	text := func(s string) string { return cleanText(s, wire.MaxScanFactText, false) }
+	c := *f
+	c.V = max(c.V, 0)
+	c.Scanner = text(c.Scanner)
+	c.ScannerVersion = text(c.ScannerVersion)
+	c.ScannerDigest = text(c.ScannerDigest)
+	switch c.DB {
+	case wire.ScanDBPresent, wire.ScanDBAbsent, wire.ScanDBUnknown:
+	default:
+		c.DB = wire.ScanDBUnknown
+	}
+	c.DBSchema = max(c.DBSchema, 0)
+	c.DBUpdatedAt = text(c.DBUpdatedAt)
+	if _, err := time.Parse(time.RFC3339, c.DBUpdatedAt); err != nil {
+		c.DBUpdatedAt = ""
+	}
+	if !wire.ValidScanState(c.State) {
+		c.State = wire.ScanStateUnavailable
+	}
+	if !wire.ValidScanReason(c.Reason) {
+		c.Reason = ""
+	}
+	c.Limits = wire.ScanLimits{
+		MemoryBytes: max(c.Limits.MemoryBytes, 0), NanoCPUs: max(c.Limits.NanoCPUs, 0),
+		Concurrency: max(c.Limits.Concurrency, 0), MaxImageBytes: max(c.Limits.MaxImageBytes, 0),
+		BudgetSeconds: max(c.Limits.BudgetSeconds, 0),
+	}
+	return &c
 }
 
 // scanStateOf maps what an agent reported about scanning to the state the live view

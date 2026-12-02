@@ -239,15 +239,18 @@ const (
 	// ScanProtoVersion is the version of ScanFacts, ScanFacts.V.
 	ScanProtoVersion = 1
 	// MaxScanFactText is the longest any string of ScanFacts is. The agent cuts to
-	// it and the server cuts to it again, so the hello stays under
-	// MaxHandshakeBytes however long an engine's or a file's text is.
+	// it, so the hello stays under MaxHandshakeBytes however long an engine's or a
+	// file's text is, and the server cuts to it again when it accepts the hello.
 	MaxScanFactText = 128
 )
 
-// ScanFacts is what an agent reports about scanning on its host. Every string is
-// untrusted on the server side: it is cut to MaxScanFactText, State and Reason
-// are checked with ValidScanState and ValidScanReason, and a value that does not
-// check reads as ScanStateUnavailable.
+// ScanFacts is what an agent reports about scanning on its host. Every field is
+// untrusted on the server side, which checks it once when it accepts the hello:
+// every string is stripped of control characters and cut to MaxScanFactText; a
+// State that does not pass ValidScanState reads as ScanStateUnavailable and a
+// Reason that does not pass ValidScanReason is dropped; a DB value outside the
+// three reads as ScanDBUnknown; a DBUpdatedAt that is not RFC 3339 is dropped;
+// and a negative number reads as zero.
 type ScanFacts struct {
 	V int `json:"v"`
 	// Scanner and ScannerVersion name the scanner the agent runs, for example

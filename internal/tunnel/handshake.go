@@ -176,6 +176,9 @@ func (h *Hub) verifyAuth(ctx context.Context, a wire.Auth, serverNonce []byte, p
 		}
 		return accepted{}, &RefuseError{Code: wire.ReasonVersionIncompatible, Detail: detail, AuditReason: reason}
 	}
+	// The scan facts are made safe once, here, so the verifier, the session and
+	// every later reader see only checked values (SV-05).
+	a.Facts.Scan = cleanScanFacts(a.Facts.Scan)
 
 	switch {
 	case a.Mode != wire.ModeEnrol && a.Mode != wire.ModeHello:
