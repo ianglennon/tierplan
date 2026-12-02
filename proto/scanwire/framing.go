@@ -19,11 +19,15 @@ const (
 	MaxResultFrameBytes = 32 << 20
 
 	headerLen = 4
+	// firstBodyChunk is the most ReadFrame allocates for a body before any of
+	// it has arrived. Past it the buffer at most doubles as bytes arrive.
+	firstBodyChunk = 64 << 10
 )
 
 var (
 	// ErrFrameTooLarge means a frame's length header, or the body to write,
-	// exceeds the cap. A reader returns it before it allocates the body.
+	// exceeds the cap. A reader returns it before it allocates or reads any of
+	// the body.
 	ErrFrameTooLarge = errors.New("scanwire: frame too large")
 	// ErrEmptyFrame means a frame's length header was zero.
 	ErrEmptyFrame = errors.New("scanwire: empty frame")
@@ -54,6 +58,12 @@ func WriteFrame(w io.Writer, v any) error {
 // ErrFrameTooLarge before any body byte is allocated or read, a zero length
 // returns ErrEmptyFrame, and a header or body cut short returns
 // io.ErrUnexpectedEOF. A clean end of stream before a header returns io.EOF.
+//
+// The header is not trusted for the allocation: the body buffer starts at
+// firstBodyChunk (or the length, if smaller) and at most doubles as bytes
+// arrive, never past the length. A peer that claims a large frame and then
+// stalls or ends early pins only about twice what it has actually sent, not
+// the whole claimed length (SV-02). The bytes on the wire are unchanged.
 func ReadFrame(r io.Reader, max int) ([]byte, error) {
 	var hdr [headerLen]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -66,12 +76,32 @@ func ReadFrame(r io.Reader, max int) ([]byte, error) {
 	if int64(n) > int64(max) {
 		return nil, ErrFrameTooLarge
 	}
-	body := make([]byte, n)
-	if _, err := io.ReadFull(r, body); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, io.ErrUnexpectedEOF
+	return readBody(r, int(n))
+}
+
+// readBody reads exactly n bytes, n > 0, growing its buffer as they arrive.
+// Each Read is given room up to the buffer's capacity, capped at n, so no byte
+// past the frame is consumed. A stream that ends before n bytes returns
+// io.ErrUnexpectedEOF.
+func readBody(r io.Reader, n int) ([]byte, error) {
+	body := make([]byte, 0, min(n, firstBodyChunk))
+	for len(body) < n {
+		if len(body) == cap(body) {
+			grown := make([]byte, len(body), min(2*cap(body), n))
+			copy(grown, body)
+			body = grown
 		}
-		return nil, err
+		got, err := r.Read(body[len(body):cap(body)])
+		body = body[:len(body)+got]
+		if err != nil {
+			if len(body) == n {
+				break // a reader may return the last bytes together with io.EOF
+			}
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
 	}
 	return body, nil
 }

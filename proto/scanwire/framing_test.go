@@ -12,6 +12,7 @@ import (
 	"net"
 	"reflect"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -156,6 +157,79 @@ func TestReadFrameAcceptsAFrameAtTheCap(t *testing.T) {
 	got, err := ReadFrame(bytes.NewReader(append(hdr[:], body...)), MaxRequestFrameBytes)
 	if err != nil || len(got) != MaxRequestFrameBytes {
 		t.Fatalf("ReadFrame = %d bytes, %v", len(got), err)
+	}
+}
+
+// recordingReader serves data and records, for every Read, how much room it
+// was given and how many bytes it had served before.
+type recordingReader struct {
+	data   []byte
+	served int
+	calls  []readCall
+}
+
+type readCall struct{ room, servedBefore int }
+
+func (r *recordingReader) Read(p []byte) (int, error) {
+	r.calls = append(r.calls, readCall{len(p), r.served})
+	if r.served == len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.served:])
+	r.served += n
+	return n, nil
+}
+
+// TestReadFrameGrowsTheBodyAsBytesArrive is SV-02: a header that claims the
+// largest result frame, followed by a few bytes and the end of the stream,
+// returns io.ErrUnexpectedEOF without the reader ever being handed room for
+// more than the first chunk or twice what it had served. A reader that trusted
+// the header would hand the first Read the whole claimed length.
+func TestReadFrameGrowsTheBodyAsBytesArrive(t *testing.T) {
+	const sent = 3 * firstBodyChunk / 2
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], MaxResultFrameBytes)
+	r := &recordingReader{data: append(hdr[:], bytes.Repeat([]byte("x"), sent)...)}
+	if _, err := ReadFrame(r, MaxResultFrameBytes); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("err = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if r.served != headerLen+sent {
+		t.Fatalf("served %d bytes, want all %d", r.served, headerLen+sent)
+	}
+	for i, c := range r.calls {
+		body := max(c.servedBefore-headerLen, 0) // the header's own reads come first
+		if limit := max(firstBodyChunk, 2*body); c.room > limit {
+			t.Errorf("read %d was given %d bytes of room after %d body bytes, want at most %d", i, c.room, body, limit)
+		}
+	}
+}
+
+// TestReadFrameReadsABigFrameInPiecesAndNothingPastIt reads a frame several
+// times the first chunk through a reader that returns little at a time, so the
+// buffer grows more than once, and leaves the next frame's bytes unread.
+func TestReadFrameReadsABigFrameInPiecesAndNothingPastIt(t *testing.T) {
+	body := make([]byte, 5*firstBodyChunk+123)
+	for i := range body {
+		body[i] = byte('a' + i%26)
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(body))) //nolint:gosec // a small test length
+	next := []byte{0, 0, 0, 1, '{'}
+	src := bytes.NewReader(append(append(hdr[:], body...), next...))
+	got, err := ReadFrame(iotest.HalfReader(src), MaxResultFrameBytes)
+	if err != nil {
+		t.Fatalf("ReadFrame: %v", err)
+	}
+	if !bytes.Equal(got, body) {
+		t.Fatalf("body differs: %d bytes, want %d", len(got), len(body))
+	}
+	if src.Len() != len(next) {
+		t.Fatalf("%d bytes left, want the %d of the next frame", src.Len(), len(next))
+	}
+	// A reader that hands back the last bytes together with io.EOF still gives the whole body.
+	one, err := ReadFrame(iotest.DataErrReader(bytes.NewReader(append(hdr[:], body...))), MaxResultFrameBytes)
+	if err != nil || !bytes.Equal(one, body) {
+		t.Fatalf("with data and EOF together: %d bytes, %v", len(one), err)
 	}
 }
 
