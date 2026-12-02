@@ -28,6 +28,11 @@ import (
 // MaxRaw is the most raw scanner output the normaliser reads.
 const MaxRaw = 256 << 20
 
+// MaxValue is the most raw output one JSON token, or one value decoded whole (a
+// vulnerability, a version), may take. A real vulnerability is a few KiB; the
+// image's config and history in Metadata are read token by token and skipped.
+const MaxValue = 1 << 20
+
 // Caps on strings taken from the scanner's output, in bytes.
 const (
 	maxID         = 128
@@ -57,6 +62,9 @@ var (
 	// ErrImageMismatch means the report is about a different image than the one
 	// that was exported for the scan.
 	ErrImageMismatch = errors.New("normalise: the report names a different image than the one scanned")
+	// ErrValueTooLarge means one token or value of the output is over MaxValue. It
+	// wraps ErrRawTooLarge: the output is refused as too large either way.
+	ErrValueTooLarge = fmt.Errorf("%w: one value in it is larger than %d bytes", ErrRawTooLarge, MaxValue)
 )
 
 // TooManyFindingsError means the image has more findings than a report carries
@@ -171,11 +179,53 @@ func (l *limited) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// valueLimit bounds what the decoder reads for one step (stream): the step fails
+// with ErrValueTooLarge once it has read MaxValue bytes.
+type valueLimit struct {
+	r    io.Reader
+	left int64
+}
+
+func (v *valueLimit) Read(p []byte) (int, error) {
+	if v.left <= 0 {
+		return 0, ErrValueTooLarge
+	}
+	if int64(len(p)) > v.left {
+		p = p[:v.left]
+	}
+	n, err := v.r.Read(p)
+	v.left -= int64(n)
+	return n, err
+}
+
+// stream is the decoder with a fresh budget for each token or value it reads: what
+// the decoder already holds plus what it may read for the step is MaxValue, so no
+// single value of the scanner's output is buffered beyond that, whatever the raw
+// cap allows (AG-10).
+type stream struct {
+	dec *json.Decoder
+	lim *valueLimit
+}
+
+func (s *stream) budget() {
+	left := int64(MaxValue)
+	if b, ok := s.dec.Buffered().(interface{ Len() int }); ok {
+		left -= int64(b.Len())
+	}
+	s.lim.left = left
+}
+
+func (s *stream) Token() (json.Token, error) { s.budget(); return s.dec.Token() }
+func (s *stream) More() bool                 { s.budget(); return s.dec.More() }
+func (s *stream) Decode(v any) error         { s.budget(); return s.dec.Decode(v) }
+
 // Normalise reads Trivy's JSON from r. The raw output is limited to MaxRaw and
-// decoded as a stream.
+// decoded as a stream, one token or small value at a time, each limited to
+// MaxValue.
 func (Trivy) Normalise(r io.Reader, in Input) (scanwire.Report, error) {
 	lr := &limited{r: io.LimitReader(r, MaxRaw+1)}
-	rep, err := decode(json.NewDecoder(lr), in)
+	lim := &valueLimit{r: lr}
+	rep, err := decode(&stream{dec: json.NewDecoder(lim), lim: lim}, in)
 	if err == nil {
 		// Whatever follows the document still counts against the limit.
 		_, err = io.Copy(io.Discard, lr)
@@ -189,7 +239,7 @@ func (Trivy) Normalise(r io.Reader, in Input) (scanwire.Report, error) {
 	return rep, nil
 }
 
-func decode(dec *json.Decoder, in Input) (scanwire.Report, error) {
+func decode(dec *stream, in Input) (scanwire.Report, error) {
 	var (
 		version  string
 		meta     trivyMetadata
@@ -207,7 +257,7 @@ func decode(dec *json.Decoder, in Input) (scanwire.Report, error) {
 			version = t.Version
 		case "Metadata":
 			haveMeta = true
-			return dec.Decode(&meta)
+			return metadata(dec, &meta)
 		case "Results":
 			return array(dec, func() error {
 				results++
@@ -255,9 +305,37 @@ func decode(dec *json.Decoder, in Input) (scanwire.Report, error) {
 	return rep, nil
 }
 
+// metadata reads Trivy's Metadata key by key, keeping only what a Report needs.
+// The rest (the image config's history and environment, the layers, the repo
+// tags) is skipped token by token, so a large config is never buffered whole.
+// Keys match case-insensitively, as encoding/json matches struct fields.
+func metadata(dec *stream, meta *trivyMetadata) error {
+	return object(dec, func(key string) error {
+		switch {
+		case strings.EqualFold(key, "ImageID"):
+			return dec.Decode(&meta.ImageID)
+		case strings.EqualFold(key, "OS"):
+			return dec.Decode(&meta.OS)
+		case strings.EqualFold(key, "ImageConfig"):
+			return object(dec, func(key string) error {
+				switch {
+				case strings.EqualFold(key, "architecture"):
+					return dec.Decode(&meta.ImageConfig.Architecture)
+				case strings.EqualFold(key, "os"):
+					return dec.Decode(&meta.ImageConfig.OS)
+				case strings.EqualFold(key, "variant"):
+					return dec.Decode(&meta.ImageConfig.Variant)
+				}
+				return skip(dec)
+			})
+		}
+		return skip(dec)
+	})
+}
+
 // result reads one element of Results. The findings are counted as they are
 // read; they are held back only when the Type comes after them.
-func result(dec *json.Decoder, col *collector) error {
+func result(dec *stream, col *collector) error {
 	var (
 		pkgType string
 		haveTyp bool
@@ -458,7 +536,7 @@ var errNotJSONContainer = errors.New("not the JSON value expected")
 
 // object reads a JSON object (or null), calling f for each key; f must consume
 // the key's value.
-func object(dec *json.Decoder, f func(key string) error) error {
+func object(dec *stream, f func(key string) error) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -488,7 +566,7 @@ func object(dec *json.Decoder, f func(key string) error) error {
 
 // array reads a JSON array (or null), calling f for each element; f must
 // consume the element.
-func array(dec *json.Decoder, f func() error) error {
+func array(dec *stream, f func() error) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -509,7 +587,7 @@ func array(dec *json.Decoder, f func() error) error {
 }
 
 // skip consumes one JSON value without keeping it.
-func skip(dec *json.Decoder) error {
+func skip(dec *stream) error {
 	depth := 0
 	for {
 		tok, err := dec.Token()

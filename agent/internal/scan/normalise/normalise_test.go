@@ -370,6 +370,49 @@ func TestRawOverCapIsRefused(t *testing.T) {
 	}
 }
 
+// One value is bounded by MaxValue, not only by the raw cap: a hostile record is
+// refused before it is buffered whole, and the refusal is a too-large output
+// (AG-10). A large image config made of ordinary values still reads.
+func TestOneValueOverMaxValueIsRefused(t *testing.T) {
+	t.Parallel()
+	head := `{"Metadata":{"ImageID":"` + scantest.FixtureIdentity() + `"},"Results":[{"Type":"alpine","Vulnerabilities":[`
+	vuln := func(desc int) string {
+		return `{"VulnerabilityID":"CVE-1","PkgName":"p","InstalledVersion":"1","Severity":"LOW","Description":"` +
+			strings.Repeat("a", desc) + `"}`
+	}
+
+	for name, doc := range map[string]string{
+		"a vulnerability":     head + vuln(MaxValue+1) + `]}]}`,
+		"a skipped string":    `{"Metadata":{"ImageID":"` + scantest.FixtureIdentity() + `"},"Pad":"` + strings.Repeat("a", MaxValue+1) + `"}`,
+		"a string in config":  `{"Metadata":{"ImageID":"x","ImageConfig":{"history":[{"created_by":"` + strings.Repeat("a", MaxValue+1) + `"}]}}}`,
+		"a version":           `{"Trivy":{"Version":"` + strings.Repeat("1", MaxValue+1) + `"}}`,
+		"an image identifier": `{"Metadata":{"ImageID":"` + strings.Repeat("a", MaxValue+1) + `"}}`,
+	} {
+		_, err := Trivy{}.Normalise(strings.NewReader(doc), fixtureInput(t))
+		if !errors.Is(err, ErrValueTooLarge) || !errors.Is(err, ErrRawTooLarge) {
+			t.Errorf("%s over MaxValue: err = %v, want ErrValueTooLarge, which is ErrRawTooLarge", name, err)
+		}
+	}
+
+	if rep := mustNormalise(t, []byte(head+vuln(MaxValue/2)+`]}]}`)); len(rep.Findings) != 1 {
+		t.Errorf("a vulnerability under MaxValue: %d findings, want 1", len(rep.Findings))
+	}
+
+	var b strings.Builder
+	b.WriteString(`{"Metadata":{"ImageID":"` + scantest.FixtureIdentity() + `","ImageConfig":{"architecture":"amd64","os":"linux","history":[`)
+	for i := range 4096 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"created_by":"` + strings.Repeat("r", 1000) + `"}`)
+	}
+	b.WriteString(`]}},"Results":[]}`)
+	rep := mustNormalise(t, []byte(b.String()))
+	if rep.Image.Platform != "linux/amd64" {
+		t.Errorf("a 4 MiB image config: platform = %q, want linux/amd64", rep.Image.Platform)
+	}
+}
+
 func TestMalformedOutputIsAnError(t *testing.T) {
 	t.Parallel()
 	for name, raw := range map[string]string{
