@@ -174,4 +174,16 @@ describe("the scanner container in the container list", () => {
       targets: [{ nodeId: "n1", id: `id-${SCANNER}` }],
     });
   });
+
+  it("says a pause freezes the scan, not that it ends it", async () => {
+    await mountList();
+    await openRowMenu(SCANNER);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pause/ }));
+    const dialog = await screen.findByRole("alertdialog", { name: `Pause ${SCANNER}?` });
+    expect(dialog.textContent).toContain(
+      "This is the TierPlan scanner on node-1. Pausing it freezes any scan running there, and unpausing it resumes the scan. A scan still paused at the agent's deadline fails.",
+    );
+    expect(dialog.textContent).not.toContain("ends any scan");
+    expect(within(dialog).getByRole("button", { name: "Pause scanner" })).toBeTruthy();
+  });
 });

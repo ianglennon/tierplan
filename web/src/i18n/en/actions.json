@@ -215,6 +215,11 @@
       "ingress": "This is a TierPlan ingress proxy on {{node}}. {{gerund}} it stops HTTPS routing through {{node}} until Swarm replaces it.",
       "ingress_vip": "This is the virtual IP service on {{node}}. {{gerund}} it takes {{node}} out of the virtual IP's candidates, and moves the address away if {{node}} holds it, until Swarm replaces it.",
       "scanner": "This is the TierPlan scanner on {{node}}. {{gerund}} it ends any scan running there; the agent starts it again for the next scan.",
+      "byVerb": {
+        "scanner": {
+          "pause": "This is the TierPlan scanner on {{node}}. Pausing it freezes any scan running there, and unpausing it resumes the scan. A scan still paused at the agent's deadline fails."
+        }
+      },
       "gerund": {
         "stop": "Stopping",
         "kill": "Killing",
