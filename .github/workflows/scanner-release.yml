@@ -6,19 +6,29 @@
 # does, so it is released on its own cadence and the agent compiles in the digest
 # (agent/internal/scan/pin/scanner.pin.json), not a tag.
 #
-# Started by hand (workflow_dispatch with the tag, like 0.76.2-1) or by pushing a
-# scanner-v<tag> tag. The tag is <trivy-version>-<n> and must start with the Trivy
-# version scripts/scanner-source.sh pins. The job verifies the Trivy source (cosign and
-# sha256), builds tierplan-scanner for linux/amd64 and linux/arm64 with an SBOM, pushes
-# it, signs the index digest with keyless cosign, verifies that signature and both
-# platforms, and writes the pin JSON to the job summary. Landing that JSON in
-# scanner.pin.json is a pull request made after the 14-day Trivy cooling-off
-# (docs/release-checklist.md); release.yml refuses a v* tag while the pin is unpublished.
+# Started by hand on main only (workflow_dispatch with the tag, like 0.76.2-1). The tag is
+# <trivy-version>-<n> and must start with the Trivy version scripts/scanner-source.sh
+# pins. The job verifies the Trivy source (cosign and sha256), builds tierplan-scanner for
+# linux/amd64 and linux/arm64 with an SBOM, pushes it, signs the index digest with keyless
+# cosign, verifies that signature and both platforms, and writes the pin JSON to the job
+# summary. Landing that JSON in scanner.pin.json is a pull request made after the 14-day
+# Trivy cooling-off (docs/release-checklist.md); release.yml refuses a v* tag while the pin
+# is unpublished.
 #
 # Supply chain (T-30-60, T-30-63): every action is pinned to a full commit SHA. The token
 # is read-only at the top level; packages: write and id-token: write (what keyless
 # signing needs) are granted to the one job that publishes. There is no floating tag and
 # no retry: a failed run is read and started again by hand.
+#
+# Only reviewed code publishes (SC-05). A dispatch runs the workflow file of the ref it
+# names, so the first step fails on any ref but refs/heads/main, and there is no tag
+# trigger (a pushed tag can point at any commit). That step is a guard against mistakes; a
+# branch could edit it out of its own copy. The gate a branch cannot pass is the signature:
+# keyless signing records the workflow's ref in the certificate, and the verify below and
+# the one in docs/release-checklist.md accept exactly
+# scanner-release.yml@refs/heads/main, so an image signed from any other ref fails them.
+# A tag is published once: a run whose tag already exists in the registry fails before it
+# builds, so a re-run can never move a tag to another digest.
 name: Scanner release
 
 on:
@@ -28,8 +38,6 @@ on:
         description: "Image tag, <trivy-version>-<n>, for example 0.76.2-1"
         required: true
         type: string
-  push:
-    tags: ["scanner-v*"]
 
 permissions:
   contents: read
@@ -49,6 +57,13 @@ jobs:
       packages: write
       id-token: write
     steps:
+      # Before anything from the ref is checked out or run.
+      - name: Publish only from main
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "the scanner image is published only from refs/heads/main, not ${GITHUB_REF}; run the workflow on main" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -63,21 +78,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      # The tag comes from the input or the pushed tag, through the environment and never
-      # spliced into the script. It must be <trivy-version>-<n> for the Trivy this repository
-      # builds, so an image can never carry a version it was not built from.
+      # The tag comes from the input, through the environment and never spliced into the
+      # script. It must be <trivy-version>-<n> for the Trivy this repository builds, so an
+      # image can never carry a version it was not built from.
       - name: Derive the image tag
         env:
           INPUT_TAG: ${{ inputs.tag }}
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            tag="${INPUT_TAG}"
-          else
-            tag="${REF_NAME#scanner-v}"
-          fi
+          tag="${INPUT_TAG}"
           version="$(sed -nE 's/^VERSION=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' scripts/scanner-source.sh | head -n 1)"
           test -n "${version}"
           case "${tag}" in
@@ -100,6 +109,26 @@ jobs:
       # then lays out the build context for both architectures.
       - name: Verify the Trivy source and lay out the context
         run: make scanner-context
+      # A tag is published once. Only an answer that the tag is absent lets the run go on;
+      # any other failure (the network, the registry) stops it, so it never moves a tag it
+      # could not see. "denied" counts as absent: the first publication has no package yet,
+      # and a token that cannot read an existing package cannot push to it either.
+      - name: Refuse a tag that is already published
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/ianglennon/tierplan-scanner:${TAG}"
+          if out="$(docker buildx imagetools inspect --raw "${ref}" 2>&1)"; then
+            echo "${ref} already exists; a tag is never moved, so publish the next <n> instead" >&2
+            exit 1
+          fi
+          case "${out}" in
+            *"not found"* | *"manifest unknown"* | *"MANIFEST_UNKNOWN"* | *"name unknown"* | *"NAME_UNKNOWN"* | *"denied"* | *"DENIED"*) ;;
+            *)
+              echo "cannot tell whether ${ref} exists:" >&2
+              echo "${out}" >&2
+              exit 1
+              ;;
+          esac
       - name: Build and push the scanner image
         run: |
           set -euo pipefail
@@ -118,11 +147,12 @@ jobs:
           echo "DIGEST=${digest}" >>"${GITHUB_ENV}"
       - name: Sign the index digest
         run: cosign sign --yes "ghcr.io/ianglennon/tierplan-scanner@${DIGEST}"
+      # The exact identity, not a pattern: only this workflow on main signs a scanner image.
       - name: Verify the signature
         run: |
           set -euo pipefail
           cosign verify "ghcr.io/ianglennon/tierplan-scanner@${DIGEST}" \
-            --certificate-identity-regexp '^https://github.com/ianglennon/tierplan/\.github/workflows/scanner-release\.yml@refs/' \
+            --certificate-identity 'https://github.com/ianglennon/tierplan/.github/workflows/scanner-release.yml@refs/heads/main' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
       # Both platforms must be in the index; each one's config digest is the ID a hand-loaded
       # image gets on the classic Docker image store, which the agent's pin check compares.
@@ -149,7 +179,7 @@ jobs:
             echo
             echo "Index digest: \`${DIGEST}\`"
             echo
-            echo "Signed with keyless cosign by this workflow, and verified."
+            echo "Signed with keyless cosign by this workflow on refs/heads/main, and verified."
             echo
             echo "Paste this into \`agent/internal/scan/pin/scanner.pin.json\` in a pull request after the 14-day Trivy cooling-off, and make the GHCR package public if it is new (docs/release-checklist.md):"
             echo
