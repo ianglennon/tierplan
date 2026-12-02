@@ -214,7 +214,7 @@ func TestScanStreamBudget(t *testing.T) {
 	_, _, s := scanAgent(t, scanFacts(), func(scanwire.ScanRequest) []any {
 		started <- struct{}{}
 		return []any{tunneltest.Wait(release)}
-	}, nil)
+	}, func(scanwire.ScanOff) scanwire.ScanOffResult { return scanwire.ScanOffResult{Removed: true} })
 	ctx := testsupport.Context(t)
 
 	var wg sync.WaitGroup
@@ -245,8 +245,10 @@ func TestScanStreamBudget(t *testing.T) {
 	if _, err := s.Scan(ctx, scanwire.ScanRequest{JobID: "one-too-many", Image: "nginx"}, nil); !errors.Is(err, tunnel.ErrBusy) {
 		t.Fatalf("Scan beyond the budget = %v, want ErrBusy", err)
 	}
-	if _, err := s.ScanOff(ctx); !errors.Is(err, tunnel.ErrBusy) {
-		t.Fatalf("ScanOff beyond the budget = %v, want ErrBusy", err)
+	// Turning scanning off is never refused for a full scan queue: it has slots of
+	// its own (SV-03). The fake answers it while every scan stream is still held.
+	if res, err := s.ScanOff(ctx); err != nil || !res.Removed {
+		t.Fatalf("ScanOff while every scan slot is held = %+v, %v, want it sent and answered", res, err)
 	}
 
 	// Every scan slot is held, and the session's own streams are all still free: a

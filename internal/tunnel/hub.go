@@ -216,6 +216,9 @@ type Session struct {
 	// scans holds one token per scan stream in flight, kept apart from streams so
 	// queued scans cannot take a slot a shell or a read needs.
 	scans chan struct{}
+	// scanOffs holds one token per ScanOff stream in flight, kept apart from scans
+	// so a full scan queue cannot refuse turning scanning off (SV-03).
+	scanOffs chan struct{}
 	// scanIdleGap is how long a scan stream may stay silent, copied from the hub.
 	scanIdleGap time.Duration
 

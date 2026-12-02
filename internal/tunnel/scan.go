@@ -72,7 +72,7 @@ func (s *Session) Scan(ctx context.Context, req scanwire.ScanRequest, progress f
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	st, release, err := s.openScan(ctx)
+	st, release, err := s.openScan(ctx, false)
 	if err != nil {
 		return zero, err
 	}
@@ -155,7 +155,8 @@ func (h *Hub) Scan(ctx context.Context, agentID string, req scanwire.ScanRequest
 // vulnerability DB copy included: one stream of kind wire.StreamKindScan carrying
 // one ScanOff frame, answered with one ScanOffResult. It is bounded in all by
 // ScanOffTimeout, or by the context's own deadline when that is sooner. An agent
-// that reported no scan facts is never asked.
+// that reported no scan facts is never asked. It takes one of the session's
+// MaxScanOffStreams slots, not a scan slot, so scans in flight never refuse it.
 func (s *Session) ScanOff(ctx context.Context) (scanwire.ScanOffResult, error) {
 	var zero scanwire.ScanOffResult
 	if s == nil {
@@ -171,7 +172,7 @@ func (s *Session) ScanOff(ctx context.Context) (scanwire.ScanOffResult, error) {
 	if err != nil {
 		return zero, fmt.Errorf("make a scan-off ID: %w", err)
 	}
-	st, release, err := s.openScan(ctx)
+	st, release, err := s.openScan(ctx, true)
 	if err != nil {
 		return zero, err
 	}
@@ -247,17 +248,25 @@ func (s *Session) scanGap() time.Duration {
 
 // openScan takes a slot, opens one stream to the agent and arms the cancel. The
 // returned release closes the stream, disarms the cancel and gives the slot back.
-func (s *Session) openScan(ctx context.Context) (st *yamux.Stream, release func(), err error) {
+// A ScanOff (off set) takes a ScanOff slot, a scan a scan slot.
+func (s *Session) openScan(ctx context.Context, off bool) (st *yamux.Stream, release func(), err error) {
 	t := StreamTransport{s: s}
 	if s.isGone() {
 		return nil, nil, fmt.Errorf("open a stream to agent %s: %w", s.AgentID, ErrAgentGone)
 	}
-	if !s.acquireScan() {
+	acquire, free := s.acquireScan, s.releaseScan
+	if off {
+		acquire, free = s.acquireScanOff, s.releaseScanOff
+	}
+	if !acquire() {
+		if off {
+			return nil, nil, fmt.Errorf("agent %s: %w (%d scan-offs are in flight)", s.AgentID, ErrBusy, MaxScanOffStreams)
+		}
 		return nil, nil, fmt.Errorf("agent %s: %w (%d scans are in flight)", s.AgentID, ErrBusy, MaxScanStreams)
 	}
 	ys, err := s.ym.OpenStream()
 	if err != nil {
-		s.releaseScan()
+		free()
 		return nil, nil, t.wrap(err)
 	}
 	// A cancelled context ends the read at once instead of at the idle gap.
@@ -265,7 +274,7 @@ func (s *Session) openScan(ctx context.Context) (st *yamux.Stream, release func(
 	return ys, func() {
 		stop()
 		_ = ys.Close()
-		s.releaseScan()
+		free()
 	}, nil
 }
 
