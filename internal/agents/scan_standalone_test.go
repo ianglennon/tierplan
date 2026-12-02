@@ -12,9 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/client"
-
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/server/servertest"
 	"github.com/ianglennon/tierplan/internal/tunnel"
@@ -88,22 +85,15 @@ func (r *scanRig) scan(t *testing.T, jobID string) (scanwire.ScanResult, []strin
 	return res, states
 }
 
-// scannerContainers lists the containers of this host that carry the scanner's role label,
-// stopped ones included.
+// scannerContainers lists the IDs of the containers of this host that carry the scanner's
+// role label, stopped ones included.
 func (r *scanRig) scannerContainers(t *testing.T) []string {
 	t.Helper()
-	list, err := r.host.Client(t).ContainerList(testsupport.Context(t), client.ContainerListOptions{
-		All:     true,
-		Filters: make(client.Filters).Add("label", scanwire.RoleLabel+"="+scanwire.RoleScanner),
-	})
+	out, err := r.host.Sh(testsupport.Context(t), "docker ps -aq --no-trunc --filter label="+scanwire.RoleLabel+"="+scanwire.RoleScanner)
 	if err != nil {
-		t.Fatalf("list the scanner containers: %v", err)
+		t.Fatalf("list the scanner containers: %v: %s", err, out)
 	}
-	var ids []string
-	for _, c := range list.Items {
-		ids = append(ids, c.ID)
-	}
-	return ids
+	return strings.Fields(out)
 }
 
 // cannedFindingIDs are the vulnerability IDs of the canned Trivy report of the fixture, sorted.
@@ -206,20 +196,36 @@ func TestStandaloneAgentScan(t *testing.T) {
 		if len(ids) != 1 {
 			t.Fatalf("scanner containers = %v, want exactly one", ids)
 		}
-		cli := r.host.Client(t)
-		in, err := cli.ContainerInspect(testsupport.Context(t), ids[0], client.ContainerInspectOptions{})
+		out, err := r.host.Sh(testsupport.Context(t), "docker inspect "+ids[0])
 		if err != nil {
-			t.Fatalf("inspect the scanner container: %v", err)
+			t.Fatalf("inspect the scanner container: %v: %s", err, out)
 		}
-		c := in.Container
-		if c.State == nil || !c.State.Running || strings.TrimPrefix(c.Name, "/") != scanwire.ContainerName {
-			t.Errorf("scanner container = %q running %v, want %s running", c.Name, c.State != nil && c.State.Running, scanwire.ContainerName)
+		var inspected []struct {
+			Name       string
+			Image      string
+			State      struct{ Running bool }
+			Config     struct{ User string }
+			HostConfig struct {
+				NetworkMode    string
+				ReadonlyRootfs bool
+				CapDrop        []string
+				CapAdd         []string
+				SecurityOpt    []string
+				Memory         int64
+				MemorySwap     int64
+				PidsLimit      *int64
+				Binds          []string
+			}
+			Mounts []struct{ Type, Name, Destination string }
 		}
-		hc := c.HostConfig
-		if hc == nil || c.Config == nil {
-			t.Fatal("the inspect carries no host config")
+		if err := json.Unmarshal([]byte(out), &inspected); err != nil || len(inspected) != 1 {
+			t.Fatalf("decode the inspect of the scanner container: %v: %s", err, out)
 		}
-		if string(hc.NetworkMode) != "none" {
+		c, hc := inspected[0], inspected[0].HostConfig
+		if !c.State.Running || strings.TrimPrefix(c.Name, "/") != scanwire.ContainerName {
+			t.Errorf("scanner container = %q running %v, want %s running", c.Name, c.State.Running, scanwire.ContainerName)
+		}
+		if hc.NetworkMode != "none" {
 			t.Errorf("NetworkMode = %q, want none", hc.NetworkMode)
 		}
 		if !hc.ReadonlyRootfs {
@@ -242,7 +248,7 @@ func TestStandaloneAgentScan(t *testing.T) {
 		}
 		volumes := 0
 		for _, m := range c.Mounts {
-			if m.Type == mount.TypeVolume && m.Name == scanwire.VolumeName && m.Destination == "/data" {
+			if m.Type == "volume" && m.Name == scanwire.VolumeName && m.Destination == "/data" {
 				volumes++
 				continue
 			}
@@ -253,16 +259,16 @@ func TestStandaloneAgentScan(t *testing.T) {
 		}
 		// 30-08: the engine reports the image ID where the agent's read-back looks for it, on
 		// every engine the suite runs on.
-		img, err := cli.ImageInspect(testsupport.Context(t), dockertest.LocalScannerImage)
+		imageID, err := r.host.Sh(testsupport.Context(t), "docker image inspect -f '{{.Id}}' "+dockertest.LocalScannerImage)
 		if err != nil {
-			t.Fatalf("inspect %s on the host: %v", dockertest.LocalScannerImage, err)
+			t.Fatalf("inspect %s on the host: %v: %s", dockertest.LocalScannerImage, err, imageID)
 		}
-		if c.Image != img.ID {
-			t.Errorf("the container's Image = %q, the image's ID = %q: they must be equal", c.Image, img.ID)
+		if got, want := c.Image, strings.TrimSpace(imageID); got != want || got == "" {
+			t.Errorf("the container's Image = %q, the image's ID = %q: they must be equal", got, want)
 		}
 
 		// What the scanner sees from inside, which the inspect cannot say.
-		out, err := r.host.Sh(testsupport.Context(t), "docker exec "+scanwire.ContainerName+" /usr/local/bin/tierplan-scanner selfcheck 2>/dev/null")
+		out, err = r.host.Sh(testsupport.Context(t), "docker exec "+scanwire.ContainerName+" /usr/local/bin/tierplan-scanner selfcheck 2>/dev/null")
 		if err != nil {
 			t.Fatalf("selfcheck in the scanner container: %v: %s", err, out)
 		}
@@ -294,12 +300,7 @@ func TestStandaloneAgentScan(t *testing.T) {
 		// The same route the server uses for any Docker call to this agent. A save of the
 		// image would hand the host's image layers to the server, so the agent's proxy
 		// never allows it: only the agent exports, and only to the scanner.
-		tr := r.sess.Transport()
-		cli, err := client.New(client.WithHost("unix:///var/run/docker.sock"), client.WithDialContext(tr.DialContext))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = cli.Close() })
+		cli := dockertest.DialClient(t, r.sess.Transport().DialContext)
 		rc, err := cli.ImageSave(testsupport.Context(t), []string{scantest.FixtureRef})
 		if err == nil {
 			_ = rc.Close()

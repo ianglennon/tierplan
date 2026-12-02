@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -120,4 +121,19 @@ func scannerDBTar(dir string) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// DialClient is a moby client whose every connection comes from dial, such as the
+// DialContext of a tunnel session's Transport: the way the server itself reaches an
+// agent's Docker proxy. It is closed when the test ends. It exists so a test outside
+// internal/dockerx can send a request through the proxy without importing the Docker
+// client.
+func DialClient(t testing.TB, dial func(ctx context.Context, network, addr string) (net.Conn, error)) *client.Client {
+	t.Helper()
+	cli, err := client.New(client.WithHost("unix:///var/run/docker.sock"), client.WithDialContext(dial))
+	if err != nil {
+		t.Fatalf("build a Docker client over the dial function: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+	return cli
 }
