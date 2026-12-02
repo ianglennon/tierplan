@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,6 +48,11 @@ func imageSaveCalls(t *testing.T, fset *token.FileSet, filename string, src any)
 // the allowlisting proxy refuses images/get; the scan worker is the one caller, on
 // the agent's own socket (D-10).
 func TestOnlyTheScanPackageCallsImageSave(t *testing.T) {
+	if os.Getenv(expectOfflineEnv) != "" {
+		// make test-offline runs this package's test binary alone in an empty container
+		// with no source tree to walk. The guard runs, with the source, under make test-go.
+		t.Skip("the agent's source tree is not in the offline test container; the guard runs in make test-go")
+	}
 	root := filepath.Join("..", "..") // the agent module
 	fset := token.NewFileSet()
 	var scanned, inScan int
