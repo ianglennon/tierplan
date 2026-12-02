@@ -110,7 +110,8 @@ func (s *Session) Scan(ctx context.Context, req scanwire.ScanRequest, progress f
 				return zero, err
 			}
 			if progress != nil {
-				progress(scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: f.JobID, State: scanwire.StateQueued, QueuePosition: f.QueuePosition})
+				// A negative position from the agent is no position.
+				progress(scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: f.JobID, State: scanwire.StateQueued, QueuePosition: max(f.QueuePosition, 0)})
 			}
 		case scanwire.TypeScanProgress:
 			var f scanwire.ScanProgress
@@ -120,8 +121,10 @@ func (s *Session) Scan(ctx context.Context, req scanwire.ScanRequest, progress f
 			if err := s.checkJob(req.JobID, f.JobID); err != nil {
 				return zero, err
 			}
-			// Progress is advisory: a state the server does not know is no news.
+			// Progress is advisory: a state the server does not know is no news, and a
+			// negative count from the agent reads as zero.
 			if progress != nil && validProgressState(f.State) {
+				f.Bytes, f.QueuePosition = max(f.Bytes, 0), max(f.QueuePosition, 0)
 				progress(f)
 			}
 		case scanwire.TypeScanResult:

@@ -414,6 +414,33 @@ func TestScanRefusesAFrameForAnotherJob(t *testing.T) {
 	}
 }
 
+// A negative queue position or byte count from the agent reaches the progress
+// callback as zero (IN-01).
+func TestScanProgressNegativesReadAsZero(t *testing.T) {
+	_, _, s := scanAgent(t, scanFacts(), func(req scanwire.ScanRequest) []any {
+		return []any{
+			scanwire.ScanAccepted{T: scanwire.TypeScanAccepted, JobID: req.JobID, QueuePosition: -7},
+			scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: req.JobID, State: scanwire.StateQueued, QueuePosition: -3},
+			scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: req.JobID, State: scanwire.StateExporting, Bytes: -1024},
+			scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: req.JobID, Report: goodReport()},
+		}
+	}, nil)
+	var got []scanwire.ScanProgress
+	if _, err := s.Scan(testsupport.Context(t), scanwire.ScanRequest{JobID: "job-1", Image: "nginx:1.27"}, func(p scanwire.ScanProgress) {
+		got = append(got, p)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("progress = %+v, want three calls", got)
+	}
+	for i, p := range got {
+		if p.QueuePosition != 0 || p.Bytes != 0 {
+			t.Errorf("progress %d = %+v, want a negative position and byte count read as zero", i, p)
+		}
+	}
+}
+
 func TestScanIgnoresAFrameTypeItDoesNotKnow(t *testing.T) {
 	res, err := scanOnce(t, func(job string) []any {
 		return []any{
