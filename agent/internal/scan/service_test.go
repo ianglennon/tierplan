@@ -5,6 +5,7 @@ package scan
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -35,6 +36,54 @@ func (f *fakeEngine) saveRefs() []string {
 		refs = append(refs, c.ref)
 	}
 	return refs
+}
+
+// wrapperJobName is the scanner wrapper's rule for a job directory name
+// (scanner/internal/wrap): the agent must never pass it a name it refuses.
+var wrapperJobName = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// A job ID the wire allows but the wrapper's job-name rule refuses (upper case,
+// '_', '.', "..") never reaches the wrapper: the agent names the job directory
+// itself, a name unique per job, and echoes the server's ID on the wire (SV-04).
+func TestAWireJobIDTheWrapperRefusesStillScans(t *testing.T) {
+	r := newServeRig(t, 2, func(c *Config) { c.Ceilings.Concurrency = 2 })
+	other := r.image()
+	ids := map[string]string{"Job_1.x": scantest.FixtureRef, "..": other}
+	clients := map[string]*scanClient{}
+	for id, ref := range ids {
+		clients[id] = r.open(r.request(id, ref))
+	}
+	for id, c := range clients {
+		if acc := c.accepted(t); acc.JobID != id {
+			t.Errorf("accepted JobID = %q, want %q echoed", acc.JobID, id)
+		}
+	}
+	testsupport.Await(t, "the first scan to start", r.gate.started)
+	testsupport.Await(t, "the second scan to start", r.gate.started)
+
+	r.eng.mu.Lock()
+	var names []string
+	for _, x := range r.eng.execs {
+		if len(x.cmd) > 1 && x.cmd[1] == "scan" {
+			names = append(names, argAfter(x.cmd, "--job"))
+		}
+	}
+	r.eng.mu.Unlock()
+	if len(names) != 2 || names[0] == names[1] {
+		t.Fatalf("job names = %v, want two different names for the two jobs in flight", names)
+	}
+	for _, n := range names {
+		if !wrapperJobName.MatchString(n) {
+			t.Errorf("job name %q breaks the wrapper's rule %s", n, wrapperJobName)
+		}
+	}
+
+	r.gate.open()
+	for id, c := range clients {
+		if res := c.resultOK(t, ids[id]); res.JobID != id {
+			t.Errorf("result JobID = %q, want %q echoed", res.JobID, id)
+		}
+	}
 }
 
 // execDone is the done channel of the i-th exec created.

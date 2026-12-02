@@ -111,7 +111,10 @@ type jobResult struct {
 }
 
 // jobName makes the scanner's job directory name. The agent generates it: the
-// server's job ID never reaches a path in the sandbox (T-30-34).
+// server's job ID never reaches a path in the sandbox (T-30-34), and a wire ID the
+// wrapper's ^[a-z0-9-]{1,64}$ rule refuses ("Job_1.x", "..") still scans (SV-04).
+// It is random, so two jobs in flight never share a name; the wire keeps the
+// server's ID.
 func jobName() (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
