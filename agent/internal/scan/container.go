@@ -301,12 +301,12 @@ func (s *Service) ensureContainer(ctx context.Context, eff Effective) (string, e
 		// From here every error return removes the container just made, so nothing
 		// is left running that the agent does not track (AG-09).
 		if err := s.eng.ContainerStart(ctx, id); err != nil {
-			s.discardContainer(ctx, id)
+			_ = s.discardContainer(ctx, id) // logged; the start or inspect error is the one returned
 			return "", fmt.Errorf("scan: start the scanner container: %w", err)
 		}
 		in, err := s.eng.ContainerInspect(ctx, id)
 		if err != nil {
-			s.discardContainer(ctx, id)
+			_ = s.discardContainer(ctx, id) // logged; the start or inspect error is the one returned
 			return "", fmt.Errorf("scan: inspect the scanner container: %w", err)
 		}
 		if last = checkProfile(in, want, img.ID, disc); last == nil {
