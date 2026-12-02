@@ -8,10 +8,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -136,4 +139,43 @@ func DialClient(t testing.TB, dial func(ctx context.Context, network, addr strin
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 	return cli
+}
+
+// noiseSeed is the fixed seed of the byte stream ImportNoiseImage writes, so the same
+// call makes the same image every time.
+var noiseSeed = [32]byte{'t', 'i', 'e', 'r', 'p', 'l', 'a', 'n', '-', 'n', 'o', 'i', 's', 'e'}
+
+// ImportNoiseImage creates, with ImageImport, an image on the node that is one layer
+// holding one file of size bytes of incompressible data: a seeded ChaCha8 stream, so it
+// is the same every time, needs no registry and cannot be shrunk by compression. The tar
+// is streamed through a pipe and never held in memory or written to disk. It is the large
+// image of the constrained-scan test (30 D-10, D-11). ref is its name, such as
+// tierplan-noise:1. The import has a context of its own, as loading an image does: it
+// moves hundreds of megabytes, so it does not share the test's short one.
+func ImportNoiseImage(t testing.TB, n *Node, ref string, size int64) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	go func() {
+		tw := tar.NewWriter(pw)
+		err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "noise.bin", Mode: 0o644, Size: size})
+		if err == nil {
+			_, err = io.CopyN(tw, rand.NewChaCha8(noiseSeed), size)
+		}
+		if err == nil {
+			err = tw.Close()
+		}
+		_ = pw.CloseWithError(err)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	res, err := n.Client(t).ImageImport(ctx, client.ImageImportSource{Source: pr, SourceName: "-"}, ref, client.ImageImportOptions{Message: "tierplan test noise"})
+	if err != nil {
+		_ = pr.CloseWithError(err)
+		t.Fatalf("import the %d-byte noise image %s into %s: %v", size, ref, n.Hostname, err)
+	}
+	if _, err := io.Copy(io.Discard, res); err != nil {
+		_ = res.Close()
+		t.Fatalf("read the answer to the import of %s into %s: %v", ref, n.Hostname, err)
+	}
+	_ = res.Close()
 }

@@ -36,6 +36,14 @@ type scanRig struct {
 // context is held across the loads, the seeding or the agent's start.
 func startScanRig(t *testing.T, o servertest.Options, otherImages ...string) *scanRig {
 	t.Helper()
+	return startScanRigWith(t, o, nil, nil, otherImages...)
+}
+
+// startScanRigWith is startScanRig for a test that tells the agent more (env holds
+// KEY=VALUE settings added to the install command) or puts more on the host (prepare runs
+// once the images and the DB are there, before the server starts).
+func startScanRigWith(t *testing.T, o servertest.Options, env []string, prepare func(*dockertest.Node), otherImages ...string) *scanRig {
+	t.Helper()
 	host := dockertest.StartHost(t, "")
 	dockertest.LoadAgentImage(t, host)
 	dockertest.LoadScannerImage(t, host)
@@ -44,20 +52,27 @@ func startScanRig(t *testing.T, o servertest.Options, otherImages ...string) *sc
 	}
 	id := dockertest.LoadScanFixture(t, host)
 	dockertest.SeedScannerDB(t, host)
+	if prepare != nil {
+		prepare(host)
+	}
 	dumpOnFailure(t, host)
 	o.Host = host.Gateway
 	srv := servertest.Start(t, o)
 
-	env := srv.CreateAgentEnvironment("")
+	created := srv.CreateAgentEnvironment("")
 	// A development agent honours the override, so it runs the image loaded above and
 	// never pulls the pinned one.
-	cmd := strings.Replace(env.Install.Standalone.Command, " "+env.Install.Image, " -e TIERPLAN_AGENT_SCANNER_IMAGE="+dockertest.LocalScannerImage+" "+env.Install.Image, 1)
-	if cmd == env.Install.Standalone.Command {
+	settings := " -e TIERPLAN_AGENT_SCANNER_IMAGE=" + dockertest.LocalScannerImage
+	for _, e := range env {
+		settings += " -e " + e
+	}
+	cmd := strings.Replace(created.Install.Standalone.Command, " "+created.Install.Image, settings+" "+created.Install.Image, 1)
+	if cmd == created.Install.Standalone.Command {
 		t.Fatal("could not add the scanner image override to the install command")
 	}
 	sh(t, host, cmd)
-	srv.WaitOnline(env.ID, 60*time.Second)
-	agents := srv.Agents(env.ID)
+	srv.WaitOnline(created.ID, 60*time.Second)
+	agents := srv.Agents(created.ID)
 	if len(agents) != 1 {
 		t.Fatalf("agents = %+v, want the one that enrolled", agents)
 	}
@@ -65,7 +80,7 @@ func startScanRig(t *testing.T, o servertest.Options, otherImages ...string) *sc
 	if err != nil {
 		t.Fatalf("the agent %s has no session: %v", agents[0].ID, err)
 	}
-	return &scanRig{host: host, srv: srv, env: env, sess: sess, fixtureID: id}
+	return &scanRig{host: host, srv: srv, env: created, sess: sess, fixtureID: id}
 }
 
 // scan asks the agent through the server's scan stream to scan the fixture and records

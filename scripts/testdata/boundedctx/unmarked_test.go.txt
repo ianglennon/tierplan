@@ -97,3 +97,11 @@ func TestContextThenSeedScannerDB(t *testing.T) {
 	dockertest.SeedScannerDB(t, h)
 	h.Sh(ctx, "true")
 }
+
+// Shape 10: testsupport.Context before a large noise image is imported.
+func TestContextThenImportNoiseImage(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	dockertest.ImportNoiseImage(t, h, "noise:1", 1<<20)
+	h.Sh(ctx, "true")
+}
