@@ -80,8 +80,9 @@ describe("eligibleFor", () => {
     const agent = subject("running", { selfKind: "agent" });
     const ingress = subject("running", { selfKind: "ingress" });
     const keepalived = subject("running", { selfKind: "ingress_vip" });
+    const scanner = subject("running", { selfKind: "scanner" });
     const legacy = subject("running", { isSelf: true });
-    for (const own of [server, agent, ingress, keepalived, legacy]) {
+    for (const own of [server, agent, ingress, keepalived, scanner, legacy]) {
       expect(eligibleFor("stop", own)).toBe(true);
       expect(eligibleFor("stop", own, { bulk: true })).toBe(false);
       expect(eligibleFor("remove", own, { bulk: true })).toBe(false);
