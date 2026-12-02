@@ -2,11 +2,12 @@
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # The scanner image: Trivy plus the tierplan-scanner wrapper, one container per
-# scanning host (D-14). goreleaser (dockers_v2) builds it: it puts the wrapper for
-# each platform at $TARGETPLATFORM/tierplan-scanner in the build context, and the
-# two Trivy release tarballs at build/scanner/ (scripts/scanner-source.sh fetches
-# them and checks the signed checksums file against the pinned identity). To build
-# it by hand, lay a context out the same way (`make scanner-image` does).
+# scanning host (D-14). goreleaser does not build it: .github/workflows/scanner-release.yml
+# does, with `docker buildx build` on the context `make scanner-context` lays out, which
+# puts the wrapper for each platform at $TARGETPLATFORM/tierplan-scanner and the two
+# Trivy release tarballs at build/scanner/ (scripts/scanner-source.sh fetches them and
+# checks the signed checksums file against the pinned identity). `make scanner-image`
+# builds the same context for one architecture and loads it locally.
 #
 # Trivy is Apache-2.0 and is not compiled here: the release tarball for the target
 # architecture is unpacked in a stage that runs on the BUILD platform, so a build for
