@@ -47,7 +47,7 @@ func runSharedHelper() int {
 		return 3
 	}
 	// Opening a FIFO for reading blocks until the test opens its write end.
-	gate, err := os.Open(os.Getenv(gateEnv))
+	gate, err := os.Open(os.Getenv(gateEnv)) //nolint:gosec // G703: a path the parent test passed in the environment
 	if err != nil {
 		return 3
 	}
@@ -62,7 +62,7 @@ func runSharedHelper() int {
 			return 5
 		}
 	}
-	if _, err := os.Stat(os.Getenv("TMPDIR")); err != nil {
+	if _, err := os.Stat(os.Getenv("TMPDIR")); err != nil { //nolint:gosec // G703: the job's TMPDIR the wrapper set
 		fmt.Fprintf(os.Stderr, "shared helper: the job's TMPDIR is gone: %v\n", err)
 		return 6
 	}
