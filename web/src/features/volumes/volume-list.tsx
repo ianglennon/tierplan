@@ -442,19 +442,23 @@ export function VolumeList({ envId, search, onSearchChange }: VolumeListProps) {
   };
 
   const selectedRows = (items ?? []).filter((r) => selection.isSelected(rowKeyOf(r)));
+  // Only TierPlan's own volumes selected: nothing to delete, and the reason says why. The
+  // reason names the kind when every row is one kind; a mix of kinds gets a neutral reason,
+  // so the scanner volume is never explained as an ingress one, or the other way round.
+  const ownedOnly = selectedRows.length > 0 && selectedRows.every((r) => r.ingress || r.scanner);
+  const ownedReason = !ownedOnly
+    ? undefined
+    : selectedRows.every((r) => r.scanner)
+      ? t("volumes.scanner.reason")
+      : selectedRows.every((r) => r.ingress)
+        ? t("ingress.owned.reason")
+        : t("volumes.list.bulkOwnedMixed");
   const actions: BulkAction[] = [
     {
       id: "delete",
       label: t("volumes.list.bulkDelete"),
       destructive: true,
-      // Only TierPlan's own volumes selected: nothing to delete, and the reason says why.
-      reason:
-        needReason ??
-        (selectedRows.length > 0 && selectedRows.every((r) => r.ingress || r.scanner)
-          ? selectedRows.every((r) => r.scanner)
-            ? t("volumes.scanner.reason")
-            : t("ingress.owned.reason")
-          : undefined),
+      reason: needReason ?? ownedReason,
       onClick: () => setDeleting({ rows: selectedRows, open: true }),
     },
   ];

@@ -52,6 +52,7 @@
       "inUseBy": "In use by {{what}}. Open it to see what uses it.",
       "anonymous": "Anonymous",
       "bulkDelete": "Delete…",
+      "bulkOwnedMixed": "These are TierPlan's own volumes and can't be deleted here. Switching ingress off removes the ingress cache volume. Turning scanning off for the environment, or removing the agent, removes the scanner volume.",
       "open": "Open",
       "openLabel": "Open volume {{name}}"
     },

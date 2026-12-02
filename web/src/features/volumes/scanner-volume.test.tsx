@@ -275,6 +275,28 @@ describe("the volumes list", () => {
     const bulk = await screen.findByRole("button", { name: "Delete…" });
     expect(bulk.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(bulk);
+    expect((await screen.findAllByText(REASON)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(deletes()).toEqual([]);
+  });
+
+  it("gives a neutral reason, not the ingress one, when the scanner and ingress volumes are selected", async () => {
+    const CACHE = "tierplan-ingress-cache";
+    volumes = [scannerVolume(), volume(CACHE, { ingress: true, usedByContainers: 1 }), volume("a")];
+    mountList();
+    for (const name of [SCANNER, CACHE]) {
+      fireEvent.click(await screen.findByRole("checkbox", { name: `Select ${name}` }));
+    }
+    const bulk = await screen.findByRole("button", { name: "Delete…" });
+    expect(bulk.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(bulk);
+    expect(
+      (
+        await screen.findAllByText(
+          "These are TierPlan's own volumes and can't be deleted here. Switching ingress off removes the ingress cache volume. Turning scanning off for the environment, or removing the agent, removes the scanner volume.",
+        )
+      ).length,
+    ).toBeGreaterThan(0);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(deletes()).toEqual([]);
   });
