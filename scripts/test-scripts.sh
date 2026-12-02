@@ -862,7 +862,7 @@ expect pass "wallclock-check-repository" scripts/wallclock-check.sh
 # --- Bounded-context guard (29-05, D-04): one bounded context made before slow setup and used after it ---
 bc=scripts/testdata/boundedctx
 expect fail "boundedctx-go-unmarked" scripts/boundedctx-check.sh "${bc}/unmarked_test.go.txt"
-for n in 23 30 41 54 62 71 79; do
+for n in 23 30 41 54 62 71 79 88 96; do
   expect_out "boundedctx-go-unmarked names the file and line ${n}" "unmarked_test.go.txt:${n}: "
 done
 # Line 62 carries a marker with no reason, which excuses nothing. Line 41 is the closure shape:
