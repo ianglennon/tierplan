@@ -6,6 +6,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/ianglennon/tierplan/proto/scanwire"
@@ -35,17 +36,61 @@ func (s *Service) acquireLife(ctx context.Context) bool {
 
 func (s *Service) releaseLife() { <-s.life }
 
-// removeContainer removes the scanner container by name, forced. A container that
-// is not there counts as removed. The caller holds the life slot.
+// isScanner says whether labels carry tierplan.role=scanner.
+func isScanner(labels map[string]string) bool {
+	return labels[scanwire.RoleLabel] == scanwire.RoleScanner
+}
+
+// errNotScanners says an object holds the scanner's fixed name without the
+// scanner's label: it is somebody else's and the agent leaves it (AG-04).
+func errNotScanners(kind, name string) error {
+	return &scanError{
+		Code: scanwire.ErrScannerError,
+		Detail: fmt.Sprintf("a %s named %s exists without the label %s=%s; it is not the scanner's, so the agent leaves it. Rename or remove it to let the agent scan",
+			kind, name, scanwire.RoleLabel, scanwire.RoleScanner),
+	}
+}
+
+// removeContainer removes the scanner container, forced, after checking that the
+// container of that name carries the scanner's label. A container that is not
+// there counts as removed; one without the label is refused. The caller holds the
+// life slot.
 func (s *Service) removeContainer(ctx context.Context) error {
-	err := s.eng.ContainerRemove(ctx, scanwire.ContainerName, true)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	in, err := s.eng.ContainerInspect(ctx, scanwire.ContainerName)
+	switch {
+	case errors.Is(err, ErrNotFound):
+	case err != nil:
 		return err
+	case in.Config == nil || !isScanner(in.Config.Labels):
+		return errNotScanners("container", scanwire.ContainerName)
+	default:
+		if err := s.eng.ContainerRemove(ctx, in.ID, true); err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
 	}
 	s.mu.Lock()
 	s.haveContainer = false
 	s.mu.Unlock()
 	s.signal()
+	return nil
+}
+
+// removeVolume removes the scanner volume after checking that the volume of that
+// name carries the scanner's label. A volume that is not there counts as removed;
+// one without the label is refused.
+func (s *Service) removeVolume(ctx context.Context) error {
+	labels, err := s.eng.VolumeInspect(ctx, scanwire.VolumeName)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case !isScanner(labels):
+		return errNotScanners("volume", scanwire.VolumeName)
+	}
+	if err := s.eng.VolumeRemove(ctx, scanwire.VolumeName); err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	return nil
 }
 
@@ -127,7 +172,7 @@ func (s *Service) Off(ctx context.Context) scanwire.ScanOffResult {
 	if err := s.removeContainer(ctx); err != nil {
 		return fail("container "+scanwire.ContainerName, err)
 	}
-	if err := s.eng.VolumeRemove(ctx, scanwire.VolumeName); err != nil && !errors.Is(err, ErrNotFound) {
+	if err := s.removeVolume(ctx); err != nil {
 		return fail("volume "+scanwire.VolumeName, err)
 	}
 	res.Removed = true

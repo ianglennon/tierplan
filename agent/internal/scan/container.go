@@ -265,6 +265,13 @@ func (s *Service) ensureContainer(ctx context.Context, eff Effective) (string, e
 	if id, ok, err := s.reuse(ctx, want, img.ID); err != nil || ok {
 		return id, err
 	}
+	// The new container mounts the volume by its fixed name: one that is somebody
+	// else's must not be mounted into the scanner, or later removed with it.
+	if labels, err := s.eng.VolumeInspect(ctx, scanwire.VolumeName); err == nil && !isScanner(labels) {
+		return "", errNotScanners("volume", scanwire.VolumeName)
+	} else if err != nil && !errors.Is(err, ErrNotFound) {
+		return "", fmt.Errorf("scan: inspect the scanner volume: %w", err)
+	}
 
 	var last error
 	for range profileTries {
@@ -310,6 +317,10 @@ func (s *Service) reuse(ctx context.Context, want ContainerSpec, imageID string)
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("scan: inspect the scanner container: %w", err)
+	}
+	if in.Config == nil || !isScanner(in.Config.Labels) {
+		// Somebody else's container holds the name: neither reuse nor remove it.
+		return "", false, errNotScanners("container", want.Name)
 	}
 	if in.State != nil && in.State.Running {
 		// The controls the engine dropped at the last create on this host are dropped

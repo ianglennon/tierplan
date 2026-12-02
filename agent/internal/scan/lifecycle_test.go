@@ -351,6 +351,42 @@ func TestStopEndsEverythingAndRefusesNew(t *testing.T) {
 	}
 }
 
+// scan_off removes only what carries the scanner's label: a container or volume
+// that merely holds the scanner's name is left, and the off says remove_failed
+// (AG-04).
+func TestScanOffLeavesForeignObjectsOfTheScannersNames(t *testing.T) {
+	t.Run("container", func(t *testing.T) {
+		r := newServeRig(t, 0, nil)
+		foreign := r.eng.seed(foreignSpec(t), true)
+		res := r.offResult(t, "off-foreign-c")
+		if res.Removed || res.Error != scanwire.OffErrRemoveFailed {
+			t.Fatalf("scan_off_result = %+v, want removed false with remove_failed", res)
+		}
+		r.eng.mu.Lock()
+		_, kept := r.eng.containers[foreign]
+		r.eng.mu.Unlock()
+		if !kept {
+			t.Error("scan_off removed a container that is not the scanner's")
+		}
+	})
+	t.Run("volume", func(t *testing.T) {
+		r := newServeRig(t, 0, nil)
+		r.eng.mu.Lock()
+		r.eng.volumes[scanwire.VolumeName] = map[string]string{"app": "someone-else"}
+		r.eng.mu.Unlock()
+		res := r.offResult(t, "off-foreign-v")
+		if res.Removed || res.Error != scanwire.OffErrRemoveFailed {
+			t.Fatalf("scan_off_result = %+v, want removed false with remove_failed", res)
+		}
+		if _, vol := r.eng.state(); !vol {
+			t.Error("scan_off removed a volume that is not the scanner's")
+		}
+		if n := r.eng.volumeRemoveCount(); n != 0 {
+			t.Errorf("VolumeRemove was called %d times, want 0", n)
+		}
+	})
+}
+
 // pullBlocks makes the scanner image missing from the rig's host and every pull
 // of it hang until its context ends. pulling receives a value when a pull starts.
 func (r *serveRig) pullBlocks() (pulling chan struct{}) {

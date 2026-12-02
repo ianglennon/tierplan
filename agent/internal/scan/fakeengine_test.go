@@ -478,12 +478,12 @@ func (f *fakeEngine) ImageSave(_ context.Context, ref string, platform *ocispec.
 }
 
 // putVolumeFile puts a file on a volume, which the fake registers when it is not
-// there yet.
+// there yet, labelled as make scanner-db-seed labels it.
 func (f *fakeEngine) putVolumeFile(volume, rel string, body []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.volumes[volume]; !ok {
-		f.volumes[volume] = map[string]string{}
+		f.volumes[volume] = map[string]string{scanwire.RoleLabel: scanwire.RoleScanner, scanwire.KeepLabel: "true"}
 	}
 	if f.volumeFiles[volume] == nil {
 		f.volumeFiles[volume] = map[string][]byte{}

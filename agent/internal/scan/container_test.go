@@ -488,6 +488,49 @@ func TestEnsureRefusesAControlThatWasNotWarnedAbout(t *testing.T) {
 	})
 }
 
+// foreignSpec is a container that holds the scanner's name but is not the
+// scanner's: it carries no tierplan.role=scanner label.
+func foreignSpec(t *testing.T) ContainerSpec {
+	t.Helper()
+	spec := containerSpec(testRef, testLimits(t))
+	spec.Config.Labels = map[string]string{"app": "someone-else"}
+	return spec
+}
+
+// An object that holds the scanner's fixed name without its label is somebody
+// else's: the agent neither reuses, mounts nor removes it (AG-04).
+func TestEnsureLeavesAForeignContainerOfTheScannersName(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		eng := newFakeEngine()
+		eng.images[testRef] = pinnedImage()
+		foreign := eng.seed(foreignSpec(t), running)
+		s := newTestService(t, eng, nil)
+		_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+		se := wantScanError(t, err, scanwire.ErrScannerError)
+		if !strings.Contains(se.Detail, scanwire.ContainerName) || !strings.Contains(se.Detail, scanwire.RoleLabel) {
+			t.Errorf("running=%v: detail %q does not name the container and the label", running, se.Detail)
+		}
+		if _, ok := eng.containers[foreign]; !ok || eng.removes != 0 || eng.creates != 0 {
+			t.Errorf("running=%v: removes=%d creates=%d, foreign kept=%v: want the foreign container left alone", running, eng.removes, eng.creates, ok)
+		}
+	}
+}
+
+func TestEnsureRefusesToMountAForeignVolumeOfTheScannersName(t *testing.T) {
+	eng := newFakeEngine()
+	eng.images[testRef] = pinnedImage()
+	eng.volumes[scanwire.VolumeName] = map[string]string{"app": "someone-else"}
+	s := newTestService(t, eng, nil)
+	_, err := s.ensureContainer(testsupport.Context(t), testLimits(t))
+	se := wantScanError(t, err, scanwire.ErrScannerError)
+	if !strings.Contains(se.Detail, scanwire.VolumeName) {
+		t.Errorf("detail %q does not name the volume", se.Detail)
+	}
+	if eng.creates != 0 {
+		t.Errorf("creates = %d, want 0: a foreign volume is not mounted into the scanner", eng.creates)
+	}
+}
+
 func TestEnsureCreateErrorIsNotASandboxMismatch(t *testing.T) {
 	eng := newFakeEngine()
 	eng.images[testRef] = pinnedImage()
