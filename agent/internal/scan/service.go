@@ -264,10 +264,17 @@ func (s *Service) schedule() {
 			idle = nil
 			s.idleStop()
 		}
+		dispatched := false
 		for s.dispatchOne() {
+			dispatched = true
 		}
 		// The timer runs while the container sits unused and is dropped as soon as
-		// there is work or no container; a new request cancels it by being work.
+		// there is work or no container; a new request cancels it by being work. A
+		// job started here cancels it even when it has already ended by the time
+		// idleNow looks, or the old timer would stop the container early.
+		if dispatched {
+			idle = nil
+		}
 		if s.idleNow() {
 			if idle == nil {
 				idle = s.clk.After(IdleTimeout)
