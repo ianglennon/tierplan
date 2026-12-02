@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -235,14 +235,15 @@ test-summary:
 # dind (they need a network the in-process TierPlan is reachable on) and load the
 # agent image into it, so the image is built first. The ingress node tests run the
 # real tierplan-ingress image the same way (23-16), so that is built first too.
-# The virtual IP tests run the keepalived image (26-01), built first as well.
+# The virtual IP tests run the keepalived image (26-01), built first as well. The scan tests
+# run the real scanner image (tierplan-scanner:dev, 30-23), so that is built first too.
 #
 # Only the packages whose tests change under the tag run (D-05 shuffles them):
 # scripts/tagged-packages.sh derives the list, so a newly tagged package is never
 # missed, and an empty list fails the target. Every other internal package is the
 # unit suite, which `make test` already ran. $(shell) expands inside the recipe
 # only, so no other target pays for `go list`.
-test-int: agent-image ingress-image keepalived-image
+test-int: agent-image ingress-image keepalived-image scanner-image
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh integration)"; \
 	if [ -z "$$pkgs" ]; then echo "test-int: no package has integration-tagged tests" >&2; exit 1; fi; \
 	echo "test-int: $$pkgs"; \
@@ -257,7 +258,7 @@ test-int: agent-image ingress-image keepalived-image
 # swarm-tagged package (internal/agents) runs, derived like test-int's list. One
 # engine takes about 55 minutes on the dev host, so the 80 minute timeout (CI allows
 # 90 for the job, D-22) is a margin, not a target.
-test-swarm: agent-image ingress-image keepalived-image
+test-swarm: agent-image ingress-image keepalived-image scanner-image
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh swarm)"; \
 	if [ -z "$$pkgs" ]; then echo "test-swarm: no package has swarm-tagged tests" >&2; exit 1; fi; \
 	echo "test-swarm: $$pkgs"; \
@@ -581,6 +582,14 @@ scanner-image-multiarch: scanner-context
 # volume gets the layout and idle stops cleanly. Needs Docker and tar.
 scanner-image-smoke:
 	scripts/scanner-image-smoke.sh
+
+# Places a vulnerability DB into the tierplan-scanner volume of the engine DOCKER_HOST names
+# (this machine's by default), the way a host owner does by hand until Phase 31 distributes
+# the DB: SCANNER_DB_DIR (default proto/scantest/testdata/trivy-db, the fixture) holds
+# trivy.db and metadata.json, SCANNER_IMAGE (default tierplan-scanner:dev) is the image the
+# files are copied through. For dev and UAT; see docs/agent.md.
+scanner-db-seed:
+	scripts/scanner-db-seed.sh
 
 # Runs tierplan-ingress:dev as a node runs it, with and without the hardening
 # flags: UID and GID 1000, no capability, no-new-privileges set by the binary, no

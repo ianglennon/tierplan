@@ -388,6 +388,8 @@ The container's memory is the memory for one scan times the number of scans at o
 
 **Not measured on small boards.** These figures were sized on x86_64 hosts. They have not been measured on Raspberry Pi-class hardware, so on one, set the ceilings yourself and expect to tune them, or set `TIERPLAN_AGENT_SCAN=off`.
 
+**Placing the vulnerability DB by hand (this release).** The scanner works offline, so it needs a vulnerability DB in the `tierplan-scanner` volume, and in this release nothing puts one there for you. Until a scan has a DB it reports `db_missing`. To place one on a host, make sure the scanner image is on that host's engine and run `make scanner-db-seed` from a checkout with `DOCKER_HOST` pointing at that engine (once for each node that should scan). It copies `trivy.db` and `metadata.json` from the directory in `SCANNER_DB_DIR` into the volume as `db/trivy/`, owned by the scanner's user, creating the volume with its labels if it is missing. With no `SCANNER_DB_DIR` it uses the small fixture DB the test suite scans with, which knows only a handful of vulnerabilities: that is enough to try the feature, not to judge a real image. `SCANNER_IMAGE` names the image the files are copied through (default `tierplan-scanner:dev`). Phase 31 distributes the DB to hosts, and then this step goes away.
+
 ## A proxy with its own certificate: TIERPLAN_AGENT_PIN
 
 Agents use `wss://` only. The agent checks TierPlan's certificate in one of these ways and never skips the check:
