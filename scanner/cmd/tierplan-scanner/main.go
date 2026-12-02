@@ -8,9 +8,9 @@
 //
 // scan writes Trivy's JSON report to stdout and a stats trailer to stderr, and
 // exits 0 only when Trivy produced a report. The container's own command is
-// idle, a PID 1 that sweeps the job scratch and reaps children. sweep empties
-// the job scratch once, selfcheck prints the sandbox as seen from inside and
-// stats the cgroup's OOM count and memory. Any other subcommand, or a missing one, prints the usage
+// idle, a PID 1 that sweeps the job scratch no running scan holds and reaps
+// children. sweep does that sweep once, selfcheck prints the sandbox as seen
+// from inside and stats the cgroup's OOM count and memory. Any other subcommand, or a missing one, prints the usage
 // to stderr and exits 2.
 package main
 

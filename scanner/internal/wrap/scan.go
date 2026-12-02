@@ -208,11 +208,17 @@ func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, s
 		return 1
 	}
 	jobDir := filepath.Join(env.Root, jobsDir, opts.Job)
+	// lock is the job directory's lock, held from the claim until the directory
+	// is gone, so no sweep removes it while the job runs.
+	var lock *os.File
 
 	// The deferred cleanup depends on nothing the job's context carries.
 	defer func() {
 		if err := os.RemoveAll(jobDir); err != nil {
 			errw.message("remove the job directory: %v", err)
+		}
+		if lock != nil {
+			_ = lock.Close()
 		}
 		tr.DurationMs = env.Now().Sub(began).Milliseconds()
 		errw.line(scanwire.TrailerPrefix, tr)
@@ -247,7 +253,11 @@ func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, s
 	if err := EnsureLayout(env.Root, env.JavaDB); err != nil {
 		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("prepare the volume: %v", err)})
 	}
-	if err := os.MkdirAll(filepath.Join(jobDir, "tmp"), 0o755); err != nil { //nolint:gosec // G301: the job directory is on the scanner's own volume
+	var err error
+	if lock, err = claimJob(jobDir, lockExclusive); err != nil {
+		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("claim the job directory: %v", err)})
+	}
+	if err := os.Mkdir(filepath.Join(jobDir, "tmp"), 0o755); err != nil && !os.IsExist(err) { //nolint:gosec // G301: the job directory is on the scanner's own volume
 		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("create the job directory: %v", err)})
 	}
 

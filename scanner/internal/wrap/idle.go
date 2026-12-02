@@ -13,7 +13,8 @@ import (
 )
 
 // Idle is the scanner container's PID 1 (D-01). It makes sure the volume layout
-// exists, sweeps the job scratch a previous run left (D-04), then only waits: it
+// exists, sweeps the job scratch a previous run left (D-04; a scan the agent
+// started before the sweep holds its directory's lock and is left), then only waits: it
 // reaps every child on SIGCHLD, because the agent's exec of a scan leaves
 // orphans re-parented to PID 1 and a zombie counts against the container's pids
 // limit (T-30-30). It returns 0 on SIGTERM, SIGINT or when ctx ends. A layout or
