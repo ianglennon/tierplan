@@ -514,6 +514,48 @@ func TestUninstallRemovesScanner(t *testing.T) {
 	}
 }
 
+// The uninstall removes the scanner's objects by their exact names and the label
+// together: a user's container or volume that copies the label is left; a probe
+// container a killed agent left is removed, since it would hold the volume.
+func TestUninstallLeavesLookalikesOfTheScanner(t *testing.T) {
+	f, m := swarmUninstallFixture(t, true, nil)
+	addScannerObjects(f)
+	const probe = "probe0000000000000000000000000000000000000000000000000000000000003"
+	f.addContainer(container.InspectResponse{
+		ID: probe, Name: "/tierplan-scanner-probe-0123abcd",
+		State:  &container.State{Status: "created"},
+		Config: &container.Config{Image: "ghcr.io/aquasecurity/trivy:0.1", Labels: scannerLabels},
+	})
+	const lookalike = "look0000000000000000000000000000000000000000000000000000000000004"
+	f.addContainer(container.InspectResponse{
+		ID: lookalike, Name: "/my-app",
+		State:  &container.State{Running: true, Status: "running"},
+		Config: &container.Config{Image: "nginx", Labels: scannerLabels},
+	})
+	f.mu.Lock()
+	f.volumes["my-app-data"] = scannerLabels
+	f.mu.Unlock()
+
+	res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, ID: "u1", RemoveData: true})
+	if !res.OK {
+		t.Fatalf("the uninstall was refused: %+v", res)
+	}
+	f.mu.Lock()
+	_, probeLeft := f.containers[probe]
+	_, lookLeft := f.containers[lookalike]
+	_, volLeft := f.volumes["my-app-data"]
+	f.mu.Unlock()
+	if probeLeft {
+		t.Error("a left probe container of the scanner was not removed")
+	}
+	if !lookLeft || !volLeft {
+		t.Errorf("a lookalike carrying the scanner's label was removed: container kept=%v volume kept=%v", lookLeft, volLeft)
+	}
+	if !reflect.DeepEqual(f.volumeDeletes, []string{"tierplan-scanner"}) {
+		t.Errorf("volumes removed: %v, want only tierplan-scanner", f.volumeDeletes)
+	}
+}
+
 func countPrefix(list []string, prefix string) int {
 	n := 0
 	for _, s := range list {

@@ -51,15 +51,29 @@ func (f *fakeEngine) volumeNames() []string {
 
 // seedHost puts the objects of a crashed agent and some that are not the
 // scanner's on the fake.
+// The containers a lookalike user object holds: the scanner's label, but a name
+// the agent never gives.
+var lookalikes = []string{"my-app", "tierplan-scanner-2", "tierplan-scanner-probe-xyz"}
+
 func seedHost(eng *fakeEngine) {
-	seedContainer(eng, "scanner-running", scannerLabels(), true)
-	seedContainer(eng, "scanner-exited", scannerLabels(), false)
+	seedContainer(eng, scanwire.ContainerName, scannerLabels(), true)
+	seedContainer(eng, "tierplan-scanner-probe-0123abcd", scannerLabels(), false)
 	seedContainer(eng, "someone-elses", map[string]string{"app": "web"}, true)
+	for _, n := range lookalikes {
+		seedContainer(eng, n, scannerLabels(), true)
+	}
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
 	eng.volumes[scanwire.VolumeName] = scannerLabels()
 	eng.volumes["tierplan-scanner-old"] = scannerLabels()
 	eng.volumes["someone-elses-data"] = map[string]string{"app": "web"}
+}
+
+// keptContainers are the containers a sweep of seedHost leaves.
+func keptContainers() []string {
+	kept := append([]string{"someone-elses"}, lookalikes...)
+	slices.Sort(kept)
+	return kept
 }
 
 func TestSweepRemovesStrayContainersAndOldVolumes(t *testing.T) {
@@ -70,14 +84,14 @@ func TestSweepRemovesStrayContainersAndOldVolumes(t *testing.T) {
 	if err := svc.Sweep(t.Context()); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
-	if got, want := eng.containerNames(), []string{"someone-elses"}; !slices.Equal(got, want) {
-		t.Errorf("containers left = %v, want %v: the labelled ones go in every state and the unlabelled one stays", got, want)
+	if got, want := eng.containerNames(), keptContainers(); !slices.Equal(got, want) {
+		t.Errorf("containers left = %v, want %v: the scanner and a left probe go in every state; the unlabelled one and the labelled lookalikes stay", got, want)
 	}
-	if got, want := eng.volumeNames(), []string{"someone-elses-data", scanwire.VolumeName}; !slices.Equal(got, want) {
-		t.Errorf("volumes left = %v, want %v: the current volume and the unlabelled one stay", got, want)
+	if got, want := eng.volumeNames(), []string{"someone-elses-data", scanwire.VolumeName, "tierplan-scanner-old"}; !slices.Equal(got, want) {
+		t.Errorf("volumes left = %v, want %v: the sweep removes no volume, a labelled lookalike included", got, want)
 	}
-	if got := eng.volumeRemoves; !slices.Equal(got, []string{"tierplan-scanner-old"}) {
-		t.Errorf("VolumeRemove calls = %v, want only the old labelled volume", got)
+	if got := eng.volumeRemoves; len(got) != 0 {
+		t.Errorf("VolumeRemove calls = %v, want none", got)
 	}
 }
 
@@ -93,8 +107,8 @@ func TestSweepContinuesAfterAFailure(t *testing.T) {
 	if !errors.Is(err, errInjected) {
 		t.Fatalf("Sweep error = %v, want the container failure joined in", err)
 	}
-	if got := eng.volumeNames(); !slices.Equal(got, []string{"someone-elses-data", scanwire.VolumeName}) {
-		t.Errorf("volumes left = %v: the volume sweep must go on after a container failed", got)
+	if n := eng.removes; n != 0 {
+		t.Errorf("removes = %d with every removal failing", n)
 	}
 
 	// The engine recovers and the next start finishes the job.
@@ -104,8 +118,8 @@ func TestSweepContinuesAfterAFailure(t *testing.T) {
 	if err := svc.Sweep(t.Context()); err != nil {
 		t.Fatalf("second Sweep: %v", err)
 	}
-	if got := eng.containerNames(); !slices.Equal(got, []string{"someone-elses"}) {
-		t.Errorf("containers left = %v, want only the unlabelled one", got)
+	if got := eng.containerNames(); !slices.Equal(got, keptContainers()) {
+		t.Errorf("containers left = %v, want %v", got, keptContainers())
 	}
 }
 
@@ -117,10 +131,24 @@ func TestStartupCleanupOnAHostWithScanningOffKeepsTheVolume(t *testing.T) {
 	if err := svc.Sweep(t.Context()); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
-	if got := eng.containerNames(); !slices.Equal(got, []string{"someone-elses"}) {
+	if got := eng.containerNames(); !slices.Equal(got, keptContainers()) {
 		t.Errorf("containers left = %v, want no scanner container", got)
 	}
 	if got := eng.volumeNames(); !slices.Contains(got, scanwire.VolumeName) {
 		t.Errorf("volumes left = %v, want the current volume kept", got)
+	}
+}
+
+// The sweep's probe-name rule matches every name the probe gives (probe.go).
+func TestSweepKnowsTheProbesNames(t *testing.T) {
+	for _, suffix := range []string{"00000000", "deadbeef", "0123abcd"} {
+		if !isScannerContainerName(probeNamePrefix + suffix) {
+			t.Errorf("probe name %q is not recognised", probeNamePrefix+suffix)
+		}
+	}
+	for _, n := range []string{"tierplan-scanner-probe-", "tierplan-scanner-probe-DEADBEEF", "tierplan-scanner-probe-0123abcd0", "x-tierplan-scanner"} {
+		if isScannerContainerName(n) {
+			t.Errorf("%q is taken for a scanner name", n)
+		}
 	}
 }
