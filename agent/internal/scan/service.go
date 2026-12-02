@@ -66,6 +66,12 @@ func (s *Service) limits(ctx context.Context) (Effective, error) {
 		eff.Concurrency = MaxConcurrency
 		eff = eff.finish()
 	}
+	// The host owner's settings are ceilings: a value the host cannot give is cut
+	// to what it can, once, and said in the log (AG-06, IN-02).
+	eff, notes := ClampToHost(eff, mem, ncpu)
+	for _, n := range notes {
+		s.log.Warn("scan limits cut to fit the host", "detail", n)
+	}
 	s.mu.Lock()
 	s.host, s.apiVersion, s.hostSet = eff, api, true
 	s.mu.Unlock()

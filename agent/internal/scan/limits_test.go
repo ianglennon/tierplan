@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 const (
@@ -92,6 +93,72 @@ func TestHostOwnerCeilingsReplaceTheDefaults(t *testing.T) {
 
 	if same := Apply(def, Ceilings{}); same != def {
 		t.Errorf("a zero Ceilings changed the defaults: %+v vs %+v", same, def)
+	}
+}
+
+// The host owner's settings are ceilings: what the host cannot give is cut to
+// what it can (AG-06, IN-02).
+func TestCeilingsAreClampedToTheHost(t *testing.T) {
+	def, err := Defaults(8*gib, 4)
+	if err != nil {
+		t.Fatalf("Defaults: %v", err)
+	}
+	if got, notes := ClampToHost(def, 8*gib, 4); got != def || len(notes) != 0 {
+		t.Errorf("the defaults were clamped: %+v, %v", got, notes)
+	}
+
+	for _, tc := range []struct {
+		name            string
+		mem             int64
+		ncpu            int
+		c               Ceilings
+		wantCPU         int64
+		wantPer         int64
+		wantConcurrency int
+	}{
+		{"CPU above NCPU", 8 * gib, 4, Ceilings{NanoCPUs: 16_000_000_000}, 4_000_000_000, 2 * gib, 1},
+		{"CPU at NCPU stays", 8 * gib, 4, Ceilings{NanoCPUs: 4_000_000_000}, 4_000_000_000, 2 * gib, 1},
+		{"one scan above the host's memory", 8 * gib, 4, Ceilings{MemoryBytes: 64 * gib}, 1_000_000_000, 6 * gib, 1},
+		{"four scans share three quarters", 8 * gib, 4, Ceilings{MemoryBytes: 4 * gib, Concurrency: 4}, 1_000_000_000, 6 * gib / 4, 4},
+		{"too many scans for the floor", gib + gib/2, 1, Ceilings{Concurrency: 4}, 500_000_000, gib / 2, 2},
+		{"a 1 GiB host runs one scan", gib, 1, Ceilings{Concurrency: 4}, 500_000_000, gib / 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def, err := Defaults(tc.mem, tc.ncpu)
+			if err != nil {
+				t.Fatalf("Defaults: %v", err)
+			}
+			got, notes := ClampToHost(Apply(def, tc.c), tc.mem, tc.ncpu)
+			if got.NanoCPUs != tc.wantCPU || got.PerScanMemory != tc.wantPer || got.Concurrency != tc.wantConcurrency {
+				t.Errorf("clamped = CPU %d, per scan %d, concurrency %d; want %d, %d, %d (notes %v)",
+					got.NanoCPUs, got.PerScanMemory, got.Concurrency, tc.wantCPU, tc.wantPer, tc.wantConcurrency, notes)
+			}
+			if got.ContainerMemory > tc.mem/4*3 {
+				t.Errorf("container memory %d is above three quarters of %d", got.ContainerMemory, tc.mem)
+			}
+			if got.ContainerMemory != int64(got.Concurrency)*got.PerScanMemory || got.GoMemLimit != got.PerScanMemory/4*3 {
+				t.Errorf("derived fields not recomputed: %+v", got)
+			}
+			if tc.name != "CPU at NCPU stays" && len(notes) == 0 {
+				t.Error("a clamp was not noted for the log")
+			}
+		})
+	}
+}
+
+// The service applies the clamp to what the hello reports and the container gets.
+func TestServiceLimitsAreClampedToTheHost(t *testing.T) {
+	eng := newFakeEngine()
+	eng.memTotal, eng.ncpu = 8*gib, 2
+	s := newTestService(t, eng, func(c *Config) {
+		c.Ceilings = Ceilings{NanoCPUs: 8_000_000_000, MemoryBytes: 16 * gib}
+	})
+	eff, err := s.limits(testsupport.Context(t))
+	if err != nil {
+		t.Fatalf("limits: %v", err)
+	}
+	if eff.NanoCPUs != 2_000_000_000 || eff.ContainerMemory != 6*gib {
+		t.Errorf("limits = %+v, want 2 CPUs and 6 GiB", eff)
 	}
 }
 

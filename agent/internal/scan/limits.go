@@ -5,6 +5,7 @@ package scan
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/ianglennon/tierplan/proto/scanwire"
@@ -136,6 +137,37 @@ func Apply(def Effective, c Ceilings) Effective {
 		def.MaxImageBytes = c.MaxImageBytes
 	}
 	return def.finish()
+}
+
+// ClampToHost makes the limits fit the host (D-07: the settings are ceilings, not
+// overrides). The CPU limit is cut to NCPU cores, which is also the most dockerd
+// accepts. The container's memory, Concurrency times PerScanMemory, is cut to
+// three quarters of MemTotal: first by lowering the per-scan memory, and when that
+// would go below the default floor (min(512 MiB, MemTotal/2)), by running fewer
+// scans at once. notes says what was cut, for the log; it is empty when nothing was.
+func ClampToHost(eff Effective, memTotal int64, ncpu int) (out Effective, notes []string) {
+	if maxCPU := int64(max(ncpu, 1)) * 1_000_000_000; eff.NanoCPUs > maxCPU {
+		notes = append(notes, fmt.Sprintf("the CPU limit %.2f is more than the host's %d CPUs; it is cut to %d",
+			float64(eff.NanoCPUs)/1e9, max(ncpu, 1), max(ncpu, 1)))
+		eff.NanoCPUs = maxCPU
+	}
+	budget := memTotal / 4 * 3
+	if eff.Concurrency < 1 {
+		eff.Concurrency = 1
+	}
+	if int64(eff.Concurrency)*eff.PerScanMemory > budget {
+		before, beforeC := eff.PerScanMemory, eff.Concurrency
+		floor := min(int64(minPerScanMemory), memTotal/2)
+		per := budget / int64(eff.Concurrency)
+		if per < floor {
+			eff.Concurrency = max(int(budget/floor), 1)
+			per = min(eff.PerScanMemory, budget/int64(eff.Concurrency))
+		}
+		eff.PerScanMemory = per
+		notes = append(notes, fmt.Sprintf("%d scans of %d MiB each is more than three quarters of the host's %d MiB; the scanner runs %d scans of %d MiB",
+			beforeC, before>>20, memTotal>>20, eff.Concurrency, per>>20))
+	}
+	return eff.finish(), notes
 }
 
 // ForRequest narrows the host's limits to what a request asks for. A requested
