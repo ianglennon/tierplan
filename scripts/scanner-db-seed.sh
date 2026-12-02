@@ -7,7 +7,10 @@
 # UAT host that should scan needs it put there once. `make scanner-db-seed` runs this.
 #
 # It writes db/trivy/trivy.db and db/trivy/metadata.json into the volume, which is where
-# the scanner reads them, owned by the scanner's user (65532) with read-only modes. It makes
+# the scanner reads them, owned by the scanner's user (65532): files 0644 and directories
+# 0755, so every user can read them and only the scanner's user can change them. That is
+# not read-only to the scanner, and need not be: Trivy opens the DB read-only, and the
+# volume belongs to the scanner, whose layout step makes db/trivy when it is missing. It makes
 # the volume with the labels tierplan.role=scanner and tierplan.keep=true if it is missing,
 # and copies the files in through a container of the scanner image that is created and never
 # started, which it removes again. The volume stays: the agent mounts it.
