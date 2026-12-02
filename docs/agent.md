@@ -377,7 +377,7 @@ TierPlan can check the images on a host for known vulnerabilities. The agent doe
 | Memory for one scan | 25% of the host's memory, but not under 512 MiB (or half the host's memory, if that is less) and not over 2 GiB. A host with under 1 GiB of memory does not scan and reports `host_too_small`. |
 | CPU | 25% of the host's cores, not under 0.5 and not over 2 cores |
 | Scans at once | 1 |
-| Largest image | 4 GiB, or 2 GiB on a host with under 4 GB of RAM |
+| Largest image | 4 GiB, or 2 GiB on a host with under 3.5 GiB of memory (a board sold as 4 GB reports about 3.7 GiB and keeps 4 GiB) |
 | Time for one scan | 10 minutes |
 
 The container's memory is the memory for one scan times the number of scans at once. The values you set with `TIERPLAN_AGENT_SCAN_MEMORY`, `TIERPLAN_AGENT_SCAN_CPUS`, `TIERPLAN_AGENT_SCAN_CONCURRENCY` and `TIERPLAN_AGENT_SCAN_MAX_IMAGE` are ceilings: the server can ask for a lower limit on one scan but can never raise one. The agent says what it applies in its start log (the line `scan policy on this host`) and in what it reports to TierPlan, so the UI shows it.
