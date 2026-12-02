@@ -233,6 +233,7 @@ func TestTrivyArgsAreExactlyThePinnedFlags(t *testing.T) {
 	want := []string{
 		"image", "--input", "/data/jobs/j/in.tar",
 		"--cache-dir", "/data/cache",
+		"--cache-backend", "memory",
 		"--skip-db-update", "--skip-java-db-update", "--offline-scan",
 		"--scanners", "vuln",
 		"--format", "json", "--quiet",

@@ -118,10 +118,21 @@ func statfs(path string) (uint64, error) {
 // trivyArgs is the exact Trivy command line (D-14a): offline, vulnerabilities
 // only, JSON, with Trivy's own timeout set to the budget and no config or ignore
 // file read from anywhere.
+//
+// The scan cache is in memory (--cache-backend memory), so jobs that run at once
+// (TIERPLAN_AGENT_SCAN_CONCURRENCY above 1) share nothing they write. With the
+// default fs backend every Trivy opens cache/fanal/fanal.db, a bbolt file, with
+// an exclusive lock for its whole run (Trivy v0.76.2 pkg/cache/fs.go, a 5 s lock
+// timeout), so a second job would fail with "cache may be in use by another
+// process", and one job's cache clear would delete the file under another.
+// --cache-dir still names where the DBs are: Trivy opens the vulnerability DB
+// read-only (pkg/db/db.go, bbolt ReadOnly, a shared lock), so every job reads the
+// one copy at the same time.
 func trivyArgs(jobDir, cache string, budget time.Duration) []string {
 	return []string{
 		"image", "--input", filepath.Join(jobDir, "in.tar"),
 		"--cache-dir", cache,
+		"--cache-backend", "memory",
 		"--skip-db-update", "--skip-java-db-update", "--offline-scan",
 		"--scanners", "vuln",
 		"--format", "json", "--quiet",

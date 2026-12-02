@@ -21,7 +21,10 @@ import (
 
 const (
 	// CacheCap is the size Trivy's scan cache may reach before the next job clears
-	// it (D-13). The DB is never part of it.
+	// it (D-13). The DB is never part of it. Trivy keeps its scan cache in memory
+	// (trivyArgs), so no job writes cache/fanal: the cap and the clears remove
+	// what a scanner image from before that change left on the volume, and they
+	// are safe while other jobs run because none of them has it open.
 	CacheCap = 1 << 30
 
 	// tarEndLen is how many trailing bytes must be zero: a tar ends with two

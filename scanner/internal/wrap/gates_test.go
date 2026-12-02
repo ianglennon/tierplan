@@ -56,6 +56,8 @@ func maybeRunHelper() {
 	case modeSleeper:
 		<-time.After(time.Hour)
 		os.Exit(0)
+	case modeShared:
+		os.Exit(runSharedHelper())
 	case modeOOM:
 		if err := os.WriteFile(os.Getenv(eventsEnv), []byte("oom 1\noom_kill 1\n"), 0o600); err != nil { //nolint:gosec // G703: a path the parent test passed in the environment
 			os.Exit(3)
