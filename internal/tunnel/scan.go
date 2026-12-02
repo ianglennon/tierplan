@@ -511,11 +511,17 @@ func clampCounts(c *scanwire.Counts) *scanwire.Counts {
 }
 
 // cleanText makes s valid UTF-8, removes every control character (a newline and a
-// tab stay when keepLines is set, for a stderr tail) and cuts it to at most n
-// bytes at a character boundary.
+// tab stay when keepLines is set, for a stderr tail) and every format character
+// (Unicode category Cf: the bidi overrides and isolates such as U+202E, and the
+// zero-width ones such as U+200B), and cuts it to at most n bytes at a character
+// boundary. Package names and versions come from the scanned image, which anyone
+// can build, and a format character could make one display as another (IN-02).
 func cleanText(s string, n int, keepLines bool) string {
 	s = strings.ToValidUTF8(s, "")
 	drop := func(r rune) bool {
+		if unicode.Is(unicode.Cf, r) {
+			return true
+		}
 		return unicode.IsControl(r) && (!keepLines || r != '\n' && r != '\t')
 	}
 	if !strings.ContainsFunc(s, drop) && len(s) <= n {

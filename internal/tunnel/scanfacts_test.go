@@ -19,7 +19,7 @@ func TestScanFactsAreCleanedWhenTheHelloIsAccepted(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("é", wire.MaxScanFactText) // two bytes a character
 	sent := &wire.ScanFacts{
-		V: -3, Scanner: "tri\x1bvy", ScannerVersion: long, ScannerDigest: "sha256:\x00abc\x7f",
+		V: -3, Scanner: "tri\x1bvy", ScannerVersion: long, ScannerDigest: "sha256:\x00a\u202eb\u200bc\x7f",
 		DB: "maybe", DBSchema: -1, DBUpdatedAt: "yesterday",
 		State: "on_fire", Reason: "because\n", Container: true, Volume: true,
 		Limits: wire.ScanLimits{MemoryBytes: -1, NanoCPUs: -2, Concurrency: -3, MaxImageBytes: -4, BudgetSeconds: -5},

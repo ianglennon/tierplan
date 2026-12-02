@@ -454,7 +454,8 @@ func TestScanIgnoresAFrameTypeItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// checkText fails the test when s is longer than max or holds a control character.
+// checkText fails the test when s is longer than max or holds a control or a
+// format character.
 func checkText(t *testing.T, name, s string, max int) {
 	t.Helper()
 	if len(s) > max {
@@ -463,11 +464,16 @@ func checkText(t *testing.T, name, s string, max int) {
 	if strings.IndexFunc(s, unicode.IsControl) >= 0 {
 		t.Errorf("%s = %q holds a control character", name, s)
 	}
+	if strings.IndexFunc(s, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) >= 0 {
+		t.Errorf("%s = %q holds a format character", name, s)
+	}
 }
 
 func TestScanReportStringsAreCapped(t *testing.T) {
 	long := strings.Repeat("A", 10000) + "\x1b[31m\x07"
-	dirty := "ab\x1b[2Jcd\x00ef"
+	// A right-to-left override, a zero-width space, a left-to-right isolate and a
+	// byte order mark are format characters and go too (IN-02).
+	dirty := "ab\x1b[2Jcd\x00e\u202ef\u200b\u2066\ufeff"
 	r := goodReport()
 	r.Image = scanwire.ImageInfo{Ref: long, ConfigDigest: long, ManifestDigest: long, Platform: long}
 	r.Scanner = scanwire.ScannerInfo{Name: long, Version: long}
@@ -482,6 +488,8 @@ func TestScanReportStringsAreCapped(t *testing.T) {
 			long:  {V3Score: 7.5, V3Vector: long, V2Vector: long, V40Vector: long},
 			dirty: {V3Score: 99, V2Score: -1},
 		},
+	}, {
+		ID: "CVE-2026-\u202e1000", Pkg: "lib\u200bssl", Installed: "1.0\u2067.2", Fixed: "\ufeff1.0.3", Severity: "LOW",
 	}}
 	res, err := scanOnce(t, func(job string) []any {
 		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: job, Report: r, Detail: long}}
@@ -534,6 +542,9 @@ func TestScanReportStringsAreCapped(t *testing.T) {
 	}
 	if got.Stats.OOMKillDelta != -1 {
 		t.Errorf("OOMKillDelta = %d, want -1 (could not be read) kept", got.Stats.OOMKillDelta)
+	}
+	if f2 := got.Findings[1]; f2.ID != "CVE-2026-1000" || f2.Pkg != "libssl" || f2.Installed != "1.0.2" || f2.Fixed != "1.0.3" {
+		t.Errorf("finding = %+v, want its format characters removed", f2)
 	}
 }
 
