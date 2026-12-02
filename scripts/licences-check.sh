@@ -67,9 +67,12 @@ done
 # has, the script says so and moves on.
 for arch in amd64 arm64; do
   echo "licences: scanner go linux/${arch}"
-  third_party="$(cd scanner && CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
-    go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./cmd/tierplan-scanner \
-    | grep -v '^github.com/ianglennon/tierplan' || true)"
+  # go list runs on its own, so a failure (a broken go.mod, a bad replace) stops the
+  # script here instead of reading as "no third-party packages"; only grep's "no line
+  # left" is allowed to pass.
+  deps="$(cd scanner && CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+    go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./cmd/tierplan-scanner)"
+  third_party="$(printf '%s\n' "${deps}" | grep -v -e '^github.com/ianglennon/tierplan' -e '^$' || true)"
   if [ -z "${third_party}" ]; then
     echo "licences: scanner has no third-party packages (standard library and TierPlan modules only)"
     continue
