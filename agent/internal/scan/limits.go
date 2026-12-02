@@ -90,7 +90,8 @@ func (e Effective) finish() Effective {
 		e.Concurrency = 1
 	}
 	e.ContainerMemory = int64(e.Concurrency) * e.PerScanMemory
-	e.GoMemLimit = e.PerScanMemory / 4 * 3
+	// GOMEMLIMIT=0 would make the Go runtime collect without pause; never send it.
+	e.GoMemLimit = max(e.PerScanMemory/4*3, 1)
 	return e
 }
 
@@ -170,21 +171,32 @@ func ClampToHost(eff Effective, memTotal int64, ncpu int) (out Effective, notes 
 	return eff.finish(), notes
 }
 
+// The lowest limits a request can ask for: the floors of the host owner's own
+// settings (agent/internal/config). Below them the daemon refuses the container or
+// the scanner cannot run, and a refused container would cost the healthy one.
+const (
+	minRequestMemory   = 256 << 20
+	minRequestNanoCPUs = 100_000_000
+	minRequestMaxImage = 64 << 20
+)
+
 // ForRequest narrows the host's limits to what a request asks for. A requested
 // value is taken only when it is above zero and below the host's, so the server
-// can never raise a limit. A zero budget means DefaultBudget; a longer one is cut
-// to it.
+// can never raise a limit, and it is raised to a floor (256 MiB, 0.1 cores, a
+// 64 MiB image, or the host's own value where that is lower), so the server can
+// never ask for a container the daemon refuses (AG-07). A zero budget means
+// DefaultBudget; a longer one is cut to it.
 func ForRequest(host Effective, l *scanwire.Limits, budgetSeconds int) Effective {
+	lower := func(cur, v, floor int64) int64 {
+		if v <= 0 || v >= cur {
+			return cur
+		}
+		return max(v, min(floor, cur))
+	}
 	if l != nil {
-		if v := l.MemoryBytes; v > 0 && v < host.PerScanMemory {
-			host.PerScanMemory = v
-		}
-		if v := l.NanoCPUs; v > 0 && v < host.NanoCPUs {
-			host.NanoCPUs = v
-		}
-		if v := l.MaxImageBytes; v > 0 && v < host.MaxImageBytes {
-			host.MaxImageBytes = v
-		}
+		host.PerScanMemory = lower(host.PerScanMemory, l.MemoryBytes, minRequestMemory)
+		host.NanoCPUs = lower(host.NanoCPUs, l.NanoCPUs, minRequestNanoCPUs)
+		host.MaxImageBytes = lower(host.MaxImageBytes, l.MaxImageBytes, minRequestMaxImage)
 	}
 	budget := DefaultBudget
 	// Compare in seconds first: a huge request must not overflow the Duration.

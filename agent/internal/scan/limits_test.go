@@ -201,6 +201,25 @@ func TestRequestLimitsOnlyLower(t *testing.T) {
 		}
 	}
 
+	// A request below the floors is raised to them, so the container stays one the
+	// daemon accepts and GOMEMLIMIT never reaches 0 (AG-07).
+	tiny := ForRequest(host, &scanwire.Limits{MemoryBytes: 1, NanoCPUs: 1, MaxImageBytes: 1}, 0)
+	if tiny.PerScanMemory != 256*mib || tiny.NanoCPUs != 100_000_000 || tiny.MaxImageBytes != 64*mib {
+		t.Errorf("a tiny request = %+v, want the floors 256 MiB, 0.1 cores, 64 MiB", tiny)
+	}
+	if tiny.GoMemLimit != 192*mib || tiny.ContainerMemory != 256*mib {
+		t.Errorf("a tiny request: GoMemLimit %d, container %d; want 192 MiB and 256 MiB", tiny.GoMemLimit, tiny.ContainerMemory)
+	}
+	// A host whose own value is under a floor keeps its own value.
+	small := host
+	small.PerScanMemory, small.NanoCPUs = 200*mib, 50_000_000
+	if got := ForRequest(small.finish(), &scanwire.Limits{MemoryBytes: 1, NanoCPUs: 1}, 0); got.PerScanMemory != 200*mib || got.NanoCPUs != 50_000_000 {
+		t.Errorf("a floor above the host's own value raised it: %+v", got)
+	}
+	if got := (Effective{PerScanMemory: 1}).finish(); got.GoMemLimit < 1 {
+		t.Errorf("GoMemLimit = %d for 1 byte of memory, want at least 1", got.GoMemLimit)
+	}
+
 	// A budget so large that seconds*1e9 would overflow must not turn negative.
 	if got := ForRequest(host, nil, int(^uint(0)>>1)); got.Budget != DefaultBudget {
 		t.Errorf("a huge budget gave %v, want %v", got.Budget, DefaultBudget)
