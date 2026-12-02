@@ -241,9 +241,10 @@ func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, s
 		return fail(g)
 	}
 	// refuse ends a job that was turned away before its stream was read: the
-	// agent's copy is drained so it ends cleanly instead of on a broken pipe.
+	// agent's copy is drained so it ends cleanly instead of on a broken pipe, for
+	// at most refuseDrain (drain).
 	refuse := func(g *gateError) int {
-		_, _ = io.Copy(io.Discard, io.LimitReader(stdin, opts.MaxBytes))
+		drain(env, stdin, opts.MaxBytes)
 		if g.code == scanwire.ErrNoSpace {
 			return noSpace(g)
 		}
@@ -327,6 +328,35 @@ func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, s
 		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("trivy exited with status %d", res.exit)})
 	}
 	return 0
+}
+
+// refuseDrain is the longest a refused job reads its input before it writes the
+// trailer and exits.
+const refuseDrain = 10 * time.Second
+
+// drain reads and discards up to limit bytes of r, for at most refuseDrain. A job
+// refused before its stream was read (db_missing, db_schema, a preflight
+// no_space) already knows its answer, and reading a whole export, up to the
+// 4 GiB default, would hold the answer back by minutes on a small host, or until
+// the agent's hard deadline if the export stalls. Small exports still end
+// cleanly. A larger one is cut: the wrapper exits, the exec ends, the agent closes
+// its side and cancels the export, and the trailer's code is what the agent
+// reports, because its classification takes a trailer error before a broken copy.
+// The reader is left to the goroutine, which ends when the process does.
+func drain(env Env, r io.Reader, limit int64) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, io.LimitReader(r, limit))
+	}()
+	if env.After == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-env.After(refuseDrain):
+	}
 }
 
 // trivyResult is how one Trivy run ended.
