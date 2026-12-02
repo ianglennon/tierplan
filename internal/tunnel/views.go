@@ -46,6 +46,15 @@ type AgentLive struct {
 	// nothing (older than Phase 10), an agent that is not connected, or a value this
 	// server does not know. The server opens a host-net stream only for "ok".
 	HostNet string
+	// Scan is the scan state of the connected agent, known only while connected, ""
+	// otherwise. It is ScanAgentTooOld when the agent sent no scan facts, which the
+	// UI and the API show as "needs an update", never as clean or as not scanned yet.
+	// Otherwise it is the state the agent reported when it is one of wire.ScanState*,
+	// and wire.ScanStateUnavailable for any other string.
+	Scan string
+	// ScanReason says why for off-like states: one of wire.ScanReason*, or "" when
+	// the agent sent none or one this server does not know.
+	ScanReason string
 }
 
 // agentMemory is what the hub keeps of one agent between and during sessions. It

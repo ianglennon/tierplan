@@ -1221,7 +1221,7 @@ func recordEndpoint(ctx context.Context, d NetworksDeps, p *rbac.Principal, envI
 // and at which stage of its audit trail the row is. The zero value is an ordinary
 // container, whose rows carry neither.
 type ownedAttempt struct {
-	// kind is ownServer, ownAgent, ownIngress or ownVIP; empty for any other container.
+	// kind is ownServer, ownAgent, ownIngress, ownVIP or ownScanner; empty for any other container.
 	kind string
 	// stage is stageCompleted or stageConnectionLost once the call was made.
 	stage string
@@ -1279,6 +1279,8 @@ func ownContainerGate(ctx context.Context, d NetworksDeps, p *rbac.Principal, en
 		attempt.kind = ownIngress
 	case isKeepalivedTask(own.Labels):
 		attempt.kind = ownVIP
+	case isScanner(own.Name, own.Labels):
+		attempt.kind = ownScanner
 	default:
 		return attempt, "", nil
 	}

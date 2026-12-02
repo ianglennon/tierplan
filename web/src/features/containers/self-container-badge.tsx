@@ -4,14 +4,16 @@
 import { Lock } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import type { OwnKind } from "@/features/containers/eligibility";
 import { useT } from "@/i18n/use-t";
 
 interface SelfContainerBadgeProps {
   // server for the container TierPlan runs in, agent for an agent's container, and
   // agent-service for the swarm service whose tasks are the agents, ingress for what the
   // ingress proxy is made of (its service, network, volumes, secret and tasks), and ingress_vip
-  // for a task of the virtual IP service, which reads the same as the proxy's (U-03).
-  kind: "server" | "agent" | "agent-service" | "ingress" | "ingress_vip";
+  // for a task of the virtual IP service, which reads the same as the proxy's (U-03), and scanner
+  // for the vulnerability scanner container or volume TierPlan's agent runs on a host (D-20).
+  kind: OwnKind | "agent-service";
 }
 
 // SelfContainerBadge marks a container TierPlan itself depends on: a neutral

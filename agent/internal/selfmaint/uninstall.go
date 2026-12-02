@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -17,6 +18,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
 
@@ -75,44 +77,148 @@ func (m *Maint) Uninstall(ctx context.Context, msg wire.Uninstall) wire.UpdateRe
 	}
 
 	m.log.Info("uninstall requested", "remove_data", msg.RemoveData, "service", msg.Service)
-	if svc := self.Config.Labels[swarmServiceLabel]; svc != "" {
-		if code := m.uninstallSwarm(ctx, cli, self, svc, msg); code != "" {
+	// Everything that can refuse the uninstall without changing anything is checked
+	// first, so a refused uninstall leaves the scanner as it was (AG-05).
+	svc := self.Config.Labels[swarmServiceLabel]
+	var secrets []string
+	if svc != "" {
+		if secrets, code = m.checkSwarm(ctx, cli, self, svc, msg); code != "" {
 			return refuse(res, code)
 		}
-	} else if code := m.uninstallStandalone(ctx, cli, self, msg); code != "" {
+	} else if code := m.checkHelper(self); code != "" {
+		return refuse(res, code)
+	}
+
+	// The scanner goes before the helper starts: it is labelled, per node, and an
+	// agent removes only what is on its own node. A failure here is logged and never
+	// stops the uninstall (D-05).
+	if m.cfg.Scanner != nil {
+		m.cfg.Scanner.Stop(ctx)
+	}
+	m.removeScanner(ctx, cli)
+	if svc != "" {
+		code = m.uninstallSwarm(ctx, cli, self, svc, secrets, msg)
+	} else {
+		code = m.uninstallStandalone(ctx, cli, self, msg)
+	}
+	if code != "" {
+		// The agent stays: let it scan again. The scanner's container and volume
+		// were removed and come back with the next scan.
+		if m.cfg.Scanner != nil {
+			m.cfg.Scanner.Resume()
+		}
 		return refuse(res, code)
 	}
 	res.OK = true
 	return res
 }
 
-// uninstallSwarm handles a swarm agent. It returns an update_result error code, or "".
-func (m *Maint) uninstallSwarm(ctx context.Context, cli *client.Client, self container.InspectResponse, serviceID string, msg wire.Uninstall) string {
-	var secrets []string
-	if msg.Service {
-		info, err := cli.Info(ctx, client.InfoOptions{})
-		if err != nil {
-			m.log.Error("uninstall: cannot read the engine's swarm state", "error", err)
-			return wire.UpdateErrFailed
+// checkHelper says whether a removal helper can be started for the agent: it
+// needs the agent's own mount of the Docker socket. It returns an update_result
+// error code, or "".
+func (m *Maint) checkHelper(self container.InspectResponse) string {
+	if _, ok := m.socketMount(self); !ok {
+		m.log.Error("uninstall: the agent's own container has no mount for the Docker socket")
+		return wire.UpdateErrFailed
+	}
+	return ""
+}
+
+// checkSwarm makes every check of a swarm uninstall that changes nothing: with
+// msg.Service the agent must run on a manager and its own service must be readable
+// (its spec names the token secrets, returned here); with msg.RemoveData a helper
+// must be possible. It returns an update_result error code, or "".
+func (m *Maint) checkSwarm(ctx context.Context, cli *client.Client, self container.InspectResponse, serviceID string, msg wire.Uninstall) ([]string, string) {
+	if msg.RemoveData {
+		if code := m.checkHelper(self); code != "" {
+			return nil, code
 		}
-		if !info.Info.Swarm.ControlAvailable {
-			m.log.Warn("uninstall: this agent runs on a worker, which cannot remove the service")
-			return wire.UpdateErrNotAManager
+	}
+	if !msg.Service {
+		return nil, ""
+	}
+	info, err := cli.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		m.log.Error("uninstall: cannot read the engine's swarm state", "error", err)
+		return nil, wire.UpdateErrFailed
+	}
+	if !info.Info.Swarm.ControlAvailable {
+		m.log.Warn("uninstall: this agent runs on a worker, which cannot remove the service")
+		return nil, wire.UpdateErrNotAManager
+	}
+	hc := unixHTTPClient(m.cfg.SocketPath)
+	defer hc.CloseIdleConnections()
+	// Read before anything changes: it is the spec that names the secret, and the
+	// secret cannot be found once the service is gone.
+	inspected, err := httpDo(ctx, hc, http.MethodGet, "/services/"+url.PathEscape(serviceID), nil)
+	if err != nil {
+		m.log.Error("uninstall: cannot inspect the agent's own service", "service", serviceID, "error", err)
+		return nil, wire.UpdateErrFailed
+	}
+	return tokenSecrets(inspected), ""
+}
+
+// scannerProbeName is a probe container the scan service makes and removes again
+// (agent/internal/scan/probe.go): "tierplan-scanner-probe-" and 8 hex characters.
+// One a killed agent left would hold the volume, so the uninstall removes it too.
+var scannerProbeName = regexp.MustCompile(`^tierplan-scanner-probe-[0-9a-f]{8}$`)
+
+// removeScanner removes the scanner's container (and any probe container left
+// behind) and then its volume on this node. Containers go first: a volume in use
+// cannot be removed. An object goes only when it carries the label
+// tierplan.role=scanner and has a name the agent gives it (the same rule as the
+// server's manual cleanup command): a user's object that merely copies the label is
+// not touched. A removal that fails is logged with the object's name and the rest
+// go on; the manual cleanup commands remove what is left.
+func (m *Maint) removeScanner(ctx context.Context, cli *client.Client) {
+	filter := client.Filters{}.Add("label", scanwire.RoleLabel+"="+scanwire.RoleScanner)
+	var failed []string
+
+	containers, err := cli.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filter})
+	if err != nil {
+		m.log.Warn("uninstall: cannot list the scanner's containers", "error", err)
+		failed = append(failed, "containers (list failed)")
+	}
+	for _, c := range containers.Items {
+		name := ""
+		if len(c.Names) > 0 {
+			name = strings.TrimPrefix(c.Names[0], "/")
+		}
+		if name != scanwire.ContainerName && !scannerProbeName.MatchString(name) {
+			m.log.Info("uninstall: a container carries the scanner's label but not its name; it is left", "container", name, "id", c.ID)
+			continue
+		}
+		if _, err := cli.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: true}); err != nil {
+			m.log.Warn("uninstall: cannot remove a scanner container", "container", name, "error", err)
+			failed = append(failed, "container "+name)
 		}
 	}
 
+	volumes, err := cli.VolumeList(ctx, client.VolumeListOptions{Filters: filter})
+	if err != nil {
+		m.log.Warn("uninstall: cannot list the scanner's volumes", "error", err)
+		failed = append(failed, "volumes (list failed)")
+	}
+	for _, v := range volumes.Items {
+		if v.Name != scanwire.VolumeName {
+			m.log.Info("uninstall: a volume carries the scanner's label but not its name; it is left", "volume", v.Name)
+			continue
+		}
+		if _, err := cli.VolumeRemove(ctx, v.Name, client.VolumeRemoveOptions{Force: true}); err != nil {
+			m.log.Warn("uninstall: cannot remove a scanner volume", "volume", v.Name, "error", err)
+			failed = append(failed, "volume "+v.Name)
+		}
+	}
+	if len(failed) > 0 {
+		m.log.Warn("uninstall: the scanner was not removed completely; the manual cleanup commands remove the rest", "left", failed)
+	}
+}
+
+// uninstallSwarm handles a swarm agent once checkSwarm passed; secrets are the token
+// secrets it found. It returns an update_result error code, or "".
+func (m *Maint) uninstallSwarm(ctx context.Context, cli *client.Client, self container.InspectResponse, serviceID string, secrets []string, msg wire.Uninstall) string {
 	hc := unixHTTPClient(m.cfg.SocketPath)
 	defer hc.CloseIdleConnections()
-	if msg.Service {
-		// Read before anything changes: it is the spec that names the secret, and the
-		// secret cannot be found once the service is gone.
-		inspected, err := httpDo(ctx, hc, http.MethodGet, "/services/"+url.PathEscape(serviceID), nil)
-		if err != nil {
-			m.log.Error("uninstall: cannot inspect the agent's own service", "service", serviceID, "error", err)
-			return wire.UpdateErrFailed
-		}
-		secrets = tokenSecrets(inspected)
-	}
 
 	// The helper first: removing the service ends this agent.
 	if msg.RemoveData {

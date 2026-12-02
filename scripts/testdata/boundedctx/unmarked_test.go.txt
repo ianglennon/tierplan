@@ -81,3 +81,27 @@ func TestOtherContextInTheSlowCall(t *testing.T) {
 	raw.ImagePull(pctx, "alpine:3", client.ImagePullOptions{})
 	raw.ServiceList(ctx, client.ServiceListOptions{})
 }
+
+// Shape 8: testsupport.Context before a scanner image load.
+func TestContextThenLoadScannerImage(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	dockertest.LoadScannerImage(t, h)
+	h.Sh(ctx, "true")
+}
+
+// Shape 9: testsupport.Context before the scanner DB is seeded.
+func TestContextThenSeedScannerDB(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	dockertest.SeedScannerDB(t, h)
+	h.Sh(ctx, "true")
+}
+
+// Shape 10: testsupport.Context before a large noise image is imported.
+func TestContextThenImportNoiseImage(t *testing.T) {
+	h := dockertest.StartHost(t, "")
+	ctx := testsupport.Context(t)
+	dockertest.ImportNoiseImage(t, h, "noise:1", 1<<20)
+	h.Sh(ctx, "true")
+}

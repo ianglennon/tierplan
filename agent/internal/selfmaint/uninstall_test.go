@@ -369,3 +369,231 @@ func TestTokenSecretsFindsBothNamingsOfTheJoinTokenSecret(t *testing.T) {
 		t.Errorf("tokenSecrets = %v, want the IDs of the g3-<tag> and g2 secrets only", got)
 	}
 }
+
+// stopperFunc is a ScannerStopper made from a function; its Resume does nothing.
+type stopperFunc func(context.Context)
+
+func (s stopperFunc) Stop(ctx context.Context) { s(ctx) }
+func (s stopperFunc) Resume()                  {}
+
+// stopRecorder is a ScannerStopper that records its calls in order.
+type stopRecorder struct{ calls []string }
+
+func (s *stopRecorder) Stop(context.Context) { s.calls = append(s.calls, "stop") }
+func (s *stopRecorder) Resume()              { s.calls = append(s.calls, "resume") }
+
+// A refusal found before anything changed leaves the scanner alone; a failure after
+// the scanner was stopped resumes it, so the agent that stays can scan (AG-05).
+func TestARefusedUninstallLeavesOrResumesTheScanner(t *testing.T) {
+	t.Run("a worker asked to remove the service", func(t *testing.T) {
+		f, m := swarmUninstallFixture(t, false, nil)
+		addScannerObjects(f)
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, ID: "w", RemoveData: true, Service: true})
+		if res.OK || res.Error != wire.UpdateErrNotAManager {
+			t.Fatalf("want %s: %+v", wire.UpdateErrNotAManager, res)
+		}
+		if len(rec.calls) != 0 {
+			t.Errorf("scanner calls = %v, want none: the refusal came before anything changed", rec.calls)
+		}
+		if w := f.writes(); len(w) != 0 {
+			t.Errorf("a refused uninstall wrote %v; the scanner's objects must stay", w)
+		}
+	})
+	t.Run("a service that cannot be read", func(t *testing.T) {
+		f, m := swarmUninstallFixture(t, true, nil)
+		addScannerObjects(f)
+		f.service = ""
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, RemoveData: true, Service: true})
+		if res.OK || res.Error != wire.UpdateErrFailed {
+			t.Fatalf("want %s: %+v", wire.UpdateErrFailed, res)
+		}
+		if len(rec.calls) != 0 {
+			t.Errorf("scanner calls = %v, want none", rec.calls)
+		}
+		if w := f.writes(); len(w) != 0 {
+			t.Errorf("a refused uninstall wrote %v", w)
+		}
+	})
+	t.Run("a standalone agent without the socket mount", func(t *testing.T) {
+		f, m := standaloneUninstallFixture(t)
+		addScannerObjects(f)
+		f.containers[oldLong].Mounts = f.containers[oldLong].Mounts[1:]
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, RemoveData: true})
+		if res.OK || res.Error != wire.UpdateErrFailed {
+			t.Fatalf("want %s: %+v", wire.UpdateErrFailed, res)
+		}
+		if len(rec.calls) != 0 {
+			t.Errorf("scanner calls = %v, want none", rec.calls)
+		}
+	})
+	t.Run("a helper that cannot start", func(t *testing.T) {
+		f, m := standaloneUninstallFixture(t)
+		f.failStart[fakeID(1)] = true
+		rec := &stopRecorder{}
+		m.cfg.Scanner = rec
+		res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, RemoveData: true})
+		if res.OK || res.Error != wire.UpdateErrFailed {
+			t.Fatalf("want %s: %+v", wire.UpdateErrFailed, res)
+		}
+		if want := []string{"stop", "resume"}; !slices.Equal(rec.calls, want) {
+			t.Errorf("scanner calls = %v, want %v: the agent stays, so it scans again", rec.calls, want)
+		}
+	})
+}
+
+var scannerLabels = map[string]string{"tierplan.role": "scanner"}
+
+// addScannerObjects puts the scanner's container and volume on the node, plus an
+// unlabelled container and volume that are not the scanner's and must stay.
+func addScannerObjects(f *fakeEngine) {
+	f.addContainer(container.InspectResponse{
+		ID: "scanner0000000000000000000000000000000000000000000000000000000001", Name: "/tierplan-scanner",
+		State:  &container.State{Running: true, Status: "running"},
+		Config: &container.Config{Image: "ghcr.io/aquasecurity/trivy:0.1", Labels: scannerLabels},
+	})
+	f.addContainer(container.InspectResponse{
+		ID: "other00000000000000000000000000000000000000000000000000000000002", Name: "/web",
+		State:  &container.State{Running: true, Status: "running"},
+		Config: &container.Config{Image: "nginx", Labels: map[string]string{"app": "web"}},
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.volumes["tierplan-scanner"] = scannerLabels
+	f.volumes["somebodys-data"] = map[string]string{}
+}
+
+func TestUninstallRemovesScanner(t *testing.T) {
+	f, m := swarmUninstallFixture(t, true, nil)
+	addScannerObjects(f)
+	var stops int
+	var writesAtStop []string
+	m.cfg.Scanner = stopperFunc(func(context.Context) {
+		stops++
+		writesAtStop = f.writes()
+	})
+
+	res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, ID: "u1", RemoveData: true})
+	if !res.OK {
+		t.Fatalf("the uninstall was refused: %+v", res)
+	}
+	if stops != 1 {
+		t.Fatalf("the scanner stopper was called %d times, want once", stops)
+	}
+	if len(writesAtStop) != 0 {
+		t.Fatalf("the stopper ran after writes %v, want it before any removal", writesAtStop)
+	}
+	if !reflect.DeepEqual(f.volumeDeletes, []string{"tierplan-scanner"}) {
+		t.Fatalf("volumes removed: %v, want only tierplan-scanner (somebodys-data is not the scanner's)", f.volumeDeletes)
+	}
+	f.mu.Lock()
+	_, scannerLeft := f.containers["scanner0000000000000000000000000000000000000000000000000000000001"]
+	_, otherLeft := f.containers["other00000000000000000000000000000000000000000000000000000000002"]
+	_, volLeft := f.volumes["somebodys-data"]
+	f.mu.Unlock()
+	if scannerLeft {
+		t.Error("the scanner container is still there")
+	}
+	if !otherLeft || !volLeft {
+		t.Errorf("an object that is not the scanner's was removed: container kept=%v volume kept=%v", otherLeft, volLeft)
+	}
+	writes := f.writes()
+	iCont := indexOf(writes, "DELETE /containers/scanner", "")
+	iVol := indexOf(writes, "DELETE /volumes/tierplan-scanner", "")
+	iHelper := indexOf(writes, "POST /containers/create", "")
+	if iCont < 0 || iVol < 0 || iHelper < 0 || iCont >= iVol || iVol >= iHelper {
+		t.Fatalf("want container removal, volume removal, then the helper's create; writes: %v", writes)
+	}
+	if n := countPrefix(writes, "DELETE /containers/"); n != 1 {
+		t.Errorf("%d containers were removed, want only the scanner's: %v", n, writes)
+	}
+}
+
+// The uninstall removes the scanner's objects by their exact names and the label
+// together: a user's container or volume that copies the label is left; a probe
+// container a killed agent left is removed, since it would hold the volume.
+func TestUninstallLeavesLookalikesOfTheScanner(t *testing.T) {
+	f, m := swarmUninstallFixture(t, true, nil)
+	addScannerObjects(f)
+	const probe = "probe0000000000000000000000000000000000000000000000000000000000003"
+	f.addContainer(container.InspectResponse{
+		ID: probe, Name: "/tierplan-scanner-probe-0123abcd",
+		State:  &container.State{Status: "created"},
+		Config: &container.Config{Image: "ghcr.io/aquasecurity/trivy:0.1", Labels: scannerLabels},
+	})
+	const lookalike = "look0000000000000000000000000000000000000000000000000000000000004"
+	f.addContainer(container.InspectResponse{
+		ID: lookalike, Name: "/my-app",
+		State:  &container.State{Running: true, Status: "running"},
+		Config: &container.Config{Image: "nginx", Labels: scannerLabels},
+	})
+	f.mu.Lock()
+	f.volumes["my-app-data"] = scannerLabels
+	f.mu.Unlock()
+
+	res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, ID: "u1", RemoveData: true})
+	if !res.OK {
+		t.Fatalf("the uninstall was refused: %+v", res)
+	}
+	f.mu.Lock()
+	_, probeLeft := f.containers[probe]
+	_, lookLeft := f.containers[lookalike]
+	_, volLeft := f.volumes["my-app-data"]
+	f.mu.Unlock()
+	if probeLeft {
+		t.Error("a left probe container of the scanner was not removed")
+	}
+	if !lookLeft || !volLeft {
+		t.Errorf("a lookalike carrying the scanner's label was removed: container kept=%v volume kept=%v", lookLeft, volLeft)
+	}
+	if !reflect.DeepEqual(f.volumeDeletes, []string{"tierplan-scanner"}) {
+		t.Errorf("volumes removed: %v, want only tierplan-scanner", f.volumeDeletes)
+	}
+}
+
+func countPrefix(list []string, prefix string) int {
+	n := 0
+	for _, s := range list {
+		if strings.HasPrefix(s, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestUninstallContinuesWhenScannerRemovalFails(t *testing.T) {
+	f, m := swarmUninstallFixture(t, true, nil)
+	addScannerObjects(f)
+	f.volumeErr = 409
+
+	res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, ID: "u1", RemoveData: true})
+	if !res.OK || res.Error != "" {
+		t.Fatalf("a scanner volume that cannot be removed stopped the uninstall: %+v", res)
+	}
+	if len(f.creates) != 1 {
+		t.Fatalf("the removal helper was not started: %d creates", len(f.creates))
+	}
+}
+
+func TestUninstallRefusedRemovesNothing(t *testing.T) {
+	f, m := swarmUninstallFixture(t, true, func(c *Config) { c.SelfUpdate = false })
+	addScannerObjects(f)
+	stopped := false
+	m.cfg.Scanner = stopperFunc(func(context.Context) { stopped = true })
+
+	res := m.Uninstall(context.Background(), wire.Uninstall{T: wire.TypeUninstall, ID: "u1", RemoveData: true})
+	if res.OK || res.Error != wire.UpdateErrSelfUpdateDisabled {
+		t.Fatalf("want self_update_disabled, got %+v", res)
+	}
+	if stopped {
+		t.Error("a refused uninstall stopped the scan service")
+	}
+	if c := f.callList(); len(c) != 0 {
+		t.Fatalf("a refused uninstall made Docker calls: %v", c)
+	}
+}

@@ -6936,6 +6936,16 @@ export interface components {
              * @enum {string}
              */
             role: "leader" | "manager" | "worker" | "standalone" | "local";
+            /**
+             * @description Why the agent is off, disabled by its host or unavailable for scanning, when it gave a reason this server knows. read_only: the host owner set the agent read-only. host_off: the host owner turned scanning off. host_too_small: the host has less than 1 GiB of memory. scanner_unpublished: this release of the agent has no published scanner image yet. scanner_unavailable: the scanner image is not on the host and could not be pulled. engine_unreachable: the agent could not reach its Docker engine. Absent while the agent is not connected
+             * @enum {string}
+             */
+            scanReason?: "read_only" | "host_off" | "host_too_small" | "scanner_unpublished" | "scanner_unavailable" | "engine_unreachable";
+            /**
+             * @description What the connected agent said about vulnerability scanning in its hello. agent_too_old: the agent is older than scanning and needs an update; it is never read as clean or as not scanned yet. off: scanning was turned off and the agent holds no scanner. disabled_by_host: the host owner turned scanning off (TIERPLAN_AGENT_SCAN=off or read-only). unavailable: the agent cannot scan now; scanReason says why. idle and running: it can scan. Absent while the agent is not connected
+             * @enum {string}
+             */
+            scanState?: "agent_too_old" | "off" | "disabled_by_host" | "unavailable" | "idle" | "running";
             /** @description The host owner allowed the agent to update itself. Reported only while it is connected */
             selfUpdate: boolean;
             /** @description True for an agent that runs on the node of this TierPlan host after the host was folded into the swarm: TierPlan reaches that node through the Docker socket and does not use this agent, which keeps running as a standby (D-10) */
@@ -7498,10 +7508,10 @@ export interface components {
             /** @enum {string} */
             restartPolicy: "no" | "always" | "on-failure" | "unless-stopped";
             /**
-             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), empty otherwise
+             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise
              * @enum {string}
              */
-            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip";
+            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner";
             /** @description The swarm service name (com.docker.swarm.service.name); empty when the container has none */
             service: string;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the container has none */
@@ -7568,10 +7578,10 @@ export interface components {
             /** @description Present while the container is in a restart loop: it died with a non-zero exit code the environment's threshold of times inside its window. Absent otherwise */
             restartLoop?: components["schemas"]["ContainerRestartLoopBody"];
             /**
-             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect
+             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect
              * @enum {string}
              */
-            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip";
+            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner";
             /** @description The swarm service name (com.docker.swarm.service.name); empty when the container has none */
             service: string;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the container has none */
@@ -18376,10 +18386,10 @@ export interface components {
         };
         VolumeDeleteResult: {
             /**
-             * @description Why a target failed. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message
+             * @description Why a target failed. scanner_owned: the volume is TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label); nothing was removed, and turning scanning off for the environment, or removing the agent, removes it. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message
              * @enum {string}
              */
-            code?: "volume_in_use" | "not_found" | "node_unreachable" | "host_read_only" | "agent_policy_denied" | "ingress_owned" | "action_failed";
+            code?: "volume_in_use" | "not_found" | "node_unreachable" | "host_read_only" | "agent_policy_denied" | "ingress_owned" | "scanner_owned" | "action_failed";
             /** @description A plain sentence, or for action_failed the engine's message, at most 300 characters */
             detail?: string;
             /** @description The volume name the request named */
@@ -18422,6 +18432,8 @@ export interface components {
             notReporting: string[] | null;
             /** @description The driver options the volume was created with, by name. The values can be credentials: a caller without secrets.reveal on the environment gets each with masked true and no value */
             options: components["schemas"]["OptionVar"][] | null;
+            /** @description True for TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label): it holds the scanner's DB copy and cache. Every delete is refused as scanner_owned; turning scanning off for the environment, or removing the agent, removes it */
+            scanner: boolean;
             /** @description local, or global for a volume a cluster driver shares */
             scope: string;
             /** @description Every container on the volume's node, running or not, and every swarm service whose spec mounts a volume of this name. Containers first, by name, then services, by name */
@@ -18460,6 +18472,8 @@ export interface components {
             nodeId: string;
             /** @description The compose project (com.docker.compose.project); empty when the volume has none */
             project: string;
+            /** @description True for TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label): it holds the scanner's DB copy and cache. Every delete is refused as scanner_owned; turning scanning off for the environment, or removing the agent, removes it */
+            scanner: boolean;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the volume has none */
             stack: string;
             /**

@@ -101,13 +101,23 @@ for v in $L; do
   S=$(docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}} {{end}}' "$v") && docker service rm "$v" || { rc=1; continue; }
   for s in $S; do case $s in tierplan-agent-token-g*) docker secret rm "$s" || rc=1;; esac; done
 done; [ "$rc" = 0 ]
-docker volume rm tierplan-agent   # on every node that ran the agent
+rc=0; docker volume rm tierplan-agent || rc=1   # on every node that ran the agent
+C=$(docker ps -aq --filter label=tierplan.role=scanner --filter 'name=^/?tierplan-scanner$') || rc=1
+for c in $C; do docker rm -f "$c" || rc=1; done
+V=$(docker volume ls -q --filter label=tierplan.role=scanner --filter 'name=^tierplan-scanner$') || rc=1
+for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]
 ```
+
+The last lines also remove the scanner's container and volume on the node, by the exact name and the label together.
 
 On a standalone host:
 
 ```sh
-docker rm -f tierplan-agent && docker volume rm tierplan-agent
+docker rm -f tierplan-agent && docker volume rm tierplan-agent; rc=$?
+C=$(docker ps -aq --filter label=tierplan.role=scanner --filter 'name=^/?tierplan-scanner$') || rc=1
+for c in $C; do docker rm -f "$c" || rc=1; done
+V=$(docker volume ls -q --filter label=tierplan.role=scanner --filter 'name=^tierplan-scanner$') || rc=1
+for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]
 ```
 
 An agent installed from the stack file runs as `<stack>_tierplan-agent`. The command above

@@ -43,6 +43,9 @@ var slowCalls = map[string]bool{
 	"LoadImage":        true,
 	"LoadAgentImage":   true,
 	"LoadAgentImageAs": true,
+	"LoadScannerImage": true,
+	"SeedScannerDB":    true,
+	"ImportNoiseImage": true,
 	// internal/dockerx/dockertest: Docker-in-Docker starts, swarm and node life cycle.
 	"StartSwarm":         true,
 	"StartHost":          true,

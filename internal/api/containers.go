@@ -84,6 +84,7 @@ const (
 	ownAgent            = "agent"
 	ownIngress          = "ingress"
 	ownVIP              = "ingress_vip"
+	ownScanner          = "scanner"
 
 	// A bulk runs at most perNodeCalls calls at once on one node and bulkParallel
 	// targets at once overall, so 25 targets cannot flood one engine (T-04-25).
@@ -265,7 +266,7 @@ type ContainerDetailBody struct {
 	Masked    bool                   `json:"masked" doc:"True when any value was withheld from env, logConfig.options, command or entrypoint"`
 
 	IsSelf          bool   `json:"isSelf" doc:"True for the container TierPlan itself runs in"`
-	SelfKind        string `json:"selfKind" enum:",server,agent,ingress,ingress_vip" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), empty otherwise"`
+	SelfKind        string `json:"selfKind" enum:",server,agent,ingress,ingress_vip,scanner" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise"`
 	IngressOwned    bool   `json:"ingressOwned" doc:"True for TierPlan's standalone ingress proxy container: read-only, every write is refused with ingress_owned. Switch ingress off to remove it"`
 	Project         string `json:"project" doc:"The compose project (com.docker.compose.project); empty when the container has none"`
 	Stack           string `json:"stack" doc:"The swarm stack namespace (com.docker.stack.namespace); empty when the container has none"`
@@ -589,7 +590,7 @@ func containerDetailBody(c dockerx.ContainerDetail, nodeID string, node envs.Nod
 		Networks: make([]ContainerNetworkBody, 0, len(c.Networks)), Labels: c.Labels,
 		Env: env, LogConfig: ContainerLogConfigBody{Type: c.LogConfig.Type, Options: opts},
 		Masked: !reveal && (len(env) > 0 || len(opts) > 0 || cmdMasked || entrypointMasked),
-		IsSelf: self, SelfKind: selfKindOf(self, c.Labels), IngressOwned: isIngressStandalone(c.Labels),
+		IsSelf: self, SelfKind: selfKindOf(self, c.Name, c.Labels), IngressOwned: isIngressStandalone(c.Labels),
 		Project: c.Labels[labelProject], Stack: c.Labels[labelStack], Service: c.Labels[labelService],
 	}
 	for _, p := range c.Ports {
@@ -920,6 +921,10 @@ func actOnOne(ctx context.Context, d ContainersDeps, isSelf func(string) bool, e
 		// Not refused either: Swarm replaces a stopped keepalived task (D-14). It gets the same care, a typed
 		// name for a single action and a skip in a bulk.
 		res.own = ownVIP
+	case isScanner(own.Name, own.Labels):
+		// Not refused: the agent starts the scanner again for the next scan (D-20). It gets the same care, a
+		// typed name for a single action and a skip in a bulk, from this fresh inspect and not from the list.
+		res.own = ownScanner
 	}
 	recorded := false // the initiated row of an action on an own container is written
 	if res.own != "" && op.disruptive() {

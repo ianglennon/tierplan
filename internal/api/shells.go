@@ -282,6 +282,12 @@ func openShell(ctx context.Context, d ShellsDeps, in *ShellOpenInput) (*ShellOpe
 	if isKeepalivedTask(own.Labels) {
 		return nil, httpx.Problem(http.StatusConflict, codeOwnContainer, "TierPlan doesn't open shells in its virtual IP service. Switch the virtual IP off to remove it.")
 	}
+	// The scanner is TierPlan's own too, decided from this fresh inspect by its name and its label together (D-20,
+	// T-30-59, SV-01): a user's container that only copies the label opens a shell as any other does. Its image has
+	// no shell either; the refusal says why before an exec is tried.
+	if isScanner(own.Name, own.Labels) {
+		return nil, httpx.Problem(http.StatusConflict, codeOwnContainer, "TierPlan doesn't open shells in its scanner.")
+	}
 	// The standalone proxy has no orchestrator, so every write to it is refused, a shell included: its
 	// writable layer holds the join token file (D-09, D-24).
 	if isIngressStandalone(own.Labels) {

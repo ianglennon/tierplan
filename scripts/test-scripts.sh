@@ -333,11 +333,12 @@ pin_base="gcr.io/distroless/static-debian13@sha256:$(printf 'c%.0s' $(seq 1 64))
 pin_base_other="gcr.io/distroless/static-debian13@sha256:$(printf 'd%.0s' $(seq 1 64))"
 pin_notice_commit="$(printf '1%.0s' $(seq 1 40))"
 pin_alpine="alpine:3.24@sha256:$(printf 'e%.0s' $(seq 1 64))"
-# pin_fixture <traefik ref in the harness> <distroless in agent/Dockerfile> [distroless in keepalived/Dockerfile]:
-# rewrites the files. keepalived/Dockerfile has an Alpine build stage first, as the real one does (D-26).
+# pin_fixture <traefik ref in the harness> <distroless in agent/Dockerfile> [distroless in keepalived/Dockerfile]
+# [distroless in scanner/Dockerfile]: rewrites the files. keepalived/Dockerfile and scanner/Dockerfile have an
+# Alpine build stage first, as the real ones do (D-26, D-14).
 pin_fixture() {
   rm -rf "${pinfix}"
-  mkdir -p "${pinfix}/agent" "${pinfix}/keepalived" "${pinfix}/ingress/image/doc" "${pinfix}/internal/ingressrender/traefiktest"
+  mkdir -p "${pinfix}/agent" "${pinfix}/keepalived" "${pinfix}/scanner" "${pinfix}/ingress/image/doc" "${pinfix}/internal/ingressrender/traefiktest"
   # The licence evidence the image ships: it names the pinned tag, and records a commit (WR-B-02).
   printf '| Program | Traefik v9.9.9 |\n| Source | https://example.invalid/tree/v9.9.9 |\n| Commit | %s |\n\nThree exceptions were needed for Traefik v9.9.9.\n' \
     "${pin_notice_commit}" >"${pinfix}/ingress/image/doc/NOTICE.md"
@@ -346,6 +347,7 @@ pin_fixture() {
   printf 'FROM %s\nCOPY a /a\n' "$2" >"${pinfix}/agent/Dockerfile"
   printf 'FROM %s AS traefik\n\nFROM %s\nCOPY a /a\n' "${pin_ref}" "${pin_base}" >"${pinfix}/ingress/Dockerfile"
   printf 'FROM %s AS build\nRUN true\n\nFROM %s\nCOPY a /a\n' "${pin_alpine}" "${3:-${pin_base}}" >"${pinfix}/keepalived/Dockerfile"
+  printf 'FROM %s AS trivy\nRUN true\n\nFROM %s\nCOPY a /a\n' "${pin_alpine}" "${4:-${pin_base}}" >"${pinfix}/scanner/Dockerfile"
   printf 'package traefiktest\n\nconst (\n\tTraefikImage = "%s"\n)\n' "$1" >"${pinfix}/internal/ingressrender/traefiktest/traefiktest.go"
 }
 pin_fixture "${pin_ref}" "${pin_base}"
@@ -366,6 +368,10 @@ expect_out "pin-check-distroless-differs names agent/Dockerfile" "agent/Dockerfi
 pin_fixture "${pin_ref}" "${pin_base}" "${pin_base_other}"
 expect fail "pin-check-keepalived-differs" scripts/ingress-pin-check.sh "${pinfix}"
 expect_out "pin-check-keepalived-differs names keepalived/Dockerfile" "keepalived/Dockerfile uses ${pin_base_other}"
+# D-14: the scanner image's final base (it has an Alpine stage first) must be the same digest.
+pin_fixture "${pin_ref}" "${pin_base}" "${pin_base}" "${pin_base_other}"
+expect fail "pin-check-scanner-differs" scripts/ingress-pin-check.sh "${pinfix}"
+expect_out "pin-check-scanner-differs names scanner/Dockerfile" "scanner/Dockerfile uses ${pin_base_other}"
 # --print-tag prints nothing when a check failed.
 pin_fixture "${pin_ref}" "${pin_base}"
 printf 'FROM %s AS build\nRUN true\n' "${pin_alpine}" >"${pinfix}/keepalived/Dockerfile"
@@ -423,6 +429,33 @@ pin_fixture "no reference here" "${pin_base}"
 expect fail "pin-check-no-reference" scripts/ingress-pin-check.sh "${pinfix}"
 expect_out "pin-check-no-reference says so" "PIN CHECK: internal/ingressrender/traefiktest/traefiktest.go holds no Traefik reference"
 expect pass "pin-check-repository" scripts/ingress-pin-check.sh
+
+# --- Scanner pin (D-15, D-15a, D-15b): the compiled-in pin agrees with what is built and tested ---
+sp_dir="${scratch}/scanner-pin"
+mkdir -p "${sp_dir}"
+sp_idx="sha256:$(printf 'a%.0s' $(seq 1 64))"
+sp_amd="sha256:$(printf 'b%.0s' $(seq 1 64))"
+sp_arm="sha256:$(printf 'c%.0s' $(seq 1 64))"
+sp_unpub='{"v":1,"repository":"ghcr.io/ianglennon/tierplan-scanner","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2}'
+sp_pub="$(scripts/scanner-pin-check.sh --emit "${sp_idx}" "${sp_amd}" "${sp_arm}")"
+printf '%s\n' "${sp_unpub}" >"${sp_dir}/unpublished.json"
+expect pass "scanner-pin-unpublished-is-valid" scripts/scanner-pin-check.sh --pin "${sp_dir}/unpublished.json"
+expect fail "scanner-pin-unpublished-is-not-published" scripts/scanner-pin-check.sh --published --pin "${sp_dir}/unpublished.json"
+expect_out "scanner-pin-unpublished-is-not-published says so" "is unpublished"
+printf '%s\n' "${sp_pub}" | sed "s/${sp_idx}/sha256:nothex/" >"${sp_dir}/bad-digest.json"
+expect fail "scanner-pin-bad-digest" scripts/scanner-pin-check.sh --pin "${sp_dir}/bad-digest.json"
+expect_out "scanner-pin-bad-digest names the digest" "is not sha256:<64 hex>"
+printf '%s\n' "${sp_pub}" | jq -c 'del(.configDigests.arm64)' >"${sp_dir}/arm64-missing.json"
+expect fail "scanner-pin-arm64-missing" scripts/scanner-pin-check.sh --pin "${sp_dir}/arm64-missing.json"
+printf '%s\n' "${sp_pub}" | jq -c '.trivyVersion = "0.76.3"' >"${sp_dir}/version.json"
+expect fail "scanner-pin-version-disagrees" scripts/scanner-pin-check.sh --pin "${sp_dir}/version.json"
+expect_out "scanner-pin-version-disagrees says so" "pins Trivy '0.76.3'"
+printf '%s\n' "${sp_pub}" | jq -c '.dbSchema = 3' >"${sp_dir}/schema.json"
+expect fail "scanner-pin-schema-disagrees" scripts/scanner-pin-check.sh --pin "${sp_dir}/schema.json"
+printf '%s\n' "${sp_pub}" >"${sp_dir}/emitted.json"
+expect pass "scanner-pin-emit-roundtrip" scripts/scanner-pin-check.sh --published --pin "${sp_dir}/emitted.json"
+expect fail "scanner-pin-emit-bad-digest" scripts/scanner-pin-check.sh --emit "${sp_idx}" "${sp_amd}" "sha256:short"
+expect pass "scanner-pin-repository" scripts/scanner-pin-check.sh
 
 # --- Ingress dependency gate (D-42): the module imports a short list only ---
 ingress_deps() { printf '%s\n' "$@" | scripts/ingress-deps-check.sh --stdin; }
@@ -829,7 +862,7 @@ expect pass "wallclock-check-repository" scripts/wallclock-check.sh
 # --- Bounded-context guard (29-05, D-04): one bounded context made before slow setup and used after it ---
 bc=scripts/testdata/boundedctx
 expect fail "boundedctx-go-unmarked" scripts/boundedctx-check.sh "${bc}/unmarked_test.go.txt"
-for n in 23 30 41 54 62 71 79; do
+for n in 23 30 41 54 62 71 79 88 96 104; do
   expect_out "boundedctx-go-unmarked names the file and line ${n}" "unmarked_test.go.txt:${n}: "
 done
 # Line 62 carries a marker with no reason, which excuses nothing. Line 41 is the closure shape:
@@ -1275,6 +1308,46 @@ FAKE
 chmod +x "${kasmoke}/docker"
 expect fail "keepalived-smoke-fake-docker" env PATH="${kasmoke}:${PATH}" scripts/keepalived-image-smoke.sh
 expect_out "keepalived-smoke-version-survives-long-output" "PASS: keepalived reports v2.4.3"
+
+# --- Scanner source (D-14, SC5): the Trivy checksums file's signature and the tarball hashes ---
+# The fixtures are the real Trivy and Grype release checksums files, their sigstore bundles and the public sigstore
+# trusted root, so --verify-only checks a genuine signature with no network. The Grype pair is the "signed by another
+# identity" case: a valid signature, but not by the pinned Trivy release workflow.
+if command -v cosign >/dev/null 2>&1; then
+  ss_fix="${ROOT}/scripts/testdata/scanner-source"
+  ss_run() { env SCANNER_SOURCE_TRUSTED_ROOT="${ss_fix}/trusted_root.json" scripts/scanner-source.sh --verify-only "$1"; }
+  ss_dir() {
+    local d
+    d="$(mktemp -d "${scratch}/scanner-source.XXXXXX")"
+    cp "${ss_fix}/trivy_0.76.2_checksums.txt" "${ss_fix}/trivy_0.76.2_checksums.txt.sigstore.json" "${d}/"
+    echo "${d}"
+  }
+
+  ss_ok="$(ss_dir)"
+  expect pass "scanner-source-accepts-the-pinned-release" ss_run "${ss_ok}"
+
+  ss_sha="$(ss_dir)"
+  head -c 16 /dev/zero >"${ss_sha}/trivy_0.76.2_Linux-64bit.tar.gz"
+  expect fail "scanner-source-wrong-sha256" ss_run "${ss_sha}"
+  expect_out "scanner-source-wrong-sha256 names both" "has sha256"
+  expect fail "scanner-source-wrong-sha256-file-removed" test -e "${ss_sha}/trivy_0.76.2_Linux-64bit.tar.gz"
+
+  ss_id="$(ss_dir)"
+  cp "${ss_fix}/grype_0.122.1_checksums.txt" "${ss_id}/trivy_0.76.2_checksums.txt"
+  cp "${ss_fix}/grype_0.122.1_checksums.txt.sigstore.json" "${ss_id}/trivy_0.76.2_checksums.txt.sigstore.json"
+  expect fail "scanner-source-wrong-identity" ss_run "${ss_id}"
+  expect_out "scanner-source-wrong-identity says so" "is not signed by"
+
+  ss_tamper="$(ss_dir)"
+  # One byte of the signed list changes: the first character of the first hash.
+  first="$(head -c 1 "${ss_tamper}/trivy_0.76.2_checksums.txt")"
+  if [ "${first}" = "0" ]; then swap="1"; else swap="0"; fi
+  { printf '%s' "${swap}"; tail -c +2 "${ss_fix}/trivy_0.76.2_checksums.txt"; } >"${ss_tamper}/trivy_0.76.2_checksums.txt"
+  expect fail "scanner-source-tampered-checksums" ss_run "${ss_tamper}"
+  expect_out "scanner-source-tampered-checksums says so" "is not signed by"
+else
+  echo "test-scripts: cosign is not on PATH; skipping the scanner-source cases"
+fi
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"

@@ -23,6 +23,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/api/types/swarm"
 	"github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/api/types/volume"
 
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -51,6 +52,10 @@ type fakeEngine struct {
 	volumeBusy int
 	// volumeErr, when not zero, makes DELETE /volumes/{name} answer this status always.
 	volumeErr int
+
+	// volumes is the volumes that exist: name to labels. GET /volumes lists them with
+	// the label filter, and a successful DELETE /volumes/{name} drops one.
+	volumes map[string]map[string]string
 
 	containers map[string]*container.InspectResponse
 	nextID     int
@@ -101,6 +106,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 	f := &fakeEngine{
 		t: t, sock: filepath.Join(dir, "d.sock"),
 		containers: map[string]*container.InspectResponse{},
+		volumes:    map[string]map[string]string{},
 		images:     map[string]image.InspectResponse{},
 		failStart:  map[string]bool{},
 	}
@@ -232,6 +238,8 @@ func (f *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/secrets/") && r.Method == http.MethodDelete:
 		f.secretDeletes = append(f.secretDeletes, strings.TrimPrefix(p, "/secrets/"))
 		w.WriteHeader(http.StatusNoContent)
+	case p == "/volumes" && r.Method == http.MethodGet:
+		f.listVolumes(w, r)
 	case strings.HasPrefix(p, "/volumes/") && r.Method == http.MethodDelete:
 		name := strings.TrimPrefix(p, "/volumes/")
 		switch {
@@ -242,6 +250,7 @@ func (f *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]string{"message": "remove " + name + ": volume is in use"})
 		default:
 			f.volumeDeletes = append(f.volumeDeletes, name)
+			delete(f.volumes, name)
 			w.WriteHeader(http.StatusNoContent)
 		}
 	case strings.HasPrefix(p, "/services/") && strings.HasSuffix(p, "/update") && r.Method == http.MethodPost:
@@ -267,9 +276,10 @@ func queryOf(u *url.URL) string {
 func (f *fakeEngine) list(w http.ResponseWriter, r *http.Request) {
 	var filters map[string]map[string]bool
 	_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
+	all := r.URL.Query().Get("all") == "1" || r.URL.Query().Get("all") == "true"
 	var out []container.Summary
 	for _, c := range f.containers {
-		if c.State == nil || !c.State.Running {
+		if !all && (c.State == nil || !c.State.Running) {
 			continue
 		}
 		ok := true
@@ -285,6 +295,27 @@ func (f *fakeEngine) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// listVolumes answers GET /volumes with the label filter applied, like the engine.
+func (f *fakeEngine) listVolumes(w http.ResponseWriter, r *http.Request) {
+	var filters map[string]map[string]bool
+	_ = json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters)
+	out := []*volume.Volume{}
+	for name, labels := range f.volumes {
+		ok := true
+		for l := range filters["label"] {
+			k, v, has := strings.Cut(l, "=")
+			got, present := labels[k]
+			if !present || (has && got != v) {
+				ok = false
+			}
+		}
+		if ok {
+			out = append(out, &volume.Volume{Name: name, Labels: labels})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"Volumes": out, "Warnings": nil})
 }
 
 func (f *fakeEngine) create(w http.ResponseWriter, r *http.Request, body []byte) {

@@ -73,6 +73,7 @@ var sharedSwarmCases = []struct {
 	{"UninstallOnRemove", sharedUninstallOnRemove},
 	{"VirtualIP", sharedVirtualIP},
 	{"Volumes", sharedVolumes},
+	{"WorkerScan", sharedWorkerScan},
 	{"WorkerShellAndLogs", sharedWorkerShellAndLogs},
 }
 

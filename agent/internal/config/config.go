@@ -17,11 +17,14 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/distribution/reference"
 
 	"github.com/ianglennon/tierplan/agent/internal/hostnet"
 	"github.com/ianglennon/tierplan/agent/internal/state"
@@ -69,6 +72,35 @@ const (
 	// a private proxy works too (D-06). Without it the server must present a
 	// certificate the system trusts.
 	envPin = "TIERPLAN_AGENT_PIN"
+
+	// envScan is the host owner's switch for image scanning: "on" or "off" (D-07).
+	// The default is on, except that TIERPLAN_AGENT_READ_ONLY=true turns scanning
+	// off unless this is set to "on" explicitly (D-07a): a scan pulls an image and
+	// creates a volume and a container.
+	envScan = "TIERPLAN_AGENT_SCAN"
+	// envScanMemory is the host owner's ceiling on the scanner container's memory,
+	// as a size such as 512MiB or 2GiB. Unset means the host-size default (D-06).
+	envScanMemory = "TIERPLAN_AGENT_SCAN_MEMORY"
+	// envScanCPUs is the host owner's ceiling on the scanner's CPUs, as a number of
+	// cores such as 0.5 or 2. Unset means the host-size default (D-06).
+	envScanCPUs = "TIERPLAN_AGENT_SCAN_CPUS"
+	// envScanConcurrency is how many scans may run at once on this host, 1 to 4.
+	// Unset means 1 (D-06).
+	envScanConcurrency = "TIERPLAN_AGENT_SCAN_CONCURRENCY"
+	// envScanMaxImage is the host owner's ceiling on the streamed size of an image
+	// to scan, as a size such as 2GiB. Unset means the default in the scan package
+	// (D-13).
+	envScanMaxImage = "TIERPLAN_AGENT_SCAN_MAX_IMAGE"
+	// envScannerImage overrides the scanner image reference. It is honoured by
+	// development builds only; the scan pin package decides that, not this package
+	// (D-17). Here it is only checked to be a reference.
+	envScannerImage = "TIERPLAN_AGENT_SCANNER_IMAGE"
+
+	// ScanReasonHostOff and ScanReasonReadOnly are the reasons Config.Scan gives
+	// when scanning is off. They are the strings of wire.ScanReasonHostOff and
+	// wire.ScanReasonReadOnly; a test holds them equal.
+	ScanReasonHostOff  = "host_off"
+	ScanReasonReadOnly = "read_only"
 )
 
 // Config is what the agent needs to start.
@@ -100,6 +132,34 @@ type Config struct {
 	// HostRouteFile is TIERPLAN_AGENT_HOST_ROUTE_FILE: an absolute path, by default
 	// /host/route.
 	HostRouteFile string
+	// Scan is the host owner's scan settings (D-07, D-07a).
+	Scan ScanConfig
+}
+
+// ScanConfig is what the host owner allows for image scanning. The agent clamps
+// every scan to these ceilings, so the server can never raise a limit above them.
+// A numeric field of zero means the host-size default of D-06 (or, for
+// MaxImageBytes, the default of the scan package) applies.
+type ScanConfig struct {
+	// On says whether scanning is allowed on this host.
+	On bool
+	// Reason is why scanning is off: ScanReasonHostOff or ScanReasonReadOnly. It is
+	// empty when On is true.
+	Reason string
+	// MemoryBytes is the ceiling on the scanner container's memory; zero means the
+	// host-size default.
+	MemoryBytes int64
+	// NanoCPUs is the ceiling on the scanner's CPUs in billionths of a core; zero
+	// means the host-size default.
+	NanoCPUs int64
+	// Concurrency is how many scans may run at once, 1 to 4; zero means 1.
+	Concurrency int
+	// MaxImageBytes is the ceiling on the streamed size of one image; zero means
+	// the scan package's default.
+	MaxImageBytes int64
+	// ScannerImage is TIERPLAN_AGENT_SCANNER_IMAGE, a valid image reference or "".
+	// Whether it is used is decided by the scan pin package: development builds only.
+	ScannerImage string
 }
 
 // Load reads the configuration. env looks up an environment variable and
@@ -119,10 +179,17 @@ type Config struct {
 //	TIERPLAN_AGENT_BACKOFF_MIN      first reconnect delay, default 1s
 //	TIERPLAN_AGENT_BACKOFF_MAX      longest reconnect delay, default 60s; at least the minimum
 //	TIERPLAN_AGENT_HOST_ROUTE_FILE  absolute, clean path of the host's route file, default /host/route
+//	TIERPLAN_AGENT_SCAN             on or off, default on; off when TIERPLAN_AGENT_READ_ONLY is true unless set to on
+//	TIERPLAN_AGENT_SCAN_MEMORY      scanner memory ceiling, 256MiB to 64GiB, default by host size
+//	TIERPLAN_AGENT_SCAN_CPUS        scanner CPU ceiling, 0.1 to 256 cores, default by host size
+//	TIERPLAN_AGENT_SCAN_CONCURRENCY scans at once, 1 to 4, default 1
+//	TIERPLAN_AGENT_SCAN_MAX_IMAGE   largest image to scan, 64MiB to 64GiB, default 4GiB (2GiB on small hosts)
+//	TIERPLAN_AGENT_SCANNER_IMAGE    scanner image reference; development builds only, release builds ignore it
 //
 // The host policy flags (envReadOnly, envSelfUpdate and envAllowPrivilegedServices) are
 // true or false; a value that is neither stops the agent, so that a restriction is
-// never dropped because it was misspelled.
+// never dropped because it was misspelled. The scan settings are strict in the same
+// way: a value that is not valid stops the agent with a message naming the variable.
 func Load(env func(string) string, readFile func(string) ([]byte, error)) (Config, error) {
 	cfg := Config{
 		URL:        env("TIERPLAN_AGENT_URL"),
@@ -160,6 +227,10 @@ func Load(env func(string) string, readFile func(string) ([]byte, error)) (Confi
 		return Config{}, err
 	}
 	if cfg.AllowPrivilegedServices, err = parseFlag(env, envAllowPrivilegedServices, false); err != nil {
+		return Config{}, err
+	}
+
+	if cfg.Scan, err = parseScan(env, cfg.ReadOnly); err != nil {
 		return Config{}, err
 	}
 
@@ -269,6 +340,144 @@ func parseFlag(env func(string) string, name string, def bool) (bool, error) {
 		return false, fmt.Errorf("%s must be true or false, got %q", name, raw)
 	}
 	return v, nil
+}
+
+// parseScan reads the host owner's scan settings (D-07, D-07a). Unknown values
+// stop the agent: a restriction must not be dropped because it was misspelled.
+func parseScan(env func(string) string, readOnly bool) (ScanConfig, error) {
+	var sc ScanConfig
+	switch raw := strings.TrimSpace(env(envScan)); raw {
+	case "":
+		// Read-only implies scanning off: a scan pulls an image and creates a
+		// volume and a container (D-07a).
+		sc.On = !readOnly
+		if readOnly {
+			sc.Reason = ScanReasonReadOnly
+		}
+	case "on":
+		sc.On = true
+	case "off":
+		sc.Reason = ScanReasonHostOff
+	default:
+		return ScanConfig{}, fmt.Errorf("%s must be on or off, got %q", envScan, raw)
+	}
+
+	var err error
+	if sc.MemoryBytes, err = parseSize(envScanMemory, env(envScanMemory), minScanMemory, maxScanSize); err != nil {
+		return ScanConfig{}, err
+	}
+	if sc.NanoCPUs, err = parseCPUs(env(envScanCPUs)); err != nil {
+		return ScanConfig{}, err
+	}
+	if sc.Concurrency, err = parseConcurrency(env(envScanConcurrency)); err != nil {
+		return ScanConfig{}, err
+	}
+	if sc.MaxImageBytes, err = parseSize(envScanMaxImage, env(envScanMaxImage), minScanMaxImage, maxScanSize); err != nil {
+		return ScanConfig{}, err
+	}
+	if sc.ScannerImage, err = parseScannerImage(env(envScannerImage)); err != nil {
+		return ScanConfig{}, err
+	}
+	return sc, nil
+}
+
+// The bounds of the scan sizes (D-07): a memory ceiling below 256 MiB could not
+// run the scanner at all, and none of the sizes is worth setting above 64 GiB.
+const (
+	minScanMemory   int64 = 256 << 20
+	minScanMaxImage int64 = 64 << 20
+	maxScanSize     int64 = 64 << 30
+)
+
+// parseSize reads a size for the variable name: whole digits, optionally followed
+// by KiB, MiB or GiB (binary units, case-sensitive). Empty means 0, the default.
+// A value outside [lo, hi] or in any other form is an error naming the variable.
+func parseSize(name, raw string, lo, hi int64) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	fail := func() (int64, error) {
+		return 0, fmt.Errorf("%s must be a size like 512MiB or 2GiB between %s and %s, got %q", name, sizeText(lo), sizeText(hi), raw)
+	}
+	digits, mult := raw, int64(1)
+	for _, u := range []struct {
+		suffix string
+		mult   int64
+	}{{"KiB", 1 << 10}, {"MiB", 1 << 20}, {"GiB", 1 << 30}} {
+		if strings.HasSuffix(raw, u.suffix) {
+			digits, mult = strings.TrimSuffix(raw, u.suffix), u.mult
+			break
+		}
+	}
+	if digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return fail()
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n > hi/mult {
+		return fail()
+	}
+	if n*mult < lo {
+		return fail()
+	}
+	return n * mult, nil
+}
+
+// sizeText writes a bound the way the variable is written.
+func sizeText(n int64) string {
+	switch {
+	case n%(1<<30) == 0:
+		return strconv.FormatInt(n>>30, 10) + "GiB"
+	case n%(1<<20) == 0:
+		return strconv.FormatInt(n>>20, 10) + "MiB"
+	default:
+		return strconv.FormatInt(n, 10)
+	}
+}
+
+// parseCPUs reads the CPU ceiling as a number of cores from 0.1 to 256 and returns
+// it in billionths of a core. Empty means 0, the default.
+func parseCPUs(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	x, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(x) || math.IsInf(x, 0) || x < 0.1 || x > 256 {
+		return 0, fmt.Errorf("%s must be a number of cores between 0.1 and 256, got %q", envScanCPUs, raw)
+	}
+	return int64(math.Round(x * 1e9)), nil
+}
+
+// parseConcurrency reads how many scans may run at once: 1 to 4. Empty means 0,
+// which the scan service reads as 1.
+func parseConcurrency(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 4 {
+		return 0, fmt.Errorf("%s must be 1, 2, 3 or 4, got %q", envScanConcurrency, raw)
+	}
+	return n, nil
+}
+
+// parseScannerImage checks the development override is an image reference. It is
+// a reference, not a secret, so an error may print it.
+func parseScannerImage(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	// The grammar reads an upper-case first component such as UPPER/case as a
+	// registry host, so a repository written with capitals would pass; refuse a host
+	// that is not lower case, which is what such a mistake looks like.
+	named, err := reference.ParseNormalizedNamed(raw)
+	if err != nil || reference.Domain(named) != strings.ToLower(reference.Domain(named)) {
+		return "", fmt.Errorf("%s must be an image reference with a lower-case name, got %q", envScannerImage, raw)
+	}
+	return raw, nil
 }
 
 // parseRouteFile is the route file path: empty means the default, anything else

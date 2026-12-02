@@ -52,6 +52,15 @@ const StreamKindControl byte = 0x02
 // stream. It reads one file and runs nothing: it never reaches the Docker socket.
 const StreamKindHostNet byte = 0x03
 
+// StreamKindScan is the first byte of a server-opened stream that carries the
+// scan frames of proto/scanwire: a request to scan one image the agent's host
+// holds, the agent's progress, its result, and the request to turn scanning off.
+// The server opens it only when the agent reported Facts.Scan != nil; an agent
+// older than Phase 30 closes a stream of a kind it does not know, so the server
+// never asks one. The agent reaches its own engine to export the image and never
+// sends the image through the tunnel, only the report.
+const StreamKindScan byte = 0x04
+
 // What Facts.HostNet says about the host route file.
 const (
 	// HostNetOK means the agent can read the host's route file.
@@ -198,6 +207,10 @@ type Facts struct {
 	// HostNetUnmounted. Absent means an agent older than Phase 10, which has no
 	// host-net stream; the server asks only when it is HostNetOK.
 	HostNet string `json:"hostNet,omitempty"`
+	// Scan says whether the agent can scan images, and with which scanner, DB and
+	// limits. Absent means an agent too old to scan, which the server shows as
+	// needing an update, never as clean or not scanned yet.
+	Scan *ScanFacts `json:"scan,omitempty"`
 }
 
 // SwarmFacts describes the swarm a host belongs to. Only a manager knows the
@@ -220,6 +233,118 @@ type PolicyFacts struct {
 	// agent forwards the volume creates it would refuse (volume creates). Absent
 	// reads as false.
 	PrivilegedServices bool `json:"privilegedServices,omitempty"`
+}
+
+const (
+	// ScanProtoVersion is the version of ScanFacts, ScanFacts.V.
+	ScanProtoVersion = 1
+	// MaxScanFactText is the longest any string of ScanFacts is. The agent cuts to
+	// it, so the hello stays under MaxHandshakeBytes however long an engine's or a
+	// file's text is, and the server cuts to it again when it accepts the hello.
+	MaxScanFactText = 128
+)
+
+// ScanFacts is what an agent reports about scanning on its host. Every field is
+// untrusted on the server side, which checks it once when it accepts the hello:
+// every string is stripped of control characters and cut to MaxScanFactText; a
+// State that does not pass ValidScanState reads as ScanStateUnavailable and a
+// Reason that does not pass ValidScanReason is dropped; a DB value outside the
+// three reads as ScanDBUnknown; a DBUpdatedAt that is not RFC 3339 is dropped;
+// and a negative number reads as zero.
+type ScanFacts struct {
+	V int `json:"v"`
+	// Scanner and ScannerVersion name the scanner the agent runs, for example
+	// "trivy" and "0.76.2".
+	Scanner        string `json:"scanner"`
+	ScannerVersion string `json:"scannerVersion"`
+	// ScannerDigest is the digest of the scanner image the agent is pinned to.
+	// Empty when the pin holds none (a release that has not published it).
+	ScannerDigest string `json:"scannerDigest,omitempty"`
+	// DB is ScanDBPresent, ScanDBAbsent or ScanDBUnknown.
+	DB string `json:"db"`
+	// DBSchema and DBUpdatedAt (RFC 3339) describe the DB on the volume, when one
+	// is present. Phase 31 serves the DB whose schema the scanner reads.
+	DBSchema    int    `json:"dbSchema,omitempty"`
+	DBUpdatedAt string `json:"dbUpdatedAt,omitempty"`
+	// State is one of the ScanState* values; Reason says why for off-like states.
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	// Container and Volume say whether the scanner container and its volume exist
+	// on the host now. The server compares them with the environment's setting at
+	// every hello and sends ScanOff when scanning is off but either is present.
+	Container bool `json:"container"`
+	Volume    bool `json:"volume"`
+	// Limits are the limits the agent applies: its ceilings after clamping.
+	Limits ScanLimits `json:"limits"`
+}
+
+// ScanLimits are the effective scan limits of a host.
+type ScanLimits struct {
+	MemoryBytes   int64 `json:"memoryBytes"`
+	NanoCPUs      int64 `json:"nanoCpus"`
+	Concurrency   int   `json:"concurrency"`
+	MaxImageBytes int64 `json:"maxImageBytes"`
+	BudgetSeconds int   `json:"budgetSeconds"`
+}
+
+// ScanFacts.State values.
+const (
+	// ScanStateOff means scanning is off here and no container is wanted.
+	ScanStateOff = "off"
+	// ScanStateDisabledByHost means the host owner turned scanning off, or the
+	// agent is read-only; Reason says which.
+	ScanStateDisabledByHost = "disabled_by_host"
+	// ScanStateUnavailable means the agent cannot scan now; Reason says why.
+	ScanStateUnavailable = "unavailable"
+	// ScanStateIdle means the agent can scan and no job runs.
+	ScanStateIdle = "idle"
+	// ScanStateRunning means a scan job is running.
+	ScanStateRunning = "running"
+)
+
+// ScanFacts.DB values. A probe that failed is unknown, never absent: absent
+// means the agent looked and found no DB.
+const (
+	ScanDBPresent = "present"
+	ScanDBAbsent  = "absent"
+	ScanDBUnknown = "unknown"
+)
+
+// ScanFacts.Reason values.
+const (
+	// ScanReasonReadOnly: TIERPLAN_AGENT_READ_ONLY is set, which implies scanning
+	// off unless TIERPLAN_AGENT_SCAN=on is also set.
+	ScanReasonReadOnly = "read_only"
+	// ScanReasonHostOff: the host owner set TIERPLAN_AGENT_SCAN=off.
+	ScanReasonHostOff = "host_off"
+	// ScanReasonHostTooSmall: the host has less than 1 GiB of memory.
+	ScanReasonHostTooSmall = "host_too_small"
+	// ScanReasonScannerUnpublished: the agent's pin holds no scanner digest yet.
+	ScanReasonScannerUnpublished = "scanner_unpublished"
+	// ScanReasonScannerUnavailable: the pinned scanner image is not on the host
+	// and could not be pulled.
+	ScanReasonScannerUnavailable = "scanner_unavailable"
+	// ScanReasonEngineUnreachable: the agent could not reach its engine.
+	ScanReasonEngineUnreachable = "engine_unreachable"
+)
+
+// ValidScanState reports whether s is exactly one of the ScanState* values.
+func ValidScanState(s string) bool {
+	switch s {
+	case ScanStateOff, ScanStateDisabledByHost, ScanStateUnavailable, ScanStateIdle, ScanStateRunning:
+		return true
+	}
+	return false
+}
+
+// ValidScanReason reports whether s is exactly one of the ScanReason* values.
+func ValidScanReason(s string) bool {
+	switch s {
+	case ScanReasonReadOnly, ScanReasonHostOff, ScanReasonHostTooSmall,
+		ScanReasonScannerUnpublished, ScanReasonScannerUnavailable, ScanReasonEngineUnreachable:
+		return true
+	}
+	return false
 }
 
 // HostRoute is one IPv4 route of the agent's host, as the agent read it: a

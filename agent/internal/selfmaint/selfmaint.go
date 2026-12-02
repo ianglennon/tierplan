@@ -62,6 +62,15 @@ type Service interface {
 	Uninstall(ctx context.Context, msg wire.Uninstall) wire.UpdateResult
 }
 
+// ScannerStopper is what Uninstall asks to stop the scan service before it removes the
+// scanner's container and volume: the scan service refuses new jobs and ends running
+// ones, so nothing is recreated while the agent takes the scanner away. Resume undoes
+// Stop when the uninstall failed after it and the agent stays.
+type ScannerStopper interface {
+	Stop(ctx context.Context)
+	Resume()
+}
+
 // Config is what New needs.
 type Config struct {
 	// SocketPath is the Docker socket. Empty means /var/run/docker.sock.
@@ -80,6 +89,9 @@ type Config struct {
 	StateDir string
 	// Log receives one line per event. Nil means slog.Default().
 	Log *slog.Logger
+	// Scanner, when set, is told to stop before an uninstall removes the scanner's
+	// container and volume. Nil means there is no scan service to stop.
+	Scanner ScannerStopper
 }
 
 // Maint implements Service.

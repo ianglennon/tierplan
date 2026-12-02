@@ -24,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { HeaderActions } from "@/features/container-detail/header-actions";
 import { CONTAINER_TABS, type ContainerTab } from "@/features/container-detail/tabs";
 import { ContainerStateCell } from "@/features/containers/container-state-cell";
+import { ownKind } from "@/features/containers/eligibility";
 import { SelfContainerBadge } from "@/features/containers/self-container-badge";
 import { useEnvIsSwarm } from "@/features/resources/swarm-lists";
 import { RestartLoopBadge } from "@/features/restart-loop/restart-loop-badge";
@@ -163,6 +164,7 @@ export function DetailLayout({ envId, containerId, node }: DetailLayoutProps) {
   };
 
   const line = data ? belongsTo(t, data) : "";
+  const own = data ? ownKind(data) : "";
   return (
     <div className="flex flex-col gap-6">
       <header className="flex flex-col gap-2">
@@ -194,12 +196,7 @@ export function DetailLayout({ envId, containerId, node }: DetailLayoutProps) {
                     {data.node}
                   </Badge>
                 ) : null}
-                {data.selfKind === "server" ||
-                data.selfKind === "agent" ||
-                data.selfKind === "ingress" ||
-                data.selfKind === "ingress_vip" ? (
-                  <SelfContainerBadge kind={data.selfKind} />
-                ) : null}
+                {own !== "" ? <SelfContainerBadge kind={own} /> : null}
               </div>
               {line ? <p className="text-sm break-words text-muted-foreground">{line}</p> : null}
             </div>

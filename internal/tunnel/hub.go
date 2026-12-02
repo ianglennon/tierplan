@@ -213,6 +213,14 @@ type Session struct {
 	// interactive holds one token per log follow or shell in flight, which is
 	// also in streams; it keeps them to MaxInteractiveStreams of its 64.
 	interactive chan struct{}
+	// scans holds one token per scan stream in flight, kept apart from streams so
+	// queued scans cannot take a slot a shell or a read needs.
+	scans chan struct{}
+	// scanOffs holds one token per ScanOff stream in flight, kept apart from scans
+	// so a full scan queue cannot refuse turning scanning off (SV-03).
+	scanOffs chan struct{}
+	// scanIdleGap is how long a scan stream may stay silent, copied from the hub.
+	scanIdleGap time.Duration
 
 	// denyLimit spends one token per audited policy denial, and suppressed counts
 	// the denials since the last audited one that were not written (D-29).
@@ -366,6 +374,8 @@ type Hub struct {
 	maxResponse      int64
 	// firstFrame is how long an agent has to answer the challenge.
 	firstFrame time.Duration
+	// scanIdleGap is how long a scan stream may be silent before the wait ends.
+	scanIdleGap time.Duration
 
 	// serverVersion is what Compatible measures agents against, and updateHint
 	// the manual update command added to a refusal for a version outside the
@@ -376,6 +386,12 @@ type Hub struct {
 	// updates hears of opened control streams and update results; set before the
 	// hub serves.
 	updates UpdateObserver
+
+	// scanSetting answers what an environment's scan setting is, for the hello
+	// reconcile; nil until WithScanSetting, which reads as unset everywhere.
+	scanSetting ScanSettingSource
+	// onScanReconcile, when set by a test, hears each hello reconcile's decision.
+	onScanReconcile func(agentID string, send bool)
 
 	// life serializes session lifecycle transitions together with the Observer
 	// calls they cause, so for one agent the Observer hears Connected, then
@@ -415,6 +431,7 @@ func NewHub(v Verifier, o Observer, log *slog.Logger, now func() time.Time) *Hub
 		warnLimit:   auth.NewIPLimiter(time.Minute, 1, connectLimiterTTL, now),
 		maxResponse: MaxResponseBytes,
 		firstFrame:  firstFrameTimeout,
+		scanIdleGap: ScanIdleGap,
 	}
 }
 
@@ -608,6 +625,7 @@ func (h *Hub) Views(envID string) []AgentLive {
 			case wire.HostNetOK, wire.HostNetUnmounted:
 				v.HostNet = s.Facts.HostNet
 			}
+			v.Scan, v.ScanReason = scanStateOf(s.Facts.Scan)
 		}
 		out = append(out, v)
 	}

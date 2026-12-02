@@ -8,9 +8,12 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 // env builds a lookup function from a map.
@@ -617,5 +620,174 @@ func TestLoadRefusesAHostRouteFileThatIsNotAnAbsoluteCleanPath(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "TIERPLAN_AGENT_HOST_ROUTE_FILE") {
 			t.Errorf("%q: error = %v, want one naming the variable", bad, err)
 		}
+	}
+}
+
+// scanEnv is the smallest environment Load accepts, plus extra variables.
+func scanEnv(extra map[string]string) func(string) string {
+	m := map[string]string{"TIERPLAN_AGENT_URL": goodURL, "TIERPLAN_AGENT_JOIN_TOKEN": "tok"}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return env(m)
+}
+
+// The reasons Config.Scan gives are the wire's own strings.
+func TestScanReasonsAreTheWireStrings(t *testing.T) {
+	if ScanReasonHostOff != wire.ScanReasonHostOff || ScanReasonReadOnly != wire.ScanReasonReadOnly {
+		t.Fatalf("ScanReasonHostOff %q, ScanReasonReadOnly %q: want %q and %q", ScanReasonHostOff, ScanReasonReadOnly, wire.ScanReasonHostOff, wire.ScanReasonReadOnly)
+	}
+}
+
+func TestLoadScanMode(t *testing.T) {
+	cases := []struct {
+		name       string
+		extra      map[string]string
+		wantOn     bool
+		wantReason string
+	}{
+		{"unset is on", nil, true, ""},
+		{"off", map[string]string{"TIERPLAN_AGENT_SCAN": "off"}, false, ScanReasonHostOff},
+		{"on", map[string]string{"TIERPLAN_AGENT_SCAN": "on"}, true, ""},
+		{"read-only and unset is off", map[string]string{"TIERPLAN_AGENT_READ_ONLY": "true"}, false, ScanReasonReadOnly},
+		{"read-only and explicit on is on", map[string]string{"TIERPLAN_AGENT_READ_ONLY": "true", "TIERPLAN_AGENT_SCAN": "on"}, true, ""},
+		{"read-only and explicit off says host_off", map[string]string{"TIERPLAN_AGENT_READ_ONLY": "true", "TIERPLAN_AGENT_SCAN": "off"}, false, ScanReasonHostOff},
+		{"surrounding space is trimmed", map[string]string{"TIERPLAN_AGENT_SCAN": " off "}, false, ScanReasonHostOff},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(scanEnv(tc.extra), files(nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Scan.On != tc.wantOn || cfg.Scan.Reason != tc.wantReason {
+				t.Fatalf("Scan.On %v Reason %q, want %v and %q", cfg.Scan.On, cfg.Scan.Reason, tc.wantOn, tc.wantReason)
+			}
+			if cfg.Scan.MemoryBytes != 0 || cfg.Scan.NanoCPUs != 0 || cfg.Scan.Concurrency != 0 || cfg.Scan.MaxImageBytes != 0 {
+				t.Fatalf("unset numeric settings must stay zero, got %+v", cfg.Scan)
+			}
+		})
+	}
+
+	// The values are lower case: anything else stops the agent, naming the variable.
+	for _, value := range []string{"yes", "ON ", "1", "true", "On"} {
+		t.Run("refuses "+value, func(t *testing.T) {
+			_, err := Load(scanEnv(map[string]string{"TIERPLAN_AGENT_SCAN": value}), files(nil))
+			if err == nil || !strings.Contains(err.Error(), "TIERPLAN_AGENT_SCAN") {
+				t.Fatalf("error = %v, want one naming TIERPLAN_AGENT_SCAN", err)
+			}
+		})
+	}
+}
+
+// requireScanError fails the test unless Load refuses value for the variable name,
+// with an error that names it.
+func requireScanError(t *testing.T, name, value string) {
+	t.Helper()
+	_, err := Load(scanEnv(map[string]string{name: value}), files(nil))
+	if err == nil || !strings.Contains(err.Error(), name+" ") {
+		t.Errorf("%s=%q: error = %v, want one naming the variable", name, value, err)
+	}
+}
+
+func TestLoadScanSizes(t *testing.T) {
+	good := []struct {
+		name, value string
+		want        int64
+	}{
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "512MiB", 512 << 20},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "2GiB", 2 << 30},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "268435456", 268435456},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", " 1GiB ", 1 << 30},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "262144KiB", 256 << 20},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "64GiB", 64 << 30},
+		{"TIERPLAN_AGENT_SCAN_MAX_IMAGE", "64MiB", 64 << 20},
+		{"TIERPLAN_AGENT_SCAN_MAX_IMAGE", "8GiB", 8 << 30},
+	}
+	for _, tc := range good {
+		cfg, err := Load(scanEnv(map[string]string{tc.name: tc.value}), files(nil))
+		if err != nil {
+			t.Errorf("%s=%q: %v", tc.name, tc.value, err)
+			continue
+		}
+		got := cfg.Scan.MemoryBytes
+		if tc.name == "TIERPLAN_AGENT_SCAN_MAX_IMAGE" {
+			got = cfg.Scan.MaxImageBytes
+		}
+		if got != tc.want {
+			t.Errorf("%s=%q: got %d, want %d", tc.name, tc.value, got, tc.want)
+		}
+	}
+
+	bad := []struct{ name, value string }{
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "1G"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "100MiB"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "-1"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "65GiB"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "1gib"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "MiB"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "1.5GiB"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "+512MiB"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "99999999999999999999GiB"},
+		{"TIERPLAN_AGENT_SCAN_MEMORY", "9223372036854775807GiB"},
+		{"TIERPLAN_AGENT_SCAN_MAX_IMAGE", "32MiB"},
+		{"TIERPLAN_AGENT_SCAN_MAX_IMAGE", "0"},
+		{"TIERPLAN_AGENT_SCAN_MAX_IMAGE", "lots"},
+	}
+	for _, tc := range bad {
+		requireScanError(t, tc.name, tc.value)
+	}
+}
+
+func TestLoadScanCPUs(t *testing.T) {
+	for value, want := range map[string]int64{"0.5": 500000000, "2": 2000000000, "0.1": 100000000, "256": 256000000000, " 1.5 ": 1500000000} {
+		cfg, err := Load(scanEnv(map[string]string{"TIERPLAN_AGENT_SCAN_CPUS": value}), files(nil))
+		if err != nil {
+			t.Errorf("CPUS=%q: %v", value, err)
+			continue
+		}
+		if cfg.Scan.NanoCPUs != want {
+			t.Errorf("CPUS=%q: NanoCPUs = %d, want %d", value, cfg.Scan.NanoCPUs, want)
+		}
+	}
+	for _, value := range []string{"0", "abc", "NaN", "1e9", "Inf", "-1", "0.05", "257"} {
+		requireScanError(t, "TIERPLAN_AGENT_SCAN_CPUS", value)
+	}
+}
+
+func TestLoadScanConcurrency(t *testing.T) {
+	for _, value := range []string{"1", "2", "3", "4"} {
+		cfg, err := Load(scanEnv(map[string]string{"TIERPLAN_AGENT_SCAN_CONCURRENCY": value}), files(nil))
+		if err != nil {
+			t.Errorf("CONCURRENCY=%q: %v", value, err)
+			continue
+		}
+		if want, _ := strconv.Atoi(value); cfg.Scan.Concurrency != want {
+			t.Errorf("CONCURRENCY=%q: got %d", value, cfg.Scan.Concurrency)
+		}
+	}
+	for _, value := range []string{"0", "5", "two", "-1", "1.5"} {
+		requireScanError(t, "TIERPLAN_AGENT_SCAN_CONCURRENCY", value)
+	}
+}
+
+func TestLoadScannerImage(t *testing.T) {
+	digest := "ghcr.io/ianglennon/tierplan-scanner@sha256:" + strings.Repeat("ab", 32)
+	for _, value := range []string{"tierplan-scanner:dev", digest} {
+		cfg, err := Load(scanEnv(map[string]string{"TIERPLAN_AGENT_SCANNER_IMAGE": value}), files(nil))
+		if err != nil {
+			t.Errorf("SCANNER_IMAGE=%q: %v", value, err)
+			continue
+		}
+		if cfg.Scan.ScannerImage != value {
+			t.Errorf("SCANNER_IMAGE=%q: got %q", value, cfg.Scan.ScannerImage)
+		}
+	}
+	cfg, err := Load(scanEnv(nil), files(nil))
+	if err != nil || cfg.Scan.ScannerImage != "" {
+		t.Errorf("unset: ScannerImage = %q, err %v, want empty", cfg.Scan.ScannerImage, err)
+	}
+	for _, value := range []string{"UPPER/case", "has space:1", "img@sha256:short"} {
+		requireScanError(t, "TIERPLAN_AGENT_SCANNER_IMAGE", value)
 	}
 }

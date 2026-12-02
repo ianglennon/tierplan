@@ -3,10 +3,11 @@
 
 PKG := github.com/ianglennon/tierplan/internal/buildinfo
 
-# The four Go modules: the server (the root), the agent, the ingress supervisor
-# and the shared wire protocol they import. Every Go gate (test, lint, tidy-check) loops over
-# them, so a new module is covered the day it is added to this list.
-GO_MODULES := . agent proto ingress
+# The five Go modules: the server (the root), the agent, the ingress supervisor,
+# the shared wire protocol they import and the scanner wrapper (Phase 30). Every Go gate
+# (test, lint, tidy-check) loops over them, so a new module is covered the day it is added
+# to this list.
+GO_MODULES := . agent proto ingress scanner
 
 # Set VERSION (and optionally COMMIT) for a release build, for example
 #   make build VERSION=v0.1.0
@@ -21,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -175,7 +176,7 @@ test-recheck:
 # line, so the step cannot pass with the network silently present. TEST_BUDGET is the
 # step's one budget (the offline CI job allows 20 minutes); each binary gets at most 5
 # minutes of it.
-OFFLINE_PKGS := proto:./scantest
+OFFLINE_PKGS := proto:./scantest agent:./internal/scan scanner:./internal/wrap
 OFFLINE_IMAGE := tierplan-empty:offline
 test-offline:
 	@TEST_BUDGET=10m; rc=0; \
@@ -234,14 +235,15 @@ test-summary:
 # dind (they need a network the in-process TierPlan is reachable on) and load the
 # agent image into it, so the image is built first. The ingress node tests run the
 # real tierplan-ingress image the same way (23-16), so that is built first too.
-# The virtual IP tests run the keepalived image (26-01), built first as well.
+# The virtual IP tests run the keepalived image (26-01), built first as well. The scan tests
+# run the real scanner image (tierplan-scanner:dev, 30-23), so that is built first too.
 #
 # Only the packages whose tests change under the tag run (D-05 shuffles them):
 # scripts/tagged-packages.sh derives the list, so a newly tagged package is never
 # missed, and an empty list fails the target. Every other internal package is the
 # unit suite, which `make test` already ran. $(shell) expands inside the recipe
 # only, so no other target pays for `go list`.
-test-int: agent-image ingress-image keepalived-image
+test-int: agent-image ingress-image keepalived-image scanner-image
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh integration)"; \
 	if [ -z "$$pkgs" ]; then echo "test-int: no package has integration-tagged tests" >&2; exit 1; fi; \
 	echo "test-int: $$pkgs"; \
@@ -256,7 +258,7 @@ test-int: agent-image ingress-image keepalived-image
 # swarm-tagged package (internal/agents) runs, derived like test-int's list. One
 # engine takes about 55 minutes on the dev host, so the 80 minute timeout (CI allows
 # 90 for the job, D-22) is a margin, not a target.
-test-swarm: agent-image ingress-image keepalived-image
+test-swarm: agent-image ingress-image keepalived-image scanner-image
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh swarm)"; \
 	if [ -z "$$pkgs" ]; then echo "test-swarm: no package has swarm-tagged tests" >&2; exit 1; fi; \
 	echo "test-swarm: $$pkgs"; \
@@ -397,6 +399,7 @@ lint:
 	scripts/ingress-deps-check.sh
 	scripts/insecure-tls-check.sh
 	scripts/ingress-pin-check.sh
+	scripts/scanner-pin-check.sh
 	scripts/timeouts-check.sh
 	scripts/no-retries-check.sh
 	scripts/poll-check.sh
@@ -528,6 +531,65 @@ keepalived-image:
 # names and sizes from the archive docker cp makes, never contents. Needs Docker and tar.
 keepalived-image-smoke:
 	scripts/keepalived-image-smoke.sh
+
+# The scanner image for this machine's architecture (D-14, SCAN-07), tagged SCANNER_TAG
+# (default tierplan-scanner:dev) and loaded into the local engine. Trivy is not compiled:
+# scripts/scanner-source.sh fetches the release tarballs, verifies the signature of the
+# checksums file and each tarball's sha256, and the Dockerfile unpacks the one for the
+# target architecture and checks its hash again, so building needs the network once. The
+# context is laid out as goreleaser lays it out: $TARGETPLATFORM/tierplan-scanner (a plain
+# build of the wrapper), build/scanner/ with the tarballs and scanner/image (the Java DB
+# stub, the /data directory and the notice the Dockerfile copies). SCANNER_CTX is
+# overridable (a relative path or an absolute one) so two builds on one runner can use
+# separate contexts. Needs Docker with buildx, cosign and curl.
+SCANNER_ARCH ?= $(shell go env GOARCH)
+SCANNER_CTX ?= .devdata/scanner-image
+SCANNER_TAG ?= tierplan-scanner:dev
+
+# The build context of the scanner image for both architectures, without building an
+# image (the scanner release workflow builds the index from it, D-15, SCAN-07): the
+# source tarballs verified by scripts/scanner-source.sh, the wrapper cross-compiled for
+# linux/amd64 and linux/arm64 under $(SCANNER_CTX)/linux/<arch>/tierplan-scanner,
+# build/scanner/ and scanner/image.
+scanner-context:
+	scripts/scanner-source.sh
+	rm -rf $(SCANNER_CTX)
+	mkdir -p $(SCANNER_CTX)/linux/amd64 $(SCANNER_CTX)/linux/arm64 $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
+	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
+	cp -R scanner/image $(SCANNER_CTX)/scanner/image
+	for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
+			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
+	done
+
+scanner-image: scanner-context
+	docker buildx build --platform linux/$(SCANNER_ARCH) -f scanner/Dockerfile -t $(SCANNER_TAG) --load $(SCANNER_CTX)
+
+# Both architectures of the scanner image (SCAN-07), tagged tierplan-scanner:dev-amd64 and
+# tierplan-scanner:dev-arm64 and loaded into the local engine. Nothing is emulated: the
+# wrapper is cross-compiled, Trivy comes from the release tarball for each architecture
+# and the one RUN of the Dockerfile is in a stage that runs on the build platform. The
+# arm64 image is built and checked by its ELF headers only; no arm64 host runs it here.
+# `SCANNER_MULTIARCH=1 make scanner-image-smoke` checks both. Needs Docker with buildx,
+# cosign and curl.
+scanner-image-multiarch: scanner-context
+	for arch in amd64 arm64; do \
+		docker buildx build --platform linux/$$arch -f scanner/Dockerfile -t tierplan-scanner:dev-$$arch --load $(SCANNER_CTX) || exit 1; \
+	done
+
+# Checks the scanner image (D-14, SCAN-07): labels, user and entrypoint; Trivy reports
+# 0.76.2; there is no shell; the sandbox as the agent runs it, seen from inside; a new
+# volume gets the layout and idle stops cleanly. Needs Docker and tar.
+scanner-image-smoke:
+	scripts/scanner-image-smoke.sh
+
+# Places a vulnerability DB into the tierplan-scanner volume of the engine DOCKER_HOST names
+# (this machine's by default), the way a host owner does by hand until Phase 31 distributes
+# the DB: SCANNER_DB_DIR (default proto/scantest/testdata/trivy-db, the fixture) holds
+# trivy.db and metadata.json, SCANNER_IMAGE (default tierplan-scanner:dev) is the image the
+# files are copied through. For dev and UAT; see docs/agent.md.
+scanner-db-seed:
+	scripts/scanner-db-seed.sh
 
 # Runs tierplan-ingress:dev as a node runs it, with and without the hardening
 # flags: UID and GID 1000, no capability, no-new-privileges set by the binary, no

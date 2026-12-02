@@ -41,7 +41,7 @@ import {
 } from "@/features/containers/pending";
 import { TargetList } from "@/features/resources/target-list";
 import { useNeeds } from "@/hooks/use-needs";
-import { useT } from "@/i18n/use-t";
+import { keyExists, useT } from "@/i18n/use-t";
 import { toastError, toastErrorWithAction, toastInfo, toastSuccess } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -469,6 +469,17 @@ export function ActionDialog({
       : bulk
         ? t(`actions.${verb}.confirmBulk`, { count })
         : t(`actions.${verb}.confirm`);
+  // The warning about one of TierPlan's own containers is one sentence per kind, with the verb's
+  // gerund in it. A verb whose outcome differs for a kind, such as pausing the scanner, which freezes
+  // a scan rather than ending it, has its own sentence under actions.own.byVerb.
+  const ownVerbKey = `actions.own.byVerb.${own}.${verb}`;
+  const ownWarning =
+    own === ""
+      ? ""
+      : t(keyExists(ownVerbKey) ? ownVerbKey : `actions.own.${own}`, {
+          gerund: t(`actions.own.gerund.${verb}`),
+          node: first?.node ?? "",
+        });
   const destructive = verb === "kill" || verb === "remove" || own !== "";
   const advancedVerb = (verb === "stop" || verb === "kill") && !bulk && own === "";
   const forceId = `${ids}-force`;
@@ -498,12 +509,7 @@ export function ActionDialog({
         {own !== "" ? (
           <Alert variant="warning" role="note">
             <TriangleAlert aria-hidden="true" />
-            <AlertDescription className="text-foreground">
-              {t(`actions.own.${own}`, {
-                gerund: t(`actions.own.gerund.${verb}`),
-                node: first?.node ?? "",
-              })}
-            </AlertDescription>
+            <AlertDescription className="text-foreground">{ownWarning}</AlertDescription>
           </Alert>
         ) : null}
         {tasks.length > 0 ? (

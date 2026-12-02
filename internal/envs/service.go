@@ -338,6 +338,7 @@ func (s *Service) input(ctx context.Context, row sqlc.Environment, now time.Time
 			v.Connected, v.ConnectedAt, v.LastSeen, v.Ended, v.LastCode = l.Connected, l.ConnectedAt, l.LastSeen, l.Ended, l.LastCode
 			v.EngineReachable, v.ClockOffset = l.EngineReachable, l.ClockOffset
 			v.ReadOnly, v.PrivilegedServices, v.HostNet = l.ReadOnly, l.PrivilegedServices, l.HostNet
+			v.Scan, v.ScanReason = l.Scan, l.ScanReason
 			if l.Version != "" {
 				v.Version = l.Version
 			}

@@ -109,6 +109,15 @@ type AgentView struct {
 	// nothing, which is one older than Phase 10. Known only while the agent is
 	// connected; the subnet picker's route check asks an agent only when it is "ok".
 	HostNet string
+	// Scan is the scan state of the connected agent: ScanAgentTooOld for an agent
+	// that sent no scan facts, else wire.ScanStateOff, ScanStateDisabledByHost,
+	// ScanStateUnavailable, ScanStateIdle or ScanStateRunning. Known only while the
+	// agent is connected, empty otherwise and for the folded socket view. An agent
+	// too old to scan is never read as clean or as not scanned yet.
+	Scan string
+	// ScanReason says why for off-like states (wire.ScanReason*), empty when the
+	// agent gave none this server knows. Known only while the agent is connected.
+	ScanReason string
 }
 
 // TargetKey is the monitor key of the view's Docker engine: the agent's target, or for

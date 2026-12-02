@@ -162,11 +162,13 @@ export function VolumeDetailLayout({ envId, volumeName, node }: VolumeDetailLayo
     ? remove.allowed
       ? data.ingress
         ? t("ingress.owned.reason")
-        : inUse
-          ? t("volumes.detail.inUse.reason", {
-              what: usedByWhat(t, data.usedByContainers, data.usedByServices),
-            })
-          : undefined
+        : data.scanner
+          ? t("volumes.scanner.reason")
+          : inUse
+            ? t("volumes.detail.inUse.reason", {
+                what: usedByWhat(t, data.usedByContainers, data.usedByServices),
+              })
+            : undefined
       : (remove.reason ?? t("needs.extra.volumes.delete"))
     : undefined;
   return (
@@ -198,6 +200,7 @@ export function VolumeDetailLayout({ envId, volumeName, node }: VolumeDetailLayo
                 </Badge>
               ) : null}
               {data.ingress ? <SelfContainerBadge kind="ingress" /> : null}
+              {data.scanner ? <SelfContainerBadge kind="scanner" /> : null}
             </div>
             <NeedsTooltip reason={reason}>
               <Button
@@ -224,7 +227,14 @@ export function VolumeDetailLayout({ envId, volumeName, node }: VolumeDetailLayo
           <AlertDescription>{t("ingress.owned.objectBody")}</AlertDescription>
         </Alert>
       ) : null}
-      {data && inUse && !data.ingress ? (
+      {data?.scanner ? (
+        <Alert role="status">
+          <Lock aria-hidden="true" />
+          <AlertTitle>{t("volumes.scanner.alertTitle")}</AlertTitle>
+          <AlertDescription>{t("volumes.scanner.objectBody")}</AlertDescription>
+        </Alert>
+      ) : null}
+      {data && inUse && !data.ingress && !data.scanner ? (
         <Alert variant="warning">
           <AlertTitle>{t("volumes.detail.inUse.title", { name: data.name })}</AlertTitle>
           <AlertDescription className="flex flex-col gap-2">

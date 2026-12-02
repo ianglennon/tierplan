@@ -289,12 +289,14 @@ func TestTheAgentListGivesTheManualCleanupCommandsThatReadTheSecretNamesFromTheS
 		"docker service ls -q --filter label=tierplan.agent=true",
 		`docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}} {{end}}' "$v"`,
 		`docker service rm "$v"`, `docker secret rm "$s"`, "docker volume rm tierplan-agent",
+		"docker ps -aq --filter label=tierplan.role=scanner", "docker volume ls -q --filter label=tierplan.role=scanner",
 	} {
 		if !strings.Contains(swarm, want) {
 			t.Errorf("the swarm cleanup lacks %q:\n%s", want, swarm)
 		}
 	}
-	if !strings.Contains(standalone, "docker rm -f tierplan-agent") || !strings.Contains(standalone, "docker volume rm tierplan-agent") {
+	if !strings.Contains(standalone, "docker rm -f tierplan-agent") || !strings.Contains(standalone, "docker volume rm tierplan-agent") ||
+		!strings.Contains(standalone, "label=tierplan.role=scanner") {
 		t.Errorf("the standalone cleanup = %q", standalone)
 	}
 	if strings.Contains(swarm+standalone, "tpjt_") {

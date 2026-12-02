@@ -1,6 +1,6 @@
 Swarm
  if L=$(docker service ls -q --filter label=tierplan.agent=true); then rc=0; [ -n "$L" ] || echo 'no agent service (label tierplan.agent=true) on this swarm' >&2; else rc=1; fi; for v in $L; do S=$(docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{.SecretName}} {{end}}' "$v") && docker service rm "$v" || { rc=1; continue; }; for s in $S; do case $s in tierplan-agent-token-g*) docker secret rm "$s" || rc=1;; esac; done; done; [ "$rc" = 0 ]
- docker volume rm tierplan-agent   # on every node that ran the agent
+ rc=0; docker volume rm tierplan-agent || rc=1; C=$(docker ps -aq --filter label=tierplan.role=scanner --filter 'name=^/?tierplan-scanner$') || rc=1; for c in $C; do docker rm -f "$c" || rc=1; done; V=$(docker volume ls -q --filter label=tierplan.role=scanner --filter 'name=^tierplan-scanner$') || rc=1; for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]   # on every node that ran the agent
 
 Standalone
- docker rm -f tierplan-agent && docker volume rm tierplan-agent
+ docker rm -f tierplan-agent && docker volume rm tierplan-agent; rc=$?; C=$(docker ps -aq --filter label=tierplan.role=scanner --filter 'name=^/?tierplan-scanner$') || rc=1; for c in $C; do docker rm -f "$c" || rc=1; done; V=$(docker volume ls -q --filter label=tierplan.role=scanner --filter 'name=^tierplan-scanner$') || rc=1; for v in $V; do docker volume rm "$v" || rc=1; done; [ "$rc" = 0 ]

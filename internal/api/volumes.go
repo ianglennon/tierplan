@@ -26,6 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/redact"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 const (
@@ -127,7 +128,7 @@ type VolumeDeleteResult struct {
 	NodeID string `json:"nodeId" doc:"The node ID the request named"`
 	Name   string `json:"name" doc:"The volume name the request named"`
 	Result string `json:"result" enum:"done,failed" doc:"done: the engine removed the volume. failed: it was refused or could not be sent; code says why"`
-	Code   string `json:"code,omitempty" enum:"volume_in_use,not_found,node_unreachable,host_read_only,agent_policy_denied,ingress_owned,action_failed" doc:"Why a target failed. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message"`
+	Code   string `json:"code,omitempty" enum:"volume_in_use,not_found,node_unreachable,host_read_only,agent_policy_denied,ingress_owned,scanner_owned,action_failed" doc:"Why a target failed. scanner_owned: the volume is TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label); nothing was removed, and turning scanning off for the environment, or removing the agent, removes it. ingress_owned: the volume is TierPlan's ingress cache (the component label and the reserved name); nothing was removed, and switching ingress off removes it. volume_in_use: a container on the node, running or not, or a swarm service, mounts the volume; nothing was removed and detail names up to 5 of them. not_found: the node has no such volume, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message"`
 	Detail string `json:"detail,omitempty" doc:"A plain sentence, or for action_failed the engine's message, at most 300 characters"`
 }
 
@@ -216,6 +217,7 @@ type VolumeDetailBody struct {
 	Options []redact.OptionVar `json:"options" doc:"The driver options the volume was created with, by name. The values can be credentials: a caller without secrets.reveal on the environment gets each with masked true and no value"`
 	Labels  map[string]string  `json:"labels" doc:"Every label of the volume"`
 	Ingress bool               `json:"ingress" doc:"True for the proxy's certificate cache volume (the component label and the reserved name tierplan-ingress-cache): read-only here, with every write refused as ingress_owned. Switch ingress off to remove it"`
+	Scanner bool               `json:"scanner" doc:"True for TierPlan's vulnerability scanner volume (the name tierplan-scanner and the scanner label): it holds the scanner's DB copy and cache. Every delete is refused as scanner_owned; turning scanning off for the environment, or removing the agent, removes it"`
 
 	UsedBy           []VolumeUsedByBody `json:"usedBy" doc:"Every container on the volume's node, running or not, and every swarm service whose spec mounts a volume of this name. Containers first, by name, then services, by name"`
 	UsedByContainers int                `json:"usedByContainers" doc:"How many entries of usedBy are containers"`
@@ -487,6 +489,7 @@ func getVolume(ctx context.Context, d VolumesDeps, envID string, reveal bool, in
 		Options:      redact.Options(detail.Options, reveal),
 		Labels:       detail.Labels,
 		Ingress:      ingress.OwnsVolume(detail.Name, detail.Labels),
+		Scanner:      scannerOwnsVolume(detail.Name, detail.Labels),
 		UsedBy:       []VolumeUsedByBody{},
 		NotReporting: agg.NotReporting,
 	}
@@ -743,6 +746,22 @@ func (e *volumeBusyError) Error() string {
 // errVolumeIngressOwned is what the delete closure answers for the proxy's cache volume.
 var errVolumeIngressOwned = errors.New("api: the volume is TierPlan's ingress cache")
 
+// problemScannerOwned is the code a delete of TierPlan's scanner volume is refused with (D-05, D-20): only
+// turning scanning off for the environment, or removing the agent, removes it.
+const problemScannerOwned = "scanner_owned"
+
+// scannerOwnedMessage is the sentence every scanner_owned refusal carries.
+const scannerOwnedMessage = "This is TierPlan's scanner volume. Turning scanning off for the environment, or removing the agent, removes it."
+
+// errVolumeScannerOwned is what the delete closure answers for the scanner's volume.
+var errVolumeScannerOwned = errors.New("api: the volume is TierPlan's scanner volume")
+
+// scannerOwnsVolume says whether a volume is TierPlan's scanner volume: the exact name and the role label
+// together (D-20, T-30-58). The name alone or the label alone is a user's own volume and is never locked.
+func scannerOwnsVolume(name string, labels map[string]string) bool {
+	return name == scanwire.VolumeName && labels[scanwire.RoleLabel] == scanwire.RoleScanner
+}
+
 // errServicesUnread is what a delete answers when the services of a swarm could not be
 // read, so whether one of them mounts the volume is not known.
 var errServicesUnread = errors.New("api: could not read the swarm services")
@@ -793,6 +812,17 @@ func deleteOneVolume(ctx context.Context, d VolumesDeps, envID string, swarm boo
 				return errVolumeIngressOwned
 			}
 		}
+		// The scanner's volume is removed by turning scanning off or removing the agent, never by hand (D-05,
+		// D-20). The decision is from a fresh inspect: the exact name and the role label together.
+		if t.Name == scanwire.VolumeName {
+			detail, _, e := c.VolumeDetail(writeCtx, t.Name)
+			if e != nil {
+				return e
+			}
+			if scannerOwnsVolume(detail.Name, detail.Labels) {
+				return errVolumeScannerOwned
+			}
+		}
 		containers, e := c.VolumeUsers(writeCtx, t.Name)
 		if e != nil {
 			return e
@@ -811,6 +841,9 @@ func deleteOneVolume(ctx context.Context, d VolumesDeps, envID string, swarm boo
 	})
 	if errors.Is(err, errVolumeIngressOwned) {
 		return fail(problemIngressOwned, ingressOwnedMessage), driver, true
+	}
+	if errors.Is(err, errVolumeScannerOwned) {
+		return fail(problemScannerOwned, scannerOwnedMessage), driver, true
 	}
 	if err != nil {
 		code, detail := volumeRemoveError(t.Name, err)

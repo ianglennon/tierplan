@@ -274,6 +274,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - run: make build && make smoke
       # The keepalived source tarball (D-26), cached by the hash of the script that pins its
       # version, URL and sha256, so a run downloads it at most once per runner. The script
@@ -291,7 +292,19 @@ jobs:
       # unhealthy with nothing to serve. The keepalived image (amd64 only on a pull
       # request, A-09) must report keepalived 2.4.3, carry its licence text and SBOM, and
       # hold no shell.
+      # The Trivy release tarballs the scanner image is built from (D-14), cached by the hash of
+      # the script that pins their version and sha256, so a run downloads them at most once per
+      # runner. The script still verifies the signature and the hash of whatever the cache
+      # restored and fetches again if they differ.
+      - name: Cache the Trivy release tarballs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/scanner
+          key: scanner-source-${{ hashFiles('scripts/scanner-source.sh') }}
       - run: make agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke
+      # The scanner image (D-14): labels, user, no shell and the sandbox the agent applies, seen from
+      # inside. cosign (installed above) verifies the signed Trivy checksums file at build.
+      - run: make scanner-image scanner-image-smoke
       # D-23: what the smokes labelled with this job's owner, whatever the outcome.
       - name: Remove what this job left on the VM's Docker
         if: always()
@@ -384,6 +397,19 @@ jobs:
           key: keepalived-source-${{ hashFiles('scripts/keepalived-source.sh') }}
       - name: Build the keepalived image
         run: make keepalived-image
+      # The scan runtime tests run the real scanner image in their dind nodes (D-14), so it is built
+      # on the runner too. cosign verifies the signed Trivy checksums file, and the release
+      # tarballs are cached by the hash of the script that pins their version and sha256, so a run
+      # downloads them at most once per runner; the script still verifies whatever the cache
+      # restored and fetches again if it differs.
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Cache the Trivy release tarballs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/scanner
+          key: scanner-source-${{ hashFiles('scripts/scanner-source.sh') }}
+      - name: Build the scanner image
+        run: make scanner-image
       - run: make test-int
         env:
           TIERPLAN_TEST_DOCKER_HOST: tcp://localhost:${{ job.services.dind.ports['2375'] }}
@@ -449,6 +475,16 @@ jobs:
           key: keepalived-source-${{ hashFiles('scripts/keepalived-source.sh') }}
       - name: Build the ingress and keepalived images
         run: make ingress-image keepalived-image
+      # The scanner image for the scan runtime case of the shared suite (D-14): cosign verifies the
+      # signed Trivy checksums file, and the release tarballs are cached as in the integration job.
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Cache the Trivy release tarballs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/scanner
+          key: scanner-source-${{ hashFiles('scripts/scanner-source.sh') }}
+      - name: Build the scanner image
+        run: make scanner-image
       - run: make test-swarm
       # D-21: the failing and hung tests, their packages and the shuffle seed.
       - name: Name the failing tests

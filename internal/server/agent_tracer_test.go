@@ -36,8 +36,13 @@ import (
 // agentAllowlist mirrors the paths the agent's proxy forwards (D-27). The test
 // asserts the fake daemon was asked for nothing else, which proves the whole
 // path (monitor, tunnel, agent proxy) stays inside the read-only surface.
+//
+// The two tierplan-scanner paths are not proxied: they are the reads the agent
+// makes itself at start, when it probes the scanner container and its volume for
+// the DB facts of its hello (plan 30-22). Nothing else of the scan service reaches
+// the daemon while no scan is requested.
 var agentAllowlist = regexp.MustCompile(
-	`^/(v[0-9]+\.[0-9]+/)?(_ping|version|info|containers/json|images/json|volumes|networks|events|nodes|services|tasks)$`)
+	`^/(v[0-9]+\.[0-9]+/)?(_ping|version|info|containers/json|images/json|volumes|networks|events|nodes|services|tasks|containers/tierplan-scanner/json|volumes/tierplan-scanner)$`)
 
 // lockedBuffer is an io.Writer a process and a test can share.
 type lockedBuffer struct {

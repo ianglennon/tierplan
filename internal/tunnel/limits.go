@@ -38,6 +38,15 @@ const (
 	// once. The rest stay for reads, actions and the events feed, so a crowd of log
 	// viewers cannot starve the dashboard or other users' actions (T-04-13).
 	MaxInteractiveStreams = 32
+	// MaxScanStreams is how many scan streams one session carries at once: the 16
+	// jobs an agent queues plus the 4 it runs. Scans never take one of the
+	// MaxSessionStreams, so a queue of them cannot starve shells, logs or reads.
+	MaxScanStreams = 20
+	// MaxScanOffStreams is how many ScanOff streams one session carries at once. They
+	// have slots of their own, apart from MaxScanStreams, so turning scanning off is
+	// never refused because queued and running scans fill the scan budget: that is
+	// when an operator most needs it to work (SV-03).
+	MaxScanOffStreams = 2
 	// MaxResponseBytes caps one Docker response that is not a stream (the events
 	// feed, a log follow, an exec), so a hostile agent cannot exhaust server memory
 	// with a huge JSON list.
@@ -410,6 +419,57 @@ func (s *Session) releaseInteractive() {
 	}
 	select {
 	case <-s.interactive:
+	default:
+	}
+}
+
+// acquireScan takes one of the session's scan slots, or reports false when all
+// MaxScanStreams are in use. A scan holds this slot and no general stream slot.
+func (s *Session) acquireScan() bool {
+	if s.scans == nil {
+		return true
+	}
+	select {
+	case s.scans <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseScan gives a scan slot back.
+func (s *Session) releaseScan() {
+	if s.scans == nil {
+		return
+	}
+	select {
+	case <-s.scans:
+	default:
+	}
+}
+
+// acquireScanOff takes one of the session's ScanOff slots, or reports false when
+// all MaxScanOffStreams are in use. A ScanOff holds no scan slot and no general
+// stream slot, so scans in flight never stop it.
+func (s *Session) acquireScanOff() bool {
+	if s.scanOffs == nil {
+		return true
+	}
+	select {
+	case s.scanOffs <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseScanOff gives a ScanOff slot back.
+func (s *Session) releaseScanOff() {
+	if s.scanOffs == nil {
+		return
+	}
+	select {
+	case <-s.scanOffs:
 	default:
 	}
 }
