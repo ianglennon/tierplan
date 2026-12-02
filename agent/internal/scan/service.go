@@ -285,6 +285,17 @@ func (s *Service) dispatchOne() bool {
 		s.mu.Unlock()
 		return false
 	}
+	if s.killing > 0 {
+		// Another job's deadline is killing and removing the container: a job started
+		// now would reuse or race the dying container (AG-08). killDone wakes the
+		// scheduler again.
+		hook := s.onKillWait
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		return false
+	}
 	head := s.q.waiting[0]
 	// A job whose limits differ from the container's waits until the container is
 	// empty, then the container is made again with the job's limits.
@@ -328,6 +339,7 @@ func (s *Service) dispatchOne() bool {
 			eff:        e.eff,
 			progress:   func(p scanwire.ScanProgress) { s.report(e, p) },
 			beforeKill: func() { s.containerKilled(e) },
+			afterKill:  s.killDone,
 			stopped:    e.stopped,
 		})
 		s.noteTrailer(res.Trailer)
@@ -389,6 +401,17 @@ func (s *Service) containerKilled(killer *entry) {
 		e.stopLocked("the scanner container was restarted after another job overran its budget")
 	}
 	s.haveContainer = false
+	// No job starts until the kill and the removal are done (killDone).
+	s.killing++
+}
+
+// killDone is called when a kill that containerKilled announced is over: the
+// scheduler may start jobs again, in a fresh container.
+func (s *Service) killDone() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.killing--
+	s.signalLocked()
 }
 
 // Close stops the scheduler and every running job, ends the waiting ones with

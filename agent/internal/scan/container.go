@@ -71,7 +71,7 @@ type Service struct {
 	wake chan struct{}
 
 	// mu guards q, closed, host, apiVersion, hostSet, containerID, haveContainer,
-	// contEff, discarded, off, stopping and facts.
+	// contEff, discarded, killing, onKillWait, off, stopping and facts.
 	mu     sync.Mutex
 	q      queue
 	closed bool
@@ -91,6 +91,11 @@ type Service struct {
 	// discarded are the best-effort controls the engine dropped at the last create
 	// (profile.go): a reuse of that container accepts the same.
 	discarded discarded
+	// killing counts the kills of the container at a job's deadline that are in
+	// flight; no job starts while it is above zero. onKillWait, set only by tests,
+	// runs when the scheduler holds a job back for that reason.
+	killing    int
+	onKillWait func()
 	// off is set by Off and cleared by the next request; stopping is set by Stop
 	// and cleared only by Resume, after an uninstall that failed.
 	off      bool

@@ -351,6 +351,78 @@ func TestStopEndsEverythingAndRefusesNew(t *testing.T) {
 	}
 }
 
+// While a deadline's kill and removal of the container are in flight, no job
+// starts: it would reuse or race the dying container (AG-08). Once they are done
+// the waiting job runs in a fresh container.
+func TestNoJobStartsWhileTheContainerIsBeingKilled(t *testing.T) {
+	r := newServeRig(t, 0, func(c *Config) { c.Ceilings.Concurrency = 2 })
+	started := make(chan int, 8)
+	var (
+		mu    sync.Mutex
+		scans int
+	)
+	r.eng.script = func(x *execRun) int {
+		if len(x.Cmd) < 2 || x.Cmd[1] != "scan" {
+			return r.eng.wrapper(x)
+		}
+		mu.Lock()
+		scans++
+		n := scans
+		mu.Unlock()
+		started <- n
+		if n == 1 {
+			<-x.Killed
+			return 137
+		}
+		return r.eng.wrapper(x)
+	}
+	killing, releaseKill := make(chan struct{}, 1), make(chan struct{})
+	held := make(chan struct{}, 8)
+	r.eng.mu.Lock()
+	r.eng.onKill = func() {
+		killing <- struct{}{}
+		<-releaseKill
+	}
+	r.eng.mu.Unlock()
+	r.svc.mu.Lock()
+	r.svc.onKillWait = func() {
+		select {
+		case held <- struct{}{}:
+		default:
+		}
+	}
+	r.svc.mu.Unlock()
+
+	short := r.request("overran", scantest.FixtureRef)
+	short.BudgetSeconds = 60
+	a := r.open(short)
+	testsupport.Await(t, "the first scan to start", started)
+	r.clk.awaitHeld(t, 60*time.Second+HardDeadlineGrace, 1)
+	r.clk.fireFor(60*time.Second + HardDeadlineGrace)
+	testsupport.Await(t, "the kill to start", killing)
+
+	// Concurrency is 2 and one slot is free, but the container is being killed.
+	next := r.image()
+	c := r.open(r.request("next", next))
+	c.accepted(t)
+	testsupport.Await(t, "the scheduler to hold the job back", held)
+	if n := r.eng.execCount(); n != 1 {
+		t.Fatalf("execs = %d while the kill is in flight, want 1", n)
+	}
+	if running, waiting := r.svc.counts(); running != 1 || waiting != 1 {
+		t.Fatalf("running, waiting = %d, %d while the kill is in flight, want 1, 1", running, waiting)
+	}
+
+	close(releaseKill)
+	if res := a.result(t); res.Error != scanwire.ErrTimeout {
+		t.Errorf("the job that overran: result = %+v, want timeout", res)
+	}
+	c.resultOK(t, next)
+	if n := r.eng.createCount(); n != 2 {
+		t.Errorf("containers created = %d, want 2: the held job runs in a fresh container", n)
+	}
+}
+
 // Resume undoes Stop after an uninstall that failed: the agent stays and scans
 // again in a container made anew (AG-05).
 func TestResumeAfterStopScansAgain(t *testing.T) {

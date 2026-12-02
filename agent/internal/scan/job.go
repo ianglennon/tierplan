@@ -67,10 +67,24 @@ type job struct {
 	// container is killed, so the service can mark the other jobs in it as stopped
 	// before the kill ends them (D-08, D-09a).
 	beforeKill func()
+	// afterKill, if set, is called once the container was killed and removed, after
+	// a beforeKill.
+	afterKill func()
 	// stopped, if set, closes when the job is ended on purpose (scan_off, Stop,
 	// another job's deadline): the container is going, so a cancelled job does not
 	// hold its slot until its exec ends. Nil means it is never ended so.
 	stopped <-chan struct{}
+}
+
+// kill runs the container kill between the job's beforeKill and afterKill.
+func (j job) kill(do func()) {
+	if j.beforeKill != nil {
+		j.beforeKill()
+	}
+	do()
+	if j.afterKill != nil {
+		j.afterKill()
+	}
 }
 
 func (j job) report(state string, bytes int64) {
@@ -281,10 +295,7 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 	case <-deadline:
 		// The Engine API cannot kill one exec, so the container goes (D-08). The
 		// exec's exit is read before the container is removed (Pitfall 1).
-		if j.beforeKill != nil {
-			j.beforeKill()
-		}
-		s.killScanner(ctx, containerID, execID)
+		j.kill(func() { s.killScanner(ctx, containerID, execID) })
 		stop()
 		return finish(classify(classifyInput{deadline: true}), true)
 	case <-ctx.Done():
@@ -294,10 +305,7 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 		// job does not share a container limited for one (AG-03). An exec still
 		// running at the hard deadline is ended as at a deadline.
 		if !s.awaitExecEnd(execID, deadline, j.stopped) {
-			if j.beforeKill != nil {
-				j.beforeKill()
-			}
-			s.killScanner(ctx, containerID, execID)
+			j.kill(func() { s.killScanner(ctx, containerID, execID) })
 			return finish(failure(scanwire.ErrScannerError, "the job was cancelled"), true)
 		}
 		return finish(failure(scanwire.ErrScannerError, "the job was cancelled"), false)

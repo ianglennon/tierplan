@@ -90,6 +90,8 @@ type fakeEngine struct {
 	// onPull, when set, runs at the start of every ImagePull, without the lock; an
 	// error it returns is the pull's.
 	onPull func(ctx context.Context) error
+	// onKill, when set, runs at the start of every ContainerKill, without the lock.
+	onKill func()
 	// copies records the container ID of every CopyFromContainer call.
 	copies []string
 	// calls records the name of each method called, in order (not every method:
@@ -362,6 +364,12 @@ func (f *fakeEngine) ContainerList(_ context.Context, label string) ([]Container
 }
 
 func (f *fakeEngine) ContainerKill(_ context.Context, id string) error {
+	f.mu.Lock()
+	hook := f.onKill
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.events = append(f.events, "kill")
