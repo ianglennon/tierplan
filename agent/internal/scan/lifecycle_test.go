@@ -350,3 +350,62 @@ func TestStopEndsEverythingAndRefusesNew(t *testing.T) {
 		t.Errorf("containers created = %d, want 1: nothing is made after Stop", n)
 	}
 }
+
+// pullBlocks makes the scanner image missing from the rig's host and every pull
+// of it hang until its context ends. pulling receives a value when a pull starts.
+func (r *serveRig) pullBlocks() (pulling chan struct{}) {
+	pulling = make(chan struct{}, 4)
+	r.eng.mu.Lock()
+	defer r.eng.mu.Unlock()
+	delete(r.eng.images, testRef)
+	r.eng.pullable[testRef] = pinnedImage()
+	r.eng.onPull = func(ctx context.Context) error {
+		pulling <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return pulling
+}
+
+// A scan_off while the first job is still pulling the scanner image aborts the
+// pull: the off answers removed at once, and no container appears after it (AG-02).
+func TestScanOffAbortsAPullInProgress(t *testing.T) {
+	r := newServeRig(t, 0, nil)
+	pulling := r.pullBlocks()
+	c := r.open(r.request("job-1", scantest.FixtureRef))
+	c.accepted(t)
+	testsupport.Await(t, "the scanner image pull to start", pulling)
+
+	res := r.offResult(t, "off-pull")
+	if !res.Removed || res.Error != "" {
+		t.Fatalf("scan_off_result = %+v, want removed: the pull must not hold the off", res)
+	}
+	if got := c.result(t); got.Error != scanwire.ErrStopped {
+		t.Errorf("the pulling job's result = %+v, want stopped", got)
+	}
+	if n := r.eng.createCount(); n != 0 {
+		t.Errorf("containers created = %d, want 0: the aborted pull must not make a container", n)
+	}
+}
+
+// Stop aborts a pull in progress the same way.
+func TestStopAbortsAPullInProgress(t *testing.T) {
+	r := newServeRig(t, 0, nil)
+	pulling := r.pullBlocks()
+	c := r.open(r.request("job-1", scantest.FixtureRef))
+	c.accepted(t)
+	testsupport.Await(t, "the scanner image pull to start", pulling)
+
+	ctx, cancel := context.WithTimeout(t.Context(), testsupport.Deadline)
+	defer cancel()
+	r.svc.Stop(ctx)
+	if ctx.Err() != nil {
+		t.Fatal("Stop waited for the pull until its deadline")
+	}
+	if got := c.result(t); got.Error != scanwire.ErrStopped {
+		t.Errorf("the pulling job's result = %+v, want stopped", got)
+	}
+	if n := r.eng.createCount(); n != 0 {
+		t.Errorf("containers created = %d, want 0", n)
+	}
+}

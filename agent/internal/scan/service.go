@@ -298,16 +298,19 @@ func (s *Service) dispatchOne() bool {
 		s.finish(e, failure(scanwire.ErrScannerError, "the job was cancelled"))
 		return true
 	}
-	id, err := s.prepareContainer(e.eff, recreate)
+	// The ensure runs under the job's context, so scan_off, Stop and the last
+	// listener leaving abort a slow pull instead of waiting for it (AG-02).
+	id, err := s.prepareContainer(e.ctx, e.eff, recreate)
 	s.releaseLife()
+	if e.ctx.Err() != nil {
+		// Scanning was turned off, the agent is stopping, or every listener went
+		// while the container was being made ready.
+		s.finish(e, failure(scanwire.ErrScannerError, "the job was cancelled"))
+		return true
+	}
 	if err != nil {
 		s.log.Warn("could not get the scanner container ready", "error", err)
 		s.finish(e, resultOf(err))
-		return true
-	}
-	if e.ctx.Err() != nil {
-		// Every listener went while the container was being made ready.
-		s.finish(e, failure(scanwire.ErrScannerError, "the job was cancelled"))
 		return true
 	}
 
@@ -331,9 +334,10 @@ func (s *Service) dispatchOne() bool {
 
 // prepareContainer makes the container ready for a job under eff and records
 // what it was made with. With recreate it first removes the container, which has
-// no running job. The caller holds the life slot.
-func (s *Service) prepareContainer(eff Effective, recreate bool) (string, error) {
-	ctx, cancel := context.WithTimeout(s.ctx, ensureTimeout)
+// no running job. jobCtx is the job's context: ending it aborts the ensure, a pull
+// included. The caller holds the life slot.
+func (s *Service) prepareContainer(jobCtx context.Context, eff Effective, recreate bool) (string, error) {
+	ctx, cancel := context.WithTimeout(jobCtx, ensureTimeout)
 	defer cancel()
 	s.mu.Lock()
 	had := s.haveContainer

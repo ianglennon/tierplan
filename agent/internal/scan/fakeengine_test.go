@@ -87,6 +87,9 @@ type fakeEngine struct {
 	// records the error of the context each ContainerRemove ran with.
 	onCopy        func()
 	removeCtxErrs []error
+	// onPull, when set, runs at the start of every ImagePull, without the lock; an
+	// error it returns is the pull's.
+	onPull func(ctx context.Context) error
 	// copies records the container ID of every CopyFromContainer call.
 	copies []string
 	// calls records the name of each method called, in order (not every method:
@@ -178,7 +181,15 @@ func (f *fakeEngine) ImageInspect(_ context.Context, ref string) (ImageInfo, err
 	return img, nil
 }
 
-func (f *fakeEngine) ImagePull(_ context.Context, ref string) error {
+func (f *fakeEngine) ImagePull(ctx context.Context, ref string) error {
+	f.mu.Lock()
+	hook := f.onPull
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pulls++
