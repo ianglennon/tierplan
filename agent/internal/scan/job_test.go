@@ -6,6 +6,7 @@ package scan
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -220,6 +221,39 @@ func TestJobReportsProgressWhileExporting(t *testing.T) {
 	defer mu.Unlock()
 	if len(states) < 2 || states[0] != scanwire.StateExporting || states[len(states)-1] != scanwire.StateScanning {
 		t.Errorf("progress states = %v, want exporting first and scanning last", states)
+	}
+}
+
+// The agent cuts the export at the job's image cap (plus a little slack) even when
+// the scanner keeps reading, and the job ends as too_large (IN-03).
+func TestTheAgentCutsAnImageOverTheCap(t *testing.T) {
+	r := newJobRig(t)
+	const ref = "registry.example/huge:1"
+	huge := make([]byte, 3<<20)
+	r.eng.images[ref] = ImageInfo{ID: "sha256:" + strings.Repeat("7", 64), Size: int64(len(huge)), Architecture: "amd64"}
+	r.eng.saves[ref] = huge
+	r.eff.MaxImageBytes = 1 << 20
+	var (
+		mu       sync.Mutex
+		consumed int64
+	)
+	// A scanner that enforces no cap: it reads all it is given and exits 0.
+	r.eng.script = func(x *execRun) int {
+		n, _ := io.Copy(io.Discard, x.Stdin)
+		mu.Lock()
+		consumed = n
+		mu.Unlock()
+		return 0
+	}
+
+	res := r.run(t, r.request(func(q *scanwire.ScanRequest) { q.Image = ref }))
+	if res.Result.Error != scanwire.ErrTooLarge || res.Result.Report != nil {
+		t.Fatalf("result = %+v, want too_large", res.Result)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if limit := r.eff.MaxImageBytes + imageSlack; consumed > limit {
+		t.Errorf("the scanner was given %d bytes, want at most the cap plus slack, %d", consumed, limit)
 	}
 }
 

@@ -59,6 +59,11 @@ func classify(in classifyInput) scanwire.ScanResult {
 	if in.exportErr != nil && errors.Is(in.exportErr, ErrNotFound) {
 		return fail(scanwire.ErrImageGone, "the image is no longer on this host")
 	}
+	if errors.Is(in.copyErr, errImageTooLarge) {
+		// The agent cut the stream at the image cap: whatever the scanner made of
+		// the cut input, the cause is the size (IN-03).
+		return fail(scanwire.ErrTooLarge, "the image is larger than the most this host scans; the agent stopped streaming it")
+	}
 	if in.trailer != nil && in.trailer.Error != "" {
 		code := in.trailer.Error
 		if !scanwire.ValidCode(code) {

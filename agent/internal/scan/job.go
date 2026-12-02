@@ -120,16 +120,30 @@ func jobName() (string, error) {
 	return "j-" + hex.EncodeToString(b[:]), nil
 }
 
-// countWriter counts what it forwards and reports every progressStep bytes. It
-// has no ReadFrom, so io.CopyBuffer keeps to its fixed buffer.
+// imageSlack is how far past the job's MaxImageBytes the agent keeps streaming:
+// the wrapper refuses an image over the cap first, with its own detail, and the
+// agent's cut is the backstop for a wrapper that does not (IN-03).
+const imageSlack = 1 << 20
+
+// errImageTooLarge ends an export that passed the job's image cap.
+var errImageTooLarge = errors.New("scan: the image is larger than the most this host scans")
+
+// countWriter counts what it forwards and reports every progressStep bytes. A
+// write that would take the total past limit (when above zero) fails with
+// errImageTooLarge and forwards nothing. It has no ReadFrom, so io.CopyBuffer
+// keeps to its fixed buffer.
 type countWriter struct {
 	w      io.Writer
 	n      *atomic.Int64
 	next   int64
+	limit  int64
 	onStep func(total int64)
 }
 
 func (c *countWriter) Write(p []byte) (int, error) {
+	if c.limit > 0 && c.n.Load()+int64(len(p)) > c.limit {
+		return 0, errImageTooLarge
+	}
 	n, err := c.w.Write(p)
 	if total := c.n.Add(int64(n)); total >= c.next {
 		c.next = total + progressStep
@@ -211,6 +225,9 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 		tee, result := manifestTee(rc)
 		teeInfo = result
 		cw := &countWriter{w: conn, n: &sent, onStep: func(total int64) { j.report(scanwire.StateExporting, total) }}
+		if j.eff.MaxImageBytes > 0 {
+			cw.limit = j.eff.MaxImageBytes + imageSlack
+		}
 		if _, err := io.CopyBuffer(cw, tee, make([]byte, 64<<10)); err != nil {
 			copyErr = err
 		}
