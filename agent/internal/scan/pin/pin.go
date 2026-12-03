@@ -11,11 +11,12 @@
 // classic Docker image store, where RepoDigests stays empty), the Trivy
 // version and the Trivy DB schema the scanner is built against.
 //
-// The committed file is in the unpublished state: the digests exist only
-// after .github/workflows/scanner-release.yml has built and pushed the scanner
-// image. Until a pin PR fills them in, a release-built agent reports the
-// scanner as unpublished (ErrUnpublished) and never scans with an unpinned
-// image. A scanner bump is a PR that rewrites scanner.pin.json, made after the
+// The digests come from .github/workflows/scanner-release.yml, which builds,
+// pushes and signs the scanner image and prints the pin JSON; a pin PR pastes
+// it into the committed file. A pin with no digests is the unpublished state:
+// an agent built from it reports the scanner as unpublished (ErrUnpublished)
+// and never scans with an unpinned image, and release.yml refuses to tag it.
+// A scanner bump is a PR that rewrites scanner.pin.json, made after the
 // 14-day Trivy cooling-off period.
 //
 // TIERPLAN_AGENT_SCANNER_IMAGE overrides the image only in development builds

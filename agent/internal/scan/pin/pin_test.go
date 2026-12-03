@@ -34,11 +34,18 @@ func TestEmbeddedPinLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if p.Published() {
-		t.Error("the committed pin must be unpublished until the first scanner release")
+	// The committed pin names a published scanner: a release-built agent scans with it, and release.yml refuses a tag
+	// whose pin is empty. The digests themselves change with every scanner bump, so only their presence is checked here.
+	if !p.Published() {
+		t.Error("the committed pin is unpublished: paste the pin JSON from the Scanner release run")
 	}
-	if p.Reference() != "" {
-		t.Errorf("Reference = %q, want empty", p.Reference())
+	if want := p.Repository + "@" + p.IndexDigest; p.Reference() != want {
+		t.Errorf("Reference = %q, want %q", p.Reference(), want)
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		if p.ConfigDigests[arch] == "" {
+			t.Errorf("the committed pin has no %s config digest", arch)
+		}
 	}
 	if p.TrivyVersion != "0.76.2" || p.DBSchema != 2 {
 		t.Errorf("trivy %q schema %d, want 0.76.2 and 2", p.TrivyVersion, p.DBSchema)
