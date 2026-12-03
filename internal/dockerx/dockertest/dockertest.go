@@ -68,6 +68,18 @@ type FakeRefusal struct {
 	Message string
 }
 
+// FakeCreateFailure is the answer a network create gets in place of 201 (FakeConfig.NetworkCreateFailures).
+type FakeCreateFailure struct {
+	// Status and Message are the answer, such as 500 with the gRPC DeadlineExceeded text a loaded swarm manager gives.
+	Status  int
+	Message string
+	// Applied makes the network anyway, as a manager that committed the create and then timed out does.
+	Applied bool
+	// Labels, when set, are the labels the applied network carries instead of the request's, standing in for another
+	// owner's network of the same name.
+	Labels map[string]string
+}
+
 // FakeConfig describes the engine a FakeDaemon pretends to be. Zero values
 // become the defaults noted on each field.
 type FakeConfig struct {
@@ -137,6 +149,10 @@ type FakeConfig struct {
 	// create that names no subnet (the pools being full). Removal works as on any
 	// created network (RemoveErrors makes it fail).
 	SwarmUnallocated map[string]int
+	// NetworkCreateFailures are, by network name, the answers the creates of that name get in turn, each instead of
+	// the usual 201. A create after the last one is served as usual. It is how a test reaches a loaded swarm manager
+	// that times out a create.
+	NetworkCreateFailures map[string][]FakeCreateFailure
 	// DefaultAddressPools is Info.DefaultAddressPools, the daemon's default-address-pools
 	// setting. Empty leaves it out of /info, as a real daemon does when none is configured.
 	DefaultAddressPools []FakeAddressPool
@@ -671,6 +687,11 @@ type Fake struct {
 	// netUnalloc is, by ID, how many more inspects show a created network as the unallocated stub of
 	// FakeConfig.SwarmUnallocated; a negative count is for good (fake_networks.go).
 	netUnalloc map[string]int
+	// netCreateFails is, by network name, how many of FakeConfig.NetworkCreateFailures were used (fake_networks.go).
+	netCreateFails map[string]int
+	// netOtherOwner are the IDs of networks made with FakeCreateFailure.Labels. Swarm network names are not unique, so
+	// such a network does not make a later create of its name a conflict.
+	netOtherOwner map[string]bool
 	// netConnects and netDisconnects are the bodies of the connects and disconnects the
 	// fake accepted, and epChanges the attachments they left, by container ID and
 	// network name: a nil endpoint is a disconnect (fake_networks.go).

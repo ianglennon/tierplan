@@ -27,7 +27,8 @@ var _ = registerFakeHandler((*Fake).serveNetworkDisconnect)
 // serveNetworkCreate answers POST /networks/create. A name the daemon already has is
 // the 409 a real one gives. The network joins the lists the daemon answers, with the
 // subnet of its IPAM configuration, and the body is kept for NetworkCreates. The write
-// is recorded whatever the answer.
+// is recorded whatever the answer. A create FakeConfig.NetworkCreateFailures names is
+// answered with that failure, and the network is made anyway when it says Applied.
 func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p string, cfg FakeConfig) bool {
 	if r.Method != http.MethodPost || p != "/networks/create" {
 		return false
@@ -54,11 +55,28 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 			}
 		}
 	}
+	f.mu.Lock()
+	otherOwner := maps.Clone(f.netOtherOwner)
+	f.mu.Unlock()
 	for _, n := range cfg.Networks {
-		if n.Name == req.Name {
+		if n.Name == req.Name && !otherOwner[n.ID] {
 			writeJSON(w, http.StatusConflict, map[string]string{"message": "network with name " + req.Name + " already exists"})
 			return true
 		}
+	}
+	var failure *FakeCreateFailure
+	f.mu.Lock()
+	if fails := cfg.NetworkCreateFailures[req.Name]; f.netCreateFails[req.Name] < len(fails) {
+		failure = &fails[f.netCreateFails[req.Name]]
+		if f.netCreateFails == nil {
+			f.netCreateFails = map[string]int{}
+		}
+		f.netCreateFails[req.Name]++
+	}
+	f.mu.Unlock()
+	if failure != nil && !failure.Applied {
+		writeJSON(w, failure.Status, map[string]string{"message": failure.Message})
+		return true
 	}
 	scope := "local"
 	if req.Driver == "overlay" || req.Scope == "swarm" {
@@ -70,6 +88,9 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 	fn := FakeNetwork{
 		ID: newFakeNetworkID(seq), Name: req.Name, Driver: req.Driver, Scope: scope, Created: time.Now().UTC(),
 		Attachable: req.Attachable, Internal: req.Internal, Labels: req.Labels, Options: req.Options,
+	}
+	if failure != nil && failure.Labels != nil {
+		fn.Labels = failure.Labels
 	}
 	if req.IPAM != nil {
 		for _, c := range req.IPAM.Config {
@@ -89,6 +110,12 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 	}
 	f.mu.Lock()
 	f.nets = append(f.nets, fn)
+	if failure != nil && failure.Labels != nil {
+		if f.netOtherOwner == nil {
+			f.netOtherOwner = map[string]bool{}
+		}
+		f.netOtherOwner[fn.ID] = true
+	}
 	f.netCreates = append(f.netCreates, req)
 	if unalloc != 0 {
 		if f.netUnalloc == nil {
@@ -97,6 +124,10 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 		f.netUnalloc[fn.ID] = unalloc
 	}
 	f.mu.Unlock()
+	if failure != nil {
+		writeJSON(w, failure.Status, map[string]string{"message": failure.Message})
+		return true
+	}
 	writeJSON(w, http.StatusCreated, network.CreateResponse{ID: fn.ID})
 	return true
 }

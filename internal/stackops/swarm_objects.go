@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"strings"
 
 	"github.com/moby/moby/api/types/swarm"
 
@@ -53,6 +54,11 @@ func stepOf(ctx context.Context, err error) (code, name string) {
 // created against a stub. A stub that could not be removed is added to created, so the deploy's
 // cleanup tries it once more and names it if it stays. The first failure ends the call with a
 // *stepError; the networks created before it stay in created.
+//
+// A create a swarm manager answered with its own gRPC timeout may still have happened. The stack's
+// networks are then read again on the same manager: the one with the name and the stack's namespace and
+// ID is taken as created and read back until it is allocated. With none, the create is sent once more and
+// that answer is final (createStackNetwork).
 func (d Deps) ensureNetworks(ctx context.Context, envID string, stack Stack, plans []convert.NetworkPlan, live []dockerx.NetworkRow, prog *progress, subnets *SubnetPlan) (created []string, err error) {
 	own := OwnershipOf(stack)
 	for _, n := range plans {
@@ -77,12 +83,7 @@ func (d Deps) ensureNetworks(ctx context.Context, envID string, stack Stack, pla
 		}
 		spec := networkSpec(n)
 		prog.start(idNetwork + n.Name)
-		create := func() error {
-			return d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
-				_, _, e := c.NetworkCreateAllocated(wctx, spec, d.AllocationWait)
-				return e
-			})
-		}
+		create := func() error { return d.createStackNetwork(ctx, envID, own, spec) }
 		werr := create()
 		// The engine refused a subnet this deploy chose as overlapping something it could not see. Nothing was
 		// created, so the choice is made again for this one network, once; a second refusal is a failure.
@@ -123,6 +124,68 @@ func (d Deps) ensureNetworks(ctx context.Context, envID string, stack Stack, pla
 		prog.done(idNetwork+n.Name, nil)
 	}
 	return created, nil
+}
+
+// createStackNetwork creates one swarm network of the stack and waits for the swarm to allocate it. The
+// create is sent once, as dockerx never retries one (P2 D-42). The exception is a create the manager
+// answered with its own gRPC timeout (DeadlineExceeded or Unavailable) while the deploy's context is live:
+// a loaded manager can commit the network and then time out, so the answer says nothing about whether it
+// happened. The stack's networks are then read on the same manager, which d.write reaches through
+// WriteOnManager as it did the create, so a follower whose store lags cannot hide the network. Exactly one
+// swarm network with the name that carries the stack's namespace and its tierplan.stack.id is taken as
+// created, and read back until allocated like a fresh one. The adopted-by-name rule is not used, because
+// swarm network names are not unique. With none the create is sent once more and that answer is final. With
+// two or more nothing is chosen and nothing is added: the first answer stands.
+func (d Deps) createStackNetwork(ctx context.Context, envID string, own Ownership, spec dockerx.NetworkCreateSpec) error {
+	send := func() error {
+		return d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
+			_, _, e := c.NetworkCreateAllocated(wctx, spec, d.AllocationWait)
+			return e
+		})
+	}
+	err := send()
+	if !isManagerTimeout(err) || ctx.Err() != nil {
+		return err
+	}
+	d.log().Warn("a swarm manager timed out creating a stack network; reading it back", "environment", envID, "stack", own.Name, "network", spec.Name, "error", err)
+	var found []dockerx.NetworkRow
+	rerr := d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
+		rows, e := c.NetworksWithLabel(wctx, own.labelKey(), own.Name)
+		if e != nil {
+			return e
+		}
+		found = found[:0]
+		for _, row := range rows {
+			if row.Name == spec.Name && row.Scope == dockerx.ScopeSwarm && own.ownsExactly(row.Labels[own.labelKey()], row.Labels) {
+				found = append(found, row)
+			}
+		}
+		return nil
+	})
+	switch {
+	case rerr != nil:
+		return err
+	case len(found) == 1:
+		return d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
+			return c.AwaitNetworkAllocated(wctx, found[0].ID, spec, d.AllocationWait)
+		})
+	case len(found) == 0:
+		return send()
+	default:
+		return err
+	}
+}
+
+// isManagerTimeout reports whether err is a swarm manager's own gRPC timeout: the engine answers 500 with
+// "rpc error: code = DeadlineExceeded" or 503 with "rpc error: code = Unavailable", and the client carries
+// the text. Our own write limit or a cancel is not one, and neither is a network the swarm never allocated,
+// whose text can carry the error of a failed removal.
+func isManagerTimeout(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, dockerx.ErrNetworkNotAllocated) {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "rpc error: code = DeadlineExceeded") || strings.Contains(msg, "rpc error: code = Unavailable")
 }
 
 // externalNetwork reports whether a network of that name exists and whether one of them has swarm

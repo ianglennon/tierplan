@@ -158,8 +158,22 @@ const (
 )
 
 // NetworkCreateAllocated creates a network once, as NetworkCreate does, and for a swarm-scoped
-// network then reads it back until the swarm has allocated it. A local network (Scope not
-// swarm) is returned at once: the engine allocates it before it answers.
+// network then reads it back until the swarm has allocated it (AwaitNetworkAllocated). A local
+// network (Scope not swarm) is returned at once: the engine allocates it before it answers.
+//
+// The create is never retried (P2 D-42): dockerx itself never sends one twice. When the network is
+// allocated the ID and warning are exactly NetworkCreate's.
+func (c *Client) NetworkCreateAllocated(ctx context.Context, spec NetworkCreateSpec, w AllocationWait) (id, warning string, err error) {
+	id, warning, err = c.NetworkCreate(ctx, spec)
+	if err != nil || spec.Scope != ScopeSwarm {
+		return id, warning, err
+	}
+	return id, warning, c.AwaitNetworkAllocated(ctx, id, spec, w)
+}
+
+// AwaitNetworkAllocated reads the swarm network with the given ID back until the swarm has
+// allocated it. A caller that found the network some other way than by creating it, such as after
+// a create whose answer was lost, gets the same check and the same stub removal as a fresh create.
 //
 // Allocated means the inspected network has a driver or at least one IPAM config. A swarm
 // manager accepts a create and only then runs its allocator. When that fails (the pool overlaps
@@ -168,16 +182,11 @@ const (
 // allocator's DriverState and the config from the allocated IPAM (moby BasicNetworkFromGRPC),
 // and tasks on it stay in New (UAT G-10-8).
 //
-// When the attempts run out the stub is removed once, by the ID the create returned and never by
-// name, and the error is a *NotAllocatedError that says whether that worked. A context that
-// ends during the wait returns its error and leaves the network, which may yet be allocated; so
-// does a read that fails. The create is never retried (P2 D-42). When the network is allocated
-// the ID and warning are exactly NetworkCreate's.
-func (c *Client) NetworkCreateAllocated(ctx context.Context, spec NetworkCreateSpec, w AllocationWait) (id, warning string, err error) {
-	id, warning, err = c.NetworkCreate(ctx, spec)
-	if err != nil || spec.Scope != ScopeSwarm {
-		return id, warning, err
-	}
+// When the attempts run out the stub is removed once, by the ID and never by name, and the error
+// is a *NotAllocatedError that says whether that worked. A context that ends during the wait
+// returns its error and leaves the network, which may yet be allocated; so does a read that fails.
+// spec names the network for that error and the subnet asked for.
+func (c *Client) AwaitNetworkAllocated(ctx context.Context, id string, spec NetworkCreateSpec, w AllocationWait) error {
 	interval, attempts, after := w.Interval, w.Attempts, w.After
 	if interval <= 0 {
 		interval = defaultAllocationInterval
@@ -193,15 +202,15 @@ func (c *Client) NetworkCreateAllocated(ctx context.Context, spec NetworkCreateS
 			select {
 			case <-after(interval):
 			case <-ctx.Done():
-				return id, warning, ctx.Err()
+				return ctx.Err()
 			}
 		}
 		res, ierr := c.cur().NetworkInspect(ctx, id, client.NetworkInspectOptions{})
 		if ierr != nil {
-			return id, warning, fmt.Errorf("read back network on %s: %w", c.t.Describe(), ierr)
+			return fmt.Errorf("read back network on %s: %w", c.t.Describe(), ierr)
 		}
 		if res.Network.Driver != "" || len(res.Network.IPAM.Config) > 0 {
-			return id, warning, nil
+			return nil
 		}
 	}
 	na := &NotAllocatedError{ID: id, Name: spec.Name, Subnet: spec.Subnet}
@@ -215,7 +224,7 @@ func (c *Client) NetworkCreateAllocated(ctx context.Context, spec NetworkCreateS
 	} else {
 		na.Removed = true
 	}
-	return id, warning, na
+	return na
 }
 
 // IsPoolOverlap reports whether err is the engine refusing a network create because its subnet
