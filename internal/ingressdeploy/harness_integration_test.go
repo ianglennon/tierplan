@@ -806,7 +806,7 @@ func (e *swarmEnv) deployStack(name, compose string) (*stack, stackops.DeployRes
 	testsupport.Await(t, "the deploy function to return", done)
 	out := &stack{Stack: st, rev: rev}
 	if res.OK() {
-		if err := e.repo.SetOutcome(ctx, rev.ID, stackops.OutcomeGood, "", ""); err != nil {
+		if err := e.repo.SetOutcome(testsupport.Context(t), rev.ID, stackops.OutcomeGood, "", ""); err != nil {
 			t.Fatalf("SetOutcome: %v", err)
 		}
 	}

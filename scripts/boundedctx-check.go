@@ -84,6 +84,18 @@ var slowCalls = map[string]bool{
 	"StartPebble":       true,
 	"StartChallTestSrv": true,
 	"StartDNSServer":    true,
+	// internal/ingressdeploy harness: a deployer or stack job and the waits for it, which last minutes.
+	"waitJob":     true,
+	"runDeploy":   true,
+	"enable":      true,
+	"disable":     true,
+	"enableVIP":   true,
+	"disableVIP":  true,
+	"deployStack": true,
+	"redeploy":    true,
+	"rollback":    true,
+	"remove":      true,
+	"lifecycle":   true,
 	// Engine API client methods.
 	"ServiceCreate": true,
 	"ImagePull":     true,
