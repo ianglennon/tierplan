@@ -34,9 +34,26 @@ const (
 // holdersOfAny reads every node's addresses at once and counts the nodes that list at least one of addrs, so the sample is
 // one look at the segment and not three looks spread over a second.
 func (r *s3Rig) holdersOfAny(addrs ...netip.Addr) int {
+	n, _ := r.sampleHolders(addrs...)
+	return n
+}
+
+// s3ClockSlack widens each node's read bracket by the resolution of /proc/uptime (10 ms) on each side.
+const s3ClockSlack = 0.01
+
+// sampleHolders is holdersOfAny with a check that the sample is one instant. Each node brackets its read of the addresses
+// with /proc/uptime, which every Docker-in-Docker node reads from the same host kernel clock. Concurrent execs on a loaded
+// runner can start a second or more apart, longer than a handover (about 0.8 s), so a node read before it lets go and
+// another read after it takes over count two holders that never held at once. A sample with two or more holders whose
+// brackets do not all overlap is reported as skewed (conclusive false) and must not count as two holders.
+func (r *s3Rig) sampleHolders(addrs ...netip.Addr) (holders int, conclusive bool) {
 	r.t.Helper()
 	nodes := r.sw.Nodes()
-	got := make([]bool, len(nodes))
+	type read struct {
+		held       bool
+		start, end float64
+	}
+	got := make([]read, len(nodes))
 	var wg sync.WaitGroup
 	for i, n := range nodes {
 		wg.Add(1)
@@ -44,25 +61,44 @@ func (r *s3Rig) holdersOfAny(addrs ...netip.Addr) int {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			out, err := n.Exec(ctx, "ip", "-4", "-o", "addr", "show")
+			out, err := n.Exec(ctx, "sh", "-c", "cat /proc/uptime; ip -4 -o addr show; cat /proc/uptime")
 			if err != nil {
 				return
 			}
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			got[i].start, got[i].end = uptimeOf(lines[0]), uptimeOf(lines[len(lines)-1])
 			for _, a := range addrs {
 				if strings.Contains(out, "inet "+a.String()+"/") {
-					got[i] = true
+					got[i].held = true
 				}
 			}
 		}()
 	}
 	wg.Wait()
-	count := 0
+	latestStart, earliestEnd := 0.0, 0.0
 	for _, g := range got {
-		if g {
-			count++
+		if !g.held {
+			continue
 		}
+		if holders == 0 || g.start > latestStart {
+			latestStart = g.start
+		}
+		if holders == 0 || g.end < earliestEnd {
+			earliestEnd = g.end
+		}
+		holders++
 	}
-	return count
+	return holders, holders < 2 || latestStart-s3ClockSlack <= earliestEnd+s3ClockSlack
+}
+
+// uptimeOf reads the first field of a /proc/uptime line, or 0 when the line is not one.
+func uptimeOf(line string) float64 {
+	f, _, _ := strings.Cut(line, " ")
+	v, err := strconv.ParseFloat(f, 64)
+	if err != nil {
+		return 0
+	}
+	return v
 }
 
 // s3Watch folds a series of samples of the segment into the two numbers the update decision needs: the most nodes that
@@ -74,6 +110,8 @@ type s3Watch struct {
 	gap        time.Duration
 	lastHeld   time.Time
 	sawZero    bool
+	// skewed counts the samples dropped because their reads of two or more holders were not one instant.
+	skewed int
 }
 
 func (w *s3Watch) add(now time.Time, holders int) {
@@ -123,7 +161,11 @@ func (r *s3Rig) rollUpdate(delay time.Duration, addrs []netip.Addr, mutate func(
 	var w s3Watch
 	stable := 0
 	dockertest.Wait(r.t, s3UpdateBound, "the update to complete with exactly one holder", func() (bool, string) {
-		holders := r.holdersOfAny(addrs...)
+		holders, conclusive := r.sampleHolders(addrs...)
+		if !conclusive {
+			w.skewed++
+			return false, fmt.Sprintf("a skewed sample of %d holders", holders)
+		}
 		now := time.Now()
 		w.add(now, holders)
 		ictx, icancel := context.WithTimeout(context.Background(), time.Minute)
@@ -172,7 +214,7 @@ func TestS3RollingUpdate(t *testing.T) {
 
 			report := func(change string, w s3Watch) {
 				gap := w.gap.Seconds()
-				t.Logf("S3 update-delay: engine=%s delay=%s change=%s max-holders=%d gap=%.1f", r.sw.Engine, delay, change, w.maxHolders, gap)
+				t.Logf("S3 update-delay: engine=%s delay=%s change=%s max-holders=%d gap=%.1f skewed=%d", r.sw.Engine, delay, change, w.maxHolders, gap, w.skewed)
 				if delay > 0 && change != "env" {
 					t.Logf("S3 change-%s: engine=%s max-holders=%d gap=%.1f", change, r.sw.Engine, w.maxHolders, gap)
 				}
