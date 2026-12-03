@@ -246,9 +246,9 @@ func vhNames(ns []*dockertest.Node) string {
 
 // waitOneHolder waits until exactly one node other than not holds addr (every node when not is nil) and returns it with the
 // seconds this call waited. A killed holder's node is passed as not: it keeps the address until its replacement starts, which
-// is a separate observation, and the first sole holder is returned as soon as it is seen. With not nil the holder must be the
-// same single node for vhSteady, so the flap of a start-up election is not taken for its outcome; the seconds are then
-// measured to the moment that node first held the address alone.
+// is a separate observation, and the first sole holder is returned as soon as it is seen. When not is nil (a start-up election)
+// the holder must be the same single node for vhSteady, so the flap of the election is not taken for its outcome; the seconds
+// are then measured to the moment that node first held the address alone.
 func (r *vipHelperRig) waitOneHolder(addr netip.Addr, bound time.Duration, not *dockertest.Node) (*dockertest.Node, float64) {
 	r.t.Helper()
 	start := time.Now()
