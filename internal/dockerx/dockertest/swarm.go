@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -227,17 +228,20 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// dindStartAttempts is how many times a dind container that exited while starting is started again, counting the first.
+const dindStartAttempts = 3
+
 // startNode starts one dind container with a fixed address and waits for its
 // daemon. Registering the cleanup here lets concurrent starts clean up after
 // each other. ghcr.io resolves to the node itself, so a swarm service that
 // names the release image fails to resolve its digest at once instead of
 // reaching out to a registry: the harness loads the image the tests run. A
 // daemonConfig that is not empty is the daemon's daemon.json; the image's
-// entrypoint hands the flag naming it to dockerd.
+// entrypoint hands the flag naming it to dockerd. A container that exits while
+// it starts (dockerd's "timeout waiting for containerd to start" on a loaded
+// host) is replaced, up to twice.
 func startNode(t testing.TB, engine string, plan *netPlan, ip netip.Addr, hostname string, manager bool, daemonConfig string) (*Node, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
 	var daemonArgs []string
 	var files []testcontainers.ContainerFile
 	if daemonConfig != "" {
@@ -245,39 +249,80 @@ func startNode(t testing.TB, engine string, plan *netPlan, ip netip.Addr, hostna
 		daemonArgs = []string{"--config-file=" + path}
 		files = []testcontainers.ContainerFile{{Reader: strings.NewReader(daemonConfig), ContainerFilePath: path, FileMode: 0o644}}
 	}
-	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "docker:" + engine + "-dind",
-			ExposedPorts: []string{dindPort},
-			Env:          map[string]string{"DOCKER_TLS_CERTDIR": ""},
-			Cmd:          daemonArgs,
-			Files:        files,
-			Networks:     []string{plan.name},
-			ConfigModifier: func(c *container.Config) {
-				c.Hostname = hostname
+	req := func() testcontainers.GenericContainerRequest {
+		return testcontainers.GenericContainerRequest{
+			ContainerRequest: testcontainers.ContainerRequest{
+				Image:        "docker:" + engine + "-dind",
+				ExposedPorts: []string{dindPort},
+				Env:          map[string]string{"DOCKER_TLS_CERTDIR": ""},
+				Cmd:          daemonArgs,
+				Files:        files,
+				Networks:     []string{plan.name},
+				ConfigModifier: func(c *container.Config) {
+					c.Hostname = hostname
+				},
+				HostConfigModifier: func(hc *container.HostConfig) {
+					hc.Privileged = true
+					hc.ExtraHosts = append(hc.ExtraHosts, "ghcr.io:127.0.0.1")
+				},
+				EndpointSettingsModifier: func(m map[string]*network.EndpointSettings) {
+					if es := m[plan.name]; es != nil {
+						es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
+					}
+				},
+				WaitingFor: wait.ForHTTP("/_ping").WithPort(dindPort).WithStartupTimeout(2 * time.Minute),
 			},
-			HostConfigModifier: func(hc *container.HostConfig) {
-				hc.Privileged = true
-				hc.ExtraHosts = append(hc.ExtraHosts, "ghcr.io:127.0.0.1")
-			},
-			EndpointSettingsModifier: func(m map[string]*network.EndpointSettings) {
-				if es := m[plan.name]; es != nil {
-					es.IPAMConfig = &network.EndpointIPAMConfig{IPv4Address: ip}
-				}
-			},
-			WaitingFor: wait.ForHTTP("/_ping").WithPort(dindPort).WithStartupTimeout(2 * time.Minute),
-		},
-		Started: true,
-	})
-	testcontainers.CleanupContainer(t, ctr)
-	if err != nil {
-		return nil, fmt.Errorf("start docker:%s-dind %s: %w", engine, hostname, err)
+			Started: true,
+		}
 	}
-	host, err := ctr.PortEndpoint(ctx, dindPort, "tcp")
-	if err != nil {
-		return nil, fmt.Errorf("find the dind port of %s: %w", hostname, err)
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		ctr, err := testcontainers.GenericContainer(ctx, req())
+		testcontainers.CleanupContainer(t, ctr)
+		if err != nil {
+			cancel()
+			if attempt < dindStartAttempts && exitedWhileStarting(t, ctr, engine, hostname, ip, attempt, err) {
+				continue
+			}
+			return nil, fmt.Errorf("start docker:%s-dind %s (attempt %d of %d): %w", engine, hostname, attempt, dindStartAttempts, err)
+		}
+		host, err := ctr.PortEndpoint(ctx, dindPort, "tcp")
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("find the dind port of %s: %w", hostname, err)
+		}
+		return &Node{Hostname: hostname, IP: ip.String(), Gateway: plan.gateway.String(), Manager: manager, ctr: ctr, host: host}, nil
 	}
-	return &Node{Hostname: hostname, IP: ip.String(), Gateway: plan.gateway.String(), Manager: manager, ctr: ctr, host: host}, nil
+}
+
+// exitedWhileStarting reports whether a dind container whose start failed has exited, and if so logs why and
+// removes it, because the next attempt reuses its fixed address. A container that is still running when the wait
+// gave up, or none at all, is not replaced: that is a failure of something else.
+func exitedWhileStarting(t testing.TB, ctr testcontainers.Container, engine, hostname string, ip netip.Addr, attempt int, startErr error) bool {
+	t.Helper()
+	if ctr == nil || reflect.ValueOf(ctr).IsNil() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st, err := ctr.State(ctx)
+	if err != nil || st == nil || st.Running {
+		return false
+	}
+	tail := "(no log)"
+	if rd, lerr := ctr.Logs(ctx); lerr == nil {
+		out, _ := io.ReadAll(rd)
+		_ = rd.Close()
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		tail = strings.Join(lines[max(0, len(lines)-5):], "\n")
+	}
+	t.Logf("dockertest: docker:%s-dind %s (%s) exited while starting, attempt %d of %d, exit code %d: %v\n%s",
+		engine, hostname, ip, attempt, dindStartAttempts, st.ExitCode, startErr, tail)
+	if terr := testcontainers.TerminateContainer(ctr); terr != nil {
+		t.Logf("dockertest: remove the exited %s: %v", hostname, terr)
+		return false
+	}
+	return true
 }
 
 // Host is the node's engine address on this machine, such as

@@ -38,6 +38,10 @@ import (
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
+// realEngineDeployBound is how long these tests wait for a deploy job. It is above the 3-minute ConvergeTimeout they
+// set, because a real engine pulls and recreates around the converge. A failure deadline, never a pause.
+const realEngineDeployBound = 5 * time.Minute
+
 // TestStandaloneDeployOnARealEngine reviews and deploys a stack on a real engine through the Compose SDK, the
 // way the server does for its own host (plan 07-20, STK-02, STK-06, STK-09): the environment is a local
 // socket (a proxy to a docker:<N>-dind container), the image is in a registry of the node's own, and the SDK
@@ -98,7 +102,7 @@ func TestStandaloneDeployOnARealEngine(t *testing.T) {
 		revision++
 		in := standaloneInput(name, compose)
 		in.Pins, in.RevisionID, in.Reviewed = pins, "rev-"+strconv.Itoa(revision), reviewed
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {
@@ -397,7 +401,7 @@ func TestRecordComposeRequests(t *testing.T) {
 		in := standaloneInput(name, compose)
 		in.Copy = files(compose)
 		in.Pins, in.RevisionID = pins, "rev-"+strconv.Itoa(revision)
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {
@@ -661,7 +665,7 @@ volumes:
 	}
 	in := standaloneInput(name, compose)
 	in.Pins, in.RevisionID, in.Reviewed = pins, "rev-1", rv.Pins
-	res, job := rig.deployStandalone(t, in)
+	res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 	if !res.OK() {
 		var words []string
 		for _, it := range job.Items {
@@ -736,7 +740,7 @@ func TestLocalOnlyImagePinsToItsID(t *testing.T) {
 
 	in := standaloneInput(name, compose)
 	in.Pins, in.RevisionID, in.Reviewed = pins, "rev-1", rv.Pins
-	res, job := rig.deployStandalone(t, in)
+	res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 	if !res.OK() {
 		t.Fatalf("deploy: %+v items %v", res, itemStates(job))
 	}
@@ -791,7 +795,7 @@ func TestStandaloneStopStartKeepsSecrets(t *testing.T) {
 	in := standaloneInput(name, compose)
 	in.Copy = copy
 	in.Pins, in.RevisionID = &memPins{}, "rev-1"
-	res, job := rig.deployStandalone(t, in)
+	res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 	if !res.OK() {
 		t.Fatalf("deploy: %+v items %v", res, itemStates(job))
 	}
@@ -904,7 +908,7 @@ func TestVolumeConfigEditKeepsTheVolume(t *testing.T) {
 		revision++
 		in := standaloneInput(name, text)
 		in.Pins, in.RevisionID = pins, "rev-"+strconv.Itoa(revision)
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			t.Fatalf("deploy %d: %+v items %v", revision, res, itemStates(job))
 		}
@@ -1040,7 +1044,7 @@ func TestStandaloneRollbackOnARealEngine(t *testing.T) {
 	deploy := func(rev string, in stackops.StandaloneDeployInput) stackops.DeployResult {
 		t.Helper()
 		in.Pins, in.RevisionID = pins, rev
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {
@@ -1189,7 +1193,7 @@ func TestSmallSubnetHashStableOnARealEngine(t *testing.T) {
 			}
 			in.Rollback, in.Reviewed, in.RestoredSubnets = true, pins, got.Subnets
 		}
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {
