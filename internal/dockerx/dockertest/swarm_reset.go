@@ -86,10 +86,12 @@ func (s *Swarm) Reset(ctx context.Context, b SwarmBaseline) error {
 			`ids=$(docker volume ls -q); [ -z "$ids" ] || docker volume rm -f $ids >/dev/null`,
 			`docker network prune -f >/dev/null`,
 			`rm -rf ` + registryDir + ` /root/.docker/config.json`,
-			// Images go in passes until a pass has nothing left to remove or removes nothing: a child image is removed
-			// in one pass and its parent in the next, and on Engine 24's classic store a parent can sort first. An
-			// image that cannot go does not fail the line; verify reports what is left against the baseline.
-			`keep="` + keep + `"; while :; do left=0; gone=0; for id in $(docker image ls -q --no-trunc | sort -u); do case " $keep " in *" $id "*) ;; *) left=1; if docker rmi -f "$id" >/dev/null 2>&1; then gone=1; fi;; esac; done; if [ $left = 0 ] || [ $gone = 0 ]; then break; fi; done`,
+			// Images go in passes until a pass has nothing left to remove or removes nothing, or at most ten: a child
+			// image is removed in one pass and its parent in the next, and on Engine 24's classic store a parent can
+			// sort first. The bound keeps a loop from running on in the node past the context when an rmi succeeds
+			// without the ID leaving the list. An image that cannot go does not fail the line; verify reports what is
+			// left against the baseline.
+			`keep="` + keep + `"; pass=0; while [ $pass -lt 10 ]; do pass=$((pass+1)); left=0; gone=0; for id in $(docker image ls -q --no-trunc | sort -u); do case " $keep " in *" $id "*) ;; *) left=1; if docker rmi -f "$id" >/dev/null 2>&1; then gone=1; fi;; esac; done; if [ $left = 0 ] || [ $gone = 0 ]; then break; fi; done`,
 		} {
 			if out, err := n.Sh(ctx, line); err != nil {
 				return fmt.Errorf("on %s: %s: %w\n%s", n.Hostname, line, err, out)

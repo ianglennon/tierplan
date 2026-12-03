@@ -295,9 +295,10 @@ func startNode(t testing.TB, engine string, plan *netPlan, ip netip.Addr, hostna
 	}
 }
 
-// exitedWhileStarting reports whether a dind container whose start failed has exited, and if so logs why and
-// removes it, because the next attempt reuses its fixed address. A container that is still running when the wait
-// gave up, or none at all, is not replaced: that is a failure of something else.
+// exitedWhileStarting reports whether a dind container whose start failed has exited (it ran and died), and if so
+// logs why and removes it, because the next attempt reuses its fixed address. A container that is still running
+// when the wait gave up, one that never started (created, paused, restarting, dead), or none at all, is not
+// replaced: that is a failure of something else, and retrying it only delays the failure.
 func exitedWhileStarting(t testing.TB, ctr testcontainers.Container, engine, hostname string, ip netip.Addr, attempt int, startErr error) bool {
 	t.Helper()
 	if ctr == nil || reflect.ValueOf(ctr).IsNil() {
@@ -306,7 +307,7 @@ func exitedWhileStarting(t testing.TB, ctr testcontainers.Container, engine, hos
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st, err := ctr.State(ctx)
-	if err != nil || st == nil || st.Running {
+	if err != nil || st == nil || st.Status != "exited" {
 		return false
 	}
 	tail := "(no log)"
