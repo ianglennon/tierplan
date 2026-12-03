@@ -52,6 +52,10 @@ const (
 	// once every task runs (about 5.5 s measured by S3).
 	vhSettle      = 3 * time.Minute
 	vhFirstHolder = 60 * time.Second
+	// vhSteady is how long one node must hold the address alone before it counts as the holder (when no node is
+	// excluded). That is three advert intervals (advert_int 1 in ingress/internal/vip/render.go) plus the skew, which is
+	// keepalived's master-down interval, so a start-up election flap is not taken for the outcome.
+	vhSteady = 4 * time.Second
 	// vhLogBound bounds the wait for a line a helper writes soon after what caused it.
 	vhLogBound = 60 * time.Second
 )
@@ -242,11 +246,17 @@ func vhNames(ns []*dockertest.Node) string {
 
 // waitOneHolder waits until exactly one node other than not holds addr (every node when not is nil) and returns it with the
 // seconds this call waited. A killed holder's node is passed as not: it keeps the address until its replacement starts, which
-// is a separate observation.
+// is a separate observation, and the first sole holder is returned as soon as it is seen. With not nil the holder must be the
+// same single node for vhSteady, so the flap of a start-up election is not taken for its outcome; the seconds are then
+// measured to the moment that node first held the address alone.
 func (r *vipHelperRig) waitOneHolder(addr netip.Addr, bound time.Duration, not *dockertest.Node) (*dockertest.Node, float64) {
 	r.t.Helper()
 	start := time.Now()
-	var holder *dockertest.Node
+	var (
+		holder *dockertest.Node
+		since  time.Time
+		solo   *dockertest.Node
+	)
 	dockertest.Wait(r.t, bound, "exactly one node to hold "+addr.String(), func() (bool, string) {
 		var got []*dockertest.Node
 		for _, h := range r.holders(addr) {
@@ -254,13 +264,25 @@ func (r *vipHelperRig) waitOneHolder(addr netip.Addr, bound time.Duration, not *
 				got = append(got, h)
 			}
 		}
-		if len(got) == 1 {
-			holder = got[0]
+		if len(got) != 1 {
+			solo = nil
+			return false, "holders " + vhNames(got)
+		}
+		if not != nil {
+			holder, since = got[0], time.Now()
 			return true, ""
 		}
-		return false, "holders " + vhNames(got)
+		if got[0] != solo {
+			solo, since = got[0], time.Now()
+		}
+		held := time.Since(since) // wall-clock: a steadiness window on keepalived's own advert clock, inside a generous bound, that a correct run always passes
+		if held < vhSteady {
+			return false, got[0].Hostname + " has held " + addr.String() + " alone for " + held.Round(time.Millisecond).String()
+		}
+		holder = solo
+		return true, ""
 	})
-	return holder, time.Since(start).Seconds() // wall-clock: a measurement printed for people, nothing is asserted on it
+	return holder, since.Sub(start).Seconds()
 }
 
 // containers is the IDs of the node's containers of the service, newest first. With running true only a running one counts.
@@ -357,7 +379,7 @@ func vhLastState(events []ingressbundle.VIPEvent) string {
 func (r *vipHelperRig) dump() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	out, err := r.sw.Managers[0].Exec(ctx, "docker", "service", "ps", "--no-trunc", "--format", "{{.Name}} {{.Node}} {{.DesiredState}} {{.CurrentState}} {{.Error}}")
+	out, err := r.sw.Managers[0].Sh(ctx, "docker service ps --no-trunc --format '{{.Name}} {{.Node}} {{.DesiredState}} {{.CurrentState}} {{.Error}}' $(docker service ls -q)")
 	r.t.Logf("tasks (err %v):\n%s", err, out)
 	for _, n := range r.sw.Nodes() {
 		out, err := n.Sh(ctx, "ip -4 -o addr; for c in $(docker ps -aq --filter label=com.docker.swarm.service.name="+ingress.ServiceNameKeepalived+"); do echo \"== container $c\"; docker logs --tail 30 $c 2>&1; done")

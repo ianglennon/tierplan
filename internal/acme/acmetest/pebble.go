@@ -31,7 +31,7 @@ import (
 )
 
 // PebbleImage is the Pebble release the integration suite runs against. The tag has no leading "v".
-const PebbleImage = "ghcr.io/letsencrypt/pebble:2.10.1"
+const PebbleImage = "ghcr.io/letsencrypt/pebble:2.10.3"
 
 const (
 	pebbleACMEPort       = "14000/tcp"

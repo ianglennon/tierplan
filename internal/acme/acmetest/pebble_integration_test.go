@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -157,9 +158,9 @@ func (p *pebbleServer) runHistory(t *testing.T) string {
 	return out
 }
 
-// presented is the certificate the server presents to a new handshake for publicName, verified against
-// Pebble's roots.
-func (p *pebbleServer) presented(t *testing.T) *x509.Certificate {
+// handshake makes one handshake with the server as publicName and returns the leaf it presented,
+// verified against Pebble's roots, or why it could not. It never fails the test.
+func (p *pebbleServer) handshake(t *testing.T) (*x509.Certificate, error) {
 	t.Helper()
 	pool := x509.NewCertPool()
 	for _, c := range p.roots {
@@ -167,27 +168,56 @@ func (p *pebbleServer) presented(t *testing.T) *x509.Certificate {
 	}
 	u, err := url.Parse(p.s.URL)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	d := tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool, ServerName: publicName}}
 	conn, err := d.DialContext(testsupport.Context(t), "tcp", net.JoinHostPort("127.0.0.1", u.Port()))
 	if err != nil {
-		t.Fatalf("handshake with the server as %s, verified against Pebble's root: %v", publicName, err)
+		return nil, fmt.Errorf("handshake with the server as %s, verified against Pebble's root: %w", publicName, err)
 	}
 	defer func() { _ = conn.Close() }()
 	tc, ok := conn.(*tls.Conn)
 	if !ok {
-		t.Fatalf("the connection is a %T, not a TLS connection", conn)
+		return nil, fmt.Errorf("the connection is a %T, not a TLS connection", conn)
 	}
 	chains := tc.ConnectionState().VerifiedChains
 	if len(chains) == 0 {
-		t.Fatal("the presented certificate has no verified chain")
+		return nil, errors.New("the presented certificate has no verified chain")
 	}
 	leaf := chains[0][0]
 	if err := leaf.VerifyHostname(publicName); err != nil {
-		t.Fatalf("the presented certificate is not for %s: %v", publicName, err)
+		return nil, fmt.Errorf("the presented certificate is not for %s: %w", publicName, err)
 	}
+	return leaf, nil
+}
+
+// presentedOtherThan is the certificate the server presents to a new handshake for publicName, verified
+// against Pebble's roots. The run reads as succeeded just before the installer serves the new
+// certificate, so it polls until the handshake verifies and, when prev is not nil, until the leaf's
+// serial differs from prev's.
+func (p *pebbleServer) presentedOtherThan(t *testing.T, prev *x509.Certificate) *x509.Certificate {
+	t.Helper()
+	var leaf *x509.Certificate
+	// testsupport: external, the server installs the new certificate just after the run reads as succeeded.
+	testsupport.Poll(t, testsupport.Deadline, "the server to present a certificate that verifies", func() (bool, string) {
+		got, err := p.handshake(t)
+		if err != nil {
+			return false, err.Error()
+		}
+		if prev != nil && got.SerialNumber.Cmp(prev.SerialNumber) == 0 {
+			return false, "still serial " + got.SerialNumber.String()
+		}
+		leaf = got
+		return true, ""
+	})
 	return leaf
+}
+
+// presented is the certificate the server presents to a new handshake for publicName, verified against
+// Pebble's roots.
+func (p *pebbleServer) presented(t *testing.T) *x509.Certificate {
+	t.Helper()
+	return p.presentedOtherThan(t, nil)
 }
 
 // issue registers, orders and waits until the certificate is the one served. It returns that
@@ -334,7 +364,7 @@ func TestPebbleRenewNowReplaces(t *testing.T) {
 	}
 	p.awaitRun(t, start.JobID)
 
-	second := p.presented(t)
+	second := p.presentedOtherThan(t, first)
 	if second.SerialNumber.Cmp(first.SerialNumber) == 0 {
 		t.Errorf("the served certificate still has serial %s after Renew now", first.SerialNumber)
 	}

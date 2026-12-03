@@ -447,7 +447,10 @@ func (e *hostEnv) disable() jobs.Job {
 func (e *hostEnv) waitJob(id string) jobs.Job {
 	t := e.t
 	t.Helper()
-	job, err := e.jobs.Wait(testsupport.Context(t), id)
+	// wall-clock: a failure deadline for a job whose own steps wait minutes; the hub's signal returns it the moment the job ends
+	ctx, cancel := context.WithTimeout(context.Background(), jobBound)
+	defer cancel()
+	job, err := e.jobs.Wait(ctx, id)
 	if err != nil {
 		t.Fatalf("waiting for job %s: %v", id, err)
 	}
