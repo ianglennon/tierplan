@@ -130,12 +130,16 @@ func (d Deps) ensureNetworks(ctx context.Context, envID string, stack Stack, pla
 // create is sent once, as dockerx never retries one (P2 D-42). The exception is a create the manager
 // answered with its own gRPC timeout (DeadlineExceeded or Unavailable) while the deploy's context is live:
 // a loaded manager can commit the network and then time out, so the answer says nothing about whether it
-// happened. The stack's networks are then read on the same manager, which d.write reaches through
-// WriteOnManager as it did the create, so a follower whose store lags cannot hide the network. Exactly one
-// swarm network with the name that carries the stack's namespace and its tierplan.stack.id is taken as
-// created, and read back until allocated like a fresh one. The adopted-by-name rule is not used, because
-// swarm network names are not unique. With none the create is sent once more and that answer is final. With
-// two or more nothing is chosen and nothing is added: the first answer stands.
+// happened. The stack's networks are then read through whichever manager the environment writes through now
+// (d.write resolves it afresh, so it need not be the manager that timed out; the swarm's control API serves
+// the read from the leader's store). Exactly one swarm network with the name that carries the stack's
+// namespace and its tierplan.stack.id is taken as created, and read back until allocated like a fresh one.
+// The adopted-by-name rule is not used, because swarm network names are not unique. With none the create is
+// sent once more. A manager's proposal can still commit after the read, so if that second answer is a name
+// conflict or another manager timeout the network is read once more with the same match, and a single
+// owned network then counts as created; otherwise the second answer is final. With two or more nothing is
+// chosen and nothing is added: the first answer stands. A cancel seen after the read-back sends nothing
+// more.
 func (d Deps) createStackNetwork(ctx context.Context, envID string, own Ownership, spec dockerx.NetworkCreateSpec) error {
 	send := func() error {
 		return d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
@@ -143,34 +147,52 @@ func (d Deps) createStackNetwork(ctx context.Context, envID string, own Ownershi
 			return e
 		})
 	}
+	// owned reads the stack's networks of that name that this stack owns exactly.
+	owned := func() ([]dockerx.NetworkRow, error) {
+		var found []dockerx.NetworkRow
+		err := d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
+			rows, e := c.NetworksWithLabel(wctx, own.labelKey(), own.Name)
+			if e != nil {
+				return e
+			}
+			found = found[:0]
+			for _, row := range rows {
+				if row.Name == spec.Name && row.Scope == dockerx.ScopeSwarm && own.ownsExactly(row.Labels[own.labelKey()], row.Labels) {
+					found = append(found, row)
+				}
+			}
+			return nil
+		})
+		return found, err
+	}
+	await := func(id string) error {
+		return d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
+			return c.AwaitNetworkAllocated(wctx, id, spec, d.AllocationWait)
+		})
+	}
 	err := send()
 	if !isManagerTimeout(err) || ctx.Err() != nil {
 		return err
 	}
 	d.log().Warn("a swarm manager timed out creating a stack network; reading it back", "environment", envID, "stack", own.Name, "network", spec.Name, "error", err)
-	var found []dockerx.NetworkRow
-	rerr := d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
-		rows, e := c.NetworksWithLabel(wctx, own.labelKey(), own.Name)
-		if e != nil {
-			return e
-		}
-		found = found[:0]
-		for _, row := range rows {
-			if row.Name == spec.Name && row.Scope == dockerx.ScopeSwarm && own.ownsExactly(row.Labels[own.labelKey()], row.Labels) {
-				found = append(found, row)
-			}
-		}
-		return nil
-	})
+	found, rerr := owned()
 	switch {
 	case rerr != nil:
 		return err
 	case len(found) == 1:
-		return d.write(ctx, envID, func(wctx context.Context, c *dockerx.Client) error {
-			return c.AwaitNetworkAllocated(wctx, found[0].ID, spec, d.AllocationWait)
-		})
+		return await(found[0].ID)
 	case len(found) == 0:
-		return send()
+		// The read-back runs on a context a cancel cannot reach, so a cancel that came during it is seen here.
+		if ctx.Err() != nil {
+			return err
+		}
+		serr := send()
+		if serr != nil && (isConflict(serr) || isManagerTimeout(serr)) && ctx.Err() == nil {
+			if again, aerr := owned(); aerr == nil && len(again) == 1 {
+				return await(again[0].ID)
+			}
+		}
+		return serr
 	default:
 		return err
 	}

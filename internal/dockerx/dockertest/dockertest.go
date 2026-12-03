@@ -75,8 +75,11 @@ type FakeCreateFailure struct {
 	Message string
 	// Applied makes the network anyway, as a manager that committed the create and then timed out does.
 	Applied bool
+	// AppliedLate makes the network after the next network list the daemon answers, as a manager whose raft proposal
+	// commits after the client's read-back. Until then the network is not listed.
+	AppliedLate bool
 	// Labels, when set, are the labels the applied network carries instead of the request's, standing in for another
-	// owner's network of the same name.
+	// owner's network of the same name. A later create of that name is the 409 a real engine gives.
 	Labels map[string]string
 }
 
@@ -289,6 +292,10 @@ type FakeConfig struct {
 	// test uses it to do something at an exact point of a deploy, like cancelling it while its first
 	// service is being written. It must not call the daemon's own client.
 	OnWrite func(write string)
+	// OnNetworkList, when set, is called when a network list arrives, before the daemon answers it, from the goroutine
+	// that serves the request. A test uses it to act while a deploy reads its networks back. It must not call the
+	// daemon's own client.
+	OnNetworkList func()
 	// ServiceLogs are the lines the tasks of each service wrote, by service ID, which
 	// /services/{id}/logs and /tasks/{id}/logs answer (fake_servicelogs.go).
 	ServiceLogs map[string][]FakeServiceLogLine
@@ -689,9 +696,8 @@ type Fake struct {
 	netUnalloc map[string]int
 	// netCreateFails is, by network name, how many of FakeConfig.NetworkCreateFailures were used (fake_networks.go).
 	netCreateFails map[string]int
-	// netOtherOwner are the IDs of networks made with FakeCreateFailure.Labels. Swarm network names are not unique, so
-	// such a network does not make a later create of its name a conflict.
-	netOtherOwner map[string]bool
+	// netLate are the networks of FakeCreateFailure.AppliedLate, made after the next network list (fake_networks.go).
+	netLate []FakeNetwork
 	// netConnects and netDisconnects are the bodies of the connects and disconnects the
 	// fake accepted, and epChanges the attachments they left, by container ID and
 	// network name: a nil endpoint is a disconnect (fake_networks.go).
@@ -1117,7 +1123,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	case "/volumes":
 		writeJSON(w, http.StatusOK, cfg.volumeList())
 	case "/networks":
+		if cfg.OnNetworkList != nil {
+			cfg.OnNetworkList()
+		}
 		writeJSON(w, http.StatusOK, filterNetworksByLabel(cfg.networkList(), r.URL.Query().Get("filters")))
+		f.commitLateNetworks()
 	case "/nodes", "/services", "/tasks", "/swarm":
 		f.serveCluster(w, r, p, cfg)
 	default:

@@ -5,6 +5,8 @@ package stackops_test
 
 import (
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -92,6 +94,9 @@ func TestDeploySwarmNetworkTimedOutTwiceFails(t *testing.T) {
 
 func TestDeploySwarmNetworkOfAnotherStackIDIsNotTakenAsOwn(t *testing.T) {
 	t.Parallel()
+	// The network that appears under the name is another stack's: same namespace, another tierplan.stack.id. A real
+	// engine refuses a second create of the name with a 409, and the read-backs do not take the foreign network as this
+	// stack's.
 	f := managerTimeout
 	f.Applied = true
 	f.Labels = map[string]string{"com.docker.stack.namespace": "tracer", "tierplan.stack.id": "stack-other"}
@@ -99,13 +104,77 @@ func TestDeploySwarmNetworkOfAnotherStackIDIsNotTakenAsOwn(t *testing.T) {
 		c.NetworkCreateFailures = map[string][]dockertest.FakeCreateFailure{"tracer_default": {f}}
 	})
 	_, in := starterPlan(t, "tracer")
+	res, _ := rig.deploy(t, in)
+
+	if res.OK() || res.Code != stackops.CodeNetworkConflict {
+		t.Fatalf("result = %+v, want a failure with code %s: the network of another stack ID is not this stack's", res, stackops.CodeNetworkConflict)
+	}
+	if n := countWrites(rig.fake.Writes(), "POST /networks/create"); n != 2 {
+		t.Errorf("network creates = %d (%v), want 2: the foreign network was not taken as created", n, rig.fake.Writes())
+	}
+	if n := countWrites(rig.fake.Writes(), "POST /services/create"); n != 0 {
+		t.Errorf("service creates = %d, want none", n)
+	}
+}
+
+func TestDeploySwarmNetworkCommittedAfterTheReadBackIsTakenAsCreated(t *testing.T) {
+	t.Parallel()
+	// The manager's proposal commits after the read-back found nothing, so the second create meets the stack's own network
+	// and gets the 409. That is read back again and taken as created, not reported as a conflict.
+	f := managerTimeout
+	f.AppliedLate = true
+	rig := newSwarmRig(t, func(c *dockertest.FakeConfig) {
+		c.NetworkCreateFailures = map[string][]dockertest.FakeCreateFailure{"tracer_default": {f}}
+	})
+	_, in := starterPlan(t, "tracer")
 	res, job := rig.deploy(t, in)
 
 	if !res.OK() {
-		t.Fatalf("result = %+v %v, want the deploy to succeed with its own network", res, itemStates(job))
+		t.Fatalf("result = %+v %v, want the deploy to succeed: the network is the stack's own", res, itemStates(job))
 	}
 	if n := countWrites(rig.fake.Writes(), "POST /networks/create"); n != 2 {
-		t.Errorf("network creates = %d (%v), want 2: a network of another stack ID is not this stack's", n, rig.fake.Writes())
+		t.Errorf("network creates = %d (%v), want 2", n, rig.fake.Writes())
+	}
+	if n := countWrites(rig.fake.Writes(), "POST /services/create"); n != 1 {
+		t.Errorf("service creates = %d, want 1", n)
+	}
+	if n := rig.stackNetworks(t, "tracer"); !slices.Equal(n, []string{"tracer_default"}) {
+		t.Errorf("networks = %v, want exactly one tracer_default", n)
+	}
+}
+
+func TestDeploySwarmNetworkCancelDuringTheReadBackSendsNoSecondCreate(t *testing.T) {
+	t.Parallel()
+	// The cancel arrives while the read-back runs, which a cancel cannot interrupt. The read-back finds nothing, and no
+	// second create follows it.
+	co := newCancelOn("GET /networks")
+	var created atomic.Bool
+	rig := newSwarmRig(t, func(c *dockertest.FakeConfig) {
+		c.OnWrite = func(write string) {
+			if strings.HasPrefix(write, "POST /networks/create") {
+				created.Store(true)
+			}
+		}
+		c.OnNetworkList = func() {
+			if created.Load() {
+				co.hook("GET /networks")
+			}
+		}
+		c.NetworkCreateFailures = map[string][]dockertest.FakeCreateFailure{"tracer_default": {managerTimeout}}
+	})
+	_, in := starterPlan(t, "tracer")
+	d := rig.startDeploy(t, in)
+	co.arm(rig.hub, d.job.ID)
+	res, _ := d.finish(t)
+
+	if res.OK() {
+		t.Fatalf("result = %+v, want a failure", res)
+	}
+	if n := countWrites(rig.fake.Writes(), "POST /networks/create"); n != 1 {
+		t.Errorf("network creates = %d (%v), want 1: no second create after a cancel", n, rig.fake.Writes())
+	}
+	if n := countWrites(rig.fake.Writes(), "POST /services/create"); n != 0 {
+		t.Errorf("service creates = %d, want none", n)
 	}
 }
 

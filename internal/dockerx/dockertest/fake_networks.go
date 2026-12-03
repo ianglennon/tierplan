@@ -28,7 +28,8 @@ var _ = registerFakeHandler((*Fake).serveNetworkDisconnect)
 // the 409 a real one gives. The network joins the lists the daemon answers, with the
 // subnet of its IPAM configuration, and the body is kept for NetworkCreates. The write
 // is recorded whatever the answer. A create FakeConfig.NetworkCreateFailures names is
-// answered with that failure, and the network is made anyway when it says Applied.
+// answered with that failure, and the network is made anyway when it says Applied, or after the next network list
+// when it says AppliedLate.
 func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p string, cfg FakeConfig) bool {
 	if r.Method != http.MethodPost || p != "/networks/create" {
 		return false
@@ -55,11 +56,8 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 			}
 		}
 	}
-	f.mu.Lock()
-	otherOwner := maps.Clone(f.netOtherOwner)
-	f.mu.Unlock()
 	for _, n := range cfg.Networks {
-		if n.Name == req.Name && !otherOwner[n.ID] {
+		if n.Name == req.Name {
 			writeJSON(w, http.StatusConflict, map[string]string{"message": "network with name " + req.Name + " already exists"})
 			return true
 		}
@@ -74,7 +72,7 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 		f.netCreateFails[req.Name]++
 	}
 	f.mu.Unlock()
-	if failure != nil && !failure.Applied {
+	if failure != nil && !failure.Applied && !failure.AppliedLate {
 		writeJSON(w, failure.Status, map[string]string{"message": failure.Message})
 		return true
 	}
@@ -83,7 +81,7 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 		scope = "swarm"
 	}
 	f.mu.Lock()
-	seq := len(cfg.Networks) + len(f.netGone)
+	seq := len(cfg.Networks) + len(f.netGone) + len(f.netLate)
 	f.mu.Unlock()
 	fn := FakeNetwork{
 		ID: newFakeNetworkID(seq), Name: req.Name, Driver: req.Driver, Scope: scope, Created: time.Now().UTC(),
@@ -109,12 +107,10 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 		}
 	}
 	f.mu.Lock()
-	f.nets = append(f.nets, fn)
-	if failure != nil && failure.Labels != nil {
-		if f.netOtherOwner == nil {
-			f.netOtherOwner = map[string]bool{}
-		}
-		f.netOtherOwner[fn.ID] = true
+	if failure != nil && failure.AppliedLate {
+		f.netLate = append(f.netLate, fn)
+	} else {
+		f.nets = append(f.nets, fn)
 	}
 	f.netCreates = append(f.netCreates, req)
 	if unalloc != 0 {
@@ -130,6 +126,14 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 	}
 	writeJSON(w, http.StatusCreated, network.CreateResponse{ID: fn.ID})
 	return true
+}
+
+// commitLateNetworks makes the networks of FakeCreateFailure.AppliedLate, after a network list was answered.
+func (f *Fake) commitLateNetworks() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nets = append(f.nets, f.netLate...)
+	f.netLate = nil
 }
 
 // newFakeNetworkID is a 64 character hex ID like a daemon's, made from n. What tells one
