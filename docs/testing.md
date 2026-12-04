@@ -102,11 +102,12 @@ Do not lengthen the deadline, retry or skip the test instead. A longer budget on
 
 **The gate.** `scripts/boundedctx-check.sh` (part of `make lint`) reads every `_test.go` whose first `//go:build` line names `integration` or `swarm` without negating it; other files are not read. It uses Go's own scoping, so a `ctx` declared again inside a closure is a different variable. A variable is a bounded context when it is assigned from `testsupport.Context`, `context.WithTimeout`, `context.WithDeadline`, or a call of a variable assigned from `testsupport.Steps`. It is a finding when a slow-setup call ends after the declaration and the variable is used after that call ended. A context passed into the slow call itself is not reuse. A closure assigned to a local variable counts where it is called or passed, not where it is written, so `poll := func() { ... ctx ... }` followed by `dockertest.Wait(t, d, "...", poll)` after a load is a finding at the `Wait`.
 
-The slow-setup calls are matched by name (a selector's last name or a plain identifier), in five groups kept in `slowCalls` at the top of `scripts/boundedctx-check.go`:
+The slow-setup calls are matched by name (a selector's last name or a plain identifier), in six groups kept in `slowCalls` at the top of `scripts/boundedctx-check.go`:
 
 - `dockertest` loads, Docker-in-Docker starts, pushes, service creates and engine waits (`LoadImage`, `StartSwarm`, `StartHost`, `PushVariant`, `CreateLoggingService`, `WaitRunningTasks`, `Wait` with an argument, and the others listed there), plus `testsupport.Poll` and `WaitFor`.
 - `traefiktest` and `acmetest` container and image starts (`NewEnv`, `StartTraefik`, `StartPebble` and the others listed there).
 - The `ingressdeploy` harness's job waits and the helpers that run a deployer or stack job and wait for it (`waitJob`, `runDeploy`, `enable`, `disable`, `enableVIP`, `disableVIP`, `deployStack`, `redeploy`, `rollback`, `remove`, `lifecycle`). These wait up to `jobBound` (8 minutes), so a context made before one has no budget left after it.
+- The `stackops` real-engine deploy helpers `deployStandalone` and `deployStandaloneWithin`, which wait for a deploy job for up to `realEngineDeployBound` (5 minutes).
 - Engine API client methods that create, pull, load, push or build: `ServiceCreate`, `ImagePull`, `ImageLoad`, `ImagePush`, `ImageBuild`, `SwarmInit`, `SwarmJoin`.
 - Shell-driven setup: a call named `sh` or `Sh` whose command is a string literal, or a `+` concatenation that starts with one, beginning with `docker service create`, `docker pull`, `docker image pull`, `docker load`, `docker image load`, `docker push`, `docker image push`, `docker build`, `docker swarm init` or `docker swarm join` (the list `slowShell`).
 

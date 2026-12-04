@@ -96,6 +96,9 @@ var slowCalls = map[string]bool{
 	"rollback":    true,
 	"remove":      true,
 	"lifecycle":   true,
+	// internal/stackops tests: a deploy job run on a real engine and waited for.
+	"deployStandalone":       true,
+	"deployStandaloneWithin": true,
 	// Engine API client methods.
 	"ServiceCreate": true,
 	"ImagePull":     true,
