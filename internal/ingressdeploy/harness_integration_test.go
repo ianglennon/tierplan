@@ -66,6 +66,10 @@ const (
 	// DisableTaskDeadline (2 min) for the proxy's tasks, VIPDisableTaskDeadline (60 s) for keepalived, and the 30 s
 	// stop grace, so the wait for a job is minutes. Like the others it is a failure deadline, never a pause.
 	jobBound = 8 * time.Minute
+	// serviceBound bounds a `docker service create|update --detach=false`, which returns only once the swarm has
+	// run the new tasks and watched them for its own 5 s monitor: tens of seconds on a loaded dind node, more than
+	// the 30 s of sh. Like the others it is a failure deadline, never a pause.
+	serviceBound = 3 * time.Minute
 )
 
 // agentConn is one node's agent: its tunnel to the in-process hub, proxying Docker calls to the node's real engine.
@@ -241,6 +245,20 @@ func startSwarmEnv(t *testing.T, opts ...func(*swarmEnv, *ingressdeploy.Deps)) *
 func (e *swarmEnv) sh(n *dockertest.Node, line string) string {
 	e.t.Helper()
 	out, err := n.Sh(testsupport.Context(e.t), line)
+	if err != nil {
+		e.t.Fatalf("%v", err)
+	}
+	return out
+}
+
+// shService runs a `docker service create|update --detach=false` on n, which waits for the swarm to converge, and fails
+// the test on an error.
+func (e *swarmEnv) shService(n *dockertest.Node, line string) string {
+	e.t.Helper()
+	// wall-clock: a failure deadline for a command that returns the moment the swarm has converged the service
+	ctx, cancel := context.WithTimeout(context.Background(), serviceBound)
+	defer cancel()
+	out, err := n.Sh(ctx, line)
 	if err != nil {
 		e.t.Fatalf("%v", err)
 	}

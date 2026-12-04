@@ -60,9 +60,7 @@ func startXFFEnv(t *testing.T) *xffEnv {
 	dockertest.LoadImage(t, e.image, e.mgr, e.wrk)
 	writeStubTLS(t, e.mgr)
 	e.stubCert = []byte(e.sh(e.mgr, "cat "+stubTLSDir+"/tls.crt"))
-	e.sh(e.mgr, "docker service create --detach=false --quiet --no-resolve-image --name "+stubService+
-		" --label "+stacks.LabelSwarmNamespace+"="+stubNamespace+" --container-label "+stacks.LabelSwarmNamespace+"="+stubNamespace+
-		" --constraint node.role==manager --mount type=bind,src="+stubTLSDir+",dst=/tls,readonly "+e.image+" "+stubCommand())
+	// Registered before the create, so a create that never converges still shows why.
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -76,6 +74,10 @@ func startXFFEnv(t *testing.T) *xffEnv {
 			t.Logf("%s: %s, verbose:\n%s", n.Hostname, ingress.SelfNetworkName, strings.TrimSpace(out))
 		}
 	})
+
+	e.shService(e.mgr, "docker service create --detach=false --quiet --no-resolve-image --name "+stubService+
+		" --label "+stacks.LabelSwarmNamespace+"="+stubNamespace+" --container-label "+stacks.LabelSwarmNamespace+"="+stubNamespace+
+		" --constraint node.role==manager --mount type=bind,src="+stubTLSDir+",dst=/tls,readonly "+e.image+" "+stubCommand())
 
 	requireJobDone(t, e.enable())
 	// The route's certificate is uploaded before the claim: once the system holds the name, an upload for it is refused.
@@ -105,7 +107,7 @@ func startXFFEnv(t *testing.T) *xffEnv {
 	for _, p := range e.trusted {
 		ranges = append(ranges, p.String())
 	}
-	e.sh(e.mgr, "docker service update --detach=false --quiet --network-add "+ingress.SelfNetworkName+
+	e.shService(e.mgr, "docker service update --detach=false --quiet --network-add "+ingress.SelfNetworkName+
 		" --env-add "+stubTrustedEnv+"="+strings.Join(ranges, ",")+" "+stubService+" 2>&1")
 	e.passUntil("the observation to say the stub is on "+ingress.SelfNetworkName, func() (bool, string) {
 		o, ok := e.deploy.SelfObservationOf(e.envID)
@@ -328,7 +330,7 @@ const xffCurlService = "tp-xff-curl"
 func TestSelfXFFFromTheIngressOverlayIsNotBelieved(t *testing.T) {
 	e := startXFFEnv(t)
 
-	e.sh(e.mgr, "docker service update --detach=false --quiet --network-add "+ingress.NetworkName+" "+stubService+" 2>&1")
+	e.shService(e.mgr, "docker service update --detach=false --quiet --network-add "+ingress.NetworkName+" "+stubService+" 2>&1")
 	stubAddrs := e.taskAddrs(stubService, ingress.NetworkName, "desired-state=running")
 	if len(stubAddrs) != 1 {
 		t.Fatalf("the stub's running task has addresses %v on %s, want one", stubAddrs, ingress.NetworkName)
