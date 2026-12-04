@@ -68,6 +68,21 @@ type FakeRefusal struct {
 	Message string
 }
 
+// FakeCreateFailure is the answer a network create gets in place of 201 (FakeConfig.NetworkCreateFailures).
+type FakeCreateFailure struct {
+	// Status and Message are the answer, such as 500 with the gRPC DeadlineExceeded text a loaded swarm manager gives.
+	Status  int
+	Message string
+	// Applied makes the network anyway, as a manager that committed the create and then timed out does.
+	Applied bool
+	// AppliedLate makes the network after the next network list the daemon answers, as a manager whose raft proposal
+	// commits after the client's read-back. Until then the network is not listed.
+	AppliedLate bool
+	// Labels, when set, are the labels the applied network carries instead of the request's, standing in for another
+	// owner's network of the same name. A later create of that name is the 409 a real engine gives.
+	Labels map[string]string
+}
+
 // FakeConfig describes the engine a FakeDaemon pretends to be. Zero values
 // become the defaults noted on each field.
 type FakeConfig struct {
@@ -137,6 +152,10 @@ type FakeConfig struct {
 	// create that names no subnet (the pools being full). Removal works as on any
 	// created network (RemoveErrors makes it fail).
 	SwarmUnallocated map[string]int
+	// NetworkCreateFailures are, by network name, the answers the creates of that name get in turn, each instead of
+	// the usual 201. A create after the last one is served as usual. It is how a test reaches a loaded swarm manager
+	// that times out a create.
+	NetworkCreateFailures map[string][]FakeCreateFailure
 	// DefaultAddressPools is Info.DefaultAddressPools, the daemon's default-address-pools
 	// setting. Empty leaves it out of /info, as a real daemon does when none is configured.
 	DefaultAddressPools []FakeAddressPool
@@ -273,6 +292,10 @@ type FakeConfig struct {
 	// test uses it to do something at an exact point of a deploy, like cancelling it while its first
 	// service is being written. It must not call the daemon's own client.
 	OnWrite func(write string)
+	// OnNetworkList, when set, is called when a network list arrives, before the daemon answers it, from the goroutine
+	// that serves the request. A test uses it to act while a deploy reads its networks back. It must not call the
+	// daemon's own client.
+	OnNetworkList func()
 	// ServiceLogs are the lines the tasks of each service wrote, by service ID, which
 	// /services/{id}/logs and /tasks/{id}/logs answer (fake_servicelogs.go).
 	ServiceLogs map[string][]FakeServiceLogLine
@@ -671,6 +694,10 @@ type Fake struct {
 	// netUnalloc is, by ID, how many more inspects show a created network as the unallocated stub of
 	// FakeConfig.SwarmUnallocated; a negative count is for good (fake_networks.go).
 	netUnalloc map[string]int
+	// netCreateFails is, by network name, how many of FakeConfig.NetworkCreateFailures were used (fake_networks.go).
+	netCreateFails map[string]int
+	// netLate are the networks of FakeCreateFailure.AppliedLate, made after the next network list (fake_networks.go).
+	netLate []FakeNetwork
 	// netConnects and netDisconnects are the bodies of the connects and disconnects the
 	// fake accepted, and epChanges the attachments they left, by container ID and
 	// network name: a nil endpoint is a disconnect (fake_networks.go).
@@ -1096,7 +1123,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	case "/volumes":
 		writeJSON(w, http.StatusOK, cfg.volumeList())
 	case "/networks":
+		if cfg.OnNetworkList != nil {
+			cfg.OnNetworkList()
+		}
 		writeJSON(w, http.StatusOK, filterNetworksByLabel(cfg.networkList(), r.URL.Query().Get("filters")))
+		f.commitLateNetworks()
 	case "/nodes", "/services", "/tasks", "/swarm":
 		f.serveCluster(w, r, p, cfg)
 	default:

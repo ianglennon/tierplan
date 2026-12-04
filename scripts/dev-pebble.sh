@@ -39,7 +39,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-IMAGE=ghcr.io/letsencrypt/pebble:2.10.1
+IMAGE=ghcr.io/letsencrypt/pebble:2.10.3
 NAME=tierplan-dev-pebble
 LABEL=tierplan.dev-pebble=true
 DIR="$(pwd)/.devdata/pebble"

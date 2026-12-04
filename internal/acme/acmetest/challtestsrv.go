@@ -24,7 +24,7 @@ import (
 )
 
 // ChallTestSrvImage is the challenge test server that belongs to PebbleImage (the same release train).
-const ChallTestSrvImage = "ghcr.io/letsencrypt/pebble-challtestsrv:2.10.1"
+const ChallTestSrvImage = "ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3"
 
 const (
 	challAlias   = "challtestsrv"
@@ -70,8 +70,11 @@ func StartChallTestSrv(t testing.TB) *ChallTestSrv {
 			ExposedPorts:   []string{challMgmt, challUDP, challTCP},
 			Networks:       []string{nw.Name},
 			NetworkAliases: map[string][]string{nw.Name: {challAlias}},
-			// The image has no shell, so the wait is a connection from here.
-			WaitingFor: wait.ForListeningPort(challMgmt).SkipInternalCheck().WithStartupTimeout(pebbleStartup),
+			// The image has no shell, so the wait is an HTTP answer from here. A port that accepts is not enough:
+			// docker-proxy accepts before challtestsrv listens, and the first post was reset.
+			WaitingFor: wait.ForHTTP("/").WithPort(challMgmt).
+				WithStatusCodeMatcher(func(int) bool { return true }).
+				WithStartupTimeout(pebbleStartup),
 		},
 		Started: true,
 	})

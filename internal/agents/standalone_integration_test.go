@@ -6,10 +6,15 @@ package agents_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/client" //nolint:depguard // the dind host's own engine, created through its API as the dockerx integration tests do
+	"golang.org/x/sync/errgroup"
 
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -178,7 +183,23 @@ func TestStandaloneFailingAndManyContainers(t *testing.T) {
 
 	// 520 more containers, never started: with the two above, 522.
 	started := time.Now()
-	sh(t, host, "i=1; while [ $i -le 520 ]; do docker create --name bulk$i "+env.Install.Image+" >/dev/null || exit 1; i=$((i+1)); done")
+	// Created in parallel through the host's API: a serial shell loop of `docker create` is minutes on a busy runner.
+	raw := host.Client(t)
+	ctx := execCtx(t, 5*time.Minute)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(16)
+	for i := 1; i <= 520; i++ {
+		name := "bulk" + strconv.Itoa(i)
+		g.Go(func() error {
+			if _, err := raw.ContainerCreate(gctx, client.ContainerCreateOptions{Name: name, Image: env.Install.Image}); err != nil {
+				return fmt.Errorf("create %s: %w", name, err)
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("created 520 containers in %s", time.Since(started).Round(time.Second))
 	var list servertest.ContainerList
 	srv.WaitFor("the capped container list", 60*time.Second, func() (bool, string) {

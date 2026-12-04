@@ -43,13 +43,13 @@ func TestStandaloneContainerNameCannotTakeARoute(t *testing.T) {
 		"networks:\n  edge:\n    external: true\n    name: " + ingress.NetworkName + "\n"
 
 	// The check refuses the file at container_name.
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 	copy := stacks.WorkingCopy{Files: []stacks.File{{Path: stacks.ComposeFile, Content: []byte(spoof)}}}
-	attach, err := e.ops.AttachFor(ctx, e.envID, stacks.TargetStandalone)
+	attach, err := e.ops.AttachFor(step(), e.envID, stacks.TargetStandalone)
 	if err != nil {
 		t.Fatalf("AttachFor: %v", err)
 	}
-	checked := stacks.Check(ctx, stacks.CheckInput{Name: "spoof", Target: stacks.TargetStandalone, Copy: copy, Ingress: attach})
+	checked := stacks.Check(step(), stacks.CheckInput{Name: "spoof", Target: stacks.TargetStandalone, Copy: copy, Ingress: attach})
 	refused := false
 	for _, p := range checked.Problems {
 		if p.Code == stacks.CodeIngressContainerName && p.Key == "services.web.container_name" {
@@ -76,11 +76,11 @@ func TestStandaloneContainerNameCannotTakeARoute(t *testing.T) {
 			"networks:\n  edge:\n    external: true\n    name: " + ingress.NetworkName + "\n"},
 	} {
 		copy := stacks.WorkingCopy{Files: []stacks.File{{Path: stacks.ComposeFile, Content: []byte(tc.compose)}}}
-		st, _, err := e.repo.CreateStack(ctx, e.envID, tc.stack, stacks.TargetStandalone, "user:test", copy)
+		st, _, err := e.repo.CreateStack(step(), e.envID, tc.stack, stacks.TargetStandalone, "user:test", copy)
 		if err != nil {
 			t.Fatalf("CreateStack %s: %v", tc.stack, err)
 		}
-		rev, err := e.repo.NewRevision(ctx, st.ID, "user:test", stackops.OriginDeploy)
+		rev, err := e.repo.NewRevision(step(), st.ID, "user:test", stackops.OriginDeploy)
 		if err != nil {
 			t.Fatalf("NewRevision: %v", err)
 		}
@@ -111,11 +111,11 @@ func TestStandaloneContainerNameCannotTakeARoute(t *testing.T) {
 	mustRefuse := func(stack, compose string) {
 		t.Helper()
 		copy := stacks.WorkingCopy{Files: []stacks.File{{Path: stacks.ComposeFile, Content: []byte(compose)}}}
-		st, _, err := e.repo.CreateStack(ctx, e.envID, stack, stacks.TargetStandalone, "user:test", copy)
+		st, _, err := e.repo.CreateStack(step(), e.envID, stack, stacks.TargetStandalone, "user:test", copy)
 		if err != nil {
 			t.Fatalf("CreateStack %s: %v", stack, err)
 		}
-		rev, err := e.repo.NewRevision(ctx, st.ID, "user:test", stackops.OriginDeploy)
+		rev, err := e.repo.NewRevision(step(), st.ID, "user:test", stackops.OriginDeploy)
 		if err != nil {
 			t.Fatalf("NewRevision: %v", err)
 		}

@@ -27,7 +27,9 @@ var _ = registerFakeHandler((*Fake).serveNetworkDisconnect)
 // serveNetworkCreate answers POST /networks/create. A name the daemon already has is
 // the 409 a real one gives. The network joins the lists the daemon answers, with the
 // subnet of its IPAM configuration, and the body is kept for NetworkCreates. The write
-// is recorded whatever the answer.
+// is recorded whatever the answer. A create FakeConfig.NetworkCreateFailures names is
+// answered with that failure, and the network is made anyway when it says Applied, or after the next network list
+// when it says AppliedLate.
 func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p string, cfg FakeConfig) bool {
 	if r.Method != http.MethodPost || p != "/networks/create" {
 		return false
@@ -60,16 +62,33 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 			return true
 		}
 	}
+	var failure *FakeCreateFailure
+	f.mu.Lock()
+	if fails := cfg.NetworkCreateFailures[req.Name]; f.netCreateFails[req.Name] < len(fails) {
+		failure = &fails[f.netCreateFails[req.Name]]
+		if f.netCreateFails == nil {
+			f.netCreateFails = map[string]int{}
+		}
+		f.netCreateFails[req.Name]++
+	}
+	f.mu.Unlock()
+	if failure != nil && !failure.Applied && !failure.AppliedLate {
+		writeJSON(w, failure.Status, map[string]string{"message": failure.Message})
+		return true
+	}
 	scope := "local"
 	if req.Driver == "overlay" || req.Scope == "swarm" {
 		scope = "swarm"
 	}
 	f.mu.Lock()
-	seq := len(cfg.Networks) + len(f.netGone)
+	seq := len(cfg.Networks) + len(f.netGone) + len(f.netLate)
 	f.mu.Unlock()
 	fn := FakeNetwork{
 		ID: newFakeNetworkID(seq), Name: req.Name, Driver: req.Driver, Scope: scope, Created: time.Now().UTC(),
 		Attachable: req.Attachable, Internal: req.Internal, Labels: req.Labels, Options: req.Options,
+	}
+	if failure != nil && failure.Labels != nil {
+		fn.Labels = failure.Labels
 	}
 	if req.IPAM != nil {
 		for _, c := range req.IPAM.Config {
@@ -88,7 +107,11 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 		}
 	}
 	f.mu.Lock()
-	f.nets = append(f.nets, fn)
+	if failure != nil && failure.AppliedLate {
+		f.netLate = append(f.netLate, fn)
+	} else {
+		f.nets = append(f.nets, fn)
+	}
 	f.netCreates = append(f.netCreates, req)
 	if unalloc != 0 {
 		if f.netUnalloc == nil {
@@ -97,8 +120,20 @@ func (f *Fake) serveNetworkCreate(w http.ResponseWriter, r *http.Request, p stri
 		f.netUnalloc[fn.ID] = unalloc
 	}
 	f.mu.Unlock()
+	if failure != nil {
+		writeJSON(w, failure.Status, map[string]string{"message": failure.Message})
+		return true
+	}
 	writeJSON(w, http.StatusCreated, network.CreateResponse{ID: fn.ID})
 	return true
+}
+
+// commitLateNetworks makes the networks of FakeCreateFailure.AppliedLate, after a network list was answered.
+func (f *Fake) commitLateNetworks() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nets = append(f.nets, f.netLate...)
+	f.netLate = nil
 }
 
 // newFakeNetworkID is a 64 character hex ID like a daemon's, made from n. What tells one

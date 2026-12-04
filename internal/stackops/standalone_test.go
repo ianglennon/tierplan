@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/types"
 	mobycontainer "github.com/moby/moby/api/types/container"
@@ -254,6 +255,12 @@ func (u *upStandIn) up(_ context.Context, _ *dockerx.Client, p *types.Project, o
 
 func (r *swarmRig) deployStandalone(t *testing.T, in stackops.StandaloneDeployInput) (stackops.DeployResult, jobs.Job) {
 	t.Helper()
+	return r.deployStandaloneWithin(t, in, testsupport.Deadline)
+}
+
+// deployStandaloneWithin is deployStandalone with the wait for the job bounded by bound.
+func (r *swarmRig) deployStandaloneWithin(t *testing.T, in stackops.StandaloneDeployInput, bound time.Duration) (stackops.DeployResult, jobs.Job) {
+	t.Helper()
 	in.EnvID = r.envID
 	if in.NodeID == "" {
 		in.NodeID = r.envID // the server's local socket is one node, and its ID is the environment's
@@ -272,7 +279,14 @@ func (r *swarmRig) deployStandalone(t *testing.T, in stackops.StandaloneDeployIn
 	if err != nil {
 		t.Fatal(err)
 	}
-	ended, err := r.hub.Wait(testsupport.Context(t), job.ID)
+	wctx := testsupport.Context(t)
+	if bound != testsupport.Deadline {
+		// wall-clock: a failure deadline for a real engine's deploy job, above its ConvergeTimeout; the hub's signal returns at once
+		c, cancel := context.WithTimeout(context.Background(), bound)
+		defer cancel()
+		wctx = c
+	}
+	ended, err := r.hub.Wait(wctx, job.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

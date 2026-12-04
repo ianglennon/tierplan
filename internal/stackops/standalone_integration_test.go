@@ -38,6 +38,10 @@ import (
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
+// realEngineDeployBound is how long these tests wait for a deploy job. It is above the 3-minute ConvergeTimeout they
+// set, because a real engine pulls and recreates around the converge. A failure deadline, never a pause.
+const realEngineDeployBound = 5 * time.Minute
+
 // TestStandaloneDeployOnARealEngine reviews and deploys a stack on a real engine through the Compose SDK, the
 // way the server does for its own host (plan 07-20, STK-02, STK-06, STK-09): the environment is a local
 // socket (a proxy to a docker:<N>-dind container), the image is in a registry of the node's own, and the SDK
@@ -98,7 +102,7 @@ func TestStandaloneDeployOnARealEngine(t *testing.T) {
 		revision++
 		in := standaloneInput(name, compose)
 		in.Pins, in.RevisionID, in.Reviewed = pins, "rev-"+strconv.Itoa(revision), reviewed
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {
@@ -346,7 +350,7 @@ func TestRecordComposeRequests(t *testing.T) {
 	image := registry + "/tp/web:1"
 	dockertest.PushImage(t, node, "busybox:1.36.1", image, nil)
 	rec, sdk := startRecorder(t, node.Host())
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 
 	rig := newRigOver(t, dockertest.UnixProxy(t, node.Host()))
 	rig.deps.ConvergeTimeout = 3 * time.Minute
@@ -397,7 +401,7 @@ func TestRecordComposeRequests(t *testing.T) {
 		in := standaloneInput(name, compose)
 		in.Copy = files(compose)
 		in.Pins, in.RevisionID = pins, "rev-"+strconv.Itoa(revision)
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {
@@ -411,14 +415,14 @@ func TestRecordComposeRequests(t *testing.T) {
 
 	deploy(compose("one", true)) // create, secrets and configs by the archive route, start
 	deploy(compose("two", true)) // recreate web
-	if err := sdk.ComposeStop(ctx, project); err != nil {
+	if err := sdk.ComposeStop(step(), project); err != nil {
 		t.Fatalf("ComposeStop: %v", err)
 	}
-	if err := sdk.ComposeStart(ctx, project); err != nil {
+	if err := sdk.ComposeStart(step(), project); err != nil {
 		t.Fatalf("ComposeStart: %v", err)
 	}
 	deploy(compose("two", false)) // orphan removal of web
-	if err := sdk.ComposeDown(ctx, name); err != nil {
+	if err := sdk.ComposeDown(step(), name); err != nil {
 		t.Fatalf("ComposeDown: %v", err)
 	}
 
@@ -653,15 +657,15 @@ networks:
 volumes:
   data: {}
 `, "IMAGE", image)
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 
-	rv, err := rig.deps.Review(ctx, rig.standaloneReviewInput(t, name, compose, pins))
+	rv, err := rig.deps.Review(step(), rig.standaloneReviewInput(t, name, compose, pins))
 	if err != nil || rv.Problems.Errors() != 0 {
 		t.Fatalf("first review: %v problems %v", err, rv.Problems)
 	}
 	in := standaloneInput(name, compose)
 	in.Pins, in.RevisionID, in.Reviewed = pins, "rev-1", rv.Pins
-	res, job := rig.deployStandalone(t, in)
+	res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 	if !res.OK() {
 		var words []string
 		for _, it := range job.Items {
@@ -672,7 +676,7 @@ volumes:
 		t.Fatalf("deploy: %+v items %v details %q", res, itemStates(job), words)
 	}
 
-	rv, err = rig.deps.Review(ctx, rig.standaloneReviewInput(t, name, compose, pins))
+	rv, err = rig.deps.Review(step(), rig.standaloneReviewInput(t, name, compose, pins))
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
@@ -717,9 +721,9 @@ func TestLocalOnlyImagePinsToItsID(t *testing.T) {
 	pins := &memPins{}
 	const name = "ilocal"
 	compose := "services:\n  app:\n    image: " + local + "\n    command: [\"sleep\", \"3600\"]\n    stop_grace_period: 1s\n"
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 
-	rv, err := rig.deps.Review(ctx, rig.standaloneReviewInput(t, name, compose, pins))
+	rv, err := rig.deps.Review(step(), rig.standaloneReviewInput(t, name, compose, pins))
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
@@ -736,11 +740,11 @@ func TestLocalOnlyImagePinsToItsID(t *testing.T) {
 
 	in := standaloneInput(name, compose)
 	in.Pins, in.RevisionID, in.Reviewed = pins, "rev-1", rv.Pins
-	res, job := rig.deployStandalone(t, in)
+	res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 	if !res.OK() {
 		t.Fatalf("deploy: %+v items %v", res, itemStates(job))
 	}
-	ran, err := node.Sh(ctx, "docker inspect --format '{{.Image}} {{index .Config.Labels \"tierplan.stack.image\"}}' "+name+"-app-1")
+	ran, err := node.Sh(step(), "docker inspect --format '{{.Image}} {{index .Config.Labels \"tierplan.stack.image\"}}' "+name+"-app-1")
 	if err != nil {
 		t.Fatalf("inspect the container: %v\n%s", err, ran)
 	}
@@ -749,7 +753,7 @@ func TestLocalOnlyImagePinsToItsID(t *testing.T) {
 	}
 
 	// Right after the deploy the review has nothing to do, and the image stays pinned to its ID.
-	rv, err = rig.deps.Review(ctx, rig.standaloneReviewInput(t, name, compose, pins))
+	rv, err = rig.deps.Review(step(), rig.standaloneReviewInput(t, name, compose, pins))
 	if err != nil {
 		t.Fatalf("review: %v", err)
 	}
@@ -786,12 +790,12 @@ func TestStandaloneStopStartKeepsSecrets(t *testing.T) {
 	copy := stacks.WorkingCopy{Files: []stacks.File{
 		{Path: stacks.ComposeFile, Content: []byte(compose)}, {Path: "tok.txt", Content: []byte(secret)},
 	}}
-	ctx := testsupport.Context(t)
+	step := testsupport.Steps(t)
 
 	in := standaloneInput(name, compose)
 	in.Copy = copy
 	in.Pins, in.RevisionID = &memPins{}, "rev-1"
-	res, job := rig.deployStandalone(t, in)
+	res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 	if !res.OK() {
 		t.Fatalf("deploy: %+v items %v", res, itemStates(job))
 	}
@@ -810,7 +814,7 @@ func TestStandaloneStopStartKeepsSecrets(t *testing.T) {
 
 	web := func() dockerx.ContainerRow {
 		t.Helper()
-		rows, err := cli.ContainersWithLabel(ctx, stacks.LabelComposeProject, name)
+		rows, err := cli.ContainersWithLabel(step(), stacks.LabelComposeProject, name)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("the project's containers = %+v, %v, want one", rows, err)
 		}
@@ -818,7 +822,7 @@ func TestStandaloneStopStartKeepsSecrets(t *testing.T) {
 	}
 	readSecret := func(id string) string {
 		t.Helper()
-		out, err := node.Exec(ctx, "docker", "exec", id, "cat", "/run/secrets/tok")
+		out, err := node.Exec(step(), "docker", "exec", id, "cat", "/run/secrets/tok")
 		if err != nil {
 			t.Fatalf("read the secret in %s: %v\n%s", id, err, out)
 		}
@@ -837,11 +841,11 @@ func TestStandaloneStopStartKeepsSecrets(t *testing.T) {
 	if stopped.ID != first.ID || stopped.State == "running" {
 		t.Errorf("after the stop: %+v, want the same container, not running", stopped)
 	}
-	nets, err := cli.NetworksWithLabel(ctx, stacks.LabelComposeProject, name)
+	nets, err := cli.NetworksWithLabel(step(), stacks.LabelComposeProject, name)
 	if err != nil || len(nets) != 1 {
 		t.Errorf("networks after a stop = %+v, %v, want the project's one network kept", nets, err)
 	}
-	vols, err := cli.VolumesWithLabel(ctx, stacks.LabelComposeProject, name)
+	vols, err := cli.VolumesWithLabel(step(), stacks.LabelComposeProject, name)
 	if err != nil || len(vols) != 1 {
 		t.Errorf("volumes after a stop = %+v, %v, want the named volume kept", vols, err)
 	}
@@ -904,7 +908,7 @@ func TestVolumeConfigEditKeepsTheVolume(t *testing.T) {
 		revision++
 		in := standaloneInput(name, text)
 		in.Pins, in.RevisionID = pins, "rev-"+strconv.Itoa(revision)
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			t.Fatalf("deploy %d: %+v items %v", revision, res, itemStates(job))
 		}
@@ -1040,7 +1044,7 @@ func TestStandaloneRollbackOnARealEngine(t *testing.T) {
 	deploy := func(rev string, in stackops.StandaloneDeployInput) stackops.DeployResult {
 		t.Helper()
 		in.Pins, in.RevisionID = pins, rev
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {
@@ -1189,7 +1193,7 @@ func TestSmallSubnetHashStableOnARealEngine(t *testing.T) {
 			}
 			in.Rollback, in.Reviewed, in.RestoredSubnets = true, pins, got.Subnets
 		}
-		res, job := rig.deployStandalone(t, in)
+		res, job := rig.deployStandaloneWithin(t, in, realEngineDeployBound)
 		if !res.OK() {
 			var words []string
 			for _, it := range job.Items {

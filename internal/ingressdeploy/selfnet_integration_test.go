@@ -148,7 +148,8 @@ type selfNetworkInspect struct {
 	Labels     map[string]string
 }
 
-// selfNetworkOn inspects tierplan-self on the node; ok is false when the node holds none.
+// selfNetworkOn inspects tierplan-self on the node; ok is false when the node holds none. A network that is
+// gone between the list and the inspect reads as absent: the ensure loop can remove it in that gap.
 func selfNetworkOn(t *testing.T, n *dockertest.Node) (selfNetworkInspect, bool) {
 	t.Helper()
 	out, err := n.Sh(testsupport.Context(t), "docker network ls -q --filter name=^"+ingress.SelfNetworkName+"$")
@@ -160,6 +161,9 @@ func selfNetworkOn(t *testing.T, n *dockertest.Node) (selfNetworkInspect, bool) 
 	}
 	out, err = n.Sh(testsupport.Context(t), "docker network inspect --format '{{json .}}' "+ingress.SelfNetworkName)
 	if err != nil {
+		if msg := strings.ToLower(err.Error()); strings.Contains(msg, "not found") || strings.Contains(msg, "no such network") {
+			return selfNetworkInspect{}, false
+		}
 		t.Fatalf("inspect %s on %s: %v", ingress.SelfNetworkName, n.Hostname, err)
 	}
 	var in selfNetworkInspect

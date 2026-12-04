@@ -114,8 +114,16 @@ type updRig struct {
 	mgrMu sync.Mutex
 }
 
-// newUpdRig is a rig with an agent environment and an updater of a server at version.
+// newUpdRig is a rig with an agent environment and an updater of a server at version. Its timers are an
+// hour, so none fires in a test about something else; the two tests about an expiry use newUpdRigTimed.
 func newUpdRig(t *testing.T, version string) *updRig {
+	t.Helper()
+	return newUpdRigTimed(t, version, time.Hour, time.Hour, time.Hour)
+}
+
+// newUpdRigTimed is newUpdRig with the answer, standalone-confirm and swarm-confirm timeouts given. They are
+// set at construction, before the updater is used.
+func newUpdRigTimed(t *testing.T, version string, answer, standalone, swarm time.Duration) *updRig {
 	t.Helper()
 	r := &updRig{rig: newRig(t), hub: &fakeUpdateHub{agents: map[string][]agents.Agent{}}, mgr: map[string]string{}}
 	created := r.create(t, "Production")
@@ -125,7 +133,7 @@ func newUpdRig(t *testing.T, version string) *updRig {
 		defer r.mgrMu.Unlock()
 		id := r.mgr[envID]
 		return id, id != ""
-	}, version, func() time.Time { return r.clock }).WithTimeouts(150*time.Millisecond, 150*time.Millisecond, 150*time.Millisecond)
+	}, version, func() time.Time { return r.clock }).WithTimeouts(answer, standalone, swarm)
 	t.Cleanup(r.upd.Close)
 	return r
 }
@@ -440,7 +448,8 @@ func TestUpdaterAResultWithAnotherIDOrFromAnotherAgentIsIgnored(t *testing.T) {
 }
 
 func TestUpdaterAnAgentThatNeverAnswersIsCannotSelfUpdate(t *testing.T) {
-	r := newUpdRig(t, "v0.2.1")
+	// The short timer is the behaviour under test.
+	r := newUpdRigTimed(t, "v0.2.1", 150*time.Millisecond, 150*time.Millisecond, 150*time.Millisecond)
 	r.connect(r.standalone("a1", "0.2.0", true))
 	// The state changes before the audit row is written, and awaitFailed waits for the row.
 	r.awaitFailed(t, "a1", "failed:no_answer", 1)
@@ -451,7 +460,8 @@ func TestUpdaterAnAgentThatNeverAnswersIsCannotSelfUpdate(t *testing.T) {
 }
 
 func TestUpdaterAnAcceptedUpdateWhoseAgentNeverComesBackWithTheNewVersionFails(t *testing.T) {
-	r := newUpdRig(t, "v0.2.1")
+	// The short timer is the behaviour under test.
+	r := newUpdRigTimed(t, "v0.2.1", 150*time.Millisecond, 150*time.Millisecond, 150*time.Millisecond)
 	r.connect(r.standalone("a1", "0.2.0", true))
 	r.upd.HandleResult("a1", wire.UpdateResult{T: wire.TypeUpdateResult, ID: r.hub.last(t).Msg.ID, OK: true})
 	r.awaitFailed(t, "a1", "failed:no_new_version", 1)

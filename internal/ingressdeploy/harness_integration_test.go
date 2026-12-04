@@ -62,6 +62,10 @@ const (
 	serveBound  = 4 * time.Minute
 	wipeBound   = 4 * time.Minute
 	deployBound = 8 * time.Minute
+	// jobBound bounds the wait for a deployer job, which ends on its own deadlines. A switch-off waits up to
+	// DisableTaskDeadline (2 min) for the proxy's tasks, VIPDisableTaskDeadline (60 s) for keepalived, and the 30 s
+	// stop grace, so the wait for a job is minutes. Like the others it is a failure deadline, never a pause.
+	jobBound = 8 * time.Minute
 )
 
 // agentConn is one node's agent: its tunnel to the in-process hub, proxying Docker calls to the node's real engine.
@@ -437,7 +441,10 @@ func (e *swarmEnv) disable() jobs.Job {
 func (e *swarmEnv) waitJob(id string) jobs.Job {
 	t := e.t
 	t.Helper()
-	job, err := e.jobs.Wait(testsupport.Context(t), id)
+	// wall-clock: a failure deadline for a job whose own steps wait minutes; the hub's signal returns it the moment the job ends
+	ctx, cancel := context.WithTimeout(context.Background(), jobBound)
+	defer cancel()
+	job, err := e.jobs.Wait(ctx, id)
 	if err != nil {
 		t.Fatalf("waiting for job %s: %v", id, err)
 	}
@@ -799,7 +806,7 @@ func (e *swarmEnv) deployStack(name, compose string) (*stack, stackops.DeployRes
 	testsupport.Await(t, "the deploy function to return", done)
 	out := &stack{Stack: st, rev: rev}
 	if res.OK() {
-		if err := e.repo.SetOutcome(ctx, rev.ID, stackops.OutcomeGood, "", ""); err != nil {
+		if err := e.repo.SetOutcome(testsupport.Context(t), rev.ID, stackops.OutcomeGood, "", ""); err != nil {
 			t.Fatalf("SetOutcome: %v", err)
 		}
 	}

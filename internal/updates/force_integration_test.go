@@ -67,7 +67,7 @@ func TestForcedUpdatePlainContainerRealEngine(t *testing.T) {
 		if err != nil {
 			return updates.Run{}, jobs.Job{}, err
 		}
-		job, err := r.hub.Wait(step(), id)
+		job, err := r.waitRealJob(id)
 		if err != nil {
 			t.Fatalf("waiting for the job: %v", err)
 		}

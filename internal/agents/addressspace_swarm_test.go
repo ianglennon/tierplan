@@ -270,7 +270,19 @@ func sharedOrphanMatrix(t *testing.T, f *swarmFix) {
 	sh(t, mgr, "docker service create --detach --name om-zero-svc --replicas 0 --network om-zero busybox sleep 600")
 	// A service moved from om-prev-a to om-prev-b: a is now only in the previous spec.
 	sh(t, mgr, "docker service create --detach --name om-prev-svc --replicas 1 --network om-prev-a busybox sleep 600")
-	sh(t, mgr, "docker service update --detach --network-rm om-prev-a --network-add om-prev-b om-prev-svc")
+	// An update straight after the service create can be refused as out of sequence, and nothing changed; it is then sent again.
+	const move = "docker service update --detach --network-rm om-prev-a --network-add om-prev-b om-prev-svc"
+	f.srv.WaitFor("om-prev-svc to take the network move", 30*time.Second, func() (bool, string) {
+		out, err := mgr.Sh(execCtx(t, time.Minute), move)
+		if err == nil {
+			return true, ""
+		}
+		if strings.Contains(err.Error(), "update out of sequence") {
+			return false, err.Error()
+		}
+		t.Fatalf("%s on %s: %v\n%s", move, mgr.Hostname, err, out)
+		return false, ""
+	})
 	f.srv.WaitFor("om-prev-a to be only in the previous spec", 60*time.Second, func() (bool, string) {
 		spec := sh(t, mgr, "docker service inspect --format '{{json .Spec.TaskTemplate.Networks}}|{{json .PreviousSpec.TaskTemplate.Networks}}' om-prev-svc")
 		cur, prev, _ := strings.Cut(strings.TrimSpace(spec), "|")
