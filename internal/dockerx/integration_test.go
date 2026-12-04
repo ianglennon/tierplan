@@ -99,14 +99,7 @@ func TestIntegrationProbeAgainstARealEngine(t *testing.T) {
 	})
 
 	t.Run("after swarm init the host is a swarm manager", func(t *testing.T) {
-		if _, err := raw.SwarmInit(testsupport.Context(t), client.SwarmInitOptions{ListenAddr: "0.0.0.0:2377", AdvertiseAddr: "127.0.0.1"}); err != nil {
-			t.Fatalf("swarm init: %v", err)
-		}
-		t.Cleanup(func() {
-			leave, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			_, _ = raw.SwarmLeave(leave, client.SwarmLeaveOptions{Force: true})
-		})
+		swarmInitShared(t, raw)
 		res, err := cli.Probe(testsupport.Context(t))
 		if err != nil {
 			t.Fatalf("Probe: %v", err)
@@ -252,10 +245,7 @@ func TestIntegrationSnapshotCountsEqualTheCreatedResources(t *testing.T) {
 	})
 
 	t.Run("a swarm manager also counts its node and service", func(t *testing.T) {
-		if _, err := raw.SwarmInit(testsupport.Context(t), client.SwarmInitOptions{ListenAddr: "0.0.0.0:2377", AdvertiseAddr: "127.0.0.1"}); err != nil {
-			t.Fatalf("swarm init: %v", err)
-		}
-		cleanup(func(c context.Context) { _, _ = raw.SwarmLeave(c, client.SwarmLeaveOptions{Force: true}) })
+		swarmInitShared(t, raw)
 		svc, err := raw.ServiceCreate(testsupport.Context(t), client.ServiceCreateOptions{Spec: swarm.ServiceSpec{
 			Annotations:  swarm.Annotations{Name: "tp-svc-" + sfx},
 			TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: "alpine:3", Command: []string{"sleep", "300"}}},
@@ -499,4 +489,27 @@ func TestContainerHealthInList(t *testing.T) {
 		}
 		return false, seen
 	})
+}
+
+// swarmInitBound is how long a swarm init on the job's shared engine may take: on a busy runner it has taken longer than
+// the 30 s step bound, and finished after it.
+const swarmInitBound = 2 * time.Minute
+
+// swarmInitShared makes the job's shared engine a single-node swarm manager for the rest of t. The leave is registered
+// before the init, so an init that times out after the engine joined still leaves the engine standalone for the tests
+// that come after; a leave on an engine in no swarm is an error that is ignored.
+func swarmInitShared(t *testing.T, raw *client.Client) {
+	t.Helper()
+	t.Cleanup(func() {
+		// wall-clock: the leave runs after t's own context has ended.
+		leave, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, _ = raw.SwarmLeave(leave, client.SwarmLeaveOptions{Force: true})
+	})
+	// wall-clock: a swarm init is engine work bounded on its own, longer than a test step.
+	ctx, cancel := context.WithTimeout(context.Background(), swarmInitBound)
+	defer cancel()
+	if _, err := raw.SwarmInit(ctx, client.SwarmInitOptions{ListenAddr: "0.0.0.0:2377", AdvertiseAddr: "127.0.0.1"}); err != nil {
+		t.Fatalf("swarm init: %v", err)
+	}
 }
