@@ -308,25 +308,46 @@ func TestWaitConvergedFailsWhenTheSwarmPausesOrRollsBackTheUpdate(t *testing.T) 
 	}
 }
 
-func TestWaitConvergedBearsAFewFailedReadsAndGivesUpOnTheThird(t *testing.T) {
+func TestWaitConvergedBearsFailedReadsThroughALeaderElection(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("no manager answered")
-	bear := &reads{steps: []readStep{{err: boom}, {err: boom}, {c: converging(1, 1)}}}
+	// Six reads in a row fail, 10 s of a swarm with no leader, and then it answers settled: the wait goes on.
+	steps := make([]readStep, 0, 7)
+	for range 6 {
+		steps = append(steps, readStep{err: boom})
+	}
+	bear := &reads{steps: append(steps, readStep{c: converging(1, 1)})}
 	clk := newStepClock()
 	done := wait(testsupport.Context(t), clk, time.Hour, bear, nil)
-	clk.Tick(t, stackops.PollInterval)
-	clk.Tick(t, stackops.PollInterval)
-	if err := testsupport.Await(t, "the wait to return", done); err != nil {
-		t.Fatalf("two failed reads then a good one: WaitConverged = %v, want nil", err)
+	for range 6 {
+		clk.Tick(t, stackops.PollInterval)
 	}
+	if err := testsupport.Await(t, "the wait to return", done); err != nil {
+		t.Fatalf("six failed reads then a good one: WaitConverged = %v, want nil", err)
+	}
+}
 
+func TestWaitConvergedGivesUpOnceReadsHaveFailedForTheSpan(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("no manager answered")
 	giveUp := &reads{steps: []readStep{{err: boom}}}
-	clk = newStepClock()
-	done = wait(testsupport.Context(t), clk, time.Hour, giveUp, nil)
-	clk.Tick(t, stackops.PollInterval)
+	clk := newStepClock()
+	done := wait(testsupport.Context(t), clk, time.Hour, giveUp, nil)
+	polls := int(stackops.ReadFailureSpan / stackops.PollInterval)
+	for range polls - 1 {
+		clk.Tick(t, stackops.PollInterval)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("reads failing for less than %v: WaitConverged = %v, want it still waiting", stackops.ReadFailureSpan, err)
+	default:
+	}
 	clk.Tick(t, stackops.PollInterval)
 	if err := testsupport.Await(t, "the wait to give up", done); !errors.Is(err, boom) {
-		t.Fatalf("three failed reads: WaitConverged = %v, want the read's error", err)
+		t.Fatalf("reads failing for %v: WaitConverged = %v, want the read's error", stackops.ReadFailureSpan, err)
+	}
+	if got, want := giveUp.count(), polls+1; got != want {
+		t.Errorf("reads = %d, want %d (one at once and one every poll up to the span)", got, want)
 	}
 }
 

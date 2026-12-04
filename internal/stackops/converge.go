@@ -57,10 +57,34 @@ const NewTaskHold = 15 * time.Second
 // other must read running, the same tasks, for this long by the wait's clock.
 const SettleHold = 5 * time.Second
 
-// maxPollErrors is how many reads in a row may fail before the wait gives up: a manager that fails
-// over is back within a poll or two, and one that is not should not make a deploy wait out its whole
-// timeout to say so.
-const maxPollErrors = 3
+// maxPollErrors and ReadFailureSpan are when a wait gives up on reads that fail: once reads have failed
+// at least maxPollErrors times in a row and for at least ReadFailureSpan on the wait's clock. A swarm
+// whose leader is lost answers no read until it elects another, which takes ten seconds or more with
+// swarm's Raft defaults (an election timeout of ten one-second ticks), longer on a loaded host; a wait
+// that gave up within a few polls failed deploys that were converging. One whose managers stay
+// unreachable still should not make a deploy wait out its whole timeout to say so.
+const (
+	maxPollErrors   = 3
+	ReadFailureSpan = 30 * time.Second
+)
+
+// readFailures counts the reads in a row that failed and when the first of them was made.
+type readFailures struct {
+	n     int
+	since time.Time
+}
+
+// failed records a failed read made at now and reports whether the wait is to give up.
+func (f *readFailures) failed(now time.Time) bool {
+	if f.n == 0 {
+		f.since = now
+	}
+	f.n++
+	return f.n >= maxPollErrors && now.Sub(f.since) >= ReadFailureSpan
+}
+
+// ok records a read that succeeded.
+func (f *readFailures) ok() { f.n = 0 }
 
 var (
 	// ErrConvergeTimeout means the service had not settled when the timeout passed. Docker may still
@@ -330,8 +354,8 @@ func (c Convergence) Settled() bool {
 // WaitConverged polls a service until it has settled for SettleHold (see steadyRunners) and returns nil, until the swarm stops its
 // update (ErrUpdateStopped), until the service is exhausted on exhaustedReads reads in a row
 // (ErrTasksExhausted), until full names a full network (a NetworkFullError), until timeout has passed
-// on clock (ErrConvergeTimeout), until ctx ends (its error), or until reads have failed maxPollErrors
-// times in a row (the last error). poll reads the service and its tasks; on, when not nil, is called
+// on clock (ErrConvergeTimeout), until ctx ends (its error), or until reads have kept failing (the last
+// error; see ReadFailureSpan). poll reads the service and its tasks; on, when not nil, is called
 // with every read that succeeded, so the caller can show it. The first read is made at once and the next
 // every PollInterval of clock. It writes nothing.
 //
@@ -344,7 +368,8 @@ func WaitConverged(ctx context.Context, clock Clock, timeout time.Duration,
 	poll func(context.Context) (Convergence, []dockerx.TaskRow, error),
 	full func(context.Context) (*NetworkFull, error), on func(Convergence, []dockerx.TaskRow)) error {
 	deadline := clock.Now().Add(timeout)
-	failures, exhausted := 0, 0
+	var failures readFailures
+	exhausted := 0
 	// firstNew is when this wait first read each task that is still waiting for an address.
 	firstNew := map[string]time.Time{}
 	// settledAt is when this wait first read the service settled on the runners of settledOn; nil
@@ -363,11 +388,11 @@ func WaitConverged(ctx context.Context, clock Clock, timeout time.Duration,
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if failures++; failures >= maxPollErrors {
+			if failures.failed(clock.Now()) {
 				return err
 			}
 		default:
-			failures = 0
+			failures.ok()
 			c.Held = holdTasks(firstNew, c.Waiting, clock.Now())
 			if on != nil {
 				on(c, rows)

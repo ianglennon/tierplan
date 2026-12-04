@@ -782,14 +782,14 @@ func (x *removal) containersOn(ctx context.Context, nodeID string) (int, error) 
 }
 
 // waitGone polls until the stack's tasks or containers are gone, until the convergence timeout has passed on the
-// clock (CodeTasksRemain), until ctx ends or until reads have failed maxPollErrors times in a row. The item shows
+// clock (CodeTasksRemain), until ctx ends or until reads have kept failing (see ReadFailureSpan). The item shows
 // how many are left. It reports false when it failed. It writes nothing.
 func (x *removal) waitGone(ctx context.Context) bool {
 	d := x.d
 	x.begin(ItemWait)
 	clock := d.clock()
 	deadline := clock.Now().Add(d.convergeTimeout())
-	failures := 0
+	var failures readFailures
 	for {
 		if ctx.Err() != nil {
 			x.cancelled()
@@ -802,7 +802,7 @@ func (x *removal) waitGone(ctx context.Context) bool {
 				x.cancelled()
 				return false
 			}
-			if failures++; failures >= maxPollErrors {
+			if failures.failed(clock.Now()) {
 				d.log().Warn("could not read what is left of a stack to remove", "environment", x.in.EnvID, "stack", x.in.Stack.Name, "error", err)
 				x.fail(ItemWait, codeOf(ctx, err), "", err, nil)
 				return false
@@ -811,7 +811,7 @@ func (x *removal) waitGone(ctx context.Context) bool {
 			x.done(ItemWait, map[string]string{"left": "0"})
 			return true
 		default:
-			failures = 0
+			failures.ok()
 			x.r.Update(ItemWait, func(it *jobs.Item) { it.Result = map[string]string{"left": strconv.Itoa(n)} })
 		}
 		if !clock.Now().Before(deadline) {
