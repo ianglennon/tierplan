@@ -96,13 +96,16 @@ func (p *netPlan) ip() netip.Addr {
 // newNetwork creates a bridge network on the machine's own engine with a /24
 // the harness picked, so every node can have a fixed address. The subnet is a
 // random one inside 10.128.0.0/9; a clash with an existing network makes the
-// create fail and another is tried.
+// create fail and another is tried. Each attempt has its own bound: the
+// machine's engine can stall a request for a minute while it removes the
+// previous test's nodes and network, and one stalled call must not spend the
+// budget of the attempts after it.
 func newNetwork(t testing.TB) *netPlan {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	// wall-clock: failure deadlines for calls to the machine's own engine, never a pause
+	deadline := time.Now().Add(5 * time.Minute)
 	var lastErr error
-	for range 8 {
+	for attempt := 0; attempt < 8 && time.Now().Before(deadline); attempt++ {
 		hi, err := rand.Int(rand.Reader, big.NewInt(1<<15))
 		if err != nil {
 			t.Fatalf("pick a subnet: %v", err)
@@ -110,10 +113,12 @@ func newNetwork(t testing.TB) *netPlan {
 		n := int(hi.Int64())
 		subnet := netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(128 + n>>8&0x7f), byte(n & 0xff), 0}), 24)
 		gw := netip.AddrFrom4([4]byte{10, byte(128 + n>>8&0x7f), byte(n & 0xff), 1})
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		nw, err := tcnetwork.New(ctx, tcnetwork.CustomizeNetworkOption(func(o *client.NetworkCreateOptions) error {
 			o.IPAM = &network.IPAM{Config: []network.IPAMConfig{{Subnet: subnet, Gateway: gw}}}
 			return nil
 		}))
+		cancel()
 		if err != nil {
 			lastErr = err
 			continue
