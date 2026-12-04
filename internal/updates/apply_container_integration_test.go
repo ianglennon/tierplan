@@ -6,6 +6,7 @@
 package updates_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -21,6 +22,19 @@ import (
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
+
+// realEngineJobBound is how long these tests wait for an update job on a real engine. It is above the one-minute
+// ConvergeTimeout they set, because the job also checks the registry, pulls, recreates and, for a bad build, puts the old
+// container back. A failure deadline, never a pause.
+const realEngineJobBound = 5 * time.Minute
+
+// waitRealJob waits for the update job id within realEngineJobBound.
+func (r *applyRig) waitRealJob(id string) (jobs.Job, error) {
+	// wall-clock: a failure deadline for a real engine's update job, above its ConvergeTimeout; the hub's signal returns at once
+	ctx, cancel := context.WithTimeout(context.Background(), realEngineJobBound)
+	defer cancel()
+	return r.hub.Wait(ctx, id)
+}
 
 // TestPlainContainerRecreateRealEngine updates a docker run container on a real engine (plan 12-20, IMG-06, D-07, D-12, T-12-56,
 // T-12-57, RESEARCH Pitfall 11): the environment is a local socket (a proxy to a docker dind container), the image is in a
@@ -99,7 +113,7 @@ func TestPlainContainerRecreateRealEngine(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		job, err := r.hub.Wait(step(), id)
+		job, err := r.waitRealJob(id)
 		if err != nil {
 			t.Fatalf("waiting for the job: %v", err)
 		}
