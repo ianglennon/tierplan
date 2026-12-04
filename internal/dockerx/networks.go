@@ -141,8 +141,10 @@ func (e *NotAllocatedError) Unwrap() error { return e.RemoveErr }
 type AllocationWait struct {
 	// Interval is the time between reads; zero means 200 ms.
 	Interval time.Duration
-	// Attempts is how many reads are made before the network is given up on; zero means 30,
-	// about 6 s.
+	// Attempts is how many reads are made before the network is given up on; zero means 100,
+	// about 20 s. The swarm's allocator usually answers in well under a second, but a manager
+	// that follows the leader can show the allocation seconds later on a busy swarm, and a
+	// network given up on too soon is removed although it was fine.
 	Attempts int
 	// After returns a channel that fires once d has passed; nil means time.After. Tests pass
 	// one that fires at once, so that nothing waits on the wall clock.
@@ -151,7 +153,7 @@ type AllocationWait struct {
 
 const (
 	defaultAllocationInterval = 200 * time.Millisecond
-	defaultAllocationAttempts = 30
+	defaultAllocationAttempts = 100
 	// allocationRemoveTimeout bounds the removal of a stub, which runs detached from the
 	// caller's context so that a caller that gave up still has the stub cleaned up.
 	allocationRemoveTimeout = 30 * time.Second
