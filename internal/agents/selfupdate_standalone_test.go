@@ -6,6 +6,7 @@ package agents_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -143,15 +144,18 @@ func TestStandaloneSelfUpdate(t *testing.T) {
 	srv.Restart(newRelease)
 	srv.WaitFor("the agent to run "+newRelease, 4*time.Minute, func() (bool, string) {
 		rows := srv.Agents(env.ID)
-		return len(rows) == 1 && rows[0].Connected && rows[0].AgentVersion == newRelease, summariseAgents(rows)
+		// The updater clears the update state only after the agent opens its control stream, a moment after it shows
+		// as connected, so idle is part of what is waited for.
+		if len(rows) != 1 {
+			return false, summariseAgents(rows)
+		}
+		return rows[0].Connected && rows[0].AgentVersion == newRelease && rows[0].UpdateState.State == "idle",
+			fmt.Sprintf("%s; update state %+v", summariseAgents(rows), rows[0].UpdateState)
 	})
 
 	rows = srv.Agents(env.ID)
 	if len(rows) != 1 || rows[0].ID != agentID {
 		t.Fatalf("agents after the update = %+v, want the same single agent %s (no new enrolment)", rows, agentID)
-	}
-	if st := rows[0].UpdateState; st.State != "idle" {
-		t.Errorf("update state after the update = %+v, want idle", st)
 	}
 
 	after := inspectContainer(t, host, agentContainer)

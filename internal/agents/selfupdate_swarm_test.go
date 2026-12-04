@@ -128,9 +128,11 @@ func TestSwarmSelfUpdate(t *testing.T) {
 		if len(rows) != 4 {
 			return false, summariseAgents(rows)
 		}
+		// The updater clears an agent's update state only after the agent opens its control stream, a moment after it
+		// shows as connected, so idle is part of what is waited for.
 		for _, a := range rows {
-			if !a.Connected || a.AgentVersion != newRelease {
-				return false, summariseAgents(rows)
+			if !a.Connected || a.AgentVersion != newRelease || a.UpdateState.State != "idle" {
+				return false, fmt.Sprintf("%s; %s update state %+v", summariseAgents(rows), a.Node, a.UpdateState)
 			}
 		}
 		return true, ""
@@ -149,9 +151,6 @@ func TestSwarmSelfUpdate(t *testing.T) {
 	var idsAfter []string
 	for _, a := range srv.Agents(f.env.ID) {
 		idsAfter = append(idsAfter, a.ID)
-		if a.UpdateState.State != "idle" {
-			t.Errorf("update state of %s = %+v, want idle", a.Node, a.UpdateState)
-		}
 	}
 	slices.Sort(idsAfter)
 	if !slices.Equal(idsBefore, idsAfter) {

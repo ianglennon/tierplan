@@ -6,6 +6,7 @@ package agents_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -100,6 +101,24 @@ func sharedRealEngineFacts(t *testing.T, f *swarmFix) {
 	// The cluster view from each manager: leader, reachability, engine versions,
 	// availability and state strings, the agent service's counts and tasks.
 	engine := strings.TrimSpace(sh(t, f.sw.Managers[0], "docker version --format '{{.Server.Version}}'"))
+	// An agent can dial in before its node has told the managers that its task runs, so the counts below are read only
+	// once every manager sees all four agent tasks running; a running task does not go back to starting.
+	for _, m := range f.sw.Managers {
+		dx := dockerxFor(t, m)
+		dockertest.Wait(t, time.Minute, m.Hostname+" to see four running agent tasks", func() (bool, string) {
+			read, err := dx.Cluster(ctx)
+			if err != nil {
+				return false, err.Error()
+			}
+			running := 0
+			for _, task := range read.AgentTasks {
+				if task.State == "running" {
+					running++
+				}
+			}
+			return running == 4, fmt.Sprintf("agent tasks %+v", read.AgentTasks)
+		})
+	}
 	for _, m := range f.sw.Managers {
 		read, err := dockerxFor(t, m).Cluster(ctx)
 		if err != nil {
