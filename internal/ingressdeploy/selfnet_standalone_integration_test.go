@@ -171,9 +171,12 @@ func TestSelfNetworkOnAStandaloneHost(t *testing.T) {
 	if e.proxyOnSelfNet() {
 		t.Errorf("the proxy is still on %s", ingress.SelfNetworkName)
 	}
-	if o, _ := e.deploy.SelfObservationOf(e.envID); o.Exists || o.Attached || o.Wanted {
-		t.Errorf("observation after the route went = %+v, want no network, not wanted", o)
-	}
+	// The background loop may be the one that removed the network: it publishes what it left only after reading the host
+	// again, so the host can show the network gone a moment before the observation does. Waited for, not read once.
+	e.passUntil("the observation to say the network is gone and not wanted", func() (bool, string) {
+		o, _ := e.deploy.SelfObservationOf(e.envID)
+		return !o.Exists && !o.Attached && !o.Wanted, fmt.Sprintf("observation %+v", o)
+	})
 	if n := e.selfAttachedRows(); n != 2 {
 		t.Errorf("%d %s audit rows after the route went, want still two", n, audit.ActionIngressSelfNetworkAttached)
 	}
