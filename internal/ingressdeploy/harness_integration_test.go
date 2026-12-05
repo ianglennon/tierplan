@@ -258,10 +258,21 @@ func (e *swarmEnv) shService(n *dockertest.Node, line string) string {
 	// wall-clock: a failure deadline for a command that returns the moment the swarm has converged the service
 	ctx, cancel := context.WithTimeout(context.Background(), serviceBound)
 	defer cancel()
-	out, err := n.Sh(ctx, line)
-	if err != nil {
+	// A service update can be refused as out of sequence when another write to the service (TierPlan's own, attaching it to a
+	// network) lands between the CLI's read and its write. Nothing changed, so it is sent again; any other error fails the test.
+	var out string
+	dockertest.Wait(e.t, serviceBound, "the swarm to take: "+line, func() (bool, string) {
+		got, err := n.Sh(ctx, line)
+		if err == nil {
+			out = got
+			return true, ""
+		}
+		if strings.Contains(err.Error(), "update out of sequence") {
+			return false, err.Error()
+		}
 		e.t.Fatalf("%v", err)
-	}
+		return false, ""
+	})
 	return out
 }
 
