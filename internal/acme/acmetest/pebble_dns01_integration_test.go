@@ -161,7 +161,7 @@ func (p *dnsPebbleServer) saveValidation(t *testing.T, resolvers ...string) {
 }
 
 // issueViaAPI starts a run with POST /api/https/acme/issue, for an account that is registered, and waits
-// for it to succeed.
+// for it to succeed and for the server to hold the certificate it issued.
 func (p *dnsPebbleServer) issueViaAPI(t *testing.T) {
 	t.Helper()
 	code, raw := p.s.Do(http.MethodPost, "/api/https/acme/issue", nil)
@@ -175,6 +175,13 @@ func (p *dnsPebbleServer) issueViaAPI(t *testing.T) {
 		t.Fatalf("the issue answer %s holds no job id: %v", raw, err)
 	}
 	p.awaitRun(t, start.JobID)
+	// The run reads as succeeded just before the installer takes the new certificate, so the status
+	// can still name the self-signed one for a moment. Waited for, not read once.
+	// testsupport: external, the server installs the certificate just after the run reads as succeeded.
+	testsupport.Poll(t, testsupport.Deadline, "the status to name the certificate Pebble issued", func() (bool, string) {
+		src := p.status(t).Certificate.Source
+		return src == "lets_encrypt", "certificate source " + src
+	})
 }
 
 // dnsStatus is the part of GET /api/https/status that says what DNS-01 left behind.
