@@ -218,10 +218,16 @@ func TestStandaloneFailingAndManyContainers(t *testing.T) {
 	if sum, code, body := srv.Summary(env.ID); code != http.StatusOK || sum.Counts.Containers != 522 {
 		t.Errorf("summary containers = %d (%d): %.300s, want the full 522 even though the list is capped", sum.Counts.Containers, code, body)
 	}
-	// The failing count never overstates while the policies of the new containers are read, a few at a time.
-	if e, _ := srv.Environment(env.ID); e.Failing == nil || e.Failing.Failing != 1 {
-		t.Errorf("failing = %+v, want one failing container", e.Failing)
-	}
+	// The failing count never overstates while the policies of the new containers are read, a few at a time. The crash-looping
+	// container can be running between two restarts when a cycle reads it, so it is waited for, not read once; a count above
+	// one fails at once.
+	srv.WaitFor("the failing count to be one again after the bulk containers", 60*time.Second, func() (bool, string) {
+		e, _ := srv.Environment(env.ID)
+		if e.Failing != nil && e.Failing.Failing > 1 {
+			t.Fatalf("failing = %+v, want one failing container: the count overstates", e.Failing)
+		}
+		return e.Failing != nil && e.Failing.Failing == 1, summarise(e)
+	})
 }
 
 // TestStandaloneAgentRestartsWithoutAJoinToken recreates an enrolled standalone
