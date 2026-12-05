@@ -580,7 +580,6 @@ func sharedStackLifecycle(t *testing.T, f *swarmFix) {
 	ref := addr + "/life/app:1"
 	dockertest.PushImage(t, mgr, dockertest.ServiceTestImage, ref, nil)
 	const stack = "life"
-	t.Cleanup(func() { removeStackCLI(t, f, stack) })
 
 	service := func(mode string) string {
 		return "    image: " + ref + "\n    command: [\"sleep\", \"3600\"]\n    stop_grace_period: 1s\n    deploy:\n" + mode
@@ -591,6 +590,8 @@ func sharedStackLifecycle(t *testing.T, f *swarmFix) {
 	const external, externalVolume = "lifeext", "lifeextvol"
 	sh(t, mgr, "docker network create --driver overlay --attachable "+external)
 	t.Cleanup(func() { removeNetwork(t, f, external) })
+	// Registered after the network's, so it runs first: the network cannot go while the stack's services are on it.
+	t.Cleanup(func() { removeStackCLI(t, f, stack) })
 	mounts := func(vols ...string) string {
 		out := "    volumes:\n"
 		for _, v := range vols {

@@ -228,7 +228,7 @@ refuse such a network (two bridges on one subnet on the same host, for example),
 subnet. The service editor's new networks follow the same rule.
 
 **Checked after the create.** After TierPlan creates a swarm network (from the Create network dialog, the service editor,
-or a stack deploy or **Start**) it reads the network back for up to about 6 seconds to see that the swarm gave it an
+or a stack deploy or **Start**) it reads the network back for up to about 20 seconds to see that the swarm gave it an
 address range. A network the swarm never allocates, because its subnet overlaps a swarm network TierPlan could not see or
 because the pools are full, is removed again straight away, by the ID the create returned, with a message saying why
 and two audit rows (`network.created` failed with `not_allocated`, then `network.removed` from `allocation_check`).

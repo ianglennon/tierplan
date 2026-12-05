@@ -104,12 +104,16 @@ func TestProgressCountsRunningTasksOnTheCurrentTemplateAgainstWhatTheSwarmWants(
 		task("t2", "running", "running", "old", ""),
 		task("t1", "shutdown", "shutdown", "old", ""),
 	}
+	rows[0].StateSince = time.Date(2026, 10, 19, 11, 59, 0, 0, time.UTC)
 	c := stackops.Progress(convService("replicated", 3, "new", nil), rows)
 	if c.Running != 1 || c.Desired != 3 || c.Want != 3 || c.State != stackops.UpdateNone {
 		t.Fatalf("progress = %+v, want 1 of 3 running on the new template, wanting 3, no update", c)
 	}
 	if c.Settled() {
 		t.Error("a service with 1 of 3 tasks on its current template reads as settled")
+	}
+	if since, ok := c.Runners["t4"]; len(c.Runners) != 1 || !ok || !since.Equal(rows[0].StateSince) {
+		t.Errorf("Runners = %v, want only t4, since the time it reached running", c.Runners)
 	}
 }
 
@@ -304,25 +308,46 @@ func TestWaitConvergedFailsWhenTheSwarmPausesOrRollsBackTheUpdate(t *testing.T) 
 	}
 }
 
-func TestWaitConvergedBearsAFewFailedReadsAndGivesUpOnTheThird(t *testing.T) {
+func TestWaitConvergedBearsFailedReadsThroughALeaderElection(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("no manager answered")
-	bear := &reads{steps: []readStep{{err: boom}, {err: boom}, {c: converging(1, 1)}}}
+	// Six reads in a row fail, 10 s of a swarm with no leader, and then it answers settled: the wait goes on.
+	steps := make([]readStep, 0, 7)
+	for range 6 {
+		steps = append(steps, readStep{err: boom})
+	}
+	bear := &reads{steps: append(steps, readStep{c: converging(1, 1)})}
 	clk := newStepClock()
 	done := wait(testsupport.Context(t), clk, time.Hour, bear, nil)
-	clk.Tick(t, stackops.PollInterval)
-	clk.Tick(t, stackops.PollInterval)
-	if err := testsupport.Await(t, "the wait to return", done); err != nil {
-		t.Fatalf("two failed reads then a good one: WaitConverged = %v, want nil", err)
+	for range 6 {
+		clk.Tick(t, stackops.PollInterval)
 	}
+	if err := testsupport.Await(t, "the wait to return", done); err != nil {
+		t.Fatalf("six failed reads then a good one: WaitConverged = %v, want nil", err)
+	}
+}
 
+func TestWaitConvergedGivesUpOnceReadsHaveFailedForTheSpan(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("no manager answered")
 	giveUp := &reads{steps: []readStep{{err: boom}}}
-	clk = newStepClock()
-	done = wait(testsupport.Context(t), clk, time.Hour, giveUp, nil)
-	clk.Tick(t, stackops.PollInterval)
+	clk := newStepClock()
+	done := wait(testsupport.Context(t), clk, time.Hour, giveUp, nil)
+	polls := int(stackops.ReadFailureSpan / stackops.PollInterval)
+	for range polls - 1 {
+		clk.Tick(t, stackops.PollInterval)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("reads failing for less than %v: WaitConverged = %v, want it still waiting", stackops.ReadFailureSpan, err)
+	default:
+	}
 	clk.Tick(t, stackops.PollInterval)
 	if err := testsupport.Await(t, "the wait to give up", done); !errors.Is(err, boom) {
-		t.Fatalf("three failed reads: WaitConverged = %v, want the read's error", err)
+		t.Fatalf("reads failing for %v: WaitConverged = %v, want the read's error", stackops.ReadFailureSpan, err)
+	}
+	if got, want := giveUp.count(), polls+1; got != want {
+		t.Errorf("reads = %d, want %d (one at once and one every poll up to the span)", got, want)
 	}
 }
 
@@ -655,5 +680,95 @@ func TestWaitConvergedKeepsWaitingWhenNoNetworkIsFull(t *testing.T) {
 	defer mu.Unlock()
 	if calls.Load() != 23 || lastHeld != 1 {
 		t.Errorf("hook calls, last Held = %d, %d; want 23 (reads at 16 s to 60 s), 1", calls.Load(), lastHeld)
+	}
+}
+
+// runningRead is a replicated service of one wanted task with the given tasks running, each since the
+// time given by the engine's clock.
+func runningRead(runners map[string]time.Time) stackops.Convergence {
+	c := converging(len(runners), 1)
+	c.Runners = runners
+	return c
+}
+
+// TestWaitConvergedDoesNotTakeATaskThatExitsAtOnceForSettled holds UAT G-07-2: a task whose command exits
+// at once reads running for a moment. A read in that moment must not end the wait as settled; the reads
+// after it find the slot dead and the wait gives up on it.
+func TestWaitConvergedDoesNotTakeATaskThatExitsAtOnceForSettled(t *testing.T) {
+	t.Parallel()
+	clk := newStepClock()
+	start := clk.Now()
+	r := &reads{steps: []readStep{{c: runningRead(map[string]time.Time{"a": start})}, {c: exhaustedRead}}}
+	done := wait(testsupport.Context(t), clk, 10*time.Minute, r, nil)
+	clk.Tick(t, stackops.PollInterval)
+	clk.Tick(t, stackops.PollInterval)
+	if err := testsupport.Await(t, "the wait to give up", done); !errors.Is(err, stackops.ErrTasksExhausted) {
+		t.Fatalf("WaitConverged = %v, want ErrTasksExhausted", err)
+	}
+}
+
+func TestWaitConvergedSettlesOnceANewTaskHasRunForTheHold(t *testing.T) {
+	t.Parallel()
+	clk := newStepClock()
+	r := &reads{steps: []readStep{{c: runningRead(map[string]time.Time{"a": clk.Now()})}}}
+	done := wait(testsupport.Context(t), clk, 10*time.Minute, r, nil)
+	for range 3 {
+		clk.Tick(t, stackops.PollInterval)
+	}
+	if err := testsupport.Await(t, "the wait to return", done); err != nil {
+		t.Fatalf("WaitConverged = %v, want nil", err)
+	}
+	if got := r.count(); got != 4 {
+		t.Errorf("reads = %d, want 4 (at 0, 2, 4 and 6 s; the hold is %v)", got, stackops.SettleHold)
+	}
+}
+
+func TestWaitConvergedSettlesAtOnceOnATaskThatHasRunForTheHold(t *testing.T) {
+	t.Parallel()
+	clk := newStepClock()
+	r := &reads{steps: []readStep{{c: runningRead(map[string]time.Time{"a": clk.Now().Add(-time.Minute)})}}}
+	if err := stackops.WaitConverged(testsupport.Context(t), clk, time.Minute, r.poll, nil, nil); err != nil {
+		t.Fatalf("WaitConverged = %v, want nil", err)
+	}
+	if got := r.count(); got != 1 {
+		t.Errorf("reads = %d, want 1: an unchanged service does not wait", got)
+	}
+}
+
+// TestWaitConvergedHoldsAgainWhenTheRunningTaskChanges: a restarted task is a new one, so its hold starts
+// again even though every read found the service running.
+func TestWaitConvergedHoldsAgainWhenTheRunningTaskChanges(t *testing.T) {
+	t.Parallel()
+	clk := newStepClock()
+	start := clk.Now()
+	b := runningRead(map[string]time.Time{"b": start.Add(stackops.PollInterval)})
+	r := &reads{steps: []readStep{{c: runningRead(map[string]time.Time{"a": start})}, {c: b}}}
+	done := wait(testsupport.Context(t), clk, 10*time.Minute, r, nil)
+	for range 4 {
+		clk.Tick(t, stackops.PollInterval)
+	}
+	if err := testsupport.Await(t, "the wait to return", done); err != nil {
+		t.Fatalf("WaitConverged = %v, want nil", err)
+	}
+	if got := r.count(); got != 5 {
+		t.Errorf("reads = %d, want 5 (b first read at 2 s, held to 8 s)", got)
+	}
+}
+
+// TestWaitConvergedHoldsByItsOwnClockWhenTheEnginesRunsAhead: an engine clock ahead of the wait's makes
+// every task look new, and the wait's own hold still ends it.
+func TestWaitConvergedHoldsByItsOwnClockWhenTheEnginesRunsAhead(t *testing.T) {
+	t.Parallel()
+	clk := newStepClock()
+	r := &reads{steps: []readStep{{c: runningRead(map[string]time.Time{"a": clk.Now().Add(time.Hour)})}}}
+	done := wait(testsupport.Context(t), clk, 10*time.Minute, r, nil)
+	for range 3 {
+		clk.Tick(t, stackops.PollInterval)
+	}
+	if err := testsupport.Await(t, "the wait to return", done); err != nil {
+		t.Fatalf("WaitConverged = %v, want nil", err)
+	}
+	if got := r.count(); got != 4 {
+		t.Errorf("reads = %d, want 4", got)
 	}
 }

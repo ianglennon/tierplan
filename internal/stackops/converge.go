@@ -50,10 +50,41 @@ const exhaustedReads = 2
 // this long is held, not slow.
 const NewTaskHold = 15 * time.Second
 
-// maxPollErrors is how many reads in a row may fail before the wait gives up: a manager that fails
-// over is back within a poll or two, and one that is not should not make a deploy wait out its whole
-// timeout to say so.
-const maxPollErrors = 3
+// SettleHold is how long a service's running tasks must keep running before the wait takes it as
+// settled, as docker service create's own 5 s monitor does. A task whose command exits at once reads
+// running for a moment first, and a read in that moment is no proof it runs. A task the swarm says
+// has run this long by its own clock settles at once, so an unchanged redeploy does not wait; any
+// other must read running, the same tasks, for this long by the wait's clock.
+const SettleHold = 5 * time.Second
+
+// maxPollErrors and ReadFailureSpan are when a wait gives up on reads that fail: once reads have failed
+// at least maxPollErrors times in a row and for at least ReadFailureSpan on the wait's clock. A swarm
+// whose leader is lost answers no read until it elects another, which takes ten seconds or more with
+// swarm's Raft defaults (an election timeout of ten one-second ticks), longer on a loaded host; a wait
+// that gave up within a few polls failed deploys that were converging. One whose managers stay
+// unreachable still should not make a deploy wait out its whole timeout to say so.
+const (
+	maxPollErrors   = 3
+	ReadFailureSpan = 30 * time.Second
+)
+
+// readFailures counts the reads in a row that failed and when the first of them was made.
+type readFailures struct {
+	n     int
+	since time.Time
+}
+
+// failed records a failed read made at now and reports whether the wait is to give up.
+func (f *readFailures) failed(now time.Time) bool {
+	if f.n == 0 {
+		f.since = now
+	}
+	f.n++
+	return f.n >= maxPollErrors && now.Sub(f.since) >= ReadFailureSpan
+}
+
+// ok records a read that succeeded.
+func (f *readFailures) ok() { f.n = 0 }
 
 var (
 	// ErrConvergeTimeout means the service had not settled when the timeout passed. Docker may still
@@ -129,6 +160,9 @@ type Convergence struct {
 	// Pulling is true while a task on the current template is preparing, which is where the swarm
 	// pulls the image.
 	Pulling bool
+	// Runners maps the ID of each task Running counts to when the swarm saw it reach running, by the
+	// engine's clock; zero when the engine did not say.
+	Runners map[string]time.Time
 	// update is the status this was read from, to tell a stale one from a new one.
 	update *dockerx.ServiceUpdateStatus
 }
@@ -146,6 +180,10 @@ func Progress(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) Convergence 
 			current := detail.TemplateHash != "" && r.SpecHash == detail.TemplateHash
 			if r.State == TaskRunning && current {
 				c.Running++
+				if c.Runners == nil {
+					c.Runners = map[string]time.Time{}
+				}
+				c.Runners[r.ID] = r.StateSince
 			}
 			if r.State == taskPreparing && current {
 				c.Pulling = true
@@ -313,11 +351,11 @@ func (c Convergence) Settled() bool {
 	return c.Desired > 0 && c.Running >= c.Desired
 }
 
-// WaitConverged polls a service until it has settled and returns nil, until the swarm stops its
+// WaitConverged polls a service until it has settled for SettleHold (see steadyRunners) and returns nil, until the swarm stops its
 // update (ErrUpdateStopped), until the service is exhausted on exhaustedReads reads in a row
 // (ErrTasksExhausted), until full names a full network (a NetworkFullError), until timeout has passed
-// on clock (ErrConvergeTimeout), until ctx ends (its error), or until reads have failed maxPollErrors
-// times in a row (the last error). poll reads the service and its tasks; on, when not nil, is called
+// on clock (ErrConvergeTimeout), until ctx ends (its error), or until reads have kept failing (the last
+// error; see ReadFailureSpan). poll reads the service and its tasks; on, when not nil, is called
 // with every read that succeeded, so the caller can show it. The first read is made at once and the next
 // every PollInterval of clock. It writes nothing.
 //
@@ -330,9 +368,16 @@ func WaitConverged(ctx context.Context, clock Clock, timeout time.Duration,
 	poll func(context.Context) (Convergence, []dockerx.TaskRow, error),
 	full func(context.Context) (*NetworkFull, error), on func(Convergence, []dockerx.TaskRow)) error {
 	deadline := clock.Now().Add(timeout)
-	failures, exhausted := 0, 0
+	var failures readFailures
+	exhausted := 0
 	// firstNew is when this wait first read each task that is still waiting for an address.
 	firstNew := map[string]time.Time{}
+	// settledAt is when this wait first read the service settled on the runners of settledOn; nil
+	// settledOn means the last read did not find it settled.
+	var (
+		settledAt time.Time
+		settledOn map[string]time.Time
+	)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -343,11 +388,11 @@ func WaitConverged(ctx context.Context, clock Clock, timeout time.Duration,
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if failures++; failures >= maxPollErrors {
+			if failures.failed(clock.Now()) {
 				return err
 			}
 		default:
-			failures = 0
+			failures.ok()
 			c.Held = holdTasks(firstNew, c.Waiting, clock.Now())
 			if on != nil {
 				on(c, rows)
@@ -363,8 +408,16 @@ func WaitConverged(ctx context.Context, clock Clock, timeout time.Duration,
 			if exhausted >= exhaustedReads {
 				return ErrTasksExhausted
 			}
-			if c.Settled() {
-				return nil
+			if !c.Settled() {
+				settledOn = nil
+			} else {
+				now := clock.Now()
+				if settledOn == nil || !sameRunners(settledOn, c.Runners) {
+					settledAt, settledOn = now, maps0time(c.Runners)
+				}
+				if steadyRunners(c.Runners, now) || now.Sub(settledAt) >= SettleHold {
+					return nil
+				}
 			}
 			if c.Held > 0 && !c.Stopping && full != nil {
 				nf, ferr := full(ctx)
@@ -385,6 +438,42 @@ func WaitConverged(ctx context.Context, clock Clock, timeout time.Duration,
 		case <-clock.After(PollInterval):
 		}
 	}
+}
+
+// steadyRunners reports whether every running task has been running for SettleHold by the time the
+// swarm gave for it, measured against now. A task with no time is taken as steady: the engine said
+// nothing to doubt it. An engine clock behind the wait's makes a task look older than it is, which only
+// returns to taking one read as proof; one ahead makes it look younger, and the wait's own hold covers it.
+func steadyRunners(runners map[string]time.Time, now time.Time) bool {
+	for _, since := range runners {
+		if !since.IsZero() && now.Sub(since) < SettleHold {
+			return false
+		}
+	}
+	return true
+}
+
+// sameRunners reports whether two reads found the same tasks running.
+func sameRunners(a, b map[string]time.Time) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id := range a {
+		if _, ok := b[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// maps0time copies runners, never nil, so a settled read with no task (a service scaled to zero) is
+// told from no settled read.
+func maps0time(runners map[string]time.Time) map[string]time.Time {
+	out := make(map[string]time.Time, len(runners))
+	for id, since := range runners {
+		out[id] = since
+	}
+	return out
 }
 
 // holdTasks records when each waiting task was first read, forgets the tasks that are no longer waiting

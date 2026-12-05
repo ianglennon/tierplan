@@ -211,7 +211,7 @@ func TestSelfNetworkOnASwarm(t *testing.T) {
 	image := traefiktest.SelfStubImage(t)
 	dockertest.LoadImage(t, image, e.mgr)
 	writeStubTLS(t, e.mgr)
-	e.sh(e.mgr, "docker service create --detach=false --quiet --no-resolve-image --name "+stubService+
+	e.shService(e.mgr, "docker service create --detach=false --quiet --no-resolve-image --name "+stubService+
 		" --label "+stacks.LabelSwarmNamespace+"="+stubNamespace+" --container-label "+stacks.LabelSwarmNamespace+"="+stubNamespace+
 		" --constraint node.role==manager --mount type=bind,src="+stubTLSDir+",dst=/tls,readonly "+image+" "+stubCommand())
 
@@ -272,7 +272,7 @@ func TestSelfNetworkOnASwarm(t *testing.T) {
 	}
 
 	// TierPlan's service leaves it: the next pass removes it.
-	e.sh(e.mgr, "docker service update --detach=false --quiet --network-rm "+ingress.SelfNetworkName+" "+stubService+" 2>&1")
+	e.shService(e.mgr, "docker service update --detach=false --quiet --network-rm "+ingress.SelfNetworkName+" "+stubService+" 2>&1")
 	e.passUntil("the ensure loop to remove "+ingress.SelfNetworkName, func() (bool, string) {
 		_, ok := selfNetworkOn(t, e.mgr)
 		o, _ := e.deploy.SelfObservationOf(e.envID)

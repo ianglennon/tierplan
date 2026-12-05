@@ -90,7 +90,7 @@ type ServicesDeps struct {
 	// Store holds the stacks a stack label is confirmed against (T-07-146). Nil links no stack.
 	Store *store.Store
 	// AllocationWait is how a staged network waits for the swarm to allocate it. The zero value is
-	// the real defaults (about 6 s); tests pass a clock that fires at once.
+	// the real defaults (about 20 s); tests pass a clock that fires at once.
 	AllocationWait dockerx.AllocationWait
 	// Updates judges the image of each service from the checks it stored. Nil means update checks are not
 	// wired and no service carries an update object.

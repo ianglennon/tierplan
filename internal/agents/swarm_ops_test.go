@@ -6,6 +6,7 @@ package agents_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -187,19 +188,24 @@ func TestSwarmStackFileInstall(t *testing.T) {
 	if spec.UpdateConfig.Parallelism != 1 || spec.UpdateConfig.Delay != 10*time.Second {
 		t.Errorf("update config = %+v", spec.UpdateConfig)
 	}
-	// The label lookup finds the agent tasks of a service the name does not give away.
-	read, err := dockerxFor(t, mgr).Cluster(execCtx(t, time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(read.AgentTasks) != 4 {
-		t.Fatalf("agent tasks found for a stack-file install = %d, want 4: %+v", len(read.AgentTasks), read.AgentTasks)
-	}
-	for _, task := range read.AgentTasks {
-		if task.State != "running" {
-			t.Errorf("agent task %+v, want running", task)
+	// The label lookup finds the agent tasks of a service the name does not give away. An agent can dial in before its
+	// node has told the managers that the task runs, so the swarm's view is read until it catches up.
+	dx := dockerxFor(t, mgr)
+	dockertest.Wait(t, time.Minute, "the swarm to see four running agent tasks", func() (bool, string) {
+		read, err := dx.Cluster(execCtx(t, time.Minute))
+		if err != nil {
+			return false, err.Error()
 		}
-	}
+		if len(read.AgentTasks) != 4 {
+			return false, fmt.Sprintf("agent tasks found for a stack-file install = %d, want 4: %+v", len(read.AgentTasks), read.AgentTasks)
+		}
+		for _, task := range read.AgentTasks {
+			if task.State != "running" {
+				return false, fmt.Sprintf("agent task %+v, want running", task)
+			}
+		}
+		return true, ""
+	})
 	// The state volume keeps the name the install gives it, not the stack's prefix.
 	if vols := strings.Fields(sh(t, mgr, "docker volume ls -q")); !slices.Equal(vols, []string{"tierplan-agent"}) {
 		t.Errorf("volumes on the manager = %v, want only tierplan-agent", vols)
