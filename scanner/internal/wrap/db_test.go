@@ -245,7 +245,6 @@ func TestDBInstallRefusalsLeaveTheInstalledDBAlone(t *testing.T) {
 	type row struct {
 		name  string
 		blob  dbwiretest.Blob
-		offer string // the digest the agent offered, when it is not the blob's
 		code  string
 	}
 	rows := []row{
