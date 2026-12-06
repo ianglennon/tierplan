@@ -108,6 +108,11 @@ type Mirror struct {
 	Defaults []string
 	// Free reads the free bytes of the volume holding path. Nil means statfs.
 	Free func(path string) (uint64, error)
+	// Signature is D-15 check 7: it is asked, after checks 1 to 6, whether the manifest of ref carries a valid
+	// signature, and an error refuses the blob as signature_invalid. It is nil: 31-SPIKE-RECORD.md found no
+	// signature, attestation or referrer upstream, so there is nothing to verify and no production value is
+	// set. The code stays reserved.
+	Signature func(ctx context.Context, ref, manifestDigest string) error
 
 	mu    sync.Mutex
 	calls map[int]*call
@@ -368,10 +373,25 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 		return m.recorded(ctx, schema, row, full, dbwire.ErrTruncated,
 			fmt.Sprintf("%s: %d bytes reached the disk of %d read", full, p.Written(), res.Compressed))
 	}
+	now := m.now()
+	switch v, ve := checkPromotion(row, res, now); {
+	case ve != nil:
+		return m.recorded(ctx, schema, row, full, ve.Code, fmt.Sprintf("%s: %s", full, ve.Detail))
+	case v == verdictNoop:
+		// The same build under another layer digest: nothing to promote, and the part is aborted on return.
+		if err := m.Store.RecordCheck(ctx, schema, full, manifest, now); err != nil {
+			return Outcome{}, false, err
+		}
+		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, false, nil
+	}
+	if m.Signature != nil {
+		if err := m.Signature(ctx, full, manifest); err != nil {
+			return m.recorded(ctx, schema, row, full, dbwire.ErrSignatureInvalid, fmt.Sprintf("%s: %v", full, err))
+		}
+	}
 	if err := p.Commit(); err != nil {
 		return m.recorded(ctx, schema, row, full, dbwire.ErrFetchFailed, err.Error())
 	}
-	now := m.now()
 	err = m.Store.RecordPromotion(ctx, schema, Promotion{
 		Digest: layer.Digest, Size: res.Compressed, SHA256: res.SHA256, UnpackedSize: res.UnpackedBytes,
 		BuiltAt: res.UpdatedAt, FetchedAt: now, CheckedAt: now, UpstreamRef: full, ManifestDigest: manifest,
