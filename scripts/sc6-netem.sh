@@ -18,8 +18,11 @@
 #   slow   2 Mbit/s, 150 ms RTT, 1% loss (delay 75ms)
 #   vslow  512 kbit/s, 150 ms RTT       (delay 75ms), the floor comparison
 #
-# Usage: scripts/sc6-netem.sh [--quick] [--case LINK:VARIANT:BYTES[:CUT_AT]] [--stage matrix|full|all]
+# Usage: scripts/sc6-netem.sh [--quick] [--prod] [--case LINK:VARIANT:BYTES[:CUT_AT]] [--stage matrix|full|all]
 #   --quick  one case, fast x unpaced at 8 MiB, to prove the harness (about a minute)
+#   --prod   the phase-gate re-run (D-03): the production pacer (variant prod) and the no-transfer
+#            baseline (none) on fast and slow, at 40 MiB, the links in parallel. The lines are
+#            appended to build/sc6/results.jsonl, which keeps the matrix it already holds.
 #   --case   one case of your choosing, appended to build/sc6/case.jsonl, not to results.jsonl
 #   --stage  matrix: links fast and slow x six variants at 40 MiB, plus vslow x d04 and ping
 #            at 8 MiB; full: the best variant per link at the 150480559 bytes of the
@@ -32,11 +35,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 quick=0
+prod=0
 one_case=""
 stage=all
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --quick) quick=1 ;;
+    --prod) prod=1 ;;
     --case) shift; one_case="${1:?--case needs LINK:VARIANT:BYTES[:CUT_AT]}" ;;
     --stage) shift; stage="${1:?--stage needs matrix, full or all}" ;;
     *) echo "sc6-netem: unknown argument: $1" >&2; exit 2 ;;
@@ -192,6 +197,14 @@ resume_group() { # FILE: the resume case on slow, with the best in-tunnel varian
   run_case slow "${v}" "${RESUME_BYTES}" "${RESUME_CUT_AT}" "$1" >/dev/null
 }
 
+prod_link() { # LINK FILE
+  local rc=0 v
+  for v in none prod; do
+    run_case "$1" "${v}" "$([ "${v}" = none ] && echo 0 || echo "${MATRIX_BYTES}")" 0 "$2" >/dev/null || rc=1
+  done
+  return "${rc}"
+}
+
 if [ -n "${one_case}" ]; then
   IFS=: read -r c_link c_variant c_bytes c_cut <<<"${one_case}"
   run_case "${c_link}" "${c_variant}" "${c_bytes}" "${c_cut:-0}" "${OUT}/case.jsonl"
@@ -207,6 +220,15 @@ if [ "${quick}" -eq 1 ]; then
   rm -f "${tmp}"
   tail -1 "${RESULTS}"
   exit 0
+fi
+
+if [ "${prod}" -eq 1 ]; then
+  start_group "${OUT}/g-prod-fast.jsonl" prod_link fast
+  start_group "${OUT}/g-prod-slow.jsonl" prod_link slow
+  rc=0
+  wait_groups || rc=1
+  echo "sc6-netem: $(wc -l <"${RESULTS}") result lines in ${RESULTS}" >&2
+  exit "${rc}"
 fi
 
 rc=0

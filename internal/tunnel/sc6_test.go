@@ -50,10 +50,6 @@ const (
 	// sc6KindShell and sc6KindLog are harness-only stream kinds: an echo, and a line every 100 ms.
 	sc6KindShell byte = 0x10
 	sc6KindLog   byte = 0x11
-	// sc6KindDB is the literal on purpose: wire.StreamKindDB only exists once plan 31-03 lands
-	// in Wave 2, and this Wave-1 spike must build on today's proto/wire (kinds 0x01 to 0x04).
-	// Plan 31-22 switches it to the constant.
-	sc6KindDB byte = 0x05
 
 	sc6Frame = 256 << 10 // D-02 frame size
 	sc6Piece = 32 << 10  // RESEARCH Pattern 4 write size
@@ -168,6 +164,32 @@ type sc6Pacer interface {
 	onPing(rtt time.Duration)
 	rates() (lo, hi, mean, final float64)
 }
+
+// sc6Prod is the pacer the DB transfer ships with (tunnel.SC6Pacer), run as the chunk loop
+// runs it: a Wait before each piece. It is the variant prod, the re-run of the phase gate.
+type sc6Prod struct {
+	pp    *tunnel.SC6ProdPacer
+	trace sc6Trace
+	noted time.Time
+}
+
+func (p *sc6Prod) piece() int { return tunnel.PacePiece }
+
+func (p *sc6Prod) before(ctx context.Context, n int) error {
+	if err := p.pp.Wait(ctx, n); err != nil {
+		return err
+	}
+	// The rate is noted about once a second, so the record's min, mean and final are over time.
+	if now := time.Now(); now.Sub(p.noted) >= time.Second { // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
+		p.noted = now
+		p.trace.note(p.pp.Rate())
+	}
+	return nil
+}
+
+func (*sc6Prod) after(int, time.Duration)               {}
+func (*sc6Prod) onPing(time.Duration)                   {}
+func (p *sc6Prod) rates() (lo, hi, mean, final float64) { return p.trace.get() }
 
 // sc6Bucket is a token bucket with a burst of one write, in debt form: a write reserves its
 // bytes and sleeps until the bucket would cover them.
@@ -537,7 +559,7 @@ func (r *sc6Run) agentStream(ctx context.Context, st net.Conn) {
 			case <-tk.C:
 			}
 		}
-	case sc6KindDB:
+	case wire.StreamKindDB:
 		r.sink.serve(st)
 	}
 }
@@ -758,6 +780,13 @@ func (r *sc6Run) pacerFor(ctx context.Context, sess *tunnel.Session) sc6Pacer {
 		p = &sc6Unpaced{}
 	case "d04":
 		p = newSC6D04(r.ceiling)
+	case "prod":
+		pp := tunnel.SC6Pacer(sess, r.interactive)
+		if err := pp.Start(ctx); err != nil {
+			r.t.Fatalf("sc6: start the production pacer: %v", err)
+		}
+		r.t.Cleanup(pp.Stop)
+		p = &sc6Prod{pp: pp}
 	case "ping", "separate-ping", "ping-scaled":
 		pl := newSC6PingLaw(r.basePing(ctx, sess), r.ceiling)
 		pl.scaled = r.variant == "ping-scaled"
@@ -811,7 +840,7 @@ func (r *sc6Run) attempt(ctx context.Context, sess *tunnel.Session, from int64, 
 	if r.separate() {
 		w = r.dialSeparate(sctx)
 	} else {
-		st, err := tunnel.SC6OpenStream(sess, sc6KindDB)
+		st, err := tunnel.SC6OpenStream(sess, wire.StreamKindDB)
 		if err != nil {
 			return "open: " + err.Error()
 		}
