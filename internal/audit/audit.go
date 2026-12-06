@@ -442,8 +442,8 @@ const (
 	// rate_ceiling_mib_from and rate_ceiling_mib_to, concurrency_from and concurrency_to, and upstream_from and
 	// upstream_to: the repository reference only, never a credential (those stay in the registry vault).
 	ActionVulnDBSettingsUpdated = "vulndb.settings_updated"
-	// An instance admin asked for an upstream check now. The entry carries state: "started" when the request began a
-	// run, "running" when one was already under way.
+	// An instance admin asked for an upstream check now. The entry is written before the run starts and carries
+	// state: "started" when no run was under way as the request arrived, "running" when one was.
 	ActionVulnDBRefreshRequested = "vulndb.refresh_requested"
 )
 

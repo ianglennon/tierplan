@@ -378,6 +378,19 @@ func RegisterVulnDB(r *httpx.Router, d VulnDBDeps) {
 			d.log().Error("vulndb refresh request failed", "step", what, "error", err)
 			return huma.Error500InternalServerError("internal error")
 		}
+		// The request is audited before the round starts, so a failed audit write never leaves a check that ran with
+		// no entry. The entry's state is what the request found on arrival; the answer's is what Refresh did, and
+		// the two differ only when a round began or ended between the two reads.
+		seen := vulnDBRefreshStarted
+		if d.Refreshing != nil && d.Refreshing() {
+			seen = vulnDBRefreshRunning
+		}
+		if err := d.Audit.Record(ctx, audit.Entry{
+			Actor: p.AuditActor(), Action: audit.ActionVulnDBRefreshRequested, TargetType: targetVulnDB, TargetID: targetVulnDB,
+			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: map[string]string{"state": seen},
+		}); err != nil {
+			return nil, fail("audit the request", err)
+		}
 		running, err := d.Refresh(ctx)
 		if err != nil {
 			return nil, fail("start the check", err)
@@ -385,12 +398,6 @@ func RegisterVulnDB(r *httpx.Router, d VulnDBDeps) {
 		state := vulnDBRefreshStarted
 		if running {
 			state = vulnDBRefreshRunning
-		}
-		if err := d.Audit.Record(ctx, audit.Entry{
-			Actor: p.AuditActor(), Action: audit.ActionVulnDBRefreshRequested, TargetType: targetVulnDB, TargetID: targetVulnDB,
-			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: map[string]string{"state": state},
-		}); err != nil {
-			return nil, fail("audit the request", err)
 		}
 		return &RefreshVulnDBOutput{Body: RefreshVulnDBBody{State: state}}, nil
 	})

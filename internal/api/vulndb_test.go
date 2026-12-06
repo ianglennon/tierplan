@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,9 @@ type vulnDBFix struct {
 	// refreshing is what the fake scheduler answers; refreshes counts the calls to Refresh.
 	refreshing bool
 	refreshes  int
+	// onRefresh runs inside the fake Refresh, before it starts the round; refreshErr is what Refresh then answers.
+	onRefresh  func()
+	refreshErr error
 	nextCheck  time.Time
 	views      map[string][]tunnel.AgentDB
 }
@@ -61,6 +65,12 @@ func attachVulnDB(t *testing.T, f *authFixture) *vulnDBFix {
 			return vulndb.DefaultUpstreams
 		},
 		Refresh: func(context.Context) (bool, error) {
+			if v.onRefresh != nil {
+				v.onRefresh()
+			}
+			if v.refreshErr != nil {
+				return false, v.refreshErr
+			}
 			v.refreshes++
 			was := v.refreshing
 			v.refreshing = true
@@ -463,6 +473,36 @@ func TestRefreshVulnDBStartsOneRoundAndAuditsIt(t *testing.T) {
 	rows := v.auditDetails(t, audit.ActionVulnDBRefreshRequested)
 	if len(rows) != 2 || rows[0]["state"] != "started" || rows[1]["state"] != "running" {
 		t.Errorf("audit rows = %v, want started then running", rows)
+	}
+}
+
+// The request is audited before the round starts, so a round never runs with no entry for it (A-IN-01).
+func TestRefreshVulnDBAuditsBeforeTheRoundStarts(t *testing.T) {
+	t.Parallel()
+	v := newVulnDBFix(t)
+	cookie, csrf := v.as(t, "admin", true, "")
+	var auditedAtStart = -1
+	v.onRefresh = func() { auditedAtStart = len(v.auditDetails(t, audit.ActionVulnDBRefreshRequested)) }
+	rec := v.call(t, authReq{method: http.MethodPost, path: "/api/settings/vulns/db/refresh", cookie: cookie, csrf: csrf})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("refresh = %d %s", rec.Code, rec.Body)
+	}
+	if auditedAtStart != 1 {
+		t.Errorf("%d refresh entries were written when the round started, want 1 (the audit comes first)", auditedAtStart)
+	}
+	if v.refreshes != 1 {
+		t.Errorf("refreshes = %d, want 1", v.refreshes)
+	}
+
+	// A round that cannot start still leaves its entry: the admin did ask.
+	v.onRefresh = nil
+	v.refreshErr = errors.New("the scheduler is stopped")
+	rec = v.call(t, authReq{method: http.MethodPost, path: "/api/settings/vulns/db/refresh", cookie: cookie, csrf: csrf})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("refresh with a scheduler that fails = %d %s, want 500", rec.Code, rec.Body)
+	}
+	if rows := v.auditDetails(t, audit.ActionVulnDBRefreshRequested); len(rows) != 2 {
+		t.Errorf("audit rows = %v, want an entry for each request", rows)
 	}
 }
 
