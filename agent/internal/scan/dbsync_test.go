@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/proto/dbwire"
+	"github.com/ianglennon/tierplan/proto/scantest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -454,4 +455,61 @@ func TestServeDBKeepsThePartOnACancel(t *testing.T) {
 	}
 	_ = again.conn.Close()
 	testsupport.Await(t, "ServeDB to return", again.served)
+}
+
+// reportDBBuild is the DB build a finished scan's report says it read.
+func (c *scanClient) reportDBBuild(t *testing.T) time.Time {
+	t.Helper()
+	res := c.result(t)
+	if res.Error != "" || res.Report == nil {
+		t.Fatalf("scan result = %+v, want a report", res)
+	}
+	return res.Report.DB.UpdatedAt
+}
+
+func TestInstallWaitsForTheRunningJobAndRunsBeforeTheNext(t *testing.T) {
+	blob := newDBBlob(300<<10, 21)
+	r := newServeRig(t, 1, nil)
+	r.eng.mu.Lock()
+	r.eng.db.installBuiltAt = blob.offer.BuiltAt
+	r.eng.mu.Unlock()
+	pending := make(chan struct{}, 1)
+	r.svc.onInstallWait = func() { pending <- struct{}{} }
+	held := make(chan struct{}, 64)
+	r.svc.onInstallHold = func() { held <- struct{}{} }
+
+	// Job A runs and is held by the gate.
+	a := r.open(r.request("job-a", scantest.FixtureRef))
+	testsupport.Await(t, "job A to start", r.gate.started)
+
+	// A sync receives the whole blob while A runs; its install request is pending.
+	c := r.offer(blob.offer)
+	c.have()
+	c.sendBlob(blob.data, 0, 100<<10)
+	c.send(dbwire.End{T: dbwire.TypeEnd, Size: blob.offer.Size})
+	testsupport.Await(t, "the install request", pending)
+	if got := r.eng.dbState(); got.installExecs != 0 {
+		t.Fatalf("%d installs ran while job A runs, want none", got.installExecs)
+	}
+
+	// Job B is queued behind the pending install.
+	b := r.open(r.request("job-b", scantest.FixtureRef))
+	b.accepted(t)
+	testsupport.Await(t, "the scheduler to hold job B back for the install", held)
+
+	// Releasing A lets the install go first, and only then does B start.
+	r.gate.open()
+	if res := a.result(t); res.Error != "" {
+		t.Fatalf("job A result = %+v, want a report", res)
+	}
+	if in := c.installed(); in.Error != "" || in.BuiltAt == nil || !in.BuiltAt.Equal(dbBuiltAt) {
+		t.Fatalf("db_installed = %+v, want the new build and no error", in)
+	}
+	c.ended()
+	if got := b.reportDBBuild(t); !got.Equal(dbBuiltAt) {
+		t.Fatalf("job B read the DB built %s, want the one just installed, built %s", got, dbBuiltAt)
+	}
+	if got := r.eng.dbState(); got.installExecs != 1 || got.schema != 2 || got.overlap {
+		t.Fatalf("state = %+v, want the install to have run once and never beside a scan", got)
+	}
 }

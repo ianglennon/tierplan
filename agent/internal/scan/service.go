@@ -267,6 +267,9 @@ func (s *Service) schedule() {
 		// A DB sync waiting for the container is served first: it needs the same
 		// container a job does, and only this goroutine makes it.
 		s.serveDBWant()
+		// A received DB is installed between jobs: the install is granted once none
+		// runs, and no job starts until it is over.
+		s.grantInstall()
 		dispatched := false
 		for s.dispatchOne() {
 			dispatched = true
@@ -291,7 +294,21 @@ func (s *Service) schedule() {
 // dispatchOne starts one job if there is room and one waits.
 func (s *Service) dispatchOne() bool {
 	s.mu.Lock()
-	if s.closed || s.stopping || len(s.q.waiting) == 0 || len(s.q.running) >= max(s.host.Concurrency, 1) {
+	if s.closed || s.stopping || len(s.q.waiting) == 0 {
+		s.mu.Unlock()
+		return false
+	}
+	if s.installWant != nil || s.installing {
+		// A DB install is pending or running (D-10): the swap goes first. The sync
+		// signals the scheduler when it clears installing.
+		hook := s.onInstallHold
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		return false
+	}
+	if len(s.q.running) >= max(s.host.Concurrency, 1) {
 		s.mu.Unlock()
 		return false
 	}

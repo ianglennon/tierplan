@@ -122,6 +122,11 @@ type fakeDB struct {
 	installBuiltAt time.Time
 	// statusExecs, receiveExecs and installExecs count the subcommands started.
 	statusExecs, receiveExecs, installExecs int
+	// scansRunning and installsRunning count the scan and db-install execs between
+	// their start and their end; overlap is set when either starts while the other
+	// runs, which the gate in the scheduler must never allow (D-10).
+	scansRunning, installsRunning int
+	overlap                       bool
 }
 
 // saveCall is one ImageSave the fake answered.
@@ -629,6 +634,8 @@ func (f *fakeEngine) ExecAttach(_ context.Context, execID string) (ExecConn, err
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	go func() {
+		kind := f.noteExecStart(x.cmd)
+		defer f.noteExecEnd(kind)
 		run := &execRun{
 			Cmd:    x.cmd,
 			Env:    x.env,
@@ -647,6 +654,35 @@ func (f *fakeEngine) ExecAttach(_ context.Context, execID string) (ExecConn, err
 		_ = outW.Close()
 	}()
 	return &fakeConn{out: outR, in: inW}, nil
+}
+
+// noteExecStart counts a scan or db-install exec as running and notes an overlap
+// of the two. It returns what it counted.
+func (f *fakeEngine) noteExecStart(cmd []string) string {
+	if len(cmd) < 2 || (cmd[1] != "scan" && cmd[1] != dbwire.CmdInstall) {
+		return ""
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if cmd[1] == "scan" {
+		f.db.scansRunning++
+		f.db.overlap = f.db.overlap || f.db.installsRunning > 0
+	} else {
+		f.db.installsRunning++
+		f.db.overlap = f.db.overlap || f.db.scansRunning > 0
+	}
+	return cmd[1]
+}
+
+func (f *fakeEngine) noteExecEnd(kind string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch kind {
+	case "scan":
+		f.db.scansRunning--
+	case dbwire.CmdInstall:
+		f.db.installsRunning--
+	}
 }
 
 func (f *fakeEngine) ExecInspect(_ context.Context, execID string) (bool, int, error) {
@@ -722,6 +758,13 @@ func (f *fakeEngine) wrapper(x *execRun) int {
 		return 0
 	}
 	writeLine(x.Stderr, scanwire.StartPrefix, scanwire.Start{V: 1})
+	// The scan reads the DB the volume holds: one a sync installed, else a fixed one.
+	dbSchema, dbBuilt := 2, "2026-11-30T18:59:40Z"
+	f.mu.Lock()
+	if !f.db.builtAt.IsZero() {
+		dbSchema, dbBuilt = f.db.schema, f.db.builtAt.UTC().Format(time.RFC3339)
+	}
+	f.mu.Unlock()
 	in := &countReader{r: x.Stdin}
 	exit := scantest.Run(in, []string{"image"}, x.Stdout, x.Stderr)
 	// Take the rest of the input, as the real wrapper does before it exits.
@@ -730,8 +773,8 @@ func (f *fakeEngine) wrapper(x *execRun) int {
 		V:           1,
 		Bytes:       in.n,
 		Exit:        exit,
-		DBSchema:    2,
-		DBUpdatedAt: "2026-11-30T18:59:40Z",
+		DBSchema:    dbSchema,
+		DBUpdatedAt: dbBuilt,
 	})
 	return exit
 }
@@ -830,6 +873,7 @@ type dbState struct {
 	schema                                  int
 	builtAt                                 time.Time
 	statusExecs, receiveExecs, installExecs int
+	overlap                                 bool
 }
 
 func (f *fakeEngine) dbState() dbState {
@@ -840,5 +884,6 @@ func (f *fakeEngine) dbState() dbState {
 		parts[d] = slices.Clone(b)
 	}
 	return dbState{parts: parts, schema: f.db.schema, builtAt: f.db.builtAt,
-		statusExecs: f.db.statusExecs, receiveExecs: f.db.receiveExecs, installExecs: f.db.installExecs}
+		statusExecs: f.db.statusExecs, receiveExecs: f.db.receiveExecs, installExecs: f.db.installExecs,
+		overlap: f.db.overlap}
 }

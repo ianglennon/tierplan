@@ -174,6 +174,19 @@ func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 	if !ok || !complete {
 		return
 	}
+	// The swap waits until no scan job runs and holds the queued ones (D-10).
+	if !s.awaitInstall(ctx) {
+		return
+	}
+	defer s.endInstall()
+	// The container may have been removed while the install waited (a job's deadline
+	// kills it), so ask for it again; the part is on the volume either way.
+	cid, err = s.dbContainer(ctx)
+	if err != nil {
+		s.log.Warn("DB sync: the scanner container is not ready for the install", "error", err)
+		refuse(dbwire.ErrScannerUnavailable, sentenceDetail(err.Error()))
+		return
+	}
 	res, err := s.runInstall(ctx, cid, offer)
 	if err != nil {
 		s.log.Warn("DB sync: db-install failed", "error", err)
@@ -228,6 +241,59 @@ func (s *Service) endDB() {
 	s.mu.Unlock()
 }
 
+// awaitInstall asks the scheduler for the install slot and waits for the grant,
+// which it gives once no job runs. From the request until endInstall no queued job
+// starts. It returns false when ctx ended first; the slot is then not held.
+func (s *Service) awaitInstall(ctx context.Context) bool {
+	grant := make(chan struct{})
+	s.mu.Lock()
+	s.installWant = grant
+	s.signalLocked()
+	hook := s.onInstallWait
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	select {
+	case <-grant:
+		return true
+	case <-ctx.Done():
+		s.mu.Lock()
+		if s.installWant == grant {
+			s.installWant = nil
+		} else {
+			// The grant came as the context ended: give the slot back.
+			s.installing = false
+		}
+		s.signalLocked()
+		s.mu.Unlock()
+		return false
+	}
+}
+
+// endInstall gives the install slot back and lets the held jobs start.
+func (s *Service) endInstall() {
+	s.mu.Lock()
+	s.installing = false
+	s.signalLocked()
+	s.mu.Unlock()
+}
+
+// grantInstall is the scheduler's half of awaitInstall: it grants a pending
+// install once no job runs. Only the scheduler goroutine starts jobs, and
+// dispatchOne starts none while installWant is pending or installing is set, so
+// nothing starts between the check and the grant.
+func (s *Service) grantInstall() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.installWant == nil || len(s.q.running) > 0 {
+		return
+	}
+	s.installing = true
+	close(s.installWant)
+	s.installWant = nil
+}
+
 // dbContainer asks the scheduler for the scanner container, which it makes lazily as
 // it does for a job, and waits for the answer.
 func (s *Service) dbContainer(ctx context.Context) (string, error) {
@@ -256,6 +322,12 @@ func (s *Service) dbContainer(ctx context.Context) (string, error) {
 func (s *Service) serveDBWant() {
 	s.mu.Lock()
 	want := s.dbWant
+	if want != nil && s.killing > 0 {
+		// A job's deadline is killing and removing the container: a container made now
+		// would race the dying one (AG-08). killDone wakes the scheduler again.
+		s.mu.Unlock()
+		return
+	}
 	s.dbWant = nil
 	stopped := s.closed || s.stopping
 	have, eff := s.haveContainer, s.contEff
