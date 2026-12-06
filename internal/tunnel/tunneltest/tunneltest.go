@@ -405,6 +405,11 @@ type Agent struct {
 	// handshake is given, which is all a test of the tunnel itself needs; a test that holds an agent for a whole
 	// swarm operation sets it.
 	LongLived bool
+	// MuxConfig, when set, changes the agent's yamux configuration after this package
+	// has set its own defaults (a one-minute write timeout, no logging), so it has the
+	// last word. Nil keeps today's behaviour. The SC6 throttled-link harness sets the
+	// agent's production keepalive and write timeout through it.
+	MuxConfig func(*yamux.Config)
 }
 
 // Conn is a connection after the handshake.
@@ -629,6 +634,9 @@ func (p *Pending) Finish() *Conn {
 		cfg := yamux.DefaultConfig()
 		cfg.LogOutput = io.Discard
 		cfg.ConnectionWriteTimeout = time.Minute // see WithMuxTimeouts in Start
+		if a.MuxConfig != nil {
+			a.MuxConfig(cfg)
+		}
 		mux, err := yamux.Server(websocket.NetConn(ctx, ws, websocket.MessageBinary), cfg)
 		if err != nil {
 			t.Fatalf("tunneltest: start the multiplexer: %v", err)
