@@ -32,7 +32,9 @@ func TestFramingRoundTripsASuccessTranscript(t *testing.T) {
 	rng := rand.New(rand.NewSource(31)) //nolint:gosec // a seeded generator, so the payload is the same every run
 	payload := func(n int) []byte {
 		b := make([]byte, n)
-		rng.Read(b)
+		if _, err := rng.Read(b); err != nil {
+			t.Fatalf("fill the payload: %v", err)
+		}
 		b[0] = 0 // a payload may start with the marker value; it must not matter
 		return b
 	}
