@@ -76,3 +76,6 @@ func (h *Hub) DBServerActive() (now, most int) {
 	defer h.dbsMu.Unlock()
 	return h.dbsRunning, h.dbsMax
 }
+
+// OfferDB makes the hub consider offering s the mirror's DB now, as a hello does.
+func (h *Hub) OfferDB(s *Session) { h.offerDB(s) }

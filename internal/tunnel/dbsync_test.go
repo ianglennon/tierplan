@@ -37,6 +37,28 @@ type fakeDBSource struct {
 	latest  atomic.Int32
 	opens   atomic.Int32
 	openErr error
+
+	refusals []dbRefusal
+}
+
+// dbRefusal is one call of Refused.
+type dbRefusal struct {
+	schema       int
+	digest, code string
+}
+
+// Refused records what the hub reported.
+func (f *fakeDBSource) Refused(schema int, digest, code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refusals = append(f.refusals, dbRefusal{schema, digest, code})
+}
+
+// refused is every refusal reported so far, in order.
+func (f *fakeDBSource) refused() []dbRefusal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]dbRefusal(nil), f.refusals...)
 }
 
 func newFakeDBSource() *fakeDBSource {
@@ -400,7 +422,8 @@ func TestDBSyncRecordsFailuresAsCodesOfTheSet(t *testing.T) {
 			src.add(blob, blob.Schema)
 			_, c, s := dbAgent(t, dbHub(tunnel.ScanSettingOn, src), dbFacts(blob.Schema), tc.peer)
 			_ = c.OpenControl(t)
-			a := awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateFailed })
+			// A failed transfer is retried, so the view shows it waiting with the code.
+			a := awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateRetrying })
 			if a.ErrorCode != tc.want {
 				t.Errorf("the view holds code %q, want %q", a.ErrorCode, tc.want)
 			}
@@ -434,7 +457,7 @@ func TestDBSyncRecordsAnUnreadableMirrorAsFetchFailed(t *testing.T) {
 	src.openErr = context.DeadlineExceeded
 	_, c, s := dbAgent(t, dbHub(tunnel.ScanSettingOn, src), dbFacts(blob.Schema), tunneltest.DBPeer{})
 	_ = c.OpenControl(t)
-	a := awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateFailed })
+	a := awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateRetrying })
 	if a.ErrorCode != dbwire.ErrFetchFailed {
 		t.Errorf("the view holds code %q, want %q", a.ErrorCode, dbwire.ErrFetchFailed)
 	}
@@ -488,5 +511,54 @@ func TestInteractiveOpenCountsShellsAndLogs(t *testing.T) {
 	}
 	if got := (&tunnel.Session{}).InteractiveOpen(); got != 0 {
 		t.Fatalf("a session with no interactive budget reports %d, want 0", got)
+	}
+}
+
+// A second offer to an agent whose transfer runs opens no second stream (D-05).
+func TestDBSyncOpensOneStreamPerAgent(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	src := newFakeDBSource()
+	src.add(blob, blob.Schema)
+	hold := make(chan struct{})
+	held := make(chan struct{}, 1)
+	srv, c, s := dbAgent(t, dbHub(tunnel.ScanSettingOn, src), dbFacts(blob.Schema), tunneltest.DBPeer{Hold: hold, Held: held})
+	_ = c.OpenControl(t)
+	testsupport.Await(t, "the peer to hold the first transfer", held)
+
+	for range 3 {
+		srv.Hub.OfferDB(s)
+	}
+	close(hold)
+	awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })
+	if n := c.DBStreams.Load(); n != 1 {
+		t.Errorf("the agent was opened %d DB streams, want 1", n)
+	}
+}
+
+// A code in the view always passes dbwire.ValidCode: a stream cut half way is truncated
+// and a code the agent invented is a protocol error (plan 31-09's rule).
+func TestDBSyncCodesStayInTheSet(t *testing.T) {
+	t.Parallel()
+	blob := bigBlob(t, 1<<20)
+	for _, tc := range []struct {
+		name string
+		peer tunneltest.DBPeer
+		want string
+	}{
+		{"the stream is cut half way, with no db_cancel", tunneltest.DBPeer{CutAfter: 1}, dbwire.ErrTruncated},
+		{"the agent's db_err carries a code of its own", tunneltest.DBPeer{Have: func(dbwire.Offer) any { return dbwire.Err{Code: "weird"} }}, dbwire.ErrProtocol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := newFakeDBSource()
+			src.add(blob, blob.Schema)
+			_, c, s := dbAgent(t, dbHub(tunnel.ScanSettingOn, src), dbFacts(blob.Schema), tc.peer)
+			_ = c.OpenControl(t)
+			a := awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateRetrying })
+			if a.ErrorCode != tc.want || !dbwire.ValidCode(a.ErrorCode) {
+				t.Errorf("the view holds code %q, want %q, a code of the set", a.ErrorCode, tc.want)
+			}
+		})
 	}
 }

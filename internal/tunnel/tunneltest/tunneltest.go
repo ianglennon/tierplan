@@ -1020,6 +1020,13 @@ type DBPeer struct {
 	// CancelAfter, when above 0, makes the peer send db_cancel and close once it has
 	// received that many payload bytes.
 	CancelAfter int64
+	// DropAfter, when above 0, makes the peer drop the whole connection (the agent's
+	// end of the tunnel) once it has received that many payload bytes, as an agent
+	// that loses its network does.
+	DropAfter int64
+	// CutAfter, when above 0, makes the peer close the stream, with no db_cancel, once
+	// it has received that many payload bytes.
+	CutAfter int64
 	// Hold, when set, makes the peer block after it has read the offer, before it
 	// answers, until the test closes the channel or sends on it. A frame the hub sends
 	// meanwhile (a db_cancel) is read at once and recorded in Conn.DBCancels.
@@ -1216,6 +1223,13 @@ func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 			expect += int64(len(data))
 			c.DBChunks.Add(1)
 			c.DBBytes.Add(int64(len(data)))
+			if p.DropAfter > 0 && int64(len(blob)) >= p.DropAfter {
+				_ = c.Mux.Close()
+				return
+			}
+			if p.CutAfter > 0 && int64(len(blob)) >= p.CutAfter {
+				return
+			}
 			if p.CancelAfter > 0 && int64(len(blob)) >= p.CancelAfter {
 				_ = dbwire.WriteFrame(st, dbwire.Cancel{T: dbwire.TypeCancel, Reason: dbwire.CancelStopped})
 				return
