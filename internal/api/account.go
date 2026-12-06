@@ -64,8 +64,8 @@ const (
 	// warningIngressRenderFailed is TierPlan failing to render an environment's proxy configuration while the proxy
 	// keeps serving its last working one (phase 21 D-20, D-29).
 	warningIngressRenderFailed = "ingress_render_failed"
-	// warningVulnDBStale is the mirror's vulnerability DB being old or never filled while scanning is in use
-	// (phase 31 D-20, VDB-03). It is for instance admins only and blocks nothing.
+	// warningVulnDBStale is the mirror's vulnerability DB being old or never filled, raised only while scanning is
+	// in use (phase 31 D-20, VDB-03). It is for instance admins only and blocks nothing.
 	warningVulnDBStale = "vuln_db_stale"
 	// warningProxyPrefix turns an observer signal kind into a warning ID: the
 	// reverse proxy warnings are proxy_untrusted_forwarded, proxy_url_mismatch and
@@ -127,8 +127,8 @@ type AccountDeps struct {
 	// VulnDBStates lists the mirror's state rows, for the vuln_db_stale warning. Nil means there are none. An
 	// error is logged and lists nothing: the bell never fails for it.
 	VulnDBStates func(ctx context.Context) ([]vulndb.State, error)
-	// ScanningInUse says whether any environment has scanning on, which decides whether a mirror that was never
-	// filled is worth a vuln_db_stale item. Nil means false.
+	// ScanningInUse says whether any environment has scanning on, which decides whether the mirror is worth a
+	// vuln_db_stale item at all: an old DB and a never-filled one both say nothing while it is false. Nil means false.
 	ScanningInUse func() bool
 	// ListenPort is the port TierPlan listens on, which the renewal-failed fix names when Let's
 	// Encrypt cannot reach it.
@@ -186,7 +186,7 @@ type WarningBody struct {
 // and the last mirror error as a code from the fixed list. It never holds an error text.
 type WarningVulnDBBody struct {
 	Schema        int        `json:"schema" doc:"The vulnerability DB schema the item is about"`
-	Level         string     `json:"level" enum:"warning,error" doc:"warning: the newest build is 3 days old or more, or the mirror was never filled while scanning is in use. error: the newest build is 7 days old or more"`
+	Level         string     `json:"level" enum:"warning,error" doc:"warning: the newest build is 3 days old or more, or the mirror was never filled. error: the newest build is 7 days old or more. The item is raised only while scanning is in use"`
 	BuiltAt       *time.Time `json:"builtAt,omitempty" doc:"When the newest promoted build was made (the build time, not when it was fetched); absent when the mirror was never filled"`
 	AgeSeconds    *int64     `json:"ageSeconds,omitempty" doc:"Now minus builtAt, in seconds; absent when the mirror was never filled, never 0 in its place"`
 	NeverFilled   bool       `json:"neverFilled" doc:"True when the mirror holds no build of this schema and scanning is in use"`
@@ -421,7 +421,7 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			"backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). " +
 			"unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). " +
 			"The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. " +
-			"vuln_db_stale is listed, for instance admins only, one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled while scanning is in use (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. " +
+			"vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. " +
 			"The plain-HTTP warning is the browser's to compute and is not listed.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*WarningsOutput, error) {

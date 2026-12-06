@@ -42,6 +42,7 @@ func staleWarnings(items []api.WarningBody) []api.WarningBody {
 func TestVulnDBStaleReachesTheAdminBell(t *testing.T) {
 	t.Parallel()
 	f := newIngressFix(t)
+	f.scanningInUse = func() bool { return true }
 	f.vulnDBStates = func(context.Context) ([]vulndb.State, error) {
 		return []vulndb.State{f.builtAgo(2, 100*time.Hour)}, nil
 	}
@@ -89,6 +90,7 @@ func (f *ingressFix) rawStaleItems(t *testing.T, u credentialUser) []map[string]
 func TestVulnDBStaleThresholdsAreInclusive(t *testing.T) {
 	t.Parallel()
 	f := newIngressFix(t)
+	f.scanningInUse = func() bool { return true }
 	for _, tc := range []struct {
 		name  string
 		age   time.Duration
@@ -160,6 +162,7 @@ func TestVulnDBStaleNeverFilledHasNoAge(t *testing.T) {
 func TestVulnDBStaleIsOneItemPerStaleSchema(t *testing.T) {
 	t.Parallel()
 	f := newIngressFix(t)
+	f.scanningInUse = func() bool { return true }
 	stale := f.builtAgo(3, 80*time.Hour)
 	stale.LastErrorCode = "fetch_failed"
 	f.vulnDBStates = func(context.Context) ([]vulndb.State, error) {
@@ -188,6 +191,7 @@ func TestVulnDBStaleIsOneItemPerStaleSchema(t *testing.T) {
 func TestVulnDBStaleIsForInstanceAdminsOnly(t *testing.T) {
 	t.Parallel()
 	f := newIngressFix(t)
+	f.scanningInUse = func() bool { return true }
 	viewer := f.asRoleOn(t, "stale-viewer", f.envA, "viewer")
 	f.vulnDBStates = func(context.Context) ([]vulndb.State, error) {
 		return []vulndb.State{f.builtAgo(2, 200*time.Hour)}, nil
@@ -217,5 +221,30 @@ func TestVulnDBStaleReadErrorListsNothing(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "vuln_db_stale") {
 		t.Errorf("an item was listed although the state could not be read: %s", rec.Body)
+	}
+}
+
+// An idle mirror ages by design: the scheduler runs no round while scanning is not in use (D-13), so an aged DB says
+// nothing then, and the item comes back once scanning is on (A-WR-04).
+func TestVulnDBStaleAgedDBIsGatedOnScanningInUse(t *testing.T) {
+	t.Parallel()
+	f := newIngressFix(t)
+	f.vulnDBStates = func(context.Context) ([]vulndb.State, error) {
+		return []vulndb.State{f.builtAgo(2, 100*time.Hour), f.builtAgo(3, 200*time.Hour)}, nil
+	}
+
+	// Not wired at all (a nil predicate means not in use) and wired to false: both say nothing.
+	if got := staleWarnings(f.warningItems(t, f.admin)); len(got) != 0 {
+		t.Errorf("with no scanning predicate, got %d items, want none", len(got))
+	}
+	f.scanningInUse = func() bool { return false }
+	if got := staleWarnings(f.warningItems(t, f.admin)); len(got) != 0 {
+		t.Errorf("with scanning not in use, got %d items for aged DBs, want none", len(got))
+	}
+
+	f.scanningInUse = func() bool { return true }
+	got := staleWarnings(f.warningItems(t, f.admin))
+	if len(got) != 2 || got[0].VulnDB.Level != "warning" || got[1].VulnDB.Level != "error" {
+		t.Errorf("with scanning in use, got %+v, want a warning for schema 2 and an error for schema 3", got)
 	}
 }
