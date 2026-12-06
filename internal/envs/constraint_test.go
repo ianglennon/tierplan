@@ -126,6 +126,21 @@ func TestNodeFactsOfReadsTheClusterRow(t *testing.T) {
 	}
 }
 
+// The scheduler matches node.role against the role a node holds, not the one its spec asks for, which differ while a
+// node is being promoted or demoted. A row with no observed role (a test's, or any not read from the swarm) uses Role.
+func TestNodeFactsOfReadsTheRoleTheNodeHolds(t *testing.T) {
+	t.Parallel()
+	if got := NodeFactsOf(dockerx.NodeRow{Role: "worker", ObservedRole: "manager"}).Role; got != "manager" {
+		t.Errorf("role = %q, want the observed manager", got)
+	}
+	if got := NodeFactsOf(dockerx.NodeRow{Role: "manager", ObservedRole: "worker"}).Role; got != "worker" {
+		t.Errorf("role = %q, want the observed worker", got)
+	}
+	if got := NodeFactsOf(dockerx.NodeRow{Role: "manager"}).Role; got != "manager" {
+		t.Errorf("role = %q, want the spec role when there is no observed one", got)
+	}
+}
+
 // Swarm matches node.ip against the address Docker reports, so a node reported at 0.0.0.0 keeps that address as its
 // fact even when its manager address names another: a node.ip constraint naming the manager address's host does not
 // match it, as it does not in swarm.

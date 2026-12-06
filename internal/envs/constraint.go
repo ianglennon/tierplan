@@ -61,10 +61,11 @@ func ParseConstraint(s string) (Constraint, error) {
 	return Constraint{}, fmt.Errorf("constraint %q: expected key==value or key!=value", s)
 }
 
-// NodeFactsOf takes the facts a constraint reads from a cluster node row.
+// NodeFactsOf takes the facts a constraint reads from a cluster node row. The role is the one the node holds
+// now (NodeRow.EffectiveRole), as the scheduler reads it, not the one its spec asks for.
 func NodeFactsOf(n dockerx.NodeRow) NodeFacts {
 	return NodeFacts{
-		ID: n.ID, Hostname: n.Hostname, IP: n.Address, Role: n.Role, OS: n.OS, Arch: n.Arch,
+		ID: n.ID, Hostname: n.Hostname, IP: n.Address, Role: n.EffectiveRole(), OS: n.OS, Arch: n.Arch,
 		Labels: n.Labels, EngineLabels: n.EngineLabels,
 	}
 }
