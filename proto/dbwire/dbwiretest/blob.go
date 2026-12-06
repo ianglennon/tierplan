@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -103,7 +104,10 @@ func FixtureBlob(t testing.TB) Blob {
 }
 
 // BuildBlob builds the layer o describes. Each option breaks at most one thing, and the
-// gzip and the tar are otherwise well formed.
+// gzip and the tar are otherwise well formed. The Blob describes the bytes as built,
+// including a cut or a tail, but its UpdatedAt and Schema are those of the metadata the
+// blob started from (with the UpdatedAt and Version options applied), even when
+// MetadataRaw replaced the file.
 func BuildBlob(t testing.TB, o Options) Blob {
 	t.Helper()
 	db, meta := FixtureDB(t)
@@ -128,24 +132,85 @@ func BuildBlob(t testing.TB, o Options) Blob {
 			t.Fatalf("dbwiretest: encode the metadata: %v", err)
 		}
 	}
-	files := []entry{{name: "trivy.db", body: db}, {name: "metadata.json", body: meta}}
-	return pack(t, files, m.UpdatedAt, m.Version, int64(len(db)))
+	if o.MetadataRaw != nil {
+		meta = o.MetadataRaw
+	}
+
+	if o.PadDBTo > len(db) {
+		db = append(db, make([]byte, o.PadDBTo-len(db))...)
+	}
+	if o.CutDBTo > 0 && o.CutDBTo < len(db) {
+		db = db[:o.CutDBTo]
+	}
+	if o.FlipMetaChecksums {
+		// The checksum of meta page 0 is at offset 72 and that of page 1 one page later.
+		pageSize := int(binary.LittleEndian.Uint32(db[pageSizeOffset:]))
+		for _, off := range []int{checksumOffset, pageSize + checksumOffset} {
+			if off < len(db) {
+				db[off] ^= 0xff
+			}
+		}
+	}
+
+	dbEntry := entry{name: pick(o.DBName, "trivy.db"), body: db}
+	if o.Symlink {
+		dbEntry = entry{name: dbEntry.name, typ: tar.TypeSymlink, link: "/etc/passwd"}
+	}
+	var files []entry
+	if o.Directory {
+		files = append(files, entry{name: "layer/", typ: tar.TypeDir})
+	}
+	files = append(files, dbEntry)
+	if o.DuplicateDB {
+		files = append(files, dbEntry)
+	}
+	if !o.OmitMetadata {
+		files = append(files, entry{name: pick(o.MetadataName, "metadata.json"), body: meta})
+	}
+	if o.Extra != "" {
+		files = append(files, entry{name: o.Extra, body: []byte("extra")})
+	}
+
+	b := pack(t, files)
+	b = append(b, o.TrailingBytes...)
+	if o.CutBlobAt > 0 && o.CutBlobAt < len(b) {
+		b = b[:o.CutBlobAt]
+	}
+	return describe(b, m.UpdatedAt, m.Version, int64(len(db)))
 }
 
-// entry is one file of the tar.
+// The offsets of the bbolt meta page fields the builder edits.
+const (
+	pageSizeOffset = 24
+	checksumOffset = 72
+)
+
+func pick(override, name string) string {
+	if override != "" {
+		return override
+	}
+	return name
+}
+
+// entry is one entry of the tar: a regular file unless typ says otherwise.
 type entry struct {
 	name string
 	body []byte
+	typ  byte
+	link string
 }
 
-// pack writes the entries as a tar inside one gzip member and describes the result.
-func pack(t testing.TB, files []entry, updatedAt time.Time, schema int, unpacked int64) Blob {
+// pack writes the entries as a tar inside one gzip member.
+func pack(t testing.TB, files []entry) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	for _, f := range files {
 		hdr := &tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg}
+		if f.typ != 0 {
+			hdr.Typeflag, hdr.Linkname = f.typ, f.link
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			t.Fatalf("dbwiretest: write the tar header of %s: %v", f.name, err)
 		}
@@ -159,7 +224,7 @@ func pack(t testing.TB, files []entry, updatedAt time.Time, schema int, unpacked
 	if err := gz.Close(); err != nil {
 		t.Fatalf("dbwiretest: close the gzip: %v", err)
 	}
-	return describe(buf.Bytes(), updatedAt, schema, unpacked)
+	return buf.Bytes()
 }
 
 // describe fills in the digest and size of b.

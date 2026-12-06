@@ -171,7 +171,7 @@ func Verify(r io.Reader, want Want, lim Limits, x Extractor) (Result, error) {
 		}
 	}
 	if want.Digest != "" && !strings.EqualFold(strings.TrimPrefix(want.Digest, "sha256:"), res.SHA256) {
-		return Result{}, refuse(ErrDigestMismatch, "the blob's sha256 is %s, %s was expected", res.SHA256, want.Digest)
+		return Result{}, refuse(ErrDigestMismatch, "the blob's sha256 is sha256:%s, %s was expected", res.SHA256, want.Digest)
 	}
 	return res, nil
 }
@@ -192,7 +192,7 @@ func (v *verifier) streamErr(err error, where string) error {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return refuse(ErrTruncated, "the blob ends inside %s", where)
 	}
-	return refuse(ErrBadLayout, "%s is not a valid tar.gz: %v", where, err)
+	return refuse(ErrBadLayout, "%s is malformed: %v", where, err)
 }
 
 // newGzip opens the one gzip member of the blob. Nothing may follow it, so it does not
