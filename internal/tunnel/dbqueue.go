@@ -54,6 +54,16 @@ func (h *Hub) WithDBRand(r DBRand) *Hub {
 	return h
 }
 
+// maxBackoffSteps is how many doublings from a minute reach the hour that caps the
+// wait: 1, 2, 4, 8, 16, 32 minutes, then an hour.
+const maxBackoffSteps = 6
+
+// dbBackoff is how long to wait after a failure when n failures in a row came before
+// it (D-07): a minute for the first, doubling each time, never more than an hour.
+func dbBackoff(n int) time.Duration {
+	return min(time.Minute<<min(max(n, 0), maxBackoffSteps), time.Hour)
+}
+
 // dbQueue is the offer a session has waiting, whether it is the random delay of a
 // promotion or the backoff of a failure. At most one timer is armed for a session.
 type dbQueue struct {
@@ -177,6 +187,13 @@ func (h *Hub) armDBOffer(s *Session, d time.Duration, state string) {
 	due := h.now().Add(d)
 	s.dbMu.Lock()
 	defer s.dbMu.Unlock()
+	// A session that has ended has no use for a timer, and stopDBTimer, which ends
+	// them, runs after done is closed and takes this lock.
+	select {
+	case <-s.done:
+		return
+	default:
+	}
 	if s.dbq.stop != nil && !due.Before(s.dbq.due) {
 		return
 	}

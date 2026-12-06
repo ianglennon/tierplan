@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -86,6 +87,10 @@ type DBSource interface {
 	// NoteSchema tells the source that an agent reported it reads schema, so the
 	// mirror fetches that schema too (D-16). It must return at once.
 	NoteSchema(schema int)
+	// Refused tells the source that an agent could not install the build with this
+	// digest and why: code is always a dbwire code (D-15). It is called once for each
+	// error an agent reports when it installs, and must return at once.
+	Refused(schema int, digest, code string)
 }
 
 // DBSyncSettings is what the sender may spend, read each time it is needed so a
@@ -149,6 +154,12 @@ type dbView struct {
 	// ErrorCode is a dbwire code: every code a view holds passes dbwire.ValidCode.
 	ErrorCode string
 	RetryAt   time.Time
+
+	// failures is how many failed transfers in a row this session has had, which sets
+	// the next wait (dbBackoff), and mismatch the digest an agent has already reported
+	// a digest_mismatch for. Neither is shown, and both die with the session (D-07).
+	failures int
+	mismatch string
 }
 
 // seedDBView is the view of a session from the scan facts of its hello, which
@@ -293,14 +304,64 @@ func (h *Hub) offerDB(s *Session) {
 	go h.syncSession(s)
 }
 
+// maxSyncRounds bounds how many transfers one run of syncSession makes in a row: a
+// digest_mismatch retry and a build promoted while a transfer ran are each one more.
+const maxSyncRounds = 8
+
 // syncSession is one agent's turn in the queue: it runs on its own goroutine, ends
-// with the session, and gives up its place when the transfer is over.
+// with the session, and gives up its places when each transfer is over.
 func (h *Hub) syncSession(s *Session) {
 	ctx, cancel := s.lifeCtx()
 	defer cancel()
-	if err := h.syncOnce(ctx, s); err != nil {
-		h.log.Warn("could not send the vulnerability DB to an agent", "agent_id", s.AgentID, "environment_id", s.EnvID, "error", err)
+	for range maxSyncRounds {
+		res, err := h.syncOnce(ctx, s)
+		if err != nil {
+			h.log.Warn("could not send the vulnerability DB to an agent", "agent_id", s.AgentID, "environment_id", s.EnvID, "error", err)
+		}
+		again := h.settleDB(s, res)
+		if res.end == dbEndCurrent && !again {
+			// A newer build may have been promoted while this one was sent.
+			_, again = h.currentBuild(s)
+		}
+		if !again || ctx.Err() != nil {
+			return
+		}
 	}
+}
+
+// settleDB acts on how a transfer ended: it resets the count of failures after a
+// success, tells the source what an agent refused to install, and arms the wait before
+// the next try after a failure. It reports true when the next try is to run at once.
+func (h *Hub) settleDB(s *Session, r dbResult) (again bool) {
+	switch r.end {
+	case dbEndCurrent:
+		s.setDB(func(v *dbView) { v.failures, v.mismatch = 0, "" })
+	case dbEndFailed:
+		if r.installed {
+			h.db.Refused(r.schema, r.digest, r.code)
+		}
+		if s.isGone() {
+			return false
+		}
+		// A digest that does not match is retried once at once, from zero: the blob may
+		// have been damaged on the way. A second mismatch of the same build is a failed
+		// sync like any other.
+		if r.installed && r.code == dbwire.ErrDigestMismatch {
+			first := false
+			s.setDB(func(v *dbView) {
+				if v.mismatch != r.digest {
+					v.mismatch, first = r.digest, true
+				}
+			})
+			if first {
+				return true
+			}
+		}
+		var n int
+		s.setDB(func(v *dbView) { n, v.failures = v.failures, min(v.failures+1, maxBackoffSteps) })
+		h.armDBOffer(s, dbBackoff(n), DBStateRetrying)
+	}
+	return false
 }
 
 // worthOffering reports whether build is a build the hub would send to s: of the
@@ -336,7 +397,9 @@ type dbFrame struct {
 // readDBFrames delivers each frame of st to out until a read fails, an unknown
 // frame arrives or quit closes. The server reads on its own goroutine while it
 // writes, because the stream is full duplex and the agent may cancel at any point.
-func readDBFrames(st io.Reader, out chan<- dbFrame, quit <-chan struct{}) {
+// onFrame is called for each frame, and for the error that ends the reading, before it
+// is delivered.
+func readDBFrames(st io.Reader, out chan<- dbFrame, quit <-chan struct{}, onFrame func()) {
 	for {
 		var f dbFrame
 		body, err := dbwire.ReadFrame(st, dbwire.MaxControlFrameBytes)
@@ -345,6 +408,8 @@ func readDBFrames(st io.Reader, out chan<- dbFrame, quit <-chan struct{}) {
 			f.typ, err = dbwire.Peek(body)
 		}
 		f.err = err
+		// Say so before waiting to be taken: the transfer may be blocked in a write.
+		onFrame()
 		select {
 		case out <- f:
 		case <-quit:
@@ -369,6 +434,33 @@ func dbReadCode(err error) string {
 // errDBWait is why a wait for the agent's frame ended: it said nothing in time.
 var errDBWait = errors.New("the agent sent nothing in time")
 
+// errAgentSpoke is why a write was not started: the agent has a frame waiting.
+var errAgentSpoke = errors.New("the agent sent a frame while the server was writing")
+
+// How a transfer ended. The zero value is a transfer that sent nothing, because the
+// agent was busy, gone or already served.
+type dbEnd int
+
+const (
+	// dbEndCurrent: the agent holds the build, installed now or before.
+	dbEndCurrent dbEnd = iota + 1
+	// dbEndCancelled: the agent stopped, keeps its .part file and did not fail.
+	dbEndCancelled
+	// dbEndFailed: the transfer failed, with code.
+	dbEndFailed
+)
+
+// dbResult is what settleDB needs to know of a transfer.
+type dbResult struct {
+	end    dbEnd
+	code   string
+	schema int
+	digest string
+	// installed is true when the failure is an error the agent reported when it
+	// installed the DB (a db_installed frame), which the mirror is told of (D-15).
+	installed bool
+}
+
 // dbTransfer is one run of syncOnce.
 type dbTransfer struct {
 	h     *Hub
@@ -377,6 +469,11 @@ type dbTransfer struct {
 	ctx   context.Context
 	offer dbwire.Offer
 	in    chan dbFrame
+	// spoke counts the frames the agent has sent that the transfer has not yet taken
+	// from in. A write is refused while there is one: the agent has something to say,
+	// and a write that blocks on a window it no longer opens would hide it.
+	spoke atomic.Int32
+	res   dbResult
 }
 
 // syncOnce runs one transfer to s: it takes the session's one DB slot and a place in
@@ -385,9 +482,9 @@ type dbTransfer struct {
 // outcome in the session's view and returns what went wrong, if anything. At most
 // one runs per agent and at most DBSyncSettings.Concurrency in the server. life ends
 // with the session.
-func (h *Hub) syncOnce(life context.Context, s *Session) error {
+func (h *Hub) syncOnce(life context.Context, s *Session) (dbResult, error) {
 	if !s.acquireDB() {
-		return fmt.Errorf("agent %s: %w (a DB transfer is in flight)", s.AgentID, ErrBusy)
+		return dbResult{}, fmt.Errorf("agent %s: %w (a DB transfer is in flight)", s.AgentID, ErrBusy)
 	}
 	defer s.releaseDB()
 	// A place in the whole server comes before the stream: no more transfers run at
@@ -400,7 +497,7 @@ func (h *Hub) syncOnce(life context.Context, s *Session) error {
 			}
 		})
 	}); err != nil {
-		return fmt.Errorf("agent %s: wait for a place to send the DB: %w", s.AgentID, err)
+		return dbResult{}, fmt.Errorf("agent %s: wait for a place to send the DB: %w", s.AgentID, err)
 	}
 	defer h.releaseDBServer()
 	// The wait may have been long: what the mirror holds now, and whether the agent
@@ -408,16 +505,16 @@ func (h *Hub) syncOnce(life context.Context, s *Session) error {
 	b, ok := h.currentBuild(s)
 	if !ok {
 		s.clearQueued()
-		return nil
+		return dbResult{}, nil
 	}
 	ctx, cancel := context.WithTimeout(life, DBSyncTimeout)
 	defer cancel()
 	if s.isGone() {
-		return fmt.Errorf("open a stream to agent %s: %w", s.AgentID, ErrAgentGone)
+		return dbResult{}, fmt.Errorf("open a stream to agent %s: %w", s.AgentID, ErrAgentGone)
 	}
 	ys, err := s.ym.OpenStream()
 	if err != nil {
-		return StreamTransport{s: s}.wrap(err)
+		return dbResult{}, StreamTransport{s: s}.wrap(err)
 	}
 	// A cancelled context ends a read or a write at once instead of at its deadline.
 	stop := context.AfterFunc(ctx, func() { _ = ys.SetDeadline(time.Unix(1, 0)) })
@@ -431,7 +528,8 @@ func (h *Hub) syncOnce(life context.Context, s *Session) error {
 		h: h, s: s, st: ys, ctx: ctx, in: make(chan dbFrame),
 		offer: dbwire.Offer{T: dbwire.TypeOffer, V: dbwire.ProtoVersion, Schema: b.Schema, Digest: b.Digest, Size: b.Size, BuiltAt: b.BuiltAt},
 	}
-	return t.run(quit)
+	err = t.run(quit)
+	return t.res, err
 }
 
 // clearQueued takes back the queued or retrying state of a session that has nothing
@@ -454,7 +552,31 @@ func (s *Session) clearQueued() {
 // it is set, not before.
 func (t *dbTransfer) armWrite() error {
 	_ = t.st.SetWriteDeadline(time.Now().Add(dbFrameWait))
-	return t.ctx.Err()
+	if err := t.ctx.Err(); err != nil {
+		return err
+	}
+	if t.spoke.Load() > 0 {
+		return errAgentSpoke
+	}
+	return nil
+}
+
+// agentSpoke is called by the reading goroutine when the agent has sent a frame, or
+// its end of the stream has closed, and the transfer has not taken it yet. It wakes a
+// write that is blocked on a window the agent no longer opens, so the transfer reads
+// what the agent said at once instead of when the write times out.
+func (t *dbTransfer) agentSpoke() {
+	t.spoke.Add(1)
+	_ = t.st.SetWriteDeadline(time.Unix(1, 0))
+}
+
+// writeFailed handles a write that could not be started or did not finish: the
+// context's end is a failure of its own, and anything else may be the agent speaking.
+func (t *dbTransfer) writeFailed(what string, err error) error {
+	if t.ctx.Err() != nil {
+		return t.failIO(what, err)
+	}
+	return t.afterWriteError(what, err)
 }
 
 // recv waits for the next frame of the agent for at most wait.
@@ -463,6 +585,7 @@ func (t *dbTransfer) recv(wait time.Duration) (dbFrame, error) {
 	defer timer.Stop()
 	select {
 	case f := <-t.in:
+		t.spoke.Add(-1)
 		return f, nil
 	case <-timer.C:
 		return dbFrame{}, errDBWait
@@ -481,6 +604,7 @@ func (t *dbTransfer) fail(code string, cause error) error {
 	t.s.setDB(func(v *dbView) {
 		v.State, v.ErrorCode, v.RetryAt = DBStateFailed, code, time.Time{}
 	})
+	t.res = dbResult{end: dbEndFailed, code: code, schema: t.offer.Schema, digest: t.offer.Digest}
 	return fmt.Errorf("agent %s: the DB transfer failed (%s): %w", t.s.AgentID, code, cause)
 }
 
@@ -512,6 +636,7 @@ func (t *dbTransfer) agentFrame(f dbFrame) error {
 	case dbwire.TypeCancel:
 		// The agent stopped and keeps its .part file: nothing failed.
 		t.s.setDB(func(v *dbView) { v.State, v.ErrorCode, v.RetryAt = "", "", time.Time{} })
+		t.res.end = dbEndCancelled
 		return nil
 	case dbwire.TypeErr:
 		var e dbwire.Err
@@ -535,7 +660,7 @@ func (t *dbTransfer) run(quit <-chan struct{}) error {
 	if err := dbwire.WriteFrame(t.st, t.offer); err != nil {
 		return t.failIO("write the offer", err)
 	}
-	go readDBFrames(t.st, t.in, quit)
+	go readDBFrames(t.st, t.in, quit, t.agentSpoke)
 
 	f, err := t.recv(dbFrameWait)
 	if err != nil {
@@ -555,6 +680,7 @@ func (t *dbTransfer) run(quit <-chan struct{}) error {
 		t.s.setDB(func(v *dbView) {
 			v.DB, v.BuiltAt, v.State, v.ErrorCode, v.Bytes, v.Total, v.Digest = wire.ScanDBPresent, built, DBStateCurrent, "", 0, 0, ""
 		})
+		t.res.end = dbEndCurrent
 		return nil
 	}
 	// The agent's offset is used only when it names this blob and lies inside it.
@@ -592,6 +718,7 @@ func (t *dbTransfer) send(start int64) error {
 		// The agent may say it is stopping at any point.
 		select {
 		case f := <-t.in:
+			t.spoke.Add(-1)
 			return t.agentFrame(f)
 		default:
 		}
@@ -607,7 +734,7 @@ func (t *dbTransfer) send(start int64) error {
 		t.s.setDB(func(v *dbView) { v.Bytes = off })
 	}
 	if err := t.armWrite(); err != nil {
-		return t.failIO("write the end of the DB", err)
+		return t.writeFailed("write the end of the DB", err)
 	}
 	if err := dbwire.WriteFrame(t.st, dbwire.End{T: dbwire.TypeEnd, Size: t.offer.Size}); err != nil {
 		return t.afterWriteError("write the end of the DB", err)
@@ -624,13 +751,16 @@ func (t *dbTransfer) send(start int64) error {
 		return t.fail(dbwire.ErrProtocol, errors.New("a db_installed frame that is not valid"))
 	}
 	if inst.Error != "" {
-		return t.fail(inst.Error, fmt.Errorf("the agent could not install the DB: %q", clip(inst.Error, 64)))
+		err := t.fail(inst.Error, fmt.Errorf("the agent could not install the DB: %q", clip(inst.Error, 64)))
+		t.res.installed = true
+		return err
 	}
 	// The build recorded is the one the server sent and the agent says it installed.
 	t.s.setDB(func(v *dbView) {
 		v.DB, v.BuiltAt, v.State, v.ErrorCode, v.RetryAt = wire.ScanDBPresent, t.offer.BuiltAt, DBStateCurrent, "", time.Time{}
 		v.Bytes, v.Total, v.Digest = t.offer.Size, t.offer.Size, ""
 	})
+	t.res.end = dbEndCurrent
 	return nil
 }
 
@@ -642,7 +772,7 @@ func (t *dbTransfer) writeChunk(pace dbPace, off int64, payload []byte) error {
 		return t.fail(dbwire.ErrProtocol, err)
 	}
 	if err := t.armWrite(); err != nil {
-		return t.failIO("write a chunk", err)
+		return t.writeFailed("write a chunk", err)
 	}
 	if _, err := t.st.Write(hdr); err != nil {
 		return t.afterWriteError("write a chunk", err)
@@ -653,7 +783,7 @@ func (t *dbTransfer) writeChunk(pace dbPace, off int64, payload []byte) error {
 			return t.failIO("wait for the pacer", err)
 		}
 		if err := t.armWrite(); err != nil {
-			return t.failIO("write a chunk", err)
+			return t.writeFailed("write a chunk", err)
 		}
 		if _, err := t.st.Write(payload[done : done+m]); err != nil {
 			return t.afterWriteError("write a chunk", err)
@@ -667,7 +797,7 @@ func (t *dbTransfer) writeChunk(pace dbPace, off int64, payload []byte) error {
 // closes the stream after it said so, so what it said is read before the failure
 // is called a cut stream.
 func (t *dbTransfer) afterWriteError(what string, err error) error {
-	if f, rerr := t.recv(dbReaderGrace); rerr == nil && f.err == nil {
+	if f, rerr := t.recv(dbReaderGrace); rerr == nil {
 		return t.agentFrame(f)
 	}
 	return t.failIO(what, err)

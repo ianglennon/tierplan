@@ -31,6 +31,8 @@ type manualTimers struct {
 	mu     sync.Mutex
 	timers []*manualTimer
 	delays []time.Duration
+	// arms hears of each timer as it is armed (a buffer that drops what does not fit).
+	arms chan struct{}
 }
 
 type manualTimer struct {
@@ -39,7 +41,7 @@ type manualTimer struct {
 	fired   bool
 }
 
-func newManualTimers() *manualTimers { return &manualTimers{} }
+func newManualTimers() *manualTimers { return &manualTimers{arms: make(chan struct{}, 64)} }
 
 // timer is the tunnel.DBTimer.
 func (m *manualTimers) timer(d time.Duration, f func()) func() bool {
@@ -48,6 +50,10 @@ func (m *manualTimers) timer(d time.Duration, f func()) func() bool {
 	mt := &manualTimer{f: f}
 	m.timers = append(m.timers, mt)
 	m.delays = append(m.delays, d)
+	select {
+	case m.arms <- struct{}{}:
+	default:
+	}
 	return func() bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -318,13 +324,17 @@ func TestDBBackoffDoublesToAnHourAndASuccessResetsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The server's clock stays where it is (moving it would make the hub drop an agent
+	// that sends no heartbeat), so the wait shows in the view as the same offset from
+	// the same time, and the test hears of each timer as it is armed.
 	waits := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour}
+	testsupport.Await(t, "the first offer to be delayed", timers.arms)
 	awaitRetry(t, s, dbwire.ErrNoSpace, srv.Clock.Now().Add(waits[0]))
 	for i := 1; i < len(waits); i++ {
-		srv.Clock.Advance(waits[i-1])
 		if n := timers.fire(); n != 1 {
 			t.Fatalf("round %d: %d timers were armed, want 1", i, n)
 		}
+		testsupport.Await(t, "the next offer to be delayed", timers.arms)
 		awaitRetry(t, s, dbwire.ErrNoSpace, srv.Clock.Now().Add(waits[i]))
 	}
 	if got := timers.seen(); !slices.Equal(got, waits) {
@@ -333,20 +343,23 @@ func TestDBBackoffDoublesToAnHourAndASuccessResetsIt(t *testing.T) {
 
 	// The agent recovers: the next offer succeeds.
 	failing.Store(false)
-	srv.Clock.Advance(time.Hour)
 	if n := timers.fire(); n != 1 {
 		t.Fatalf("%d timers were armed after the failures, want 1", n)
 	}
-	awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent && a.ErrorCode == "" && a.RetryAt.IsZero() })
+	awaitDB(t, s, func(a tunnel.AgentDB) bool {
+		return a.State == tunnel.DBStateCurrent && a.ErrorCode == "" && a.RetryAt.IsZero()
+	})
 
 	// A newer build fails again, and the wait starts at a minute, not at an hour.
 	newer := dbwiretest.BuildBlob(t, dbwiretest.Options{UpdatedAt: blob.UpdatedAt.Add(24 * time.Hour)})
 	src.add(newer, newer.Schema)
 	failing.Store(true)
 	srv.Hub.DBPromoted(newer.Schema)
+	testsupport.Await(t, "the promotion to be delayed", timers.arms)
 	if n := timers.fire(); n != 1 {
 		t.Fatalf("%d timers were armed by the promotion, want 1", n)
 	}
+	testsupport.Await(t, "the failure to be delayed", timers.arms)
 	awaitRetry(t, s, dbwire.ErrNoSpace, srv.Clock.Now().Add(time.Minute))
 	seen := timers.seen()
 	if tail := seen[len(seen)-2:]; !slices.Equal(tail, []time.Duration{0, time.Minute}) {
