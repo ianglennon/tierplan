@@ -166,6 +166,14 @@ func TestFrozenHelloFactsMatchTheirGoldenFiles(t *testing.T) {
 	with := fixedScanFacts()
 	golden(t, "facts_scan", with)
 
+	// DBSyncSchema 0 is omitted, which facts_scan.json (unchanged) proves; with a
+	// schema the hello carries "dbSyncSchema".
+	sync := fixedScanFacts()
+	sync.Scan.DBSyncSchema = 2
+	if got := golden(t, "facts_scan_dbsync", sync); !strings.Contains(string(got), `"dbSyncSchema":2`) {
+		t.Fatalf("the DB sync schema is missing from the hello: %s", got)
+	}
+
 	without := fixedScanFacts()
 	without.Scan = nil
 	got := golden(t, "facts_no_scan", without)
@@ -228,6 +236,13 @@ func TestFrozenScanFactsNamesDoNotChange(t *testing.T) {
 	}
 	if StreamKindScan != 0x04 {
 		t.Errorf("StreamKindScan = %#x, want 0x04", StreamKindScan)
+	}
+	if StreamKindDB != 0x05 {
+		t.Errorf("StreamKindDB = %#x, want 0x05", StreamKindDB)
+	}
+	field, ok := reflect.TypeOf(ScanFacts{}).FieldByName("DBSyncSchema")
+	if !ok || field.Tag.Get("json") != "dbSyncSchema,omitempty" {
+		t.Errorf("ScanFacts.DBSyncSchema json tag = %q, want %q", field.Tag.Get("json"), "dbSyncSchema,omitempty")
 	}
 	if ScanProtoVersion != 1 {
 		t.Errorf("ScanProtoVersion = %d, want 1", ScanProtoVersion)
