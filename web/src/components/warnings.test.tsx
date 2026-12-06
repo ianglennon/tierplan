@@ -2619,3 +2619,100 @@ describe("HealthBell vulnerability DB mirror item", () => {
     expect(text).not.toContain("from_the_future");
   });
 });
+
+// The environment item (plan 31-20, D-20): a scanning agent's vulnerability DB lags the mirror.
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+const behindWarning = (extra: Record<string, unknown> = {}) => ({
+  id: "vuln_db_behind",
+  severity: "warning",
+  envId: "e1",
+  envName: "prod",
+  node: "node-1",
+  agentId: "agent-1",
+  dbBuiltAt: daysAgo(3.5),
+  dbState: "",
+  dbError: "",
+  ...extra,
+});
+
+describe("HealthBell vulnerability DB behind item", () => {
+  it("vuln_db_behind: names the environment and the node, the age in whole days and the last sync error", async () => {
+    envItems = [behindWarning({ dbError: "digest_mismatch", count: 1 })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB out of date on prod")).toBeTruthy();
+    const text = itemOf("vuln_db_behind").textContent ?? "";
+    expect(text).toContain("node-1");
+    expect(text).toContain("built 3 days ago");
+    expect(text).toContain("The last sync failed: the download didn't match its checksum.");
+    const links = within(itemOf("vuln_db_behind")).getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("/env/e1");
+  });
+
+  it("vuln_db_behind: says nothing of a sync error when the agent has none", async () => {
+    envItems = [behindWarning()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB out of date on prod")).toBeTruthy();
+    expect(itemOf("vuln_db_behind").textContent).not.toContain("last sync");
+  });
+
+  it("vuln_db_behind: the error level reads the escalated title", async () => {
+    envItems = [behindWarning({ severity: "error", dbBuiltAt: daysAgo(7.5) })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB badly out of date on prod")).toBeTruthy();
+    expect(itemOf("vuln_db_behind").textContent).toContain("built 7 days ago");
+  });
+
+  it("vuln_db_behind: an absent agent has no vulnerability DB yet and shows no age", async () => {
+    envItems = [behindWarning({ dbState: "absent", dbBuiltAt: undefined })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const text = (await screen.findByText(/has no vulnerability DB yet/)).textContent ?? "";
+    expect(text).toContain("node-1 has no vulnerability DB yet");
+    expect(text).not.toMatch(/\d+ days?/);
+  });
+
+  it("vuln_db_behind: a count above 1 says how many more agents, and a count of 1 adds nothing", async () => {
+    envItems = [behindWarning({ count: 3 })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB out of date on prod")).toBeTruthy();
+    expect(itemOf("vuln_db_behind").textContent).toContain("2 more agents are behind too.");
+    cleanup();
+    queryClient.clear();
+    envItems = [behindWarning({ count: 2 })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB out of date on prod")).toBeTruthy();
+    expect(itemOf("vuln_db_behind").textContent).toContain("1 more agent is behind too.");
+    cleanup();
+    queryClient.clear();
+    envItems = [behindWarning({ count: 1 })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB out of date on prod")).toBeTruthy();
+    expect(itemOf("vuln_db_behind").textContent).not.toContain("more agent");
+  });
+
+  it("vuln_db_behind: an agent-only code reads its own sentence and an unknown code the generic one", async () => {
+    envItems = [behindWarning({ dbError: "scanner_unavailable" })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB out of date on prod")).toBeTruthy();
+    expect(itemOf("vuln_db_behind").textContent).toContain(
+      "The last sync failed: the scanner isn't available on the host.",
+    );
+    cleanup();
+    queryClient.clear();
+    envItems = [behindWarning({ dbError: "from_the_future" })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("Vulnerability DB out of date on prod")).toBeTruthy();
+    const text = itemOf("vuln_db_behind").textContent ?? "";
+    expect(text).toContain("The last sync failed: TierPlan couldn't tell why.");
+    expect(text).not.toContain("from_the_future");
+  });
+});
