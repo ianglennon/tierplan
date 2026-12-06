@@ -28,6 +28,9 @@ const WarnVulnDBBehind = "vuln_db_behind"
 const (
 	vulnDBPresent = "present"
 	vulnDBAbsent  = "absent"
+	// The sync states in which a transfer to the agent is on its way.
+	vulnDBQueued  = "queued"
+	vulnDBSyncing = "syncing"
 )
 
 // VulnDBAgentFacts is what the bell needs to know of the DB of one live DB-sync agent.
@@ -50,32 +53,48 @@ type VulnDBAgentFacts struct {
 // the build time of the mirror's promoted DB of a schema, false when the schema has none. It is pure: the caller reads the
 // facts and the clock.
 //
-// An agent is behind when its DB is present, its schema is one the mirror holds a strictly newer build of, and the DB's age
-// (at minus its build time, D-19) reaches VulnDBStaleAfter, inclusive. The item is an error when the worst age reaches
-// VulnDBEscalateAfter.
+// An agent that holds a DB is behind when the mirror holds a strictly newer build of its schema and the DB's age (at minus its
+// build time, D-19) reaches VulnDBStaleAfter, inclusive: a warning, an error from VulnDBEscalateAfter. An agent that holds no
+// DB is behind, as a warning with no age, when the mirror holds a promoted build of its schema, which is newer than nothing,
+// and no transfer to it is queued or running. While the mirror holds no build of the schema there is nothing to be behind of,
+// and the install-wide item says so. An agent that does no DB sync (schema 0) or whose DB is not known says nothing.
+//
+// The item names the dated agent with the oldest build, or, when only agents without a DB are behind, the first by node and
+// then agent ID. Its count is every agent that raised and its severity the worst of them.
 func VulnDBBehindWarnings(envID, envName string, scanOn bool, agents []VulnDBAgentFacts, mirror func(schema int) (time.Time, bool), at time.Time) []EnvWarning {
 	if !scanOn || mirror == nil {
 		return nil
 	}
 	var worst *VulnDBAgentFacts
-	var severity string
+	severity := ""
 	count := 0
 	for i := range agents {
 		a := &agents[i]
-		if a.Schema <= 0 || a.DB != vulnDBPresent || a.BuiltAt.IsZero() {
+		if a.Schema <= 0 {
 			continue
 		}
 		latest, ok := mirror(a.Schema)
-		if !ok || !latest.After(a.BuiltAt) {
+		if !ok {
 			continue
 		}
-		age := at.Sub(a.BuiltAt)
-		level := ""
-		switch {
-		case age >= VulnDBEscalateAfter:
-			level = SeverityError
-		case age >= VulnDBStaleAfter:
-			level = SeverityWarning
+		level := SeverityWarning
+		switch a.DB {
+		case vulnDBPresent:
+			if a.BuiltAt.IsZero() || !latest.After(a.BuiltAt) {
+				continue
+			}
+			age := at.Sub(a.BuiltAt)
+			switch {
+			case age >= VulnDBEscalateAfter:
+				level = SeverityError
+			case age >= VulnDBStaleAfter:
+			default:
+				continue
+			}
+		case vulnDBAbsent:
+			if a.State == vulnDBQueued || a.State == vulnDBSyncing {
+				continue
+			}
 		default:
 			continue
 		}
@@ -85,15 +104,38 @@ func VulnDBBehindWarnings(envID, envName string, scanOn bool, agents []VulnDBAge
 		} else if severity == "" {
 			severity = SeverityWarning
 		}
-		if worst == nil || a.BuiltAt.Before(worst.BuiltAt) {
+		if worst == nil || vulnDBWorse(a, worst) {
 			worst = a
 		}
 	}
 	if worst == nil {
 		return nil
 	}
-	return []EnvWarning{{
+	w := EnvWarning{
 		ID: WarnVulnDBBehind, Severity: severity, EnvID: envID, EnvName: envName, Node: worst.Node, AgentID: worst.AgentID,
-		Count: count, DBBuiltAt: worst.BuiltAt.UTC(), DBError: worst.ErrorCode,
-	}}
+		Count: count, DBError: worst.ErrorCode,
+	}
+	if worst.DB == vulnDBAbsent {
+		w.DBState = vulnDBAbsent
+	} else {
+		w.DBBuiltAt = worst.BuiltAt.UTC()
+	}
+	return []EnvWarning{w}
+}
+
+// vulnDBWorse reports whether a is a worse agent to name than b: a dated one before an absent one, the older build of two
+// dated ones, and of two absent ones the first by node and then agent ID. Equal builds fall back to the same order, so the
+// choice does not depend on the order the agents come in.
+func vulnDBWorse(a, b *VulnDBAgentFacts) bool {
+	aDated, bDated := a.DB == vulnDBPresent, b.DB == vulnDBPresent
+	if aDated != bDated {
+		return aDated
+	}
+	if aDated && !a.BuiltAt.Equal(b.BuiltAt) {
+		return a.BuiltAt.Before(b.BuiltAt)
+	}
+	if a.Node != b.Node {
+		return a.Node < b.Node
+	}
+	return a.AgentID < b.AgentID
 }
