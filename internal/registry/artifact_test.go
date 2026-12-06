@@ -27,10 +27,10 @@ const dbLayerMedia = "application/vnd.aquasec.trivy.db.layer.v1.tar+gzip"
 
 // seeded returns n bytes that are the same on every run and do not compress.
 func seeded(n int) []byte {
-	r := rand.New(rand.NewPCG(31, 6))
+	r := rand.New(rand.NewPCG(31, 6)) //nolint:gosec // G404: seeded test bytes, not a secret
 	b := make([]byte, n)
 	for i := range b {
-		b[i] = byte(r.UintN(256))
+		b[i] = byte(r.UintN(256)) //nolint:gosec // G115: UintN(256) is below 256
 	}
 	return b
 }

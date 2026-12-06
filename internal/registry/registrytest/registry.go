@@ -328,7 +328,7 @@ func (r *Registry) serveBlob(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if r.store != nil && req.Method == http.MethodGet {
-		http.Redirect(w, req, r.store.URL+"/stored/"+digest, http.StatusTemporaryRedirect)
+		http.Redirect(w, req, r.store.URL+"/stored/"+digest, http.StatusTemporaryRedirect) //nolint:gosec // G710: a test fake redirecting to its own store
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")

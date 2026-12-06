@@ -121,7 +121,7 @@ func validateUpstream(u string) error {
 		return fmt.Errorf("the upstream is at most %d characters", MaxUpstreamLen)
 	}
 	host, _, found := strings.Cut(u, "/")
-	if !found || !(strings.ContainsAny(host, ".:") || host == "localhost") {
+	if !found || (!strings.ContainsAny(host, ".:") && host != "localhost") {
 		return errors.New("the upstream names a registry host, as in registry.example.com/mirror/trivy-db")
 	}
 	if strings.Contains(u, "@") {
