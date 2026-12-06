@@ -79,3 +79,19 @@ func (h *Hub) DBServerActive() (now, most int) {
 
 // OfferDB makes the hub consider offering s the mirror's DB now, as a hello does.
 func (h *Hub) OfferDB(s *Session) { h.offerDB(s) }
+
+// gated is a pacer that lets every byte through in whole chunks but calls gate before
+// each piece, so a test can stop a transfer between two writes.
+type gated struct{ gate func() }
+
+func (gated) piece() int { return dbwire.MaxChunkBytes }
+func (g gated) wait(ctx context.Context, _ int) error {
+	g.gate()
+	return ctx.Err()
+}
+
+// GatedDB makes the DB transfers of this hub call gate before each piece they write.
+func (h *Hub) GatedDB(gate func()) *Hub {
+	h.dbPacer = func(*Session) dbPace { return gated{gate: gate} }
+	return h
+}

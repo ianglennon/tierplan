@@ -45,8 +45,12 @@ const (
 	// give none (D-04).
 	DefaultDBCeiling int64 = 4 << 20
 	// DefaultDBConcurrency is how many agents the sender serves at once when the
-	// settings give none. The queue of plan 31-14 reads it.
+	// settings give none. The queue reads it.
 	DefaultDBConcurrency = 2
+	// DefaultDBMinBehind is how far behind an agent that holds a DB must be before the
+	// hub offers it a newer build. The maintainer chose no gate (plan 31-01, D-12), so
+	// every agent behind by a second or more is offered each promoted build.
+	DefaultDBMinBehind time.Duration = 0
 )
 
 // What the DB view of an agent says about its sync. The empty string means nothing
@@ -101,7 +105,8 @@ type DBSyncSettings struct {
 	// Concurrency is how many agents are served at once.
 	Concurrency int
 	// MinBehind is how far behind an agent's build must be before the hub offers a
-	// newer one. Zero offers every newer build (D-12 as the maintainer kept it).
+	// newer one. Zero offers every newer build (D-12 as the maintainer kept it); an
+	// agent with no DB is offered one whatever it is.
 	MinBehind time.Duration
 }
 
@@ -134,7 +139,9 @@ func (h *Hub) dbSettingsNow() DBSyncSettings {
 	if st.Concurrency <= 0 {
 		st.Concurrency = DefaultDBConcurrency
 	}
-	st.MinBehind = max(st.MinBehind, 0)
+	if st.MinBehind < 0 {
+		st.MinBehind = DefaultDBMinBehind
+	}
 	return st
 }
 
@@ -336,6 +343,10 @@ func (h *Hub) settleDB(s *Session, r dbResult) (again bool) {
 	switch r.end {
 	case dbEndCurrent:
 		s.setDB(func(v *dbView) { v.failures, v.mismatch = 0, "" })
+	case dbEndSuperseded:
+		// The newer build is offered now: the agent has its slot, and the random delay
+		// of a promotion was for agents that were idle.
+		return true
 	case dbEndFailed:
 		if r.installed {
 			h.db.Refused(r.schema, r.digest, r.code)
@@ -437,6 +448,9 @@ var errDBWait = errors.New("the agent sent nothing in time")
 // errAgentSpoke is why a write was not started: the agent has a frame waiting.
 var errAgentSpoke = errors.New("the agent sent a frame while the server was writing")
 
+// errNewerBuild is why a wait ended: a newer build was promoted.
+var errNewerBuild = errors.New("a newer build was promoted")
+
 // How a transfer ended. The zero value is a transfer that sent nothing, because the
 // agent was busy, gone or already served.
 type dbEnd int
@@ -448,6 +462,8 @@ const (
 	dbEndCancelled
 	// dbEndFailed: the transfer failed, with code.
 	dbEndFailed
+	// dbEndSuperseded: the hub cancelled the transfer because a newer build was promoted.
+	dbEndSuperseded
 )
 
 // dbResult is what settleDB needs to know of a transfer.
@@ -474,6 +490,8 @@ type dbTransfer struct {
 	// and a write that blocks on a window it no longer opens would hide it.
 	spoke atomic.Int32
 	res   dbResult
+	// super is closed when a newer build is promoted while this transfer runs.
+	super <-chan struct{}
 }
 
 // syncOnce runs one transfer to s: it takes the session's one DB slot and a place in
@@ -501,12 +519,24 @@ func (h *Hub) syncOnce(life context.Context, s *Session) (dbResult, error) {
 	}
 	defer h.releaseDBServer()
 	// The wait may have been long: what the mirror holds now, and whether the agent
-	// still wants it, decide what is sent.
-	b, ok := h.currentBuild(s)
-	if !ok {
-		s.clearQueued()
-		return dbResult{}, nil
+	// still wants it, decide what is sent. The run is registered before the mirror is
+	// asked, so a build promoted in between is seen by one or the other.
+	var run *dbRun
+	var b DBBuild
+	for {
+		run = s.beginDBRun()
+		nb, ok := h.currentBuild(s)
+		if !ok {
+			s.endDBRun(run)
+			s.clearQueued()
+			return dbResult{}, nil
+		}
+		if s.setDBRunBuild(run, nb.BuiltAt) {
+			b = nb
+			break
+		}
 	}
+	defer s.endDBRun(run)
 	ctx, cancel := context.WithTimeout(life, DBSyncTimeout)
 	defer cancel()
 	if s.isGone() {
@@ -525,7 +555,7 @@ func (h *Hub) syncOnce(life context.Context, s *Session) (dbResult, error) {
 		_ = ys.Close()
 	}()
 	t := &dbTransfer{
-		h: h, s: s, st: ys, ctx: ctx, in: make(chan dbFrame),
+		h: h, s: s, st: ys, ctx: ctx, in: make(chan dbFrame), super: run.super,
 		offer: dbwire.Offer{T: dbwire.TypeOffer, V: dbwire.ProtoVersion, Schema: b.Schema, Digest: b.Digest, Size: b.Size, BuiltAt: b.BuiltAt},
 	}
 	err = t.run(quit)
@@ -579,14 +609,17 @@ func (t *dbTransfer) writeFailed(what string, err error) error {
 	return t.afterWriteError(what, err)
 }
 
-// recv waits for the next frame of the agent for at most wait.
-func (t *dbTransfer) recv(wait time.Duration) (dbFrame, error) {
+// recv waits for the next frame of the agent for at most wait. A watch that is not nil
+// ends the wait with errNewerBuild when it closes.
+func (t *dbTransfer) recv(wait time.Duration, watch <-chan struct{}) (dbFrame, error) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case f := <-t.in:
 		t.spoke.Add(-1)
 		return f, nil
+	case <-watch:
+		return dbFrame{}, errNewerBuild
 	case <-timer.C:
 		return dbFrame{}, errDBWait
 	case <-t.ctx.Done():
@@ -617,6 +650,17 @@ func (t *dbTransfer) failIO(what string, err error) error {
 		err = cerr
 	}
 	return t.fail(code, fmt.Errorf("%s: %w", what, t.s.mark(err)))
+}
+
+// supersede ends the transfer because a newer build was promoted: the agent is told
+// and keeps its .part file, and nothing failed. The next round offers the newer build.
+func (t *dbTransfer) supersede() error {
+	if t.armWrite() == nil {
+		_ = dbwire.WriteFrame(t.st, dbwire.Cancel{T: dbwire.TypeCancel, Reason: dbwire.CancelSuperseded})
+	}
+	t.s.setDB(func(v *dbView) { v.State, v.ErrorCode, v.RetryAt = DBStateQueued, "", time.Time{} })
+	t.res.end = dbEndSuperseded
+	return nil
 }
 
 // reportAgent tells the agent why the server ends the transfer, best effort.
@@ -662,7 +706,10 @@ func (t *dbTransfer) run(quit <-chan struct{}) error {
 	}
 	go readDBFrames(t.st, t.in, quit, t.agentSpoke)
 
-	f, err := t.recv(dbFrameWait)
+	f, err := t.recv(dbFrameWait, t.super)
+	if errors.Is(err, errNewerBuild) {
+		return t.supersede()
+	}
 	if err != nil {
 		return t.failIO("wait for the agent's answer to the offer", err)
 	}
@@ -720,6 +767,8 @@ func (t *dbTransfer) send(start int64) error {
 		case f := <-t.in:
 			t.spoke.Add(-1)
 			return t.agentFrame(f)
+		case <-t.super:
+			return t.supersede()
 		default:
 		}
 		n := int(min(int64(dbwire.MaxChunkBytes), t.offer.Size-off))
@@ -739,7 +788,9 @@ func (t *dbTransfer) send(start int64) error {
 	if err := dbwire.WriteFrame(t.st, dbwire.End{T: dbwire.TypeEnd, Size: t.offer.Size}); err != nil {
 		return t.afterWriteError("write the end of the DB", err)
 	}
-	f, err := t.recv(DBInstallWait)
+	// A newer build promoted now waits: the agent is installing this one, and cancelling
+	// would throw that away. The next round offers the newer.
+	f, err := t.recv(DBInstallWait, nil)
 	if err != nil {
 		return t.failIO("wait for the agent to install the DB", err)
 	}
@@ -797,7 +848,7 @@ func (t *dbTransfer) writeChunk(pace dbPace, off int64, payload []byte) error {
 // closes the stream after it said so, so what it said is read before the failure
 // is called a cut stream.
 func (t *dbTransfer) afterWriteError(what string, err error) error {
-	if f, rerr := t.recv(dbReaderGrace); rerr == nil {
+	if f, rerr := t.recv(dbReaderGrace, nil); rerr == nil {
 		return t.agentFrame(f)
 	}
 	return t.failIO(what, err)

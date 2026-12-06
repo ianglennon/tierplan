@@ -74,6 +74,65 @@ type dbQueue struct {
 	gen uint64
 	// due is when the armed timer fires.
 	due time.Time
+	// run is the transfer that holds a place in the server, nil when none does.
+	run *dbRun
+}
+
+// dbRun is a transfer that has a place in the server and is about to send, or sends,
+// one build.
+type dbRun struct {
+	// built is the build being sent; zero until the transfer has chosen it.
+	built time.Time
+	// super is closed when a build newer than built is promoted.
+	super  chan struct{}
+	closed bool
+}
+
+// beginDBRun registers a transfer that is about to choose its build.
+func (s *Session) beginDBRun() *dbRun {
+	r := &dbRun{super: make(chan struct{})}
+	s.dbMu.Lock()
+	s.dbq.run = r
+	s.dbMu.Unlock()
+	return r
+}
+
+// setDBRunBuild records the build r sends. It reports false when a build was promoted
+// since r began, so the choice may be out of date and must be made again.
+func (s *Session) setDBRunBuild(r *dbRun, built time.Time) bool {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	if r.closed {
+		return false
+	}
+	r.built = built
+	return true
+}
+
+// endDBRun ends the registration of r.
+func (s *Session) endDBRun(r *dbRun) {
+	s.dbMu.Lock()
+	if s.dbq.run == r {
+		s.dbq.run = nil
+	}
+	s.dbMu.Unlock()
+}
+
+// notePromoted tells a running transfer that a build built at t was promoted, and
+// reports whether the session has one. The transfer is cancelled when t is newer than
+// the build it sends, or than the one it has not yet chosen.
+func (s *Session) notePromoted(t time.Time) (running bool) {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	r := s.dbq.run
+	if r == nil {
+		return false
+	}
+	if !r.closed && (r.built.IsZero() || sinceBuild(t, r.built) > 0) {
+		r.closed = true
+		close(r.super)
+	}
+	return true
 }
 
 // acquireDBServer waits until fewer than the settings' Concurrency transfers run in
@@ -164,6 +223,11 @@ func (h *Hub) DBPromoted(schema int) {
 	}
 	for _, s := range h.liveSessions() {
 		if s.Facts.Scan == nil || s.Facts.Scan.DBSyncSchema != schema || !h.scanOn(s) {
+			continue
+		}
+		// A transfer that is running is cancelled if it sends an older build, and its
+		// next round offers the new one: no timer is needed.
+		if s.notePromoted(build.BuiltAt) {
 			continue
 		}
 		if !h.worthOffering(s, schema, build) {

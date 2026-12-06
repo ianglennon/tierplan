@@ -577,6 +577,57 @@ func TestSupersedeCancelsTheOlderTransferAndOffersTheNewer(t *testing.T) {
 	}
 }
 
+// A transfer stopped between two chunks is cancelled at the next one, with the chunk that
+// was being written whole, and the newer build follows.
+func TestSupersedeCancelsBetweenChunks(t *testing.T) {
+	t.Parallel()
+	older := bigBlob(t, 1<<20)
+	newer := dbwiretest.BuildBlob(t, dbwiretest.Options{UpdatedAt: older.UpdatedAt.Add(24 * time.Hour)})
+	src := newFakeDBSource()
+	src.add(older, older.Schema)
+
+	// The gate stops the first piece of the first chunk until the test lets it go.
+	var once sync.Once
+	stopped := make(chan struct{})
+	release := make(chan struct{})
+	gate := func() {
+		once.Do(func() {
+			close(stopped)
+			<-release
+		})
+	}
+	installed := make(chan dbwire.Offer, 2)
+	srv, c, s := dbAgent(t, func(h *tunnel.Hub) *tunnel.Hub {
+		return h.WithScanSetting(&fixedSetting{setting: tunnel.ScanSettingOn}).WithDBSource(src).GatedDB(gate)
+	}, dbFacts(older.Schema), tunneltest.DBPeer{
+		Installed: func(o dbwire.Offer, _ []byte) dbwire.Installed {
+			installed <- o
+			built := o.BuiltAt
+			return dbwire.Installed{Schema: o.Schema, BuiltAt: &built}
+		},
+	})
+	_ = c.OpenControl(t)
+	testsupport.Await(t, "the transfer to stop before its first piece", stopped)
+
+	src.add(newer, newer.Schema)
+	srv.Hub.DBPromoted(newer.Schema)
+	close(release)
+	if reason := testsupport.Await(t, "the hub to cancel the older transfer", c.DBCancels); reason != dbwire.CancelSuperseded {
+		t.Errorf("the hub cancelled with reason %q, want %q", reason, dbwire.CancelSuperseded)
+	}
+	awaitDB(t, s, func(a tunnel.AgentDB) bool {
+		return a.State == tunnel.DBStateCurrent && a.BuiltAt.Equal(newer.UpdatedAt)
+	})
+	if o := testsupport.Await(t, "the newer build to be installed", installed); o.Digest != newer.Digest {
+		t.Errorf("the agent installed %s, want the newer %s", o.Digest, newer.Digest)
+	}
+	// The chunk being written when the promotion came was finished, and no other of the
+	// older build was sent: one whole chunk of it and the newer build's bytes.
+	if got, want := c.DBBytes.Load(), int64(dbwire.MaxChunkBytes)+newer.Size; got != want {
+		t.Errorf("the agent received %d bytes, want %d (one chunk of the older build and all of the newer)", got, want)
+	}
+}
+
 // With MinBehind set, an agent that holds a DB is offered a promoted build only when it
 // is at least that much newer; an agent with no DB is always offered one (D-12).
 func TestMinBehindOffersOnlyABuildFarEnoughAhead(t *testing.T) {

@@ -159,7 +159,13 @@ func (h *Hub) Scan(ctx context.Context, agentID string, req scanwire.ScanRequest
 	if s == nil {
 		return scanwire.ScanResult{}, fmt.Errorf("agent %s: %w", agentID, ErrAgentGone)
 	}
-	return s.Scan(ctx, req, progress)
+	res, err := s.Scan(ctx, req, progress)
+	if err == nil && res.Error == scanwire.ErrDBMissing {
+		// The agent has no DB it can scan with (a volume that was lost, a first scan before
+		// the first sync): offer it one now, under the eligibility of a hello (D-12).
+		h.offerDB(s)
+	}
+	return res, err
 }
 
 // ScanOff asks the agent to remove its scanner container and volume, the
