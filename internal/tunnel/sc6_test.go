@@ -188,7 +188,7 @@ func (b *sc6Bucket) wait(ctx context.Context, n int, rate float64) error {
 	if b.tokens >= 0 {
 		return nil
 	}
-	t := time.NewTimer(time.Duration(-b.tokens / rate * float64(time.Second)))
+	t := time.NewTimer(time.Duration(-b.tokens / rate * float64(time.Second))) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 	defer t.Stop()
 	select {
 	case <-t.C:
@@ -335,7 +335,7 @@ func (p *sc6PingLaw) onPing(rtt time.Duration) {
 		p.inflations++
 		p.rate = math.Max(p.rate/2, 16*sc6KiB)
 	case p.slowStart:
-		if time.Since(p.lastDouble) >= 2*time.Second {
+		if time.Since(p.lastDouble) >= 2*time.Second { // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 			p.rate *= 2
 			p.lastDouble = time.Now()
 		}
@@ -527,7 +527,7 @@ func (r *sc6Run) agentStream(ctx context.Context, st net.Conn) {
 		tk := time.NewTicker(100 * time.Millisecond)
 		defer tk.Stop()
 		for {
-			line := fmt.Sprintf("%-*d\n", sc6LogLine-1, time.Since(r.epoch).Nanoseconds())
+			line := fmt.Sprintf("%-*d\n", sc6LogLine-1, time.Since(r.epoch).Nanoseconds()) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 			if _, err := st.Write([]byte(line)); err != nil {
 				return
 			}
@@ -639,7 +639,7 @@ func (r *sc6Run) logFollow(ctx context.Context, sess *tunnel.Session) {
 		if err != nil {
 			continue
 		}
-		delay := time.Since(r.epoch) - time.Duration(sent)
+		delay := time.Since(r.epoch) - time.Duration(sent) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 		r.mu.Lock()
 		r.logS = append(r.logS, sc6Sample{time.Now(), float64(delay) / float64(time.Millisecond)})
 		r.mu.Unlock()
@@ -650,7 +650,7 @@ func (r *sc6Run) logFollow(ctx context.Context, sess *tunnel.Session) {
 func (r *sc6Run) basePing(ctx context.Context, sess *tunnel.Session) time.Duration {
 	best := time.Duration(math.MaxInt64)
 	for range 3 {
-		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 		d, err := tunnel.SC6Ping(pctx, sess)
 		cancel()
 		if err != nil {
@@ -673,7 +673,7 @@ func (r *sc6Run) pinger(ctx context.Context, sess *tunnel.Session) {
 			return
 		case <-tk.C:
 		}
-		pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		pctx, cancel := context.WithTimeout(ctx, 15*time.Second) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 		d, err := tunnel.SC6Ping(pctx, sess)
 		cancel()
 		if ctx.Err() != nil {
@@ -734,7 +734,7 @@ func (r *sc6Run) sendLoop(ctx context.Context, w io.Writer, from int64, p sc6Pac
 			if _, err := w.Write(buf[done : done+m]); err != nil {
 				return err
 			}
-			p.after(m, time.Since(t0))
+			p.after(m, time.Since(t0)) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 			r.sentN.Add(int64(m))
 			done += m
 		}
@@ -910,7 +910,7 @@ func TestSC6(t *testing.T) {
 	case "none":
 		// The baseline: the shell, log and pings alone, for a fixed window.
 		windowStart = time.Now()
-		tm := time.NewTimer(baseline)
+		tm := time.NewTimer(baseline) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 		select {
 		case <-tm.C:
 		case <-sess.Done():
@@ -993,14 +993,14 @@ func (r *sc6Run) cutter(ctx context.Context, outage time.Duration) {
 	sc6Logf("cut: %d bytes received, link to 100%% loss for %s", r.sink.n.Load(), outage)
 	started := time.Now()
 	netem(cutArgs)
-	tm := time.NewTimer(outage)
+	tm := time.NewTimer(outage) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 	select {
 	case <-tm.C:
 	case <-ctx.Done():
 	}
 	tm.Stop()
 	netem(restoreArgs)
-	r.outageNs.Store(int64(time.Since(started)))
+	r.outageNs.Store(int64(time.Since(started))) // wall-clock: SC6 measures real time on a real throttled link (build tag sc6, never in CI)
 	sc6Logf("link restored")
 	r.restoredOnce.Do(func() { close(r.restoredCh) })
 }
