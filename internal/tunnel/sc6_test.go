@@ -355,6 +355,10 @@ type sc6Shell struct {
 	mu     sync.Mutex
 	sentAt []time.Time
 	got    int
+	// endAt is when the session the shell ran on ended; zero while it has not. A keystroke
+	// that never came back is aged to then, not to the end of the run, so a dropped session
+	// is one stall and not a stall that grows for as long as the run goes on.
+	endAt time.Time
 }
 
 type sc6Result struct {
@@ -593,6 +597,9 @@ func (r *sc6Run) shell(ctx context.Context, sess *tunnel.Session) {
 		case <-ctx.Done():
 			return
 		case <-sess.Done():
+			sh.mu.Lock()
+			sh.endAt = time.Now()
+			sh.mu.Unlock()
 			return
 		case <-tk.C:
 		}
@@ -770,11 +777,10 @@ func (r *sc6Run) dialSeparate(ctx context.Context) (hubEnd net.Conn) {
 	r.t.Cleanup(ts.Close)
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	ws2, resp, err := websocket.Dial(dctx, "wss"+strings.TrimPrefix(ts.URL, "https"), &websocket.DialOptions{HTTPClient: ts.Client()})
+	ws2, _, err := websocket.Dial(dctx, "wss"+strings.TrimPrefix(ts.URL, "https"), &websocket.DialOptions{HTTPClient: ts.Client()}) //nolint:bodyclose // a WebSocket upgrade response has no body to close
 	if err != nil {
 		r.t.Fatalf("sc6: second websocket: %v", err)
 	}
-	_ = resp.Body.Close()
 	ws2.SetReadLimit(-1)
 	agentEnd := websocket.NetConn(ctx, ws2, websocket.MessageBinary)
 	go r.sink.serve(agentEnd)
@@ -1082,9 +1088,13 @@ func (r *sc6Run) fill(res *sc6Result, outcome string, from, to time.Time, pacer 
 	// ended inside is still a stall.
 	for _, sh := range r.shells {
 		sh.mu.Lock()
+		end := to
+		if !sh.endAt.IsZero() && sh.endAt.Before(to) {
+			end = sh.endAt
+		}
 		for _, at := range sh.sentAt[sh.got:] {
 			if !at.Before(from) && !at.After(to) {
-				shell = append(shell, float64(to.Sub(at))/float64(time.Millisecond))
+				shell = append(shell, float64(end.Sub(at))/float64(time.Millisecond))
 			}
 		}
 		sh.mu.Unlock()

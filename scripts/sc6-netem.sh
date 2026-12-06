@@ -18,8 +18,9 @@
 #   slow   2 Mbit/s, 150 ms RTT, 1% loss (delay 75ms)
 #   vslow  512 kbit/s, 150 ms RTT       (delay 75ms), the floor comparison
 #
-# Usage: scripts/sc6-netem.sh [--quick] [--stage matrix|full|all]
+# Usage: scripts/sc6-netem.sh [--quick] [--case LINK:VARIANT:BYTES[:CUT_AT]] [--stage matrix|full|all]
 #   --quick  one case, fast x unpaced at 8 MiB, to prove the harness (about a minute)
+#   --case   one case of your choosing, appended to build/sc6/case.jsonl, not to results.jsonl
 #   --stage  matrix: links fast and slow x six variants at 40 MiB, plus vslow x d04 and ping
 #            at 8 MiB; full: the best variant per link at the 150480559 bytes of the
 #            2026-12-06 upstream layer, plus the resume case on slow (needs the matrix
@@ -31,10 +32,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 quick=0
+one_case=""
 stage=all
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --quick) quick=1 ;;
+    --case) shift; one_case="${1:?--case needs LINK:VARIANT:BYTES[:CUT_AT]}" ;;
     --stage) shift; stage="${1:?--stage needs matrix, full or all}" ;;
     *) echo "sc6-netem: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -185,6 +188,12 @@ resume_group() { # FILE: the resume case on slow, with the best in-tunnel varian
   echo "sc6-netem: resume variant on slow: ${v}" >&2
   run_case slow "${v}" "${RESUME_BYTES}" "${RESUME_CUT_AT}" "$1" >/dev/null
 }
+
+if [ -n "${one_case}" ]; then
+  IFS=: read -r c_link c_variant c_bytes c_cut <<<"${one_case}"
+  run_case "${c_link}" "${c_variant}" "${c_bytes}" "${c_cut:-0}" "${OUT}/case.jsonl"
+  exit 0
+fi
 
 if [ "${quick}" -eq 1 ]; then
   : >"${RESULTS}"
