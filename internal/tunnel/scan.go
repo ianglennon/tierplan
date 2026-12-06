@@ -162,7 +162,11 @@ func (h *Hub) Scan(ctx context.Context, agentID string, req scanwire.ScanRequest
 	res, err := s.Scan(ctx, req, progress)
 	if err == nil && res.Error == scanwire.ErrDBMissing {
 		// The agent has no DB it can scan with (a volume that was lost, a first scan before
-		// the first sync): offer it one now, under the eligibility of a hello (D-12).
+		// the first sync): offer it one now, under the eligibility of a hello (D-12). The
+		// result is the agent's own word that it holds no usable DB, so the view seeded at
+		// hello or left by an earlier install is wrong now: reset it, or the build it names
+		// reads as current and nothing is offered.
+		s.setDB(func(v *dbView) { v.DB, v.BuiltAt = wire.ScanDBAbsent, time.Time{} })
 		h.offerDB(s)
 	}
 	return res, err

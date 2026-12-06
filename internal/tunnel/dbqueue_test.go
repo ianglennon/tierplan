@@ -536,6 +536,39 @@ func TestDBMissingScanResultOffersADB(t *testing.T) {
 	}
 }
 
+// An agent that said at hello it holds the mirror's build, and then lost its DB (the
+// scan setting went off and on, the scanner volume was recreated), is offered the DB when
+// its next scan comes back db_missing: the result is the agent's own word, and it
+// outranks the build the hello named (D-12).
+func TestDBMissingScanResultOffersADBToAnAgentThatHeldTheBuildAtHello(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	src := newFakeDBSource()
+	src.add(blob, blob.Schema) // the hello reports this very build, so it offers nothing
+	srv := timed(t, dbHub(tunnel.ScanSettingOn, src))
+	env := srv.NewEnvironment(t, "Production")
+	c := srv.Dial(t, tunneltest.Agent{Token: env.Token, Scan: olderFacts(blob.Schema, blob.UpdatedAt)})
+	if c.Welcome == nil {
+		t.Fatalf("enrol was refused: %+v", c.Refuse)
+	}
+	c.AnswerScanAndDB(t, func(req scanwire.ScanRequest) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: req.JobID, Error: scanwire.ErrDBMissing}}
+	}, nil, tunneltest.DBPeer{})
+	s := helloDone(t, srv, c)
+	if n := c.DBStreams.Load(); n != 0 {
+		t.Fatalf("the agent was opened %d DB streams at hello, want none: it held the build", n)
+	}
+
+	res, err := srv.Hub.Scan(testsupport.Context(t), c.Identity.AgentID, scanwire.ScanRequest{JobID: "job-1", Image: "nginx:1.27"}, nil)
+	if err != nil || res.Error != scanwire.ErrDBMissing {
+		t.Fatalf("Hub.Scan = %+v, %v; want the db_missing result", res, err)
+	}
+	awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })
+	if n := c.DBStreams.Load(); n != 1 {
+		t.Errorf("the agent was opened %d DB streams, want 1", n)
+	}
+}
+
 // A build promoted while an older one is sent ends that transfer with db_cancel
 // superseded and is offered once the stream has ended.
 func TestSupersedeCancelsTheOlderTransferAndOffersTheNewer(t *testing.T) {
