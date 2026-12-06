@@ -226,6 +226,50 @@ func TestPromotionFansOutUnderTheServerWideCap(t *testing.T) {
 	}
 }
 
+// A transfer gives back its place in the whole server once the last byte is sent, not
+// when the agent has installed: with one place, a second agent is served while the first
+// is still installing (B-WR-06).
+func TestServerPlaceIsFreeWhileTheAgentInstalls(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	src := newFakeDBSource()
+	src.add(blob, blob.Schema)
+	srv := timed(t, func(h *tunnel.Hub) *tunnel.Hub {
+		return dbHub(tunnel.ScanSettingOn, src)(h).
+			WithDBSettings(func() tunnel.DBSyncSettings { return tunnel.DBSyncSettings{Concurrency: 1} })
+	})
+	env := srv.NewEnvironment(t, "Production")
+
+	// Both agents install slowly: each says so, then waits until the test lets it go.
+	installing := make(chan struct{}, 2)
+	release := make(chan struct{})
+	peer := tunneltest.DBPeer{Installed: func(o dbwire.Offer, _ []byte) dbwire.Installed {
+		installing <- struct{}{}
+		<-release
+		built := o.BuiltAt
+		return dbwire.Installed{Schema: o.Schema, BuiltAt: &built}
+	}}
+	var sessions []*tunnel.Session
+	for _, node := range []string{"node-a", "node-b"} {
+		c := enrolScanNode(t, srv, env, node, dbFacts(blob.Schema))
+		c.AnswerDB(t, peer)
+		sessions = append(sessions, helloDone(t, srv, c))
+	}
+	// The second can be served only because the first gave its place back after db_end.
+	testsupport.Await(t, "the first agent to be installing", installing)
+	testsupport.Await(t, "the second agent to be installing while the first still is", installing)
+	close(release)
+	for _, s := range sessions {
+		awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })
+	}
+	if _, most := srv.Hub.DBServerActive(); most != 1 {
+		t.Errorf("the hub ran at most %d transfers at once, want 1 under a cap of 1", most)
+	}
+	if now, _ := srv.Hub.DBServerActive(); now != 0 {
+		t.Errorf("the hub still holds %d places after every transfer ended, want 0", now)
+	}
+}
+
 // bigBlob is a blob of size bytes that is not a real DB: the hub streams it without
 // looking inside, and a test that cuts a transfer needs more than the fixture's few KiB.
 func bigBlob(t *testing.T, size int) dbwiretest.Blob {

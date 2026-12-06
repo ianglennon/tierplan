@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -527,6 +528,9 @@ type dbTransfer struct {
 	res   dbResult
 	// super is closed when a newer build is promoted while this transfer runs.
 	super <-chan struct{}
+	// releasePlace gives back the transfer's place in the whole server; it may be
+	// called more than once.
+	releasePlace func()
 }
 
 // syncOnce runs one transfer to s: it takes the session's one DB slot and a place in
@@ -552,7 +556,13 @@ func (h *Hub) syncOnce(life context.Context, s *Session) (dbResult, error) {
 	}); err != nil {
 		return dbResult{}, fmt.Errorf("agent %s: wait for a place to send the DB: %w", s.AgentID, err)
 	}
-	defer h.releaseDBServer()
+	// The place in the server is for the bytes on the link (D-05), so it is given back
+	// once the last of them is sent, not when the agent has installed: the install wait
+	// can take an hour and uses no bandwidth (B-WR-06). Whatever ends the transfer
+	// earlier gives it back too, and only once.
+	var placeOnce sync.Once
+	releasePlace := func() { placeOnce.Do(h.releaseDBServer) }
+	defer releasePlace()
 	// The wait may have been long: what the mirror holds now, and whether the agent
 	// still wants it, decide what is sent. The run is registered before the mirror is
 	// asked, so a build promoted in between is seen by one or the other.
@@ -590,7 +600,7 @@ func (h *Hub) syncOnce(life context.Context, s *Session) (dbResult, error) {
 		_ = ys.Close()
 	}()
 	t := &dbTransfer{
-		h: h, s: s, st: ys, ctx: ctx, in: make(chan dbFrame), super: run.super,
+		h: h, s: s, st: ys, ctx: ctx, in: make(chan dbFrame), super: run.super, releasePlace: releasePlace,
 		offer: dbwire.Offer{T: dbwire.TypeOffer, V: dbwire.ProtoVersion, Schema: b.Schema, Digest: b.Digest, Size: b.Size, BuiltAt: b.BuiltAt},
 	}
 	err = t.run(quit)
@@ -825,6 +835,9 @@ func (t *dbTransfer) send(start int64) error {
 	if err := dbwire.WriteFrame(t.st, dbwire.End{T: dbwire.TypeEnd, Size: t.offer.Size}); err != nil {
 		return t.afterWriteError("write the end of the DB", err)
 	}
+	// Nothing more goes out: the place in the server is free for another agent while this
+	// one installs. The agent still holds the session's own slot.
+	t.releasePlace()
 	// A newer build promoted now waits: the agent is installing this one, and cancelling
 	// would throw that away. The next round offers the newer.
 	f, err := t.recv(DBInstallWait, nil)
