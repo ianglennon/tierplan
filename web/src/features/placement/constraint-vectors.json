@@ -263,7 +263,7 @@
       "labels": { "disk": "SSD", "zone": "a", "Region": "eu" },
       "engineLabels": { "type": "gpu", "Tier": "Prod" }
     },
-    "matches": false
+    "matches": true
   },
   {
     "constraint": "node.ip==10.0.0.0/8",
@@ -992,5 +992,103 @@
       "engineLabels": { "type": "gpu", "Tier": "Prod" }
     },
     "error": true
+  },
+  {
+    "constraint": "Node.Labels.zone==a",
+    "node": {
+      "id": "n1",
+      "hostname": "Mgr-1",
+      "ip": "10.1.2.3",
+      "role": "manager",
+      "os": "linux",
+      "arch": "x86_64",
+      "labels": { "disk": "SSD", "zone": "a", "Region": "eu", "tier": "a|b" },
+      "engineLabels": { "type": "gpu", "Tier": "Prod" }
+    },
+    "matches": true
+  },
+  {
+    "constraint": "ENGINE.labels.type==gpu",
+    "node": {
+      "id": "n1",
+      "hostname": "Mgr-1",
+      "ip": "10.1.2.3",
+      "role": "manager",
+      "os": "linux",
+      "arch": "x86_64",
+      "labels": { "disk": "SSD", "zone": "a", "Region": "eu", "tier": "a|b" },
+      "engineLabels": { "type": "gpu", "Tier": "Prod" }
+    },
+    "matches": true
+  },
+  {
+    "constraint": "Node.Labels.Zone==a",
+    "node": {
+      "id": "n1",
+      "hostname": "Mgr-1",
+      "ip": "10.1.2.3",
+      "role": "manager",
+      "os": "linux",
+      "arch": "x86_64",
+      "labels": { "disk": "SSD", "zone": "a", "Region": "eu", "tier": "a|b" },
+      "engineLabels": { "type": "gpu", "Tier": "Prod" }
+    },
+    "matches": false
+  },
+  {
+    "constraint": "node.labels.tier==a|b",
+    "node": {
+      "id": "n1",
+      "hostname": "Mgr-1",
+      "ip": "10.1.2.3",
+      "role": "manager",
+      "os": "linux",
+      "arch": "x86_64",
+      "labels": { "disk": "SSD", "zone": "a", "Region": "eu", "tier": "a|b" },
+      "engineLabels": { "type": "gpu", "Tier": "Prod" }
+    },
+    "matches": true
+  },
+  {
+    "constraint": "node.labels.tier!=a|b",
+    "node": {
+      "id": "n1",
+      "hostname": "Mgr-1",
+      "ip": "10.1.2.3",
+      "role": "manager",
+      "os": "linux",
+      "arch": "x86_64",
+      "labels": { "disk": "SSD", "zone": "a", "Region": "eu", "tier": "a|b" },
+      "engineLabels": { "type": "gpu", "Tier": "Prod" }
+    },
+    "matches": false
+  },
+  {
+    "constraint": "node.labels.==a",
+    "node": {
+      "id": "n1",
+      "hostname": "Mgr-1",
+      "ip": "10.1.2.3",
+      "role": "manager",
+      "os": "linux",
+      "arch": "x86_64",
+      "labels": { "disk": "SSD", "zone": "a", "Region": "eu", "tier": "a|b" },
+      "engineLabels": { "type": "gpu", "Tier": "Prod" }
+    },
+    "matches": false
+  },
+  {
+    "constraint": "engine.labels.==a",
+    "node": {
+      "id": "n1",
+      "hostname": "Mgr-1",
+      "ip": "10.1.2.3",
+      "role": "manager",
+      "os": "linux",
+      "arch": "x86_64",
+      "labels": { "disk": "SSD", "zone": "a", "Region": "eu", "tier": "a|b" },
+      "engineLabels": { "type": "gpu", "Tier": "Prod" }
+    },
+    "matches": false
   }
 ]

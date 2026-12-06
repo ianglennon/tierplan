@@ -15,16 +15,16 @@ import (
 // The placement constraint evaluator (RES-12). It follows swarmkit's
 // manager/constraint package, which is what the scheduler itself runs, so the answer
 // to "does this node match" is the one the swarm gives (RESEARCH Pattern 9): the
-// operators are == and != only, values compare without regard to case, the names of
-// labels do not, a field a node lacks is the empty string, and a key nobody defined
-// matches no node. web/src/features/placement/constraint.ts is the same evaluator for
+// operators are == and != only, values compare without regard to case, the label prefixes
+// (node.labels., engine.labels.) do too and the names of labels do not, a field a node
+// lacks is the empty string, and a key nobody defined matches no node. web/src/features/placement/constraint.ts is the same evaluator for
 // the browser, and both read constraint-vectors.json.
 
 var (
 	// constraintKey and constraintValue are swarmkit's patterns. They are anchored and
 	// bounded by RE2, so a hostile constraint cannot make the parse slow (T-06-35).
 	constraintKey   = regexp.MustCompile(`^(?i)[a-z_][a-z0-9\-_.]+$`)
-	constraintValue = regexp.MustCompile(`^(?i)[a-z0-9:\-_\s\.\*\(\)\?\+\[\$\^\]\/\\]+$`)
+	constraintValue = regexp.MustCompile(`^(?i)[a-z0-9:\-_\s\.\*\(\)\?\+\[\]\\\^\$\|\/]+$`)
 )
 
 // Constraint is one parsed placement constraint: key, operator and value.
@@ -69,6 +69,27 @@ func NodeFactsOf(n dockerx.NodeRow) NodeFacts {
 	}
 }
 
+const (
+	nodeLabelPrefix   = "node.labels."
+	engineLabelPrefix = "engine.labels."
+)
+
+// hasLabelPrefix reports whether key is prefix followed by at least one more character, the prefix
+// compared without regard to case, as swarmkit's NodeMatches does.
+func hasLabelPrefix(key, prefix string) bool {
+	return len(key) > len(prefix) && strings.EqualFold(key[:len(prefix)], prefix)
+}
+
+// NodeLabel returns the name of the node label the constraint reads (the part of its key after
+// node.labels., which is case-sensitive) and true, or "" and false for a constraint on anything else.
+// The prefix is read without regard to case, as the swarm reads it.
+func (c Constraint) NodeLabel() (string, bool) {
+	if !hasLabelPrefix(c.Key, nodeLabelPrefix) {
+		return "", false
+	}
+	return c.Key[len(nodeLabelPrefix):], true
+}
+
 // Matches reports whether the node satisfies the constraint.
 func (c Constraint) Matches(n NodeFacts) bool {
 	key := strings.ToLower(c.Key)
@@ -85,11 +106,12 @@ func (c Constraint) Matches(n NodeFacts) bool {
 		return c.matchValue(n.OS)
 	case key == "node.platform.arch":
 		return c.matchValue(n.Arch)
-	// The prefixes are case-sensitive and so are the label names, as in swarmkit.
-	case strings.HasPrefix(c.Key, "node.labels."):
-		return c.matchValue(n.Labels[strings.TrimPrefix(c.Key, "node.labels.")])
-	case strings.HasPrefix(c.Key, "engine.labels."):
-		return c.matchValue(n.EngineLabels[strings.TrimPrefix(c.Key, "engine.labels.")])
+	// swarmkit matches the prefix without regard to case (strings.EqualFold) and the label name
+	// after it with it, and a key that is only the prefix is no label key at all.
+	case hasLabelPrefix(c.Key, nodeLabelPrefix):
+		return c.matchValue(n.Labels[c.Key[len(nodeLabelPrefix):]])
+	case hasLabelPrefix(c.Key, engineLabelPrefix):
+		return c.matchValue(n.EngineLabels[c.Key[len(engineLabelPrefix):]])
 	}
 	// A key the swarm does not define matches no node, whichever the operator.
 	return false
@@ -110,6 +132,15 @@ func (c Constraint) matchIP(addr string) bool {
 		return subnet.Contains(node) == c.Equal
 	}
 	return false
+}
+
+// NodeMatches answers as swarmkit's nodeMatches does, which is what decides whether the swarm keeps a task
+// on its node through a placement change: when the constraints do not parse, constraint.Parse
+// fails and the swarm goes on with none, so every node matches. A caller that must tell a typo from
+// a mismatch uses MatchesAll.
+func NodeMatches(constraints []string, n NodeFacts) bool {
+	ok, err := MatchesAll(constraints, n)
+	return err != nil || ok
 }
 
 // MatchesAll reports whether the node satisfies every constraint; no constraints

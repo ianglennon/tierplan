@@ -169,12 +169,15 @@ func nodeLabelImpact(in labelImpactInput) NodeLabelImpactBody {
 
 	before, after := envs.NodeFactsOf(in.Node), envs.NodeFactsOf(in.Node)
 	before.Labels, after.Labels = in.Node.Labels, in.Labels
-	const prefix = "node.labels."
 	unmatched := map[string]bool{}
 	for _, svc := range in.Services {
 		for _, text := range svc.Constraints {
 			c, err := envs.ParseConstraint(text)
-			if err != nil || !strings.HasPrefix(c.Key, prefix) || !touched[strings.TrimPrefix(c.Key, prefix)] {
+			if err != nil {
+				continue
+			}
+			// The swarm reads the node.labels. prefix without regard to case, so the impact does too.
+			if name, ok := c.NodeLabel(); !ok || !touched[name] {
 				continue
 			}
 			row := NodeLabelImpactRow{ServiceID: svc.ID, Service: cleanTaskText(svc.Name), Constraint: text, Before: c.Matches(before), After: c.Matches(after)}

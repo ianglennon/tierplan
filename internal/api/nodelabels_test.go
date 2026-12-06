@@ -116,6 +116,17 @@ func TestNodeLabelImpact(t *testing.T) {
 		}
 	})
 
+	t.Run("a constraint whose prefix is in another case is read as the swarm reads it", func(t *testing.T) {
+		b := nodeLabelImpact(labelImpactInput{
+			Node: nlNode(map[string]string{"disk": "ssd"}), Labels: map[string]string{}, Tasks: []dockerx.TaskRow{nlTask("t1", "s-up", 1)},
+			Services: []dockerx.ServiceRow{{ID: "s-up", Name: "up", Mode: "replicated", Constraints: []string{"Node.Labels.disk==ssd"}}},
+		})
+		want := []nlRowKey{{"up", "Node.Labels.disk==ssd", true, false}}
+		if got := nlKeys(b); !slices.Equal(got, want) || b.TasksMayMove != 1 {
+			t.Fatalf("rows = %+v, tasks that may move = %d, want %+v and 1", got, b.TasksMayMove, want)
+		}
+	})
+
 	t.Run("removing a label lists the constraint that no longer matches and counts its tasks", func(t *testing.T) {
 		b := nodeLabelImpact(labelImpactInput{
 			Node: nlNode(map[string]string{"role": "db", "zone": "a"}), Labels: map[string]string{"zone": "a"}, Services: svcs,

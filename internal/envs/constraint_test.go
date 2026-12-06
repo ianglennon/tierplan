@@ -148,3 +148,58 @@ func TestNodeFactsOfKeepsTheReportedAddressForNodeIP(t *testing.T) {
 		}
 	}
 }
+
+// swarmkit's NodeMatches reads a constraint that does not parse as no constraint at all (the Parse error is
+// logged and the empty list matches every node), which is what decides whether the swarm keeps a task.
+func TestNodeMatchesFollowsSwarmkitForAConstraintThatDoesNotParse(t *testing.T) {
+	t.Parallel()
+	n := NodeFacts{ID: "n1", Role: "worker", Labels: map[string]string{"disk": "ssd"}}
+	tests := []struct {
+		name        string
+		constraints []string
+		want        bool
+	}{
+		{"none", nil, true},
+		{"a match", []string{"node.labels.disk==ssd"}, true},
+		{"a mismatch", []string{"node.labels.disk==hdd"}, false},
+		{"one that does not parse among others", []string{"node.labels.disk==hdd", "not a constraint"}, true},
+		{"a value the swarm refuses", []string{"node.labels.disk==a@b"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NodeMatches(tc.constraints, n); got != tc.want {
+				t.Errorf("NodeMatches(%q) = %v, want %v", tc.constraints, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseConstraintAcceptsABarInAValueAsSwarmkitDoes(t *testing.T) {
+	t.Parallel()
+	c, err := ParseConstraint("node.labels.tier==a|b")
+	if err != nil || c.Value != "a|b" {
+		t.Fatalf("ParseConstraint = %+v, %v, want the value a|b", c, err)
+	}
+}
+
+func TestNodeLabelReadsThePrefixWithoutRegardToCase(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		key  string
+		name string
+		ok   bool
+	}{
+		{"node.labels.zone", "zone", true},
+		{"Node.Labels.Zone", "Zone", true},
+		{"node.labels.", "", false},
+		{"engine.labels.zone", "", false},
+		{"node.role", "", false},
+	}
+	for _, tc := range tests {
+		name, ok := Constraint{Key: tc.key}.NodeLabel()
+		if name != tc.name || ok != tc.ok {
+			t.Errorf("NodeLabel(%q) = %q, %v, want %q, %v", tc.key, name, ok, tc.name, tc.ok)
+		}
+	}
+}
