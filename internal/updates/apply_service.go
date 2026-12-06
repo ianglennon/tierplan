@@ -300,20 +300,28 @@ func (a *Applier) waitServiceSettled(ctx context.Context, t target, id string, p
 		rctx, cancel := context.WithTimeout(ctx, pollReadTimeout)
 		defer cancel()
 		var (
-			d    dockerx.ServiceDetail
-			rows []dockerx.TaskRow
+			d     dockerx.ServiceDetail
+			rows  []dockerx.TaskRow
+			nodes []dockerx.NodeRow
 		)
 		if err := a.Service.Clusters.ClusterRead(rctx, t.envID, func(c *dockerx.Client) error {
 			var e error
 			if d, _, e = c.ServiceInspect(rctx, id); e != nil {
 				return e
 			}
-			rows, e = c.Tasks(rctx, dockerx.TaskFilter{ServiceIDs: []string{d.ID}})
+			if rows, e = c.Tasks(rctx, dockerx.TaskFilter{ServiceIDs: []string{d.ID}}); e != nil {
+				return e
+			}
+			// A task the swarm kept through a placement-only change (after a rollback, say) counts as on the
+			// template only while its node fits; the nodes say so.
+			if stackops.NeedsNodes(d, rows) {
+				nodes, e = c.SwarmNodes(rctx)
+			}
 			return e
 		}); err != nil {
 			return stackops.Convergence{}, nil, err
 		}
-		c := stackops.Progress(d, rows, nil).IgnoringUpdate(prior)
+		c := stackops.Progress(d, rows, nodes).IgnoringUpdate(prior)
 		if restoring && c.State == updateRollbackCompleted {
 			c = c.IgnoringUpdate(d.UpdateStatus)
 		}

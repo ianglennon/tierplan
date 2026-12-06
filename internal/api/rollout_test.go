@@ -73,6 +73,18 @@ func TestRolloutCountsTasksOnTheNewSpec(t *testing.T) {
 	}
 }
 
+func TestRolloutCountsATaskTheSwarmKeptThroughAPlacementOnlyChange(t *testing.T) {
+	t.Parallel()
+	// The task runs on mgr-1 under the pin it was made with; the template has since been unpinned.
+	kept := rolloutTask("a-kept", 1, rolloutNew, "running", "running", time.Minute)
+	kept.Spec.Placement = &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}
+	f, e := tkEnv(t, 5, []dockertest.FakeService{rolloutService("", "")}, kept)
+	got := rolloutGet(t, f, e)
+	if got.Updated != 1 || got.Total != 1 {
+		t.Errorf("updated %d of %d, want 1 of 1: the swarm keeps a task whose node still fits", got.Updated, got.Total)
+	}
+}
+
 func TestRolloutAfterAScaleIsNone(t *testing.T) {
 	t.Parallel()
 	f, e := tkEnv(t, 5, []dockertest.FakeService{rolloutService("", "")},

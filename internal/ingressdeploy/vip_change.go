@@ -504,14 +504,14 @@ func (e *vipChangeRun) progress(ctx context.Context) (stackops.Convergence, []do
 			continue
 		}
 		left := slices.DeleteFunc(slices.Clone(rows), func(r dockerx.TaskRow) bool {
-			return r.NodeID == n.ID && r.SpecHash != d.TemplateHash && r.DesiredState == stackops.TaskRunning
+			return r.NodeID == n.ID && !stackops.RunsTemplate(d, r, nodes) && r.DesiredState == stackops.TaskRunning
 		})
 		if len(left) < len(rows) {
 			e.paused = append(e.paused, n.Hostname)
 		}
 		rows = left
 	}
-	c := stackops.Progress(d, rows, nil).IgnoringUpdate(e.prior)
+	c := stackops.Progress(d, rows, nodes).IgnoringUpdate(e.prior)
 	if c.Live > c.Desired {
 		c.Desired, c.Want = c.Live, c.Live
 	}

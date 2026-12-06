@@ -67,6 +67,7 @@ func getServiceRollout(ctx context.Context, d ServicesDeps, envID, serviceID str
 	var (
 		detail dockerx.ServiceDetail
 		rows   []dockerx.TaskRow
+		nodes  []dockerx.NodeRow
 	)
 	readCtx, cancel := context.WithTimeout(ctx, inspectTimeout)
 	defer cancel()
@@ -75,19 +76,25 @@ func getServiceRollout(ctx context.Context, d ServicesDeps, envID, serviceID str
 		if detail, _, e = c.ServiceInspect(readCtx, serviceID); e != nil {
 			return e
 		}
-		rows, e = c.Tasks(readCtx, dockerx.TaskFilter{ServiceIDs: []string{detail.ID}})
+		if rows, e = c.Tasks(readCtx, dockerx.TaskFilter{ServiceIDs: []string{detail.ID}}); e != nil {
+			return e
+		}
+		// The nodes tell a task the swarm kept through a placement change from one it will move.
+		if stackops.NeedsNodes(detail, rows) {
+			nodes, e = c.SwarmNodes(readCtx)
+		}
 		return e
 	})
 	if err != nil {
 		return RolloutBody{}, serviceReadProblem(d, envID, err)
 	}
-	return rolloutBody(detail, rows), nil
+	return rolloutBody(detail, rows, nodes), nil
 }
 
-// rolloutBody builds the answer from a service and its tasks (newest first). The counting is
+// rolloutBody builds the answer from a service, its tasks (newest first) and the nodes NeedsNodes asks for. The counting is
 // stackops.Progress, the same a stack deploy waits on.
-func rolloutBody(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) RolloutBody {
-	c := stackops.Progress(detail, rows, nil)
+func rolloutBody(detail dockerx.ServiceDetail, rows []dockerx.TaskRow, nodes []dockerx.NodeRow) RolloutBody {
+	c := stackops.Progress(detail, rows, nodes)
 	body := RolloutBody{
 		State: c.State, Message: cleanTaskText(c.Message), Updated: c.Running, Total: c.Desired,
 		LatestTaskError: cleanTaskText(c.Err),
