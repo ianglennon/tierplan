@@ -154,8 +154,8 @@ func (s *StateStore) wrote(n int64, err error, what string) error {
 	return nil
 }
 
-// RecordCheck notes an upstream check that found nothing new. It never touches the promoted columns or the
-// last error.
+// RecordCheck notes an upstream check that found nothing new. It is a good check, so it clears the last error
+// and the failure count, as a promotion does; it never touches the promoted columns.
 func (s *StateStore) RecordCheck(ctx context.Context, schema int, ref, manifestDigest string, at time.Time) error {
 	n, err := s.st.Q.RecordVulnDBCheck(ctx, sqlc.RecordVulnDBCheckParams{
 		LastCheckAt: nanos(at), UpstreamRef: ref, ManifestDigest: manifestDigest, UpdatedAt: nanos(at), Schema: int64(schema),

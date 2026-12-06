@@ -879,3 +879,40 @@ func TestRefreshWithEveryCallerGoneStillPromotes(t *testing.T) {
 		t.Fatalf("Latest = %+v, %v; the fetch should have finished without its caller", got, ok)
 	}
 }
+
+// A check that finds the mirror current is a good check: it clears the last error and the failure count, so a
+// recovered mirror stops reporting the failure (A-WR-02).
+func TestRefreshUnchangedClearsTheLastError(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	b1 := buildAt(t, t0)
+	reg := registrytest.New(t, registrytest.Options{})
+	publish(reg, b1)
+	rg := newRig(t, ep(reg))
+	ctx := testsupport.Context(t)
+	if out, err := rg.m.Refresh(ctx, 2); err != nil || out.State != OutcomePromoted {
+		t.Fatalf("first refresh = %+v, %v", out, err)
+	}
+
+	// Two failed rounds, for example a wrong custom upstream that the admin has since fixed.
+	for range 2 {
+		if err := rg.m.Store.RecordFailure(ctx, 2, upstreamRef(ep(reg)), dbwire.ErrFetchFailed, "no route to the registry", rg.clock.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if row := mustRow(t, rg, 2); row.LastErrorCode != dbwire.ErrFetchFailed || row.ConsecutiveFailures != 2 {
+		t.Fatalf("row = %+v, want two recorded failures", row)
+	}
+
+	rg.clock.Advance(time.Minute)
+	out, err := rg.m.Refresh(ctx, 2)
+	if err != nil || out.State != OutcomeUnchanged {
+		t.Fatalf("second refresh = %+v, %v, want unchanged", out, err)
+	}
+	row := mustRow(t, rg, 2)
+	if row.LastErrorCode != "" || row.LastErrorDetail != "" || row.ConsecutiveFailures != 0 {
+		t.Fatalf("row = %+v, want the error and the failure count cleared by the good check", row)
+	}
+	if row.Digest != b1.Digest || !row.LastCheckAt.Equal(rg.clock.Now()) {
+		t.Fatalf("row = %+v, want the same DB and the new check time", row)
+	}
+}

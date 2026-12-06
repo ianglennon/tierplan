@@ -26,7 +26,8 @@
 --   last_error_code       why the last check or promotion failed: '' for none, else one of the ten D-15
 --                         codes. A failure never touches the promoted columns above.
 --   last_error_detail     a short human line for last_error_code.
---   consecutive_failures  failed checks since the last good one; 0 after a promotion.
+--   consecutive_failures  failed checks since the last good one; 0 after a promotion or any check that
+--                         found nothing new (which also clears last_error_code and last_error_detail).
 --   prev_digest           the digest promoted before this one: the blob kept for rollback.
 --   last_reported_at      when a server scanner pin or an agent hello last named this schema; a schema not
 --                         reported for 14 days is dropped (D-16).

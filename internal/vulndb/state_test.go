@@ -69,13 +69,26 @@ func TestStateStoreRoundTrip(t *testing.T) {
 		t.Fatalf("failure not recorded: %+v", got)
 	}
 
-	// A clean check does not hide the failure and does not touch the promoted columns.
+	// A clean check clears the last error and the failure count (they count the failures since the last good
+	// check) and does not touch the promoted columns (A-WR-02).
 	if err := ss.RecordCheck(ctx, 2, "ghcr.io/aquasecurity/trivy-db:2", "sha256:m1", later.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got, _, _ = ss.Get(ctx, 2)
-	if got.LastErrorCode != dbwire.ErrTruncated || got.Digest != p1.Digest || !got.LastCheckAt.Equal(later.Add(time.Minute)) {
+	if got.LastErrorCode != "" || got.LastErrorDetail != "" || got.ConsecutiveFailures != 0 {
+		t.Fatalf("a good check left the failure: %+v", got)
+	}
+	if got.Digest != p1.Digest || got.Size != p1.Size || !got.BuiltAt.Equal(built1) || !got.FetchedAt.Equal(clock) ||
+		!got.LastCheckAt.Equal(later.Add(time.Minute)) || got.UpstreamRef != "ghcr.io/aquasecurity/trivy-db:2" {
 		t.Fatalf("a check changed more than the check columns: %+v", got)
+	}
+	// The next failure counts from zero again.
+	if err := ss.RecordFailure(ctx, 2, "ghcr.io/aquasecurity/trivy-db:2", dbwire.ErrFetchFailed, "down", later.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ = ss.Get(ctx, 2)
+	if got.ConsecutiveFailures != 1 || got.LastErrorCode != dbwire.ErrFetchFailed {
+		t.Fatalf("a failure after a good check: %+v, want one consecutive failure", got)
 	}
 
 	// A refusal of the promoted digest counts; of an older digest, it changes nothing.

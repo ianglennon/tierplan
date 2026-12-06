@@ -131,7 +131,9 @@ func (q *Queries) NoteVulnDBSchemaReported(ctx context.Context, arg NoteVulnDBSc
 }
 
 const recordVulnDBCheck = `-- name: RecordVulnDBCheck :execrows
-UPDATE vuln_db_state SET last_check_at = ?, upstream_ref = ?, manifest_digest = ?, updated_at = ? WHERE schema = ?
+UPDATE vuln_db_state SET last_check_at = ?, upstream_ref = ?, manifest_digest = ?,
+    last_error_code = '', last_error_detail = '', consecutive_failures = 0, updated_at = ?
+WHERE schema = ?
 `
 
 type RecordVulnDBCheckParams struct {
@@ -143,8 +145,8 @@ type RecordVulnDBCheckParams struct {
 }
 
 // An upstream check that found nothing new: when it ran, where it looked and the manifest digest it saw.
-// Never writes the promoted columns or the last error, so a good check does not hide an earlier failure and
-// a HEAD that matches changes nothing a reader shows. Matches 0 rows for a schema with no row.
+// It is a good check, so it clears the last error and the failure count: they describe the checks since the
+// last good one. Never writes the promoted columns. Matches 0 rows for a schema with no row.
 func (q *Queries) RecordVulnDBCheck(ctx context.Context, arg RecordVulnDBCheckParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordVulnDBCheck,
 		arg.LastCheckAt,
