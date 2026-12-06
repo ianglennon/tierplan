@@ -70,6 +70,11 @@ func (s *Service) Facts() *wire.ScanFacts {
 	if pinErr == nil {
 		f.ScannerDigest = cutText(choice.Digest)
 	}
+	if s.cfg.On {
+		// The server offers only this schema (D-16); a host that turned scanning off
+		// takes no DB, so it reports none.
+		f.DBSyncSchema = s.pin.DBSchema
+	}
 	switch c.db {
 	case wire.ScanDBPresent:
 		f.DB, f.DBSchema, f.DBUpdatedAt = c.db, c.dbSchema, cutText(c.dbUpdatedAt)

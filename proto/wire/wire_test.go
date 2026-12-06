@@ -149,6 +149,20 @@ func TestAHeartbeatRoundTripsAndTheStreamKindsDiffer(t *testing.T) {
 	if StreamKindControl == StreamKindDockerHTTP || StreamKindControl != 0x02 {
 		t.Errorf("control stream kind = %#x", StreamKindControl)
 	}
+	kinds := []byte{StreamKindDockerHTTP, StreamKindControl, StreamKindHostNet, StreamKindScan, StreamKindDB}
+	for i, a := range kinds {
+		for _, b := range kinds[i+1:] {
+			if a == b {
+				t.Errorf("two stream kinds share the value %#x", a)
+			}
+		}
+	}
+}
+
+func TestStreamKindDBIs0x05(t *testing.T) {
+	if StreamKindDB != 0x05 {
+		t.Fatalf("StreamKindDB = %#x, want 0x05", StreamKindDB)
+	}
 }
 
 func TestADeniedMessageHasTheShapeTheServerReads(t *testing.T) {
@@ -362,6 +376,52 @@ func TestALargestScanFactsHelloFitsTheHandshakeLimit(t *testing.T) {
 		t.Fatalf("largest hello is %d bytes, limit %d (scan block %d)", len(b), MaxHandshakeBytes, len(scan))
 	}
 	t.Logf("largest hello %d bytes of %d, scan block %d", len(b), MaxHandshakeBytes, len(scan))
+}
+
+// TestALargestScanFactsHelloWithDBSyncFitsTheHandshakeLimit is the same hello as
+// above with DBSyncSchema at the largest value the server accepts (dbwire's
+// MaxSchema, 1000; wire never imports dbwire, so the number is written out).
+func TestALargestScanFactsHelloWithDBSyncFitsTheHandshakeLimit(t *testing.T) {
+	long := strings.Repeat("x", MaxScanFactText)
+	ids := make([]string, 7)
+	for i := range ids {
+		ids[i] = strings.Repeat("n", 25)
+	}
+	facts := Facts{
+		EngineID: strings.Repeat("E", 64), Hostname: strings.Repeat("h", 253), EngineReachable: true,
+		APIVersion: "1.56", EngineVersion: strings.Repeat("2", 64),
+		Swarm:   &SwarmFacts{State: "active", NodeID: strings.Repeat("n", 25), ClusterID: strings.Repeat("c", 25), Control: true, ManagerIDs: ids},
+		Policy:  PolicyFacts{ReadOnly: true, SelfUpdate: true, PrivilegedServices: true},
+		HostNet: HostNetUnmounted,
+		Scan: &ScanFacts{
+			V: ScanProtoVersion, Scanner: long, ScannerVersion: long, ScannerDigest: long, DB: long,
+			DBSchema: 1 << 30, DBUpdatedAt: long, DBSyncSchema: 1000, State: long, Reason: long, Container: true, Volume: true,
+			Limits: ScanLimits{MemoryBytes: 1<<62 - 1, NanoCPUs: 1<<62 - 1, Concurrency: 1 << 30, MaxImageBytes: 1<<62 - 1, BudgetSeconds: 1 << 30},
+		},
+	}
+	auth := Auth{
+		T: TypeAuth, Mode: ModeEnrol, Proto: ProtoVersion, AgentVersion: strings.Repeat("v", 64),
+		AgentID: strings.Repeat("a", 36), Aud: strings.Repeat("a", 253) + ":443", Nonce: bytes.Repeat([]byte{7}, 32), TS: 1700000000001,
+		Cert: bytes.Repeat([]byte{4}, 1200), Pub: bytes.Repeat([]byte{1}, 32), Token: strings.Repeat("t", 128),
+		EKM: bytes.Repeat([]byte{2}, 32), Sig: bytes.Repeat([]byte{9}, 64), Facts: facts,
+	}
+	b, err := json.Marshal(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"dbSyncSchema":1000`)) {
+		t.Fatalf("the hello does not carry dbSyncSchema: %s", b)
+	}
+	if len(b) >= MaxHandshakeBytes {
+		t.Fatalf("largest hello is %d bytes, limit %d", len(b), MaxHandshakeBytes)
+	}
+	// Without it the field is absent, so an agent that does not know it sends no
+	// new bytes and every existing golden is unchanged.
+	facts.Scan.DBSyncSchema = 0
+	if plain, _ := json.Marshal(facts.Scan); bytes.Contains(plain, []byte("dbSyncSchema")) {
+		t.Fatalf("a zero DBSyncSchema is on the wire: %s", plain)
+	}
+	t.Logf("largest hello with DB sync %d bytes of %d", len(b), MaxHandshakeBytes)
 }
 
 func TestValidScanStateAndReason(t *testing.T) {

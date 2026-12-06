@@ -103,6 +103,9 @@ type Config struct {
 type ScanService interface {
 	Facts() *wire.ScanFacts
 	Serve(ctx context.Context, st net.Conn)
+	// ServeDB answers one DB stream (kind 0x05): the server's offer of a vulnerability
+	// DB, its transfer and install.
+	ServeDB(ctx context.Context, st net.Conn)
 }
 
 // runEnv is what a test replaces: the wait between attempts, the jitter and the
@@ -935,18 +938,20 @@ func (r *runner) hooks(verified bool) controlHooks {
 	if !verified {
 		maint = &unverifiedMaint{log: r.log}
 	}
-	var scanFn func(context.Context, net.Conn)
+	var scanFn, dbFn func(context.Context, net.Conn)
 	switch {
 	case r.cfg.Scan == nil:
 	case verified:
-		scanFn = r.cfg.Scan.Serve
+		scanFn, dbFn = r.cfg.Scan.Serve, r.cfg.Scan.ServeDB
 	default:
 		log := r.log
 		scanFn = func(_ context.Context, st net.Conn) { scan.RefuseServe(st, log) }
+		dbFn = func(_ context.Context, st net.Conn) { scan.RefuseDB(st, log) }
 	}
 	return controlHooks{
 		maint: maint,
 		scan:  scanFn,
+		db:    dbFn,
 		renew: newRenewer(cur.Cert, cur.AgentID, cur.Key, r.env.now, r.env.rnd, r.log, r.saveCert),
 		urls: func(u wire.URLUpdate) {
 			if !verified {
@@ -1371,16 +1376,17 @@ func serve(ctx context.Context, c *websocket.Conn, socketPath, routeFile string,
 			}
 			return fmt.Errorf("the connection to TierPlan ended: %w", err)
 		}
-		go serveStream(ctx, st, handler, routeFile, hooks.scan, log)
+		go serveStream(ctx, st, handler, routeFile, hooks.scan, hooks.db, log)
 	}
 }
 
 // serveStream reads the kind byte and answers the stream by its kind: Docker
 // HTTP goes to the allowlisting proxy, a host-net request gets one document read
 // from the route file, a scan stream goes to the scan service (or to its refusal on
-// a session that was not verified). Any other kind is closed. A nil scanFn closes a
-// scan stream like an unknown kind.
-func serveStream(ctx context.Context, st net.Conn, h http.Handler, routeFile string, scanFn func(context.Context, net.Conn), log *slog.Logger) {
+// a session that was not verified), a DB stream goes to the scan service's DB
+// receiver (or to its refusal). Any other kind is closed. A nil scanFn closes a scan
+// stream, and a nil dbFn a DB stream, like an unknown kind.
+func serveStream(ctx context.Context, st net.Conn, h http.Handler, routeFile string, scanFn, dbFn func(context.Context, net.Conn), log *slog.Logger) {
 	defer func() { _ = st.Close() }()
 	_ = st.SetReadDeadline(time.Now().Add(kindTimeout))
 	var kind [1]byte
@@ -1404,6 +1410,14 @@ func serveStream(ctx context.Context, st net.Conn, h http.Handler, routeFile str
 		// A scan outlives the kind deadline; the service sets its own read deadlines.
 		_ = st.SetReadDeadline(time.Time{})
 		scanFn(ctx, st)
+	case wire.StreamKindDB:
+		if dbFn == nil {
+			log.Warn("closed a DB stream: this agent has no scan service")
+			return
+		}
+		// A DB transfer outlives the kind deadline; the service sets its own.
+		_ = st.SetReadDeadline(time.Time{})
+		dbFn(ctx, st)
 	default:
 		log.Warn("closed a stream of an unknown kind", "kind", kind[0])
 	}

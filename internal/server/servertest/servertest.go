@@ -39,6 +39,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/server"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -88,6 +89,14 @@ type Options struct {
 	// (server.WithTrustRoots). Nil keeps the system roots, so a certificate from a test CA reads as
 	// unverified. It is kept across Restart, like ACMEClock.
 	TrustRoots *x509.CertPool
+	// ScanSetting answers what each environment's scan setting is, so a test can turn scanning on and have the
+	// hub offer the vulnerability DB (server.WithScanSetting). Nil keeps the production default, "unset", so the
+	// hub never pushes a DB. It is kept across Restart.
+	ScanSetting tunnel.ScanSettingSource
+	// VulnDB adjusts the vulnerability DB mirror: its clock, the scanning-in-use predicate, the size limits the
+	// 64 KiB fixture DB needs, and the hub's promotion timer (server.WithVulnDB). Nil keeps the production
+	// defaults. It is kept across Restart.
+	VulnDB *server.VulnDBOptions
 }
 
 // Server is a running TierPlan with an admin signed in.
@@ -152,6 +161,12 @@ func Start(t testing.TB, o Options) *Server {
 	}
 	if o.TrustRoots != nil {
 		s.opts = append(s.opts, server.WithTrustRoots(o.TrustRoots))
+	}
+	if o.ScanSetting != nil {
+		s.opts = append(s.opts, server.WithScanSetting(o.ScanSetting))
+	}
+	if o.VulnDB != nil {
+		s.opts = append(s.opts, server.WithVulnDB(*o.VulnDB))
 	}
 	if !o.JanitorSchedule {
 		s.opts = append(s.opts, server.WithoutJanitorScheduler())

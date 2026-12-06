@@ -61,6 +61,14 @@ const StreamKindHostNet byte = 0x03
 // sends the image through the tunnel, only the report.
 const StreamKindScan byte = 0x04
 
+// StreamKindDB is the first byte of a server-opened stream that carries the
+// frames of proto/dbwire: an offer of a vulnerability DB build, the agent's
+// answer, the blob in binary chunks, and the agent's report of what it installed.
+// The server opens it only when the agent reported Facts.Scan with DBSyncSchema
+// above 0; an agent older than Phase 31 closes a stream of a kind it does not
+// know, so the server never asks one.
+const StreamKindDB byte = 0x05
+
 // What Facts.HostNet says about the host route file.
 const (
 	// HostNetOK means the agent can read the host's route file.
@@ -266,6 +274,12 @@ type ScanFacts struct {
 	// is present. Phase 31 serves the DB whose schema the scanner reads.
 	DBSchema    int    `json:"dbSchema,omitempty"`
 	DBUpdatedAt string `json:"dbUpdatedAt,omitempty"`
+	// DBSyncSchema is the DB schema this agent's scanner reads (its pin) and
+	// accepts over a StreamKindDB stream, reported whether or not a DB is on the
+	// volume. Absent or 0 means the agent cannot receive a DB and the server never
+	// opens one. The server offers only this schema. DBSchema and DBUpdatedAt keep
+	// their meaning: the DB on the volume, when one is present.
+	DBSyncSchema int `json:"dbSyncSchema,omitempty"`
 	// State is one of the ScanState* values; Reason says why for off-like states.
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`

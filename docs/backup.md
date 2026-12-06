@@ -43,6 +43,12 @@ and they are not an upgrade tool: see [upgrade.md](upgrade.md) for that.
   instance reads *unknown* until it is checked again, which happens on its next poll or when you press **Check now**.
 - **`image_dangling_seen`**, when the janitor first saw each image without a name. It is derived from what the engines
   show, so a restored instance starts every dangling image's grace period again, which can only delay a removal.
+- **`vuln_db_state`** and the **`vulndb`** directory of `/data`, the server's mirror of the vulnerability database used by
+  image scanning. They are derived from the registries, so a restored instance has no mirror until it downloads one again,
+  which it does at its next check (made only while scanning is on) or when you refresh now. The
+  four settings (check interval, transfer ceiling, agents at once and the upstream repository) are in the backup, as part of
+  the settings, and so is the registry credential the upstream uses. A host keeps the database it already has through a
+  restore, and the agents are sent the new build once the mirror has it.
 
 **Git secrets restore under the new key.** A git token, an SSH deploy key and a webhook's signing secret are opened with
 the old key and sealed again under the passphrase-derived key when the backup is written, and again under the new

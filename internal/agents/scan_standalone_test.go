@@ -23,7 +23,8 @@ import (
 
 // scanRig is a standalone host running a real agent, the real scanner image and the
 // scan fixture, with the fixture vulnerability DB placed in the scanner volume by hand
-// (SeedScannerDB) before the agent starts, and a server holding the agent's session.
+// (SeedScannerDB) before the agent starts unless the config leaves it out, and a server
+// holding the agent's session.
 type scanRig struct {
 	host      *dockertest.Node
 	srv       *servertest.Server
@@ -44,6 +45,27 @@ func startScanRig(t *testing.T, o servertest.Options, otherImages ...string) *sc
 // once the images and the DB are there, before the server starts).
 func startScanRigWith(t *testing.T, o servertest.Options, env []string, prepare func(*dockertest.Node), otherImages ...string) *scanRig {
 	t.Helper()
+	return startScanRigCfg(t, o, scanRigConfig{env: env, prepare: prepare, seedDB: true, otherImages: otherImages})
+}
+
+// scanRigConfig is what startScanRigCfg builds the rig from.
+type scanRigConfig struct {
+	// env holds KEY=VALUE settings added to the agent's install command.
+	env []string
+	// prepare, when set, runs once the images (and the DB, when seedDB) are on the host,
+	// before the server starts.
+	prepare func(*dockertest.Node)
+	// seedDB places the fixture vulnerability DB in the scanner volume before the agent
+	// starts. A test of how the DB reaches a host leaves it false.
+	seedDB bool
+	// otherImages are loaded onto the host besides the agent, the scanner and the fixture.
+	otherImages []string
+}
+
+// startScanRigCfg builds the rig c describes.
+func startScanRigCfg(t *testing.T, o servertest.Options, c scanRigConfig) *scanRig {
+	t.Helper()
+	env, prepare, otherImages := c.env, c.prepare, c.otherImages
 	host := dockertest.StartHost(t, "")
 	dockertest.LoadAgentImage(t, host)
 	dockertest.LoadScannerImage(t, host)
@@ -51,7 +73,9 @@ func startScanRigWith(t *testing.T, o servertest.Options, env []string, prepare 
 		dockertest.LoadImage(t, img, host)
 	}
 	id := dockertest.LoadScanFixture(t, host)
-	dockertest.SeedScannerDB(t, host)
+	if c.seedDB {
+		dockertest.SeedScannerDB(t, host)
+	}
 	if prepare != nil {
 		prepare(host)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/updates"
 )
 
@@ -41,6 +42,9 @@ type EnvWarningsDeps struct {
 	Updates *updates.Service
 	// VIP reads the facts of an environment's virtual IP for the bell (Phase 26, A-07). Nil lists none.
 	VIP VIPFactsReader
+	// VulnDB reads the vulnerability DB facts of the environments for the vuln_db_behind item (Phase 31, D-20). Nil lists
+	// none.
+	VulnDB *VulnDBBellDeps
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log receives server-side failures. Nil means slog.Default().
@@ -51,6 +55,17 @@ type EnvWarningsDeps struct {
 // second result is false when the environment has no virtual IP.
 type VIPFactsReader interface {
 	VIPFacts(ctx context.Context, envID string) (envs.VIPFacts, bool, error)
+}
+
+// VulnDBBellDeps are the reads of the environment's vuln_db_behind item (Phase 31, D-20). A nil function reads as nothing: no
+// environment scans, no agent is live and the mirror holds no build.
+type VulnDBBellDeps struct {
+	// ScanOn says whether the environment's scan setting is on.
+	ScanOn func(envID string) bool
+	// Agents are the DB views of the environment's live agents.
+	Agents func(envID string) []tunnel.AgentDB
+	// MirrorBuilt is the build time of the mirror's promoted DB of a schema; false when the schema has none.
+	MirrorBuilt func(schema int) (time.Time, bool)
 }
 
 // VIPWarningBody is the extra facts of a virtual IP bell item. None is a key, a token or a secret, and the web draws every one
@@ -67,17 +82,17 @@ type VIPWarningBody struct {
 
 // EnvWarningBody is one environment problem in the header bell.
 type EnvWarningBody struct {
-	ID            string `json:"id" enum:"env_offline,cert_not_renewing,manual_update_needed,clock_skew,pending_long,cluster_changed,fold_offered,restart_loop,restart_loop_container,git_sync_error,git_autodeploy_skipped,git_autodeploy_reverted,git_autodeploy_paused,update_rolled_back,update_rollback_failed,vip_no_holder,vip_multiple_holders,vip_holder_unheard,vip_moved,vip_foreign_router,vip_clock_skew,vip_privileged_lost" doc:"Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node)"`
+	ID            string `json:"id" enum:"env_offline,cert_not_renewing,manual_update_needed,clock_skew,pending_long,cluster_changed,fold_offered,restart_loop,restart_loop_container,git_sync_error,git_autodeploy_skipped,git_autodeploy_reverted,git_autodeploy_paused,update_rolled_back,update_rollback_failed,vip_no_holder,vip_multiple_holders,vip_holder_unheard,vip_moved,vip_foreign_router,vip_clock_skew,vip_privileged_lost,vuln_db_behind" doc:"Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node). vuln_db_behind is for callers who can read the environment while its scan setting is on: a scanning agent's vulnerability DB was built 72 hours or more before the mirror's newer build (a warning; an error from 168 hours), or an agent has none while the mirror has one to give. One item per environment, naming the worst agent: node, agentId, dbBuiltAt, dbState, dbError and count (how many agents are behind)"`
 	Severity      string `json:"severity" enum:"error,warning" doc:"error: an environment is out of reach or a certificate has expired. warning: something needs attention"`
 	EnvID         string `json:"envId,omitempty" doc:"The environment the problem is about. Absent for manual_update_needed when it spans more than one environment"`
 	EnvName       string `json:"envName,omitempty" doc:"That environment's name, at most 64 characters. For fold_offered, the swarm environment"`
-	Node          string `json:"node,omitempty" doc:"For cert_not_renewing, clock_skew and vip_clock_skew: the node's host name, at most 64 characters. For vip_holder_unheard: the holder's host name. For vip_privileged_lost: the manager's host name, only when it is one manager"`
-	AgentID       string `json:"agentId,omitempty" doc:"For cert_not_renewing, clock_skew and vip_clock_skew when an agent's clock gave the item: the agent"`
+	Node          string `json:"node,omitempty" doc:"For cert_not_renewing, clock_skew and vip_clock_skew: the node's host name, at most 64 characters. For vuln_db_behind: the worst agent's host name. For vip_holder_unheard: the holder's host name. For vip_privileged_lost: the manager's host name, only when it is one manager"`
+	AgentID       string `json:"agentId,omitempty" doc:"For cert_not_renewing, clock_skew and vip_clock_skew when an agent's clock gave the item: the agent. For vuln_db_behind: the worst agent"`
 	Reason        string `json:"reason,omitempty" doc:"For env_offline and cluster_changed: the environment's reason code, as in its status. For update_rolled_back and update_rollback_failed: why the update failed (pull_failed means the image could not be pulled and nothing was changed, so nothing was rolled back); absent on an item that stands for several updates"`
 	Since         string `json:"since,omitempty" format:"date-time" doc:"When the problem began, where that is known. Items are shown newest first"`
 	ExpiresAt     string `json:"expiresAt,omitempty" format:"date-time" doc:"For cert_not_renewing: when the certificate expires"`
 	Days          int    `json:"days,omitempty" doc:"For pending_long: whole days since the environment was added"`
-	Count         int    `json:"count,omitempty" doc:"For manual_update_needed: how many agents need an update by hand. For restart_loop: how many tasks of the service failed inside the window. For restart_loop_container: how many times the container died inside the window. For update_rolled_back: on an item that stands for more than five updates, how many; absent on an item for one update. For vip_multiple_holders: how many nodes hold the virtual IP. For vip_moved: how many moves of the last hour. For vip_privileged_lost: how many managers refuse"`
+	Count         int    `json:"count,omitempty" doc:"For manual_update_needed: how many agents need an update by hand. For restart_loop: how many tasks of the service failed inside the window. For restart_loop_container: how many times the container died inside the window. For update_rolled_back: on an item that stands for more than five updates, how many; absent on an item for one update. For vip_multiple_holders: how many nodes hold the virtual IP. For vip_moved: how many moves of the last hour. For vip_privileged_lost: how many managers refuse. For vuln_db_behind: how many agents are behind"`
 	OffsetSeconds int    `json:"offsetSeconds,omitempty" doc:"For clock_skew and vip_clock_skew: how far the agent's clock is ahead of the server's, in seconds; negative is behind. Absent on a vip_clock_skew item that only the keepalived helper reported"`
 	Standby       bool   `json:"standby,omitempty" doc:"For cert_not_renewing and clock_skew: the agent is the standby agent on the node of this TierPlan host, which TierPlan reaches through the Docker socket (D-19). For manual_update_needed: the standby agent is among the agents counted (D-22)"`
 
@@ -101,6 +116,10 @@ type EnvWarningBody struct {
 	Revision int64  `json:"revision,omitempty" doc:"For git_autodeploy_reverted: the number of the revision that put the changes back. For git_autodeploy_paused with reasonCode rollback: the revision rolled back to"`
 	Owner    string `json:"owner,omitempty" doc:"For git_autodeploy_paused: the name of the user the automation runs for, at most 64 characters; absent when it has no owner any more"`
 	Digest   string `json:"digest,omitempty" doc:"For update_rolled_back and update_rollback_failed: the digest the update failed with, without its algorithm and cut to 12 characters; absent on an item that stands for several updates"`
+
+	DBBuiltAt string `json:"dbBuiltAt,omitempty" format:"date-time" doc:"For vuln_db_behind: when the DB of the worst agent was built; absent when that agent has no DB"`
+	DBState   string `json:"dbState,omitempty" enum:",absent" doc:"For vuln_db_behind: absent when the worst agent holds no DB; empty when it holds one"`
+	DBError   string `json:"dbError,omitempty" enum:",fetch_failed,digest_mismatch,truncated,bad_layout,size_out_of_band,wrong_schema,older_build,bad_db_file,signature_invalid,no_space,busy,insecure_session,invalid_offer,scanner_unavailable,disabled_by_host,stopped,install_failed,protocol" doc:"For vuln_db_behind: the code of the worst agent's last failed DB sync; empty when it has none"`
 
 	VIP *VIPWarningBody `json:"vip,omitempty" doc:"For the vip_ items: the facts of the virtual IP the item is about"`
 }
@@ -133,6 +152,7 @@ func envWarningBody(w envs.EnvWarning) EnvWarningBody {
 		Container: w.Container, ContainerID: w.ContainerID, NodeID: w.NodeID, LastExitCode: w.LastExitCode,
 		StackID: w.StackID, StackName: w.StackName, ReasonCode: w.ReasonCode, ReasonDetail: w.ReasonDetail,
 		Commit: w.Commit, Example: w.Example, Revision: w.Revision, Owner: w.Owner, Digest: w.Digest, VIP: vip,
+		DBBuiltAt: rfc3339(w.DBBuiltAt), DBState: w.DBState, DBError: w.DBError,
 	}
 }
 
@@ -246,6 +266,7 @@ func RegisterEnvWarnings(r *httpx.Router, d EnvWarningsDeps) {
 		warnings = append(warnings, autoWarnings...)
 		warnings = append(warnings, updateRollbackWarnings(ctx, d, perEnv, visible)...)
 		warnings = append(warnings, vipWarnings(ctx, d, perEnv, visible, states, at)...)
+		warnings = append(warnings, vulnDBBehindWarnings(d, visible, at)...)
 		envs.SortWarnings(warnings)
 		items := make([]EnvWarningBody, 0, len(warnings))
 		for _, w := range warnings {
@@ -276,6 +297,35 @@ func vipWarnings(ctx context.Context, d EnvWarningsDeps, perEnv map[string][]rba
 			continue
 		}
 		out = append(out, envs.VIPWarnings(e.ID, e.Name, facts, states[e.ID], at)...)
+	}
+	return out
+}
+
+// vulnDBBehindWarnings are the vuln_db_behind items of the environments the caller may read (D-20), from the live DB view of each
+// environment's agents and the mirror's build. The facts are read from memory, so nothing here can fail the bell, and the item
+// blocks nothing (VDB-03). The caller's visible list holds only environments it may read.
+func vulnDBBehindWarnings(d EnvWarningsDeps, visible []envs.Environment, at time.Time) []envs.EnvWarning {
+	v := d.VulnDB
+	if v == nil || v.ScanOn == nil || v.Agents == nil || v.MirrorBuilt == nil {
+		return nil
+	}
+	var out []envs.EnvWarning
+	for _, e := range visible {
+		if !v.ScanOn(e.ID) {
+			continue
+		}
+		views := v.Agents(e.ID)
+		facts := make([]envs.VulnDBAgentFacts, 0, len(views))
+		for _, a := range views {
+			node := a.Hostname
+			if node == "" {
+				node = a.NodeID
+			}
+			facts = append(facts, envs.VulnDBAgentFacts{
+				AgentID: a.AgentID, Node: node, DB: a.DB, Schema: a.Schema, BuiltAt: a.BuiltAt, State: a.State, ErrorCode: a.ErrorCode,
+			})
+		}
+		out = append(out, envs.VulnDBBehindWarnings(e.ID, e.Name, true, facts, v.MirrorBuilt, at)...)
 	}
 	return out
 }

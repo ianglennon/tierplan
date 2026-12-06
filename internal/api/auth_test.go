@@ -55,6 +55,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store/storetest"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/internal/vault"
+	"github.com/ianglennon/tierplan/internal/vulndb"
 )
 
 // Sign-in, sign-out and /api/me (plan 12, AUTH-02, AUTH-03, AUTH-08). Negative
@@ -134,6 +135,10 @@ type authFixture struct {
 	// renderFailures feeds the ingress_render_failed item of GET /api/warnings (phase 21); nil means none. A test
 	// sets it before the request, and it is read through a closure so it can change between two reads.
 	renderFailures func() []ingressrecon.Failure
+	// vulnDBStates and scanningInUse feed the vuln_db_stale item of GET /api/warnings (phase 31); nil means no
+	// rows and scanning not in use. A test sets them before the request, and they are read through closures.
+	vulnDBStates  func(context.Context) ([]vulndb.State, error)
+	scanningInUse func() bool
 	// registryEgress is the policy the credential tests dial through (plan 05-11); a test
 	// that talks to a registry of its own sets one that trusts that registry's certificate.
 	registryEgress registry.EgressPolicy
@@ -302,6 +307,9 @@ type authFixture struct {
 	// settingsAgents, when set, is what the settings routes count agents with and
 	// push new addresses through (plan 02-26).
 	settingsAgents api.SettingsAgents
+	// vulndb, when set, registers the vulnerability DB routes (phase 31) over these dependencies. A test sets it
+	// and rebuilds the router; the store and audit writer default to the fixture's.
+	vulndb *api.VulnDBDeps
 	// settingsIngressHosts, when set, is the install's ingress hostnames the settings
 	// routes check the agent URL and the public URL against (plan 28-23).
 	settingsIngressHosts func(context.Context) (map[string]ingress.ClaimInfo, error)
@@ -309,6 +317,8 @@ type authFixture struct {
 	envWarningsNow func() time.Time
 	// envWarningsVIP reads the virtual IP facts of the same route; nil lists none.
 	envWarningsVIP api.VIPFactsReader
+	// envWarningsVulnDB reads the vulnerability DB facts of the same route (Phase 31); nil lists none.
+	envWarningsVulnDB *api.VulnDBBellDeps
 	// inviteTTL is TIERPLAN_INVITE_TTL as the access service sees it; zero is the 72 hour
 	// default. inviteLimiter throttles the public invite routes per address and
 	// inviteAudit records their refusals; nil means a generous limiter and the writer
@@ -431,6 +441,13 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			}
 			return f.renderFailures()
 		},
+		VulnDBStates: func(ctx context.Context) ([]vulndb.State, error) {
+			if f.vulnDBStates == nil {
+				return nil, nil
+			}
+			return f.vulnDBStates(ctx)
+		},
+		ScanningInUse: func() bool { return f.scanningInUse != nil && f.scanningInUse() },
 		// The manager is built later in the fixture, so the feed reads it when asked.
 		IngressCerts: func(ctx context.Context) ([]ingresscert.Alert, error) {
 			if f.ingressCerts == nil {
@@ -450,6 +467,16 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		Limiter: inviteLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
 	})
 	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Log: log})
+	if f.vulndb != nil {
+		vd := *f.vulndb
+		if vd.Store == nil {
+			vd.Store = f.st
+		}
+		if vd.Audit == nil {
+			vd.Audit = f.aud
+		}
+		api.RegisterVulnDB(r, vd)
+	}
 	api.RegisterHTTPS(r, f.https)
 	api.RegisterLocalHost(r, f.localHost)
 	api.RegisterEnvironments(r, api.EnvironmentsDeps{
@@ -512,7 +539,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	}
 	if f.envSvc != nil {
 		api.RegisterEnvWarnings(r, api.EnvWarningsDeps{
-			Envs: f.envSvc, Checker: checker, Clusters: f.clusters, Repo: &stackops.Repo{Store: f.st, Vault: f.v}, Updates: updateSvc, Now: f.envWarningsNow, VIP: f.envWarningsVIP, Log: log,
+			Envs: f.envSvc, Checker: checker, Clusters: f.clusters, Repo: &stackops.Repo{Store: f.st, Vault: f.v}, Updates: updateSvc, Now: f.envWarningsNow, VIP: f.envWarningsVIP, VulnDB: f.envWarningsVulnDB, Log: log,
 			Agents: api.AgentsDeps{
 				Agents: agentSvc, Live: f.liveAgents, Instance: f.inst, TLSPin: func() string { return f.tlsPin },
 				Updater: f.updater, ServerVersion: f.serverVersion,

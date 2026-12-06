@@ -110,6 +110,8 @@ func newHTTPServer(h http.Handler, _ *tls.Config, readTimeout time.Duration) *ht
 type Server struct {
 	// resolver chooses the stored credential a pull or a service write is sent with.
 	resolver *registry.Resolver
+	// vulnDB is the mirror of the vulnerability DB and its scheduler (phase 31).
+	vulnDB *vulnDB
 	// refusals folds a signed-in user's repeated refusals into one audit entry.
 	refusals *auth.RefusalCoalescer
 	cfg      config.Config
@@ -243,6 +245,11 @@ type RouterDeps struct {
 	HTTPS         api.HTTPSDeps
 	Backup        api.BackupDeps
 	Restore       api.RestoreDeps
+	// VulnDB serves the vulnerability DB mirror's status, settings and refresh, and each environment's agents' DB
+	// state (phase 31). The zero value registers the routes answering 503 vulndb_unavailable.
+	VulnDB api.VulnDBDeps
+	// VulnDBBell reads the vulnerability DB facts of the environment bell's vuln_db_behind item (D-20). Nil lists none.
+	VulnDBBell *api.VulnDBBellDeps
 	// Ingress serves the domain and reservation routes under /api/env/{envId}/ingress/. The zero value registers every
 	// route answering 503 ingress_unavailable.
 	Ingress api.IngressDeps
@@ -289,6 +296,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterAccount(r, d.Account)
 	api.RegisterAccess(r, d.Access)
 	api.RegisterSettings(r, d.Settings)
+	api.RegisterVulnDB(r, d.VulnDB)
 	api.RegisterHTTPS(r, d.HTTPS)
 	api.RegisterLocalHost(r, d.LocalHost)
 	api.RegisterEnvironments(r, d.Environments)
@@ -300,7 +308,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	if d.IngressDeploy.Service != nil {
 		vipFacts = d.IngressDeploy.Service
 	}
-	api.RegisterEnvWarnings(r, api.EnvWarningsDeps{Envs: d.Environments.Envs, Checker: d.Environments.Checker, Clusters: d.Services.Clusters, Repo: &stackops.Repo{Store: d.Stacks.Store, Vault: d.Stacks.Vault}, Agents: d.Agents, Updates: d.Updates.Updates, VIP: vipFacts, Log: d.Environments.Log})
+	api.RegisterEnvWarnings(r, api.EnvWarningsDeps{Envs: d.Environments.Envs, Checker: d.Environments.Checker, Clusters: d.Services.Clusters, Repo: &stackops.Repo{Store: d.Stacks.Store, Vault: d.Stacks.Vault}, Agents: d.Agents, Updates: d.Updates.Updates, VIP: vipFacts, VulnDB: d.VulnDBBell, Log: d.Environments.Log})
 	api.RegisterDashboard(r, d.Dashboard)
 	api.RegisterFleet(r, d.Fleet)
 	api.RegisterContainers(r, d.Containers)
@@ -358,6 +366,9 @@ type buildOptions struct {
 	settingsClock   instance.Clock
 	noJanitorSched  bool
 	noUpdateSched   bool
+	// vulnDB and scanSetting are the Go-only seams of the vulnerability DB mirror (WithVulnDB, WithScanSetting).
+	vulnDB      VulnDBOptions
+	scanSetting tunnel.ScanSettingSource
 }
 
 // WithRefusalClock replaces the clock of the refusal coalescer, which decides
@@ -1150,6 +1161,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// Every call the server makes to a registry dials through one egress policy (T-05-38).
 	registryEgress := registry.NewEgressPolicy(cfg.RegistryBlockCIDRs)
 	registryClients := registry.NewClientCache(registryEgress, buildinfo.Get().Version, log)
+	// The vulnerability DB mirror (phase 31) reads the registries through the same egress policy and stored
+	// credentials, and hands what it mirrors to the agents through the hub. The hub does not serve yet.
+	if bo.scanSetting != nil {
+		tunnelHub.WithScanSetting(bo.scanSetting)
+	}
+	vdb := buildVulnDB(ctx, st, info.Path, registryEgress, resolver, tunnelHub, bo.vulnDB, log)
 	// Git over HTTPS dials through the same policy. go-git keeps its protocols in a package variable, so the
 	// transport is installed once, here, before any route can run a git call (Phase 9, T-09-01).
 	gitx.InstallTransport(registryEgress)
@@ -1422,6 +1439,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			},
 			IngressCerts:  certMgr.Alerts,
 			IngressRender: ingressRecon.Failures,
+			VulnDBStates:  vdb.mirror.Store.List,
+			ScanningInUse: bo.vulnDB.ScanningInUse,
 			ListenPort:    listenPort(cfg.Listen),
 			// Five password-change attempts per user at once, then one every 12
 			// seconds (T-01-60): ample for a person, slow for a guesser.
@@ -1470,6 +1489,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		EnvStream:     api.EnvStreamDeps{Broker: broker, Checker: checker, Log: log},
 		Recent:        api.RecentDeps{Store: st, Envs: envSvc, Checker: checker, Refusals: refusals, Log: log},
 		Audit:         api.AuditDeps{Store: st, RetentionDays: cfg.AuditRetentionDays, Checker: checker, Refusals: refusals, Log: log},
+		VulnDB:        vdb.apiDeps(st, aud, tunnelHub, log),
+		VulnDBBell:    vdb.bellDeps(tunnelHub, bo.scanSetting),
 		Settings:      api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
@@ -1566,6 +1587,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		stats:      statsHub,
 		resolver:   resolver,
 		tunnel:     tunnelHub,
+		vulnDB:     vdb,
 		agents:     agentSvc,
 		updater:    updater,
 		router:     router,
@@ -1583,6 +1605,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The nightly audit.Prune runs in this process for as long as the server does.
 	bg, stop := context.WithCancel(ctx)
 	srv.stopBackground = stop
+	// A fetch of the mirror ends when the server stops, and the previous DB stays in use.
+	vdb.mirror.Base = bg
 	srv.background.Go(func() { audit.RunNightly(bg, srv.audit, cfg.AuditRetentionDays, log) })
 	// A renewed self-signed certificate and a replaced cert-file pair are picked up here, off
 	// the handshake path, so a handshake never waits on the disk.
@@ -1635,6 +1659,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// and service events, so the overview, the health and the last-seen times of networks stay current
 	// when nobody has the page open (D-09).
 	srv.background.Go(func() { addressSpaces.Run(bg) })
+	// The vulnerability DB is mirrored every interval of its settings while scanning is in use, and on request (D-13).
+	srv.background.Go(func() { vdb.sched.Run(bg) })
 	// Every environment's janitor runs at its slot, daily at 03:00 server time by default (JAN-01).
 	if !bo.noJanitorSched {
 		srv.background.Go(func() { janitorSched.Run(bg) })
@@ -1755,6 +1781,9 @@ func (s *Server) shutdownGitSync() {
 func (s *Server) Close() error {
 	s.stopBackground()
 	s.background.Wait()
+	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the
+	// database closes.
+	s.vulnDB.mirror.Wait()
 	// The checks of git stacks, and the automatic deploys that follow them, run apart from the poller (and a webhook
 	// starts them too). They are ended and waited for before the jobs and the database close, so none writes to either
 	// afterwards.

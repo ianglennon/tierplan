@@ -32,11 +32,39 @@ func TestFactsBeforeProbeIsUnknown(t *testing.T) {
 		ScannerVersion: "0.76.2",
 		ScannerDigest:  testIndexDigest,
 		DB:             wire.ScanDBUnknown,
+		DBSyncSchema:   2,
 		State:          wire.ScanStateIdle,
 		Limits:         wire.ScanLimits{BudgetSeconds: 600},
 	}
 	if *f != want {
 		t.Errorf("facts before a probe = %+v, want %+v", *f, want)
+	}
+}
+
+func TestFactsReportDBSyncSchema(t *testing.T) {
+	pinned := publishedPin().DBSchema
+	if pinned == 0 {
+		t.Fatal("the test pin names no DB schema, so the facts below would prove nothing")
+	}
+	rows := []struct {
+		name string
+		mod  func(*Config)
+		want int
+	}{
+		{"scanning is allowed", nil, pinned},
+		{"the host owner turned scanning off", func(c *Config) { c.On, c.OffReason = false, wire.ScanReasonHostOff }, 0},
+		{"a read-only agent", func(c *Config) { c.On, c.OffReason = false, wire.ScanReasonReadOnly }, 0},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			s, _ := probeRig(t, row.mod)
+			if got := s.Facts().DBSyncSchema; got != row.want {
+				t.Errorf("DBSyncSchema before a probe = %d, want %d", got, row.want)
+			}
+			if got := refreshed(t, s).DBSyncSchema; got != row.want {
+				t.Errorf("DBSyncSchema after a probe = %d, want %d", got, row.want)
+			}
+		})
 	}
 }
 

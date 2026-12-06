@@ -438,6 +438,10 @@
         "self_network_attached": "Connected TierPlan to its own ingress network",
         "self_route_enabled": "Turned on TierPlan's own ingress route",
         "self_route_disabled": "Turned off TierPlan's own ingress route"
+      },
+      "vulndb": {
+        "settings_updated": "Vulnerability DB settings changed",
+        "refresh_requested": "Vulnerability DB refresh requested"
       }
     },
     "coalesced": {

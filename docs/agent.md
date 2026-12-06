@@ -392,7 +392,65 @@ The container's memory is the memory for one scan times the number of scans at o
 
 **Small boards.** These figures were sized on x86_64 hosts and checked on one small board: a Raspberry Pi 4 limited to 2 GB, with memory limits on as above. With the defaults (512 MiB and 1 CPU), a scan of `gcc:14` (2.1 GB) finished with a full report in three to three and a half minutes on two separate installs. The agent stayed connected, and an open shell and a log follow kept working throughout, though the shell once took a few seconds to answer. Other boards and larger images may behave differently, so on one, watch the first scans and set the ceilings yourself if you need to, or set `TIERPLAN_AGENT_SCAN=off`.
 
-**Placing the vulnerability DB by hand (this release).** The scanner works offline, so it needs a vulnerability DB in the `tierplan-scanner` volume, and in this release nothing puts one there for you. Until a scan has a DB it reports `db_missing`. To place one on a host, make sure the scanner image is on that host's engine and run `make scanner-db-seed` from a checkout with `DOCKER_HOST` pointing at that engine (once for each node that should scan). It copies `trivy.db` and `metadata.json` from the directory in `SCANNER_DB_DIR` into the volume as `db/trivy/`, owned by the scanner's user, creating the volume with its labels if it is missing. With no `SCANNER_DB_DIR` it uses the small fixture DB the test suite scans with, which knows only a handful of vulnerabilities: that is enough to try the feature, not to judge a real image. `SCANNER_IMAGE` names the image the files are copied through (default `tierplan-scanner:dev`). Phase 31 distributes the DB to hosts, and then this step goes away.
+### How the vulnerability DB reaches this host
+
+The scanner works offline, so it needs a vulnerability database in the `tierplan-scanner` volume. You do not copy one there. TierPlan keeps a mirror of the Trivy database on the server and sends it to each agent through the tunnel the agent already holds, so a host needs no route to the internet for it. Until a scan has a DB it reports `db_missing`.
+
+**On the server.** TierPlan reads the database (schema 2, the one the pinned scanner reads) from `ghcr.io/aquasecurity/trivy-db`. If that registry cannot be reached it tries `mirror.gcr.io/aquasec/trivy-db`, then `public.ecr.aws/aquasecurity/trivy-db`. It checks every 6 hours by default, plus a random delay of up to 10 minutes so many servers do not ask at the same moment, and it checks only while scanning is on for at least one environment. A check first asks the registry for the manifest with a HEAD request, which does not count against a registry's pull limit, and downloads the database only when the build is new. A registry that lags behind the others by a build is never taken as newer than the build in use. Before a download replaces the copy in use, TierPlan checks the layer's digest against the manifest, its layout (one layer holding `trivy.db` and `metadata.json` and nothing else), its size, its schema, that its build time is newer than the copy in use, and the structure of the database file. The check that fails is named in the status, and the previous copy stays in use. The copy lives under `/data/vulndb`. It is not signed upstream; see the [threat model](threat-model.md) for what that means.
+
+**From the server to a host.** When the mirror gets a new build it offers it to every connected agent whose environment has scanning on, each after a random delay of up to 15 minutes so a large swarm does not all start at once. The database travels on its own stream inside the existing tunnel: there is no second connection and nothing for you to open. It is paced. The sender measures the round trip of the tunnel while it sends, speeds up while the link is quiet, backs off when it gets slower, and never goes above the ceiling you set (4 MiB a second for each transfer by default). While someone has a shell or a log follow open on that agent, it drops to a trickle of 256 KiB a second, so the shell stays quick. At most 2 agents are sent the database at once by default. A transfer that is cut off resumes from the byte the agent already has, without sending the start again. An agent that already holds the build named in the offer is sent nothing, so restarting an agent costs no transfer.
+
+**On the host.** The agent receives the database into the scanner container, which has no network, and checks it again there: the digest, the layout, the schema, that the build is newer than the copy it holds, and the bolt pages of the file. The size band is a server-side check only; the agent caps the unpacked file at 8 GiB. A database that fails any check is deleted and never replaces the one in use. The agent swaps a new database in only between scans, never under a running one, and it keeps the old copy until the new one is in place, so a crash in the middle of a swap leaves a working database. A sync that is under way is cancelled when scanning is turned off or the agent stops.
+
+**What it costs.** Each promotion sends about 143.5 MiB to each agent and writes about 1.86 GiB on that host. Every new build goes to every agent, with no minimum gap between builds, so if each check at the default interval of 6 hours finds a new build, that is about 574 MiB sent and 7.45 GiB written a day per agent. The check interval is the lever: raise it to send less. The ceiling and the number of agents sent at once limit how fast a promotion reaches the hosts, not how many bytes it costs.
+
+**The settings.** The instance admin sets four values through the API. There is no settings screen for them in this release.
+
+| Setting | Default | Range | What it does |
+|---------|---------|-------|--------------|
+| Check interval | 6 hours | 1 hour to 7 days | How often the server asks upstream for a new build. |
+| Transfer ceiling | 4 MiB/s | 1 to 32 MiB/s | The most the server sends to one agent. Up to the number of agents at once are sent the database together, so the total can be that many times this. |
+| Agents at once | 2 | 1 to 8 | How many agents are sent the database at the same time. |
+| Upstream | empty | one repository | Replaces the three built-in registries. Give a registry host and a path with no tag and no digest, for example `registry.example.com/mirror/trivy-db`. The tag is the schema number. If the registry asks for a sign-in, add an instance credential for its host under **Registries** first (see [registries.md](registries.md)): the mirror uses it, with its certificate authority if you gave one. |
+
+`GET /api/settings/vulns/db` shows the settings, the repositories tried, and for each schema the digest in use, when it was built upstream, its age, when it was last checked and when the next check is due, and the last error.
+
+`PATCH /api/settings/vulns/db` changes the settings it names and leaves the others alone.
+
+`POST /api/settings/vulns/db/refresh` (refresh now) checks at once, whether or not any environment has scanning on.
+
+`GET /api/env/{envId}/vulns/db` shows, for each agent in an environment, whether it holds a database, its build time and age, and its sync state: current, queued, syncing with the bytes sent, failed with a code, or retrying with the time of the next try. The first three routes need the instance admin; the last needs read access to the environment.
+
+**The bell.** An instance admin sees a warning when the mirror's database is 3 days old and an error at 7 days, measured from the build time and not from the download, and a warning when the mirror has never been filled while scanning is on. People who can read an environment see a warning when an agent in it holds a database 3 days or more behind the mirror's, or none while the mirror has one, and an error at 7 days. These items only inform. They never stop a scan or any other action.
+
+**A server with no route to a registry.** TierPlan has no way to import a database by hand in this release. A server that can reach none of the three registries keeps the last copy it has (or none), shows `fetch_failed` in the status and the stale item in the bell, and agents get nothing new. Give it a route, or point the upstream setting at a registry it can reach that holds the database under the same repository and schema tag.
+
+**When it starts.** The server pushes the database only once scanning is turned on for an environment, and it downloads only while scanning is on somewhere, so an install that never scans downloads and stores nothing. Until then, `make scanner-db-seed` from a checkout still places a database by hand for development: see the Makefile for `SCANNER_DB_DIR` and `SCANNER_IMAGE`. With no `SCANNER_DB_DIR` it copies the small fixture DB the test suite uses, which knows only a handful of vulnerabilities: enough to try the feature, not to judge a real image.
+
+**Sync error codes.** A mirror or sync that fails is shown with one of these codes, in the settings status and in the environment's agent list.
+
+| Code | What it means | What to do |
+|------|---------------|------------|
+| `fetch_failed` | The server could not read the database from the registry. | Check that the server can reach a registry in the list, the credential for the upstream and its certificate authority. |
+| `digest_mismatch` | The bytes received are not the layer the manifest named. They are discarded and sent again once from the start. | Usually a damaged transfer. If it repeats, check for a proxy that rewrites traffic. |
+| `truncated` | The layer ended before its stated size. | It is fetched again at the next check. |
+| `bad_layout` | The layer is not a Trivy database layer. | Check the upstream setting names a Trivy database repository. |
+| `size_out_of_band` | The database is far smaller or larger than a real one. | Check the upstream setting. |
+| `wrong_schema` | The database's schema is not the one the scanner reads. | Check the upstream tag is the schema number the scanner reads. |
+| `older_build` | The build offered is older than the one already held. Nothing changes. | None. |
+| `bad_db_file` | The unpacked database file failed its structural check. | It is fetched again at the next check. |
+| `signature_invalid` | Reserved for a future signed database. | None today. |
+| `no_space` | The volume of the host has too little free space for the database. | Free space on the host's Docker data directory. |
+| `busy` | A sync is already running on this agent. | None. It is tried again. |
+| `insecure_session` | The agent has not verified TierPlan's certificate, so it refuses a database. | See [TIERPLAN_AGENT_PIN](#a-proxy-with-its-own-certificate-tierplan_agent_pin). |
+| `invalid_offer` | The offer the agent received is malformed. | Update the agent and the server to the same release. |
+| `scanner_unavailable` | The agent cannot run its scanner container, for example the pinned image is not on the host. | See "The scanner image, and hosts with no internet" above. |
+| `disabled_by_host` | The host's owner has scanning off, or the agent is read-only. | Set `TIERPLAN_AGENT_SCAN=on` if the host should scan. |
+| `stopped` | The sync ended because the agent or the server was stopping. | None. It is tried again. |
+| `install_failed` | The database could not be put in place for a reason no other code names. | Read the agent's log. It is retried with a growing delay. |
+| `protocol` | An unexpected message or a chunk at the wrong place. | Update the agent and the server to the same release. |
+
+A failed sync is retried with a growing delay. One bad host does not stop the others.
 
 ## A proxy with its own certificate: TIERPLAN_AGENT_PIN
 

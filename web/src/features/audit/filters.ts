@@ -255,6 +255,9 @@ export const KNOWN_ACTIONS: readonly string[] = [
   "ingress.self_network_attached",
   "ingress.self_route_enabled",
   "ingress.self_route_disabled",
+  // The vulnerability DB (Phase 31). Instance-level: "vulndb." is not an environment-scoped prefix.
+  "vulndb.settings_updated",
+  "vulndb.refresh_requested",
 ];
 
 // The actions that can carry an environment, which is all an env Admin's scoped

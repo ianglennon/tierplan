@@ -75,7 +75,8 @@ type Service struct {
 	wake chan struct{}
 
 	// mu guards q, closed, host, apiVersion, hostSet, containerID, haveContainer,
-	// contEff, discarded, killing, onKillWait, off, stopping and facts.
+	// contEff, discarded, killing, onKillWait, off, stopping, facts, dbBusy, dbWant,
+	// dbCancel, installWant and installing.
 	mu     sync.Mutex
 	q      queue
 	closed bool
@@ -108,6 +109,27 @@ type Service struct {
 	// Refresh calls from probing at once.
 	facts   factsCache
 	probeMu sync.Mutex
+	// dbBusy says a DB sync runs: there is one at a time. dbWant is that sync's
+	// request for the scanner container, which the scheduler goroutine serves, as it
+	// is the only caller of ensureContainer (dbsync.go).
+	dbBusy bool
+	dbWant *dbWant
+	// dbCancel ends the running sync with a reason (dbwire.CancelScanOff or
+	// CancelStopped); Off and Stop call it. It is set while dbBusy.
+	dbCancel func(reason string)
+	// installWant is the pending install request of a sync whose blob arrived: the
+	// scheduler closes it once no job runs, and from then until the sync clears
+	// installing. While installWant is pending or installing is true no queued job
+	// starts, so a swap never overlaps a scan (D-10): the wrapper repairs a cut swap
+	// when a scan starts, and that must not undo the first rename of a running one.
+	installWant chan struct{}
+	installing  bool
+	// onInstallWait, set only by tests, runs once a sync has registered its install
+	// request and before it waits for the grant.
+	onInstallWait func()
+	// onInstallHold, set only by tests, runs when the scheduler holds the head of
+	// the queue back because an install is pending or running.
+	onInstallHold func()
 	// life serialises the changes to the container and the volume (ensure, idle
 	// stop, off, stop): a channel with one slot, so a waiter can give up.
 	life chan struct{}

@@ -327,6 +327,51 @@
         "body_one": "The agent on {{node}} no longer allows privileged services. The virtual IP keeps running, but TierPlan can't change or repair it until every manager's agent allows them again.",
         "body_other": "{{count}} managers' agents no longer allow privileged services. The virtual IP keeps running, but TierPlan can't change or repair it until every manager's agent allows them again."
       }
+    },
+    "vulndb": {
+      "error": {
+        "generic": "TierPlan couldn't tell why",
+        "fetch_failed": "the download failed",
+        "digest_mismatch": "the download didn't match its checksum",
+        "truncated": "the download was cut short",
+        "bad_layout": "the download wasn't laid out as expected",
+        "size_out_of_band": "the download was an unexpected size",
+        "wrong_schema": "the DB was built for a different scanner schema",
+        "older_build": "the DB offered was older than the one already held",
+        "bad_db_file": "the DB file failed its integrity check",
+        "signature_invalid": "the DB's signature didn't verify",
+        "no_space": "there wasn't enough disk space",
+        "busy": "the agent was busy with another transfer",
+        "insecure_session": "the agent's connection isn't secure enough to send it",
+        "invalid_offer": "the agent refused the DB it was offered",
+        "scanner_unavailable": "the scanner isn't available on the host",
+        "disabled_by_host": "the host has turned vulnerability scanning off",
+        "stopped": "the transfer was stopped",
+        "install_failed": "the agent couldn't put the new DB in place",
+        "protocol": "the agent and TierPlan disagreed on how to send it"
+      },
+      "behind": {
+        "title": "Vulnerability DB out of date on {{env}}",
+        "titleError": "Vulnerability DB badly out of date on {{env}}",
+        "titleAbsent": "Vulnerability DB missing on {{env}}",
+        "body_one": "{{node}} scans with a vulnerability DB built {{count}} day ago, older than the copy TierPlan holds.",
+        "body_other": "{{node}} scans with a vulnerability DB built {{count}} days ago, older than the copy TierPlan holds.",
+        "bodyAbsent": "{{node}} has no vulnerability DB yet, though TierPlan holds one to send it.",
+        "lastError": "The last sync failed: {{reason}}.",
+        "more_one": "{{count}} more agent is behind too.",
+        "more_other": "{{count}} more agents are behind too.",
+        "link": "View environment"
+      },
+      "stale": {
+        "title": "The vulnerability DB is out of date",
+        "titleError": "The vulnerability DB is badly out of date",
+        "titleNever": "The vulnerability DB has never been downloaded",
+        "body_one": "The newest copy of the schema {{schema}} vulnerability DB that TierPlan holds is {{count}} day old. Scans still run, but they may miss recent vulnerabilities.",
+        "body_other": "The newest copy of the schema {{schema}} vulnerability DB that TierPlan holds is {{count}} days old. Scans still run, but they may miss recent vulnerabilities.",
+        "bodyNever": "TierPlan holds no copy of the schema {{schema}} vulnerability DB to send to the agents that scan.",
+        "lastError": "The last attempt to refresh it failed: {{reason}}.",
+        "link": "Open settings"
+      }
     }
   }
 }

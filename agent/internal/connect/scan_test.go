@@ -8,9 +8,12 @@ import (
 	"encoding/json"
 	"net"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
@@ -21,6 +24,7 @@ import (
 type stubScan struct {
 	mu     sync.Mutex
 	served []scanwire.ScanRequest
+	offers []dbwire.Offer
 	facts  *wire.ScanFacts
 }
 
@@ -38,6 +42,27 @@ func (s *stubScan) Serve(_ context.Context, st net.Conn) {
 	s.served = append(s.served, req)
 	s.mu.Unlock()
 	_ = scanwire.WriteFrame(st, scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: req.JobID, Error: scanwire.ErrScannerError})
+}
+
+// ServeDB records the offer on the stream and answers it with db_err busy.
+func (s *stubScan) ServeDB(_ context.Context, st net.Conn) {
+	defer func() { _ = st.Close() }()
+	body, err := dbwire.ReadFrame(st, dbwire.MaxControlFrameBytes)
+	if err != nil {
+		return
+	}
+	var offer dbwire.Offer
+	_ = json.Unmarshal(body, &offer)
+	s.mu.Lock()
+	s.offers = append(s.offers, offer)
+	s.mu.Unlock()
+	_ = dbwire.WriteFrame(st, dbwire.Err{T: dbwire.TypeErr, Code: dbwire.ErrBusy})
+}
+
+func (s *stubScan) servedOffers() []dbwire.Offer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]dbwire.Offer(nil), s.offers...)
 }
 
 func (s *stubScan) servedRequests() []scanwire.ScanRequest {
@@ -120,5 +145,70 @@ func TestNoScanServiceMeansNoScanFacts(t *testing.T) {
 	}
 	if got := testsupport.Await(t, "the scan stream to end", f.scanned); len(got) != 0 {
 		t.Fatalf("an agent without a scan service answered a scan stream: %q", got)
+	}
+}
+
+func dbOfferFrame() dbwire.Offer {
+	return dbwire.Offer{
+		T: dbwire.TypeOffer, V: dbwire.ProtoVersion, Schema: 2,
+		Digest: "sha256:" + strings.Repeat("ab", 32), Size: 4096,
+		BuiltAt: time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC),
+	}
+}
+
+// dbErrOf decodes the one frame the agent wrote on a DB stream, which must be a db_err.
+func dbErrOf(t *testing.T, frames [][]byte) dbwire.Err {
+	t.Helper()
+	if len(frames) != 1 {
+		t.Fatalf("the agent wrote %d frames on the DB stream, want exactly one", len(frames))
+	}
+	var e dbwire.Err
+	if err := json.Unmarshal(frames[0], &e); err != nil || e.T != dbwire.TypeErr {
+		t.Fatalf("frame %s is not a db_err (%v)", frames[0], err)
+	}
+	return e
+}
+
+func TestDBStreamIsServedOnAVerifiedSession(t *testing.T) {
+	svc := &stubScan{facts: &wire.ScanFacts{V: wire.ScanProtoVersion}}
+	f := newFakeServerTLS(t, func(int, wire.Auth) reply {
+		return reply{dbFrames: []any{dbOfferFrame()}}
+	})
+	startAgent(t, Config{URL: f.url(), JoinToken: "tpjt_x", StateDir: t.TempDir(), InstallPins: []string{serverPin(f)}, Scan: svc}, fastEnv())
+
+	e := dbErrOf(t, testsupport.Await(t, "the agent's answer on the DB stream", f.dbAnswered))
+	if e.Code != dbwire.ErrBusy {
+		t.Fatalf("db_err = %+v, want the stub service's busy", e)
+	}
+	got := svc.servedOffers()
+	if len(got) != 1 || got[0].Digest != dbOfferFrame().Digest || got[0].Size != 4096 {
+		t.Fatalf("the scan service was handed %+v, want the offer after the kind byte", got)
+	}
+}
+
+func TestDBStreamOnAnUnverifiedSessionIsRefused(t *testing.T) {
+	svc := &stubScan{facts: &wire.ScanFacts{V: wire.ScanProtoVersion}}
+	f := newFakeServer(t, func(int, wire.Auth) reply {
+		return reply{dbFrames: []any{dbOfferFrame()}}
+	})
+	startAgent(t, Config{URL: f.url(), JoinToken: "tpjt_x", StateDir: t.TempDir(), HTTPClient: unverifiedClient(), Scan: svc}, fastEnv())
+
+	e := dbErrOf(t, testsupport.Await(t, "the agent's answer on the DB stream", f.dbAnswered))
+	if e.Code != dbwire.ErrInsecureSession {
+		t.Fatalf("db_err = %+v, want insecure_session", e)
+	}
+	f.heartbeatsAfterWelcome(t, 1)
+	if got := svc.servedOffers(); len(got) != 0 {
+		t.Fatalf("the scan service ran on an unverified session: %+v", got)
+	}
+}
+
+func TestNoScanServiceClosesADBStream(t *testing.T) {
+	f := newFakeServerTLS(t, func(int, wire.Auth) reply {
+		return reply{dbFrames: []any{dbOfferFrame()}}
+	})
+	startAgent(t, Config{URL: f.url(), JoinToken: "tpjt_x", StateDir: t.TempDir(), InstallPins: []string{serverPin(f)}}, fastEnv())
+	if got := testsupport.Await(t, "the DB stream to end", f.dbAnswered); len(got) != 0 {
+		t.Fatalf("an agent without a scan service answered a DB stream: %q", got)
 	}
 }

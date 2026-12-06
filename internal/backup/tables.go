@@ -161,6 +161,11 @@ var Tables = map[string]Class{
 	"stack_git":       Included, // webhook_secret_sealed is re-wrapped by RewrapAll
 	"stack_git_state": Excluded, // derived state, re-checked after a restore
 
+	// The server's mirror of the Trivy vulnerability DB (Phase 31, D-17): which blob is promoted and how the
+	// last checks went. A restored server mirrors again rather than trust an old row; the settings that
+	// drive the mirror live in the Included settings table.
+	"vuln_db_state": Excluded, // re-mirrored after a restore (Phase 31 D-17)
+
 	// Networks and address pools (Phase 10): when TierPlan first saw each network and last saw it in use
 	// (the orphan check's 24-hour grace clock, which the Phase 11 janitor reads too). It belongs to its
 	// environment and holds no secret.

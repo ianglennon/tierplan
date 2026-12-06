@@ -92,6 +92,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request) {
 		streams: make(chan struct{}, MaxSessionStreams), maxResponse: h.maxResponse,
 		interactive: make(chan struct{}, MaxInteractiveStreams), scans: make(chan struct{}, MaxScanStreams),
 		scanOffs: make(chan struct{}, MaxScanOffStreams), scanIdleGap: h.scanIdleGap,
+		dbs: make(chan struct{}, 1), dbv: seedDBView(acc.Facts.Scan),
 		denyLimit:   rate.NewLimiter(rate.Every(denyRefill), denyBurst),
 		status:      SessionStatus{ClockOffset: acc.ClockOffset, ClockWarning: abs(acc.ClockOffset) > ClockWarnOffset},
 		welcomeURLs: acc.URLs,
@@ -103,6 +104,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		<-ym.CloseChan()
 		close(s.done)
+		s.stopDBTimer()
 	}()
 
 	switch err := h.register(s); {

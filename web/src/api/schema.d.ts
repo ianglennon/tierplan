@@ -4376,6 +4376,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/db": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the vulnerability DB state of an environment's agents
+         * @description For each live agent, by node ID and then agent ID: whether it holds a DB, its schema, when that DB was built and how old it is, and the sync state (current, queued, syncing with bytes of total, failed with the code, retrying with the time of the next attempt). The environment's builtAt is the oldest build among its agents; it and every age are absent when no agent holds a DB. Needs environments.read (Viewer) on the environment.
+         */
+        get: operations["getEnvVulnDB"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/environments": {
         parameters: {
             query?: never;
@@ -5826,6 +5846,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/vulns/db": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the vulnerability DB mirror and its settings
+         * @description For each DB schema the mirror holds: the digest it serves, when that DB was built (builtAt) and how old it is (ageSeconds, now minus builtAt, never the download time), when it was downloaded and last checked, when the next check is due, and why the last check failed. builtAt and ageSeconds are absent while the mirror has never been filled. Also the four settings and the repositories read. Needs settings.read, which is the instance admin's.
+         */
+        get: operations["getVulnDBStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the vulnerability DB settings
+         * @description Only the fields sent are changed: intervalMinutes (60 to 10080), rateCeilingMiB (1 to 32), concurrency (1 to 8) and upstream (a repository with a registry host and no tag or digest; empty for the built-in list). A value outside its range, or an upstream that is not such a repository, answers 422 and nothing is stored. A request that changes nothing answers 200 and is not audited. Each change is audited as vulndb.settings_updated with the old and new value of every changed field. Needs settings.write, which is the instance admin's.
+         */
+        patch: operations["updateVulnDBSettings"];
+        trace?: never;
+    };
+    "/api/settings/vulns/db/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check upstream for a newer vulnerability DB now
+         * @description Starts a check of every schema the mirror holds without waiting for the schedule, and answers at once: state started when this request began it, running when a check was already in flight and this request joined it. It works whether or not any environment has scanning on. Audited as vulndb.refresh_requested. Needs settings.write, which is the instance admin's.
+         */
+        post: operations["refreshVulnDB"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/setup/complete": {
         parameters: {
             query?: never;
@@ -6477,7 +6541,7 @@ export interface paths {
         };
         /**
          * List the instance warnings that need an admin's attention
-         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. The plain-HTTP warning is the browser's to compute and is not listed.
+         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. The plain-HTTP warning is the browser's to compute and is not listed.
          */
         get: operations["listWarnings"];
         put?: never;
@@ -8160,8 +8224,80 @@ export interface components {
             /** @description The variable's value; absent while masked */
             value?: string;
         };
+        EnvVulnDBAgent: {
+            /**
+             * Format: int64
+             * @description Now minus builtAt, in seconds. Absent when the agent holds no DB, never 0 for that
+             */
+            ageSeconds?: number;
+            /** @description The agent's ID */
+            agentId: string;
+            /**
+             * Format: date-time
+             * @description When the agent's DB was built upstream. Absent when it holds none
+             */
+            builtAt?: string;
+            /**
+             * Format: int64
+             * @description While syncing, the bytes received
+             */
+            bytes: number;
+            /**
+             * @description present: the agent holds a DB. absent: it holds none. unknown: it has not said yet
+             * @enum {string}
+             */
+            db: "present" | "absent" | "unknown";
+            /**
+             * @description While failed, why; empty otherwise
+             * @enum {string}
+             */
+            errorCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
+            /** @description The host the agent runs on, as it reported it */
+            hostname: string;
+            /** @description The swarm node the agent runs on; empty on a standalone host */
+            nodeId: string;
+            /**
+             * Format: date-time
+             * @description While retrying, when the next attempt is due
+             */
+            retryAt?: string;
+            /**
+             * Format: int64
+             * @description The DB schema the agent holds; 0 when it holds none
+             */
+            schema: number;
+            /**
+             * @description The sync state. current: it holds the mirror's build. queued: waiting for a turn. syncing: bytes of total are arriving. failed: errorCode says why. retrying: the next attempt is at retryAt. Empty: nothing has been offered
+             * @enum {string}
+             */
+            state: "" | "current" | "queued" | "syncing" | "failed" | "retrying";
+            /**
+             * Format: int64
+             * @description While syncing, the bytes expected
+             */
+            total: number;
+        };
+        EnvVulnDBBody: {
+            /**
+             * Format: int64
+             * @description Now minus builtAt, in seconds. Absent when builtAt is
+             */
+            ageSeconds?: number;
+            /** @description The live agents, by node ID and then agent ID */
+            agents: components["schemas"]["EnvVulnDBAgent"][] | null;
+            /**
+             * Format: date-time
+             * @description The oldest build among the agents that hold a DB. Absent when none does
+             */
+            builtAt?: string;
+            /**
+             * Format: date-time
+             * @description When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled
+             */
+            mirrorBuiltAt?: string;
+        };
         EnvWarningBody: {
-            /** @description For cert_not_renewing, clock_skew and vip_clock_skew when an agent's clock gave the item: the agent */
+            /** @description For cert_not_renewing, clock_skew and vip_clock_skew when an agent's clock gave the item: the agent. For vuln_db_behind: the worst agent */
             agentId?: string;
             /** @description For git_autodeploy_skipped: the short commit that is waiting for a fix or a manual review */
             commit?: string;
@@ -8171,7 +8307,7 @@ export interface components {
             containerId?: string;
             /**
              * Format: int64
-             * @description For manual_update_needed: how many agents need an update by hand. For restart_loop: how many tasks of the service failed inside the window. For restart_loop_container: how many times the container died inside the window. For update_rolled_back: on an item that stands for more than five updates, how many; absent on an item for one update. For vip_multiple_holders: how many nodes hold the virtual IP. For vip_moved: how many moves of the last hour. For vip_privileged_lost: how many managers refuse
+             * @description For manual_update_needed: how many agents need an update by hand. For restart_loop: how many tasks of the service failed inside the window. For restart_loop_container: how many times the container died inside the window. For update_rolled_back: on an item that stands for more than five updates, how many; absent on an item for one update. For vip_multiple_holders: how many nodes hold the virtual IP. For vip_moved: how many moves of the last hour. For vip_privileged_lost: how many managers refuse. For vuln_db_behind: how many agents are behind
              */
             count?: number;
             /**
@@ -8179,6 +8315,21 @@ export interface components {
              * @description For pending_long: whole days since the environment was added
              */
             days?: number;
+            /**
+             * Format: date-time
+             * @description For vuln_db_behind: when the DB of the worst agent was built; absent when that agent has no DB
+             */
+            dbBuiltAt?: string;
+            /**
+             * @description For vuln_db_behind: the code of the worst agent's last failed DB sync; empty when it has none
+             * @enum {string}
+             */
+            dbError?: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
+            /**
+             * @description For vuln_db_behind: absent when the worst agent holds no DB; empty when it holds one
+             * @enum {string}
+             */
+            dbState?: "" | "absent";
             /** @description For update_rolled_back and update_rollback_failed: the digest the update failed with, without its algorithm and cut to 12 characters; absent on an item that stands for several updates */
             digest?: string;
             /** @description The environment the problem is about. Absent for manual_update_needed when it spans more than one environment */
@@ -8193,15 +8344,15 @@ export interface components {
              */
             expiresAt?: string;
             /**
-             * @description Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node)
+             * @description Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node). vuln_db_behind is for callers who can read the environment while its scan setting is on: a scanning agent's vulnerability DB was built 72 hours or more before the mirror's newer build (a warning; an error from 168 hours), or an agent has none while the mirror has one to give. One item per environment, naming the worst agent: node, agentId, dbBuiltAt, dbState, dbError and count (how many agents are behind)
              * @enum {string}
              */
-            id: "env_offline" | "cert_not_renewing" | "manual_update_needed" | "clock_skew" | "pending_long" | "cluster_changed" | "fold_offered" | "restart_loop" | "restart_loop_container" | "git_sync_error" | "git_autodeploy_skipped" | "git_autodeploy_reverted" | "git_autodeploy_paused" | "update_rolled_back" | "update_rollback_failed" | "vip_no_holder" | "vip_multiple_holders" | "vip_holder_unheard" | "vip_moved" | "vip_foreign_router" | "vip_clock_skew" | "vip_privileged_lost";
+            id: "env_offline" | "cert_not_renewing" | "manual_update_needed" | "clock_skew" | "pending_long" | "cluster_changed" | "fold_offered" | "restart_loop" | "restart_loop_container" | "git_sync_error" | "git_autodeploy_skipped" | "git_autodeploy_reverted" | "git_autodeploy_paused" | "update_rolled_back" | "update_rollback_failed" | "vip_no_holder" | "vip_multiple_holders" | "vip_holder_unheard" | "vip_moved" | "vip_foreign_router" | "vip_clock_skew" | "vip_privileged_lost" | "vuln_db_behind";
             /** @description For restart_loop_container: the exit code of the container's newest death */
             lastExitCode?: string;
             /** @description For restart_loop: the error text of the newest failed task, at most 300 characters; absent when Docker gave none */
             latestError?: string;
-            /** @description For cert_not_renewing, clock_skew and vip_clock_skew: the node's host name, at most 64 characters. For vip_holder_unheard: the holder's host name. For vip_privileged_lost: the manager's host name, only when it is one manager */
+            /** @description For cert_not_renewing, clock_skew and vip_clock_skew: the node's host name, at most 64 characters. For vuln_db_behind: the worst agent's host name. For vip_holder_unheard: the holder's host name. For vip_privileged_lost: the manager's host name, only when it is one manager */
             node?: string;
             /** @description For restart_loop_container: the node the container is on, as the container routes take it */
             nodeId?: string;
@@ -13637,6 +13788,13 @@ export interface components {
             /** @description Up to 3 environment IDs, most recently used first */
             environmentIds: string[] | null;
         };
+        RefreshVulnDBBody: {
+            /**
+             * @description started: a check began now. running: one was already in flight and this request joined it
+             * @enum {string}
+             */
+            state: "started" | "running";
+        };
         RegisterACMEAccountInputBody: {
             /** @description Must be true: the person registering agrees to the CA's terms of service */
             agreeTos?: boolean;
@@ -18166,6 +18324,25 @@ export interface components {
              */
             updatedAt: string;
         };
+        UpdateVulnDBSettingsInputBody: {
+            /**
+             * Format: int64
+             * @description New number of agents fed the DB at once, 1 to 8
+             */
+            concurrency?: number;
+            /**
+             * Format: int64
+             * @description New minutes between upstream checks, 60 to 10080
+             */
+            intervalMinutes?: number;
+            /**
+             * Format: int64
+             * @description New ceiling on each transfer to an agent, in MiB per second, 1 to 32. It is per transfer: up to concurrency transfers run at once, so the server's total can be concurrency times this
+             */
+            rateCeilingMiB?: number;
+            /** @description New upstream repository: a registry host and path with no tag or digest. An empty string goes back to the built-in list */
+            upstream?: string;
+        };
         UpdateWarningBody: {
             /** @description Left out unless set: for previous_failure, when the earlier update failed, RFC 3339 UTC */
             at?: string;
@@ -18553,6 +18730,90 @@ export interface components {
             /** @description A container's state (running, exited ...). For a service: running when any task runs, stopped when it is scaled to zero, starting otherwise; empty when the cluster read does not have it */
             state: string;
         };
+        VulnDBMirrorSchema: {
+            /**
+             * Format: int64
+             * @description Now minus builtAt, in seconds. Absent while the mirror has never been filled, never 0 for that
+             */
+            ageSeconds?: number;
+            /**
+             * Format: date-time
+             * @description When the served DB was built upstream (its UpdatedAt). Absent while the mirror has never been filled
+             */
+            builtAt?: string;
+            /**
+             * Format: int64
+             * @description How many checks in a row failed
+             */
+            consecutiveFailures: number;
+            /** @description The digest of the DB the mirror serves; empty while it has never been filled */
+            digest: string;
+            /**
+             * Format: date-time
+             * @description When the served DB was downloaded
+             */
+            fetchedAt?: string;
+            /**
+             * Format: date-time
+             * @description When upstream was last asked, whether or not that changed anything
+             */
+            lastCheckAt?: string;
+            /**
+             * @description Why the last check failed; empty when it did not
+             * @enum {string}
+             */
+            lastErrorCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space";
+            /** @description The human line for lastErrorCode */
+            lastErrorDetail: string;
+            /**
+             * Format: date-time
+             * @description When the next scheduled check is due. Absent while no environment has scanning on, since nothing is checked then
+             */
+            nextCheckAt?: string;
+            /**
+             * @description The code an agent last refused the served DB with; empty when none did
+             * @enum {string}
+             */
+            refusalCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
+            /**
+             * Format: int64
+             * @description How many agents refused the served DB
+             */
+            refusalCount: number;
+            /**
+             * Format: int64
+             * @description The DB schema number. The mirror holds the schema the scanner pins and every schema an agent reported in the last 14 days
+             */
+            schema: number;
+        };
+        VulnDBSettingsBody: {
+            /**
+             * Format: int64
+             * @description How many agents are fed the DB at once, 1 to 8
+             */
+            concurrency: number;
+            /**
+             * Format: int64
+             * @description Minutes between upstream checks, 60 to 10080
+             */
+            intervalMinutes: number;
+            /**
+             * Format: int64
+             * @description The most the mirror sends to one agent, in MiB per second, 1 to 32. This is per transfer: up to concurrency transfers run at once, so the server's total can be concurrency times this
+             */
+            rateCeilingMiB: number;
+            /** @description One repository with an explicit registry host and no tag or digest, for example registry.example.com/mirror/trivy-db. Empty means the built-in list */
+            upstream: string;
+        };
+        VulnDBStatusBody: {
+            /** @description True while a check is running */
+            refreshing: boolean;
+            /** @description One entry per schema, in ascending order. The default schema is always listed, filled or not */
+            schemas: components["schemas"]["VulnDBMirrorSchema"][] | null;
+            settings: components["schemas"]["VulnDBSettingsBody"];
+            /** @description The repositories the mirror reads, in the order it tries them: the upstream setting when set, else the built-in list */
+            upstreams: string[] | null;
+        };
         WarningBody: {
             /**
              * Format: int64
@@ -18567,7 +18828,7 @@ export interface components {
              * @description Which warning this is
              * @enum {string}
              */
-            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed";
+            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale";
             /** @description For the ingress_ warnings: the facts the bell turns into a headline and a sentence */
             ingress?: components["schemas"]["WarningIngressCertBody"];
             /** @description For ingress_render_failed: the route TierPlan could not render and why, as a code */
@@ -18589,6 +18850,8 @@ export interface components {
             subject?: string;
             /** @description For proxy_url_mismatch: the public URL the request should have matched */
             url?: string;
+            /** @description For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code */
+            vulnDb?: components["schemas"]["WarningVulnDBBody"];
         };
         WarningHTTPSBody: {
             /** @description For https_renewal_failed: the error class of the last failed order */
@@ -18717,6 +18980,35 @@ export interface components {
             more?: number;
             /** @description The path prefix of that route; absent when the failure is not about one route */
             path?: string;
+        };
+        WarningVulnDBBody: {
+            /**
+             * Format: int64
+             * @description Now minus builtAt, in seconds; absent when the mirror was never filled, never 0 in its place
+             */
+            ageSeconds?: number;
+            /**
+             * Format: date-time
+             * @description When the newest promoted build was made (the build time, not when it was fetched); absent when the mirror was never filled
+             */
+            builtAt?: string;
+            /**
+             * @description Why the mirror's last check failed; empty when it did not
+             * @enum {string}
+             */
+            lastErrorCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space";
+            /**
+             * @description warning: the newest build is 3 days old or more, or the mirror was never filled. error: the newest build is 7 days old or more. The item is raised only while scanning is in use
+             * @enum {string}
+             */
+            level: "warning" | "error";
+            /** @description True when the mirror holds no build of this schema and scanning is in use */
+            neverFilled: boolean;
+            /**
+             * Format: int64
+             * @description The vulnerability DB schema the item is about
+             */
+            schema: number;
         };
         WarningsBody: {
             /** @description Only the warnings that apply; empty when there are none */
@@ -27976,6 +28268,39 @@ export interface operations {
             };
         };
     };
+    getEnvVulnDB: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvVulnDBBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listEnvironments: {
         parameters: {
             query?: never;
@@ -30812,6 +31137,99 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateCheckDefaultsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getVulnDBStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnDBStatusBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateVulnDBSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateVulnDBSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnDBStatusBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    refreshVulnDB: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefreshVulnDBBody"];
                 };
             };
             /** @description Error */

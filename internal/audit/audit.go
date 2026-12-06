@@ -435,6 +435,18 @@ const (
 	ActionIngressSelfRouteDisabled = "ingress.self_route_disabled"
 )
 
+// The vulnerability DB actions (Phase 31, D-21). Both are instance-level, admin-only writes: the target of every row is
+// TargetType "vulndb", TargetID "vulndb", and none carries an environment.
+const (
+	// An instance admin changed the DB settings. The entry carries interval_minutes_from and interval_minutes_to,
+	// rate_ceiling_mib_from and rate_ceiling_mib_to, concurrency_from and concurrency_to, and upstream_from and
+	// upstream_to: the repository reference only, never a credential (those stay in the registry vault).
+	ActionVulnDBSettingsUpdated = "vulndb.settings_updated"
+	// An instance admin asked for an upstream check now. The entry is written before the run starts and carries
+	// state: "started" when no run was under way as the request arrived, "running" when one was.
+	ActionVulnDBRefreshRequested = "vulndb.refresh_requested"
+)
+
 // ActionAuthLinkRefused is an anonymous visitor's refused use of an invite or
 // reset link: an unusable link or the per-address limit. It never carries the
 // link.

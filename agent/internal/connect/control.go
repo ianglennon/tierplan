@@ -99,6 +99,9 @@ type controlHooks struct {
 	// scan answers a scan stream (kind 0x04). On a session that was not verified it
 	// refuses with insecure_session and runs nothing. Nil means scan streams are closed.
 	scan func(context.Context, net.Conn)
+	// db answers a DB stream (kind 0x05) the same way: refused with insecure_session on
+	// a session that was not verified, closed when nil.
+	db func(context.Context, net.Conn)
 }
 
 // unverifiedMaint answers every update and uninstall with insecure_session and does

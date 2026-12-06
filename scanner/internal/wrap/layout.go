@@ -30,9 +30,13 @@ const (
 
 // EnsureLayout creates the volume's directories and the two symlinks that give
 // Trivy the cache layout it reads: cache/db -> ../db/trivy and cache/java-db ->
-// javaDB. It is idempotent. A cache/db or cache/java-db that is not a symlink is
+// javaDB, after repairing a DB swap a crash cut short (RecoverSwap). It is idempotent. A cache/db or cache/java-db that is not a symlink is
 // an error, so the DB the preflight checks is always the DB Trivy reads.
 func EnsureLayout(root, javaDB string) error {
+	// Before db/trivy is created: an empty one would hide a swap cut short.
+	if err := RecoverSwap(root); err != nil {
+		return err
+	}
 	for _, d := range []string{dbDir, stagingDir, cacheDir, jobsDir} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil { //nolint:gosec // G301: the scanner runs as another uid than the agent and must traverse the volume
 			return fmt.Errorf("create %s: %w", d, err)

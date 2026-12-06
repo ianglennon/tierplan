@@ -7,6 +7,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
 
@@ -96,6 +97,11 @@ func cleanScanFacts(f *wire.ScanFacts) *wire.ScanFacts {
 		c.DB = wire.ScanDBUnknown
 	}
 	c.DBSchema = max(c.DBSchema, 0)
+	// A schema outside the range the DB stream accepts is no schema: such an agent
+	// is never offered a DB (D-16).
+	if c.DBSyncSchema < 0 || c.DBSyncSchema > dbwire.MaxSchema {
+		c.DBSyncSchema = 0
+	}
 	c.DBUpdatedAt = text(c.DBUpdatedAt)
 	if _, err := time.Parse(time.RFC3339, c.DBUpdatedAt); err != nil {
 		c.DBUpdatedAt = ""

@@ -89,18 +89,20 @@ func NewClient(o HostOptions, egress EgressPolicy, version string, log *slog.Log
 		log = slog.Default()
 	}
 	if !o.Insecure {
-		return newClient(o, egress, version, log, config.TLSEnabled)
+		return newClient(o, egress, version, log, config.TLSEnabled, egress.Transport)
 	}
 	// The switch is one decision with two steps, as Docker's insecure-registries is: HTTPS
 	// without verification first, plain HTTP when the server answers plain HTTP. The second
 	// client is built the same way on the same egress policy, so nothing it does skips it.
-	c := newClient(o, egress, version, log, config.TLSInsecure)
-	c.fallback = newClient(o, egress, version, log, config.TLSDisabled)
+	c := newClient(o, egress, version, log, config.TLSInsecure, egress.Transport)
+	c.fallback = newClient(o, egress, version, log, config.TLSDisabled, egress.Transport)
 	return c
 }
 
-// newClient builds the client for one TLS mode of regclient.
-func newClient(o HostOptions, egress EgressPolicy, version string, log *slog.Logger, mode config.TLSConf) *Client {
+// newClient builds the client for one TLS mode of regclient. transport makes a new HTTP transport
+// on every call: NewClient passes the policy's Transport (32 MiB per answer), NewMirrorClient its
+// MirrorTransport.
+func newClient(o HostOptions, egress EgressPolicy, version string, log *slog.Logger, mode config.TLSConf, transport func() *http.Transport) *Client {
 	h := config.HostNewName(o.Host)
 	h.User, h.Pass = o.Username, o.Password
 	h.TLS = mode
@@ -110,7 +112,7 @@ func newClient(o HostOptions, egress EgressPolicy, version string, log *slog.Log
 	rc := regclient.New(
 		regclient.WithConfigHost(*h),
 		regclient.WithRegOpts(
-			reg.WithTransport(egress.Transport()),
+			reg.WithTransport(transport()),
 			reg.WithManifestMax(manifestPushMax, manifestPullMax),
 			reg.WithRetryLimit(maxRetries),
 			reg.WithDelay(200*time.Millisecond, 2*time.Second),
@@ -126,7 +128,7 @@ func newClient(o HostOptions, egress EgressPolicy, version string, log *slog.Log
 	if h.TLS == config.TLSDisabled {
 		c.scheme = "http"
 	}
-	t := egress.Transport()
+	t := transport()
 	if o.CAPEM != "" && mode == config.TLSEnabled {
 		t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: egress.poolWith(o.CAPEM)}
 	}

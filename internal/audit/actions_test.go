@@ -653,6 +653,50 @@ func TestEveryPhase27ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) 
 	}
 }
 
+// phase31DetailKeys pins the detail keys of the two vulnerability DB actions (D-21, T-31-10). The upstream details are
+// the repository reference only. None holds a secret word, so the whole table is recorded through the real Writer.
+var phase31DetailKeys = map[string][]string{
+	audit.ActionVulnDBSettingsUpdated: {"interval_minutes_from", "interval_minutes_to", "rate_ceiling_mib_from",
+		"rate_ceiling_mib_to", "concurrency_from", "concurrency_to", "upstream_from", "upstream_to"},
+	audit.ActionVulnDBRefreshRequested: {"state"},
+}
+
+func TestEveryPhase31ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
+	f := newFixture(t)
+	for action, keys := range phase31DetailKeys {
+		details := make(map[string]string, len(keys))
+		for _, k := range keys {
+			details[k] = "x"
+		}
+		e := ent(action)
+		e.Details = details
+		if err := f.w.Record(context.Background(), e); err != nil {
+			if errors.Is(err, audit.ErrSecretField) {
+				t.Errorf("%s: a documented detail key trips the secret-word filter: %v", action, err)
+			} else {
+				t.Errorf("%s: Record: %v", action, err)
+			}
+		}
+	}
+	if len(phase31DetailKeys) != 2 {
+		t.Fatalf("phase31DetailKeys pins %d actions, want the 2 vulnerability DB actions", len(phase31DetailKeys))
+	}
+	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase31DetailKeys) {
+		t.Fatalf("verify = %+v", got)
+	}
+	for key, constant := range map[string]string{
+		"vulndb.settings_updated":  audit.ActionVulnDBSettingsUpdated,
+		"vulndb.refresh_requested": audit.ActionVulnDBRefreshRequested,
+	} {
+		if key != constant {
+			t.Errorf("constant = %q, want %q", constant, key)
+		}
+		if strings.Count(constant, ".") != 1 {
+			t.Errorf("%q must have exactly one dot so the audit page finds its label", constant)
+		}
+	}
+}
+
 // The four virtual IP actions can never hold the VRRP key under any name (A-14, D-03, T-26-07): a detail key that is or
 // contains key, secret, token or password is refused by Record and nothing is written, while the documented keys
 // (address, router_id, generation, node, holder, outcome) record. The key generation is a number under "generation".

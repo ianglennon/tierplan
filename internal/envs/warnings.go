@@ -75,6 +75,10 @@ type EnvWarning struct {
 	// For a failed image update: the short digest that failed. The workload is Service or Container (with its ID); Reason is why
 	// the update failed; Count, on a collapsed item, is how many updates it stands for.
 	Digest string
+	// For a vuln_db_behind item (Phase 31, D-20): the build time of the worst agent's DB, zero when that agent has none, the
+	// DB state ("absent" when it has none) and the code of its last sync error, empty when it has none.
+	DBBuiltAt        time.Time
+	DBState, DBError string
 	// Standby is true for a cert_not_renewing or clock_skew item whose agent runs on the folded
 	// TierPlan host's node, and for a manual_update_needed item that counts that agent (D-19,
 	// D-22): TierPlan reaches the node through the Docker socket, and the agent only stands by.

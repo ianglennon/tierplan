@@ -255,6 +255,8 @@ func (f *exportFixture) seedExcluded(t *testing.T) {
 	f.exec(t, `INSERT INTO stacks (id, env_id, name, target, source_kind, created_by, created_at)
 		VALUES ('stack-1', 'env-1', 'web', 'standalone', 'inline', 'u1', 1)`)
 	f.exec(t, `INSERT INTO stack_git_state (stack_id) VALUES ('stack-1')`)
+	// The mirror of the Trivy vulnerability DB is state: a restored server mirrors again (Phase 31, D-17).
+	f.exec(t, `INSERT INTO vuln_db_state (schema, digest, built_at) VALUES (2, 'sha256:aaa', 1)`)
 	// When the janitor first saw an image without a name is derived: a restored instance starts the clock again.
 	f.exec(t, `INSERT INTO image_dangling_seen (env_id, node_id, image_id, first_seen_at) VALUES ('env-1', 'env-1', 'sha256:a', 1)`)
 	// An open ACME order is the in-flight work of this instance: a restore must not resurrect it (Phase 14).

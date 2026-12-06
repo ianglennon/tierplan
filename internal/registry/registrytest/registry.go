@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package registrytest is a registry over TLS for tests: it serves manifests and OCI indexes by tag and
-// by digest, can ask for a sign-in the way Docker Hub, GitHub and GitLab do, can answer "too many
+// by digest, serves OCI artifacts and their blobs (and can redirect the blob GETs to another host, as
+// ghcr.io does), can ask for a sign-in the way Docker Hub, GitHub and GitLab do, can answer "too many
 // requests", and counts the requests it was asked for, HEAD and GET apart, because a registry may count
 // a GET as a pull and a HEAD never.
 package registrytest
@@ -27,6 +28,13 @@ const (
 	mediaImage = "application/vnd.oci.image.manifest.v1+json"
 	mediaIndex = "application/vnd.oci.image.index.v1+json"
 	mediaCfg   = "application/vnd.oci.image.config.v1+json"
+
+	// mediaEmpty is the media type of the empty config an OCI artifact carries, and emptyDigest the
+	// digest of its two bytes, "{}".
+	mediaEmpty  = "application/vnd.oci.empty.v1+json"
+	emptyDigest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+	// artifactType is what an artifact manifest names itself, as the Trivy DB does.
+	artifactType = "application/vnd.aquasec.trivy.config.v1+json"
 )
 
 // Manifest is a manifest the registry can serve: one image, or an index of images.
@@ -35,6 +43,8 @@ type Manifest struct {
 	body     []byte
 	digest   string
 	children []Manifest
+	// blobs are the blobs the manifest names that the registry serves under /blobs/, by digest.
+	blobs map[string][]byte
 }
 
 // Digest is the manifest's digest (sha256:...).
@@ -54,6 +64,8 @@ type descriptor struct {
 	Digest    string    `json:"digest"`
 	Size      int       `json:"size"`
 	Platform  *platform `json:"platform,omitempty"`
+	// Annotations is set on the layer of an artifact.
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type platform struct {
@@ -71,6 +83,52 @@ func Image(seed string) Manifest {
 		"config":        descriptor{MediaType: mediaCfg, Digest: "sha256:" + hex.EncodeToString(sum[:]), Size: 2},
 		"layers":        []descriptor{},
 	}, nil)
+}
+
+// Artifact returns an OCI image manifest for an artifact: the empty config, an artifactType and one
+// layer of layerMediaType holding blob, annotated as db.tar.gz. The registry serves the layer under
+// /blobs/ once the manifest is set under a tag.
+func Artifact(layerMediaType string, blob []byte) Manifest {
+	return ArtifactLayers(layerMediaType, blob)
+}
+
+// ArtifactLayers is Artifact with one layer for each of blobs, in order, for a test of a manifest
+// that does not have exactly one.
+func ArtifactLayers(layerMediaType string, blobs ...[]byte) Manifest {
+	return artifact(layerMediaType, "", blobs)
+}
+
+// ArtifactNoted is Artifact with a note in the manifest's annotations, so the same blob under two notes has
+// two manifest digests: an upstream that republishes a manifest without changing the layer.
+func ArtifactNoted(layerMediaType, note string, blob []byte) Manifest {
+	return artifact(layerMediaType, note, [][]byte{blob})
+}
+
+func artifact(layerMediaType, note string, blobs [][]byte) Manifest {
+	layers := make([]descriptor, 0, len(blobs))
+	stored := map[string][]byte{emptyDigest: []byte("{}")}
+	for _, blob := range blobs {
+		sum := sha256.Sum256(blob)
+		ld := "sha256:" + hex.EncodeToString(sum[:])
+		layers = append(layers, descriptor{
+			MediaType: layerMediaType, Digest: ld, Size: len(blob),
+			Annotations: map[string]string{"org.opencontainers.image.title": "db.tar.gz"},
+		})
+		stored[ld] = blob
+	}
+	body := map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     mediaImage,
+		"artifactType":  artifactType,
+		"config":        descriptor{MediaType: mediaEmpty, Digest: emptyDigest, Size: 2},
+		"layers":        layers,
+	}
+	if note != "" {
+		body["annotations"] = map[string]string{"io.tierplan.test.note": note}
+	}
+	m := newManifest(mediaImage, body, nil)
+	m.blobs = stored
+	return m
 }
 
 // PlatformManifest is one entry of an index: the image a platform runs.
@@ -104,6 +162,9 @@ type Options struct {
 	RateLimitAfter int
 	// NoDigestHeader leaves Docker-Content-Digest out of every manifest answer.
 	NoDigestHeader bool
+	// RedirectBlobs makes every blob GET answer 307 to a second TLS server, which serves the bytes, as
+	// ghcr.io answers to pkg-containers.githubusercontent.com. EgressPolicy trusts both certificates.
+	RedirectBlobs bool
 }
 
 // Registry is the fake. It is safe for concurrent use.
@@ -112,6 +173,10 @@ type Registry struct {
 	opts Options
 
 	heads, gets atomic.Int64
+	// blobGets counts blob GET requests the registry itself was asked for, redirected or not.
+	blobGets atomic.Int64
+	// store is the second server of RedirectBlobs; nil without it.
+	store *httptest.Server
 	// served counts manifest requests, the clock RateLimitAfter reads; limitAfter is -1 for no limit.
 	served     atomic.Int64
 	limitAfter atomic.Int64
@@ -120,18 +185,23 @@ type Registry struct {
 	seen      map[string]int      // repo@ref -> manifest requests
 	tags      map[string]string   // repo:tag -> digest
 	manifests map[string]Manifest // digest -> manifest
+	blobs     map[string][]byte   // digest -> blob
 }
 
 // New starts a registry that stops with the test.
 func New(t *testing.T, opts Options) *Registry {
 	t.Helper()
-	r := &Registry{opts: opts, seen: map[string]int{}, tags: map[string]string{}, manifests: map[string]Manifest{}}
+	r := &Registry{opts: opts, seen: map[string]int{}, tags: map[string]string{}, manifests: map[string]Manifest{}, blobs: map[string][]byte{}}
 	r.limitAfter.Store(-1)
 	if opts.RateLimitAfter > 0 {
 		r.limitAfter.Store(int64(opts.RateLimitAfter))
 	}
 	r.srv = httptest.NewTLSServer(http.HandlerFunc(r.serve))
 	t.Cleanup(r.srv.Close)
+	if opts.RedirectBlobs {
+		r.store = httptest.NewTLSServer(http.HandlerFunc(r.serveStored))
+		t.Cleanup(r.store.Close)
+	}
 	return r
 }
 
@@ -141,6 +211,9 @@ func (r *Registry) SetTag(repo, tag string, m Manifest) {
 	defer r.mu.Unlock()
 	r.tags[repo+":"+tag] = m.digest
 	r.manifests[m.digest] = m
+	for d, b := range m.blobs {
+		r.blobs[d] = b
+	}
 	for _, c := range m.children {
 		r.manifests[c.digest] = c
 	}
@@ -162,6 +235,11 @@ func (r *Registry) Heads() int { return int(r.heads.Load()) }
 // Gets is how many manifest GET requests the registry was asked, whatever it answered.
 func (r *Registry) Gets() int { return int(r.gets.Load()) }
 
+// BlobGets is how many blob GET requests the registry was asked, whatever it answered. With
+// RedirectBlobs it counts the requests that were redirected, not the downloads from the second
+// server.
+func (r *Registry) BlobGets() int { return int(r.blobGets.Load()) }
+
 // Requested is how many manifest requests, HEAD and GET, named repo and ref (a tag or a digest).
 func (r *Registry) Requested(repo, ref string) int {
 	r.mu.Lock()
@@ -179,6 +257,9 @@ func (r *Registry) Host() string { return strings.TrimPrefix(r.srv.URL, "https:/
 func (r *Registry) EgressPolicy() registry.EgressPolicy {
 	pool := x509.NewCertPool()
 	pool.AddCert(r.srv.Certificate())
+	if r.store != nil {
+		pool.AddCert(r.store.Certificate())
+	}
 	return registry.NewEgressPolicy(nil).WithRootCAs(pool)
 }
 
@@ -213,9 +294,63 @@ func (r *Registry) serve(w http.ResponseWriter, req *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": "good", "expires_in": 300})
 	case strings.Contains(req.URL.Path, "/manifests/"):
 		r.serveManifest(w, req)
+	case strings.Contains(req.URL.Path, "/blobs/"):
+		r.serveBlob(w, req)
 	default:
 		http.NotFound(w, req)
 	}
+}
+
+// blobOf returns the blob a digest names.
+func (r *Registry) blobOf(digest string) ([]byte, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b, ok := r.blobs[digest]
+	return b, ok
+}
+
+func (r *Registry) serveBlob(w http.ResponseWriter, req *http.Request) {
+	rest := strings.TrimPrefix(req.URL.Path, "/v2/")
+	i := strings.Index(rest, "/blobs/")
+	repo, digest := rest[:i], rest[i+len("/blobs/"):]
+	if !r.signedIn(req) {
+		r.challenge(w, "repository:"+repo+":pull")
+		return
+	}
+	if req.Method == http.MethodGet {
+		r.blobGets.Add(1)
+	}
+	b, ok := r.blobOf(digest)
+	if !ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[{"code":"BLOB_UNKNOWN","message":"unknown"}]}`))
+		return
+	}
+	if r.store != nil && req.Method == http.MethodGet {
+		http.Redirect(w, req, r.store.URL+"/stored/"+digest, http.StatusTemporaryRedirect) //nolint:gosec // G710: a test fake redirecting to its own store
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Docker-Content-Digest", digest)
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	w.WriteHeader(http.StatusOK)
+	if req.Method != http.MethodHead {
+		_, _ = w.Write(b)
+	}
+}
+
+// serveStored is the second server of RedirectBlobs: it serves a blob by digest with no sign-in, as a
+// storage host does behind a signed URL.
+func (r *Registry) serveStored(w http.ResponseWriter, req *http.Request) {
+	b, ok := r.blobOf(strings.TrimPrefix(req.URL.Path, "/stored/"))
+	if !ok {
+		http.NotFound(w, req)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+	_, _ = w.Write(b)
 }
 
 func (r *Registry) serveManifest(w http.ResponseWriter, req *http.Request) {
