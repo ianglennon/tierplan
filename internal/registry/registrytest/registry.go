@@ -89,19 +89,31 @@ func Image(seed string) Manifest {
 // layer of layerMediaType holding blob, annotated as db.tar.gz. The registry serves the layer under
 // /blobs/ once the manifest is set under a tag.
 func Artifact(layerMediaType string, blob []byte) Manifest {
-	sum := sha256.Sum256(blob)
-	ld := "sha256:" + hex.EncodeToString(sum[:])
+	return ArtifactLayers(layerMediaType, blob)
+}
+
+// ArtifactLayers is Artifact with one layer for each of blobs, in order, for a test of a manifest
+// that does not have exactly one.
+func ArtifactLayers(layerMediaType string, blobs ...[]byte) Manifest {
+	layers := make([]descriptor, 0, len(blobs))
+	stored := map[string][]byte{emptyDigest: []byte("{}")}
+	for _, blob := range blobs {
+		sum := sha256.Sum256(blob)
+		ld := "sha256:" + hex.EncodeToString(sum[:])
+		layers = append(layers, descriptor{
+			MediaType: layerMediaType, Digest: ld, Size: len(blob),
+			Annotations: map[string]string{"org.opencontainers.image.title": "db.tar.gz"},
+		})
+		stored[ld] = blob
+	}
 	m := newManifest(mediaImage, map[string]any{
 		"schemaVersion": 2,
 		"mediaType":     mediaImage,
 		"artifactType":  artifactType,
 		"config":        descriptor{MediaType: mediaEmpty, Digest: emptyDigest, Size: 2},
-		"layers": []descriptor{{
-			MediaType: layerMediaType, Digest: ld, Size: len(blob),
-			Annotations: map[string]string{"org.opencontainers.image.title": "db.tar.gz"},
-		}},
+		"layers":        layers,
 	}, nil)
-	m.blobs = map[string][]byte{ld: blob, emptyDigest: []byte("{}")}
+	m.blobs = stored
 	return m
 }
 

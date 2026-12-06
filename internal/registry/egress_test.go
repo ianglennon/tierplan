@@ -6,10 +6,17 @@ package registry
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"strconv"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestEgressRefusesLinkLocalUnspecifiedAndMulticastAddresses(t *testing.T) {
@@ -237,5 +244,120 @@ func TestABoundedConnFailsTheReadThatPassesItsLimitAndStartsAgainAtTheNextWrite(
 	}
 	if gitResponseBytesMax <= responseBytesMax {
 		t.Errorf("gitResponseBytesMax = %d, want it above the registry's %d", gitResponseBytesMax, responseBytesMax)
+	}
+}
+
+// bigServer is a TLS server whose answer to every request is n zero bytes, and the policy that trusts it.
+func bigServer(t *testing.T, n int) (*httptest.Server, EgressPolicy) {
+	t.Helper()
+	chunk := make([]byte, 1<<20)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(n))
+		for left := n; left > 0; {
+			k := min(left, len(chunk))
+			if _, err := w.Write(chunk[:k]); err != nil {
+				return
+			}
+			left -= k
+		}
+	}))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return srv, NewEgressPolicy(nil).WithRootCAs(pool)
+}
+
+// readAll gets url through tr and reads the whole answer, under a bound of its own.
+func readAll(t *testing.T, tr *http.Transport, url string) (int64, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return io.Copy(io.Discard, resp.Body)
+}
+
+// The DB layer is about 150 MB, so the mirror reads through a transport that allows what Transport
+// stops at 32 MiB (Pitfall 3, T-31-55).
+func TestMirrorTransportReadsAnAnswerThatTransportRefuses(t *testing.T) {
+	t.Parallel()
+	const size = 40 << 20
+	srv, pol := bigServer(t, size)
+
+	if _, err := readAll(t, pol.Transport(), srv.URL); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("Transport read of %d bytes = %v, want ErrResponseTooLarge", size, err)
+	}
+	n, err := readAll(t, pol.MirrorTransport(), srv.URL)
+	if err != nil || n != size {
+		t.Fatalf("MirrorTransport read = %d bytes, %v; want all %d", n, err, size)
+	}
+}
+
+// A blocked address is refused before a connection is made, and a redirect that points at one is
+// refused too, because the check is on the dial (T-31-25).
+func TestMirrorTransportRefusesABlockedDialAlsoBehindARedirect(t *testing.T) {
+	t.Parallel()
+	for _, addr := range []string{"169.254.169.254:443", "[fe80::1]:443", "0.0.0.0:443", "224.0.0.1:443"} {
+		conn, err := NewEgressPolicy(nil).MirrorTransport().DialContext(context.Background(), "tcp", addr)
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if !errors.Is(err, ErrEgressBlocked) {
+			t.Errorf("dial %s: err = %v, want ErrEgressBlocked", addr, err)
+		}
+	}
+
+	var dialed atomic.Bool
+	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dialed.Store(true) }))
+	t.Cleanup(target.Close)
+	// The redirect target is the metadata address, which no policy allows.
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://169.254.169.254/latest/meta-data/", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(front.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(front.Certificate())
+	pol := NewEgressPolicy(nil).WithRootCAs(pool)
+	if _, err := readAll(t, pol.MirrorTransport(), front.URL); !errors.Is(err, ErrEgressBlocked) {
+		t.Errorf("a redirect to the metadata address: err = %v, want ErrEgressBlocked", err)
+	}
+
+	// A range the operator blocked is refused on the first request, not only behind a redirect.
+	blockLoopback := NewEgressPolicy([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")})
+	if _, err := readAll(t, blockLoopback.MirrorTransport(), target.URL); !errors.Is(err, ErrEgressBlocked) {
+		t.Errorf("a request to a blocked range: err = %v, want ErrEgressBlocked", err)
+	}
+	if dialed.Load() {
+		t.Error("the blocked server was reached")
+	}
+}
+
+func TestMirrorTransportUsesNoProxyAndVerifiesCertificates(t *testing.T) {
+	t.Parallel()
+	tr := NewEgressPolicy(nil).MirrorTransport()
+	if tr.Proxy != nil {
+		t.Error("the mirror transport takes a proxy from the environment, which would be dialled instead of the host")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.VerifyPeerCertificate != nil {
+		t.Errorf("TLS config = %+v, want TLS 1.2 minimum with the default verification", tr.TLSClientConfig)
+	}
+	if !tr.DisableCompression {
+		t.Error("compression is on, so a small answer could expand without limit")
+	}
+
+	// A server whose certificate the policy does not trust fails the handshake.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	_, err := readAll(t, tr, srv.URL)
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Errorf("a server with an untrusted certificate: err = %v, want x509.UnknownAuthorityError", err)
 	}
 }
