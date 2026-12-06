@@ -45,6 +45,36 @@ type Options struct {
 	UpdatedAt time.Time
 	// Version replaces the schema in metadata.json. Zero keeps the fixture's.
 	Version int
+
+	// The rest each break exactly one thing in an otherwise well-formed gzip and tar.
+
+	// Extra adds a third regular file with this name after metadata.json.
+	Extra string
+	// Symlink makes the trivy.db entry a symbolic link to /etc/passwd, with no content.
+	Symlink bool
+	// DBName and MetadataName replace the names of the two entries ("../trivy.db",
+	// "./trivy.db"). Empty keeps the real name.
+	DBName, MetadataName string
+	// Directory puts a directory entry before trivy.db.
+	Directory bool
+	// DuplicateDB writes the trivy.db entry twice.
+	DuplicateDB bool
+	// OmitMetadata leaves metadata.json out.
+	OmitMetadata bool
+	// MetadataRaw replaces the content of metadata.json, as given.
+	MetadataRaw []byte
+	// FlipMetaChecksums corrupts the checksum of both bbolt meta pages in trivy.db.
+	FlipMetaChecksums bool
+	// CutDBTo keeps only the first CutDBTo bytes of trivy.db. Zero keeps all of it.
+	CutDBTo int
+	// PadDBTo appends zero bytes to trivy.db until it is PadDBTo bytes long. Zero, or a
+	// size below the DB's own, adds nothing.
+	PadDBTo int
+	// TrailingBytes follows the gzip member in the blob.
+	TrailingBytes []byte
+	// CutBlobAt keeps only the first CutBlobAt bytes of the finished blob. Zero keeps
+	// all of it.
+	CutBlobAt int
 }
 
 // FixtureDB returns the files of the committed fixture DB: trivy.db (64 KiB, page size
