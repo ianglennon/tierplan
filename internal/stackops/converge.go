@@ -221,6 +221,26 @@ func NeedsNodes(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) bool {
 	return false
 }
 
+// ReadForProgress reads what Progress counts from: the service's inspect, its tasks (newest first) and, only
+// when NeedsNodes says some task needs them, the swarm's nodes (nil otherwise, so an ordinary read makes no
+// node call). Every reader that feeds Progress goes through it, so none can forget the nodes and bring back a
+// wait on a task the swarm will never replace. ctx bounds all the calls; c must be a manager's client, as
+// Clusters.ClusterRead gives.
+func ReadForProgress(ctx context.Context, c *dockerx.Client, serviceID string) (detail dockerx.ServiceDetail, rows []dockerx.TaskRow, nodes []dockerx.NodeRow, err error) {
+	if detail, _, err = c.ServiceInspect(ctx, serviceID); err != nil {
+		return detail, nil, nil, err
+	}
+	if rows, err = c.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{detail.ID}}); err != nil {
+		return detail, nil, nil, err
+	}
+	if NeedsNodes(detail, rows) {
+		if nodes, err = c.SwarmNodes(ctx); err != nil {
+			return detail, rows, nil, err
+		}
+	}
+	return detail, rows, nodes, nil
+}
+
 // Progress counts how far a service has got from its inspect, its tasks (newest first) and the nodes
 // RunsTemplate needs (see NeedsNodes; nil when it does not).
 func Progress(detail dockerx.ServiceDetail, rows []dockerx.TaskRow, nodes []dockerx.NodeRow) Convergence {

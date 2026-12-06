@@ -306,17 +306,7 @@ func (a *Applier) waitServiceSettled(ctx context.Context, t target, id string, p
 		)
 		if err := a.Service.Clusters.ClusterRead(rctx, t.envID, func(c *dockerx.Client) error {
 			var e error
-			if d, _, e = c.ServiceInspect(rctx, id); e != nil {
-				return e
-			}
-			if rows, e = c.Tasks(rctx, dockerx.TaskFilter{ServiceIDs: []string{d.ID}}); e != nil {
-				return e
-			}
-			// A task the swarm kept through a placement-only change (after a rollback, say) counts as on the
-			// template only while its node fits; the nodes say so.
-			if stackops.NeedsNodes(d, rows) {
-				nodes, e = c.SwarmNodes(rctx)
-			}
+			d, rows, nodes, e = stackops.ReadForProgress(rctx, c, id)
 			return e
 		}); err != nil {
 			return stackops.Convergence{}, nil, err

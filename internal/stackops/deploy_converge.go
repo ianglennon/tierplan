@@ -103,28 +103,19 @@ func (d Deps) awaitService(ctx context.Context, envID string, w serviceWrite, pr
 		rctx, cancel := context.WithTimeout(ctx, pollReadTimeout)
 		defer cancel()
 		var (
-			detail dockerx.ServiceDetail
-			rows   []dockerx.TaskRow
-			nodes  []dockerx.NodeRow
+			detail   dockerx.ServiceDetail
+			rows     []dockerx.TaskRow
+			nodeRows []dockerx.NodeRow
 		)
 		if err := d.Clusters.ClusterRead(rctx, envID, func(c *dockerx.Client) error {
 			var e error
-			if detail, _, e = c.ServiceInspect(rctx, w.id); e != nil {
-				return e
-			}
-			if rows, e = c.Tasks(rctx, dockerx.TaskFilter{ServiceIDs: []string{detail.ID}}); e != nil {
-				return e
-			}
-			// The nodes tell a task the swarm kept through a placement change from one it will move.
-			if NeedsNodes(detail, rows) {
-				nodes, e = c.SwarmNodes(rctx)
-			}
+			detail, rows, nodeRows, e = ReadForProgress(rctx, c, w.id)
 			return e
 		}); err != nil {
 			return Convergence{}, nil, err
 		}
 		networks = detail.NetworkIDs
-		return Progress(detail, rows, nodes).IgnoringUpdate(w.prior), rows, nil
+		return Progress(detail, rows, nodeRows).IgnoringUpdate(w.prior), rows, nil
 	}, d.networkFull(envID, &networks), func(c Convergence, rows []dockerx.TaskRow) {
 		last = c
 		prog.converging(w.name, c, d.taskLines(ctx, envID, w.name, c, rows, nodes))

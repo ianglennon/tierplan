@@ -73,16 +73,7 @@ func getServiceRollout(ctx context.Context, d ServicesDeps, envID, serviceID str
 	defer cancel()
 	err := d.Clusters.ClusterRead(readCtx, envID, func(c *dockerx.Client) error {
 		var e error
-		if detail, _, e = c.ServiceInspect(readCtx, serviceID); e != nil {
-			return e
-		}
-		if rows, e = c.Tasks(readCtx, dockerx.TaskFilter{ServiceIDs: []string{detail.ID}}); e != nil {
-			return e
-		}
-		// The nodes tell a task the swarm kept through a placement change from one it will move.
-		if stackops.NeedsNodes(detail, rows) {
-			nodes, e = c.SwarmNodes(readCtx)
-		}
+		detail, rows, nodes, e = stackops.ReadForProgress(readCtx, c, serviceID)
 		return e
 	})
 	if err != nil {
