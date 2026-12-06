@@ -84,6 +84,14 @@ func dbFacts(schema int) *wire.ScanFacts {
 // every transfer.
 func dbHub(setting tunnel.ScanSetting, src tunnel.DBSource) func(*tunnel.Hub) *tunnel.Hub {
 	return func(h *tunnel.Hub) *tunnel.Hub {
+		return h.WithScanSetting(&fixedSetting{setting: setting}).WithDBSource(src).UnpacedDB()
+	}
+}
+
+// dbHubPaced is dbHub with the session's own pacer, which pings the agent and waits on
+// the clock.
+func dbHubPaced(setting tunnel.ScanSetting, src tunnel.DBSource) func(*tunnel.Hub) *tunnel.Hub {
+	return func(h *tunnel.Hub) *tunnel.Hub {
 		return h.WithScanSetting(&fixedSetting{setting: setting}).WithDBSource(src)
 	}
 }
@@ -229,6 +237,28 @@ func TestDBSyncOffersOnlyTheReportedSchema(t *testing.T) {
 	}
 }
 
+// The session's own pacer takes the fixture DB to an agent over a real tunnel: it pings
+// the agent for its base, then sends in pieces of at most PacePiece.
+func TestDBSyncRunsThePacerOverARealSession(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	src := newFakeDBSource()
+	src.add(blob, blob.Schema)
+	received := make(chan []byte, 1)
+	_, c, s := dbAgent(t, dbHubPaced(tunnel.ScanSettingOn, src), dbFacts(blob.Schema), tunneltest.DBPeer{
+		Installed: func(o dbwire.Offer, b []byte) dbwire.Installed {
+			received <- append([]byte(nil), b...)
+			built := o.BuiltAt
+			return dbwire.Installed{Schema: o.Schema, BuiltAt: &built}
+		},
+	})
+	_ = c.OpenControl(t)
+	awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })
+	if got := <-received; !bytes.Equal(got, blob.Bytes) {
+		t.Fatalf("the agent received %d bytes that are not the %d of the blob", len(got), len(blob.Bytes))
+	}
+}
+
 // A build the agent already holds sends no chunk at all (Edge VDB-02 idempotency, the
 // server's half), whether the hello said so or the agent's have does.
 func TestDBSyncSendsNothingToAnAgentThatHoldsTheBuild(t *testing.T) {
@@ -247,6 +277,11 @@ func TestDBSyncSendsNothingToAnAgentThatHoldsTheBuild(t *testing.T) {
 		tunneltest.SendHeartbeat(t, ctl, true, clockMs)
 		if _, err := s.AwaitStatus(testsupport.Context(t), func(st tunnel.SessionStatus) bool { return st.ClockMs == clockMs }); err != nil {
 			t.Fatal(err)
+		}
+		// The mirror was asked, so the hub reached the comparison and found nothing newer:
+		// the hello's build time is cut to whole seconds and the mirror's has a fraction.
+		if n := src.latest.Load(); n != 1 {
+			t.Errorf("the mirror was asked for its latest build %d times, want once", n)
 		}
 		if n := c.DBStreams.Load(); n != 0 {
 			t.Errorf("the agent was opened %d DB streams, want none", n)

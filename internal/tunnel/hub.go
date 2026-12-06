@@ -408,6 +408,9 @@ type Hub struct {
 	// ever offered.
 	db         DBSource
 	dbSettings func() DBSyncSettings
+	// dbPacer is a test seam: when set it is the pacer of every transfer, in place of
+	// the session's own.
+	dbPacer func(*Session) dbPace
 
 	// life serializes session lifecycle transitions together with the Observer
 	// calls they cause, so for one agent the Observer hears Connected, then

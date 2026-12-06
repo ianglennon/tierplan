@@ -412,6 +412,16 @@ func (s *Session) acquireInteractive() bool {
 	}
 }
 
+// InteractiveOpen is how many log follows and shells are open on the session now. The
+// DB transfer reads it before each piece and drops to the trickle ceiling while it is
+// above 0 (D-06).
+func (s *Session) InteractiveOpen() int {
+	if s == nil || s.interactive == nil {
+		return 0
+	}
+	return len(s.interactive)
+}
+
 // releaseInteractive gives an interactive slot back.
 func (s *Session) releaseInteractive() {
 	if s.interactive == nil {

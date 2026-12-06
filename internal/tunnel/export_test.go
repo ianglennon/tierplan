@@ -3,7 +3,12 @@
 
 package tunnel
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/ianglennon/tierplan/proto/dbwire"
+)
 
 // FirstFrameTimeout is the shipped default for how long an agent has to answer the
 // challenge, for the black-box tests to pin to its documented 3 s.
@@ -50,3 +55,16 @@ func (h *Hub) OnScanReconcile(f func(agentID string, send bool)) *Hub {
 // interactive slots, as a shell or a log follow does.
 func (s *Session) AcquireInteractive() bool { return s.acquireInteractive() }
 func (s *Session) ReleaseInteractive()      { s.releaseInteractive() }
+
+// unpaced lets every byte through at once and in whole chunks.
+type unpaced struct{}
+
+func (unpaced) piece() int                      { return dbwire.MaxChunkBytes }
+func (unpaced) wait(context.Context, int) error { return nil }
+
+// UnpacedDB makes the DB transfers of this hub run without a pacer, so a stream test
+// neither pings the agent nor waits on the clock.
+func (h *Hub) UnpacedDB() *Hub {
+	h.dbPacer = func(*Session) dbPace { return unpaced{} }
+	return h
+}

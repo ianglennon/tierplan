@@ -310,8 +310,15 @@ func (h *Hub) worthOffering(s *Session, schema int, b DBBuild) bool {
 	if have.IsZero() {
 		return true
 	}
-	behind := b.BuiltAt.Sub(have)
+	behind := sinceBuild(b.BuiltAt, have)
 	return behind > 0 && behind >= h.dbSettingsNow().MinBehind
+}
+
+// sinceBuild is how far build a is after build b, to the second. A hello may carry a
+// build time cut to whole seconds while the mirror's has a fraction, and an agent that
+// holds the build must not read as behind it by that fraction.
+func sinceBuild(a, b time.Time) time.Duration {
+	return a.Truncate(time.Second).Sub(b.Truncate(time.Second))
 }
 
 // dbFrame is one frame the agent sent, or the error that ended its reading.
@@ -499,7 +506,7 @@ func (t *dbTransfer) run(quit <-chan struct{}) error {
 	}
 	// Idempotency: an agent that holds the offered build, or a newer one, is sent
 	// nothing and the stream ends with nothing more written.
-	if have.BuiltAt != nil && !have.BuiltAt.Before(t.offer.BuiltAt) && (have.Schema == 0 || have.Schema == t.offer.Schema) {
+	if have.BuiltAt != nil && sinceBuild(t.offer.BuiltAt, *have.BuiltAt) <= 0 && (have.Schema == 0 || have.Schema == t.offer.Schema) {
 		built := *have.BuiltAt
 		t.s.setDB(func(v *dbView) {
 			v.DB, v.BuiltAt, v.State, v.ErrorCode, v.Bytes, v.Total, v.Digest = wire.ScanDBPresent, built, DBStateCurrent, "", 0, 0, ""
@@ -627,15 +634,4 @@ func (t *dbTransfer) afterWriteError(what string, err error) error {
 type dbPace interface {
 	piece() int
 	wait(ctx context.Context, n int) error
-}
-
-// unpaced lets every byte through at once.
-type unpaced struct{}
-
-func (unpaced) piece() int                      { return dbwire.MaxChunkBytes }
-func (unpaced) wait(context.Context, int) error { return nil }
-
-// startDBPace makes the pacer of one transfer. end stops what it started.
-func (h *Hub) startDBPace(context.Context, *Session) (p dbPace, end func(), err error) {
-	return unpaced{}, func() {}, nil
 }
