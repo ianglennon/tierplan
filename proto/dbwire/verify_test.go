@@ -4,8 +4,11 @@
 package dbwire_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -288,6 +291,90 @@ func TestVerifyDrainIsBoundedAndKeepsTheReadersError(t *testing.T) {
 	_, err = dbwire.Verify(&failingReader{b: b[:len(b)-5], err: boom}, dbwire.Want{Digest: blob.Digest, Size: blob.Size, Schema: 2}, fixtureLimits, nil)
 	if err == nil || errors.As(err, &ve) || !errors.Is(err, boom) {
 		t.Errorf("a reader that fails while the digest is finished: Verify = %v, want its own error", err)
+	}
+}
+
+// longNameHeader is a raw GNU long-name entry (typeflag 'L') that names the next entry
+// name: a header the standard tar.Reader consumes inside Next without returning it, and
+// which the tar.Writer cannot be asked to write.
+func longNameHeader(name string) []byte {
+	body := name + "\x00"
+	var b [512]byte
+	copy(b[:], "././@LongLink")
+	copy(b[100:], "0000644\x00")
+	copy(b[108:], "0000000\x00")
+	copy(b[116:], "0000000\x00")
+	copy(b[124:], fmt.Sprintf("%011o\x00", len(body)))
+	copy(b[136:], "00000000000\x00")
+	b[156] = 'L'
+	copy(b[257:], "ustar \x00")
+	for i := 148; i < 156; i++ {
+		b[i] = ' '
+	}
+	sum := 0
+	for _, c := range b {
+		sum += int(c)
+	}
+	copy(b[148:], fmt.Sprintf("%06o\x00 ", sum))
+	out := append([]byte(nil), b[:]...)
+	data := make([]byte, 512)
+	copy(data, body)
+	return append(out, data...)
+}
+
+// blobWithLongNames is the fixture DB with n long-name headers in front of trivy.db, the
+// last of which names it, so a reader that takes them all in reads a valid layer.
+func blobWithLongNames(t *testing.T, n int) []byte {
+	t.Helper()
+	db, meta := dbwiretest.FixtureDB(t)
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	for range n {
+		if _, err := gz.Write(longNameHeader(dbwire.DBFileName)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tw := tar.NewWriter(gz)
+	for _, f := range []struct {
+		name string
+		body []byte
+	}{{dbwire.DBFileName, db}, {dbwire.MetadataFileName, meta}} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(f.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// TestVerifyBoundsTheTarHeadersItReadsPast: tar.Reader.Next consumes PAX and GNU
+// long-name headers without returning them, so a chain of them compresses to almost
+// nothing and costs a great deal to read. A few are fine; a long chain is refused
+// before it is decompressed (B-WR-04).
+func TestVerifyBoundsTheTarHeadersItReadsPast(t *testing.T) {
+	t.Parallel()
+	if _, err := dbwire.Verify(bytes.NewReader(blobWithLongNames(t, 3)), dbwire.Want{Schema: 2}, fixtureLimits, nil); err != nil {
+		t.Fatalf("a layer with three long-name headers: Verify = %v, want it accepted", err)
+	}
+
+	b := blobWithLongNames(t, 20_000) // 20 MiB of headers in a few dozen KiB
+	src := &countingReader{r: bytes.NewReader(b)}
+	_, err := dbwire.Verify(src, dbwire.Want{Schema: 2}, fixtureLimits, nil)
+	var ve *dbwire.VerifyError
+	if !errors.As(err, &ve) || ve.Code != dbwire.ErrBadLayout {
+		t.Fatalf("a layer with 20000 long-name headers: Verify = %v, want bad_layout", err)
+	}
+	// Only the first of the 20 MiB was decompressed, so only its few bytes were read.
+	if src.n >= int64(len(b))/2 {
+		t.Errorf("%d of %d compressed bytes were read: the chain was decompressed before it was refused", src.n, len(b))
 	}
 }
 

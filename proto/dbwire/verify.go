@@ -31,6 +31,11 @@ const (
 	maxMetadataBytes = 64 << 10
 	// maxTarPadding caps what may follow the last tar entry before the gzip member ends.
 	maxTarPadding = 1 << 20
+	// maxTarHeaderBytes caps what one tar.Reader.Next may consume of the decompressed
+	// stream: the end of the entry before, its padding and the headers of this one. A
+	// real header block is 512 bytes and a PAX or GNU long-name record a few hundred
+	// more, so this allows a few of them and no chain of millions (B-WR-04).
+	maxTarHeaderBytes = 64 << 10
 )
 
 // Want is what the caller expects of the blob. A zero field is not checked, except
@@ -123,6 +128,50 @@ func (s *source) Read(p []byte) (int, error) {
 		s.err = err
 	}
 	return n, err
+}
+
+// errTarOverhead is why the tar reader was stopped: it consumed more of the decompressed
+// stream than the DB and a few headers can account for.
+var errTarOverhead = errors.New("the tar consumed more than its entries can account for")
+
+// capReader counts the decompressed bytes beneath the tar reader. tar.Reader.Next
+// swallows PAX and GNU long-name headers in a loop of its own, each up to 1 MiB, and a
+// chain of them compresses about a thousand to one, so without a cap a small blob costs
+// hours of CPU. total bounds the whole stream, and while inNext is set one Next may
+// take only window bytes of it.
+type capReader struct {
+	r      io.Reader
+	total  int64 // what may still be read in all
+	window int64 // what one Next may still read
+	inNext bool
+}
+
+func (c *capReader) Read(p []byte) (int, error) {
+	// Hand out one byte more than is allowed, so that the overrun is seen and nothing
+	// beyond it is read.
+	room := c.total + 1
+	if c.inNext {
+		room = min(room, c.window+1)
+	}
+	if int64(len(p)) > room {
+		p = p[:room]
+	}
+	n, err := c.r.Read(p)
+	c.total -= int64(n)
+	if c.inNext {
+		c.window -= int64(n)
+	}
+	if c.total < 0 || (c.inNext && c.window < 0) {
+		return n, errTarOverhead
+	}
+	return n, err
+}
+
+// next is tr.Next with a fresh allowance for the headers it reads.
+func (c *capReader) next(tr *tar.Reader) (*tar.Header, error) {
+	c.inNext, c.window = true, maxTarHeaderBytes
+	defer func() { c.inNext = false }()
+	return tr.Next()
 }
 
 // tracked counts what flows through to an Extractor and keeps the stream's error, so a
@@ -265,13 +314,19 @@ func (v *verifier) run(br *bufio.Reader) (Result, error) {
 	if err != nil {
 		return Result{}, v.streamErr(err, "the gzip header")
 	}
-	tr := tar.NewReader(gz)
+	// What the tar may read in all: the DB, metadata.json, and a header allowance for
+	// each of the three Next calls that read an entry or the end of the archive.
+	cr := &capReader{r: gz, total: v.lim.MaxUnpacked + maxMetadataBytes + 3*maxTarHeaderBytes}
+	tr := tar.NewReader(cr)
 	var res Result
 	var sawDB, sawMeta bool
 	for {
-		hdr, err := tr.Next()
+		hdr, err := cr.next(tr)
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if errors.Is(err, errTarOverhead) {
+			return Result{}, refuse(ErrBadLayout, "the tar holds more than its entries account for")
 		}
 		if err != nil {
 			return Result{}, v.streamErr(err, "the tar")
