@@ -1437,6 +1437,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			},
 			IngressCerts:  certMgr.Alerts,
 			IngressRender: ingressRecon.Failures,
+			VulnDBStates:  vdb.mirror.Store.List,
+			ScanningInUse: bo.vulnDB.ScanningInUse,
 			ListenPort:    listenPort(cfg.Listen),
 			// Five password-change attempts per user at once, then one every 12
 			// seconds (T-01-60): ample for a person, slow for a guesser.

@@ -55,6 +55,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store/storetest"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/internal/vault"
+	"github.com/ianglennon/tierplan/internal/vulndb"
 )
 
 // Sign-in, sign-out and /api/me (plan 12, AUTH-02, AUTH-03, AUTH-08). Negative
@@ -134,6 +135,10 @@ type authFixture struct {
 	// renderFailures feeds the ingress_render_failed item of GET /api/warnings (phase 21); nil means none. A test
 	// sets it before the request, and it is read through a closure so it can change between two reads.
 	renderFailures func() []ingressrecon.Failure
+	// vulnDBStates and scanningInUse feed the vuln_db_stale item of GET /api/warnings (phase 31); nil means no
+	// rows and scanning not in use. A test sets them before the request, and they are read through closures.
+	vulnDBStates  func(context.Context) ([]vulndb.State, error)
+	scanningInUse func() bool
 	// registryEgress is the policy the credential tests dial through (plan 05-11); a test
 	// that talks to a registry of its own sets one that trusts that registry's certificate.
 	registryEgress registry.EgressPolicy
@@ -434,6 +439,13 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			}
 			return f.renderFailures()
 		},
+		VulnDBStates: func(ctx context.Context) ([]vulndb.State, error) {
+			if f.vulnDBStates == nil {
+				return nil, nil
+			}
+			return f.vulnDBStates(ctx)
+		},
+		ScanningInUse: func() bool { return f.scanningInUse != nil && f.scanningInUse() },
 		// The manager is built later in the fixture, so the feed reads it when asked.
 		IngressCerts: func(ctx context.Context) ([]ingresscert.Alert, error) {
 			if f.ingressCerts == nil {

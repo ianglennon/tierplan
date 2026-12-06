@@ -29974,7 +29974,8 @@
               "ingress_cert_expiring",
               "ingress_cert_renewal_failed",
               "ingress_certs_paused",
-              "ingress_render_failed"
+              "ingress_render_failed",
+              "vuln_db_stale"
             ],
             "type": "string"
           },
@@ -30014,6 +30015,10 @@
           "url": {
             "description": "For proxy_url_mismatch: the public URL the request should have matched",
             "type": "string"
+          },
+          "vulnDb": {
+            "$ref": "#/components/schemas/WarningVulnDBBody",
+            "description": "For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code"
           }
         },
         "required": [
@@ -30228,6 +30233,62 @@
         },
         "required": [
           "code"
+        ],
+        "type": "object"
+      },
+      "WarningVulnDBBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ageSeconds": {
+            "description": "Now minus builtAt, in seconds; absent when the mirror was never filled, never 0 in its place",
+            "format": "int64",
+            "type": "integer"
+          },
+          "builtAt": {
+            "description": "When the newest promoted build was made (the build time, not when it was fetched); absent when the mirror was never filled",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastErrorCode": {
+            "description": "Why the mirror's last check failed; empty when it did not",
+            "enum": [
+              "",
+              "fetch_failed",
+              "digest_mismatch",
+              "truncated",
+              "bad_layout",
+              "size_out_of_band",
+              "wrong_schema",
+              "older_build",
+              "bad_db_file",
+              "signature_invalid",
+              "no_space"
+            ],
+            "type": "string"
+          },
+          "level": {
+            "description": "warning: the newest build is 3 days old or more, or the mirror was never filled while scanning is in use. error: the newest build is 7 days old or more",
+            "enum": [
+              "warning",
+              "error"
+            ],
+            "type": "string"
+          },
+          "neverFilled": {
+            "description": "True when the mirror holds no build of this schema and scanning is in use",
+            "type": "boolean"
+          },
+          "schema": {
+            "description": "The vulnerability DB schema the item is about",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema",
+          "level",
+          "neverFilled",
+          "lastErrorCode"
         ],
         "type": "object"
       },
@@ -52707,7 +52768,7 @@
     },
     "/api/warnings": {
       "get": {
-        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. The plain-HTTP warning is the browser's to compute and is not listed.",
+        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only, one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled while scanning is in use (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. The plain-HTTP warning is the browser's to compute and is not listed.",
         "operationId": "listWarnings",
         "responses": {
           "200": {

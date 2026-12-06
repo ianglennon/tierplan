@@ -29,6 +29,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/vault"
+	"github.com/ianglennon/tierplan/internal/vulndb"
 )
 
 // Field error codes of POST /api/me/password. password_too_short and
@@ -63,6 +64,9 @@ const (
 	// warningIngressRenderFailed is TierPlan failing to render an environment's proxy configuration while the proxy
 	// keeps serving its last working one (phase 21 D-20, D-29).
 	warningIngressRenderFailed = "ingress_render_failed"
+	// warningVulnDBStale is the mirror's vulnerability DB being old or never filled while scanning is in use
+	// (phase 31 D-20, VDB-03). It is for instance admins only and blocks nothing.
+	warningVulnDBStale = "vuln_db_stale"
 	// warningProxyPrefix turns an observer signal kind into a warning ID: the
 	// reverse proxy warnings are proxy_untrusted_forwarded, proxy_url_mismatch and
 	// the third kind with the same prefix (D-53).
@@ -120,6 +124,12 @@ type AccountDeps struct {
 	// ingress_render_failed warning. It is read on every request, so the item comes and goes with the failure.
 	// Nil means none.
 	IngressRender func() []ingressrecon.Failure
+	// VulnDBStates lists the mirror's state rows, for the vuln_db_stale warning. Nil means there are none. An
+	// error is logged and lists nothing: the bell never fails for it.
+	VulnDBStates func(ctx context.Context) ([]vulndb.State, error)
+	// ScanningInUse says whether any environment has scanning on, which decides whether a mirror that was never
+	// filled is worth a vuln_db_stale item. Nil means false.
+	ScanningInUse func() bool
 	// ListenPort is the port TierPlan listens on, which the renewal-failed fix names when Let's
 	// Encrypt cannot reach it.
 	ListenPort int
@@ -152,7 +162,7 @@ type ChangePasswordOutput struct {
 
 // WarningBody is one instance warning that needs an admin's attention.
 type WarningBody struct {
-	ID      string `json:"id" enum:"data_not_persisted,key_backup,proxy_untrusted_forwarded,proxy_url_mismatch,proxy_websocket_failing,refusal_burst,backup_failed,unknown_agents,https_cert_fallback,https_renewal_failed,https_acme_paused,https_clock_off,https_cert_expiring,https_txt_left,ingress_cert_expiring,ingress_cert_renewal_failed,ingress_certs_paused,ingress_render_failed" doc:"Which warning this is"`
+	ID      string `json:"id" enum:"data_not_persisted,key_backup,proxy_untrusted_forwarded,proxy_url_mismatch,proxy_websocket_failing,refusal_burst,backup_failed,unknown_agents,https_cert_fallback,https_renewal_failed,https_acme_paused,https_clock_off,https_cert_expiring,https_txt_left,ingress_cert_expiring,ingress_cert_renewal_failed,ingress_certs_paused,ingress_render_failed,vuln_db_stale" doc:"Which warning this is"`
 	Reason  string `json:"reason,omitempty" doc:"For data_not_persisted: why the data directory is not persisted"`
 	KeyPath string `json:"keyPath,omitempty" doc:"For key_backup: where the generated encryption key is stored"`
 	IP      string `json:"ip,omitempty" doc:"For the untrusted-forwarded and failing-upgrade warnings: the address the newest sighting came from"`
@@ -168,6 +178,19 @@ type WarningBody struct {
 	Ingress *WarningIngressCertBody `json:"ingress,omitempty" doc:"For the ingress_ warnings: the facts the bell turns into a headline and a sentence"`
 	// IngressRender is a pointer so that the other warnings leave it out.
 	IngressRender *WarningIngressRenderBody `json:"ingressRender,omitempty" doc:"For ingress_render_failed: the route TierPlan could not render and why, as a code"`
+	// VulnDB is a pointer so that the other warnings leave it out.
+	VulnDB *WarningVulnDBBody `json:"vulnDb,omitempty" doc:"For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code"`
+}
+
+// WarningVulnDBBody is the facts of a vuln_db_stale item: a schema, a level, the build time and age or neverFilled,
+// and the last mirror error as a code from the fixed list. It never holds an error text.
+type WarningVulnDBBody struct {
+	Schema        int        `json:"schema" doc:"The vulnerability DB schema the item is about"`
+	Level         string     `json:"level" enum:"warning,error" doc:"warning: the newest build is 3 days old or more, or the mirror was never filled while scanning is in use. error: the newest build is 7 days old or more"`
+	BuiltAt       *time.Time `json:"builtAt,omitempty" doc:"When the newest promoted build was made (the build time, not when it was fetched); absent when the mirror was never filled"`
+	AgeSeconds    *int64     `json:"ageSeconds,omitempty" doc:"Now minus builtAt, in seconds; absent when the mirror was never filled, never 0 in its place"`
+	NeverFilled   bool       `json:"neverFilled" doc:"True when the mirror holds no build of this schema and scanning is in use"`
+	LastErrorCode string     `json:"lastErrorCode" enum:",fetch_failed,digest_mismatch,truncated,bad_layout,size_out_of_band,wrong_schema,older_build,bad_db_file,signature_invalid,no_space" doc:"Why the mirror's last check failed; empty when it did not"`
 }
 
 // WarningIngressRenderBody is the facts of the ingress_render_failed warning: a route, a code from a fixed list and a
@@ -398,6 +421,7 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			"backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). " +
 			"unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). " +
 			"The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. " +
+			"vuln_db_stale is listed, for instance admins only, one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled while scanning is in use (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. " +
 			"The plain-HTTP warning is the browser's to compute and is not listed.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*WarningsOutput, error) {
@@ -445,6 +469,11 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			return nil, internal("read the certificate state", err)
 		}
 		items = append(items, ingressList...)
+		staleList, err := vulnDBStaleItems(ctx, d)
+		if err != nil {
+			return nil, internal("read the vulnerability DB mirror state", err)
+		}
+		items = append(items, staleList...)
 		return &WarningsOutput{CacheControl: "no-store", Body: WarningsBody{Items: items}}, nil
 	})
 
@@ -732,6 +761,37 @@ func ingressRenderItems(ctx context.Context, d AccountDeps) ([]WarningBody, erro
 	return []WarningBody{{ID: warningIngressRenderFailed, IngressRender: &WarningIngressRenderBody{
 		EnvID: oldest.EnvID, Hostname: oldest.Hostname, Path: oldest.PathPrefix, Code: oldest.Code, More: len(failures) - 1,
 	}}}, nil
+}
+
+// vulnDBStaleItems is the vuln_db_stale warning, for an active instance admin only: it tells of the install's
+// vulnerability DB mirror, which a viewer or an environment's admin has no business with. It is derived on every read
+// from the mirror's state rows and the clock and never stored. A failure to read the rows is logged and lists
+// nothing, so the bell still answers.
+func vulnDBStaleItems(ctx context.Context, d AccountDeps) ([]WarningBody, error) {
+	if d.VulnDBStates == nil || d.Checker == nil {
+		return nil, nil
+	}
+	a, err := d.Checker.Access(ctx, httpx.PrincipalFrom(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if !a.Active || !a.InstanceAdmin {
+		return nil, nil
+	}
+	states, err := d.VulnDBStates(ctx)
+	if err != nil {
+		log := d.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("warnings: read the vulnerability DB mirror state", "err", err)
+		return nil, nil
+	}
+	now := time.Now
+	if d.Now != nil {
+		now = d.Now
+	}
+	return staleItems(states, d.ScanningInUse != nil && d.ScanningInUse(), now()), nil
 }
 
 // timePtr is t in UTC, or nil when t is the zero time.
