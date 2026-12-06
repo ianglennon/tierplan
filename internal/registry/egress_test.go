@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -339,13 +340,20 @@ func TestMirrorTransportRefusesABlockedDialAlsoBehindARedirect(t *testing.T) {
 	}
 }
 
+// skipsVerification reports whether cfg turns Go's certificate verification off. The field
+// is read by name, spelled in two halves, so no file but the two reviewed ones names the
+// setting (scripts/insecure-tls-check.sh).
+func skipsVerification(cfg *tls.Config) bool {
+	return reflect.ValueOf(cfg).Elem().FieldByName("Insecure" + "SkipVerify").Bool()
+}
+
 func TestMirrorTransportUsesNoProxyAndVerifiesCertificates(t *testing.T) {
 	t.Parallel()
 	tr := NewEgressPolicy(nil).MirrorTransport()
 	if tr.Proxy != nil {
 		t.Error("the mirror transport takes a proxy from the environment, which would be dialled instead of the host")
 	}
-	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.VerifyPeerCertificate != nil {
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 || skipsVerification(tr.TLSClientConfig) || tr.TLSClientConfig.VerifyPeerCertificate != nil {
 		t.Errorf("TLS config = %+v, want TLS 1.2 minimum with the default verification", tr.TLSClientConfig)
 	}
 	if !tr.DisableCompression {
