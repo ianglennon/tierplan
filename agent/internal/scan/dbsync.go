@@ -477,20 +477,35 @@ func (s *Service) startDBExec(ctx context.Context, containerID string, args ...s
 // the wrapper's answer short.
 func (s *Service) finishDBExec(ctx context.Context, x *dbExec, limit time.Duration, v any) (exit int, err error) {
 	_ = x.conn.CloseWrite()
+	// The limit runs on the service's clock, so a test fires it without waiting.
+	deadline := s.clk.After(limit)
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	select {
 	case <-x.done:
-	case <-wctx.Done():
+	case <-deadline:
 		_ = x.conn.Close()
 		<-x.done
-		return -1, errors.New("the wrapper did not finish in time")
+		return -1, errWrapperTimeout
 	}
 	exit = s.waitExit(wctx, x.id)
 	if v == nil {
 		return exit, nil
 	}
 	return exit, parseWrapperLine(x.out, v)
+}
+
+// errWrapperTimeout is a wrapper exec that did not finish within its limit.
+var errWrapperTimeout = errors.New("the wrapper did not finish in time")
+
+// killDBContainer kills the scanner container, which stops a db-install that outlived
+// its limit, and removes it, so the next scan or sync makes a fresh one. The caller
+// holds the install slot, so no job runs in the container meanwhile.
+func (s *Service) killDBContainer(ctx context.Context, containerID, execID string) {
+	s.killScanner(ctx, containerID, execID)
+	s.mu.Lock()
+	s.haveContainer = false
+	s.mu.Unlock()
 }
 
 // parseWrapperLine decodes the one JSON line a wrapper subcommand prints. Anything
@@ -678,6 +693,13 @@ func (s *Service) runInstall(ctx context.Context, cid string, offer dbwire.Offer
 		return res, err
 	}
 	exit, perr := s.finishDBExec(ctx, x, dbInstallTimeout, &res)
+	if errors.Is(perr, errWrapperTimeout) {
+		// Closing the exec's connection does not stop the wrapper, which could still
+		// reach its renames once the install slot is released and scans start. Kill
+		// the container and remove it first; RecoverSwap at the next start resolves
+		// a swap that was cut half way.
+		s.killDBContainer(ctx, cid, x.id)
+	}
 	switch {
 	case perr != nil && exit != 0:
 		return dbwire.InstallResult{}, fmt.Errorf("db-install exit code %d: %w", exit, perr)

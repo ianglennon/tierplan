@@ -736,3 +736,60 @@ func TestInstallHoldsAScanThatArrivesDuringTheInstall(t *testing.T) {
 		t.Fatalf("state = %+v, want one install and never beside a scan", got)
 	}
 }
+
+// A db-install that outlives its limit is stopped: the scanner container is killed and
+// removed before the install slot is released, so a scan never runs beside a swap the
+// wrapper could still reach (C-WR-03). The scan that follows gets a fresh container.
+func TestDBInstallTimeoutKillsAndRemovesTheScannerContainerBeforeScansRun(t *testing.T) {
+	blob := newDBBlob(300<<10, 37)
+	r := newServeRig(t, 0, nil)
+	started, hold := make(chan struct{}, 1), make(chan struct{})
+	r.eng.mu.Lock()
+	r.eng.db.installBuiltAt = blob.offer.BuiltAt
+	r.eng.db.installStarted, r.eng.db.installHold = started, hold
+	r.eng.mu.Unlock()
+	t.Cleanup(func() {
+		select {
+		case <-hold:
+		default:
+			close(hold)
+		}
+	})
+
+	c := r.offer(blob.offer)
+	c.have()
+	c.sendBlob(blob.data, 0, 100<<10)
+	c.send(dbwire.End{T: dbwire.TypeEnd, Size: blob.offer.Size})
+	testsupport.Await(t, "the install to start", started)
+	r.clk.awaitHeld(t, dbInstallTimeout, 1)
+	r.eng.mu.Lock()
+	before := slices.Clone(r.eng.events)
+	r.eng.mu.Unlock()
+	if slices.Contains(before, "kill") || slices.Contains(before, "remove") {
+		t.Fatalf("events %v: the container was stopped before the limit passed", before)
+	}
+
+	r.clk.fireFor(dbInstallTimeout)
+	in := c.installed()
+	if in.Error != dbwire.ErrInstallFailed {
+		t.Fatalf("db_installed = %+v, want install_failed", in)
+	}
+	// db_installed is written before the slot is released, so the kill and the
+	// removal are already done.
+	r.eng.mu.Lock()
+	events := slices.Clone(r.eng.events[len(before):])
+	r.eng.mu.Unlock()
+	kill, remove := slices.Index(events, "kill"), slices.Index(events, "remove")
+	if kill < 0 || remove < kill {
+		t.Fatalf("events %v, want the container killed and then removed", events)
+	}
+	c.ended()
+
+	scan := r.open(r.request("job-1", scantest.FixtureRef))
+	scan.accepted(t)
+	testsupport.Await(t, "the scan to start in a fresh container", r.gate.started)
+	r.gate.open()
+	if res := scan.result(t); res.Error != "" {
+		t.Fatalf("scan after the timed-out install: %+v", res)
+	}
+}
