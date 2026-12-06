@@ -36,7 +36,37 @@ const (
 	dbExecTimeout = 2 * time.Minute
 	// dbInstallTimeout bounds db-install: it hashes, unpacks and checks the blob.
 	dbInstallTimeout = 30 * time.Minute
+	// dbCancelWriteTimeout bounds the write of a db_cancel: the server may be gone.
+	dbCancelWriteTimeout = 5 * time.Second
 )
+
+// dbCancelCause is the cause of a sync's context when the agent ends it on purpose
+// (a scan_off or a stop), and the reason the server is told.
+type dbCancelCause struct{ reason string }
+
+func (c *dbCancelCause) Error() string { return "the DB sync was cancelled: " + c.reason }
+
+// cancelReason is the reason the agent cancelled the sync's context with, if it did.
+func cancelReason(ctx context.Context) (string, bool) {
+	var c *dbCancelCause
+	if errors.As(context.Cause(ctx), &c) {
+		return c.reason, true
+	}
+	return "", false
+}
+
+// writeCancel tells the server the agent ended the sync (db_cancel with the reason)
+// and says whether it did: it writes nothing when the context did not end for such
+// a reason. The write is best effort, with a short deadline.
+func writeCancel(ctx context.Context, st net.Conn, w io.Writer) bool {
+	reason, ok := cancelReason(ctx)
+	if !ok {
+		return false
+	}
+	_ = st.SetWriteDeadline(time.Now().Add(dbCancelWriteTimeout))
+	_ = dbwire.WriteFrame(w, dbwire.Cancel{T: dbwire.TypeCancel, Reason: reason})
+	return true
+}
 
 // dbWant is a DB sync's request for the scanner container. The scheduler goroutine
 // is the only caller of ensureContainer, so a sync hands its request to it (D-08).
@@ -97,8 +127,19 @@ func sentenceDetail(s string) string {
 // db_err and makes no Docker call.
 func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 	defer func() { _ = st.Close() }()
-	// Ending ctx ends a read that waits for the server.
-	defer context.AfterFunc(ctx, func() { _ = st.Close() })()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// Ending ctx ends a read that waits for the server. A cancel the agent chose
+	// (scan_off, stop) only ends the read, so the db_cancel can still be written.
+	defer context.AfterFunc(ctx, func() {
+		if _, ours := cancelReason(ctx); ours {
+			_ = st.SetReadDeadline(time.Now())
+			return
+		}
+		_ = st.Close()
+	})()
+	// Closing the service ends a sync as stopped, wherever it waits.
+	defer context.AfterFunc(s.ctx, func() { cancel(&dbCancelCause{reason: dbwire.CancelStopped}) })()
 	w := &chunkedWriter{c: st}
 	refuse := func(code, detail string) {
 		_ = dbwire.WriteFrame(w, dbErr(code, detail))
@@ -122,7 +163,7 @@ func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 		refuse(dbwire.ErrInvalidOffer, "the offer is not valid JSON")
 		return
 	}
-	if code, detail := s.beginDB(offer); code != "" {
+	if code, detail := s.beginDB(offer, cancel); code != "" {
 		refuse(code, detail)
 		return
 	}
@@ -130,6 +171,9 @@ func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 
 	cid, err := s.dbContainer(ctx)
 	if err != nil {
+		if writeCancel(ctx, st, w) {
+			return
+		}
 		s.log.Warn("DB sync: the scanner container is not ready", "error", err)
 		refuse(dbwire.ErrScannerUnavailable, sentenceDetail(err.Error()))
 		return
@@ -137,6 +181,9 @@ func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 
 	status, err := s.runStatus(ctx, cid)
 	if err != nil {
+		if writeCancel(ctx, st, w) {
+			return
+		}
 		s.log.Warn("DB sync: db-status failed", "error", err)
 		refuse(dbwire.ErrScannerUnavailable, sentenceDetail("db-status: "+err.Error()))
 		return
@@ -176,6 +223,7 @@ func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 	}
 	// The swap waits until no scan job runs and holds the queued ones (D-10).
 	if !s.awaitInstall(ctx) {
+		writeCancel(ctx, st, w)
 		return
 	}
 	defer s.endInstall()
@@ -183,12 +231,23 @@ func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 	// kills it), so ask for it again; the part is on the volume either way.
 	cid, err = s.dbContainer(ctx)
 	if err != nil {
+		if writeCancel(ctx, st, w) {
+			return
+		}
 		s.log.Warn("DB sync: the scanner container is not ready for the install", "error", err)
 		refuse(dbwire.ErrScannerUnavailable, sentenceDetail(err.Error()))
 		return
 	}
+	// A scan_off or a stop that came while the install waited: nothing is installed.
+	if ctx.Err() != nil {
+		writeCancel(ctx, st, w)
+		return
+	}
 	res, err := s.runInstall(ctx, cid, offer)
 	if err != nil {
+		if writeCancel(ctx, st, w) {
+			return
+		}
 		s.log.Warn("DB sync: db-install failed", "error", err)
 		_ = dbwire.WriteFrame(w, dbwire.Installed{T: dbwire.TypeInstalled, Error: dbwire.ErrInstallFailed, Detail: sentenceDetail(err.Error())})
 		return
@@ -206,7 +265,7 @@ func (s *Service) ServeDB(ctx context.Context, st net.Conn) {
 
 // beginDB checks an offer and takes the one DB sync slot. It returns the error code
 // and detail of the refusal, or "" with the slot taken. Nothing here calls Docker.
-func (s *Service) beginDB(offer dbwire.Offer) (code, detail string) {
+func (s *Service) beginDB(offer dbwire.Offer, cancel context.CancelCauseFunc) (code, detail string) {
 	if !s.cfg.On {
 		d := "scanning is turned off on this host"
 		if s.cfg.OffReason != "" {
@@ -231,13 +290,19 @@ func (s *Service) beginDB(offer dbwire.Offer) (code, detail string) {
 		return dbwire.ErrBusy, "a DB sync already runs on this agent"
 	}
 	s.dbBusy = true
+	// Off and Stop end the sync through this, under the same lock that gave them
+	// the answer above, so a sync is never left running by one that came between.
+	s.dbCancel = func(reason string) { cancel(&dbCancelCause{reason: reason}) }
 	return "", ""
 }
 
-// endDB gives the DB sync slot back.
+// endDB gives the DB sync slot back and wakes the scheduler, which starts the idle
+// timer of the container if nothing else holds it.
 func (s *Service) endDB() {
 	s.mu.Lock()
 	s.dbBusy = false
+	s.dbCancel = nil
+	s.signalLocked()
 	s.mu.Unlock()
 }
 
@@ -491,6 +556,11 @@ func (s *Service) receiveDB(ctx context.Context, st net.Conn, w io.Writer, cid s
 loop:
 	for {
 		_ = st.SetReadDeadline(time.Now().Add(dbFrameTimeout))
+		// Checked after the deadline is set: a cancel that came before it is seen
+		// here, one that comes later shortens the deadline.
+		if ctx.Err() != nil {
+			break
+		}
 		body, err := dbwire.ReadFrame(st, dbwire.MaxChunkFrameBytes)
 		if err != nil {
 			if errors.Is(err, dbwire.ErrFrameTooLarge) || errors.Is(err, dbwire.ErrEmptyFrame) {
@@ -556,7 +626,10 @@ loop:
 	}
 	if !ended {
 		// The stream was cut or cancelled, or the exec stopped taking input: the
-		// part stays for the next offer.
+		// part stays for the next offer. The exec's input is closed by now.
+		if writeCancel(ctx, st, w) {
+			return false, false
+		}
 		if stdinError != nil {
 			s.log.Warn("DB sync: db-receive stopped taking input", "error", stdinError, "result", res.Error)
 			code, detail := dbwire.ErrInstallFailed, "db-receive stopped taking input"

@@ -127,6 +127,10 @@ type fakeDB struct {
 	// runs, which the gate in the scheduler must never allow (D-10).
 	scansRunning, installsRunning int
 	overlap                       bool
+	// installStarted, when set, gets a value as a db-install starts, which then waits
+	// for installHold to close (or for the container's kill).
+	installStarted chan struct{}
+	installHold    chan struct{}
 }
 
 // saveCall is one ImageSave the fake answered.
@@ -847,6 +851,16 @@ func (f *fakeEngine) dbWrapper(x *execRun) int {
 		return 0
 	case dbwire.CmdInstall:
 		schema, _ := strconv.Atoi(cmdFlag(x.Cmd, "--schema"))
+		f.mu.Lock()
+		started, hold := f.db.installStarted, f.db.installHold
+		f.mu.Unlock()
+		if started != nil {
+			started <- struct{}{}
+			select {
+			case <-hold:
+			case <-x.Killed:
+			}
+		}
 		f.mu.Lock()
 		f.db.installExecs++
 		sum := sha256.Sum256(f.db.parts[digest])

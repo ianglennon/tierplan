@@ -5,6 +5,7 @@ package scan
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/scantest"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -511,5 +513,226 @@ func TestInstallWaitsForTheRunningJobAndRunsBeforeTheNext(t *testing.T) {
 	}
 	if got := r.eng.dbState(); got.installExecs != 1 || got.schema != 2 || got.overlap {
 		t.Fatalf("state = %+v, want the install to have run once and never beside a scan", got)
+	}
+}
+
+// cancelFrame reads the agent's next frame, which must be a db_cancel.
+func (c *dbClient) cancelFrame() dbwire.Cancel {
+	c.t.Helper()
+	f := c.next("a db_cancel")
+	if f.typ != dbwire.TypeCancel {
+		c.t.Fatalf("frame = %s, want db_cancel", f.raw)
+	}
+	var cn dbwire.Cancel
+	if err := json.Unmarshal(f.raw, &cn); err != nil {
+		c.t.Fatalf("decode db_cancel: %v", err)
+	}
+	return cn
+}
+
+func (s *Service) dbIsBusy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dbBusy
+}
+
+func TestDBSyncKeepsTheContainerFromTheIdleStop(t *testing.T) {
+	blob := newDBBlob(300<<10, 31)
+	r := dbRig(t, blob)
+	r.leaveScanner(t)
+	r.clk.awaitHeld(t, IdleTimeout, 1)
+
+	// The sync is in its receive phase: the container is in use.
+	c := r.offer(blob.offer)
+	c.have()
+	if r.svc.idleNow() {
+		t.Fatal("idleNow = true while a DB sync receives, want false")
+	}
+	r.clk.fireFor(IdleTimeout)
+	r.svc.idleStop()
+	if n, _ := r.eng.state(); n != 1 {
+		t.Fatalf("containers = %d after the idle timer fired during a sync, want the scanner's 1", n)
+	}
+
+	// The sync ends, and the next idle timeout removes the container.
+	c.sendBlob(blob.data, 0, 100<<10)
+	c.send(dbwire.End{T: dbwire.TypeEnd, Size: blob.offer.Size})
+	if in := c.installed(); in.Error != "" {
+		t.Fatalf("db_installed = %+v, want the sync to finish", in)
+	}
+	c.ended()
+	r.clk.awaitHeld(t, IdleTimeout, 1)
+	r.clk.fireFor(IdleTimeout)
+	r.eng.awaitRemoved(t)
+	if n, vol := r.eng.state(); n != 0 || !vol {
+		t.Errorf("after the idle stop the host holds %d containers and volume=%v, want none and true", n, vol)
+	}
+}
+
+func TestDBSyncStartsTheContainerLazily(t *testing.T) {
+	blob := newDBBlob(300<<10, 32)
+	r := dbRig(t, blob)
+	if n, _ := r.eng.state(); n != 0 {
+		t.Fatalf("containers before the offer = %d, want none", n)
+	}
+
+	c := r.offer(blob.offer)
+	c.have()
+	c.sendBlob(blob.data, 0, 100<<10)
+	c.send(dbwire.End{T: dbwire.TypeEnd, Size: blob.offer.Size})
+	if in := c.installed(); in.Error != "" {
+		t.Fatalf("db_installed = %+v, want the sync to finish", in)
+	}
+	c.ended()
+	if n := r.eng.createCount(); n != 1 {
+		t.Fatalf("containers created = %d, want 1: the sync starts the scanner like a job", n)
+	}
+
+	// The idle timeout applies once the sync is over.
+	r.clk.awaitHeld(t, IdleTimeout, 1)
+	r.clk.fireFor(IdleTimeout)
+	r.eng.awaitRemoved(t)
+}
+
+func TestDBSyncEndsOnScanOff(t *testing.T) {
+	blob := newDBBlob(600<<10, 33)
+	r := dbRig(t, blob)
+	c := r.offer(blob.offer)
+	c.have()
+	c.sendBlob(blob.data[:200<<10], 0, 100<<10)
+
+	if res := r.offResult(t, "off-1"); res.Error != "" || !res.Removed {
+		t.Fatalf("scan_off_result = %+v, want the container and volume removed", res)
+	}
+	// db-receive's stdin was closed (or the frame would wait out the exec).
+	if cn := c.cancelFrame(); cn.Reason != dbwire.CancelScanOff {
+		t.Fatalf("db_cancel = %+v, want reason scan_off", cn)
+	}
+	c.ended()
+	if got := r.eng.dbState(); got.installExecs != 0 {
+		t.Fatalf("%d installs ran after a scan_off, want none", got.installExecs)
+	}
+	if n, vol := r.eng.state(); n != 0 || vol {
+		t.Errorf("after the scan_off the host holds %d containers and volume=%v, want neither", n, vol)
+	}
+	if r.svc.dbIsBusy() {
+		t.Error("dbBusy is still set after the sync ended")
+	}
+}
+
+func TestDBSyncEndsOnStopAndTheNextOfferIsServed(t *testing.T) {
+	blob := newDBBlob(600<<10, 34)
+	r := dbRig(t, blob)
+	c := r.offer(blob.offer)
+	c.have()
+	c.sendBlob(blob.data[:200<<10], 0, 100<<10)
+
+	ctx, cancel := context.WithTimeout(t.Context(), testsupport.Deadline)
+	defer cancel()
+	r.svc.Stop(ctx)
+	if cn := c.cancelFrame(); cn.Reason != dbwire.CancelStopped {
+		t.Fatalf("db_cancel = %+v, want reason stopped", cn)
+	}
+	c.ended()
+	if got := r.eng.dbState(); got.installExecs != 0 {
+		t.Fatalf("%d installs ran after a stop, want none", got.installExecs)
+	}
+	if r.svc.dbIsBusy() {
+		t.Fatal("dbBusy is still set after the sync ended")
+	}
+
+	// An uninstall that failed after the stop resumes the agent: a new offer is served.
+	r.svc.Resume()
+	again := r.offer(blob.offer)
+	if h := again.have(); h.Partial == nil || h.Partial.Offset != 200<<10 {
+		t.Fatalf("db_have partial = %+v, want the 200 KiB that arrived before the stop", h.Partial)
+	}
+	_ = again.conn.Close()
+	testsupport.Await(t, "ServeDB to return", again.served)
+}
+
+func TestDBSyncEndsOnStopWhileTheInstallWaits(t *testing.T) {
+	blob := newDBBlob(300<<10, 35)
+	r := newServeRig(t, 1, nil)
+	r.eng.mu.Lock()
+	r.eng.db.installBuiltAt = blob.offer.BuiltAt
+	r.eng.mu.Unlock()
+	pending := make(chan struct{}, 1)
+	r.svc.onInstallWait = func() { pending <- struct{}{} }
+
+	running := r.open(r.request("job-1", scantest.FixtureRef))
+	testsupport.Await(t, "the scan to start", r.gate.started)
+	c := r.offer(blob.offer)
+	c.have()
+	c.sendBlob(blob.data, 0, 100<<10)
+	c.send(dbwire.End{T: dbwire.TypeEnd, Size: blob.offer.Size})
+	testsupport.Await(t, "the install request", pending)
+
+	ctx, cancel := context.WithTimeout(t.Context(), testsupport.Deadline)
+	defer cancel()
+	r.svc.Stop(ctx)
+	if cn := c.cancelFrame(); cn.Reason != dbwire.CancelStopped {
+		t.Fatalf("db_cancel = %+v, want reason stopped", cn)
+	}
+	c.ended()
+	if res := running.result(t); res.Error != scanwire.ErrStopped {
+		t.Errorf("the running scan's result = %+v, want stopped", res)
+	}
+	if got := r.eng.dbState(); got.installExecs != 0 || got.overlap {
+		t.Fatalf("state = %+v, want no install", got)
+	}
+	r.svc.mu.Lock()
+	granted, want := r.svc.installing, r.svc.installWant
+	r.svc.mu.Unlock()
+	if granted || want != nil {
+		t.Errorf("installing = %v and installWant = %v after the sync ended, want neither", granted, want != nil)
+	}
+}
+
+// A scan that arrives while an install runs waits for it (31-12: the wrapper repairs
+// a cut swap at a scan's start, which would undo the install's first rename).
+func TestInstallHoldsAScanThatArrivesDuringTheInstall(t *testing.T) {
+	blob := newDBBlob(300<<10, 36)
+	r := newServeRig(t, 0, nil)
+	started, hold := make(chan struct{}, 1), make(chan struct{})
+	r.eng.mu.Lock()
+	r.eng.db.installBuiltAt = blob.offer.BuiltAt
+	r.eng.db.installStarted, r.eng.db.installHold = started, hold
+	r.eng.mu.Unlock()
+	held := make(chan struct{}, 64)
+	r.svc.onInstallHold = func() { held <- struct{}{} }
+	t.Cleanup(func() {
+		select {
+		case <-hold:
+		default:
+			close(hold)
+		}
+	})
+
+	c := r.offer(blob.offer)
+	c.have()
+	c.sendBlob(blob.data, 0, 100<<10)
+	c.send(dbwire.End{T: dbwire.TypeEnd, Size: blob.offer.Size})
+	testsupport.Await(t, "the install to start", started)
+
+	scan := r.open(r.request("job-1", scantest.FixtureRef))
+	scan.accepted(t)
+	testsupport.Await(t, "the scheduler to hold the scan back for the install", held)
+	select {
+	case n := <-r.gate.started:
+		t.Fatalf("scan %d started while the install runs", n)
+	default:
+	}
+
+	close(hold)
+	if in := c.installed(); in.Error != "" {
+		t.Fatalf("db_installed = %+v, want the install to succeed", in)
+	}
+	c.ended()
+	if got := scan.reportDBBuild(t); !got.Equal(dbBuiltAt) {
+		t.Fatalf("the scan read the DB built %s, want the one just installed", got)
+	}
+	if got := r.eng.dbState(); got.overlap || got.installExecs != 1 {
+		t.Fatalf("state = %+v, want one install and never beside a scan", got)
 	}
 }

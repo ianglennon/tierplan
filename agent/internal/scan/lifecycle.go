@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -161,6 +162,10 @@ func (s *Service) Off(ctx context.Context) scanwire.ScanOffResult {
 	s.mu.Lock()
 	s.off = true
 	dones := s.endJobsLocked(offDetail)
+	// A DB sync ends before the volume goes: no install after a scan_off (D-07).
+	if s.dbCancel != nil {
+		s.dbCancel(dbwire.CancelScanOff)
+	}
 	s.mu.Unlock()
 
 	// Holding the slot keeps the scheduler from making a container while the
@@ -198,6 +203,9 @@ func (s *Service) Stop(ctx context.Context) {
 	s.mu.Lock()
 	s.stopping = true
 	dones := s.endJobsLocked(stopDetail)
+	if s.dbCancel != nil {
+		s.dbCancel(dbwire.CancelStopped)
+	}
 	s.mu.Unlock()
 
 	if !s.acquireLife(ctx) {
@@ -224,11 +232,12 @@ func (s *Service) Resume() {
 	s.refreshAsync()
 }
 
-// idleNow says whether the container exists and nothing runs or waits.
+// idleNow says whether the container exists and nothing runs or waits. A DB sync
+// counts as work: the container must not be removed in the middle of a transfer.
 func (s *Service) idleNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.haveContainer && len(s.q.running) == 0 && len(s.q.waiting) == 0 && !s.closed && !s.stopping
+	return s.haveContainer && len(s.q.running) == 0 && len(s.q.waiting) == 0 && !s.dbBusy && !s.closed && !s.stopping
 }
 
 // idleStop removes the container after IdleTimeout without a job (D-02). The
