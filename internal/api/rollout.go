@@ -37,10 +37,11 @@ func registerServiceRollout(r *httpx.Router, d ServicesDeps) {
 	httpx.Register(r, huma.Operation{
 		OperationID: "getServiceRollout", Method: http.MethodGet, Path: "/api/env/{envId}/services/{serviceId}/rollout",
 		Summary: "How far a service's rolling update has got",
-		Description: "The state of the service's last update or rollback as the swarm reports it, and how many of the tasks it wants running are running on the service's current task template (a task's spec equals the template but for its runtime): updated of total. " +
+		Description: "The state of the service's last update or rollback as the swarm reports it, and how many of the tasks it wants running are running on the service's current task template: updated of total. " +
+			"A task counts when its spec equals the template but for its runtime, and also when it differs only in its placement and the swarm keeps it (it wants the task running and the task's node still meets the template's placement constraints), because a swarm does not replace such a task. " +
 			"A service with no UpdateStatus, which is also a service that was only scaled, answers state none. latestTaskError is the error of the newest failed or rejected task. " +
 			"Docker's message and task error text are cleaned of control characters and invalid UTF-8 on the server and are to be shown as plain text. " +
-			"One inspect and one task list read live from a manager; nothing is written. " +
+			"One inspect and one task list read live from a manager, and a node list as well when some task differs from the template in its placement alone, as a service keeps long after a placement-only change; nothing is written. " +
 			"404 service_not_found when the swarm has no such service; 409 not_a_swarm for a standalone host; 503 no_manager_connected when no manager is connected. " +
 			"Needs services.read (Viewer) on the environment.",
 		Tags: []string{"environments"},
