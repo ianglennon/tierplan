@@ -264,6 +264,9 @@ func (s *Service) schedule() {
 			idle = nil
 			s.idleStop()
 		}
+		// A DB sync waiting for the container is served first: it needs the same
+		// container a job does, and only this goroutine makes it.
+		s.serveDBWant()
 		dispatched := false
 		for s.dispatchOne() {
 			dispatched = true

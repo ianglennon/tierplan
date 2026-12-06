@@ -75,7 +75,7 @@ type Service struct {
 	wake chan struct{}
 
 	// mu guards q, closed, host, apiVersion, hostSet, containerID, haveContainer,
-	// contEff, discarded, killing, onKillWait, off, stopping and facts.
+	// contEff, discarded, killing, onKillWait, off, stopping, facts, dbBusy and dbWant.
 	mu     sync.Mutex
 	q      queue
 	closed bool
@@ -108,6 +108,11 @@ type Service struct {
 	// Refresh calls from probing at once.
 	facts   factsCache
 	probeMu sync.Mutex
+	// dbBusy says a DB sync runs: there is one at a time. dbWant is that sync's
+	// request for the scanner container, which the scheduler goroutine serves, as it
+	// is the only caller of ensureContainer (dbsync.go).
+	dbBusy bool
+	dbWant *dbWant
 	// life serialises the changes to the container and the volume (ensure, idle
 	// stop, off, stop): a channel with one slot, so a waiter can give up.
 	life chan struct{}

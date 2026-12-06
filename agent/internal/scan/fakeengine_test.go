@@ -7,19 +7,24 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
+	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/scantest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
@@ -99,6 +104,24 @@ type fakeEngine struct {
 	// calls records the name of each method called, in order (not every method:
 	// the ones that consult errs).
 	calls []string
+	// db is the vulnerability DB on the scanner volume, as the wrapper's three DB
+	// subcommands see it.
+	db fakeDB
+}
+
+// fakeDB is the DB side of the scanner volume: the .part files by digest, the
+// installed DB and the space left, and a count of each wrapper subcommand run.
+type fakeDB struct {
+	parts map[string][]byte
+	// schema and builtAt are the installed DB; a zero builtAt means none.
+	schema  int
+	builtAt time.Time
+	// unpacked and free are what db-status reports.
+	unpacked, free int64
+	// installBuiltAt is the build time a db-install of a matching blob installs.
+	installBuiltAt time.Time
+	// statusExecs, receiveExecs and installExecs count the subcommands started.
+	statusExecs, receiveExecs, installExecs int
 }
 
 // saveCall is one ImageSave the fake answered.
@@ -141,6 +164,7 @@ func newFakeEngine() *fakeEngine {
 		saves:       map[string][]byte{},
 		volumeFiles: map[string]map[string][]byte{},
 		removed:     make(chan string, 64),
+		db:          fakeDB{parts: map[string][]byte{}, free: 1 << 40},
 	}
 }
 
@@ -687,6 +711,9 @@ func (c *countReader) Read(p []byte) (int, error) {
 // scanner. A "stats" command prints the oom_kill count; a "scan" prints the start
 // line, runs scantest.Run over stdin, and prints a trailer.
 func (f *fakeEngine) wrapper(x *execRun) int {
+	if len(x.Cmd) > 1 && strings.HasPrefix(x.Cmd[1], "db-") {
+		return f.dbWrapper(x)
+	}
 	if len(x.Cmd) > 1 && x.Cmd[1] == "stats" {
 		f.mu.Lock()
 		n := f.oomKill
@@ -716,4 +743,102 @@ func writeLine(w io.Writer, prefix string, v any) {
 		panic(err)
 	}
 	_, _ = w.Write(append([]byte(prefix), append(b, '\n')...))
+}
+
+// cmdFlag returns the value after name in a wrapper command line.
+func cmdFlag(cmd []string, name string) string {
+	i := slices.Index(cmd, name)
+	if i < 0 || i+1 >= len(cmd) {
+		return ""
+	}
+	return cmd[i+1]
+}
+
+// dbWrapper is the far side of the wrapper's three DB subcommands over f.db: it
+// prints the one JSON line each prints.
+func (f *fakeEngine) dbWrapper(x *execRun) int {
+	digest := cmdFlag(x.Cmd, "--digest")
+	switch x.Cmd[1] {
+	case dbwire.CmdStatus:
+		f.mu.Lock()
+		f.db.statusExecs++
+		st := dbwire.Status{V: dbwire.WrapperVersion, DB: dbwire.DBAbsent, UnpackedBytes: f.db.unpacked, FreeBytes: f.db.free}
+		if !f.db.builtAt.IsZero() {
+			t := f.db.builtAt
+			st.DB, st.Schema, st.BuiltAt = dbwire.DBPresent, f.db.schema, &t
+		}
+		for d, b := range f.db.parts {
+			st.Parts = append(st.Parts, dbwire.Part{Digest: d, Size: int64(len(b))})
+		}
+		f.mu.Unlock()
+		_ = json.NewEncoder(x.Stdout).Encode(st)
+		return 0
+	case dbwire.CmdReceive:
+		offset, _ := strconv.ParseInt(cmdFlag(x.Cmd, "--offset"), 10, 64)
+		f.mu.Lock()
+		f.db.receiveExecs++
+		part := f.db.parts[digest]
+		if offset > int64(len(part)) {
+			f.mu.Unlock()
+			_ = json.NewEncoder(x.Stdout).Encode(dbwire.ReceiveResult{V: dbwire.WrapperVersion, Error: dbwire.ErrInvalidOffer, Detail: "offset past the part"})
+			return 1
+		}
+		f.db.parts[digest] = slices.Clone(part[:offset])
+		f.mu.Unlock()
+		buf := make([]byte, 64<<10)
+		for {
+			n, err := x.Stdin.Read(buf)
+			if n > 0 {
+				f.mu.Lock()
+				f.db.parts[digest] = append(f.db.parts[digest], buf[:n]...)
+				f.mu.Unlock()
+			}
+			if err != nil {
+				break
+			}
+		}
+		f.mu.Lock()
+		size := int64(len(f.db.parts[digest]))
+		f.mu.Unlock()
+		_ = json.NewEncoder(x.Stdout).Encode(dbwire.ReceiveResult{V: dbwire.WrapperVersion, Size: size})
+		return 0
+	case dbwire.CmdInstall:
+		schema, _ := strconv.Atoi(cmdFlag(x.Cmd, "--schema"))
+		f.mu.Lock()
+		f.db.installExecs++
+		sum := sha256.Sum256(f.db.parts[digest])
+		res := dbwire.InstallResult{V: dbwire.WrapperVersion}
+		if "sha256:"+hex.EncodeToString(sum[:]) != digest {
+			res.Error, res.Detail = dbwire.ErrDigestMismatch, "the part is not the offered blob"
+		} else {
+			t := f.db.installBuiltAt
+			f.db.schema, f.db.builtAt = schema, t
+			res.Schema, res.BuiltAt = schema, &t
+		}
+		delete(f.db.parts, digest)
+		f.mu.Unlock()
+		_ = json.NewEncoder(x.Stdout).Encode(res)
+		return 0
+	}
+	return 2
+}
+
+// dbState is a copy of what the fake DB volume holds and how many of each
+// subcommand ran.
+type dbState struct {
+	parts                                   map[string][]byte
+	schema                                  int
+	builtAt                                 time.Time
+	statusExecs, receiveExecs, installExecs int
+}
+
+func (f *fakeEngine) dbState() dbState {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	parts := map[string][]byte{}
+	for d, b := range f.db.parts {
+		parts[d] = slices.Clone(b)
+	}
+	return dbState{parts: parts, schema: f.db.schema, builtAt: f.db.builtAt,
+		statusExecs: f.db.statusExecs, receiveExecs: f.db.receiveExecs, installExecs: f.db.installExecs}
 }
