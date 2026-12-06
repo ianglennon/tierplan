@@ -243,9 +243,9 @@ func TestDBInstallRefusalsLeaveTheInstalledDBAlone(t *testing.T) {
 	cutAt := int(good.Size / 2)
 
 	type row struct {
-		name  string
-		blob  dbwiretest.Blob
-		code  string
+		name string
+		blob dbwiretest.Blob
+		code string
 	}
 	rows := []row{
 		{name: "a flipped byte", blob: dbwiretest.Blob{Bytes: flippedBytes, Digest: good.Digest, Size: good.Size}, code: dbwire.ErrDigestMismatch},
