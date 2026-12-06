@@ -10,12 +10,21 @@
 // exits 0 only when Trivy produced a report. The container's own command is
 // idle, a PID 1 that sweeps the job scratch no running scan holds and reaps
 // children. sweep does that sweep once, selfcheck prints the sandbox as seen
-// from inside and stats the cgroup's OOM count and memory. Any other subcommand, or a missing one, prints the usage
-// to stderr and exits 2.
+// from inside and stats the cgroup's OOM count and memory.
+//
+// The agent installs the vulnerability DB with three more, each printing one JSON
+// line (a dbwire.Status, ReceiveResult or InstallResult) and exiting 0 when it did:
+//
+//	tierplan-scanner db-status
+//	tierplan-scanner db-receive --digest sha256:HEX --offset N --size N   (blob on stdin)
+//	tierplan-scanner db-install --digest sha256:HEX --size N --schema N
+//
+// Any other subcommand, or a missing one, prints the usage to stderr and exits 2.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -24,10 +33,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/scanner/internal/wrap"
 )
 
-const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]\n       tierplan-scanner idle | sweep | selfcheck | stats"
+const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]\n       tierplan-scanner idle | sweep | selfcheck | stats\n       tierplan-scanner db-status | db-receive --digest D --offset N --size N | db-install --digest D --size N --schema N"
+
+// maxDBSchema is the largest --schema db-install accepts; Trivy's is 2.
+const maxDBSchema = 1000
 
 const (
 	defaultBudget   = 10 * time.Minute
@@ -44,19 +57,30 @@ func main() {
 
 // run dispatches the subcommand and returns the process exit status.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runEnv(ctx, wrap.ProductionEnv(), args, stdin, stdout, stderr)
+}
+
+// runEnv is run on the volume and seams env describes.
+func runEnv(ctx context.Context, env wrap.Env, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	switch args[0] {
 	case "scan":
-		return runScan(ctx, args[1:], stdin, stdout, stderr)
+		return runScan(ctx, env, args[1:], stdin, stdout, stderr)
+	case dbwire.CmdStatus:
+		return runDBStatus(env, args[1:], stdout, stderr)
+	case dbwire.CmdReceive:
+		return runDBReceive(env, args[1:], stdin, stdout, stderr)
+	case dbwire.CmdInstall:
+		return runDBInstall(env, args[1:], stdout, stderr)
 	case "idle", "sweep", "selfcheck", "stats":
 		if len(args) != 1 {
 			fmt.Fprintln(stderr, usage)
 			return 2
 		}
-		return runPlain(ctx, args[0], wrap.ProductionEnv(), stdout, stderr)
+		return runPlain(ctx, args[0], env, stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -84,7 +108,7 @@ func runPlain(ctx context.Context, name string, env wrap.Env, stdout, stderr io.
 }
 
 // runScan parses the scan flags and runs the scan.
-func runScan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func runScan(ctx context.Context, env wrap.Env, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var opts wrap.Options
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -101,5 +125,72 @@ func runScan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	return wrap.Scan(ctx, opts, wrap.ProductionEnv(), stdin, stdout, stderr)
+	return wrap.Scan(ctx, opts, env, stdin, stdout, stderr)
+}
+
+// printResult writes v as one JSON line.
+func printResult(stdout io.Writer, v any) error {
+	return json.NewEncoder(stdout).Encode(v)
+}
+
+// runDBStatus prints the dbwire.Status of the volume.
+func runDBStatus(env wrap.Env, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	st, err := wrap.DBStatus(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "tierplan-scanner %s: %v\n", dbwire.CmdStatus, err)
+		return 1
+	}
+	return finish(dbwire.CmdStatus, stdout, stderr, st)
+}
+
+// finish prints a result and returns the exit status.
+func finish(name string, stdout, stderr io.Writer, v any) int {
+	if err := printResult(stdout, v); err != nil {
+		fmt.Fprintf(stderr, "tierplan-scanner %s: %v\n", name, err)
+		return 1
+	}
+	return 0
+}
+
+// runDBReceive parses db-receive's flags and appends stdin to the part.
+func runDBReceive(env wrap.Env, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	var digest string
+	var offset, size int64 = -1, 0
+	fs := flag.NewFlagSet(dbwire.CmdReceive, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&digest, "digest", "", "the blob's digest, sha256:<64 hex>")
+	fs.Int64Var(&offset, "offset", -1, "where in the part the stream starts")
+	fs.Int64Var(&size, "size", 0, "the blob's size in bytes")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !dbwire.ValidDigest(digest) || offset < 0 || size <= 0 || offset > size || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	return finish(dbwire.CmdReceive, stdout, stderr, wrap.DBReceive(env, digest, offset, size, stdin))
+}
+
+// runDBInstall parses db-install's flags and installs the part.
+func runDBInstall(env wrap.Env, args []string, stdout, stderr io.Writer) int {
+	var digest string
+	var size int64
+	var schema int
+	fs := flag.NewFlagSet(dbwire.CmdInstall, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&digest, "digest", "", "the blob's digest, sha256:<64 hex>")
+	fs.Int64Var(&size, "size", 0, "the blob's size in bytes")
+	fs.IntVar(&schema, "schema", 0, "the DB schema version the scanner reads")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !dbwire.ValidDigest(digest) || size <= 0 || schema <= 0 || schema > maxDBSchema || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	return finish(dbwire.CmdInstall, stdout, stderr, wrap.DBInstall(env, digest, size, schema))
 }

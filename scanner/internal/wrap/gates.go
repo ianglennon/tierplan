@@ -97,6 +97,20 @@ type dbInfo struct {
 // (D-09). A DB that is absent, empty or unparseable is db_missing; one of another
 // schema than the scanner reads is db_schema, and then still reports what it found.
 func checkDB(root string, schema int) (dbInfo, *gateError) {
+	info, gerr := readDBInfo(root)
+	if gerr != nil {
+		return dbInfo{}, gerr
+	}
+	if info.schema != schema {
+		return info, &gateError{scanwire.ErrDBSchema, fmt.Sprintf("the vulnerability DB has schema %d, the scanner reads %d", info.schema, schema)}
+	}
+	return info, nil
+}
+
+// readDBInfo reads what the DB on the volume says about itself, with no opinion on
+// which schema the reader needs. A DB that is absent, empty or unparseable is
+// db_missing.
+func readDBInfo(root string) (dbInfo, *gateError) {
 	dir := filepath.Join(root, dbDir)
 	f, err := os.Open(filepath.Join(dir, "metadata.json")) //nolint:gosec // G304: a fixed name under the volume's DB directory
 	if err != nil {
@@ -118,11 +132,7 @@ func checkDB(root string, schema int) (dbInfo, *gateError) {
 	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		return dbInfo{}, &gateError{scanwire.ErrDBMissing, "the vulnerability DB file is missing or empty"}
 	}
-	info := dbInfo{schema: meta.Version, updatedAt: meta.UpdatedAt}
-	if meta.Version != schema {
-		return info, &gateError{scanwire.ErrDBSchema, fmt.Sprintf("the vulnerability DB has schema %d, the scanner reads %d", meta.Version, schema)}
-	}
-	return info, nil
+	return dbInfo{schema: meta.Version, updatedAt: meta.UpdatedAt}, nil
 }
 
 // capCache removes Trivy's scan cache when it has grown past CacheCap and says

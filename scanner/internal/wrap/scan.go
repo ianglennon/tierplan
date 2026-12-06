@@ -84,6 +84,9 @@ type Env struct {
 	// CreateProbe tries to create a file in a directory; selfcheck calls it
 	// on RootFS and treats EROFS as a read-only root. Nil means a real create.
 	CreateProbe func(dir string) error
+	// Rename is the rename db-install swaps the DB in with; nil means os.Rename.
+	// A test fails one rename to see the swap put the old DB back.
+	Rename func(oldPath, newPath string) error
 }
 
 // ProductionEnv is the Env of the scanner image.
