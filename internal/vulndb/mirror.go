@@ -222,7 +222,10 @@ func (m *Mirror) run(c *call, schema int) {
 }
 
 // refresh walks the upstreams in order, moving on after any error that is the registry's or the network's
-// (D-14). A blob that fails verification is the artifact's fault, so it is recorded and the walk stops.
+// (D-14). A blob that fails verification is the artifact's fault, so it is recorded and the walk stops. The one
+// exception is a layer older than the DB in use from a fallback upstream (a pull-through cache that lags a
+// build): that is "not newer", never a failure (31-02 condition), so a check is recorded and the walk goes on.
+// The same layer from the first upstream or the admin's override stays older_build.
 func (m *Mirror) refresh(ctx context.Context, schema int) (Outcome, error) {
 	if err := m.Store.Ensure(ctx, schema); err != nil {
 		return Outcome{}, err
@@ -236,19 +239,33 @@ func (m *Mirror) refresh(ctx context.Context, schema int) (Outcome, error) {
 		return Outcome{}, err
 	}
 	var tried []string
-	for _, repo := range repos {
-		out, soft, err := m.attempt(ctx, schema, repo, row)
+	// stale is the first fallback that served a layer no newer than the DB in use. It is not a failure of the
+	// registry: the walk goes on, since a later upstream may hold a newer build, and when none does the refresh
+	// ends as unchanged, with the check already recorded.
+	var stale *Outcome
+	for i, repo := range repos {
+		// An upstream after the first is a fallback. The admin's override is a list of one, so it never is.
+		out, step, err := m.attempt(ctx, schema, repo, row, i > 0)
 		if err != nil {
 			return Outcome{}, err
 		}
-		if !soft {
+		switch step {
+		case stepDone:
 			return out, nil
+		case stepStale:
+			if stale == nil {
+				stale = &out
+			}
+		default:
+			tried = append(tried, out.Detail)
 		}
-		tried = append(tried, out.Detail)
 		if ctx.Err() != nil {
 			tried = append(tried, "the refresh was stopped: "+ctx.Err().Error())
 			break
 		}
+	}
+	if stale != nil {
+		return *stale, nil
 	}
 	ref := row.UpstreamRef
 	if ref == "" {
@@ -289,20 +306,43 @@ func (m *Mirror) failure(ctx context.Context, schema int, row State, ref, code, 
 	return Outcome{State: OutcomeFailed, Ref: ref, Digest: row.Digest, BuiltAt: row.BuiltAt, Code: code, Detail: detail}, nil
 }
 
+// step is what attempt decided about one upstream.
+type step int
+
+const (
+	// stepDone ends the walk: the Outcome is the refresh's.
+	stepDone step = iota
+	// stepNext means the upstream could not be read: nothing is recorded and the next one is tried.
+	stepNext
+	// stepStale means the upstream served a layer no newer than the DB in use. The check is recorded, and the
+	// next upstream is still tried.
+	stepStale
+)
+
 // soft is the Outcome of an upstream that did not answer: nothing is recorded, and the next upstream is tried.
-func soft(full string, err error) (Outcome, bool, error) {
-	return Outcome{State: OutcomeFailed, Ref: full, Code: dbwire.ErrFetchFailed, Detail: fmt.Sprintf("%s: %v", full, err)}, true, nil
+func soft(full string, err error) (Outcome, step, error) {
+	return Outcome{State: OutcomeFailed, Ref: full, Code: dbwire.ErrFetchFailed, Detail: fmt.Sprintf("%s: %v", full, err)}, stepNext, nil
 }
 
 // recorded writes a failure and ends the walk.
-func (m *Mirror) recorded(ctx context.Context, schema int, row State, ref, code, detail string) (Outcome, bool, error) {
+func (m *Mirror) recorded(ctx context.Context, schema int, row State, ref, code, detail string) (Outcome, step, error) {
 	out, err := m.failure(ctx, schema, row, ref, code, detail)
-	return out, false, err
+	return out, stepDone, err
 }
 
-// attempt reads one upstream: HEAD, manifest, blob. The bool is true when the upstream could not be read and
-// the next one should be tried; the Outcome then holds only the detail line.
-func (m *Mirror) attempt(ctx context.Context, schema int, repo string, row State) (Outcome, bool, error) {
+// notNewer records a check against ref and answers for a layer that is no newer than the DB in use, from the
+// fallback upstream that served it: no failure, no promotion, and the walk goes on.
+func (m *Mirror) notNewer(ctx context.Context, schema int, row State, ref, manifest, detail string) (Outcome, step, error) {
+	if err := m.Store.RecordCheck(ctx, schema, ref, manifest, m.now()); err != nil {
+		return Outcome{}, stepDone, err
+	}
+	m.log().Info("vulndb: a fallback upstream serves a layer no newer than the DB in use", "schema", schema, "ref", ref, "detail", detail)
+	return Outcome{State: OutcomeUnchanged, Ref: ref, Digest: row.Digest, BuiltAt: row.BuiltAt}, stepStale, nil
+}
+
+// attempt reads one upstream: HEAD, manifest, blob. fallback is true for every upstream after the first of the
+// default list. The step says whether the walk ends; for stepNext the Outcome holds only the detail line.
+func (m *Mirror) attempt(ctx context.Context, schema int, repo string, row State, fallback bool) (Outcome, step, error) {
 	tag := strconv.Itoa(schema)
 	full := repo + ":" + tag
 	named, err := reference.ParseNormalizedNamed(repo)
@@ -321,9 +361,9 @@ func (m *Mirror) attempt(ctx context.Context, schema int, repo string, row State
 	now := m.now()
 	if row.Digest != "" && row.ManifestDigest == head && row.UpstreamRef == full {
 		if err := m.Store.RecordCheck(ctx, schema, full, head, now); err != nil {
-			return Outcome{}, false, err
+			return Outcome{}, stepDone, err
 		}
-		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, false, nil
+		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, stepDone, nil
 	}
 	manifest, layers, err := cli.ArtifactLayers(ctx, path, tag)
 	if err != nil {
@@ -339,15 +379,15 @@ func (m *Mirror) attempt(ctx context.Context, schema int, repo string, row State
 	}
 	if layer.Digest == row.Digest {
 		if err := m.Store.RecordCheck(ctx, schema, full, manifest, now); err != nil {
-			return Outcome{}, false, err
+			return Outcome{}, stepDone, err
 		}
-		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, false, nil
+		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, stepDone, nil
 	}
-	return m.download(ctx, schema, cli, path, full, manifest, layer, row)
+	return m.download(ctx, schema, cli, path, full, manifest, layer, row, fallback)
 }
 
 // download streams the layer through the .part file and the verifier in one pass, then promotes it.
-func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client, path, full, manifest string, layer registry.Layer, row State) (Outcome, bool, error) {
+func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client, path, full, manifest string, layer registry.Layer, row State, fallback bool) (Outcome, step, error) {
 	st := m.store()
 	if err := st.Preflight(schema, layer.Size, m.Free); err != nil {
 		var ve *dbwire.VerifyError
@@ -382,14 +422,17 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 	}
 	now := m.now()
 	switch v, ve := checkPromotion(row, res, now); {
+	case ve != nil && ve.Code == dbwire.ErrOlderBuild && fallback:
+		// A pull-through cache can lag a build behind. That is not the registry's fault (31-02, D-14).
+		return m.notNewer(ctx, schema, row, full, manifest, ve.Detail)
 	case ve != nil:
 		return m.recorded(ctx, schema, row, full, ve.Code, fmt.Sprintf("%s: %s", full, ve.Detail))
 	case v == verdictNoop:
 		// The same build under another layer digest: nothing to promote, and the part is aborted on return.
 		if err := m.Store.RecordCheck(ctx, schema, full, manifest, now); err != nil {
-			return Outcome{}, false, err
+			return Outcome{}, stepDone, err
 		}
-		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, false, nil
+		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, stepDone, nil
 	}
 	if m.Signature != nil {
 		if err := m.Signature(ctx, full, manifest); err != nil {
@@ -404,7 +447,7 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 		BuiltAt: res.UpdatedAt, FetchedAt: now, CheckedAt: now, UpstreamRef: full, ManifestDigest: manifest,
 	})
 	if err != nil {
-		return Outcome{}, false, err
+		return Outcome{}, stepDone, err
 	}
 	if err := st.Prune(schema, layer.Digest, row.Digest); err != nil {
 		m.log().Warn("vulndb: remove an older blob", "schema", schema, "err", err)
@@ -413,7 +456,7 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 	if m.OnPromote != nil {
 		m.OnPromote(schema)
 	}
-	return Outcome{State: OutcomePromoted, Ref: full, Digest: layer.Digest, BuiltAt: res.UpdatedAt}, false, nil
+	return Outcome{State: OutcomePromoted, Ref: full, Digest: layer.Digest, BuiltAt: res.UpdatedAt}, stepDone, nil
 }
 
 // Latest is the promoted build of schema; the bool is false when the schema has none. What it names is a
