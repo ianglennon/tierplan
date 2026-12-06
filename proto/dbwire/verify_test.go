@@ -209,6 +209,88 @@ func TestVerifyRefuses(t *testing.T) {
 	}
 }
 
+// endlessZeros reads as zero bytes for ever, counting what it hands out.
+type endlessZeros struct{ n int64 }
+
+func (e *endlessZeros) Read(p []byte) (int, error) {
+	clear(p)
+	e.n += int64(len(p))
+	return len(p), nil
+}
+
+// TestVerifyReportsTransitCorruptionAsADigestMismatch: a blob of the right length whose
+// bytes were damaged on the way fails a layout check first, but the digest comes first
+// in D-09, so the verdict is digest_mismatch and the sender's retry-once rule fires
+// (B-WR-03).
+func TestVerifyReportsTransitCorruptionAsADigestMismatch(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	want := dbwire.Want{Digest: blob.Digest, Size: blob.Size, Schema: 2}
+	for _, at := range []int{0, 1, 10, 20, 100, len(blob.Bytes) / 4, len(blob.Bytes) / 2, len(blob.Bytes) * 3 / 4, len(blob.Bytes) - 8, len(blob.Bytes) - 1} {
+		b := append([]byte(nil), blob.Bytes...)
+		b[at] ^= 0x55
+		_, err := dbwire.Verify(bytes.NewReader(b), want, fixtureLimits, nil)
+		var ve *dbwire.VerifyError
+		if !errors.As(err, &ve) || ve.Code != dbwire.ErrDigestMismatch {
+			t.Errorf("a byte flipped at %d of %d: Verify = %v, want digest_mismatch", at, len(b), err)
+		}
+	}
+	// A digest alone, with no declared size, finishes the digest as well.
+	b := append([]byte(nil), blob.Bytes...)
+	b[len(b)/2] ^= 0xff
+	_, err := dbwire.Verify(bytes.NewReader(b), dbwire.Want{Digest: blob.Digest, Schema: 2}, fixtureLimits, nil)
+	var ve *dbwire.VerifyError
+	if !errors.As(err, &ve) || ve.Code != dbwire.ErrDigestMismatch {
+		t.Errorf("a digest and no size: Verify = %v, want digest_mismatch", err)
+	}
+}
+
+// A blob that is shorter than declared is still truncated, and a blob that is bad in
+// itself while its digest and size are right keeps the layout verdict: only a digest
+// that does not match changes it.
+func TestVerifyKeepsTheLayoutVerdictWhenTheDigestMatches(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	short := blob.Bytes[:len(blob.Bytes)/2]
+	_, err := dbwire.Verify(bytes.NewReader(short), dbwire.Want{Digest: blob.Digest, Size: blob.Size, Schema: 2}, fixtureLimits, nil)
+	var ve *dbwire.VerifyError
+	if !errors.As(err, &ve) || ve.Code != dbwire.ErrTruncated {
+		t.Errorf("a blob cut in half: Verify = %v, want truncated", err)
+	}
+
+	bad := dbwiretest.BuildBlob(t, dbwiretest.Options{Extra: "README"})
+	_, err = dbwire.Verify(bytes.NewReader(bad.Bytes), dbwire.Want{Digest: bad.Digest, Size: bad.Size, Schema: 2}, fixtureLimits, nil)
+	if !errors.As(err, &ve) || ve.Code != dbwire.ErrBadLayout {
+		t.Errorf("a bad blob with its own digest: Verify = %v, want bad_layout", err)
+	}
+}
+
+// Finishing the digest reads no more than the declared size, and a reader that fails
+// while it does is the reader's error, not a verdict on the blob.
+func TestVerifyDrainIsBoundedAndKeepsTheReadersError(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	b := append([]byte(nil), blob.Bytes...)
+	b[len(b)/2] ^= 0xff
+
+	zeros := &endlessZeros{}
+	_, err := dbwire.Verify(io.MultiReader(bytes.NewReader(b), zeros), dbwire.Want{Digest: blob.Digest, Size: blob.Size, Schema: 2}, fixtureLimits, nil)
+	var ve *dbwire.VerifyError
+	if !errors.As(err, &ve) || ve.Code != dbwire.ErrDigestMismatch {
+		t.Fatalf("Verify = %v, want digest_mismatch", err)
+	}
+	// The bufio reader pulls up to 4 KiB at once, so the bound has that much slack.
+	if over := zeros.n; over > 8192 {
+		t.Errorf("%d bytes were read past the blob, want only what finishing a %d byte blob needs", over, blob.Size)
+	}
+
+	boom := errors.New("connection reset")
+	_, err = dbwire.Verify(&failingReader{b: b[:len(b)-5], err: boom}, dbwire.Want{Digest: blob.Digest, Size: blob.Size, Schema: 2}, fixtureLimits, nil)
+	if err == nil || errors.As(err, &ve) || !errors.Is(err, boom) {
+		t.Errorf("a reader that fails while the digest is finished: Verify = %v, want its own error", err)
+	}
+}
+
 // TestVerifyTheDigestIsAcceptedBareOrPrefixed takes the digest as the offer carries it
 // ("sha256:" and 64 hex digits) or as bare hex.
 func TestVerifyTheDigestIsAcceptedBareOrPrefixed(t *testing.T) {

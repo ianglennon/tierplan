@@ -155,7 +155,7 @@ func Verify(r io.Reader, want Want, lim Limits, x Extractor) (Result, error) {
 	v := &verifier{src: src, lim: lim, x: x}
 	res, err := v.run(br)
 	if err != nil {
-		return Result{}, err
+		return Result{}, v.blame(err, want)
 	}
 	if res.Schema != want.Schema {
 		return Result{}, refuse(ErrWrongSchema, "the DB has schema %d, the reader needs %d", res.Schema, want.Schema)
@@ -170,10 +170,64 @@ func Verify(r io.Reader, want Want, lim Limits, x Extractor) (Result, error) {
 			return Result{}, refuse(ErrDigestMismatch, "the blob is %d bytes, %d were expected", res.Compressed, want.Size)
 		}
 	}
-	if want.Digest != "" && !strings.EqualFold(strings.TrimPrefix(want.Digest, "sha256:"), res.SHA256) {
+	if want.Digest != "" && !digestMatches(want.Digest, res.SHA256) {
 		return Result{}, refuse(ErrDigestMismatch, "the blob's sha256 is sha256:%s, %s was expected", res.SHA256, want.Digest)
 	}
 	return res, nil
+}
+
+// digestMatches reports whether want, "sha256:<hex>" or bare hex, names the digest got.
+func digestMatches(want, got string) bool {
+	return strings.EqualFold(strings.TrimPrefix(want, "sha256:"), got)
+}
+
+// maxDrainBytes bounds how much of a blob of no declared size is read to finish its
+// digest: the largest blob the mirror accepts.
+const maxDrainBytes = 8 << 30
+
+// blame decides what a structural refusal of the blob really is. A flipped bit in
+// transit reaches the layout checks first, as a flate or CRC error, a header that no
+// longer parses or a DB whose pages are wrong, and would be reported as bad_layout,
+// truncated or bad_db_file though the cause is a blob that does not match its digest.
+// D-09 puts the digest first, so the rest of the compressed bytes, which cost nothing
+// to hash, are read to finish it, and a blob of the declared length whose digest does
+// not match is a digest_mismatch (D-07: the sender retries it once from zero). A blob
+// that is shorter than declared stays what the layout check said, and an error of the
+// reader's own is not a verdict on the blob.
+func (v *verifier) blame(err error, want Want) error {
+	var ve *VerifyError
+	if !errors.As(err, &ve) || v.src.err != nil || (want.Digest == "" && want.Size <= 0) {
+		return err
+	}
+	switch ve.Code {
+	case ErrBadLayout, ErrBadDBFile:
+	case ErrTruncated:
+		// Without a declared length a cut blob cannot be told from a damaged one.
+		if want.Size <= 0 {
+			return err
+		}
+	default:
+		return err
+	}
+	limit := int64(maxDrainBytes)
+	if want.Size > 0 {
+		// One byte past the declared size is enough to know the blob is longer.
+		limit = max(want.Size+1-v.src.n, 0)
+	}
+	if _, derr := io.Copy(io.Discard, io.LimitReader(v.src, limit)); derr != nil && v.src.err != nil {
+		return fmt.Errorf("dbwire: read the blob: %w", v.src.err)
+	}
+	switch {
+	case want.Size > 0 && v.src.n > want.Size:
+		return refuse(ErrDigestMismatch, "the blob is more than %d bytes, %d were expected", want.Size, want.Size)
+	case want.Size > 0 && v.src.n < want.Size:
+		return err
+	case want.Digest != "":
+		if got := hex.EncodeToString(v.src.sum.Sum(nil)); !digestMatches(want.Digest, got) {
+			return refuse(ErrDigestMismatch, "the blob's sha256 is sha256:%s, %s was expected (the layout check had said %s)", got, want.Digest, ve.Code)
+		}
+	}
+	return err
 }
 
 type verifier struct {
