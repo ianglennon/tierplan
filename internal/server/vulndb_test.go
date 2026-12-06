@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,5 +120,42 @@ func TestServerMirrorsAndOffersTheDB(t *testing.T) {
 	}
 	if views := srv.Hub.DBViews(s.EnvID); len(views) != 1 || views[0].State != tunnel.DBStateCurrent || views[0].AgentID != s.AgentID {
 		t.Fatalf("DBViews = %+v, want the one agent current", views)
+	}
+}
+
+// A read of the settings that fails does not lift the ceiling the operator set: the hub keeps the last settings it
+// read, and falls back to the defaults (the zero value) only before the first good read (B-WR-05).
+func TestTransferSettingsKeepTheLastGoodOnAReadError(t *testing.T) {
+	t.Parallel()
+	var fail bool
+	var mu sync.Mutex
+	read := func(context.Context) (vulndb.Settings, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if fail {
+			return vulndb.Settings{}, errors.New("database is locked")
+		}
+		return vulndb.Settings{RateCeiling: 256 << 10, Concurrency: 3}, nil
+	}
+	get := transferSettings(t.Context(), read, slog.New(slog.DiscardHandler))
+	want := tunnel.DBSyncSettings{Ceiling: 256 << 10, Concurrency: 3, MinBehind: tunnel.DefaultDBMinBehind}
+
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	if got := get(); got != (tunnel.DBSyncSettings{}) {
+		t.Fatalf("a failed read before any good one gave %+v, want the zero value (the hub's defaults)", got)
+	}
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	if got := get(); got != want {
+		t.Fatalf("a good read gave %+v, want %+v", got, want)
+	}
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	if got := get(); got != want {
+		t.Errorf("a failed read after a good one gave %+v, want the last good %+v", got, want)
 	}
 }

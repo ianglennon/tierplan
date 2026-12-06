@@ -373,6 +373,68 @@ func TestPacerRunSamplesEverySecond(t *testing.T) {
 	})
 }
 
+// The ceiling may reach the database, and the data path asks for it at every piece, so
+// the pacer never reads it under its own lock (B-WR-05): a slow read would stall every
+// other caller of the pacer for as long as it took.
+func TestPacerReadsTheCeilingOutsideItsLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &pingScript{rtts: []time.Duration{10 * time.Millisecond}}
+		var p *pacer
+		var reads atomic.Int32
+		var heldDuringRead atomic.Bool
+		p = newPacer(time.Now, sleepCtx, f.ping, func() int64 {
+			reads.Add(1)
+			if p.mu.TryLock() {
+				p.mu.Unlock()
+			} else {
+				heldDuringRead.Store(true)
+			}
+			return 4 * mib
+		})
+		if err := p.start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		p.step(false)
+		p.step(true)
+		if err := p.wait(t.Context(), PacePiece); err != nil {
+			t.Fatal(err)
+		}
+		if reads.Load() < 3 {
+			t.Fatalf("the ceiling was read %d times by start, step and wait, want at least 3", reads.Load())
+		}
+		if heldDuringRead.Load() {
+			t.Error("the ceiling was read while the pacer's lock was held")
+		}
+	})
+}
+
+// The settings behind the ceiling are read at most once a second, however many pieces
+// ask (B-WR-05), and a later change applies once the second is over.
+func TestCachedDBSettingsReadsOncePerSecond(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var reads int
+	cur := DBSyncSettings{Ceiling: 1 * mib}
+	get := cachedDBSettings(func() time.Time { return now }, func() DBSyncSettings { reads++; return cur })
+	for range 500 {
+		if got := get().Ceiling; got != 1*mib {
+			t.Fatalf("the ceiling is %d, want %d", got, 1*mib)
+		}
+	}
+	if reads != 1 {
+		t.Fatalf("500 asks within the second read the settings %d times, want 1", reads)
+	}
+	cur.Ceiling = 2 * mib
+	now = now.Add(dbSettingsTTL - time.Nanosecond)
+	if got := get().Ceiling; got != 1*mib || reads != 1 {
+		t.Fatalf("just before the second ends: ceiling %d after %d reads, want the cached %d after 1", got, reads, 1*mib)
+	}
+	now = now.Add(time.Nanosecond)
+	if got := get().Ceiling; got != 2*mib || reads != 2 {
+		t.Fatalf("once the second is over: ceiling %d after %d reads, want the new %d after 2", got, reads, 2*mib)
+	}
+}
+
 // The ceiling the session's pacer reads is the settings' ceiling, and the trickle while
 // a shell or a log follow is open (D-06).
 func TestPacerCeilingReadsInteractiveOpen(t *testing.T) {

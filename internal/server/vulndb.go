@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"log/slog"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/api"
@@ -87,17 +88,7 @@ func buildVulnDB(ctx context.Context, st *store.Store, dataDir string, egress re
 	// A schema an agent reports for the first time is refreshed at the next opportunity (D-16).
 	m.Wake = sched.Kick
 	src := dbSource{m: m}
-	hub.WithDBSource(src).WithDBSettings(func() tunnel.DBSyncSettings {
-		// The hub asks at each transfer, from a session's goroutine, so the read is bounded.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		s, err := settings(rctx)
-		if err != nil {
-			log.Warn("vulndb: read the settings for a transfer, using the defaults", "err", err)
-			return tunnel.DBSyncSettings{}
-		}
-		return tunnel.DBSyncSettings{Ceiling: s.RateCeiling, Concurrency: s.Concurrency, MinBehind: tunnel.DefaultDBMinBehind}
-	})
+	hub.WithDBSource(src).WithDBSettings(transferSettings(ctx, settings, log))
 	if o.Timer != nil {
 		hub.WithDBTimer(o.Timer)
 	}
@@ -106,6 +97,28 @@ func buildVulnDB(ctx context.Context, st *store.Store, dataDir string, egress re
 	}
 	m.OnPromote = hub.DBPromoted
 	return &vulnDB{mirror: m, sched: sched, source: src}
+}
+
+// transferSettings is where the hub reads the sender's settings. The hub asks from a session's goroutine, a few
+// times a second while a transfer runs, so each read is bounded. A read that fails keeps the last settings that
+// were read, so a transient database error does not lift a ceiling the operator set low for a thin link; only
+// before the first good read are the defaults used (the zero DBSyncSettings).
+func transferSettings(ctx context.Context, settings func(context.Context) (vulndb.Settings, error), log *slog.Logger) func() tunnel.DBSyncSettings {
+	var mu sync.Mutex
+	var last tunnel.DBSyncSettings
+	return func() tunnel.DBSyncSettings {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		s, err := settings(rctx)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			log.Warn("vulndb: read the settings for a transfer, keeping the last ones read", "err", err)
+			return last
+		}
+		last = tunnel.DBSyncSettings{Ceiling: s.RateCeiling, Concurrency: s.Concurrency, MinBehind: tunnel.DefaultDBMinBehind}
+		return last
+	}
 }
 
 // apiDeps are the dependencies of the vulnerability DB routes (D-21), over the same mirror, scheduler and hub the

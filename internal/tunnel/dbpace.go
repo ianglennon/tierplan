@@ -26,9 +26,10 @@ import (
 //   - The bytes go out in pieces of at most PacePiece.
 //
 // The ceiling is the settings' ceiling (4 MiB/s by default), and TrickleCeiling while a
-// shell or a log follow is open (D-06). It is read before each piece, so the rate falls
-// to the trickle within one piece and climbs again by the law when the last such stream
-// closes.
+// shell or a log follow is open (D-06). The ceiling is read before each piece, but the
+// settings behind it are read at most once a second (dbSettingsTTL) and never under the
+// pacer's lock, so the rate falls to the trickle within one piece and climbs again by the
+// law when the last such stream closes.
 const (
 	// TrickleCeiling is the most the sender takes while a shell or a log follow is open
 	// (D-06), in bytes a second.
@@ -108,6 +109,35 @@ func newSessionPacer(s *Session, settings func() DBSyncSettings) *pacer {
 	return newPacer(time.Now, sleepCtx, ping, ceiling)
 }
 
+// dbSettingsTTL is how long the pacer keeps the settings it read. The ceiling is asked
+// for at every piece of 32 KiB, which is over a hundred times a second, and the source
+// is a database read; a ceiling changed in the settings applies within this time
+// instead of at the next piece.
+const dbSettingsTTL = time.Second
+
+// cachedDBSettings makes read answer from what it returned last until dbSettingsTTL has
+// passed on now. read runs outside the lock, so a slow one holds up only the callers
+// that find the cache stale, and two of them may both read.
+func cachedDBSettings(now func() time.Time, read func() DBSyncSettings) func() DBSyncSettings {
+	var mu sync.Mutex
+	var val DBSyncSettings
+	var at time.Time
+	var have bool
+	return func() DBSyncSettings {
+		mu.Lock()
+		if have && now().Sub(at) < dbSettingsTTL {
+			defer mu.Unlock()
+			return val
+		}
+		mu.Unlock()
+		v := read()
+		mu.Lock()
+		defer mu.Unlock()
+		val, at, have = v, now(), true
+		return v
+	}
+}
+
 // sleepCtx sleeps for d, or until ctx ends, whichever is first.
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	if err := ctx.Err(); err != nil {
@@ -158,9 +188,10 @@ func (p *pacer) start(ctx context.Context) error {
 	}
 	p.base = base
 	p.startedAt = p.now()
+	ceiling := float64(p.ceiling()) // read before the lock: it may reach the database
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.rate = min(SlowStartFrom, float64(p.ceiling()))
+	p.rate = min(SlowStartFrom, ceiling)
 	p.slowStart = true
 	p.lastDouble = p.startedAt
 	return nil
@@ -191,6 +222,9 @@ func (p *pacer) sample(rtt time.Duration) {
 }
 
 func (p *pacer) step(inflated bool) {
+	// The ceiling is read before the lock: it may reach the database, and wait, which
+	// the data path calls for each piece, takes the same lock.
+	ceiling := float64(p.ceiling())
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	switch {
@@ -207,7 +241,7 @@ func (p *pacer) step(inflated bool) {
 	}
 	// The stored rate follows the ceiling down, so a trickle is a rate the law climbs
 	// back from and not a jump back to what it was.
-	p.rate = min(p.rate, float64(p.ceiling()))
+	p.rate = min(p.rate, ceiling)
 }
 
 // currentRate is the rate the law holds, before the ceiling is read for a piece.
@@ -228,9 +262,10 @@ func (p *pacer) wait(ctx context.Context, n int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ceiling := float64(p.ceiling()) // before the lock, as in step
 	p.mu.Lock()
 	now := p.now()
-	rate := max(min(p.rate, float64(p.ceiling())), 1)
+	rate := max(min(p.rate, ceiling), 1)
 	if p.release.IsZero() {
 		p.release = now
 	}
@@ -252,7 +287,7 @@ func (h *Hub) startDBPace(ctx context.Context, s *Session) (p dbPace, end func()
 	if h.dbPacer != nil {
 		return h.dbPacer(s), func() {}, nil
 	}
-	pc := newSessionPacer(s, h.dbSettingsNow)
+	pc := newSessionPacer(s, cachedDBSettings(h.now, h.dbSettingsNow))
 	pctx, cancel := context.WithCancel(ctx)
 	if err := pc.start(pctx); err != nil {
 		cancel()
