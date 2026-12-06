@@ -26,7 +26,8 @@ import (
 const (
 	// SettingInterval is how often the server checks upstream, in minutes (D-13).
 	SettingInterval = "vulndb_interval_minutes"
-	// SettingRateCeiling is the ceiling on the mirror's total transfer rate, in MiB per second (D-04).
+	// SettingRateCeiling is the ceiling on each transfer to an agent, in MiB per second (D-04). It is per transfer, not a total:
+	// up to Concurrency transfers run at once.
 	SettingRateCeiling = "vulndb_rate_ceiling_mib"
 	// SettingConcurrency is how many agents may be fed the DB at once (D-05).
 	SettingConcurrency = "vulndb_concurrency"
@@ -64,7 +65,8 @@ const mib = 1 << 20
 type Settings struct {
 	// Interval is the time between upstream checks.
 	Interval time.Duration
-	// RateCeiling is the ceiling on the mirror's total transfer rate, in bytes per second.
+	// RateCeiling is the ceiling on each transfer to an agent, in bytes per second. It is per transfer, not a total: up to
+	// Concurrency transfers run at once, so the server's total can be Concurrency times this.
 	RateCeiling int64
 	// Concurrency is how many agents may be fed the DB at once.
 	Concurrency int

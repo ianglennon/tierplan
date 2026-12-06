@@ -105,7 +105,7 @@ type VulnDBMirrorSchema struct {
 // VulnDBSettingsBody is the four DB settings.
 type VulnDBSettingsBody struct {
 	IntervalMinutes int    `json:"intervalMinutes" minimum:"60" maximum:"10080" doc:"Minutes between upstream checks, 60 to 10080"`
-	RateCeilingMiB  int    `json:"rateCeilingMiB" minimum:"1" maximum:"32" doc:"The most the mirror sends to agents, in MiB per second in total, 1 to 32"`
+	RateCeilingMiB  int    `json:"rateCeilingMiB" minimum:"1" maximum:"32" doc:"The most the mirror sends to one agent, in MiB per second, 1 to 32. This is per transfer: up to concurrency transfers run at once, so the server's total can be concurrency times this"`
 	Concurrency     int    `json:"concurrency" minimum:"1" maximum:"8" doc:"How many agents are fed the DB at once, 1 to 8"`
 	Upstream        string `json:"upstream" maxLength:"255" doc:"One repository with an explicit registry host and no tag or digest, for example registry.example.com/mirror/trivy-db. Empty means the built-in list"`
 }
@@ -181,7 +181,7 @@ type UpdateVulnDBSettingsInput struct {
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      struct {
 		IntervalMinutes *int    `json:"intervalMinutes,omitempty" minimum:"60" maximum:"10080" doc:"New minutes between upstream checks, 60 to 10080"`
-		RateCeilingMiB  *int    `json:"rateCeilingMiB,omitempty" minimum:"1" maximum:"32" doc:"New ceiling on the mirror's total transfer rate, in MiB per second, 1 to 32"`
+		RateCeilingMiB  *int    `json:"rateCeilingMiB,omitempty" minimum:"1" maximum:"32" doc:"New ceiling on each transfer to an agent, in MiB per second, 1 to 32. It is per transfer: up to concurrency transfers run at once, so the server's total can be concurrency times this"`
 		Concurrency     *int    `json:"concurrency,omitempty" minimum:"1" maximum:"8" doc:"New number of agents fed the DB at once, 1 to 8"`
 		Upstream        *string `json:"upstream,omitempty" maxLength:"255" doc:"New upstream repository: a registry host and path with no tag or digest. An empty string goes back to the built-in list"`
 	}

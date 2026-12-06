@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -663,5 +664,55 @@ func TestEnvVulnDBNeedsEnvironmentsReadOnThatEnvironment(t *testing.T) {
 	}
 	if rec := v.call(t, authReq{method: http.MethodGet, path: "/api/env/env-a/vulns/db"}); rec.Code != http.StatusUnauthorized {
 		t.Errorf("signed out = %d, want 401", rec.Code)
+	}
+}
+
+// The transfer ceiling is applied to each transfer, so the published contract and the docs must not call it a total
+// (review A-WR-01, C-WR-01). The committed contract and the agent page are the text an admin reads.
+func TestVulnDBRateCeilingIsDocumentedPerTransfer(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../openapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for name, schema := range spec.Components.Schemas {
+		p, ok := schema.Properties["rateCeilingMiB"]
+		if !ok {
+			continue
+		}
+		checked++
+		if strings.Contains(p.Description, "in total") || strings.Contains(p.Description, "total transfer rate") ||
+			!strings.Contains(p.Description, "per transfer") {
+			t.Errorf("%s.rateCeilingMiB = %q, want it to say the ceiling is per transfer", name, p.Description)
+		}
+	}
+	if checked != 2 {
+		t.Errorf("found rateCeilingMiB in %d schemas, want 2 (the settings body and the update body)", checked)
+	}
+
+	doc, err := os.ReadFile("../../docs/agent.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"The most the server sends to all agents together", "(4 MiB a second in total by default)"} {
+		if strings.Contains(string(doc), bad) {
+			t.Errorf("docs/agent.md still says %q, but the ceiling applies to each transfer", bad)
+		}
+	}
+	if !strings.Contains(string(doc), "The most the server sends to one agent.") {
+		t.Error("docs/agent.md does not say the ceiling is the most sent to one agent")
 	}
 }

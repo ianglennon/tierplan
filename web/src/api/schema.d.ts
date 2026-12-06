@@ -18337,7 +18337,7 @@ export interface components {
             intervalMinutes?: number;
             /**
              * Format: int64
-             * @description New ceiling on the mirror's total transfer rate, in MiB per second, 1 to 32
+             * @description New ceiling on each transfer to an agent, in MiB per second, 1 to 32. It is per transfer: up to concurrency transfers run at once, so the server's total can be concurrency times this
              */
             rateCeilingMiB?: number;
             /** @description New upstream repository: a registry host and path with no tag or digest. An empty string goes back to the built-in list */
@@ -18799,7 +18799,7 @@ export interface components {
             intervalMinutes: number;
             /**
              * Format: int64
-             * @description The most the mirror sends to agents, in MiB per second in total, 1 to 32
+             * @description The most the mirror sends to one agent, in MiB per second, 1 to 32. This is per transfer: up to concurrency transfers run at once, so the server's total can be concurrency times this
              */
             rateCeilingMiB: number;
             /** @description One repository with an explicit registry host and no tag or digest, for example registry.example.com/mirror/trivy-db. Empty means the built-in list */
