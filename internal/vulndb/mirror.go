@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/distribution/reference"
@@ -56,6 +57,9 @@ type Outcome struct {
 	BuiltAt time.Time
 	// Code and Detail are the failure's D-15 code and its human line; empty unless State is OutcomeFailed.
 	Code, Detail string
+	// Joined is true when another refresh of the schema was already running and this call waited for it
+	// instead of starting one: the Outcome is that refresh's.
+	Joined bool
 }
 
 // Build is the promoted DB of one schema.
@@ -104,10 +108,24 @@ type Mirror struct {
 	Defaults []string
 	// Free reads the free bytes of the volume holding path. Nil means statfs.
 	Free func(path string) (uint64, error)
+
+	mu    sync.Mutex
+	calls map[int]*call
+	wg    sync.WaitGroup
+	// onJoin, when set, is called with the schema each time a Refresh joins a refresh that is already running.
+	// It is a seam for tests, which must know a second caller has joined before they let the fetch finish.
+	onJoin func(schema int)
+}
+
+// call is one running refresh of one schema, shared by every caller that asked while it ran.
+type call struct {
+	done chan struct{}
+	out  Outcome
+	err  error
 }
 
 // Wait blocks until no fetch of this Mirror is running. Cancel Base first to end them.
-func (m *Mirror) Wait() {}
+func (m *Mirror) Wait() { m.wg.Wait() }
 
 func (m *Mirror) now() time.Time {
 	if m.Clock != nil {
@@ -130,6 +148,10 @@ func (m *Mirror) base() context.Context {
 	return context.Background()
 }
 
+// readCtx is the context of the state reads Latest and Open make: Base's values without its end, so the DB in
+// use is still served while the server stops.
+func (m *Mirror) readCtx() context.Context { return context.WithoutCancel(m.base()) }
+
 func (m *Mirror) limits() dbwire.Limits {
 	if m.Limits == (dbwire.Limits{}) {
 		return dbwire.MirrorLimits
@@ -139,11 +161,57 @@ func (m *Mirror) limits() dbwire.Limits {
 
 func (m *Mirror) store() storage { return storage{dir: m.Dir} }
 
-// Refresh checks upstream for the DB of schema and promotes a newer build (D-13). The upstreams are tried in
-// order, moving on after any error that is the registry's or the network's (D-14); a blob that fails
-// verification is the artifact's fault, so it is recorded and the walk stops. A failure of the refresh is an
-// Outcome with State OutcomeFailed, not an error; an error is a failure of the mirror's own state.
+// Refresh checks upstream for the DB of schema and promotes a newer build (D-13). A failure of the refresh is
+// an Outcome with State OutcomeFailed, not an error; an error is a failure of the mirror's own state, or ctx
+// ending before the refresh did.
+//
+// One refresh of a schema runs at a time. A call made while one runs joins it and gets its Outcome with Joined
+// set, whether the running one was scheduled or asked for by a person. The fetch itself runs under the Mirror's
+// Base context, never under a caller's, so a caller whose ctx ends stops waiting with that ctx's error while the
+// fetch goes on for every other caller, and for the DB, which a later Latest shows. Only Base ending, the server
+// stopping, cuts a fetch, and then the previous DB stays in use.
 func (m *Mirror) Refresh(ctx context.Context, schema int) (Outcome, error) {
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+	m.mu.Lock()
+	c, joined := m.calls[schema]
+	if !joined {
+		c = &call{done: make(chan struct{})}
+		if m.calls == nil {
+			m.calls = map[int]*call{}
+		}
+		m.calls[schema] = c
+		m.wg.Add(1)
+		go m.run(c, schema)
+	}
+	m.mu.Unlock()
+	if joined && m.onJoin != nil {
+		m.onJoin(schema)
+	}
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+		return Outcome{}, ctx.Err()
+	}
+	out := c.out
+	out.Joined = joined
+	return out, c.err
+}
+
+// run is the one fetch of a call, detached from every caller.
+func (m *Mirror) run(c *call, schema int) {
+	defer m.wg.Done()
+	c.out, c.err = m.refresh(m.base(), schema)
+	m.mu.Lock()
+	delete(m.calls, schema)
+	m.mu.Unlock()
+	close(c.done)
+}
+
+// refresh walks the upstreams in order, moving on after any error that is the registry's or the network's
+// (D-14). A blob that fails verification is the artifact's fault, so it is recorded and the walk stops.
+func (m *Mirror) refresh(ctx context.Context, schema int) (Outcome, error) {
 	if err := m.Store.Ensure(ctx, schema); err != nil {
 		return Outcome{}, err
 	}
@@ -268,9 +336,16 @@ func (m *Mirror) attempt(ctx context.Context, schema int, repo string, row State
 
 // download streams the layer through the .part file and the verifier in one pass, then promotes it.
 func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client, path, full, manifest string, layer registry.Layer, row State) (Outcome, bool, error) {
-	bctx, cancel := context.WithTimeout(m.base(), BlobTimeout)
-	defer cancel()
 	st := m.store()
+	if err := st.Preflight(schema, layer.Size, m.Free); err != nil {
+		var ve *dbwire.VerifyError
+		if errors.As(err, &ve) {
+			return m.recorded(ctx, schema, row, full, ve.Code, fmt.Sprintf("%s: %s", full, ve.Detail))
+		}
+		return m.recorded(ctx, schema, row, full, dbwire.ErrFetchFailed, err.Error())
+	}
+	bctx, cancel := context.WithTimeout(ctx, BlobTimeout)
+	defer cancel()
 	p, err := st.Begin(schema, layer.Digest)
 	if err != nil {
 		return m.recorded(ctx, schema, row, full, dbwire.ErrFetchFailed, err.Error())
@@ -304,6 +379,9 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 	if err != nil {
 		return Outcome{}, false, err
 	}
+	if err := st.Prune(schema, layer.Digest, row.Digest); err != nil {
+		m.log().Warn("vulndb: remove an older blob", "schema", schema, "err", err)
+	}
 	m.log().Info("vulndb: promoted a DB", "schema", schema, "ref", full, "digest", layer.Digest, "built_at", res.UpdatedAt)
 	if m.OnPromote != nil {
 		m.OnPromote(schema)
@@ -314,7 +392,7 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 // Latest is the promoted build of schema; the bool is false when the schema has none. What it names is a
 // promoted blob and its age is metadata.json UpdatedAt as read at promotion, so a stale DB never looks fresh.
 func (m *Mirror) Latest(schema int) (Build, bool) {
-	row, ok, err := m.Store.Get(m.base(), schema)
+	row, ok, err := m.Store.Get(m.readCtx(), schema)
 	if err != nil {
 		m.log().Warn("vulndb: read the mirror state", "schema", schema, "err", err)
 		return Build{}, false
@@ -328,7 +406,7 @@ func (m *Mirror) Latest(schema int) (Build, bool) {
 // Open opens the blob with digest for reading, but only when it is the promoted blob of schema or the one
 // before it. A .part is never opened.
 func (m *Mirror) Open(schema int, digest string) (*File, error) {
-	row, ok, err := m.Store.Get(m.base(), schema)
+	row, ok, err := m.Store.Get(m.readCtx(), schema)
 	if err != nil {
 		return nil, err
 	}
@@ -375,4 +453,21 @@ func NewClients(b Browser, egress registry.EgressPolicy, version string, log *sl
 		}
 		return registry.NewMirrorClient(o, egress, version, log), nil
 	}
+}
+
+// Sweep deletes what a crash or a stop left behind: every .part, and the blobs of a schema that its row names
+// neither as the promoted one nor as the previous one. It skips a schema whose refresh is running. Call it once
+// when the Mirror starts, before the first refresh.
+func (m *Mirror) Sweep(ctx context.Context) error {
+	rows, err := m.Store.List(ctx)
+	if err != nil {
+		return err
+	}
+	keep := make(map[int][]string, len(rows))
+	for _, r := range rows {
+		keep[r.Schema] = []string{r.Digest, r.PrevDigest}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.store().Sweep(keep, func(schema int) bool { _, running := m.calls[schema]; return running })
 }

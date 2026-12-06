@@ -1,27 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-package vulndb_test
+package vulndb
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/registry/registrytest"
 	"github.com/ianglennon/tierplan/internal/store/storetest"
-	"github.com/ianglennon/tierplan/internal/vulndb"
 	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/dbwire/dbwiretest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -74,13 +81,13 @@ func brokenEndpoint(t *testing.T) endpoint {
 
 // rig is a Mirror over a fresh store and directory, wired to the registries a test lists.
 type rig struct {
-	m     *vulndb.Mirror
-	ss    *vulndb.StateStore
+	m     *Mirror
+	ss    *StateStore
 	dir   string
 	clock *clock
 	// mu guards settings and creds, which a test may change between refreshes.
 	mu       sync.Mutex
-	settings vulndb.Settings
+	settings Settings
 	creds    map[string]registry.HostOptions
 	eps      map[string]endpoint
 }
@@ -120,18 +127,18 @@ func discardLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard,
 // newRig builds a Mirror whose default upstream list is the given endpoints' trivy-db repositories, in order.
 func newRig(t *testing.T, eps ...endpoint) *rig {
 	t.Helper()
-	rg := &rig{dir: t.TempDir(), clock: newClock(), settings: vulndb.DefaultSettings(),
+	rg := &rig{dir: t.TempDir(), clock: newClock(), settings: DefaultSettings(),
 		creds: map[string]registry.HostOptions{}, eps: map[string]endpoint{}}
 	var defaults []string
 	for _, e := range eps {
 		rg.eps[e.host] = e
 		defaults = append(defaults, e.host+"/"+trivyRepoPath)
 	}
-	rg.ss = vulndb.NewStateStore(storetest.New(t), rg.clock.Now)
+	rg.ss = NewStateStore(storetest.New(t), rg.clock.Now)
 	base, cancel := context.WithCancel(context.Background())
-	rg.m = &vulndb.Mirror{
+	rg.m = &Mirror{
 		Store: rg.ss, Dir: rg.dir, Base: base, Clients: rg.client,
-		Settings: func(context.Context) (vulndb.Settings, error) {
+		Settings: func(context.Context) (Settings, error) {
 			rg.mu.Lock()
 			defer rg.mu.Unlock()
 			return rg.settings, nil
@@ -147,12 +154,12 @@ func newRig(t *testing.T, eps ...endpoint) *rig {
 }
 
 func publish(r *registrytest.Registry, blob dbwiretest.Blob) registrytest.Manifest {
-	m := registrytest.Artifact(vulndb.ArtifactMediaType, blob.Bytes)
+	m := registrytest.Artifact(ArtifactMediaType, blob.Bytes)
 	r.SetTag(trivyRepoPath, "2", m)
 	return m
 }
 
-func readAll(t *testing.T, f *vulndb.File) []byte {
+func readAll(t *testing.T, f *File) []byte {
 	t.Helper()
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(f)
@@ -176,7 +183,7 @@ func TestRefreshPromotesTheFixtureFromAFakeRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomePromoted || out.Digest != blob.Digest {
+	if out.State != OutcomePromoted || out.Digest != blob.Digest {
 		t.Fatalf("first refresh = %+v, want promoted %s", out, blob.Digest)
 	}
 	if reg.BlobGets() != 1 {
@@ -216,7 +223,7 @@ func TestRefreshPromotesTheFixtureFromAFakeRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomeUnchanged {
+	if out.State != OutcomeUnchanged {
 		t.Fatalf("second refresh = %+v, want unchanged", out)
 	}
 	if reg.Heads() != heads+1 || reg.Gets() != gets || reg.BlobGets() != 1 {
@@ -229,7 +236,7 @@ func TestRefreshPromotesTheFixtureFromAFakeRegistry(t *testing.T) {
 
 func upstreamRef(e endpoint) string { return e.host + "/" + trivyRepoPath + ":2" }
 
-func mustRow(t *testing.T, rg *rig, schema int) vulndb.State {
+func mustRow(t *testing.T, rg *rig, schema int) State {
 	t.Helper()
 	row, ok, err := rg.ss.Get(testsupport.Context(t), schema)
 	if err != nil || !ok {
@@ -253,7 +260,7 @@ func TestRefreshFallsBackFromARateLimitToTheNextUpstream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomePromoted || out.Ref != upstreamRef(ep(second)) {
+	if out.State != OutcomePromoted || out.Ref != upstreamRef(ep(second)) {
 		t.Fatalf("outcome = %+v, want promoted from the second upstream", out)
 	}
 	if row := mustRow(t, rg, blob.Schema); row.UpstreamRef != upstreamRef(ep(second)) || row.Digest != blob.Digest {
@@ -274,7 +281,7 @@ func TestRefreshFallsBackFromAServerError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomePromoted || out.Ref != upstreamRef(ep(second)) {
+	if out.State != OutcomePromoted || out.Ref != upstreamRef(ep(second)) {
 		t.Fatalf("outcome = %+v, want promoted from the second upstream", out)
 	}
 }
@@ -286,7 +293,7 @@ func TestRefreshFailsNamingEachUpstreamAndKeepsThePreviousDB(t *testing.T) {
 	publish(a, blob)
 	rg := newRig(t, ep(a), ep(b))
 	ctx := testsupport.Context(t)
-	if out, err := rg.m.Refresh(ctx, blob.Schema); err != nil || out.State != vulndb.OutcomePromoted {
+	if out, err := rg.m.Refresh(ctx, blob.Schema); err != nil || out.State != OutcomePromoted {
 		t.Fatalf("first refresh = %+v, %v", out, err)
 	}
 
@@ -296,7 +303,7 @@ func TestRefreshFailsNamingEachUpstreamAndKeepsThePreviousDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomeFailed || out.Code != dbwire.ErrFetchFailed {
+	if out.State != OutcomeFailed || out.Code != dbwire.ErrFetchFailed {
 		t.Fatalf("outcome = %+v, want failed fetch_failed", out)
 	}
 	for _, e := range []endpoint{ep(a), ep(b)} {
@@ -328,7 +335,7 @@ func TestRefreshOverrideUsesTheStoredCredentialAndSkipsTheDefaults(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomeFailed || out.Code != dbwire.ErrFetchFailed {
+	if out.State != OutcomeFailed || out.Code != dbwire.ErrFetchFailed {
 		t.Fatalf("without a credential: %+v, want failed fetch_failed", out)
 	}
 	if strings.Contains(out.Detail, "s3cret") {
@@ -340,7 +347,7 @@ func TestRefreshOverrideUsesTheStoredCredentialAndSkipsTheDefaults(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomePromoted || out.Ref != upstreamRef(ep(private)) {
+	if out.State != OutcomePromoted || out.Ref != upstreamRef(ep(private)) {
 		t.Fatalf("with the credential: %+v, want promoted from the override", out)
 	}
 	if def.Heads()+def.Gets()+def.BlobGets() != 0 {
@@ -354,7 +361,7 @@ func TestRefreshHeadSkipSpendsNoGetUntilTheManifestMoves(t *testing.T) {
 	publish(reg, blob)
 	rg := newRig(t, ep(reg))
 	ctx := testsupport.Context(t)
-	if out, err := rg.m.Refresh(ctx, blob.Schema); err != nil || out.State != vulndb.OutcomePromoted {
+	if out, err := rg.m.Refresh(ctx, blob.Schema); err != nil || out.State != OutcomePromoted {
 		t.Fatalf("first refresh = %+v, %v", out, err)
 	}
 
@@ -362,7 +369,7 @@ func TestRefreshHeadSkipSpendsNoGetUntilTheManifestMoves(t *testing.T) {
 	heads, gets, blobs := reg.Heads(), reg.Gets(), reg.BlobGets()
 	rg.clock.Advance(time.Hour)
 	out, err := rg.m.Refresh(ctx, blob.Schema)
-	if err != nil || out.State != vulndb.OutcomeUnchanged {
+	if err != nil || out.State != OutcomeUnchanged {
 		t.Fatalf("unchanged refresh = %+v, %v", out, err)
 	}
 	if reg.Heads() != heads+1 || reg.Gets() != gets || reg.BlobGets() != blobs {
@@ -374,11 +381,11 @@ func TestRefreshHeadSkipSpendsNoGetUntilTheManifestMoves(t *testing.T) {
 	}
 
 	// Republished manifest, same layer: one manifest GET, no blob GET, and the row's manifest digest moves.
-	moved := registrytest.ArtifactNoted(vulndb.ArtifactMediaType, "republished", blob.Bytes)
+	moved := registrytest.ArtifactNoted(ArtifactMediaType, "republished", blob.Bytes)
 	reg.SetTag(trivyRepoPath, "2", moved)
 	heads, gets, blobs = reg.Heads(), reg.Gets(), reg.BlobGets()
 	out, err = rg.m.Refresh(ctx, blob.Schema)
-	if err != nil || out.State != vulndb.OutcomeUnchanged {
+	if err != nil || out.State != OutcomeUnchanged {
 		t.Fatalf("republished refresh = %+v, %v", out, err)
 	}
 	if reg.Heads() != heads+1 || reg.Gets() != gets+1 || reg.BlobGets() != blobs {
@@ -400,7 +407,7 @@ func TestRefreshRefusesABlobOfAnotherSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != vulndb.OutcomeFailed || out.Code != dbwire.ErrWrongSchema {
+	if out.State != OutcomeFailed || out.Code != dbwire.ErrWrongSchema {
 		t.Fatalf("outcome = %+v, want failed wrong_schema", out)
 	}
 	if row := mustRow(t, rg, 2); row.Digest != "" || row.LastErrorCode != dbwire.ErrWrongSchema {
@@ -419,7 +426,7 @@ func TestRefreshRefusesAnArtifactLayoutBeforeAnyBlobGet(t *testing.T) {
 	other := append([]byte(nil), blob.Bytes...)
 	other = append(other, 0)
 	cases := map[string]registrytest.Manifest{
-		"two layers":         registrytest.ArtifactLayers(vulndb.ArtifactMediaType, blob.Bytes, other),
+		"two layers":         registrytest.ArtifactLayers(ArtifactMediaType, blob.Bytes, other),
 		"another media type": registrytest.Artifact("application/octet-stream", blob.Bytes),
 	}
 	for name, m := range cases {
@@ -431,12 +438,444 @@ func TestRefreshRefusesAnArtifactLayoutBeforeAnyBlobGet(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out.State != vulndb.OutcomeFailed || out.Code != dbwire.ErrBadLayout {
+			if out.State != OutcomeFailed || out.Code != dbwire.ErrBadLayout {
 				t.Fatalf("outcome = %+v, want failed bad_layout", out)
 			}
 			if reg.BlobGets() != 0 {
 				t.Fatalf("blob GETs = %d, want none for a refused layout", reg.BlobGets())
 			}
 		})
+	}
+}
+
+// fakeUpstream is a registry for one repository and tag that serves a blob the way a test needs it served:
+// whole, cut half way, or held half way until the test lets it go. registrytest cannot do the last two.
+type fakeUpstream struct {
+	srv *httptest.Server
+	t   *testing.T
+
+	mu       sync.Mutex
+	blob     dbwiretest.Blob
+	manifest []byte
+	mdigest  string
+	cut      bool
+	hold     bool
+
+	blobGets atomic.Int64
+	// reached is closed once a held download has written its first half; release lets it go on.
+	reached chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newFakeUpstream(t *testing.T) *fakeUpstream {
+	t.Helper()
+	f := &fakeUpstream{t: t, reached: make(chan struct{}), release: make(chan struct{})}
+	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeUpstream) endpoint() endpoint {
+	pool := x509.NewCertPool()
+	pool.AddCert(f.srv.Certificate())
+	return endpoint{host: strings.TrimPrefix(f.srv.URL, "https://"), egress: registry.NewEgressPolicy(nil).WithRootCAs(pool)}
+}
+
+// serveBlob makes tag 2 name an artifact of b.
+func (f *fakeUpstream) serveBlob(b dbwiretest.Blob) {
+	body, err := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+		"config":        map[string]any{"mediaType": "application/vnd.oci.empty.v1+json", "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "size": 2},
+		"layers":        []any{map[string]any{"mediaType": ArtifactMediaType, "digest": b.Digest, "size": b.Size}},
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blob, f.manifest, f.mdigest = b, body, "sha256:"+hex.EncodeToString(sum[:])
+}
+
+func (f *fakeUpstream) setMode(cut, hold bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cut, f.hold = cut, hold
+}
+
+func (f *fakeUpstream) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	blob, manifest, mdigest, cut, hold := f.blob, f.manifest, f.mdigest, f.cut, f.hold
+	f.mu.Unlock()
+	switch {
+	case r.URL.Path == "/v2/" || r.URL.Path == "/v2":
+		w.WriteHeader(http.StatusOK)
+	case strings.Contains(r.URL.Path, "/manifests/"):
+		w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		w.Header().Set("Docker-Content-Digest", mdigest)
+		w.Header().Set("Content-Length", strconv.Itoa(len(manifest)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(manifest)
+		}
+	case strings.Contains(r.URL.Path, "/blobs/"):
+		if r.Method == http.MethodGet {
+			f.blobGets.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(blob.Bytes)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodHead {
+			return
+		}
+		half := len(blob.Bytes) / 2
+		_, _ = w.Write(blob.Bytes[:half])
+		switch {
+		case cut:
+			return // fewer bytes than Content-Length: the server drops the connection
+		case hold:
+			_ = http.NewResponseController(w).Flush()
+			f.once.Do(func() { close(f.reached) })
+			select {
+			case <-f.release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write(blob.Bytes[half:])
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// buildAt is a fixture blob built at a given time, so two of them differ in bytes and in digest.
+func buildAt(t *testing.T, at time.Time) dbwiretest.Blob {
+	t.Helper()
+	return dbwiretest.BuildBlob(t, dbwiretest.Options{UpdatedAt: at})
+}
+
+func blobFiles(t *testing.T, rg *rig, schema int) []string {
+	t.Helper()
+	ents, err := os.ReadDir(filepath.Join(rg.dir, strconv.Itoa(schema)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names
+}
+
+func fileOf(b dbwiretest.Blob) string { return strings.TrimPrefix(b.Digest, "sha256:") + ".tar.gz" }
+
+func TestRefreshKeepsOnePreviousBlobForRollback(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	b1, b2, b3 := buildAt(t, t0), buildAt(t, t0.Add(6*time.Hour)), buildAt(t, t0.Add(12*time.Hour))
+	reg := registrytest.New(t, registrytest.Options{})
+	rg := newRig(t, ep(reg))
+	ctx := testsupport.Context(t)
+	refresh := func(b dbwiretest.Blob) {
+		t.Helper()
+		publish(reg, b)
+		if out, err := rg.m.Refresh(ctx, 2); err != nil || out.State != OutcomePromoted || out.Digest != b.Digest {
+			t.Fatalf("refresh to %s = %+v, %v", b.Digest, out, err)
+		}
+	}
+
+	refresh(b1)
+	if got := blobFiles(t, rg, 2); len(got) != 1 {
+		t.Fatalf("after the first promotion: %v", got)
+	}
+	refresh(b2)
+	want := []string{fileOf(b1), fileOf(b2)}
+	sort.Strings(want)
+	if got := blobFiles(t, rg, 2); !slices.Equal(got, want) {
+		t.Fatalf("after the second promotion the directory holds %v, want both blobs %v", got, want)
+	}
+	prev, err := rg.m.Open(2, b1.Digest)
+	if err != nil {
+		t.Fatalf("the previous blob is not served for rollback: %v", err)
+	}
+	if got := readAll(t, prev); !bytes.Equal(got, b1.Bytes) {
+		t.Fatal("the previous blob's bytes changed")
+	}
+	if row := mustRow(t, rg, 2); row.Digest != b2.Digest || row.PrevDigest != b1.Digest {
+		t.Fatalf("row = %+v, want digest B and previous A", row)
+	}
+
+	refresh(b3)
+	want = []string{fileOf(b2), fileOf(b3)}
+	sort.Strings(want)
+	if got := blobFiles(t, rg, 2); !slices.Equal(got, want) {
+		t.Fatalf("after the third promotion the directory holds %v, want %v", got, want)
+	}
+	if _, err := rg.m.Open(2, b1.Digest); !errors.Is(err, ErrNotServed) {
+		t.Fatalf("Open of the deleted first blob = %v, want ErrNotServed", err)
+	}
+	if _, err := rg.m.Open(2, "sha256:"+strings.Repeat("0", 64)); !errors.Is(err, ErrNotServed) {
+		t.Fatalf("Open of an unknown digest = %v, want ErrNotServed", err)
+	}
+}
+
+func TestRefreshPreflightRefusesWithNoSpaceBeforeAnyBlobGet(t *testing.T) {
+	blob := dbwiretest.FixtureBlob(t)
+	reg := registrytest.New(t, registrytest.Options{})
+	publish(reg, blob)
+	rg := newRig(t, ep(reg))
+	need := uint64(2*blob.Size) + 256<<20 //nolint:gosec // G115: the fixture blob is a few KiB
+	rg.m.Free = func(string) (uint64, error) { return need - 1, nil }
+
+	out, err := rg.m.Refresh(testsupport.Context(t), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != OutcomeFailed || out.Code != dbwire.ErrNoSpace {
+		t.Fatalf("outcome = %+v, want failed no_space", out)
+	}
+	if reg.BlobGets() != 0 {
+		t.Fatalf("blob GETs = %d, want none after a failed preflight", reg.BlobGets())
+	}
+	if got := blobFiles(t, rg, 2); len(got) != 0 {
+		t.Fatalf("a refused preflight left %v on disk", got)
+	}
+
+	rg.m.Free = func(string) (uint64, error) { return need, nil }
+	if out, err := rg.m.Refresh(testsupport.Context(t), 2); err != nil || out.State != OutcomePromoted {
+		t.Fatalf("with exactly enough room: %+v, %v", out, err)
+	}
+}
+
+func TestSweepRemovesWhatACrashLeftAndNeverServesIt(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	b1, b2 := buildAt(t, t0), buildAt(t, t0.Add(6*time.Hour))
+	reg := registrytest.New(t, registrytest.Options{})
+	rg := newRig(t, ep(reg))
+	ctx := testsupport.Context(t)
+	for _, b := range []dbwiretest.Blob{b1, b2} {
+		publish(reg, b)
+		if _, err := rg.m.Refresh(ctx, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A crash left a part for a newer blob and a blob nobody names.
+	orphan := strings.Repeat("e", 64) + ".tar.gz"
+	crashed := strings.Repeat("f", 64) + ".tar.gz.part"
+	for _, name := range []string{orphan, crashed} {
+		if err := os.WriteFile(filepath.Join(rg.dir, "2", name), []byte("half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, ok := rg.m.Latest(2); !ok || got.Digest != b2.Digest {
+		t.Fatalf("Latest with a leftover part = %+v, %v; want the promoted blob", got, ok)
+	}
+	if _, err := rg.m.Open(2, "sha256:"+strings.Repeat("f", 64)); !errors.Is(err, ErrNotServed) {
+		t.Fatalf("Open of a digest that is only a .part = %v, want ErrNotServed", err)
+	}
+
+	if err := rg.m.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{fileOf(b1), fileOf(b2)}
+	sort.Strings(want)
+	if got := blobFiles(t, rg, 2); !slices.Equal(got, want) {
+		t.Fatalf("after Sweep the directory holds %v, want the promoted and the previous blob %v", got, want)
+	}
+	if f, err := rg.m.Open(2, b2.Digest); err != nil {
+		t.Fatal(err)
+	} else {
+		_ = f.Close()
+	}
+}
+
+// promoteFirst promotes b1 through f and then makes f serve b2 in the given mode, ready for a refresh that fails.
+func promoteFirst(t *testing.T, f *fakeUpstream, b1 dbwiretest.Blob) *rig {
+	t.Helper()
+	f.serveBlob(b1)
+	rg := newRig(t, f.endpoint())
+	if out, err := rg.m.Refresh(testsupport.Context(t), 2); err != nil || out.State != OutcomePromoted {
+		t.Fatalf("first refresh = %+v, %v", out, err)
+	}
+	return rg
+}
+
+func requirePreviousStays(t *testing.T, rg *rig, b1 dbwiretest.Blob, code string) {
+	t.Helper()
+	row := mustRow(t, rg, 2)
+	if row.Digest != b1.Digest || !row.BuiltAt.Equal(b1.UpdatedAt) || row.LastErrorCode != code {
+		t.Fatalf("row = %+v, want the first blob still promoted with %s recorded", row, code)
+	}
+	if got := blobFiles(t, rg, 2); !slices.Equal(got, []string{fileOf(b1)}) {
+		t.Fatalf("the directory holds %v, want the first blob alone and no .part", got)
+	}
+	if b, ok := rg.m.Latest(2); !ok || b.Digest != b1.Digest {
+		t.Fatalf("Latest = %+v, %v; want the first blob", b, ok)
+	}
+	f, err := rg.m.Open(2, b1.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, f); !bytes.Equal(got, b1.Bytes) {
+		t.Fatal("the promoted blob's bytes changed")
+	}
+}
+
+func TestRefreshCutBlobKeepsThePreviousDB(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	b1, b2 := buildAt(t, t0), buildAt(t, t0.Add(6*time.Hour))
+	f := newFakeUpstream(t)
+	rg := promoteFirst(t, f, b1)
+
+	f.serveBlob(b2)
+	f.setMode(true, false)
+	out, err := rg.m.Refresh(testsupport.Context(t), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != OutcomeFailed || out.Code != dbwire.ErrTruncated {
+		t.Fatalf("outcome = %+v, want failed truncated", out)
+	}
+	requirePreviousStays(t, rg, b1, dbwire.ErrTruncated)
+}
+
+func TestRefreshStoppedServerKeepsThePreviousDB(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	b1, b2 := buildAt(t, t0), buildAt(t, t0.Add(6*time.Hour))
+	f := newFakeUpstream(t)
+	rg := promoteFirst(t, f, b1)
+	base, stop := context.WithCancel(context.Background())
+	rg.m.Base = base
+	t.Cleanup(stop)
+
+	f.serveBlob(b2)
+	f.setMode(false, true)
+	type result struct {
+		out Outcome
+		err error
+	}
+	res := make(chan result, 1)
+	go func() {
+		out, err := rg.m.Refresh(testsupport.Context(t), 2)
+		res <- result{out, err}
+	}()
+	testsupport.Await(t, "the download to reach its held half way", f.reached)
+	stop() // the server stops with the blob half written
+	r := testsupport.Await(t, "the refresh to end after the stop", res)
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if r.out.State != OutcomeFailed || r.out.Code != dbwire.ErrFetchFailed {
+		t.Fatalf("outcome = %+v, want failed fetch_failed", r.out)
+	}
+	rg.m.Wait()
+	requirePreviousStays(t, rg, b1, dbwire.ErrFetchFailed)
+}
+
+// heldRefresh starts a refresh of a blob the fake holds half way, with a join signal wired, and waits until the
+// download is under way.
+func heldRefresh(t *testing.T) (rg *rig, f *fakeUpstream, b dbwiretest.Blob, joined chan int) {
+	t.Helper()
+	b = dbwiretest.FixtureBlob(t)
+	f = newFakeUpstream(t)
+	f.serveBlob(b)
+	f.setMode(false, true)
+	rg = newRig(t, f.endpoint())
+	joined = make(chan int, 4)
+	rg.m.onJoin = func(schema int) { joined <- schema }
+	return rg, f, b, joined
+}
+
+type refreshResult struct {
+	out Outcome
+	err error
+}
+
+func startRefresh(ctx context.Context, m *Mirror) chan refreshResult {
+	ch := make(chan refreshResult, 1)
+	go func() {
+		out, err := m.Refresh(ctx, 2)
+		ch <- refreshResult{out, err}
+	}()
+	return ch
+}
+
+func TestRefreshJoinsTheRunningRefreshInsteadOfStartingAnother(t *testing.T) {
+	rg, f, b, joined := heldRefresh(t)
+	first := startRefresh(testsupport.Context(t), rg.m)
+	testsupport.Await(t, "the first download to reach its held half way", f.reached)
+	second := startRefresh(testsupport.Context(t), rg.m)
+	testsupport.Await(t, "the second caller to join", joined)
+
+	// A Sweep during the fetch must leave the live .part alone.
+	if err := rg.m.Sweep(testsupport.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := blobFiles(t, rg, 2); len(got) != 1 || !strings.HasSuffix(got[0], ".part") {
+		t.Fatalf("the directory holds %v during the fetch, want its one .part", got)
+	}
+	close(f.release)
+
+	r1 := testsupport.Await(t, "the first caller's outcome", first)
+	r2 := testsupport.Await(t, "the second caller's outcome", second)
+	if r1.err != nil || r2.err != nil {
+		t.Fatalf("errors: %v, %v", r1.err, r2.err)
+	}
+	if r1.out.State != OutcomePromoted || r2.out.State != OutcomePromoted || r1.out.Digest != b.Digest || r2.out.Digest != b.Digest {
+		t.Fatalf("outcomes = %+v and %+v, want both the one promotion", r1.out, r2.out)
+	}
+	if r1.out.Joined || !r2.out.Joined {
+		t.Fatalf("Joined = %v and %v, want false for the one that started it and true for the other", r1.out.Joined, r2.out.Joined)
+	}
+	if n := f.blobGets.Load(); n != 1 {
+		t.Fatalf("blob GETs = %d, want 1 for two callers", n)
+	}
+}
+
+func TestRefreshCancellingACallerNeverAbortsTheSharedFetch(t *testing.T) {
+	rg, f, b, joined := heldRefresh(t)
+	ctxA, cancelA := context.WithCancel(testsupport.Context(t))
+	first := startRefresh(ctxA, rg.m)
+	testsupport.Await(t, "the download to reach its held half way", f.reached)
+	second := startRefresh(testsupport.Context(t), rg.m)
+	testsupport.Await(t, "the second caller to join", joined)
+
+	cancelA()
+	r1 := testsupport.Await(t, "the cancelled caller to return", first)
+	if !errors.Is(r1.err, context.Canceled) {
+		t.Fatalf("the cancelled caller got %v, want context.Canceled", r1.err)
+	}
+	// The fetch is still held half way; the other caller is still waiting on it.
+	select {
+	case r := <-second:
+		t.Fatalf("the second caller returned %+v although the fetch is held", r)
+	default:
+	}
+	close(f.release)
+	r2 := testsupport.Await(t, "the second caller's outcome", second)
+	if r2.err != nil || r2.out.State != OutcomePromoted || r2.out.Digest != b.Digest || !r2.out.Joined {
+		t.Fatalf("second caller = %+v, %v; want the promotion, joined", r2.out, r2.err)
+	}
+}
+
+func TestRefreshWithEveryCallerGoneStillPromotes(t *testing.T) {
+	rg, f, b, _ := heldRefresh(t)
+	ctx, cancel := context.WithCancel(testsupport.Context(t))
+	only := startRefresh(ctx, rg.m)
+	testsupport.Await(t, "the download to reach its held half way", f.reached)
+	cancel()
+	if r := testsupport.Await(t, "the caller to return", only); !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("the caller got %v, want context.Canceled", r.err)
+	}
+	close(f.release)
+	rg.m.Wait()
+	if got, ok := rg.m.Latest(2); !ok || got.Digest != b.Digest {
+		t.Fatalf("Latest = %+v, %v; the fetch should have finished without its caller", got, ok)
 	}
 }
