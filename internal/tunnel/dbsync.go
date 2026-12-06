@@ -53,6 +53,16 @@ const (
 	DefaultDBMinBehind time.Duration = 0
 )
 
+const (
+	// DBBusyRearm is how long the hub waits to offer again when the agent answers busy
+	// right after the hub cancelled a transfer: the agent has not finished tearing the
+	// cancelled one down, so nothing failed (B-WR-02).
+	DBBusyRearm = 3 * time.Second
+	// maxBusyRearms is how many busy answers in a row after a supersede are waited out
+	// like that. A busy that outlasts them is an ordinary failure with its backoff.
+	maxBusyRearms = 5
+)
+
 // What the DB view of an agent says about its sync. The empty string means nothing
 // was ever decided for this agent in this session.
 const (
@@ -167,6 +177,12 @@ type dbView struct {
 	// a digest_mismatch for. Neither is shown, and both die with the session (D-07).
 	failures int
 	mismatch string
+	// afterSupersede is true from a transfer the hub cancelled because a newer build
+	// was promoted until the next one ends in anything but a busy answer, and rearms
+	// is how many busy answers that stretch has had. The agent may still be tearing
+	// down the cancelled transfer when the next offer arrives (B-WR-02).
+	afterSupersede bool
+	rearms         int
 }
 
 // seedDBView is the view of a session from the scan facts of its hello, which
@@ -340,13 +356,32 @@ func (h *Hub) syncSession(s *Session) {
 // success, tells the source what an agent refused to install, and arms the wait before
 // the next try after a failure. It reports true when the next try is to run at once.
 func (h *Hub) settleDB(s *Session, r dbResult) (again bool) {
+	if r.end == dbEndSuperseded {
+		// The newer build is offered now: the agent has its slot, and the random delay
+		// of a promotion was for agents that were idle.
+		s.setDB(func(v *dbView) { v.afterSupersede, v.rearms = true, 0 })
+		return true
+	}
+	// A busy answer to the offer that follows a supersede is the agent still tearing
+	// the cancelled transfer down. It is no failure: offer again in a few seconds,
+	// without counting it or stepping the backoff.
+	if r.end == dbEndFailed && r.code == dbwire.ErrBusy && !r.installed && !s.isGone() {
+		var rearm bool
+		s.setDB(func(v *dbView) {
+			if rearm = v.afterSupersede && v.rearms < maxBusyRearms; rearm {
+				v.rearms++
+				v.State, v.ErrorCode = DBStateQueued, ""
+			}
+		})
+		if rearm {
+			h.armDBOffer(s, DBBusyRearm, DBStateQueued)
+			return false
+		}
+	}
+	s.setDB(func(v *dbView) { v.afterSupersede, v.rearms = false, 0 })
 	switch r.end {
 	case dbEndCurrent:
 		s.setDB(func(v *dbView) { v.failures, v.mismatch = 0, "" })
-	case dbEndSuperseded:
-		// The newer build is offered now: the agent has its slot, and the random delay
-		// of a promotion was for agents that were idle.
-		return true
 	case dbEndFailed:
 		if r.installed {
 			h.db.Refused(r.schema, r.digest, r.code)

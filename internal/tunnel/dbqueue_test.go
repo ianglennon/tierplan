@@ -610,6 +610,74 @@ func TestSupersedeCancelsTheOlderTransferAndOffersTheNewer(t *testing.T) {
 	}
 }
 
+// The agent is still tearing a cancelled transfer down when the offer of the newer build
+// arrives, and answers busy. That is no failure: the hub offers again after a few seconds
+// and counts nothing, so the agent is not left a minute behind for a supersede (B-WR-02).
+func TestBusyAfterASupersedeIsAShortRearmNotAFailure(t *testing.T) {
+	t.Parallel()
+	older := dbwiretest.FixtureBlob(t)
+	newer := dbwiretest.BuildBlob(t, dbwiretest.Options{UpdatedAt: older.UpdatedAt.Add(24 * time.Hour)})
+	src := newFakeDBSource()
+	src.add(older, older.Schema)
+
+	timers := newManualTimers()
+	hold := make(chan struct{})
+	held := make(chan struct{}, 4)
+	var offers atomic.Int32
+	srv, c, s := dbAgent(t, func(h *tunnel.Hub) *tunnel.Hub {
+		return dbHub(tunnel.ScanSettingOn, src)(h).WithDBTimer(timers.timer)
+	}, dbFacts(older.Schema), tunneltest.DBPeer{
+		Hold: hold, Held: held,
+		Have: func(dbwire.Offer) any {
+			// The cancelled stream never reaches this: the peer ends it on the db_cancel.
+			if offers.Add(1) == 1 {
+				return dbwire.Err{Code: dbwire.ErrBusy} // the agent has not freed its slot yet
+			}
+			return dbwire.Have{}
+		},
+	})
+	_ = c.OpenControl(t)
+	testsupport.Await(t, "the peer to hold the transfer of the older build", held)
+	src.add(newer, newer.Schema)
+	srv.Hub.DBPromoted(newer.Schema)
+	testsupport.Await(t, "the hub to cancel the older transfer", c.DBCancels)
+	close(hold)
+
+	// The second offer is answered busy: the view is queued with no error, and the one
+	// timer armed is the short re-arm, not the minute of a first failure.
+	a := awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateQueued && offers.Load() >= 1 })
+	if a.ErrorCode != "" || !a.RetryAt.IsZero() {
+		t.Errorf("the view after the busy answer is %+v, want queued with no error and no retry time", a)
+	}
+	testsupport.Await(t, "the short re-arm", timers.arms)
+	if got := timers.seen(); !slices.Equal(got, []time.Duration{tunnel.DBBusyRearm}) {
+		t.Fatalf("the timers armed were %v, want one of %v", got, tunnel.DBBusyRearm)
+	}
+	if n := timers.fire(); n != 1 {
+		t.Fatalf("fired %d timers, want 1", n)
+	}
+	a = awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })
+	if !a.BuiltAt.Equal(newer.UpdatedAt) {
+		t.Errorf("the view holds build %v, want the newer %v", a.BuiltAt, newer.UpdatedAt)
+	}
+	if got := timers.seen(); len(got) != 1 {
+		t.Errorf("the timers armed were %v, want only the re-arm: nothing failed", got)
+	}
+}
+
+// A busy answer that does not follow a supersede is an ordinary failure with a backoff.
+func TestBusyWithoutASupersedeIsAFailure(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	src := newFakeDBSource()
+	src.add(blob, blob.Schema)
+	srv, c, s := dbAgent(t, func(h *tunnel.Hub) *tunnel.Hub {
+		return dbHub(tunnel.ScanSettingOn, src)(h).WithDBTimer(newManualTimers().timer)
+	}, dbFacts(blob.Schema), tunneltest.DBPeer{Have: func(dbwire.Offer) any { return dbwire.Err{Code: dbwire.ErrBusy} }})
+	_ = c.OpenControl(t)
+	awaitRetry(t, s, dbwire.ErrBusy, srv.Clock.Now().Add(time.Minute))
+}
+
 // A transfer stopped between two chunks is cancelled at the next one, with the chunk that
 // was being written whole, and the newer build follows.
 func TestSupersedeCancelsBetweenChunks(t *testing.T) {
