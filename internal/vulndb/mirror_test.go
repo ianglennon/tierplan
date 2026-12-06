@@ -739,10 +739,69 @@ func TestRefreshCutBlobKeepsThePreviousDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.State != OutcomeFailed || out.Code != dbwire.ErrTruncated {
-		t.Fatalf("outcome = %+v, want failed truncated", out)
+	// A connection cut mid-blob is a fetch failure of the upstream, not a verdict on the artifact (A-WR-03).
+	if out.State != OutcomeFailed || out.Code != dbwire.ErrFetchFailed {
+		t.Fatalf("outcome = %+v, want failed fetch_failed", out)
 	}
-	requirePreviousStays(t, rg, b1, dbwire.ErrTruncated)
+	if !strings.Contains(out.Detail, "stopped at") {
+		t.Fatalf("detail %q does not say where the blob stopped", out.Detail)
+	}
+	requirePreviousStays(t, rg, b1, dbwire.ErrFetchFailed)
+}
+
+// D-14: a registry that drops the connection part way through the blob does not end the walk; the next upstream is
+// tried and serves the DB (A-WR-03).
+func TestRefreshCutBlobFallsBackToTheNextUpstream(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	b := buildAt(t, t0)
+	first := newFakeUpstream(t)
+	first.serveBlob(b)
+	first.setMode(true, false)
+	second := registrytest.New(t, registrytest.Options{})
+	publish(second, b)
+	rg := newRig(t, first.endpoint(), ep(second))
+
+	out, err := rg.m.Refresh(testsupport.Context(t), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != OutcomePromoted || out.Ref != upstreamRef(ep(second)) || out.Digest != b.Digest {
+		t.Fatalf("outcome = %+v, want promoted from the second upstream", out)
+	}
+	if first.blobGets.Load() == 0 {
+		t.Fatal("the first upstream was never asked for the blob, so the cut was not exercised")
+	}
+	row := mustRow(t, rg, 2)
+	if row.Digest != b.Digest || row.LastErrorCode != "" || row.ConsecutiveFailures != 0 {
+		t.Fatalf("row = %+v, want the blob promoted with no failure recorded", row)
+	}
+	if got := blobFiles(t, rg, 2); !slices.Equal(got, []string{fileOf(b)}) {
+		t.Fatalf("the directory holds %v, want the one blob and no .part", got)
+	}
+}
+
+// A blob that arrives whole but is not a valid artifact is the artifact's fault: the walk ends there and the
+// fallback is not asked, as before (A-WR-03).
+func TestRefreshBadLayoutBlobStillEndsTheWalk(t *testing.T) {
+	good := dbwiretest.FixtureBlob(t)
+	first := registrytest.New(t, registrytest.Options{})
+	second := registrytest.New(t, registrytest.Options{})
+	// The first upstream serves a whole blob with a third file in the tar, which verifies as bad_layout.
+	bad := dbwiretest.BuildBlob(t, dbwiretest.Options{Extra: "extra.txt"})
+	publish(first, bad)
+	publish(second, good)
+	rg := newRig(t, ep(first), ep(second))
+
+	out, err := rg.m.Refresh(testsupport.Context(t), good.Schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != OutcomeFailed || out.Code != dbwire.ErrBadLayout {
+		t.Fatalf("outcome = %+v, want failed bad_layout", out)
+	}
+	if second.Heads()+second.Gets() != 0 {
+		t.Fatal("the second upstream was asked although the first served a bad artifact")
+	}
 }
 
 func TestRefreshStoppedServerKeepsThePreviousDB(t *testing.T) {

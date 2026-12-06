@@ -412,6 +412,12 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 	if err != nil {
 		var ve *dbwire.VerifyError
 		if errors.As(err, &ve) {
+			// A blob that stopped short of its declared size was cut in transit: the connection dropped, which
+			// says nothing about the artifact. The next upstream is tried, as for any other fetch error (D-14).
+			// A blob that arrived whole and is still bad is the artifact's fault and ends the walk.
+			if ve.Code == dbwire.ErrTruncated && p.Written() < layer.Size {
+				return soft(full, fmt.Errorf("the blob stopped at %d of %d bytes", p.Written(), layer.Size))
+			}
 			return m.recorded(ctx, schema, row, full, ve.Code, fmt.Sprintf("%s: %s", full, ve.Detail))
 		}
 		return soft(full, err)
