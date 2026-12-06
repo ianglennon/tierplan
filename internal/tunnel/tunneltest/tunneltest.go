@@ -42,6 +42,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/vault"
 	"github.com/ianglennon/tierplan/proto/authn"
+	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
@@ -435,6 +436,11 @@ type Conn struct {
 	// ScanStreams counts the streams among them that began with
 	// wire.StreamKindScan.
 	ScanStreams atomic.Int32
+	// DBStreams counts the streams among them that began with wire.StreamKindDB, and
+	// DBChunks and DBBytes the chunks and payload bytes AnswerDB received on them.
+	DBStreams atomic.Int32
+	DBChunks  atomic.Int32
+	DBBytes   atomic.Int64
 
 	ctx        context.Context
 	hostRoutes []wire.HostRoute
@@ -990,4 +996,128 @@ func defaultHost(a Agent) string {
 		return envID
 	}
 	return randomHex(4)
+}
+
+// DBPeer is how a fake agent answers the DB stream (AnswerDB). A zero DBPeer holds no
+// DB, takes every byte and installs it.
+type DBPeer struct {
+	// Have answers the offer: a dbwire.Have or a dbwire.Err (its T is filled in when
+	// empty). Nil answers a Have that holds nothing. A Have with a build at or after
+	// the offer's ends the stream with nothing more read, as a real agent does; one
+	// with a Partial makes the peer expect the first chunk at the Partial's offset.
+	Have func(dbwire.Offer) any
+	// Installed answers the end of the blob, given the offer and the bytes received
+	// (those after the Partial's offset on a resume). Nil installs: a Have for the
+	// offered build, with no error.
+	Installed func(offer dbwire.Offer, blob []byte) dbwire.Installed
+	// CancelAfter, when above 0, makes the peer send db_cancel and close once it has
+	// received that many payload bytes.
+	CancelAfter int64
+}
+
+// AnswerDB serves the streams the hub opens on this connection like an agent that
+// receives a vulnerability DB. A stream that begins with wire.StreamKindDB is read for
+// an offer, answered by p.Have, and read for chunks until db_end, each of which must
+// start where the last ended (a chunk at another offset is refused with a protocol
+// error); then p.Installed answers. A stream of any other kind is closed with nothing
+// written, as a real agent closes a kind it does not know. Streams, DBStreams, DBChunks
+// and DBBytes count what arrived. It runs until the connection ends.
+func (c *Conn) AnswerDB(t testing.TB, p DBPeer) {
+	t.Helper()
+	if c.Mux == nil {
+		t.Fatal("tunneltest: no multiplexer on this connection")
+	}
+	go func() {
+		for {
+			st, err := c.Mux.Accept()
+			if err != nil {
+				return
+			}
+			c.Streams.Add(1)
+			go c.serveDB(st, p)
+		}
+	}()
+}
+
+// serveDB answers one stream of AnswerDB.
+func (c *Conn) serveDB(st net.Conn, p DBPeer) {
+	defer func() { _ = st.Close() }()
+	var kind [1]byte
+	if _, err := io.ReadFull(st, kind[:]); err != nil || kind[0] != wire.StreamKindDB {
+		return
+	}
+	c.DBStreams.Add(1)
+	body, err := dbwire.ReadFrame(st, dbwire.MaxControlFrameBytes)
+	if err != nil {
+		return
+	}
+	if typ, err := dbwire.Peek(body); err != nil || typ != dbwire.TypeOffer {
+		return
+	}
+	var offer dbwire.Offer
+	if json.Unmarshal(body, &offer) != nil {
+		return
+	}
+	var answer any = dbwire.Have{}
+	if p.Have != nil {
+		answer = p.Have(offer)
+	}
+	var expect int64
+	switch a := answer.(type) {
+	case dbwire.Have:
+		a.T, a.V = dbwire.TypeHave, dbwire.ProtoVersion
+		// An agent asks for the rest of a part file only when it is the offered
+		// blob's and lies inside it; any other it starts over, so the peer then
+		// expects the first chunk at 0.
+		if p := a.Partial; p != nil && p.Digest == offer.Digest && p.Offset >= 0 && p.Offset <= offer.Size {
+			expect = p.Offset
+		}
+		if dbwire.WriteFrame(st, a) != nil || (a.BuiltAt != nil && !a.BuiltAt.Before(offer.BuiltAt)) {
+			return
+		}
+	case dbwire.Err:
+		a.T = dbwire.TypeErr
+		_ = dbwire.WriteFrame(st, a)
+		return
+	default:
+		return
+	}
+	var blob []byte
+	for {
+		body, err := dbwire.ReadFrame(st, dbwire.MaxChunkFrameBytes)
+		if err != nil {
+			return
+		}
+		typ, err := dbwire.Peek(body)
+		if err != nil {
+			return
+		}
+		switch typ {
+		case dbwire.TypeChunk:
+			off, data, err := dbwire.DecodeChunk(body)
+			if err != nil || off != expect {
+				_ = dbwire.WriteFrame(st, dbwire.Err{T: dbwire.TypeErr, Code: dbwire.ErrProtocol})
+				return
+			}
+			blob = append(blob, data...)
+			expect += int64(len(data))
+			c.DBChunks.Add(1)
+			c.DBBytes.Add(int64(len(data)))
+			if p.CancelAfter > 0 && int64(len(blob)) >= p.CancelAfter {
+				_ = dbwire.WriteFrame(st, dbwire.Cancel{T: dbwire.TypeCancel, Reason: dbwire.CancelStopped})
+				return
+			}
+		case dbwire.TypeEnd:
+			built := offer.BuiltAt
+			res := dbwire.Installed{Schema: offer.Schema, BuiltAt: &built}
+			if p.Installed != nil {
+				res = p.Installed(offer, blob)
+			}
+			res.T = dbwire.TypeInstalled
+			_ = dbwire.WriteFrame(st, res)
+			return
+		default:
+			return
+		}
+	}
 }

@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package tunnel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"time"
+
+	"github.com/hashicorp/yamux"
+
+	"github.com/ianglennon/tierplan/proto/dbwire"
+	"github.com/ianglennon/tierplan/proto/wire"
+)
+
+// The server's half of the vulnerability DB transfer (phase 31): at hello the hub
+// offers the mirror's DB to an agent whose scan setting is on and whose scanner
+// reads a schema the mirror has, streams the blob from the agent's offset on a
+// stream of kind wire.StreamKindDB, and records what the agent installed in a
+// per-session view. The queue, the server-wide cap, the retries and the promotion
+// fan-out are built on this in plan 31-14.
+
+const (
+	// DBSyncTimeout bounds one transfer in all, the wait for the install included:
+	// a 143 MiB DB on the slowest link the SC6 spike measured took 44 minutes.
+	DBSyncTimeout = 2 * time.Hour
+	// DBInstallWait is how long the server waits for the agent's db_installed after
+	// the last byte: the agent verifies, unpacks and installs, and waits for a
+	// running scan first (D-10).
+	DBInstallWait = time.Hour
+	// dbFrameWait is how long the server waits for the agent's answer to the offer
+	// and how long one write may take.
+	dbFrameWait = 60 * time.Second
+	// dbReaderGrace is how long the server waits, after a write failed, for what
+	// the agent said before it closed the stream.
+	dbReaderGrace = 5 * time.Second
+
+	// DefaultDBCeiling is the sender's ceiling in bytes a second when the settings
+	// give none (D-04).
+	DefaultDBCeiling int64 = 4 << 20
+	// DefaultDBConcurrency is how many agents the sender serves at once when the
+	// settings give none. The queue of plan 31-14 reads it.
+	DefaultDBConcurrency = 2
+)
+
+// What the DB view of an agent says about its sync. The empty string means nothing
+// was ever decided for this agent in this session.
+const (
+	DBStateCurrent  = "current"
+	DBStateQueued   = "queued"
+	DBStateSyncing  = "syncing"
+	DBStateFailed   = "failed"
+	DBStateRetrying = "retrying"
+)
+
+// DBBuild is one build of the DB the mirror holds for a schema.
+type DBBuild struct {
+	Schema int
+	// Digest is the OCI layer digest "sha256:<64 hex>" of the compressed blob.
+	Digest  string
+	Size    int64
+	BuiltAt time.Time
+}
+
+// DBBlob is a mirror's blob open for reading. ReadAt must be safe to call from
+// one goroutine at a time at any offset; Size is the length of the blob.
+type DBBlob interface {
+	io.ReaderAt
+	io.Closer
+	Size() int64
+}
+
+// DBSource is where the hub reads the mirror's DB builds. Plan 31-11 supplies the
+// real one. Latest and NoteSchema are called from the goroutine that reads one
+// agent's control stream, so they must return at once.
+type DBSource interface {
+	// Latest is the newest build the mirror holds for schema.
+	Latest(schema int) (DBBuild, bool)
+	// Open opens the blob of the build with this digest, which Latest named.
+	Open(schema int, digest string) (DBBlob, error)
+	// NoteSchema tells the source that an agent reported it reads schema, so the
+	// mirror fetches that schema too (D-16). It must return at once.
+	NoteSchema(schema int)
+}
+
+// DBSyncSettings is what the sender may spend, read each time it is needed so a
+// change takes effect on the next transfer.
+type DBSyncSettings struct {
+	// Ceiling is the most bytes a second one transfer sends (D-04).
+	Ceiling int64
+	// Concurrency is how many agents are served at once.
+	Concurrency int
+	// MinBehind is how far behind an agent's build must be before the hub offers a
+	// newer one. Zero offers every newer build (D-12 as the maintainer kept it).
+	MinBehind time.Duration
+}
+
+// WithDBSource sets where the hub reads the mirror's DB builds. A nil source keeps
+// the default: no source, so nothing is ever offered. Call it before the hub
+// serves.
+func (h *Hub) WithDBSource(src DBSource) *Hub {
+	h.db = src
+	return h
+}
+
+// WithDBSettings sets where the hub reads the sender's settings. A nil function
+// keeps the default (a 4 MiB/s ceiling, two agents at once, no lag gate). Call it
+// before the hub serves.
+func (h *Hub) WithDBSettings(f func() DBSyncSettings) *Hub {
+	h.dbSettings = f
+	return h
+}
+
+// dbSettingsNow is the settings in force, with a default for every field the
+// source left at zero.
+func (h *Hub) dbSettingsNow() DBSyncSettings {
+	var st DBSyncSettings
+	if h.dbSettings != nil {
+		st = h.dbSettings()
+	}
+	if st.Ceiling <= 0 {
+		st.Ceiling = DefaultDBCeiling
+	}
+	if st.Concurrency <= 0 {
+		st.Concurrency = DefaultDBConcurrency
+	}
+	st.MinBehind = max(st.MinBehind, 0)
+	return st
+}
+
+// dbView is what the hub knows about the DB of one agent, for the life of its
+// session.
+type dbView struct {
+	// DB is wire.ScanDBPresent, ScanDBAbsent or ScanDBUnknown as the agent reported.
+	DB string
+	// Schema is the schema the agent's scanner reads (DBSyncSchema).
+	Schema int
+	// BuiltAt is the build the agent holds, zero when it holds none of Schema.
+	BuiltAt time.Time
+	State   string
+	// Bytes and Total are the progress of a running transfer.
+	Bytes, Total int64
+	Digest       string
+	// ErrorCode is a dbwire code: every code a view holds passes dbwire.ValidCode.
+	ErrorCode string
+	RetryAt   time.Time
+}
+
+// seedDBView is the view of a session from the scan facts of its hello, which
+// cleanScanFacts has already made safe. BuiltAt is the agent's only when the DB it
+// holds is of the schema it reads.
+func seedDBView(f *wire.ScanFacts) dbView {
+	if f == nil {
+		return dbView{}
+	}
+	v := dbView{DB: f.DB, Schema: f.DBSyncSchema}
+	if f.DB == wire.ScanDBPresent && f.DBSyncSchema > 0 && f.DBSchema == f.DBSyncSchema {
+		if t, err := time.Parse(time.RFC3339, f.DBUpdatedAt); err == nil {
+			v.BuiltAt = t
+		}
+	}
+	return v
+}
+
+// AgentDB is the DB view of one live agent, for the API.
+type AgentDB struct {
+	AgentID, EnvID, NodeID, Hostname string
+	DB                               string
+	Schema                           int
+	BuiltAt                          time.Time
+	State                            string
+	Bytes, Total                     int64
+	ErrorCode                        string
+	RetryAt                          time.Time
+}
+
+func (s *Session) dbSnapshot() dbView {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	return s.dbv
+}
+
+// agentDB is the view of s as the API reads it.
+func (s *Session) agentDB() AgentDB {
+	v := s.dbSnapshot()
+	a := AgentDB{
+		AgentID: s.AgentID, EnvID: s.EnvID, Hostname: clip(s.Facts.Hostname, maxAuditNode),
+		DB: v.DB, Schema: v.Schema, BuiltAt: v.BuiltAt, State: v.State, Bytes: v.Bytes, Total: v.Total,
+		ErrorCode: v.ErrorCode, RetryAt: v.RetryAt,
+	}
+	if s.Facts.Swarm != nil {
+		a.NodeID = clip(s.Facts.Swarm.NodeID, maxAuditNode)
+	}
+	return a
+}
+
+// setDB changes the view and wakes the waiters.
+func (s *Session) setDB(f func(*dbView)) {
+	s.dbMu.Lock()
+	f(&s.dbv)
+	if s.dbWake != nil {
+		close(s.dbWake)
+		s.dbWake = nil
+	}
+	s.dbMu.Unlock()
+}
+
+// AwaitDB waits until cond holds for the session's DB view, which it checks now
+// and after each change. It returns the view that satisfied it; ErrSessionEnded
+// when the session ended first, or the context's error.
+func (s *Session) AwaitDB(ctx context.Context, cond func(AgentDB) bool) (AgentDB, error) {
+	for {
+		// Take the channel in the same critical section as the read, so a change
+		// between the read and the wait is not missed.
+		s.dbMu.Lock()
+		if s.dbWake == nil {
+			s.dbWake = make(chan struct{})
+		}
+		ch := s.dbWake
+		s.dbMu.Unlock()
+		a := s.agentDB()
+		if cond(a) {
+			return a, nil
+		}
+		select {
+		case <-ch:
+		case <-s.done:
+			if a = s.agentDB(); cond(a) {
+				return a, nil
+			}
+			return a, ErrSessionEnded
+		case <-ctx.Done():
+			return a, ctx.Err()
+		}
+	}
+}
+
+// DBViews returns the DB view of every live agent of envID, ordered by node ID and
+// then agent ID so a list of them does not move between requests.
+func (h *Hub) DBViews(envID string) []AgentDB {
+	h.mu.Lock()
+	var live []*Session
+	for _, s := range h.sessions {
+		if s.EnvID == envID {
+			live = append(live, s)
+		}
+	}
+	h.mu.Unlock()
+	out := make([]AgentDB, 0, len(live))
+	for _, s := range live {
+		out = append(out, s.agentDB())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].NodeID != out[j].NodeID {
+			return out[i].NodeID < out[j].NodeID
+		}
+		return out[i].AgentID < out[j].AgentID
+	})
+	return out
+}
+
+// offerDB is the hello half of the DB transfer (D-01, D-12, D-16). It returns at
+// once in every case, as the control stream's goroutine needs: the transfer itself
+// runs on its own goroutine under a bounded context.
+//
+// It tells the source which schema the agent reads, whatever the setting says. It
+// offers only when the environment's scan setting is on, the agent reported a
+// DBSyncSchema, and the mirror's build for exactly that schema is newer than the
+// one the agent holds. The builds are compared here, before any stream is opened
+// (Pitfall 7), so an agent that is current costs nothing.
+func (h *Hub) offerDB(s *Session) {
+	if h.db == nil || s.Facts.Scan == nil {
+		return
+	}
+	schema := s.Facts.Scan.DBSyncSchema
+	if schema <= 0 || schema > dbwire.MaxSchema {
+		return
+	}
+	h.db.NoteSchema(schema)
+	if h.scanSetting == nil || h.scanSetting.ScanSetting(s.EnvID) != ScanSettingOn {
+		return
+	}
+	build, ok := h.db.Latest(schema)
+	if !ok || !h.worthOffering(s, schema, build) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), DBSyncTimeout)
+		defer cancel()
+		if err := h.syncOnce(ctx, s, build); err != nil {
+			h.log.Warn("could not send the vulnerability DB to an agent", "agent_id", s.AgentID, "environment_id", s.EnvID, "error", err)
+		}
+	}()
+}
+
+// worthOffering reports whether build is a build the hub would send to s: of the
+// schema the agent reported, well formed, and newer than the agent's by at least
+// the settings' MinBehind.
+func (h *Hub) worthOffering(s *Session, schema int, b DBBuild) bool {
+	if b.Schema != schema || !dbwire.ValidDigest(b.Digest) || b.Size <= 0 || b.BuiltAt.IsZero() {
+		h.log.Warn("the DB source offered a build that is not valid for the schema an agent reads", "agent_id", s.AgentID, "schema", schema, "build_schema", b.Schema)
+		return false
+	}
+	have := s.dbSnapshot().BuiltAt
+	if have.IsZero() {
+		return true
+	}
+	behind := b.BuiltAt.Sub(have)
+	return behind > 0 && behind >= h.dbSettingsNow().MinBehind
+}
+
+// dbFrame is one frame the agent sent, or the error that ended its reading.
+type dbFrame struct {
+	typ  string
+	body []byte
+	err  error
+}
+
+// readDBFrames delivers each frame of st to out until a read fails, an unknown
+// frame arrives or quit closes. The server reads on its own goroutine while it
+// writes, because the stream is full duplex and the agent may cancel at any point.
+func readDBFrames(st io.Reader, out chan<- dbFrame, quit <-chan struct{}) {
+	for {
+		var f dbFrame
+		body, err := dbwire.ReadFrame(st, dbwire.MaxControlFrameBytes)
+		if err == nil {
+			f.body = body
+			f.typ, err = dbwire.Peek(body)
+		}
+		f.err = err
+		select {
+		case out <- f:
+		case <-quit:
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// dbReadCode is the code a frame error is recorded as: a frame the contract does
+// not allow is a protocol error, and anything else is a stream that was cut.
+func dbReadCode(err error) string {
+	switch {
+	case errors.Is(err, dbwire.ErrFrameTooLarge), errors.Is(err, dbwire.ErrEmptyFrame), errors.Is(err, dbwire.ErrUnknownFrame):
+		return dbwire.ErrProtocol
+	}
+	return dbwire.ErrTruncated
+}
+
+// errDBWait is why a wait for the agent's frame ended: it said nothing in time.
+var errDBWait = errors.New("the agent sent nothing in time")
+
+// dbTransfer is one run of syncOnce.
+type dbTransfer struct {
+	h     *Hub
+	s     *Session
+	st    *yamux.Stream
+	ctx   context.Context
+	offer dbwire.Offer
+	in    chan dbFrame
+}
+
+// syncOnce runs one transfer of build b to s: the offer, the agent's answer, the
+// chunks from its offset, the end and the agent's report. It records the outcome
+// in the session's view and returns what went wrong, if anything. At most one runs
+// per agent.
+func (h *Hub) syncOnce(ctx context.Context, s *Session, b DBBuild) error {
+	if !s.acquireDB() {
+		return fmt.Errorf("agent %s: %w (a DB transfer is in flight)", s.AgentID, ErrBusy)
+	}
+	defer s.releaseDB()
+	if s.isGone() {
+		return fmt.Errorf("open a stream to agent %s: %w", s.AgentID, ErrAgentGone)
+	}
+	ys, err := s.ym.OpenStream()
+	if err != nil {
+		return StreamTransport{s: s}.wrap(err)
+	}
+	// A cancelled context ends a read or a write at once instead of at its deadline.
+	stop := context.AfterFunc(ctx, func() { _ = ys.SetDeadline(time.Unix(1, 0)) })
+	quit := make(chan struct{})
+	defer func() {
+		close(quit)
+		stop()
+		_ = ys.Close()
+	}()
+	t := &dbTransfer{
+		h: h, s: s, st: ys, ctx: ctx, in: make(chan dbFrame),
+		offer: dbwire.Offer{T: dbwire.TypeOffer, V: dbwire.ProtoVersion, Schema: b.Schema, Digest: b.Digest, Size: b.Size, BuiltAt: b.BuiltAt},
+	}
+	return t.run(quit)
+}
+
+// armWrite gives the next write its deadline. The deadline just set may have
+// overwritten the one a cancel put in the past, so the context is looked at after
+// it is set, not before.
+func (t *dbTransfer) armWrite() error {
+	_ = t.st.SetWriteDeadline(time.Now().Add(dbFrameWait))
+	return t.ctx.Err()
+}
+
+// recv waits for the next frame of the agent for at most wait.
+func (t *dbTransfer) recv(wait time.Duration) (dbFrame, error) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case f := <-t.in:
+		return f, nil
+	case <-timer.C:
+		return dbFrame{}, errDBWait
+	case <-t.ctx.Done():
+		return dbFrame{}, t.ctx.Err()
+	}
+}
+
+// fail records a failed transfer with a code the API may show, and returns the
+// error for the log. The view never holds free text from the transport or the
+// agent: a code outside the set is a protocol error.
+func (t *dbTransfer) fail(code string, cause error) error {
+	if !dbwire.ValidCode(code) {
+		code = dbwire.ErrProtocol
+	}
+	t.s.setDB(func(v *dbView) {
+		v.State, v.ErrorCode, v.RetryAt = DBStateFailed, code, time.Time{}
+	})
+	return fmt.Errorf("agent %s: the DB transfer failed (%s): %w", t.s.AgentID, code, cause)
+}
+
+// failIO records a transfer that ended on a read or write error, a timeout or a
+// cancelled context. The transport error goes to the log only, worded as a scan
+// stream's read error is.
+func (t *dbTransfer) failIO(what string, err error) error {
+	code := dbReadCode(err)
+	if cerr := t.ctx.Err(); cerr != nil {
+		err = cerr
+	}
+	return t.fail(code, fmt.Errorf("%s: %w", what, t.s.mark(err)))
+}
+
+// reportAgent tells the agent why the server ends the transfer, best effort.
+func (t *dbTransfer) reportAgent(code string) {
+	if t.armWrite() == nil {
+		_ = dbwire.WriteFrame(t.st, dbwire.Err{T: dbwire.TypeErr, Code: code})
+	}
+}
+
+// agentFrame records what a frame of the agent that ends the transfer says. A
+// frame that does not belong there ends it as a protocol error.
+func (t *dbTransfer) agentFrame(f dbFrame) error {
+	if f.err != nil {
+		return t.failIO("read the agent's frame", f.err)
+	}
+	switch f.typ {
+	case dbwire.TypeCancel:
+		// The agent stopped and keeps its .part file: nothing failed.
+		t.s.setDB(func(v *dbView) { v.State, v.ErrorCode, v.RetryAt = "", "", time.Time{} })
+		return nil
+	case dbwire.TypeErr:
+		var e dbwire.Err
+		if json.Unmarshal(f.body, &e) != nil {
+			return t.fail(dbwire.ErrProtocol, errors.New("a db_err frame that is not valid"))
+		}
+		return t.fail(e.Code, fmt.Errorf("the agent refused the DB with %q", clip(e.Code, 64)))
+	}
+	return t.fail(dbwire.ErrProtocol, fmt.Errorf("the agent sent a %q frame where none belongs", f.typ))
+}
+
+// run is the transfer. It returns nil when the agent ended it in a way that is not
+// a failure (current, cancelled, installed).
+func (t *dbTransfer) run(quit <-chan struct{}) error {
+	if err := t.armWrite(); err != nil {
+		return t.failIO("write the offer", err)
+	}
+	if _, err := t.st.Write([]byte{wire.StreamKindDB}); err != nil {
+		return t.failIO("write the offer", err)
+	}
+	if err := dbwire.WriteFrame(t.st, t.offer); err != nil {
+		return t.failIO("write the offer", err)
+	}
+	go readDBFrames(t.st, t.in, quit)
+
+	f, err := t.recv(dbFrameWait)
+	if err != nil {
+		return t.failIO("wait for the agent's answer to the offer", err)
+	}
+	if f.err != nil || f.typ != dbwire.TypeHave {
+		return t.agentFrame(f)
+	}
+	var have dbwire.Have
+	if err := json.Unmarshal(f.body, &have); err != nil {
+		return t.fail(dbwire.ErrProtocol, errors.New("a db_have frame that is not valid"))
+	}
+	// Idempotency: an agent that holds the offered build, or a newer one, is sent
+	// nothing and the stream ends with nothing more written.
+	if have.BuiltAt != nil && !have.BuiltAt.Before(t.offer.BuiltAt) && (have.Schema == 0 || have.Schema == t.offer.Schema) {
+		built := *have.BuiltAt
+		t.s.setDB(func(v *dbView) {
+			v.DB, v.BuiltAt, v.State, v.ErrorCode, v.Bytes, v.Total, v.Digest = wire.ScanDBPresent, built, DBStateCurrent, "", 0, 0, ""
+		})
+		return nil
+	}
+	// The agent's offset is used only when it names this blob and lies inside it.
+	var start int64
+	if p := have.Partial; p != nil && p.Digest == t.offer.Digest && p.Offset >= 0 && p.Offset <= t.offer.Size {
+		start = p.Offset
+	}
+	return t.send(start)
+}
+
+// send streams the blob from start, ends it and waits for the agent's report.
+func (t *dbTransfer) send(start int64) error {
+	blob, err := t.h.db.Open(t.offer.Schema, t.offer.Digest)
+	if err != nil {
+		t.reportAgent(dbwire.ErrFetchFailed)
+		return t.fail(dbwire.ErrFetchFailed, fmt.Errorf("open the mirror's blob: %w", err))
+	}
+	defer func() { _ = blob.Close() }()
+	if blob.Size() != t.offer.Size {
+		t.reportAgent(dbwire.ErrFetchFailed)
+		return t.fail(dbwire.ErrFetchFailed, fmt.Errorf("the mirror's blob is %d bytes, the build says %d", blob.Size(), t.offer.Size))
+	}
+	t.s.setDB(func(v *dbView) {
+		v.State, v.ErrorCode, v.RetryAt = DBStateSyncing, "", time.Time{}
+		v.Bytes, v.Total, v.Digest = start, t.offer.Size, t.offer.Digest
+	})
+	pace, endPace, err := t.h.startDBPace(t.ctx, t.s)
+	if err != nil {
+		return t.failIO("measure the link before the first byte", err)
+	}
+	defer endPace()
+
+	buf := make([]byte, dbwire.MaxChunkBytes)
+	for off := start; off < t.offer.Size; {
+		// The agent may say it is stopping at any point.
+		select {
+		case f := <-t.in:
+			return t.agentFrame(f)
+		default:
+		}
+		n := int(min(int64(dbwire.MaxChunkBytes), t.offer.Size-off))
+		if got, err := blob.ReadAt(buf[:n], off); got < n {
+			t.reportAgent(dbwire.ErrFetchFailed)
+			return t.fail(dbwire.ErrFetchFailed, fmt.Errorf("read the mirror's blob at %d: %w", off, errors.Join(err, io.ErrUnexpectedEOF)))
+		}
+		if err := t.writeChunk(pace, off, buf[:n]); err != nil {
+			return err
+		}
+		off += int64(n)
+		t.s.setDB(func(v *dbView) { v.Bytes = off })
+	}
+	if err := t.armWrite(); err != nil {
+		return t.failIO("write the end of the DB", err)
+	}
+	if err := dbwire.WriteFrame(t.st, dbwire.End{T: dbwire.TypeEnd, Size: t.offer.Size}); err != nil {
+		return t.afterWriteError("write the end of the DB", err)
+	}
+	f, err := t.recv(DBInstallWait)
+	if err != nil {
+		return t.failIO("wait for the agent to install the DB", err)
+	}
+	if f.err != nil || f.typ != dbwire.TypeInstalled {
+		return t.agentFrame(f)
+	}
+	var inst dbwire.Installed
+	if err := json.Unmarshal(f.body, &inst); err != nil {
+		return t.fail(dbwire.ErrProtocol, errors.New("a db_installed frame that is not valid"))
+	}
+	if inst.Error != "" {
+		return t.fail(inst.Error, fmt.Errorf("the agent could not install the DB: %q", clip(inst.Error, 64)))
+	}
+	// The build recorded is the one the server sent and the agent says it installed.
+	t.s.setDB(func(v *dbView) {
+		v.DB, v.BuiltAt, v.State, v.ErrorCode, v.RetryAt = wire.ScanDBPresent, t.offer.BuiltAt, DBStateCurrent, "", time.Time{}
+		v.Bytes, v.Total, v.Digest = t.offer.Size, t.offer.Size, ""
+	})
+	return nil
+}
+
+// writeChunk writes one chunk: its header, then its payload in the pieces the
+// pacer allows.
+func (t *dbTransfer) writeChunk(pace dbPace, off int64, payload []byte) error {
+	hdr, err := dbwire.ChunkHeader(off, len(payload))
+	if err != nil {
+		return t.fail(dbwire.ErrProtocol, err)
+	}
+	if err := t.armWrite(); err != nil {
+		return t.failIO("write a chunk", err)
+	}
+	if _, err := t.st.Write(hdr); err != nil {
+		return t.afterWriteError("write a chunk", err)
+	}
+	for done := 0; done < len(payload); {
+		m := min(len(payload)-done, pace.piece())
+		if err := pace.wait(t.ctx, m); err != nil {
+			return t.failIO("wait for the pacer", err)
+		}
+		if err := t.armWrite(); err != nil {
+			return t.failIO("write a chunk", err)
+		}
+		if _, err := t.st.Write(payload[done : done+m]); err != nil {
+			return t.afterWriteError("write a chunk", err)
+		}
+		done += m
+	}
+	return nil
+}
+
+// afterWriteError handles a write that failed. An agent that cancelled or refused
+// closes the stream after it said so, so what it said is read before the failure
+// is called a cut stream.
+func (t *dbTransfer) afterWriteError(what string, err error) error {
+	if f, rerr := t.recv(dbReaderGrace); rerr == nil && f.err == nil {
+		return t.agentFrame(f)
+	}
+	return t.failIO(what, err)
+}
+
+// dbPace is what the chunk loop asks of the sender's pacer: the size of the next
+// piece, and a wait until that many bytes may go out.
+type dbPace interface {
+	piece() int
+	wait(ctx context.Context, n int) error
+}
+
+// unpaced lets every byte through at once.
+type unpaced struct{}
+
+func (unpaced) piece() int                      { return dbwire.MaxChunkBytes }
+func (unpaced) wait(context.Context, int) error { return nil }
+
+// startDBPace makes the pacer of one transfer. end stops what it started.
+func (h *Hub) startDBPace(context.Context, *Session) (p dbPace, end func(), err error) {
+	return unpaced{}, func() {}, nil
+}

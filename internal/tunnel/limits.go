@@ -546,3 +546,29 @@ func startsStreamRequest(p []byte) (kind streamKind, ok bool) {
 	}
 	return streamOther, true
 }
+
+// acquireDB takes the session's one DB transfer slot, or reports false when a
+// transfer is already in flight. A transfer holds no general stream slot and no
+// scan slot, so it never takes a place a shell, a read or a scan needs.
+func (s *Session) acquireDB() bool {
+	if s.dbs == nil {
+		return true
+	}
+	select {
+	case s.dbs <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseDB gives the DB transfer slot back.
+func (s *Session) releaseDB() {
+	if s.dbs == nil {
+		return
+	}
+	select {
+	case <-s.dbs:
+	default:
+	}
+}

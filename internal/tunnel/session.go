@@ -312,6 +312,7 @@ func (h *Hub) agentStream(s *Session, st *yamux.Stream) {
 		h.updates.ControlOpened(s)
 	}
 	h.reconcileScan(s)
+	h.offerDB(s)
 	h.readControl(s, st)
 }
 

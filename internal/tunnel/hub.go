@@ -221,6 +221,16 @@ type Session struct {
 	scanOffs chan struct{}
 	// scanIdleGap is how long a scan stream may stay silent, copied from the hub.
 	scanIdleGap time.Duration
+	// dbs holds the one token of a DB transfer in flight: at most one runs per
+	// agent, and it is kept apart from every other budget.
+	dbs chan struct{}
+	// dbMu guards dbv and dbWake, the live view of the agent's vulnerability DB
+	// (plan 31-09). The view dies with the session.
+	dbMu sync.Mutex
+	dbv  dbView
+	// dbWake is closed and cleared when dbv changes, to wake AwaitDB waiters; a
+	// waiter makes it. Guarded by dbMu.
+	dbWake chan struct{}
 
 	// denyLimit spends one token per audited policy denial, and suppressed counts
 	// the denials since the last audited one that were not written (D-29).
@@ -392,6 +402,12 @@ type Hub struct {
 	scanSetting ScanSettingSource
 	// onScanReconcile, when set by a test, hears each hello reconcile's decision.
 	onScanReconcile func(agentID string, send bool)
+
+	// db is where the mirror's DB builds come from, and dbSettings what the sender
+	// is allowed to spend (WithDBSource, WithDBSettings). With no source nothing is
+	// ever offered.
+	db         DBSource
+	dbSettings func() DBSyncSettings
 
 	// life serializes session lifecycle transitions together with the Observer
 	// calls they cause, so for one agent the Observer hears Connected, then
