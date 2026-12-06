@@ -38,6 +38,12 @@ const responseBytesMax = 32 << 20
 // a bound, so a hostile host cannot stream without end (T-09-04).
 const gitResponseBytesMax = 1 << 30
 
+// mirrorResponseBytesMax is the most bytes read from a connection of the mirror's registry client
+// after one request was written: 2 GiB, over the vulnerability DB layer (about 150 MB today) with
+// room to grow. Transport stops an answer at 32 MiB, which a layer exceeds many times over
+// (Pitfall 3), so the mirror reads through MirrorTransport and every other caller keeps the 32 MiB.
+const mirrorResponseBytesMax = 2 << 30
+
 const (
 	dialTimeout           = 10 * time.Second
 	tlsHandshakeTimeout   = 10 * time.Second
@@ -240,6 +246,17 @@ func (p EgressPolicy) GitTransportBounded(limit int64) *http.Transport {
 		IdleConnTimeout:       90 * time.Second,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: p.roots},
 	}
+}
+
+// MirrorTransport returns a new HTTP transport for the vulnerability DB mirror: the dialer (the
+// policy's refusal of blocked addresses, also for a redirect, and the policy from the context of a
+// call when it carries one), the timeouts, the refusal of a proxy and the certificate checks are
+// those of GitTransportBounded, and an answer may be up to 2 GiB where Transport stops at 32 MiB,
+// because the DB layer is about 150 MB. Compression stays off, so wire bytes are the bytes read and
+// a small compressed answer cannot expand without limit. The limit is on one answer, not on time:
+// the caller bounds how long a download runs with its context.
+func (p EgressPolicy) MirrorTransport() *http.Transport {
+	return p.GitTransportBounded(mirrorResponseBytesMax)
 }
 
 // boundedConn counts what is read from a connection since the last write and fails the read that
