@@ -68,3 +68,11 @@ func (h *Hub) UnpacedDB() *Hub {
 	h.dbPacer = func(*Session) dbPace { return unpaced{} }
 	return h
 }
+
+// DBServerActive is how many DB transfers hold a place in the whole server now, and the
+// most that have held one at once.
+func (h *Hub) DBServerActive() (now, most int) {
+	h.dbsMu.Lock()
+	defer h.dbsMu.Unlock()
+	return h.dbsRunning, h.dbsMax
+}

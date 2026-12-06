@@ -202,12 +202,17 @@ func (s *Session) agentDB() AgentDB {
 // setDB changes the view and wakes the waiters.
 func (s *Session) setDB(f func(*dbView)) {
 	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	s.setDBLocked(f)
+}
+
+// setDBLocked is setDB for a caller that holds dbMu.
+func (s *Session) setDBLocked(f func(*dbView)) {
 	f(&s.dbv)
 	if s.dbWake != nil {
 		close(s.dbWake)
 		s.dbWake = nil
 	}
-	s.dbMu.Unlock()
 }
 
 // AwaitDB waits until cond holds for the session's DB view, which it checks now
@@ -274,28 +279,28 @@ func (h *Hub) DBViews(envID string) []AgentDB {
 // one the agent holds. The builds are compared here, before any stream is opened
 // (Pitfall 7), so an agent that is current costs nothing.
 func (h *Hub) offerDB(s *Session) {
-	if h.db == nil || s.Facts.Scan == nil {
+	if h.db == nil {
 		return
 	}
-	schema := s.Facts.Scan.DBSyncSchema
-	if schema <= 0 || schema > dbwire.MaxSchema {
+	schema, ok := dbSchemaOf(s)
+	if !ok {
 		return
 	}
 	h.db.NoteSchema(schema)
-	if h.scanSetting == nil || h.scanSetting.ScanSetting(s.EnvID) != ScanSettingOn {
+	if _, ok := h.currentBuild(s); !ok {
 		return
 	}
-	build, ok := h.db.Latest(schema)
-	if !ok || !h.worthOffering(s, schema, build) {
-		return
+	go h.syncSession(s)
+}
+
+// syncSession is one agent's turn in the queue: it runs on its own goroutine, ends
+// with the session, and gives up its place when the transfer is over.
+func (h *Hub) syncSession(s *Session) {
+	ctx, cancel := s.lifeCtx()
+	defer cancel()
+	if err := h.syncOnce(ctx, s); err != nil {
+		h.log.Warn("could not send the vulnerability DB to an agent", "agent_id", s.AgentID, "environment_id", s.EnvID, "error", err)
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), DBSyncTimeout)
-		defer cancel()
-		if err := h.syncOnce(ctx, s, build); err != nil {
-			h.log.Warn("could not send the vulnerability DB to an agent", "agent_id", s.AgentID, "environment_id", s.EnvID, "error", err)
-		}
-	}()
 }
 
 // worthOffering reports whether build is a build the hub would send to s: of the
@@ -374,15 +379,39 @@ type dbTransfer struct {
 	in    chan dbFrame
 }
 
-// syncOnce runs one transfer of build b to s: the offer, the agent's answer, the
-// chunks from its offset, the end and the agent's report. It records the outcome
-// in the session's view and returns what went wrong, if anything. At most one runs
-// per agent.
-func (h *Hub) syncOnce(ctx context.Context, s *Session, b DBBuild) error {
+// syncOnce runs one transfer to s: it takes the session's one DB slot and a place in
+// the whole server, then sends the offer, reads the agent's answer, streams the
+// chunks from its offset, ends the blob and reads the agent's report. It records the
+// outcome in the session's view and returns what went wrong, if anything. At most
+// one runs per agent and at most DBSyncSettings.Concurrency in the server. life ends
+// with the session.
+func (h *Hub) syncOnce(life context.Context, s *Session) error {
 	if !s.acquireDB() {
 		return fmt.Errorf("agent %s: %w (a DB transfer is in flight)", s.AgentID, ErrBusy)
 	}
 	defer s.releaseDB()
+	// A place in the whole server comes before the stream: no more transfers run at
+	// once than the settings allow (D-05). The wait is bounded by the session alone;
+	// the transfer's own bound starts when its turn does.
+	if err := h.acquireDBServer(life, func() {
+		s.setDB(func(v *dbView) {
+			if v.State == "" || v.State == DBStateCurrent {
+				v.State = DBStateQueued
+			}
+		})
+	}); err != nil {
+		return fmt.Errorf("agent %s: wait for a place to send the DB: %w", s.AgentID, err)
+	}
+	defer h.releaseDBServer()
+	// The wait may have been long: what the mirror holds now, and whether the agent
+	// still wants it, decide what is sent.
+	b, ok := h.currentBuild(s)
+	if !ok {
+		s.clearQueued()
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(life, DBSyncTimeout)
+	defer cancel()
 	if s.isGone() {
 		return fmt.Errorf("open a stream to agent %s: %w", s.AgentID, ErrAgentGone)
 	}
@@ -403,6 +432,21 @@ func (h *Hub) syncOnce(ctx context.Context, s *Session, b DBBuild) error {
 		offer: dbwire.Offer{T: dbwire.TypeOffer, V: dbwire.ProtoVersion, Schema: b.Schema, Digest: b.Digest, Size: b.Size, BuiltAt: b.BuiltAt},
 	}
 	return t.run(quit)
+}
+
+// clearQueued takes back the queued or retrying state of a session that has nothing
+// to be sent after all.
+func (s *Session) clearQueued() {
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	if s.dbq.stop != nil {
+		return
+	}
+	s.setDBLocked(func(v *dbView) {
+		if v.State == DBStateQueued || v.State == DBStateRetrying {
+			v.State, v.RetryAt = "", time.Time{}
+		}
+	})
 }
 
 // armWrite gives the next write its deadline. The deadline just set may have

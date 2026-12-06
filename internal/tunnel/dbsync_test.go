@@ -71,7 +71,14 @@ func (f *fakeDBSource) Open(_ int, digest string) (tunnel.DBBlob, error) {
 	return memBlob{bytes.NewReader(f.blobs[digest])}, nil
 }
 
-func (f *fakeDBSource) NoteSchema(schema int) { f.noted <- schema }
+// NoteSchema keeps the first notes and drops the rest, so a hub that notes a schema at
+// every offer never blocks on a test that does not read them.
+func (f *fakeDBSource) NoteSchema(schema int) {
+	select {
+	case f.noted <- schema:
+	default:
+	}
+}
 
 // dbFacts are scan facts of an agent that reads schema and holds no DB.
 func dbFacts(schema int) *wire.ScanFacts {

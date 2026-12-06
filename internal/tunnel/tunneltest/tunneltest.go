@@ -441,6 +441,13 @@ type Conn struct {
 	DBStreams atomic.Int32
 	DBChunks  atomic.Int32
 	DBBytes   atomic.Int64
+	// DBActive is how many DB streams AnswerDB has open on this connection, from the
+	// offer to the end of the blob, and DBActiveMax the most it has had at once.
+	DBActive    atomic.Int32
+	DBActiveMax atomic.Int32
+	// DBCancels receives the reason of each db_cancel the hub sent on a DB stream (a
+	// buffer of 8 that drops what does not fit).
+	DBCancels chan string
 
 	ctx        context.Context
 	hostRoutes []wire.HostRoute
@@ -524,7 +531,7 @@ func (p *Pending) AwaitServerClose() error {
 func (p *Pending) Finish() *Conn {
 	s, t, a, ws, resp, ch, ctx := p.s, p.t, p.a, p.ws, p.resp, p.ch, p.ctx
 	t.Helper()
-	c := &Conn{WS: ws, ctx: ctx, hostRoutes: a.HostRoutes, hostNetOK: a.HostNet == wire.HostNetOK || (a.Facts != nil && a.Facts.HostNet == wire.HostNetOK)}
+	c := &Conn{WS: ws, ctx: ctx, DBCancels: make(chan string, 8), hostRoutes: a.HostRoutes, hostNetOK: a.HostNet == wire.HostNetOK || (a.Facts != nil && a.Facts.HostNet == wire.HostNetOK)}
 	var data []byte
 	var err error
 
@@ -1013,6 +1020,46 @@ type DBPeer struct {
 	// CancelAfter, when above 0, makes the peer send db_cancel and close once it has
 	// received that many payload bytes.
 	CancelAfter int64
+	// Hold, when set, makes the peer block after it has read the offer, before it
+	// answers, until the test closes the channel or sends on it. A frame the hub sends
+	// meanwhile (a db_cancel) is read at once and recorded in Conn.DBCancels.
+	Hold chan struct{}
+	// Held, when set, is sent a value (without blocking) each time the peer starts to
+	// hold, so a test can wait for it.
+	Held chan<- struct{}
+	// Shared, when set, counts the open DB streams across every connection that shares
+	// it, as Conn.DBActive does for one.
+	Shared *DBActivity
+}
+
+// DBActivity counts the DB streams open across the connections that share it (see
+// DBPeer.Shared): Active is how many are open now and Max the most there have been
+// at once.
+type DBActivity struct {
+	Active, Max atomic.Int32
+}
+
+func (a *DBActivity) enter() {
+	if a != nil {
+		bump(&a.Active, &a.Max)
+	}
+}
+
+func (a *DBActivity) leave() {
+	if a != nil {
+		a.Active.Add(-1)
+	}
+}
+
+// bump adds one to active and raises max to it when it is a new high.
+func bump(active, max *atomic.Int32) {
+	n := active.Add(1)
+	for {
+		m := max.Load()
+		if n <= m || max.CompareAndSwap(m, n) {
+			return
+		}
+	}
 }
 
 // AnswerDB serves the streams the hub opens on this connection like an agent that
@@ -1039,6 +1086,20 @@ func (c *Conn) AnswerDB(t testing.TB, p DBPeer) {
 	}()
 }
 
+// dbRead is a frame read, or the error that ended the reading.
+type dbRead struct {
+	body []byte
+	err  error
+}
+
+// recordCancel remembers the reason of a db_cancel the hub sent.
+func (c *Conn) recordCancel(reason string) {
+	select {
+	case c.DBCancels <- reason:
+	default:
+	}
+}
+
 // serveDB answers one stream of AnswerDB.
 func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 	defer func() { _ = st.Close() }()
@@ -1047,7 +1108,30 @@ func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 		return
 	}
 	c.DBStreams.Add(1)
-	body, err := dbwire.ReadFrame(st, dbwire.MaxControlFrameBytes)
+	bump(&c.DBActive, &c.DBActiveMax)
+	p.Shared.enter()
+	// The stream counts as open until the end of the blob is read, and no longer: a
+	// test that compares this with the hub's count must not see the hub's next
+	// transfer begin before this one has stopped counting.
+	var left sync.Once
+	leave := func() {
+		left.Do(func() {
+			c.DBActive.Add(-1)
+			p.Shared.leave()
+		})
+	}
+	defer leave()
+	// pending is a frame read while holding, handed to the first read after it.
+	var pending chan dbRead
+	readFrame := func(limit int) ([]byte, error) {
+		if pending != nil {
+			r := <-pending
+			pending = nil
+			return r.body, r.err
+		}
+		return dbwire.ReadFrame(st, limit)
+	}
+	body, err := readFrame(dbwire.MaxControlFrameBytes)
 	if err != nil {
 		return
 	}
@@ -1057,6 +1141,35 @@ func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 	var offer dbwire.Offer
 	if json.Unmarshal(body, &offer) != nil {
 		return
+	}
+	if p.Hold != nil {
+		next := make(chan dbRead, 1)
+		go func() {
+			b, err := dbwire.ReadFrame(st, dbwire.MaxChunkFrameBytes)
+			next <- dbRead{b, err}
+		}()
+		if p.Held != nil {
+			select {
+			case p.Held <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-p.Hold:
+			pending = next
+		case r := <-next:
+			if r.err == nil {
+				if typ, err := dbwire.Peek(r.body); err == nil && typ == dbwire.TypeCancel {
+					var cancel dbwire.Cancel
+					if json.Unmarshal(r.body, &cancel) == nil {
+						c.recordCancel(cancel.Reason)
+					}
+				}
+			}
+			return
+		case <-c.ctx.Done():
+			return
+		}
 	}
 	var answer any = dbwire.Have{}
 	if p.Have != nil {
@@ -1084,7 +1197,7 @@ func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 	}
 	var blob []byte
 	for {
-		body, err := dbwire.ReadFrame(st, dbwire.MaxChunkFrameBytes)
+		body, err := readFrame(dbwire.MaxChunkFrameBytes)
 		if err != nil {
 			return
 		}
@@ -1107,7 +1220,14 @@ func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 				_ = dbwire.WriteFrame(st, dbwire.Cancel{T: dbwire.TypeCancel, Reason: dbwire.CancelStopped})
 				return
 			}
+		case dbwire.TypeCancel:
+			var cancel dbwire.Cancel
+			if json.Unmarshal(body, &cancel) == nil {
+				c.recordCancel(cancel.Reason)
+			}
+			return
 		case dbwire.TypeEnd:
+			leave()
 			built := offer.BuiltAt
 			res := dbwire.Installed{Schema: offer.Schema, BuiltAt: &built}
 			if p.Installed != nil {

@@ -104,6 +104,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		<-ym.CloseChan()
 		close(s.done)
+		s.stopDBTimer()
 	}()
 
 	switch err := h.register(s); {
