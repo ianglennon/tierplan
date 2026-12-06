@@ -5,10 +5,13 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"path/filepath"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -103,6 +106,34 @@ func buildVulnDB(ctx context.Context, st *store.Store, dataDir string, egress re
 	}
 	m.OnPromote = hub.DBPromoted
 	return &vulnDB{mirror: m, sched: sched, source: src}
+}
+
+// apiDeps are the dependencies of the vulnerability DB routes (D-21), over the same mirror, scheduler and hub the
+// transfers use.
+func (v *vulnDB) apiDeps(st *store.Store, aud *audit.Writer, hub *tunnel.Hub, log *slog.Logger) api.VulnDBDeps {
+	return api.VulnDBDeps{
+		States:   v.mirror.Store.List,
+		Settings: func(ctx context.Context) (vulndb.Settings, error) { return vulndb.LoadSettings(ctx, st.RQ) },
+		SaveSettings: func(ctx context.Context, tx *sql.Tx, s vulndb.Settings) error {
+			return vulndb.SaveSettings(ctx, st.Q.WithTx(tx), s)
+		},
+		Upstreams: func(s vulndb.Settings) []string {
+			if s.Upstream != "" {
+				return []string{s.Upstream}
+			}
+			if len(v.mirror.Defaults) > 0 {
+				return v.mirror.Defaults
+			}
+			return vulndb.DefaultUpstreams
+		},
+		Refresh:    v.sched.RefreshNow,
+		NextCheck:  v.sched.NextCheck,
+		Refreshing: v.sched.Running,
+		Views:      hub.DBViews,
+		Store:      st,
+		Audit:      aud,
+		Log:        log,
+	}
 }
 
 // dbSource adapts the mirror to the hub's DBSource.

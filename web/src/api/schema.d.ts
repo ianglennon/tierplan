@@ -5826,6 +5826,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/vulns/db": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the vulnerability DB mirror and its settings
+         * @description For each DB schema the mirror holds: the digest it serves, when that DB was built (builtAt) and how old it is (ageSeconds, now minus builtAt, never the download time), when it was downloaded and last checked, when the next check is due, and why the last check failed. builtAt and ageSeconds are absent while the mirror has never been filled. Also the four settings and the repositories read. Needs settings.read, which is the instance admin's.
+         */
+        get: operations["getVulnDBStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/setup/complete": {
         parameters: {
             query?: never;
@@ -18553,6 +18573,90 @@ export interface components {
             /** @description A container's state (running, exited ...). For a service: running when any task runs, stopped when it is scaled to zero, starting otherwise; empty when the cluster read does not have it */
             state: string;
         };
+        VulnDBMirrorSchema: {
+            /**
+             * Format: int64
+             * @description Now minus builtAt, in seconds. Absent while the mirror has never been filled, never 0 for that
+             */
+            ageSeconds?: number;
+            /**
+             * Format: date-time
+             * @description When the served DB was built upstream (its UpdatedAt). Absent while the mirror has never been filled
+             */
+            builtAt?: string;
+            /**
+             * Format: int64
+             * @description How many checks in a row failed
+             */
+            consecutiveFailures: number;
+            /** @description The digest of the DB the mirror serves; empty while it has never been filled */
+            digest: string;
+            /**
+             * Format: date-time
+             * @description When the served DB was downloaded
+             */
+            fetchedAt?: string;
+            /**
+             * Format: date-time
+             * @description When upstream was last asked, whether or not that changed anything
+             */
+            lastCheckAt?: string;
+            /**
+             * @description Why the last check failed; empty when it did not
+             * @enum {string}
+             */
+            lastErrorCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space";
+            /** @description The human line for lastErrorCode */
+            lastErrorDetail: string;
+            /**
+             * Format: date-time
+             * @description When the next scheduled check is due. Absent while no environment has scanning on, since nothing is checked then
+             */
+            nextCheckAt?: string;
+            /**
+             * @description The code an agent last refused the served DB with; empty when none did
+             * @enum {string}
+             */
+            refusalCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
+            /**
+             * Format: int64
+             * @description How many agents refused the served DB
+             */
+            refusalCount: number;
+            /**
+             * Format: int64
+             * @description The DB schema number. The mirror holds the schema the scanner pins and every schema an agent reported in the last 14 days
+             */
+            schema: number;
+        };
+        VulnDBSettingsBody: {
+            /**
+             * Format: int64
+             * @description How many agents are fed the DB at once, 1 to 8
+             */
+            concurrency: number;
+            /**
+             * Format: int64
+             * @description Minutes between upstream checks, 60 to 10080
+             */
+            intervalMinutes: number;
+            /**
+             * Format: int64
+             * @description The most the mirror sends to agents, in MiB per second in total, 1 to 32
+             */
+            rateCeilingMiB: number;
+            /** @description One repository with an explicit registry host and no tag or digest, for example registry.example.com/mirror/trivy-db. Empty means the built-in list */
+            upstream: string;
+        };
+        VulnDBStatusBody: {
+            /** @description True while a check is running */
+            refreshing: boolean;
+            /** @description One entry per schema, in ascending order. The default schema is always listed, filled or not */
+            schemas: components["schemas"]["VulnDBMirrorSchema"][] | null;
+            settings: components["schemas"]["VulnDBSettingsBody"];
+            /** @description The repositories the mirror reads, in the order it tries them: the upstream setting when set, else the built-in list */
+            upstreams: string[] | null;
+        };
         WarningBody: {
             /**
              * Format: int64
@@ -30812,6 +30916,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateCheckDefaultsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getVulnDBStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnDBStatusBody"];
                 };
             };
             /** @description Error */

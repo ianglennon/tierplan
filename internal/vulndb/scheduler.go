@@ -214,6 +214,13 @@ func (s *Scheduler) begin() bool {
 	return true
 }
 
+// Running reports whether a round is in flight now, scheduled or asked for.
+func (s *Scheduler) Running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
 // release lets the next round start. Ended is called after it, so a waiter that starts another round when
 // Ended fires is not told that one is still running.
 func (s *Scheduler) release() {

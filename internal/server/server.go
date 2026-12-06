@@ -245,6 +245,9 @@ type RouterDeps struct {
 	HTTPS         api.HTTPSDeps
 	Backup        api.BackupDeps
 	Restore       api.RestoreDeps
+	// VulnDB serves the vulnerability DB mirror's status, settings and refresh, and each environment's agents' DB
+	// state (phase 31). The zero value registers the routes answering 503 vulndb_unavailable.
+	VulnDB api.VulnDBDeps
 	// Ingress serves the domain and reservation routes under /api/env/{envId}/ingress/. The zero value registers every
 	// route answering 503 ingress_unavailable.
 	Ingress api.IngressDeps
@@ -291,6 +294,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterAccount(r, d.Account)
 	api.RegisterAccess(r, d.Access)
 	api.RegisterSettings(r, d.Settings)
+	api.RegisterVulnDB(r, d.VulnDB)
 	api.RegisterHTTPS(r, d.HTTPS)
 	api.RegisterLocalHost(r, d.LocalHost)
 	api.RegisterEnvironments(r, d.Environments)
@@ -1481,6 +1485,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		EnvStream:     api.EnvStreamDeps{Broker: broker, Checker: checker, Log: log},
 		Recent:        api.RecentDeps{Store: st, Envs: envSvc, Checker: checker, Refusals: refusals, Log: log},
 		Audit:         api.AuditDeps{Store: st, RetentionDays: cfg.AuditRetentionDays, Checker: checker, Refusals: refusals, Log: log},
+		VulnDB:        vdb.apiDeps(st, aud, tunnelHub, log),
 		Settings:      api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },

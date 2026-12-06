@@ -29559,6 +29559,192 @@
         ],
         "type": "object"
       },
+      "VulnDBMirrorSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "ageSeconds": {
+            "description": "Now minus builtAt, in seconds. Absent while the mirror has never been filled, never 0 for that",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "builtAt": {
+            "description": "When the served DB was built upstream (its UpdatedAt). Absent while the mirror has never been filled",
+            "format": "date-time",
+            "type": "string"
+          },
+          "consecutiveFailures": {
+            "description": "How many checks in a row failed",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "digest": {
+            "description": "The digest of the DB the mirror serves; empty while it has never been filled",
+            "type": "string"
+          },
+          "fetchedAt": {
+            "description": "When the served DB was downloaded",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastCheckAt": {
+            "description": "When upstream was last asked, whether or not that changed anything",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastErrorCode": {
+            "description": "Why the last check failed; empty when it did not",
+            "enum": [
+              "",
+              "fetch_failed",
+              "digest_mismatch",
+              "truncated",
+              "bad_layout",
+              "size_out_of_band",
+              "wrong_schema",
+              "older_build",
+              "bad_db_file",
+              "signature_invalid",
+              "no_space"
+            ],
+            "type": "string"
+          },
+          "lastErrorDetail": {
+            "description": "The human line for lastErrorCode",
+            "type": "string"
+          },
+          "nextCheckAt": {
+            "description": "When the next scheduled check is due. Absent while no environment has scanning on, since nothing is checked then",
+            "format": "date-time",
+            "type": "string"
+          },
+          "refusalCode": {
+            "description": "The code an agent last refused the served DB with; empty when none did",
+            "enum": [
+              "",
+              "fetch_failed",
+              "digest_mismatch",
+              "truncated",
+              "bad_layout",
+              "size_out_of_band",
+              "wrong_schema",
+              "older_build",
+              "bad_db_file",
+              "signature_invalid",
+              "no_space",
+              "busy",
+              "insecure_session",
+              "invalid_offer",
+              "scanner_unavailable",
+              "disabled_by_host",
+              "stopped",
+              "install_failed",
+              "protocol"
+            ],
+            "type": "string"
+          },
+          "refusalCount": {
+            "description": "How many agents refused the served DB",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schema": {
+            "description": "The DB schema number. The mirror holds the schema the scanner pins and every schema an agent reported in the last 14 days",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema",
+          "digest",
+          "lastErrorCode",
+          "lastErrorDetail",
+          "consecutiveFailures",
+          "refusalCode",
+          "refusalCount"
+        ],
+        "type": "object"
+      },
+      "VulnDBSettingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "concurrency": {
+            "description": "How many agents are fed the DB at once, 1 to 8",
+            "format": "int64",
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "intervalMinutes": {
+            "description": "Minutes between upstream checks, 60 to 10080",
+            "format": "int64",
+            "maximum": 10080,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "rateCeilingMiB": {
+            "description": "The most the mirror sends to agents, in MiB per second in total, 1 to 32",
+            "format": "int64",
+            "maximum": 32,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "upstream": {
+            "description": "One repository with an explicit registry host and no tag or digest, for example registry.example.com/mirror/trivy-db. Empty means the built-in list",
+            "maxLength": 255,
+            "type": "string"
+          }
+        },
+        "required": [
+          "intervalMinutes",
+          "rateCeilingMiB",
+          "concurrency",
+          "upstream"
+        ],
+        "type": "object"
+      },
+      "VulnDBStatusBody": {
+        "additionalProperties": false,
+        "properties": {
+          "refreshing": {
+            "description": "True while a check is running",
+            "type": "boolean"
+          },
+          "schemas": {
+            "description": "One entry per schema, in ascending order. The default schema is always listed, filled or not",
+            "items": {
+              "$ref": "#/components/schemas/VulnDBMirrorSchema"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "settings": {
+            "$ref": "#/components/schemas/VulnDBSettingsBody"
+          },
+          "upstreams": {
+            "description": "The repositories the mirror reads, in the order it tries them: the upstream setting when set, else the built-in list",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "settings",
+          "upstreams",
+          "refreshing",
+          "schemas"
+        ],
+        "type": "object"
+      },
       "WarningBody": {
         "additionalProperties": false,
         "properties": {
@@ -50070,6 +50256,45 @@
           }
         },
         "summary": "Change the instance-wide update check defaults",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/vulns/db": {
+      "get": {
+        "description": "For each DB schema the mirror holds: the digest it serves, when that DB was built (builtAt) and how old it is (ageSeconds, now minus builtAt, never the download time), when it was downloaded and last checked, when the next check is due, and why the last check failed. builtAt and ageSeconds are absent while the mirror has never been filled. Also the four settings and the repositories read. Needs settings.read, which is the instance admin's.",
+        "operationId": "getVulnDBStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnDBStatusBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the vulnerability DB mirror and its settings",
         "tags": [
           "settings"
         ]
