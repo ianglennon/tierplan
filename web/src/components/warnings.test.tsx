@@ -2636,6 +2636,10 @@ const behindWarning = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe("HealthBell vulnerability DB behind item", () => {
+  beforeEach(() => {
+    me = READER;
+  });
+
   it("vuln_db_behind: names the environment and the node, the age in whole days and the last sync error", async () => {
     envItems = [behindWarning({ dbError: "digest_mismatch", count: 1 })];
     renderWarnings();

@@ -818,8 +818,8 @@ function IngressEntry({ w, close }: { w: Warning; close: () => void }) {
   );
 }
 
-// The codes a vulnerability DB transfer can fail with: the ten the server's mirror raises (and the eight only an
-// agent raises, added with the environment item). Each has a sentence of its own in bell.json (bell.vulndb.error.*); a code this build does not know
+// The codes a vulnerability DB transfer can fail with: the ten the server's mirror raises, then the eight only an
+// agent raises. Each has a sentence of its own in bell.json (bell.vulndb.error.*); a code this build does not know
 // gets the generic one, so an error is never left out or shown as a raw code (T-31-57).
 const VULNDB_MIRROR_CODES = [
   "fetch_failed",
@@ -832,6 +832,17 @@ const VULNDB_MIRROR_CODES = [
   "bad_db_file",
   "signature_invalid",
   "no_space",
+] as const;
+const VULNDB_AGENT_CODES = [
+  ...VULNDB_MIRROR_CODES,
+  "busy",
+  "insecure_session",
+  "invalid_offer",
+  "scanner_unavailable",
+  "disabled_by_host",
+  "stopped",
+  "install_failed",
+  "protocol",
 ] as const;
 
 // The sentence for a failed DB transfer: the code's own, or the generic one for a code not in known.
@@ -874,6 +885,61 @@ function VulnDbStaleEntry({ w, close }: { w: Warning; close: () => void }) {
       <Link to="/settings/general" className={`${linkClass} text-sm ${touchLink}`} onClick={close}>
         {t("bell.vulndb.stale.link")}
       </Link>
+    </BellItem>
+  );
+}
+
+// The title and body of the environment's DB-behind item (D-20). The server names the worst agent and says how many
+// are behind; the age is counted here from the DB's build time against the bell's clock, and an agent with no DB
+// has no build time, so no age is ever told for it. Plain text throughout (T-31-57).
+function vulnDbBehindCopy(
+  w: EnvWarning,
+  t: Translate,
+  now: number,
+): { title: string; body: string } {
+  const env = w.envName ?? "";
+  const node = w.node || w.agentId || "";
+  const absent = w.dbState === "absent";
+  const built = w.dbBuiltAt ? Date.parse(w.dbBuiltAt) : Number.NaN;
+  const failure = w.dbError
+    ? ` ${t("bell.vulndb.behind.lastError", { reason: vulnDbReason(w.dbError, VULNDB_AGENT_CODES, t) })}`
+    : "";
+  const others = (w.count ?? 1) - 1;
+  const more = others > 0 ? ` ${t("bell.vulndb.behind.more", { count: others })}` : "";
+  const title = t(
+    w.severity === "error"
+      ? "bell.vulndb.behind.titleError"
+      : absent
+        ? "bell.vulndb.behind.titleAbsent"
+        : "bell.vulndb.behind.title",
+    { env },
+  );
+  const lead =
+    absent || Number.isNaN(built)
+      ? t("bell.vulndb.behind.bodyAbsent", { node })
+      : t("bell.vulndb.behind.body", { node, count: wholeDays((now - built) / 1000) });
+  return { title, body: `${lead}${failure}${more}` };
+}
+
+// One DB-behind item: the sentence, then one link to the environment. Nothing to dismiss, and nothing is blocked
+// while it stands (VDB-03).
+function VulnDbBehindEntry({ w, close }: { w: EnvWarning; close: () => void }) {
+  const t = useT();
+  const now = useNow();
+  const copy = vulnDbBehindCopy(w, t, now);
+  return (
+    <BellItem id={w.id} title={copy.title}>
+      <ItemDescription className="line-clamp-none wrap-anywhere">{copy.body}</ItemDescription>
+      {w.envId ? (
+        <Link
+          to="/env/$envId"
+          params={{ envId: w.envId }}
+          className={`${linkClass} text-sm ${touchLink}`}
+          onClick={close}
+        >
+          {t("bell.vulndb.behind.link")}
+        </Link>
+      ) : null}
     </BellItem>
   );
 }
@@ -1478,6 +1544,8 @@ function EnvEntry({ w, close, finishSetup, canFinishSetup }: { w: EnvWarning } &
     case "vip_clock_skew":
     case "vip_privileged_lost":
       return <VipEntry w={w} close={close} />;
+    case "vuln_db_behind":
+      return <VulnDbBehindEntry w={w} close={close} />;
     default:
       // A problem this build has no wording for says nothing rather than something wrong.
       return null;
