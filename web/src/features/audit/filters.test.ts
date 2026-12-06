@@ -935,3 +935,25 @@ describe("actionLabel (agent replaced)", () => {
     expect(actionLabel("agent.revoked", real)).toBe("Agent revoked");
   });
 });
+
+describe("actionLabel (vulnerability DB)", () => {
+  const real = (key: string) => {
+    const parts = key.split(".");
+    let node: unknown = audit;
+    for (const part of parts) node = (node as Record<string, unknown>)?.[part];
+    return typeof node === "string" ? node : key;
+  };
+  const VULNDB_ACTIONS = ["vulndb.settings_updated", "vulndb.refresh_requested"];
+
+  it("lists both actions and gives each its English label", () => {
+    for (const key of VULNDB_ACTIONS) expect(KNOWN_ACTIONS, key).toContain(key);
+    expect(actionLabel("vulndb.settings_updated", real)).toBe("Vulnerability DB settings changed");
+    expect(actionLabel("vulndb.refresh_requested", real)).toBe(
+      "Vulnerability DB refresh requested",
+    );
+  });
+
+  it("is an instance event: neither action is environment-scoped", () => {
+    for (const key of VULNDB_ACTIONS) expect(ENV_SCOPED_ACTIONS, key).not.toContain(key);
+  });
+});
