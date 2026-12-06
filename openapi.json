@@ -4253,6 +4253,150 @@
         ],
         "type": "object"
       },
+      "EnvVulnDBAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "ageSeconds": {
+            "description": "Now minus builtAt, in seconds. Absent when the agent holds no DB, never 0 for that",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "agentId": {
+            "description": "The agent's ID",
+            "type": "string"
+          },
+          "builtAt": {
+            "description": "When the agent's DB was built upstream. Absent when it holds none",
+            "format": "date-time",
+            "type": "string"
+          },
+          "bytes": {
+            "description": "While syncing, the bytes received",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "db": {
+            "description": "present: the agent holds a DB. absent: it holds none. unknown: it has not said yet",
+            "enum": [
+              "present",
+              "absent",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "errorCode": {
+            "description": "While failed, why; empty otherwise",
+            "enum": [
+              "",
+              "fetch_failed",
+              "digest_mismatch",
+              "truncated",
+              "bad_layout",
+              "size_out_of_band",
+              "wrong_schema",
+              "older_build",
+              "bad_db_file",
+              "signature_invalid",
+              "no_space",
+              "busy",
+              "insecure_session",
+              "invalid_offer",
+              "scanner_unavailable",
+              "disabled_by_host",
+              "stopped",
+              "install_failed",
+              "protocol"
+            ],
+            "type": "string"
+          },
+          "hostname": {
+            "description": "The host the agent runs on, as it reported it",
+            "type": "string"
+          },
+          "nodeId": {
+            "description": "The swarm node the agent runs on; empty on a standalone host",
+            "type": "string"
+          },
+          "retryAt": {
+            "description": "While retrying, when the next attempt is due",
+            "format": "date-time",
+            "type": "string"
+          },
+          "schema": {
+            "description": "The DB schema the agent holds; 0 when it holds none",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "description": "The sync state. current: it holds the mirror's build. queued: waiting for a turn. syncing: bytes of total are arriving. failed: errorCode says why. retrying: the next attempt is at retryAt. Empty: nothing has been offered",
+            "enum": [
+              "",
+              "current",
+              "queued",
+              "syncing",
+              "failed",
+              "retrying"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "description": "While syncing, the bytes expected",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agentId",
+          "nodeId",
+          "hostname",
+          "db",
+          "schema",
+          "state",
+          "bytes",
+          "total",
+          "errorCode"
+        ],
+        "type": "object"
+      },
+      "EnvVulnDBBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ageSeconds": {
+            "description": "Now minus builtAt, in seconds. Absent when builtAt is",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "agents": {
+            "description": "The live agents, by node ID and then agent ID",
+            "items": {
+              "$ref": "#/components/schemas/EnvVulnDBAgent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "builtAt": {
+            "description": "The oldest build among the agents that hold a DB. Absent when none does",
+            "format": "date-time",
+            "type": "string"
+          },
+          "mirrorBuiltAt": {
+            "description": "When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agents"
+        ],
+        "type": "object"
+      },
       "EnvWarningBody": {
         "additionalProperties": false,
         "properties": {
@@ -17544,6 +17688,23 @@
         ],
         "type": "object"
       },
+      "RefreshVulnDBBody": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "description": "started: a check began now. running: one was already in flight and this request joined it",
+            "enum": [
+              "started",
+              "running"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "RegisterACMEAccountInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -28570,6 +28731,38 @@
         "required": [
           "updatedAt"
         ],
+        "type": "object"
+      },
+      "UpdateVulnDBSettingsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "concurrency": {
+            "description": "New number of agents fed the DB at once, 1 to 8",
+            "format": "int64",
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "intervalMinutes": {
+            "description": "New minutes between upstream checks, 60 to 10080",
+            "format": "int64",
+            "maximum": 10080,
+            "minimum": 60,
+            "type": "integer"
+          },
+          "rateCeilingMiB": {
+            "description": "New ceiling on the mirror's total transfer rate, in MiB per second, 1 to 32",
+            "format": "int64",
+            "maximum": 32,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "upstream": {
+            "description": "New upstream repository: a registry host and path with no tag or digest. An empty string goes back to the built-in list",
+            "maxLength": 255,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UpdateWarningBody": {
@@ -46112,6 +46305,57 @@
         ]
       }
     },
+    "/api/env/{envId}/vulns/db": {
+      "get": {
+        "description": "For each live agent, by node ID and then agent ID: whether it holds a DB, its schema, when that DB was built and how old it is, and the sync state (current, queued, syncing with bytes of total, failed with the code, retrying with the time of the next attempt). The environment's builtAt is the oldest build among its agents; it and every age are absent when no agent holds a DB. Needs environments.read (Viewer) on the environment.",
+        "operationId": "getEnvVulnDB",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvVulnDBBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the vulnerability DB state of an environment's agents",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
     "/api/environments": {
       "get": {
         "description": "Each environment comes with its health: for an agent environment the rollup of its agents (pending, reconnecting, online, degraded with its issues, offline, unsupported, revoked or cluster_changed, each with a stable reason code and since), for the local socket the health monitor's status. An environment the caller does not hold environments.read for is left out, so the list never reveals what the caller cannot open.",
@@ -50295,6 +50539,85 @@
           }
         },
         "summary": "Get the vulnerability DB mirror and its settings",
+        "tags": [
+          "settings"
+        ]
+      },
+      "patch": {
+        "description": "Only the fields sent are changed: intervalMinutes (60 to 10080), rateCeilingMiB (1 to 32), concurrency (1 to 8) and upstream (a repository with a registry host and no tag or digest; empty for the built-in list). A value outside its range, or an upstream that is not such a repository, answers 422 and nothing is stored. A request that changes nothing answers 200 and is not audited. Each change is audited as vulndb.settings_updated with the old and new value of every changed field. Needs settings.write, which is the instance admin's.",
+        "operationId": "updateVulnDBSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVulnDBSettingsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnDBStatusBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change the vulnerability DB settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/vulns/db/refresh": {
+      "post": {
+        "description": "Starts a check of every schema the mirror holds without waiting for the schedule, and answers at once: state started when this request began it, running when a check was already in flight and this request joined it. It works whether or not any environment has scanning on. Audited as vulndb.refresh_requested. Needs settings.write, which is the instance admin's.",
+        "operationId": "refreshVulnDB",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshVulnDBBody"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Check upstream for a newer vulnerability DB now",
         "tags": [
           "settings"
         ]

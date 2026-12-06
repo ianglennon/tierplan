@@ -4376,6 +4376,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/db": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the vulnerability DB state of an environment's agents
+         * @description For each live agent, by node ID and then agent ID: whether it holds a DB, its schema, when that DB was built and how old it is, and the sync state (current, queued, syncing with bytes of total, failed with the code, retrying with the time of the next attempt). The environment's builtAt is the oldest build among its agents; it and every age are absent when no agent holds a DB. Needs environments.read (Viewer) on the environment.
+         */
+        get: operations["getEnvVulnDB"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/environments": {
         parameters: {
             query?: never;
@@ -5840,6 +5860,30 @@ export interface paths {
         get: operations["getVulnDBStatus"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the vulnerability DB settings
+         * @description Only the fields sent are changed: intervalMinutes (60 to 10080), rateCeilingMiB (1 to 32), concurrency (1 to 8) and upstream (a repository with a registry host and no tag or digest; empty for the built-in list). A value outside its range, or an upstream that is not such a repository, answers 422 and nothing is stored. A request that changes nothing answers 200 and is not audited. Each change is audited as vulndb.settings_updated with the old and new value of every changed field. Needs settings.write, which is the instance admin's.
+         */
+        patch: operations["updateVulnDBSettings"];
+        trace?: never;
+    };
+    "/api/settings/vulns/db/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check upstream for a newer vulnerability DB now
+         * @description Starts a check of every schema the mirror holds without waiting for the schedule, and answers at once: state started when this request began it, running when a check was already in flight and this request joined it. It works whether or not any environment has scanning on. Audited as vulndb.refresh_requested. Needs settings.write, which is the instance admin's.
+         */
+        post: operations["refreshVulnDB"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8179,6 +8223,78 @@ export interface components {
             name: string;
             /** @description The variable's value; absent while masked */
             value?: string;
+        };
+        EnvVulnDBAgent: {
+            /**
+             * Format: int64
+             * @description Now minus builtAt, in seconds. Absent when the agent holds no DB, never 0 for that
+             */
+            ageSeconds?: number;
+            /** @description The agent's ID */
+            agentId: string;
+            /**
+             * Format: date-time
+             * @description When the agent's DB was built upstream. Absent when it holds none
+             */
+            builtAt?: string;
+            /**
+             * Format: int64
+             * @description While syncing, the bytes received
+             */
+            bytes: number;
+            /**
+             * @description present: the agent holds a DB. absent: it holds none. unknown: it has not said yet
+             * @enum {string}
+             */
+            db: "present" | "absent" | "unknown";
+            /**
+             * @description While failed, why; empty otherwise
+             * @enum {string}
+             */
+            errorCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
+            /** @description The host the agent runs on, as it reported it */
+            hostname: string;
+            /** @description The swarm node the agent runs on; empty on a standalone host */
+            nodeId: string;
+            /**
+             * Format: date-time
+             * @description While retrying, when the next attempt is due
+             */
+            retryAt?: string;
+            /**
+             * Format: int64
+             * @description The DB schema the agent holds; 0 when it holds none
+             */
+            schema: number;
+            /**
+             * @description The sync state. current: it holds the mirror's build. queued: waiting for a turn. syncing: bytes of total are arriving. failed: errorCode says why. retrying: the next attempt is at retryAt. Empty: nothing has been offered
+             * @enum {string}
+             */
+            state: "" | "current" | "queued" | "syncing" | "failed" | "retrying";
+            /**
+             * Format: int64
+             * @description While syncing, the bytes expected
+             */
+            total: number;
+        };
+        EnvVulnDBBody: {
+            /**
+             * Format: int64
+             * @description Now minus builtAt, in seconds. Absent when builtAt is
+             */
+            ageSeconds?: number;
+            /** @description The live agents, by node ID and then agent ID */
+            agents: components["schemas"]["EnvVulnDBAgent"][] | null;
+            /**
+             * Format: date-time
+             * @description The oldest build among the agents that hold a DB. Absent when none does
+             */
+            builtAt?: string;
+            /**
+             * Format: date-time
+             * @description When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled
+             */
+            mirrorBuiltAt?: string;
         };
         EnvWarningBody: {
             /** @description For cert_not_renewing, clock_skew and vip_clock_skew when an agent's clock gave the item: the agent */
@@ -13657,6 +13773,13 @@ export interface components {
             /** @description Up to 3 environment IDs, most recently used first */
             environmentIds: string[] | null;
         };
+        RefreshVulnDBBody: {
+            /**
+             * @description started: a check began now. running: one was already in flight and this request joined it
+             * @enum {string}
+             */
+            state: "started" | "running";
+        };
         RegisterACMEAccountInputBody: {
             /** @description Must be true: the person registering agrees to the CA's terms of service */
             agreeTos?: boolean;
@@ -18185,6 +18308,25 @@ export interface components {
              * @description The updatedAt of the user this edit is based on. If the user changed since, the answer is 409 stale_change
              */
             updatedAt: string;
+        };
+        UpdateVulnDBSettingsInputBody: {
+            /**
+             * Format: int64
+             * @description New number of agents fed the DB at once, 1 to 8
+             */
+            concurrency?: number;
+            /**
+             * Format: int64
+             * @description New minutes between upstream checks, 60 to 10080
+             */
+            intervalMinutes?: number;
+            /**
+             * Format: int64
+             * @description New ceiling on the mirror's total transfer rate, in MiB per second, 1 to 32
+             */
+            rateCeilingMiB?: number;
+            /** @description New upstream repository: a registry host and path with no tag or digest. An empty string goes back to the built-in list */
+            upstream?: string;
         };
         UpdateWarningBody: {
             /** @description Left out unless set: for previous_failure, when the earlier update failed, RFC 3339 UTC */
@@ -28080,6 +28222,39 @@ export interface operations {
             };
         };
     };
+    getEnvVulnDB: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvVulnDBBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listEnvironments: {
         parameters: {
             query?: never;
@@ -30946,6 +31121,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnDBStatusBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateVulnDBSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateVulnDBSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnDBStatusBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    refreshVulnDB: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefreshVulnDBBody"];
                 };
             };
             /** @description Error */

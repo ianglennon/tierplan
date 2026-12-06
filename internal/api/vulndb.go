@@ -6,9 +6,13 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -19,6 +23,21 @@ import (
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/vulndb"
+	"github.com/ianglennon/tierplan/proto/wire"
+)
+
+const (
+	// targetVulnDB is the audit target of a DB settings change and of a refresh request.
+	targetVulnDB = "vulndb"
+
+	// The state a refresh request answers.
+	vulnDBRefreshStarted = "started"
+	vulnDBRefreshRunning = "running"
+
+	problemVulnDBIntervalInvalid    = "interval_invalid"
+	problemVulnDBRateCeilingInvalid = "rate_ceiling_invalid"
+	problemVulnDBConcurrencyInvalid = "concurrency_invalid"
+	problemVulnDBUpstreamInvalid    = "upstream_invalid"
 )
 
 // The vulnerability DB mirror and the DB state of each environment's agents (phase 31, D-13, D-15, D-19, D-21).
@@ -156,6 +175,90 @@ func vulnDBSchemas(rows []vulndb.State, next *time.Time, now time.Time) []VulnDB
 	return out
 }
 
+// UpdateVulnDBSettingsInput changes the settings it names and leaves the others alone.
+type UpdateVulnDBSettingsInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	Body      struct {
+		IntervalMinutes *int    `json:"intervalMinutes,omitempty" minimum:"60" maximum:"10080" doc:"New minutes between upstream checks, 60 to 10080"`
+		RateCeilingMiB  *int    `json:"rateCeilingMiB,omitempty" minimum:"1" maximum:"32" doc:"New ceiling on the mirror's total transfer rate, in MiB per second, 1 to 32"`
+		Concurrency     *int    `json:"concurrency,omitempty" minimum:"1" maximum:"8" doc:"New number of agents fed the DB at once, 1 to 8"`
+		Upstream        *string `json:"upstream,omitempty" maxLength:"255" doc:"New upstream repository: a registry host and path with no tag or digest. An empty string goes back to the built-in list"`
+	}
+}
+
+// RefreshVulnDBBody is the answer of POST /api/settings/vulns/db/refresh.
+type RefreshVulnDBBody struct {
+	State string `json:"state" enum:"started,running" doc:"started: a check began now. running: one was already in flight and this request joined it"`
+}
+
+// RefreshVulnDBOutput wraps RefreshVulnDBBody for huma.
+type RefreshVulnDBOutput struct {
+	Body RefreshVulnDBBody
+}
+
+// EnvVulnDBAgent is the DB state of one live agent.
+type EnvVulnDBAgent struct {
+	AgentID    string     `json:"agentId" doc:"The agent's ID"`
+	NodeID     string     `json:"nodeId" doc:"The swarm node the agent runs on; empty on a standalone host"`
+	Hostname   string     `json:"hostname" doc:"The host the agent runs on, as it reported it"`
+	DB         string     `json:"db" enum:"present,absent,unknown" doc:"present: the agent holds a DB. absent: it holds none. unknown: it has not said yet"`
+	Schema     int        `json:"schema" minimum:"0" doc:"The DB schema the agent holds; 0 when it holds none"`
+	BuiltAt    *time.Time `json:"builtAt,omitempty" doc:"When the agent's DB was built upstream. Absent when it holds none"`
+	AgeSeconds *int64     `json:"ageSeconds,omitempty" minimum:"0" doc:"Now minus builtAt, in seconds. Absent when the agent holds no DB, never 0 for that"`
+	State      string     `json:"state" enum:",current,queued,syncing,failed,retrying" doc:"The sync state. current: it holds the mirror's build. queued: waiting for a turn. syncing: bytes of total are arriving. failed: errorCode says why. retrying: the next attempt is at retryAt. Empty: nothing has been offered"`
+	Bytes      int64      `json:"bytes" minimum:"0" doc:"While syncing, the bytes received"`
+	Total      int64      `json:"total" minimum:"0" doc:"While syncing, the bytes expected"`
+	ErrorCode  string     `json:"errorCode" enum:",fetch_failed,digest_mismatch,truncated,bad_layout,size_out_of_band,wrong_schema,older_build,bad_db_file,signature_invalid,no_space,busy,insecure_session,invalid_offer,scanner_unavailable,disabled_by_host,stopped,install_failed,protocol" doc:"While failed, why; empty otherwise"`
+	RetryAt    *time.Time `json:"retryAt,omitempty" doc:"While retrying, when the next attempt is due"`
+}
+
+// EnvVulnDBBody is the answer of GET /api/env/{envId}/vulns/db.
+type EnvVulnDBBody struct {
+	Agents        []EnvVulnDBAgent `json:"agents" doc:"The live agents, by node ID and then agent ID"`
+	BuiltAt       *time.Time       `json:"builtAt,omitempty" doc:"The oldest build among the agents that hold a DB. Absent when none does"`
+	AgeSeconds    *int64           `json:"ageSeconds,omitempty" minimum:"0" doc:"Now minus builtAt, in seconds. Absent when builtAt is"`
+	MirrorBuiltAt *time.Time       `json:"mirrorBuiltAt,omitempty" doc:"When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled"`
+}
+
+// EnvVulnDBOutput wraps EnvVulnDBBody for huma.
+type EnvVulnDBOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         EnvVulnDBBody
+}
+
+// vulnDBAgents turns the hub's views into the answer: sorted by node and then agent (the contract lives here,
+// whatever order the hub hands them over in), with a build time and an age only for an agent that holds a DB.
+func vulnDBAgents(views []tunnel.AgentDB, now time.Time) (agents []EnvVulnDBAgent, oldest time.Time) {
+	views = slices.Clone(views)
+	slices.SortStableFunc(views, func(a, b tunnel.AgentDB) int {
+		if c := strings.Compare(a.NodeID, b.NodeID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.AgentID, b.AgentID)
+	})
+	agents = make([]EnvVulnDBAgent, 0, len(views))
+	for _, v := range views {
+		db := v.DB
+		if db != wire.ScanDBPresent && db != wire.ScanDBAbsent {
+			db = wire.ScanDBUnknown
+		}
+		a := EnvVulnDBAgent{
+			AgentID: v.AgentID, NodeID: v.NodeID, Hostname: v.Hostname, DB: db, Schema: v.Schema, State: v.State,
+			Bytes: v.Bytes, Total: v.Total, ErrorCode: v.ErrorCode, RetryAt: instantPtr(v.RetryAt),
+		}
+		// Only a present DB has a build time to age from; an absent or unknown one is never given 0.
+		if db == wire.ScanDBPresent {
+			a.BuiltAt, a.AgeSeconds = instantPtr(v.BuiltAt), ageSecondsPtr(v.BuiltAt, now)
+			if !v.BuiltAt.IsZero() && (oldest.IsZero() || v.BuiltAt.Before(oldest)) {
+				oldest = v.BuiltAt
+			}
+		}
+		agents = append(agents, a)
+	}
+	return agents, oldest
+}
+
 func vulnDBUnavailable() error {
 	return httpx.Problem(http.StatusServiceUnavailable, "vulndb_unavailable", "The vulnerability DB mirror is not running on this server.")
 }
@@ -176,34 +279,198 @@ func RegisterVulnDB(r *httpx.Router, d VulnDBDeps) {
 		if d.States == nil || d.Settings == nil {
 			return nil, vulnDBUnavailable()
 		}
+		return vulnDBStatus(ctx, d)
+	})
+
+	var writeMu sync.Mutex
+	httpx.Register(r, huma.Operation{
+		OperationID: "updateVulnDBSettings",
+		Method:      http.MethodPatch,
+		Path:        "/api/settings/vulns/db",
+		Summary:     "Change the vulnerability DB settings",
+		Description: "Only the fields sent are changed: intervalMinutes (60 to 10080), rateCeilingMiB (1 to 32), concurrency (1 to 8) and upstream (a repository with a registry host and no tag or digest; empty for the built-in list). " +
+			"A value outside its range, or an upstream that is not such a repository, answers 422 and nothing is stored. " +
+			"A request that changes nothing answers 200 and is not audited. Each change is audited as vulndb.settings_updated with the old and new value of every changed field. " +
+			"Needs settings.write, which is the instance admin's.",
+		Tags: []string{"settings"},
+	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}, func(ctx context.Context, in *UpdateVulnDBSettingsInput) (*VulnDBStatusOutput, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		if d.States == nil || d.Settings == nil || d.SaveSettings == nil || d.Store == nil || d.Audit == nil {
+			return nil, vulnDBUnavailable()
+		}
 		fail := func(what string, err error) error {
-			d.log().Error("vulndb status request failed", "step", what, "error", err)
+			d.log().Error("vulndb settings request failed", "step", what, "error", err)
 			return huma.Error500InternalServerError("internal error")
 		}
-		rows, err := d.States(ctx)
-		if err != nil {
-			return nil, fail("read the mirror state", err)
-		}
-		s, err := d.Settings(ctx)
+		// The read and the write are one step: two changes of different fields must not undo each other.
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		before, err := d.Settings(ctx)
 		if err != nil {
 			return nil, fail("read the settings", err)
 		}
-		var next *time.Time
-		if d.NextCheck != nil {
-			if at, ok := d.NextCheck(); ok {
-				next = instantPtr(at)
+		next, details := before, map[string]string{}
+		if v := in.Body.IntervalMinutes; v != nil && time.Duration(*v)*time.Minute != before.Interval {
+			details["interval_minutes_from"], details["interval_minutes_to"] = strconv.Itoa(int(before.Interval/time.Minute)), strconv.Itoa(*v)
+			next.Interval = time.Duration(*v) * time.Minute
+		}
+		if v := in.Body.RateCeilingMiB; v != nil && int64(*v)<<20 != before.RateCeiling {
+			details["rate_ceiling_mib_from"], details["rate_ceiling_mib_to"] = strconv.FormatInt(before.RateCeiling>>20, 10), strconv.Itoa(*v)
+			next.RateCeiling = int64(*v) << 20
+		}
+		if v := in.Body.Concurrency; v != nil && *v != before.Concurrency {
+			details["concurrency_from"], details["concurrency_to"] = strconv.Itoa(before.Concurrency), strconv.Itoa(*v)
+			next.Concurrency = *v
+		}
+		if v := in.Body.Upstream; v != nil && *v != before.Upstream {
+			details["upstream_from"], details["upstream_to"] = before.Upstream, *v
+			next.Upstream = *v
+		}
+		if err := vulndb.Validate(next); err != nil {
+			return nil, vulnDBSettingProblem(err)
+		}
+		if len(details) == 0 {
+			return vulnDBStatus(ctx, d)
+		}
+		tx, err := d.Store.Write.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, fail("begin", err)
+		}
+		defer func() { _ = tx.Rollback() }() // a no-op once committed
+		if err := d.SaveSettings(ctx, tx, next); err != nil {
+			return nil, fail("store the settings", err)
+		}
+		if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
+			Actor: p.AuditActor(), Action: audit.ActionVulnDBSettingsUpdated, TargetType: targetVulnDB, TargetID: targetVulnDB,
+			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: details,
+		}); err != nil {
+			return nil, fail("audit the settings change", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fail("commit", err)
+		}
+		return vulnDBStatus(ctx, d)
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID:   "refreshVulnDB",
+		Method:        http.MethodPost,
+		Path:          "/api/settings/vulns/db/refresh",
+		DefaultStatus: http.StatusAccepted,
+		Summary:       "Check upstream for a newer vulnerability DB now",
+		Description: "Starts a check of every schema the mirror holds without waiting for the schedule, and answers at once: state started when this request began it, running when a check was already in flight and this request joined it. " +
+			"It works whether or not any environment has scanning on. Audited as vulndb.refresh_requested. Needs settings.write, which is the instance admin's.",
+		Tags: []string{"settings"},
+	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}, func(ctx context.Context, in *struct {
+		UserAgent string `header:"User-Agent" hidden:"true"`
+	}) (*RefreshVulnDBOutput, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		if d.Refresh == nil || d.Audit == nil {
+			return nil, vulnDBUnavailable()
+		}
+		fail := func(what string, err error) error {
+			d.log().Error("vulndb refresh request failed", "step", what, "error", err)
+			return huma.Error500InternalServerError("internal error")
+		}
+		running, err := d.Refresh(ctx)
+		if err != nil {
+			return nil, fail("start the check", err)
+		}
+		state := vulnDBRefreshStarted
+		if running {
+			state = vulnDBRefreshRunning
+		}
+		if err := d.Audit.Record(ctx, audit.Entry{
+			Actor: p.AuditActor(), Action: audit.ActionVulnDBRefreshRequested, TargetType: targetVulnDB, TargetID: targetVulnDB,
+			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: map[string]string{"state": state},
+		}); err != nil {
+			return nil, fail("audit the request", err)
+		}
+		return &RefreshVulnDBOutput{Body: RefreshVulnDBBody{State: state}}, nil
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "getEnvVulnDB",
+		Method:      http.MethodGet,
+		Path:        "/api/env/{envId}/vulns/db",
+		Summary:     "Get the vulnerability DB state of an environment's agents",
+		Description: "For each live agent, by node ID and then agent ID: whether it holds a DB, its schema, when that DB was built and how old it is, and the sync state (current, queued, syncing with bytes of total, failed with the code, retrying with the time of the next attempt). " +
+			"The environment's builtAt is the oldest build among its agents; it and every age are absent when no agent holds a DB. Needs environments.read (Viewer) on the environment.",
+		Tags: []string{"environments"},
+	}, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment}, func(ctx context.Context, _ *EnvironmentPathInput) (*EnvVulnDBOutput, error) {
+		env := httpx.EnvFrom(ctx)
+		if env == nil || d.Views == nil {
+			return nil, vulnDBUnavailable()
+		}
+		now := d.now()
+		agents, oldest := vulnDBAgents(d.Views(env.ID), now)
+		body := EnvVulnDBBody{Agents: agents, BuiltAt: instantPtr(oldest), AgeSeconds: ageSecondsPtr(oldest, now)}
+		if d.States != nil {
+			rows, err := d.States(ctx)
+			if err != nil {
+				d.log().Error("vulndb environment request failed", "step", "read the mirror state", "error", err)
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			for _, r := range rows {
+				if r.Schema == vulndb.DefaultSchema {
+					body.MirrorBuiltAt = instantPtr(r.BuiltAt)
+				}
 			}
 		}
-		body := VulnDBStatusBody{
-			Settings:  vulnDBSettingsBody(s),
-			Upstreams: vulnDBUpstreams(d, s),
-			Schemas:   vulnDBSchemas(rows, next, d.now()),
-		}
-		if d.Refreshing != nil {
-			body.Refreshing = d.Refreshing()
-		}
-		return &VulnDBStatusOutput{CacheControl: "no-store", Body: body}, nil
+		return &EnvVulnDBOutput{CacheControl: "no-store", Body: body}, nil
 	})
+}
+
+// vulnDBSettingProblem is the 422 for a setting Validate refused, with a type that names the setting.
+func vulnDBSettingProblem(err error) error {
+	var fe *vulndb.FieldError
+	if !errors.As(err, &fe) {
+		return httpx.Problem(http.StatusUnprocessableEntity, "", err.Error())
+	}
+	ptype := problemVulnDBUpstreamInvalid
+	switch fe.Field {
+	case "interval":
+		ptype = problemVulnDBIntervalInvalid
+	case "rate_ceiling":
+		ptype = problemVulnDBRateCeilingInvalid
+	case "concurrency":
+		ptype = problemVulnDBConcurrencyInvalid
+	}
+	return httpx.Problem(http.StatusUnprocessableEntity, ptype, fe.Msg)
+}
+
+// vulnDBStatus is the status answer: the mirror's state and the stored settings, read now. A settings write answers
+// with it too, so the answer shows what is stored.
+func vulnDBStatus(ctx context.Context, d VulnDBDeps) (*VulnDBStatusOutput, error) {
+	fail := func(what string, err error) error {
+		d.log().Error("vulndb status request failed", "step", what, "error", err)
+		return huma.Error500InternalServerError("internal error")
+	}
+	rows, err := d.States(ctx)
+	if err != nil {
+		return nil, fail("read the mirror state", err)
+	}
+	s, err := d.Settings(ctx)
+	if err != nil {
+		return nil, fail("read the settings", err)
+	}
+	var next *time.Time
+	if d.NextCheck != nil {
+		if at, ok := d.NextCheck(); ok {
+			next = instantPtr(at)
+		}
+	}
+	body := VulnDBStatusBody{Settings: vulnDBSettingsBody(s), Upstreams: vulnDBUpstreams(d, s), Schemas: vulnDBSchemas(rows, next, d.now())}
+	if d.Refreshing != nil {
+		body.Refreshing = d.Refreshing()
+	}
+	return &VulnDBStatusOutput{CacheControl: "no-store", Body: body}, nil
 }
 
 // vulnDBUpstreams is the effective upstream list, never nil so the answer holds an array.
