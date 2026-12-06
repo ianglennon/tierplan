@@ -248,6 +248,8 @@ type RouterDeps struct {
 	// VulnDB serves the vulnerability DB mirror's status, settings and refresh, and each environment's agents' DB
 	// state (phase 31). The zero value registers the routes answering 503 vulndb_unavailable.
 	VulnDB api.VulnDBDeps
+	// VulnDBBell reads the vulnerability DB facts of the environment bell's vuln_db_behind item (D-20). Nil lists none.
+	VulnDBBell *api.VulnDBBellDeps
 	// Ingress serves the domain and reservation routes under /api/env/{envId}/ingress/. The zero value registers every
 	// route answering 503 ingress_unavailable.
 	Ingress api.IngressDeps
@@ -306,7 +308,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	if d.IngressDeploy.Service != nil {
 		vipFacts = d.IngressDeploy.Service
 	}
-	api.RegisterEnvWarnings(r, api.EnvWarningsDeps{Envs: d.Environments.Envs, Checker: d.Environments.Checker, Clusters: d.Services.Clusters, Repo: &stackops.Repo{Store: d.Stacks.Store, Vault: d.Stacks.Vault}, Agents: d.Agents, Updates: d.Updates.Updates, VIP: vipFacts, Log: d.Environments.Log})
+	api.RegisterEnvWarnings(r, api.EnvWarningsDeps{Envs: d.Environments.Envs, Checker: d.Environments.Checker, Clusters: d.Services.Clusters, Repo: &stackops.Repo{Store: d.Stacks.Store, Vault: d.Stacks.Vault}, Agents: d.Agents, Updates: d.Updates.Updates, VIP: vipFacts, VulnDB: d.VulnDBBell, Log: d.Environments.Log})
 	api.RegisterDashboard(r, d.Dashboard)
 	api.RegisterFleet(r, d.Fleet)
 	api.RegisterContainers(r, d.Containers)
@@ -1488,6 +1490,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Recent:        api.RecentDeps{Store: st, Envs: envSvc, Checker: checker, Refusals: refusals, Log: log},
 		Audit:         api.AuditDeps{Store: st, RetentionDays: cfg.AuditRetentionDays, Checker: checker, Refusals: refusals, Log: log},
 		VulnDB:        vdb.apiDeps(st, aud, tunnelHub, log),
+		VulnDBBell:    vdb.bellDeps(tunnelHub, bo.scanSetting),
 		Settings:      api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },

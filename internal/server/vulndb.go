@@ -136,6 +136,20 @@ func (v *vulnDB) apiDeps(st *store.Store, aud *audit.Writer, hub *tunnel.Hub, lo
 	}
 }
 
+// bellDeps are the reads of the environment bell's vuln_db_behind item (D-20): the scan setting the hub reads, the live DB view
+// of each environment's agents and the build time of the mirror's promoted DB. A nil scan source reads as off everywhere, as it
+// does for the hub's offers.
+func (v *vulnDB) bellDeps(hub *tunnel.Hub, scan tunnel.ScanSettingSource) *api.VulnDBBellDeps {
+	return &api.VulnDBBellDeps{
+		ScanOn: func(envID string) bool { return scan != nil && scan.ScanSetting(envID) == tunnel.ScanSettingOn },
+		Agents: hub.DBViews,
+		MirrorBuilt: func(schema int) (time.Time, bool) {
+			b, ok := v.mirror.Latest(schema)
+			return b.BuiltAt, ok
+		},
+	}
+}
+
 // dbSource adapts the mirror to the hub's DBSource.
 type dbSource struct{ m *vulndb.Mirror }
 

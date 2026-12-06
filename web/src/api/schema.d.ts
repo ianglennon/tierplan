@@ -8297,7 +8297,7 @@ export interface components {
             mirrorBuiltAt?: string;
         };
         EnvWarningBody: {
-            /** @description For cert_not_renewing, clock_skew and vip_clock_skew when an agent's clock gave the item: the agent */
+            /** @description For cert_not_renewing, clock_skew and vip_clock_skew when an agent's clock gave the item: the agent. For vuln_db_behind: the worst agent */
             agentId?: string;
             /** @description For git_autodeploy_skipped: the short commit that is waiting for a fix or a manual review */
             commit?: string;
@@ -8307,7 +8307,7 @@ export interface components {
             containerId?: string;
             /**
              * Format: int64
-             * @description For manual_update_needed: how many agents need an update by hand. For restart_loop: how many tasks of the service failed inside the window. For restart_loop_container: how many times the container died inside the window. For update_rolled_back: on an item that stands for more than five updates, how many; absent on an item for one update. For vip_multiple_holders: how many nodes hold the virtual IP. For vip_moved: how many moves of the last hour. For vip_privileged_lost: how many managers refuse
+             * @description For manual_update_needed: how many agents need an update by hand. For restart_loop: how many tasks of the service failed inside the window. For restart_loop_container: how many times the container died inside the window. For update_rolled_back: on an item that stands for more than five updates, how many; absent on an item for one update. For vip_multiple_holders: how many nodes hold the virtual IP. For vip_moved: how many moves of the last hour. For vip_privileged_lost: how many managers refuse. For vuln_db_behind: how many agents are behind
              */
             count?: number;
             /**
@@ -8315,6 +8315,21 @@ export interface components {
              * @description For pending_long: whole days since the environment was added
              */
             days?: number;
+            /**
+             * Format: date-time
+             * @description For vuln_db_behind: when the DB of the worst agent was built; absent when that agent has no DB
+             */
+            dbBuiltAt?: string;
+            /**
+             * @description For vuln_db_behind: the code of the worst agent's last failed DB sync; empty when it has none
+             * @enum {string}
+             */
+            dbError?: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
+            /**
+             * @description For vuln_db_behind: absent when the worst agent holds no DB; empty when it holds one
+             * @enum {string}
+             */
+            dbState?: "" | "absent";
             /** @description For update_rolled_back and update_rollback_failed: the digest the update failed with, without its algorithm and cut to 12 characters; absent on an item that stands for several updates */
             digest?: string;
             /** @description The environment the problem is about. Absent for manual_update_needed when it spans more than one environment */
@@ -8329,15 +8344,15 @@ export interface components {
              */
             expiresAt?: string;
             /**
-             * @description Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node)
+             * @description Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node). vuln_db_behind is for callers who can read the environment while its scan setting is on: a scanning agent's vulnerability DB was built 72 hours or more before the mirror's newer build (a warning; an error from 168 hours), or an agent has none while the mirror has one to give. One item per environment, naming the worst agent: node, agentId, dbBuiltAt, dbState, dbError and count (how many agents are behind)
              * @enum {string}
              */
-            id: "env_offline" | "cert_not_renewing" | "manual_update_needed" | "clock_skew" | "pending_long" | "cluster_changed" | "fold_offered" | "restart_loop" | "restart_loop_container" | "git_sync_error" | "git_autodeploy_skipped" | "git_autodeploy_reverted" | "git_autodeploy_paused" | "update_rolled_back" | "update_rollback_failed" | "vip_no_holder" | "vip_multiple_holders" | "vip_holder_unheard" | "vip_moved" | "vip_foreign_router" | "vip_clock_skew" | "vip_privileged_lost";
+            id: "env_offline" | "cert_not_renewing" | "manual_update_needed" | "clock_skew" | "pending_long" | "cluster_changed" | "fold_offered" | "restart_loop" | "restart_loop_container" | "git_sync_error" | "git_autodeploy_skipped" | "git_autodeploy_reverted" | "git_autodeploy_paused" | "update_rolled_back" | "update_rollback_failed" | "vip_no_holder" | "vip_multiple_holders" | "vip_holder_unheard" | "vip_moved" | "vip_foreign_router" | "vip_clock_skew" | "vip_privileged_lost" | "vuln_db_behind";
             /** @description For restart_loop_container: the exit code of the container's newest death */
             lastExitCode?: string;
             /** @description For restart_loop: the error text of the newest failed task, at most 300 characters; absent when Docker gave none */
             latestError?: string;
-            /** @description For cert_not_renewing, clock_skew and vip_clock_skew: the node's host name, at most 64 characters. For vip_holder_unheard: the holder's host name. For vip_privileged_lost: the manager's host name, only when it is one manager */
+            /** @description For cert_not_renewing, clock_skew and vip_clock_skew: the node's host name, at most 64 characters. For vuln_db_behind: the worst agent's host name. For vip_holder_unheard: the holder's host name. For vip_privileged_lost: the manager's host name, only when it is one manager */
             node?: string;
             /** @description For restart_loop_container: the node the container is on, as the container routes take it */
             nodeId?: string;
