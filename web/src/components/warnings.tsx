@@ -133,6 +133,7 @@ type Entry =
   | { kind: "unknownAgents"; key: string; severity: "warning"; since?: string; w: Warning }
   | { kind: "https"; key: string; severity: "error" | "warning"; since?: string; w: Warning }
   | { kind: "ingress"; key: string; severity: "warning"; since?: string; w: Warning }
+  | { kind: "vulnDbStale"; key: string; severity: "error" | "warning"; since?: string; w: Warning }
   | { kind: "env"; key: string; severity: EnvWarning["severity"]; since?: string; w: EnvWarning }
   | {
       kind: "registry";
@@ -225,6 +226,7 @@ export function bellEntries(
     registry?: CredentialAlert[];
     https?: Warning[];
     ingress?: Warning[];
+    vulnDb?: Warning[];
   },
   now: number = Date.now(),
 ): Entry[] {
@@ -389,6 +391,16 @@ export function bellEntries(
   const ingressRank = (w: Warning) => INGRESS_ORDER.findIndex((id) => id === w.id);
   for (const w of [...(instance.ingress ?? [])].sort((a, b) => ingressRank(a) - ingressRank(b))) {
     entries.push({ kind: "ingress", key: w.id, severity: "warning", w });
+  }
+  // The vulnerability DB mirror items (D-20): one per schema, undated like the other computed items. The
+  // server picks the level; the bell keeps it, so an escalated item lists before every warning.
+  for (const w of instance.vulnDb ?? []) {
+    entries.push({
+      kind: "vulnDbStale",
+      key: `${w.id}:${w.vulnDb?.schema ?? ""}`,
+      severity: w.vulnDb?.level === "error" ? "error" : "warning",
+      w,
+    });
   }
   for (const w of instance.proxy) {
     entries.push({ kind: "proxy", key: w.id, severity: "warning", w });
@@ -802,6 +814,66 @@ function IngressEntry({ w, close }: { w: Warning; close: () => void }) {
     <BellItem id={w.id} title={copy.title}>
       <ItemDescription className="line-clamp-none wrap-anywhere">{copy.body}</ItemDescription>
       <IngressLink w={w} close={close} />
+    </BellItem>
+  );
+}
+
+// The codes a vulnerability DB transfer can fail with: the ten the server's mirror raises (and the eight only an
+// agent raises, added with the environment item). Each has a sentence of its own in bell.json (bell.vulndb.error.*); a code this build does not know
+// gets the generic one, so an error is never left out or shown as a raw code (T-31-57).
+const VULNDB_MIRROR_CODES = [
+  "fetch_failed",
+  "digest_mismatch",
+  "truncated",
+  "bad_layout",
+  "size_out_of_band",
+  "wrong_schema",
+  "older_build",
+  "bad_db_file",
+  "signature_invalid",
+  "no_space",
+] as const;
+
+// The sentence for a failed DB transfer: the code's own, or the generic one for a code not in known.
+const vulnDbReason = (code: string | undefined, known: readonly string[], t: Translate): string =>
+  t(code && known.includes(code) ? `bell.vulndb.error.${code}` : "bell.vulndb.error.generic");
+
+// Whole days in a number of seconds, rounded down: 2 days 23 hours is 2 days, never 3.
+const wholeDays = (seconds: number) => Math.max(0, Math.floor(seconds / 86_400));
+
+// The title and body of the install-wide stale mirror item (D-20). The server sends facts: the level, the age
+// (absent when the mirror was never filled, so no age is ever told then) and the last error code. The item only
+// describes; the entry links to settings and nothing waits on it (VDB-03).
+function vulnDbStaleCopy(w: Warning, t: Translate): { title: string; body: string } {
+  const v = w.vulnDb;
+  const schema = v?.schema ?? 0;
+  const age = v?.ageSeconds;
+  const failure = v?.lastErrorCode
+    ? ` ${t("bell.vulndb.stale.lastError", { reason: vulnDbReason(v.lastErrorCode, VULNDB_MIRROR_CODES, t) })}`
+    : "";
+  if (v?.neverFilled || age === undefined) {
+    return {
+      title: t("bell.vulndb.stale.titleNever"),
+      body: `${t("bell.vulndb.stale.bodyNever", { schema })}${failure}`,
+    };
+  }
+  return {
+    title: t(v?.level === "error" ? "bell.vulndb.stale.titleError" : "bell.vulndb.stale.title"),
+    body: `${t("bell.vulndb.stale.body", { schema, count: wholeDays(age) })}${failure}`,
+  };
+}
+
+// One stale mirror item: the sentence, then the link to settings. Nothing to dismiss; it ends when the mirror
+// catches up.
+function VulnDbStaleEntry({ w, close }: { w: Warning; close: () => void }) {
+  const t = useT();
+  const copy = vulnDbStaleCopy(w, t);
+  return (
+    <BellItem id={w.id} title={copy.title}>
+      <ItemDescription className="line-clamp-none wrap-anywhere">{copy.body}</ItemDescription>
+      <Link to="/settings/general" className={`${linkClass} text-sm ${touchLink}`} onClick={close}>
+        {t("bell.vulndb.stale.link")}
+      </Link>
     </BellItem>
   );
 }
@@ -1437,6 +1509,7 @@ export function HealthBell() {
   const unknownAgents = items.filter((w) => w.id === "unknown_agents");
   const httpsItems = items.filter((w) => HTTPS_ORDER.some((id) => id === w.id));
   const ingressItems = items.filter((w) => INGRESS_ORDER.some((id) => id === w.id));
+  const vulnDbItems = items.filter((w) => w.id === "vuln_db_stale");
   const now = useNow();
   const entries = bellEntries(
     envItems,
@@ -1449,6 +1522,7 @@ export function HealthBell() {
       registry: registryItems,
       https: httpsItems,
       ingress: ingressItems,
+      vulnDb: vulnDbItems,
     },
     now,
   );
@@ -1730,6 +1804,8 @@ export function HealthBell() {
                       return <HttpsEntry key={entry.key} w={entry.w} close={actions.close} />;
                     case "ingress":
                       return <IngressEntry key={entry.key} w={entry.w} close={actions.close} />;
+                    case "vulnDbStale":
+                      return <VulnDbStaleEntry key={entry.key} w={entry.w} close={actions.close} />;
                     case "keyBackup":
                       return (
                         <Item
