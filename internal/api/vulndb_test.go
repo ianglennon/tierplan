@@ -275,6 +275,9 @@ func TestVulnDBCodeEnums(t *testing.T) {
 	if got := codeEnum(t, schema, "LastErrorCode"); !slices.Equal(got, mirror) {
 		t.Errorf("VulnDBMirrorSchema.LastErrorCode enum = %v, want dbwire.MirrorCodes() %v", got, mirror)
 	}
+	if got := codeEnum(t, reflect.TypeFor[api.WarningVulnDBBody](), "LastErrorCode"); !slices.Equal(got, mirror) {
+		t.Errorf("WarningVulnDBBody.LastErrorCode enum = %v, want dbwire.MirrorCodes() %v", got, mirror)
+	}
 	if got := codeEnum(t, schema, "RefusalCode"); !slices.Equal(got, agent) {
 		t.Errorf("VulnDBMirrorSchema.RefusalCode enum = %v, want the 18 dbwire codes %v", got, agent)
 	}
