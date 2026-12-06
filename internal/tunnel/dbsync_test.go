@@ -419,3 +419,30 @@ func TestDBViewsOrderByNodeThenAgent(t *testing.T) {
 		t.Errorf("another environment has %d views, want none", len(other))
 	}
 }
+
+// InteractiveOpen counts the shells and log follows that hold an interactive slot (D-06).
+func TestInteractiveOpenCountsShellsAndLogs(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	_, _, s := dbAgent(t, dbHub(tunnel.ScanSettingOn, newFakeDBSource()), dbFacts(blob.Schema), tunneltest.DBPeer{})
+	if got := s.InteractiveOpen(); got != 0 {
+		t.Fatalf("a new session has %d interactive streams open, want 0", got)
+	}
+	if !s.AcquireInteractive() || !s.AcquireInteractive() {
+		t.Fatal("could not take two interactive slots")
+	}
+	if got := s.InteractiveOpen(); got != 2 {
+		t.Fatalf("with two taken InteractiveOpen = %d, want 2", got)
+	}
+	s.ReleaseInteractive()
+	if got := s.InteractiveOpen(); got != 1 {
+		t.Fatalf("with one released InteractiveOpen = %d, want 1", got)
+	}
+	s.ReleaseInteractive()
+	if got := s.InteractiveOpen(); got != 0 {
+		t.Fatalf("with both released InteractiveOpen = %d, want 0", got)
+	}
+	if got := (&tunnel.Session{}).InteractiveOpen(); got != 0 {
+		t.Fatalf("a session with no interactive budget reports %d, want 0", got)
+	}
+}

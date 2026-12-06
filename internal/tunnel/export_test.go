@@ -45,3 +45,8 @@ func (h *Hub) OnScanReconcile(f func(agentID string, send bool)) *Hub {
 	h.onScanReconcile = f
 	return h
 }
+
+// AcquireInteractive and ReleaseInteractive take and give back one of the session's
+// interactive slots, as a shell or a log follow does.
+func (s *Session) AcquireInteractive() bool { return s.acquireInteractive() }
+func (s *Session) ReleaseInteractive()      { s.releaseInteractive() }
