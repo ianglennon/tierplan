@@ -81,6 +81,8 @@ func buildVulnDB(ctx context.Context, st *store.Store, dataDir string, egress re
 	sched := &vulndb.Scheduler{
 		Mirror: m, Settings: settings, Clock: clock, Rand: o.Rand, ScanningInUse: o.ScanningInUse, Log: log,
 	}
+	// A schema an agent reports for the first time is refreshed at the next opportunity (D-16).
+	m.Wake = sched.Kick
 	src := dbSource{m: m}
 	hub.WithDBSource(src).WithDBSettings(func() tunnel.DBSyncSettings {
 		// The hub asks at each transfer, from a session's goroutine, so the read is bounded.

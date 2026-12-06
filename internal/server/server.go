@@ -1649,6 +1649,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// and service events, so the overview, the health and the last-seen times of networks stay current
 	// when nobody has the page open (D-09).
 	srv.background.Go(func() { addressSpaces.Run(bg) })
+	// The vulnerability DB is mirrored every interval of its settings while scanning is in use, and on request (D-13).
+	srv.background.Go(func() { vdb.sched.Run(bg) })
 	// Every environment's janitor runs at its slot, daily at 03:00 server time by default (JAN-01).
 	if !bo.noJanitorSched {
 		srv.background.Go(func() { janitorSched.Run(bg) })
