@@ -387,7 +387,7 @@ func TestDBSyncStartsAtThePartialOffsetOnlyWhenItIsTrusted(t *testing.T) {
 }
 
 // What the agent says about a failed install is recorded as a code of the set, and
-// nothing else: a code outside it is a protocol error, and a cut stream is truncated.
+// nothing else: a code outside it is an install_failed, and a cut stream is truncated.
 func TestDBSyncRecordsFailuresAsCodesOfTheSet(t *testing.T) {
 	t.Parallel()
 	blob := dbwiretest.FixtureBlob(t)
@@ -405,13 +405,16 @@ func TestDBSyncRecordsFailuresAsCodesOfTheSet(t *testing.T) {
 			Installed: func(dbwire.Offer, []byte) dbwire.Installed {
 				return dbwire.Installed{Error: "<script>alert(1)</script>"}
 			},
-		}, dbwire.ErrProtocol},
+		}, dbwire.ErrInstallFailed},
 		{"an offer refused with a known code", tunneltest.DBPeer{
 			Have: func(dbwire.Offer) any { return dbwire.Err{Code: dbwire.ErrNoSpace} },
 		}, dbwire.ErrNoSpace},
 		{"an offer refused with a code outside the set", tunneltest.DBPeer{
 			Have: func(dbwire.Offer) any { return dbwire.Err{Code: "out of cheese"} },
-		}, dbwire.ErrProtocol},
+		}, dbwire.ErrInstallFailed},
+		{"an offer refused with no code", tunneltest.DBPeer{
+			Have: func(dbwire.Offer) any { return dbwire.Err{} },
+		}, dbwire.ErrInstallFailed},
 		{"a stream cut before the answer", tunneltest.DBPeer{
 			Have: func(dbwire.Offer) any { return nil },
 		}, dbwire.ErrTruncated},
@@ -537,7 +540,7 @@ func TestDBSyncOpensOneStreamPerAgent(t *testing.T) {
 }
 
 // A code in the view always passes dbwire.ValidCode: a stream cut half way is truncated
-// and a code the agent invented is a protocol error (plan 31-09's rule).
+// and a code the agent invented is an install_failed, as dbwire.ValidCode says (B-WR-01).
 func TestDBSyncCodesStayInTheSet(t *testing.T) {
 	t.Parallel()
 	blob := bigBlob(t, 1<<20)
@@ -547,7 +550,7 @@ func TestDBSyncCodesStayInTheSet(t *testing.T) {
 		want string
 	}{
 		{"the stream is cut half way, with no db_cancel", tunneltest.DBPeer{CutAfter: 1}, dbwire.ErrTruncated},
-		{"the agent's db_err carries a code of its own", tunneltest.DBPeer{Have: func(dbwire.Offer) any { return dbwire.Err{Code: "weird"} }}, dbwire.ErrProtocol},
+		{"the agent's db_err carries a code of its own", tunneltest.DBPeer{Have: func(dbwire.Offer) any { return dbwire.Err{Code: "weird"} }}, dbwire.ErrInstallFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -629,10 +629,12 @@ func (t *dbTransfer) recv(wait time.Duration, watch <-chan struct{}) (dbFrame, e
 
 // fail records a failed transfer with a code the API may show, and returns the
 // error for the log. The view never holds free text from the transport or the
-// agent: a code outside the set is a protocol error.
+// agent: a code outside the set is an install_failed, as dbwire.ValidCode says a
+// receiver maps it. The hub's own framing verdicts pass valid constants and keep
+// theirs.
 func (t *dbTransfer) fail(code string, cause error) error {
 	if !dbwire.ValidCode(code) {
-		code = dbwire.ErrProtocol
+		code = dbwire.ErrInstallFailed
 	}
 	t.s.setDB(func(v *dbView) {
 		v.State, v.ErrorCode, v.RetryAt = DBStateFailed, code, time.Time{}

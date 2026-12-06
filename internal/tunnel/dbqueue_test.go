@@ -470,7 +470,7 @@ func TestDBRefusalsReachTheSource(t *testing.T) {
 		}}, dbwire.ErrBadDBFile, []dbRefusal{{blob.Schema, blob.Digest, dbwire.ErrBadDBFile}}},
 		{"an install refused with a code outside the set", tunneltest.DBPeer{Installed: func(dbwire.Offer, []byte) dbwire.Installed {
 			return dbwire.Installed{Error: "<script>"}
-		}}, dbwire.ErrProtocol, []dbRefusal{{blob.Schema, blob.Digest, dbwire.ErrProtocol}}},
+		}}, dbwire.ErrInstallFailed, []dbRefusal{{blob.Schema, blob.Digest, dbwire.ErrInstallFailed}}},
 		{"an offer refused", tunneltest.DBPeer{Have: func(dbwire.Offer) any { return dbwire.Err{Code: dbwire.ErrNoSpace} }}, dbwire.ErrNoSpace, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
