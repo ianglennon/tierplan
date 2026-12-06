@@ -113,7 +113,7 @@ func TestPacerSlowStartDoublesEverySecondSampleUpToTheCeiling(t *testing.T) {
 		}{
 			{1, 128 * kib}, {2, 256 * kib}, {3, 256 * kib}, {4, 512 * kib}, {5, 512 * kib}, {6, 1 * mib}, {8, 1 * mib}, {10, 1 * mib},
 		} {
-			advance(step.at*time.Second - time.Duration(time.Since(p.startedAt)))
+			advance(step.at*time.Second - time.Duration(time.Since(p.startedAt))) // wall-clock: synctest's fake clock, so time.Since is exact and no real time passes
 			p.sample(20 * time.Millisecond)
 			if got := p.currentRate(); got != step.want {
 				t.Fatalf("after %v of uninflated samples the rate is %v KiB/s, want %v", step.at*time.Second, got/kib, step.want/kib)
@@ -239,11 +239,11 @@ func TestPacerWaitTakesPieceOverRateOfTheClock(t *testing.T) {
 			if err := p.wait(t.Context(), PacePiece); err != nil {
 				t.Fatal(err)
 			}
-			if got := time.Since(before); got != 250*time.Millisecond {
+			if got := time.Since(before); got != 250*time.Millisecond { // wall-clock: synctest's fake clock, so time.Since is exact and no real time passes
 				t.Fatalf("a 32 KiB piece at 128 KiB/s took %v, want 250ms", got)
 			}
 		}
-		if got := time.Since(t0); got != time.Second {
+		if got := time.Since(t0); got != time.Second { // wall-clock: synctest's fake clock, so time.Since is exact and no real time passes
 			t.Errorf("four pieces took %v, want 1s", got)
 		}
 
@@ -253,7 +253,7 @@ func TestPacerWaitTakesPieceOverRateOfTheClock(t *testing.T) {
 		if err := p.wait(t.Context(), PacePiece); err != nil {
 			t.Fatal(err)
 		}
-		if got := time.Since(before); got != 150*time.Millisecond {
+		if got := time.Since(before); got != 150*time.Millisecond { // wall-clock: synctest's fake clock, so time.Since is exact and no real time passes
 			t.Errorf("a piece after 100ms of writing waited %v, want 150ms", got)
 		}
 	})
@@ -272,7 +272,7 @@ func TestPacerCeilingFallsToTheTrickleWithinOnePieceAndRises(t *testing.T) {
 			if err := p.wait(t.Context(), PacePiece); err != nil {
 				t.Fatal(err)
 			}
-			return time.Since(before)
+			return time.Since(before) // wall-clock: synctest's fake clock, so time.Since is exact and no real time passes
 		}
 		if got := took(); got != 31250*time.Microsecond {
 			t.Fatalf("a piece at 1 MiB/s took %v, want 31.25ms", got)
@@ -313,7 +313,7 @@ func TestPacerWaitEndsAtOnceWhenTheContextIsCancelled(t *testing.T) {
 		if err := p.wait(ctx, PacePiece); !errors.Is(err, context.Canceled) {
 			t.Errorf("wait on a cancelled context = %v, want context.Canceled", err)
 		}
-		if got := time.Since(before); got != 0 {
+		if got := time.Since(before); got != 0 { // wall-clock: synctest's fake clock, so time.Since is exact and no real time passes
 			t.Errorf("wait on a cancelled context took %v, want no time", got)
 		}
 
@@ -327,7 +327,7 @@ func TestPacerWaitEndsAtOnceWhenTheContextIsCancelled(t *testing.T) {
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Errorf("wait cancelled while asleep = %v, want context.Canceled", err)
 		}
-		if got := time.Since(before); got != 100*time.Millisecond {
+		if got := time.Since(before); got != 100*time.Millisecond { // wall-clock: synctest's fake clock, so time.Since is exact and no real time passes
 			t.Errorf("wait cancelled after 100ms returned after %v", got)
 		}
 	})

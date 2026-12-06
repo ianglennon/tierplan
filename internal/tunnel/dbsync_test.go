@@ -463,8 +463,10 @@ func TestInteractiveOpenCountsShellsAndLogs(t *testing.T) {
 	if got := s.InteractiveOpen(); got != 0 {
 		t.Fatalf("a new session has %d interactive streams open, want 0", got)
 	}
-	if !s.AcquireInteractive() || !s.AcquireInteractive() {
-		t.Fatal("could not take two interactive slots")
+	for i := range 2 {
+		if !s.AcquireInteractive() {
+			t.Fatalf("could not take interactive slot %d", i+1)
+		}
 	}
 	if got := s.InteractiveOpen(); got != 2 {
 		t.Fatalf("with two taken InteractiveOpen = %d, want 2", got)
