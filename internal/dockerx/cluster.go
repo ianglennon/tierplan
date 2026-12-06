@@ -80,6 +80,20 @@ type NodeRow struct {
 	Labels, EngineLabels map[string]string
 	// ManagerAddr is the address a manager listens on for the swarm, empty for a worker.
 	ManagerAddr string
+	// ObservedRole is the role the node holds now, which is what the scheduler matches a node.role constraint
+	// against (swarmkit's Node.Role), where Role is the one the spec asks for and differs during a promotion or a
+	// demotion. The API carries no observed role of its own, so it is read from the manager status: manager when
+	// the node has one, worker otherwise. A manager status appears a moment after a promotion, so for that moment
+	// this still says worker. Empty on a row that did not come from SwarmNodes; see EffectiveRole.
+	ObservedRole string
+}
+
+// EffectiveRole is the role a node.role constraint is judged against: ObservedRole, or Role on a row that has none.
+func (n NodeRow) EffectiveRole() string {
+	if n.ObservedRole != "" {
+		return n.ObservedRole
+	}
+	return n.Role
 }
 
 // ServiceRow is one swarm service with its task counts.
@@ -269,7 +283,9 @@ func (c *Client) SwarmNodes(ctx context.Context) ([]NodeRow, error) {
 			NanoCPUs: n.Description.Resources.NanoCPUs, MemoryBytes: n.Description.Resources.MemoryBytes,
 			Labels: nonNilLabels(n.Spec.Labels), EngineLabels: nonNilLabels(n.Description.Engine.Labels),
 		}
+		row.ObservedRole = string(swarm.NodeRoleWorker)
 		if n.ManagerStatus != nil {
+			row.ObservedRole = string(swarm.NodeRoleManager)
 			row.Leader = n.ManagerStatus.Leader
 			row.Reachability = string(n.ManagerStatus.Reachability)
 			row.ManagerAddr = n.ManagerStatus.Addr

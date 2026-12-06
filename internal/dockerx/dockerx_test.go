@@ -1513,6 +1513,9 @@ func TestClusterNodeRowsCarryTheFactsAConstraintReads(t *testing.T) {
 	if w.Labels == nil || w.EngineLabels == nil || len(w.Labels) != 0 || w.ManagerAddr != "" {
 		t.Errorf("wrk-a = %+v, want empty non-nil label maps and no manager address", w)
 	}
+	if m.ObservedRole != "manager" || w.ObservedRole != "worker" {
+		t.Errorf("observed roles = %q and %q, want manager (it has a manager status) and worker", m.ObservedRole, w.ObservedRole)
+	}
 	svc := map[string]dockerx.ServiceRow{}
 	for _, s := range got.Services {
 		svc[s.Name] = s

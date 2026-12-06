@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/swarm"
+
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -507,6 +509,98 @@ func TestDeploySwarmWaitsThroughARestartDelay(t *testing.T) {
 	}
 	if api := itemByID(t, job, "service:web_api"); api.State != jobs.ItemDone || api.Result["settled"] != "true" {
 		t.Errorf("api row = %+v, want done and settled", api)
+	}
+}
+
+func TestDeploySwarmSettlesAtOnceWhenTheSwarmKeepsATaskThroughAPlacementOnlyChange(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, nil)
+	clk := newStepClock()
+	rig.deps.Clock = clk
+	// The task the swarm kept with its old pin: its node still fits the new, empty, placement.
+	rig.fake.SetServiceTasks("pin_web", dockertest.FakeServiceTask{Slot: 1, State: "running",
+		Placement: &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}})
+	_, in := stackInput(t, "pin", "services:\n  web:\n    image: busybox:1.36\n", nil)
+	d := rig.startDeploy(t, in)
+	// The clock never moves: a settle that needed a second read would block here.
+	res, job := d.finish(t)
+
+	if !res.OK() {
+		t.Fatalf("result = %+v, want the deploy to settle on the first read", res)
+	}
+	web := itemByID(t, job, "service:pin_web")
+	if web.State != jobs.ItemDone || web.Result["settled"] != "true" || web.Result["running"] != "1" {
+		t.Errorf("web row = %+v, want done, settled, 1 running", web)
+	}
+}
+
+func TestDeploySwarmWaitsForTheReplacementWhenThePlacementExcludesTheTasksNode(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, func(c *dockertest.FakeConfig) {
+		c.NodeRows = append(c.NodeRows, dockertest.FakeNode{ID: "node-2", Hostname: "wrk-1", Role: "worker", EngineVersion: "29.1.0", OS: "linux"})
+	})
+	clk := newStepClock()
+	rig.deps.Clock = clk
+	oldPin := &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}
+	// The window before the swarm's updater acts: the task is still desired running on a node the new
+	// constraint excludes.
+	rig.fake.SetServiceTasks("pin_web", dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-1", Placement: oldPin})
+	_, in := stackInput(t, "pin", "services:\n  web:\n    image: busybox:1.36\n    deploy:\n      placement:\n        constraints: [node.hostname==wrk-1]\n", nil)
+	d := rig.startDeploy(t, in)
+	d.until(t, "the first read to show 0 of 1 tasks on the new placement", func(items map[string]jobs.Item) bool {
+		it := items["service:pin_web"]
+		return it.Unit == "tasks" && it.Total == 1 && it.Current == 0
+	})
+	testsupport.Await(t, "the wait to arm its next poll", clk.armed)
+	// The swarm's replacement runs where the constraint says, and the old task is shut down.
+	rig.fake.SetServiceTasks("pin_web",
+		dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-2"},
+		dockertest.FakeServiceTask{Slot: 1, State: "shutdown", Desired: "shutdown", Node: "node-1", Placement: oldPin},
+	)
+	clk.Advance(stackops.PollInterval)
+	res, job := d.finish(t)
+
+	if !res.OK() {
+		t.Fatalf("result = %+v, want the deploy to settle once the replacement runs", res)
+	}
+	web := itemByID(t, job, "service:pin_web")
+	if web.State != jobs.ItemDone || web.Result["settled"] != "true" || web.Result["running"] != "1" {
+		t.Errorf("web row = %+v, want done, settled, 1 running", web)
+	}
+}
+
+func TestDeploySwarmWaitsForTheNewNodesTaskWhenAGlobalServicesPlacementOpensNodes(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, func(c *dockertest.FakeConfig) {
+		c.NodeRows = append(c.NodeRows, dockertest.FakeNode{ID: "node-2", Hostname: "wrk-1", Role: "worker", EngineVersion: "29.1.0", OS: "linux"})
+	})
+	clk := newStepClock()
+	rig.deps.Clock = clk
+	oldPin := &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}
+	// The swarm kept the task on node-1 through the placement-only change, and has not yet added the task
+	// on node-2, which the removed pin now allows.
+	rig.fake.SetServiceTasks("agent_web", dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-1", Placement: oldPin})
+	_, in := stackInput(t, "agent", "services:\n  web:\n    image: busybox:1.36\n    deploy:\n      mode: global\n", nil)
+	d := rig.startDeploy(t, in)
+	d.until(t, "the first read to show 1 of 2 tasks, the new node's task not there yet", func(items map[string]jobs.Item) bool {
+		it := items["service:agent_web"]
+		return it.Unit == "tasks" && it.Total == 2 && it.Current == 1
+	})
+	testsupport.Await(t, "the wait to arm its next poll", clk.armed)
+	// The global orchestrator adds the task on node-2.
+	rig.fake.SetServiceTasks("agent_web",
+		dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-1", Placement: oldPin},
+		dockertest.FakeServiceTask{Slot: 2, State: "running", Node: "node-2"},
+	)
+	clk.Advance(stackops.PollInterval)
+	res, job := d.finish(t)
+
+	if !res.OK() {
+		t.Fatalf("result = %+v, want the deploy to settle once the new node's task runs", res)
+	}
+	web := itemByID(t, job, "service:agent_web")
+	if web.State != jobs.ItemDone || web.Result["settled"] != "true" || web.Result["running"] != "2" {
+		t.Errorf("web row = %+v, want done, settled, 2 running", web)
 	}
 }
 

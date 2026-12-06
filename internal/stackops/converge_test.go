@@ -105,7 +105,7 @@ func TestProgressCountsRunningTasksOnTheCurrentTemplateAgainstWhatTheSwarmWants(
 		task("t1", "shutdown", "shutdown", "old", ""),
 	}
 	rows[0].StateSince = time.Date(2026, 10, 19, 11, 59, 0, 0, time.UTC)
-	c := stackops.Progress(convService("replicated", 3, "new", nil), rows)
+	c := stackops.Progress(convService("replicated", 3, "new", nil), rows, nil)
 	if c.Running != 1 || c.Desired != 3 || c.Want != 3 || c.State != stackops.UpdateNone {
 		t.Fatalf("progress = %+v, want 1 of 3 running on the new template, wanting 3, no update", c)
 	}
@@ -120,11 +120,11 @@ func TestProgressCountsRunningTasksOnTheCurrentTemplateAgainstWhatTheSwarmWants(
 func TestProgressOfAGlobalServiceWantsAsManyTasksAsTheSwarmMadeOneForEachEligibleNode(t *testing.T) {
 	t.Parallel()
 	rows := []dockerx.TaskRow{task("a", "running", "running", "h", ""), task("b", "running", "running", "h", "")}
-	c := stackops.Progress(convService("global", 0, "h", nil), rows)
+	c := stackops.Progress(convService("global", 0, "h", nil), rows, nil)
 	if c.Running != 2 || c.Desired != 2 || c.Want != 2 || !c.Settled() {
 		t.Fatalf("progress = %+v, want 2 of 2 and settled", c)
 	}
-	if none := stackops.Progress(convService("global", 0, "h", nil), nil); none.Settled() {
+	if none := stackops.Progress(convService("global", 0, "h", nil), nil, nil); none.Settled() {
 		t.Errorf("a global service with no task yet reads as settled: %+v", none)
 	}
 }
@@ -137,7 +137,7 @@ func TestProgressReadsTheUpdateStatusTheNewestTaskErrorAndAnImagePull(t *testing
 		task("t2", "rejected", "shutdown", "h", "No such image: web:2"),
 		task("t1", "failed", "shutdown", "h", "older error"),
 	}
-	c := stackops.Progress(convService("replicated", 1, "h", up), rows)
+	c := stackops.Progress(convService("replicated", 1, "h", up), rows, nil)
 	if c.State != "updating" || c.Message != "update in progress" || c.Err != "No such image: web:2" || !c.Pulling || c.Settled() {
 		t.Fatalf("progress = %+v, want an update in progress, the newest error and a pull", c)
 	}
@@ -160,7 +160,7 @@ func TestASettledServiceNeedsNoUpdateStillRollingOut(t *testing.T) {
 		{"scaled to zero with a task still going down", convService("replicated", 0, "h", nil), []dockerx.TaskRow{task("t", "running", "running", "h", "")}, false},
 		{"no task made yet for a replica", convService("replicated", 2, "h", nil), nil, false},
 	} {
-		if got := stackops.Progress(tc.service, tc.rows).Settled(); got != tc.settled {
+		if got := stackops.Progress(tc.service, tc.rows, nil).Settled(); got != tc.settled {
 			t.Errorf("%s: settled = %v, want %v", tc.name, got, tc.settled)
 		}
 	}
@@ -169,7 +169,7 @@ func TestASettledServiceNeedsNoUpdateStillRollingOut(t *testing.T) {
 func TestAPausedOrRolledBackUpdateIsStopped(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"paused", "rollback_paused", "rollback_completed"} {
-		c := stackops.Progress(convService("replicated", 1, "h", &dockerx.ServiceUpdateStatus{State: state}), nil)
+		c := stackops.Progress(convService("replicated", 1, "h", &dockerx.ServiceUpdateStatus{State: state}), nil, nil)
 		if !c.Stopped() || c.Settled() {
 			t.Errorf("%s: stopped = %v, settled = %v, want stopped and not settled", state, c.Stopped(), c.Settled())
 		}
@@ -181,16 +181,16 @@ func TestAnUpdateStatusFromBeforeTheWriteIsNotThisDeploys(t *testing.T) {
 	started := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 	old := &dockerx.ServiceUpdateStatus{State: "rollback_completed", Message: "rollback completed", StartedAt: started, CompletedAt: started.Add(time.Minute)}
 	same := *old
-	c := stackops.Progress(convService("replicated", 1, "h", &same), nil).IgnoringUpdate(old)
+	c := stackops.Progress(convService("replicated", 1, "h", &same), nil, nil).IgnoringUpdate(old)
 	if c.Stopped() || c.State != stackops.UpdateNone {
 		t.Errorf("the status read before the write still stops the wait: %+v", c)
 	}
 	newer := *old
 	newer.StartedAt = started.Add(time.Hour)
-	if c := stackops.Progress(convService("replicated", 1, "h", &newer), nil).IgnoringUpdate(old); !c.Stopped() {
+	if c := stackops.Progress(convService("replicated", 1, "h", &newer), nil, nil).IgnoringUpdate(old); !c.Stopped() {
 		t.Errorf("a new status is ignored: %+v", c)
 	}
-	if c := stackops.Progress(convService("replicated", 1, "h", &same), nil).IgnoringUpdate(nil); !c.Stopped() {
+	if c := stackops.Progress(convService("replicated", 1, "h", &same), nil, nil).IgnoringUpdate(nil); !c.Stopped() {
 		t.Errorf("a service with no earlier status ignored its status: %+v", c)
 	}
 }
@@ -429,7 +429,7 @@ func TestProgressFindsTheSlotsTheSwarmWillNotStartAgain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := stackops.Progress(tc.detail, tc.rows)
+			c := stackops.Progress(tc.detail, tc.rows, nil)
 			if c.Live != tc.live || c.Dead != tc.dead || c.DeadErr != tc.deadErr {
 				t.Errorf("live, dead, dead error = %d, %d, %q; want %d, %d, %q", c.Live, c.Dead, c.DeadErr, tc.live, tc.dead, tc.deadErr)
 			}
@@ -446,7 +446,7 @@ func TestProgressFindsTheSlotsTheSwarmWillNotStartAgain(t *testing.T) {
 func TestProgressOfARestartInItsDelayStillCarriesTheFailedTasksWords(t *testing.T) {
 	t.Parallel()
 	rows := []dockerx.TaskRow{slotTask("t2", 1, "ready", "ready", "h", ""), slotTask("t1", 1, "failed", "shutdown", "h", "task: non-zero exit (1)")}
-	if c := stackops.Progress(convService("replicated", 1, "h", nil), rows); c.Err != "task: non-zero exit (1)" {
+	if c := stackops.Progress(convService("replicated", 1, "h", nil), rows, nil); c.Err != "task: non-zero exit (1)" {
 		t.Errorf("Err = %q, want the failed task's words, as before", c.Err)
 	}
 }
@@ -516,7 +516,7 @@ func TestProgressListsTheTasksStillWaitingForAnAddressAndTheOnesStillStopping(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := stackops.Progress(convService("replicated", 3, "h", nil), tc.rows)
+			c := stackops.Progress(convService("replicated", 3, "h", nil), tc.rows, nil)
 			if !slices.Equal(c.Waiting, tc.waiting) || c.Stopping != tc.stopping {
 				t.Errorf("waiting, stopping = %v, %v; want %v, %v", c.Waiting, c.Stopping, tc.waiting, tc.stopping)
 			}
@@ -770,5 +770,146 @@ func TestWaitConvergedHoldsByItsOwnClockWhenTheEnginesRunsAhead(t *testing.T) {
 	}
 	if got := r.count(); got != 4 {
 		t.Errorf("reads = %d, want 4", got)
+	}
+}
+
+// placementTask is a task whose spec hash differs from the template's but whose placement-free hash is
+// the template's: the shape of a task the swarm kept through a placement-only update.
+func placementTask(id, node, state, desired string) dockerx.TaskRow {
+	r := task(id, state, desired, "pinned", "")
+	r.Slot, r.NodeID, r.PlacementFreeHash = 1, node, "free"
+	return r
+}
+
+func placementService(constraints ...string) dockerx.ServiceDetail {
+	d := convService("replicated", 1, "unpinned", nil)
+	d.PlacementFreeHash, d.Constraints = "free", constraints
+	return d
+}
+
+func TestProgressCountsATaskTheSwarmKeptThroughAPlacementOnlyChangeOnlyOnANodeItStillFits(t *testing.T) {
+	t.Parallel()
+	alpha := []dockerx.NodeRow{{ID: "n1", Hostname: "alpha"}}
+	otherDiffers := placementTask("t1", "n1", "running", "running")
+	otherDiffers.PlacementFreeHash = "other"
+	tests := []struct {
+		name    string
+		detail  dockerx.ServiceDetail
+		rows    []dockerx.TaskRow
+		nodes   []dockerx.NodeRow
+		running int
+		settled bool
+	}{
+		{"kept on a node that fits, no constraints", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 1, true},
+		{"kept on a node the new constraints still match", placementService("node.hostname==alpha"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 1, true},
+		{"the new constraints exclude its node", placementService("node.hostname==beta"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 0, false},
+		{"nil nodes", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, nil, 0, false},
+		{"its node is not listed", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n2", Hostname: "beta"}}, 0, false},
+		{"another field changed as well", placementService(), []dockerx.TaskRow{otherDiffers}, alpha, 0, false},
+		// swarmkit's nodeMatches logs a Parse error and goes on with no constraints, so the swarm keeps the task.
+		{"a constraint that does not parse is no constraint, as in swarmkit", placementService("not a constraint"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 1, true},
+		{"a bar in a label value is a constraint like any other", placementService("node.labels.tier==a|b"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n1", Hostname: "alpha", Labels: map[string]string{"tier": "a|b"}}}, 1, true},
+		{"a label prefix in another case", placementService("Node.Labels.zone==a"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n1", Hostname: "alpha", Labels: map[string]string{"zone": "a"}}}, 1, true},
+		{"a node whose role is held, not asked for", placementService("node.role==manager"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n1", Hostname: "alpha", Role: "worker", ObservedRole: "manager"}}, 1, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := stackops.Progress(tc.detail, tc.rows, tc.nodes)
+			if c.Running != tc.running || c.Settled() != tc.settled || c.Current(tc.rows[0]) != (tc.running == 1) {
+				t.Errorf("Running = %d, Settled = %v, Current = %v; want %d, %v, %v", c.Running, c.Settled(), c.Current(tc.rows[0]), tc.running, tc.settled, tc.running == 1)
+			}
+		})
+	}
+
+	t.Run("a failed task whose placement-free hash matches is not current and does not make its slot dead", func(t *testing.T) {
+		t.Parallel()
+		rows := []dockerx.TaskRow{placementTask("t1", "n1", "failed", "shutdown")}
+		c := stackops.Progress(placementService(), rows, alpha)
+		if c.Current(rows[0]) || c.Dead != 0 {
+			t.Errorf("Current = %v, Dead = %d, want a task of another version that is not counted", c.Current(rows[0]), c.Dead)
+		}
+	})
+}
+
+func globalPlacementService(constraints ...string) dockerx.ServiceDetail {
+	d := placementService(constraints...)
+	d.Mode = "global"
+	return d
+}
+
+func TestProgressExpectsATaskOnEachNewlyEligibleNodeOfAGlobalServiceAfterAPlacementOnlyChange(t *testing.T) {
+	t.Parallel()
+	ready := func(id, host string) dockerx.NodeRow {
+		return dockerx.NodeRow{ID: id, Hostname: host, Availability: "active", State: "ready"}
+	}
+	kept := func() dockerx.TaskRow { return placementTask("t1", "n1", "running", "running") }
+	tests := []struct {
+		name    string
+		detail  dockerx.ServiceDetail
+		rows    []dockerx.TaskRow
+		nodes   []dockerx.NodeRow
+		want    int
+		settled bool
+	}{
+		{"every node already has its task", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha")}, 1, true},
+		{"a node the change opens has no task yet", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")}, 2, false},
+		{"a node the constraints still exclude gets none", globalPlacementService("node.hostname==alpha"), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")}, 1, true},
+		{"a paused node gets none", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), {ID: "n2", Hostname: "beta", Availability: "pause", State: "ready"}}, 1, true},
+		{"a drained node gets none", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), {ID: "n2", Hostname: "beta", Availability: "drain", State: "ready"}}, 1, true},
+		{"a node that is down gets none", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), {ID: "n2", Hostname: "beta", Availability: "active", State: "down"}}, 1, true},
+		{"a node whose task failed is not counted again", globalPlacementService(), []dockerx.TaskRow{kept(), {ID: "t2", NodeID: "n2", State: "failed", DesiredState: "shutdown", SpecHash: "unpinned"}}, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")}, 1, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := stackops.Progress(tc.detail, tc.rows, tc.nodes)
+			if c.Want != tc.want || c.Settled() != tc.settled {
+				t.Errorf("Want = %d, Settled = %v (Running %d, Desired %d); want %d, %v", c.Want, c.Settled(), c.Running, c.Desired, tc.want, tc.settled)
+			}
+		})
+	}
+
+	t.Run("nodes are not asked about when no task differs in placement alone", func(t *testing.T) {
+		t.Parallel()
+		detail := convService("global", 0, "unpinned", nil)
+		rows := []dockerx.TaskRow{task("t1", "running", "running", "unpinned", "")}
+		rows[0].NodeID = "n1"
+		c := stackops.Progress(detail, rows, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")})
+		if c.Want != 1 || !c.Settled() {
+			t.Errorf("Want = %d, Settled = %v, want 1 and true: a global service is not made to wait on nodes unless its placement changed", c.Want, c.Settled())
+		}
+	})
+}
+
+func TestNeedsNodesOnlyWhenATaskDiffersFromItsTemplateInPlacementAlone(t *testing.T) {
+	t.Parallel()
+	detail := placementService()
+	full := task("t0", "running", "running", "unpinned", "")
+	full.PlacementFreeHash = "free"
+	otherDiffers := placementTask("t1", "n1", "running", "running")
+	otherDiffers.PlacementFreeHash = "other"
+	tests := []struct {
+		name string
+		rows []dockerx.TaskRow
+		want bool
+	}{
+		{"the placement-only shape", []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, true},
+		{"every runnable row matches the full hash", []dockerx.TaskRow{full}, false},
+		{"the placement-free hash differs", []dockerx.TaskRow{otherDiffers}, false},
+		{"the only placement-only row is desired shutdown", []dockerx.TaskRow{placementTask("t1", "n1", "shutdown", "shutdown")}, false},
+		{"no rows", nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := stackops.NeedsNodes(detail, tc.rows); got != tc.want {
+				t.Errorf("NeedsNodes = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// A service with no placement-free hash (an older read) never needs them.
+	if stackops.NeedsNodes(convService("replicated", 1, "unpinned", nil), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}) {
+		t.Error("NeedsNodes is true for a detail with no PlacementFreeHash")
 	}
 }

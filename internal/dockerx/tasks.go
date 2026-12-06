@@ -44,9 +44,11 @@ type TaskRow struct {
 	ExitCode *int
 	// CreatedAt and UpdatedAt are the task's own times, StateSince when State was reached.
 	CreatedAt, UpdatedAt, StateSince time.Time
-	// SpecHash identifies the task's spec, Runtime aside. A task is on the service's
-	// current version when it equals ServiceDetail.TemplateHash (RESEARCH E10).
-	SpecHash string
+	// SpecHash identifies the task's spec, Runtime aside, and PlacementFreeHash the same spec with its
+	// Placement set aside as well. They identify a spec and say nothing alone about the service's
+	// current version: stackops.RunsTemplate decides that from them and the service's
+	// ServiceDetail.TemplateHash and PlacementFreeHash (RESEARCH E10).
+	SpecHash, PlacementFreeHash string
 	// MemoryLimit is the memory limit in bytes of the task's spec (Resources.Limits), 0
 	// when the spec sets none. A reservation is not a limit.
 	MemoryLimit int64
@@ -94,7 +96,7 @@ func (c *Client) Tasks(ctx context.Context, f TaskFilter) ([]TaskRow, error) {
 			State: string(t.Status.State), DesiredState: string(t.DesiredState),
 			Err: t.Status.Err, Message: t.Status.Message,
 			CreatedAt: t.CreatedAt.UTC(), UpdatedAt: t.UpdatedAt.UTC(), StateSince: t.Status.Timestamp.UTC(),
-			SpecHash: specHash(t.Spec),
+			SpecHash: specHash(t.Spec), PlacementFreeHash: placementFreeHash(t.Spec),
 		}
 		if r := t.Spec.Resources; r != nil && r.Limits != nil {
 			row.MemoryLimit = r.Limits.MemoryBytes
@@ -142,4 +144,13 @@ func specHash(spec swarm.TaskSpec) string {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// placementFreeHash is specHash with the whole Placement set aside as well as Runtime. Swarm does not
+// replace a task whose spec differs from its service's template only in Placement while the task's node
+// still satisfies the template's constraints (swarmkit IsTaskDirty), so two specs with equal placement-free
+// hashes may be the same version to the swarm.
+func placementFreeHash(spec swarm.TaskSpec) string {
+	spec.Placement = nil
+	return specHash(spec)
 }

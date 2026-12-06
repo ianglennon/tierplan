@@ -55,6 +55,9 @@ type FakeServiceTask struct {
 	// Old puts the task on a spec other than the service's current task template, so its spec hash
 	// differs from the service's.
 	Old bool
+	// Placement is the task's own placement instead of the template's, as a task the swarm kept through
+	// a placement-only update carries.
+	Placement *swarm.Placement
 }
 
 // withTaskStates returns c with the states SetTaskState gave the tasks that follow writes.
@@ -242,6 +245,9 @@ func (c FakeConfig) scriptedTasks(fs FakeService, script []FakeServiceTask) []sw
 		spec := fs.Spec.TaskTemplate
 		if st.Old {
 			spec.ForceUpdate++
+		}
+		if st.Placement != nil {
+			spec.Placement = st.Placement
 		}
 		t := swarm.Task{ID: id, ServiceID: fs.ID, NodeID: node, Slot: st.Slot, DesiredState: desired, Spec: spec}
 		t.CreatedAt = scriptedBase.Add(-time.Duration(i) * time.Second)

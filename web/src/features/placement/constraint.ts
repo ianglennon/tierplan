@@ -6,7 +6,8 @@
 // internal/envs/constraint.go: both read constraint-vectors.json, so they cannot
 // disagree about which nodes a constraint matches. The operators are == and != only,
 // values compare without regard to case, the names of labels do not, a field a node
-// lacks is the empty string, and a key nobody defined matches no node.
+// lacks is the empty string, and a key nobody defined matches no node. The label prefixes
+// (node.labels., engine.labels.) compare without regard to case, as in swarmkit.
 
 export interface Constraint {
   key: string;
@@ -34,7 +35,7 @@ export type MatchResult = { ok: true; matches: boolean } | { ok: false; error: s
 // swarmkit's patterns, anchored, with no nested quantifiers. RE2's \s is the ASCII
 // white space only, so it is written out.
 const KEY = /^[a-z_][a-z0-9\-_.]+$/i;
-const VALUE = /^[a-z0-9:\-_ \t\n\f\r.*()?+[$^\]/\\]+$/i;
+const VALUE = /^[a-z0-9:\-_ \t\n\f\r.*()?+[$^\]|/\\]+$/i;
 
 const OPERATORS = [
   { text: "==", equal: true },
@@ -161,6 +162,13 @@ function labelOf(labels: Readonly<Record<string, string>>, name: string): string
   return Object.hasOwn(labels, name) ? (labels[name] as string) : "";
 }
 
+const NODE_LABELS = "node.labels.";
+const ENGINE_LABELS = "engine.labels.";
+
+function hasLabelPrefix(key: string, prefix: string): boolean {
+  return key.length > prefix.length && key.slice(0, prefix.length).toLowerCase() === prefix;
+}
+
 // matchesConstraint says whether the node satisfies one parsed constraint.
 export function matchesConstraint(c: Constraint, n: NodeFacts): boolean {
   switch (c.key.toLowerCase()) {
@@ -177,12 +185,13 @@ export function matchesConstraint(c: Constraint, n: NodeFacts): boolean {
     case "node.platform.arch":
       return matchValue(c, n.arch);
   }
-  // The prefixes are case-sensitive and so are the label names, as in swarmkit.
-  if (c.key.startsWith("node.labels.")) {
-    return matchValue(c, labelOf(n.labels, c.key.slice("node.labels.".length)));
+  // swarmkit reads the prefix without regard to case and the label name after it with it; a
+  // key that is only the prefix is no label key.
+  if (hasLabelPrefix(c.key, NODE_LABELS)) {
+    return matchValue(c, labelOf(n.labels, c.key.slice(NODE_LABELS.length)));
   }
-  if (c.key.startsWith("engine.labels.")) {
-    return matchValue(c, labelOf(n.engineLabels, c.key.slice("engine.labels.".length)));
+  if (hasLabelPrefix(c.key, ENGINE_LABELS)) {
+    return matchValue(c, labelOf(n.engineLabels, c.key.slice(ENGINE_LABELS.length)));
   }
   // A key the swarm does not define matches no node, whichever the operator.
   return false;

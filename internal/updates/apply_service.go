@@ -282,7 +282,7 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, run Run, 
 // with a health check stays in until the check passes.
 func anyStarting(c stackops.Convergence, rows []dockerx.TaskRow) bool {
 	for _, row := range rows {
-		if row.DesiredState == stackops.TaskRunning && row.State == taskStarting && row.SpecHash == c.Template {
+		if row.DesiredState == stackops.TaskRunning && row.State == taskStarting && c.Current(row) {
 			return true
 		}
 	}
@@ -300,20 +300,18 @@ func (a *Applier) waitServiceSettled(ctx context.Context, t target, id string, p
 		rctx, cancel := context.WithTimeout(ctx, pollReadTimeout)
 		defer cancel()
 		var (
-			d    dockerx.ServiceDetail
-			rows []dockerx.TaskRow
+			d     dockerx.ServiceDetail
+			rows  []dockerx.TaskRow
+			nodes []dockerx.NodeRow
 		)
 		if err := a.Service.Clusters.ClusterRead(rctx, t.envID, func(c *dockerx.Client) error {
 			var e error
-			if d, _, e = c.ServiceInspect(rctx, id); e != nil {
-				return e
-			}
-			rows, e = c.Tasks(rctx, dockerx.TaskFilter{ServiceIDs: []string{d.ID}})
+			d, rows, nodes, e = stackops.ReadForProgress(rctx, c, id)
 			return e
 		}); err != nil {
 			return stackops.Convergence{}, nil, err
 		}
-		c := stackops.Progress(d, rows).IgnoringUpdate(prior)
+		c := stackops.Progress(d, rows, nodes).IgnoringUpdate(prior)
 		if restoring && c.State == updateRollbackCompleted {
 			c = c.IgnoringUpdate(d.UpdateStatus)
 		}

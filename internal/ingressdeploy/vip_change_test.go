@@ -670,6 +670,31 @@ func TestChangeVIPWithEveryNodePaused(t *testing.T) {
 	}
 }
 
+// TestChangeVIPCountsAKeptTaskOnAPausedNode: a task on a paused node that the swarm keeps through a placement-only difference runs
+// the service's current configuration, so it is waited for and counted like any other and the node is not named as one that keeps the
+// previous configuration.
+func TestChangeVIPCountsAKeptTaskOnAPausedNode(t *testing.T) {
+	const newAddress = "10.9.0.60/24"
+	f := newVIPDisableFix(t, vipDisableOpts{config: func(c *dockertest.FakeConfig) { c.NodeRows[2].Availability = "pause" }})
+	f.enabled()
+	f.fake.SetServiceTasks(ingress.ServiceNameKeepalived,
+		dockertest.FakeServiceTask{ID: "keepalived-1", Node: "node-1", State: "running"},
+		dockertest.FakeServiceTask{ID: "keepalived-2", Node: "node-2", State: "running"},
+		dockertest.FakeServiceTask{ID: "keepalived-3", Node: "node-3", State: "running", Placement: &swarm.Placement{}},
+	)
+	job := f.changeVIP(ingressdeploy.VIPRequest{Address: newAddress})
+	wantChangeDone(t, job)
+	if it := itemOf(job, ingressdeploy.ItemVIPChangeWait); it.Result["running"] != "3" || it.Result["wanted"] != "3" || f.clock.waited() != 0 {
+		t.Errorf("wait item = %+v after %d waits, want 3 of 3 at once", it, f.clock.waited())
+	}
+	lines, _ := f.hub.Output(job.ID)
+	for _, l := range lines {
+		if strings.Contains(l.Text, "manager-3") {
+			t.Errorf("output %q names the paused node, but its task runs the current configuration", l.Text)
+		}
+	}
+}
+
 // TestChangeVIPDoesNotWaitForAPausedNode: swarm leaves a paused node's task alone, so the change is done without it and the job
 // names it. A node that is not paused is waited for.
 func TestChangeVIPDoesNotWaitForAPausedNode(t *testing.T) {
