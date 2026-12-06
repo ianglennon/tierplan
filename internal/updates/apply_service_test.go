@@ -805,6 +805,47 @@ func TestTimeoutRollsBack(t *testing.T) {
 	}
 }
 
+// A task the swarm keeps through a placement-only difference counts as on the service's template, so the update's settle wait
+// settles on it, and the health wait sees it start. The service is pinned to mgr-1 and its tasks were made before the pin, with an
+// empty placement: the swarm keeps them while their node still fits.
+func TestUpdateWaitsCountATaskTheSwarmKeptThroughAPlacementOnlyChange(t *testing.T) {
+	t.Parallel()
+	pinned := func(name string) dockertest.FakeService {
+		svc := swarmService(name, 'a')
+		svc.Spec.TaskTemplate.Placement = &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}
+		return svc
+	}
+	kept := func(state string) []dockertest.FakeServiceTask {
+		var tasks []dockertest.FakeServiceTask
+		for slot := 1; slot <= 3; slot++ {
+			tasks = append(tasks, dockertest.FakeServiceTask{Slot: slot, State: state, Placement: &swarm.Placement{}})
+		}
+		return tasks
+	}
+
+	t.Run("running tasks settle the update", func(t *testing.T) {
+		t.Parallel()
+		r := newApplyRig(t, nil, pinned("web"))
+		r.offer("web", dg('b'))
+		r.fake.SetServiceTasksWhileImage("web", dg('b'), kept("running")...)
+		if run := r.runRow(t, r.run(t, r.request("web", dg('b')))); run.State != updates.RunDone {
+			t.Fatalf("run = %s %q, want done: the kept tasks run the new image on a node that fits", run.State, run.Reason)
+		}
+	})
+
+	t.Run("starting tasks are the health check's to judge", func(t *testing.T) {
+		t.Parallel()
+		with := pinned("checked")
+		with.Spec.TaskTemplate.ContainerSpec.Healthcheck = &container.HealthConfig{Test: []string{"CMD", "true"}, Interval: time.Second}
+		r := newApplyRig(t, nil, with)
+		r.offer("checked", dg('b'))
+		r.fake.SetServiceTasksWhileImage("checked", dg('b'), kept("starting")...)
+		if run := r.runRow(t, r.run(t, r.request("checked", dg('b')))); run.State != updates.RunRolledBack || run.Reason != updates.ReasonUnhealthy {
+			t.Fatalf("run = %s %q, want rolled_back with unhealthy: a kept task still starting is on the template", run.State, run.Reason)
+		}
+	})
+}
+
 // Where the image defines a health check, tasks that stay starting past the window are rolled back as unhealthy, and the health step
 // is the one that failed and counts the window in seconds (plan 12-22, D-13, RESEARCH A2).
 func TestUnhealthyRollsBack(t *testing.T) {
