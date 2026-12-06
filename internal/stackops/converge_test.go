@@ -832,6 +832,56 @@ func TestProgressCountsATaskTheSwarmKeptThroughAPlacementOnlyChangeOnlyOnANodeIt
 	})
 }
 
+func globalPlacementService(constraints ...string) dockerx.ServiceDetail {
+	d := placementService(constraints...)
+	d.Mode = "global"
+	return d
+}
+
+func TestProgressExpectsATaskOnEachNewlyEligibleNodeOfAGlobalServiceAfterAPlacementOnlyChange(t *testing.T) {
+	t.Parallel()
+	ready := func(id, host string) dockerx.NodeRow {
+		return dockerx.NodeRow{ID: id, Hostname: host, Availability: "active", State: "ready"}
+	}
+	kept := func() dockerx.TaskRow { return placementTask("t1", "n1", "running", "running") }
+	tests := []struct {
+		name    string
+		detail  dockerx.ServiceDetail
+		rows    []dockerx.TaskRow
+		nodes   []dockerx.NodeRow
+		want    int
+		settled bool
+	}{
+		{"every node already has its task", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha")}, 1, true},
+		{"a node the change opens has no task yet", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")}, 2, false},
+		{"a node the constraints still exclude gets none", globalPlacementService("node.hostname==alpha"), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")}, 1, true},
+		{"a paused node gets none", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), {ID: "n2", Hostname: "beta", Availability: "pause", State: "ready"}}, 1, true},
+		{"a drained node gets none", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), {ID: "n2", Hostname: "beta", Availability: "drain", State: "ready"}}, 1, true},
+		{"a node that is down gets none", globalPlacementService(), []dockerx.TaskRow{kept()}, []dockerx.NodeRow{ready("n1", "alpha"), {ID: "n2", Hostname: "beta", Availability: "active", State: "down"}}, 1, true},
+		{"a node whose task failed is not counted again", globalPlacementService(), []dockerx.TaskRow{kept(), {ID: "t2", NodeID: "n2", State: "failed", DesiredState: "shutdown", SpecHash: "unpinned"}}, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")}, 1, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := stackops.Progress(tc.detail, tc.rows, tc.nodes)
+			if c.Want != tc.want || c.Settled() != tc.settled {
+				t.Errorf("Want = %d, Settled = %v (Running %d, Desired %d); want %d, %v", c.Want, c.Settled(), c.Running, c.Desired, tc.want, tc.settled)
+			}
+		})
+	}
+
+	t.Run("nodes are not asked about when no task differs in placement alone", func(t *testing.T) {
+		t.Parallel()
+		detail := convService("global", 0, "unpinned", nil)
+		rows := []dockerx.TaskRow{task("t1", "running", "running", "unpinned", "")}
+		rows[0].NodeID = "n1"
+		c := stackops.Progress(detail, rows, []dockerx.NodeRow{ready("n1", "alpha"), ready("n2", "beta")})
+		if c.Want != 1 || !c.Settled() {
+			t.Errorf("Want = %d, Settled = %v, want 1 and true: a global service is not made to wait on nodes unless its placement changed", c.Want, c.Settled())
+		}
+	})
+}
+
 func TestNeedsNodesOnlyWhenATaskDiffersFromItsTemplateInPlacementAlone(t *testing.T) {
 	t.Parallel()
 	detail := placementService()

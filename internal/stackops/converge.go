@@ -122,7 +122,9 @@ type Convergence struct {
 	// tasks the swarm wants running.
 	Running, Desired int
 	// Want is how many tasks must run for the service to be settled: its replica count when it is
-	// replicated (the tasks of a service just written may not all exist yet), else Desired.
+	// replicated (the tasks of a service just written may not all exist yet), else Desired, plus for a
+	// global service, when a placement-only change is being read, the nodes that will get a task and have
+	// none yet (nodesWithoutATask).
 	Want int
 	// Mode is the service's mode: replicated, global, replicated-job or global-job.
 	Mode string
@@ -259,10 +261,38 @@ func Progress(detail dockerx.ServiceDetail, rows []dockerx.TaskRow, nodes []dock
 	c.Want = c.Desired
 	if detail.Mode == modeReplicated {
 		c.Want = int(min(detail.Replicas, math.MaxInt32))
+	} else if nodes != nil && NeedsNodes(detail, rows) {
+		c.Want += nodesWithoutATask(detail, rows, nodes)
 	}
 	c.countSlots(detail, rows, onTemplate)
 	c.findWaiting(rows, onTemplate)
 	return c
+}
+
+// nodesWithoutATask counts the nodes the global orchestrator will add a task on that have none yet. A placement-only
+// change that widens the nodes a global service may use (a constraint removed) keeps every task it has, and
+// the orchestrator adds the new tasks a moment after the write, so a read before that finds every task it
+// has running and nothing more to wait for. The orchestrator adds a task on each node it knows of (not
+// drained, not down) that meets the constraints and is not paused; a node that is not ready cannot run one,
+// so only active, ready nodes count. A node with any task of the service, whatever its state, is left out:
+// the orchestrator leaves a slot whose restart policy is used up alone, and counting such a node would stop
+// a service with one failed node from ever settling. The cost is that a node that once ran the service and
+// then lost its task to a constraint is not expected back until its task is read.
+func nodesWithoutATask(detail dockerx.ServiceDetail, rows []dockerx.TaskRow, nodes []dockerx.NodeRow) int {
+	have := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		have[r.NodeID] = true
+	}
+	n := 0
+	for _, node := range nodes {
+		if have[node.ID] || node.Availability != "active" || node.State != "ready" {
+			continue
+		}
+		if envs.NodeMatches(detail.Constraints, envs.NodeFactsOf(node)) {
+			n++
+		}
+	}
+	return n
 }
 
 // findWaiting sets Waiting and Stopping from the rows.
@@ -414,7 +444,7 @@ func (c Convergence) Settled() bool {
 		}
 		return c.Running >= c.Want
 	}
-	return c.Desired > 0 && c.Running >= c.Desired
+	return c.Want > 0 && c.Running >= c.Want
 }
 
 // WaitConverged polls a service until it has settled for SettleHold (see steadyRunners) and returns nil, until the swarm stops its

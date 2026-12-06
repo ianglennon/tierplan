@@ -268,9 +268,6 @@ func (p *progress) converging(name string, c Convergence, tasks []taskLine) {
 	}
 	id := idService + name
 	want := c.Want
-	if c.Mode != modeReplicated {
-		want = c.Desired
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if now := (rowShown{running: c.Running, want: want, pulling: c.Pulling}); p.rows[id] != now {

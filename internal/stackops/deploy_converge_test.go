@@ -569,6 +569,41 @@ func TestDeploySwarmWaitsForTheReplacementWhenThePlacementExcludesTheTasksNode(t
 	}
 }
 
+func TestDeploySwarmWaitsForTheNewNodesTaskWhenAGlobalServicesPlacementOpensNodes(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, func(c *dockertest.FakeConfig) {
+		c.NodeRows = append(c.NodeRows, dockertest.FakeNode{ID: "node-2", Hostname: "wrk-1", Role: "worker", EngineVersion: "29.1.0", OS: "linux"})
+	})
+	clk := newStepClock()
+	rig.deps.Clock = clk
+	oldPin := &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}
+	// The swarm kept the task on node-1 through the placement-only change, and has not yet added the task
+	// on node-2, which the removed pin now allows.
+	rig.fake.SetServiceTasks("agent_web", dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-1", Placement: oldPin})
+	_, in := stackInput(t, "agent", "services:\n  web:\n    image: busybox:1.36\n    deploy:\n      mode: global\n", nil)
+	d := rig.startDeploy(t, in)
+	d.until(t, "the first read to show 1 of 2 tasks, the new node's task not there yet", func(items map[string]jobs.Item) bool {
+		it := items["service:agent_web"]
+		return it.Unit == "tasks" && it.Total == 2 && it.Current == 1
+	})
+	testsupport.Await(t, "the wait to arm its next poll", clk.armed)
+	// The global orchestrator adds the task on node-2.
+	rig.fake.SetServiceTasks("agent_web",
+		dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-1", Placement: oldPin},
+		dockertest.FakeServiceTask{Slot: 2, State: "running", Node: "node-2"},
+	)
+	clk.Advance(stackops.PollInterval)
+	res, job := d.finish(t)
+
+	if !res.OK() {
+		t.Fatalf("result = %+v, want the deploy to settle once the new node's task runs", res)
+	}
+	web := itemByID(t, job, "service:agent_web")
+	if web.State != jobs.ItemDone || web.Result["settled"] != "true" || web.Result["running"] != "2" {
+		t.Errorf("web row = %+v, want done, settled, 2 running", web)
+	}
+}
+
 func TestDeploySwarmDoesNotFailASlotTheSwarmRefillsAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	rig := newSwarmRig(t, nil)
