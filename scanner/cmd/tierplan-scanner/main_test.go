@@ -124,3 +124,39 @@ func TestDBReceiveAndInstallTheFixture(t *testing.T) {
 		t.Fatalf("staging holds %v (%v), want nothing", left, err)
 	}
 }
+
+func TestDBRefusesBadArgumentsWithExit2AndCreatesNothing(t *testing.T) {
+	good := "sha256:" + strings.Repeat("a", 64)
+	for _, args := range [][]string{
+		{"db-status", "extra"},
+		{"db-receive"},
+		{"db-receive", "--digest", "sha256:ABC", "--offset", "0", "--size", "10"},
+		{"db-receive", "--digest", "../x", "--offset", "0", "--size", "10"},
+		{"db-receive", "--digest", "", "--offset", "0", "--size", "10"},
+		{"db-receive", "--digest", good, "--offset", "-1", "--size", "10"},
+		{"db-receive", "--digest", good, "--offset", "0", "--size", "0"},
+		{"db-receive", "--digest", good, "--offset", "11", "--size", "10"},
+		{"db-receive", "--digest", good, "--size", "10"},
+		{"db-receive", "--digest", good, "--offset", "0", "--size", "10", "extra"},
+		{"db-receive", "--bogus"},
+		{"db-install", "--digest", "sha256:ABC", "--size", "10", "--schema", "2"},
+		{"db-install", "--digest", "../x", "--size", "10", "--schema", "2"},
+		{"db-install", "--digest", "", "--size", "10", "--schema", "2"},
+		{"db-install", "--digest", good, "--size", "0", "--schema", "2"},
+		{"db-install", "--digest", good, "--size", "10", "--schema", "0"},
+		{"db-install", "--digest", good, "--size", "10", "--schema", "1001"},
+		{"db-install", "--digest", good, "--size", "10"},
+	} {
+		env := volumeEnv(t)
+		var out, errb bytes.Buffer
+		if code := runEnv(testsupport.Context(t), env, args, strings.NewReader("x"), &out, &errb); code != 2 {
+			t.Fatalf("%q exit %d, want 2; stderr %q", args, code, errb.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("%q printed %q on stdout, want nothing", args, out.String())
+		}
+		if entries, _ := os.ReadDir(env.Root); len(entries) != 0 {
+			t.Fatalf("%q created %d entries on the volume, want none", args, len(entries))
+		}
+	}
+}
