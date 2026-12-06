@@ -832,6 +832,11 @@ func (c *Conn) serveScan(st net.Conn, onRequest func(scanwire.ScanRequest) []any
 	if _, err := io.ReadFull(st, kind[:]); err != nil || kind[0] != wire.StreamKindScan {
 		return
 	}
+	c.serveScanBody(st, onRequest, onOff)
+}
+
+// serveScanBody answers a scan stream whose kind byte has been read.
+func (c *Conn) serveScanBody(st net.Conn, onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult) {
 	c.ScanStreams.Add(1)
 	body, err := scanwire.ReadFrame(st, scanwire.MaxRequestFrameBytes)
 	if err != nil {
@@ -1107,6 +1112,38 @@ func (c *Conn) recordCancel(reason string) {
 	}
 }
 
+// AnswerScanAndDB serves both the scan streams of AnswerScan and the DB streams of
+// AnswerDB on this connection, for a test that needs an agent that does both: the
+// streams of one connection cannot be accepted by two loops.
+func (c *Conn) AnswerScanAndDB(t testing.TB, onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult, p DBPeer) {
+	t.Helper()
+	if c.Mux == nil {
+		t.Fatal("tunneltest: no multiplexer on this connection")
+	}
+	go func() {
+		for {
+			st, err := c.Mux.Accept()
+			if err != nil {
+				return
+			}
+			c.Streams.Add(1)
+			go func() {
+				defer func() { _ = st.Close() }()
+				var kind [1]byte
+				if _, err := io.ReadFull(st, kind[:]); err != nil {
+					return
+				}
+				switch kind[0] {
+				case wire.StreamKindScan:
+					c.serveScanBody(st, onRequest, onOff)
+				case wire.StreamKindDB:
+					c.serveDBBody(st, p)
+				}
+			}()
+		}
+	}()
+}
+
 // serveDB answers one stream of AnswerDB.
 func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 	defer func() { _ = st.Close() }()
@@ -1114,6 +1151,11 @@ func (c *Conn) serveDB(st net.Conn, p DBPeer) {
 	if _, err := io.ReadFull(st, kind[:]); err != nil || kind[0] != wire.StreamKindDB {
 		return
 	}
+	c.serveDBBody(st, p)
+}
+
+// serveDBBody answers a DB stream whose kind byte has been read.
+func (c *Conn) serveDBBody(st net.Conn, p DBPeer) {
 	c.DBStreams.Add(1)
 	bump(&c.DBActive, &c.DBActiveMax)
 	p.Shared.enter()

@@ -586,3 +586,21 @@ func TestScanCountsAreRecomputed(t *testing.T) {
 		t.Errorf("counts = %+v, want %+v", res.Report.Counts, want)
 	}
 }
+
+// A report's DB build time passes through Hub.Scan unchanged (D-22): the server shows
+// what the scanner read, and no frame field was added for it.
+func TestScanResultKeepsTheDBBuildTime(t *testing.T) {
+	t.Parallel()
+	report := goodReport()
+	report.DB.UpdatedAt = time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	srv, c, _ := scanAgent(t, scanFacts(), func(req scanwire.ScanRequest) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: req.JobID, Report: report}}
+	}, nil)
+	res, err := srv.Hub.Scan(testsupport.Context(t), c.Identity.AgentID, scanwire.ScanRequest{JobID: "job-1", Image: "nginx:1.27"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Report == nil || !res.Report.DB.UpdatedAt.Equal(report.DB.UpdatedAt) {
+		t.Fatalf("the result's DB build time is %+v, want %v", res.Report, report.DB.UpdatedAt)
+	}
+}

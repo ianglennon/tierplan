@@ -17,6 +17,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/tunnel/tunneltest"
 	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/dbwire/dbwiretest"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -101,6 +102,24 @@ func (m *manualTimers) seen() []time.Duration {
 	return slices.Clone(m.delays)
 }
 
+// helloDone opens the agent's control stream and returns once the hub has processed what
+// follows the hello (the offer decision comes first), by sending a heartbeat and waiting
+// for it to be read. A test that fills the mirror after this knows no offer was made.
+func helloDone(t *testing.T, srv *tunneltest.Server, c *tunneltest.Conn) *tunnel.Session {
+	t.Helper()
+	const clockMs = 616161
+	ctl := c.OpenControl(t)
+	s, err := srv.Hub.AwaitSession(testsupport.Context(t), c.Identity.AgentID, func(s *tunnel.Session) bool { return s != nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tunneltest.SendHeartbeat(t, ctl, true, clockMs)
+	if _, err := s.AwaitStatus(testsupport.Context(t), func(st tunnel.SessionStatus) bool { return st.ClockMs == clockMs }); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 // olderFacts are the scan facts of an agent that reads schema and holds a DB built at
 // builtAt.
 func olderFacts(schema int, builtAt time.Time) *wire.ScanFacts {
@@ -141,11 +160,7 @@ func TestPromotionFansOutUnderTheServerWideCap(t *testing.T) {
 	for _, node := range []string{"node-a", "node-b", "node-c", "node-d"} {
 		c := enrolScanNode(t, srv, env, node, older)
 		c.AnswerDB(t, peer)
-		_ = c.OpenControl(t)
-		s, err := srv.Hub.AwaitSession(testsupport.Context(t), c.Identity.AgentID, func(s *tunnel.Session) bool { return s != nil })
-		if err != nil {
-			t.Fatal(err)
-		}
+		s := helloDone(t, srv, c)
 		conns, sessions = append(conns, c), append(sessions, s)
 	}
 
@@ -469,6 +484,135 @@ func TestDBRefusalsReachTheSource(t *testing.T) {
 			awaitRetry(t, s, tc.code, srv.Clock.Now().Add(time.Minute))
 			if got := src.refused(); !slices.Equal(got, tc.want) {
 				t.Errorf("the source was told %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A scan that comes back db_missing makes the hub offer the agent a DB, under the same
+// eligibility as at hello (D-12).
+func TestDBMissingScanResultOffersADB(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	for _, tc := range []struct {
+		name    string
+		setting tunnel.ScanSetting
+		offered bool
+	}{
+		{"the setting is on", tunnel.ScanSettingOn, true},
+		{"the setting is unset", tunnel.ScanSettingUnset, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := newFakeDBSource() // the mirror has nothing at hello, so the hello offers nothing
+			srv := timed(t, dbHub(tc.setting, src))
+			env := srv.NewEnvironment(t, "Production")
+			c := srv.Dial(t, tunneltest.Agent{Token: env.Token, Scan: dbFacts(blob.Schema)})
+			if c.Welcome == nil {
+				t.Fatalf("enrol was refused: %+v", c.Refuse)
+			}
+			c.AnswerScanAndDB(t, func(req scanwire.ScanRequest) []any {
+				return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: req.JobID, Error: scanwire.ErrDBMissing}}
+			}, nil, tunneltest.DBPeer{})
+			s := helloDone(t, srv, c)
+			src.add(blob, blob.Schema)
+
+			res, err := srv.Hub.Scan(testsupport.Context(t), c.Identity.AgentID, scanwire.ScanRequest{JobID: "job-1", Image: "nginx:1.27"}, nil)
+			if err != nil || res.Error != scanwire.ErrDBMissing {
+				t.Fatalf("Hub.Scan = %+v, %v; want the db_missing result", res, err)
+			}
+			if !tc.offered {
+				// The hub decides before Hub.Scan returns whether to open a stream.
+				if n := c.DBStreams.Load(); n != 0 {
+					t.Errorf("the agent was opened %d DB streams, want none", n)
+				}
+				return
+			}
+			awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })
+			if n := c.DBStreams.Load(); n != 1 {
+				t.Errorf("the agent was opened %d DB streams, want 1", n)
+			}
+		})
+	}
+}
+
+// A build promoted while an older one is sent ends that transfer with db_cancel
+// superseded and is offered once the stream has ended.
+func TestSupersedeCancelsTheOlderTransferAndOffersTheNewer(t *testing.T) {
+	t.Parallel()
+	older := dbwiretest.FixtureBlob(t)
+	newer := dbwiretest.BuildBlob(t, dbwiretest.Options{UpdatedAt: older.UpdatedAt.Add(24 * time.Hour)})
+	src := newFakeDBSource()
+	src.add(older, older.Schema)
+
+	hold := make(chan struct{})
+	held := make(chan struct{}, 2)
+	installed := make(chan dbwire.Offer, 2)
+	srv, c, s := dbAgent(t, dbHub(tunnel.ScanSettingOn, src), dbFacts(older.Schema), tunneltest.DBPeer{
+		Hold: hold, Held: held,
+		Installed: func(o dbwire.Offer, _ []byte) dbwire.Installed {
+			installed <- o
+			built := o.BuiltAt
+			return dbwire.Installed{Schema: o.Schema, BuiltAt: &built}
+		},
+	})
+	_ = c.OpenControl(t)
+	testsupport.Await(t, "the peer to hold the transfer of the older build", held)
+
+	src.add(newer, newer.Schema)
+	srv.Hub.DBPromoted(newer.Schema)
+	if reason := testsupport.Await(t, "the hub to cancel the older transfer", c.DBCancels); reason != dbwire.CancelSuperseded {
+		t.Errorf("the hub cancelled with reason %q, want %q", reason, dbwire.CancelSuperseded)
+	}
+	close(hold)
+	a := awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })
+	if !a.BuiltAt.Equal(newer.UpdatedAt) {
+		t.Errorf("the view holds build %v, want the newer %v", a.BuiltAt, newer.UpdatedAt)
+	}
+	if o := testsupport.Await(t, "the newer build to be installed", installed); o.Digest != newer.Digest {
+		t.Errorf("the agent installed %s, want the newer %s", o.Digest, newer.Digest)
+	}
+	if n := c.DBStreams.Load(); n != 2 {
+		t.Errorf("the agent was opened %d DB streams, want 2 (the superseded one and the newer)", n)
+	}
+}
+
+// With MinBehind set, an agent that holds a DB is offered a promoted build only when it
+// is at least that much newer; an agent with no DB is always offered one (D-12).
+func TestMinBehindOffersOnlyABuildFarEnoughAhead(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	for _, tc := range []struct {
+		name      string
+		minBehind time.Duration
+		facts     *wire.ScanFacts
+		offered   bool
+	}{
+		{"12h, an agent 6h behind", 12 * time.Hour, olderFacts(blob.Schema, blob.UpdatedAt.Add(-6*time.Hour)), false},
+		{"12h, an agent 13h behind", 12 * time.Hour, olderFacts(blob.Schema, blob.UpdatedAt.Add(-13*time.Hour)), true},
+		{"12h, an agent with no DB", 12 * time.Hour, dbFacts(blob.Schema), true},
+		{"no gate, an agent 6h behind", 0, olderFacts(blob.Schema, blob.UpdatedAt.Add(-6*time.Hour)), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := newFakeDBSource() // empty at hello
+			timers := newManualTimers()
+			srv := timed(t, func(h *tunnel.Hub) *tunnel.Hub {
+				return dbHub(tunnel.ScanSettingOn, src)(h).WithDBTimer(timers.timer).
+					WithDBSettings(func() tunnel.DBSyncSettings { return tunnel.DBSyncSettings{MinBehind: tc.minBehind} })
+			})
+			env := srv.NewEnvironment(t, "Production")
+			c := enrolScanNode(t, srv, env, "node-a", tc.facts)
+			c.AnswerDB(t, tunneltest.DBPeer{})
+			helloDone(t, srv, c)
+			src.add(blob, blob.Schema)
+			srv.Hub.DBPromoted(blob.Schema)
+			want := 0
+			if tc.offered {
+				want = 1
+			}
+			if got := timers.armed(); got != want {
+				t.Errorf("%d offers were queued by the promotion, want %d", got, want)
 			}
 		})
 	}
