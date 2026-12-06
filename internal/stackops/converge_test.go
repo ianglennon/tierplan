@@ -772,3 +772,90 @@ func TestWaitConvergedHoldsByItsOwnClockWhenTheEnginesRunsAhead(t *testing.T) {
 		t.Errorf("reads = %d, want 4", got)
 	}
 }
+
+// placementTask is a task whose spec hash differs from the template's but whose placement-free hash is
+// the template's: the shape of a task the swarm kept through a placement-only update.
+func placementTask(id, node, state, desired string) dockerx.TaskRow {
+	r := task(id, state, desired, "pinned", "")
+	r.Slot, r.NodeID, r.PlacementFreeHash = 1, node, "free"
+	return r
+}
+
+func placementService(constraints ...string) dockerx.ServiceDetail {
+	d := convService("replicated", 1, "unpinned", nil)
+	d.PlacementFreeHash, d.Constraints = "free", constraints
+	return d
+}
+
+func TestProgressCountsATaskTheSwarmKeptThroughAPlacementOnlyChangeOnlyOnANodeItStillFits(t *testing.T) {
+	t.Parallel()
+	alpha := []dockerx.NodeRow{{ID: "n1", Hostname: "alpha"}}
+	otherDiffers := placementTask("t1", "n1", "running", "running")
+	otherDiffers.PlacementFreeHash = "other"
+	tests := []struct {
+		name    string
+		detail  dockerx.ServiceDetail
+		rows    []dockerx.TaskRow
+		nodes   []dockerx.NodeRow
+		running int
+		settled bool
+	}{
+		{"kept on a node that fits, no constraints", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 1, true},
+		{"kept on a node the new constraints still match", placementService("node.hostname==alpha"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 1, true},
+		{"the new constraints exclude its node", placementService("node.hostname==beta"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 0, false},
+		{"nil nodes", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, nil, 0, false},
+		{"its node is not listed", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n2", Hostname: "beta"}}, 0, false},
+		{"another field changed as well", placementService(), []dockerx.TaskRow{otherDiffers}, alpha, 0, false},
+		{"a constraint that does not parse", placementService("not a constraint"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 0, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := stackops.Progress(tc.detail, tc.rows, tc.nodes)
+			if c.Running != tc.running || c.Settled() != tc.settled || c.Current(tc.rows[0]) != (tc.running == 1) {
+				t.Errorf("Running = %d, Settled = %v, Current = %v; want %d, %v, %v", c.Running, c.Settled(), c.Current(tc.rows[0]), tc.running, tc.settled, tc.running == 1)
+			}
+		})
+	}
+
+	t.Run("a failed task whose placement-free hash matches is not current and does not make its slot dead", func(t *testing.T) {
+		t.Parallel()
+		rows := []dockerx.TaskRow{placementTask("t1", "n1", "failed", "shutdown")}
+		c := stackops.Progress(placementService(), rows, alpha)
+		if c.Current(rows[0]) || c.Dead != 0 {
+			t.Errorf("Current = %v, Dead = %d, want a task of another version that is not counted", c.Current(rows[0]), c.Dead)
+		}
+	})
+}
+
+func TestNeedsNodesOnlyWhenATaskDiffersFromItsTemplateInPlacementAlone(t *testing.T) {
+	t.Parallel()
+	detail := placementService()
+	full := task("t0", "running", "running", "unpinned", "")
+	full.PlacementFreeHash = "free"
+	otherDiffers := placementTask("t1", "n1", "running", "running")
+	otherDiffers.PlacementFreeHash = "other"
+	tests := []struct {
+		name string
+		rows []dockerx.TaskRow
+		want bool
+	}{
+		{"the placement-only shape", []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, true},
+		{"every runnable row matches the full hash", []dockerx.TaskRow{full}, false},
+		{"the placement-free hash differs", []dockerx.TaskRow{otherDiffers}, false},
+		{"the only placement-only row is desired shutdown", []dockerx.TaskRow{placementTask("t1", "n1", "shutdown", "shutdown")}, false},
+		{"no rows", nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := stackops.NeedsNodes(detail, tc.rows); got != tc.want {
+				t.Errorf("NeedsNodes = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// A service with no placement-free hash (an older read) never needs them.
+	if stackops.NeedsNodes(convService("replicated", 1, "unpinned", nil), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}) {
+		t.Error("NeedsNodes is true for a detail with no PlacementFreeHash")
+	}
+}

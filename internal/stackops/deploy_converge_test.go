@@ -534,6 +534,41 @@ func TestDeploySwarmSettlesAtOnceWhenTheSwarmKeepsATaskThroughAPlacementOnlyChan
 	}
 }
 
+func TestDeploySwarmWaitsForTheReplacementWhenThePlacementExcludesTheTasksNode(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, func(c *dockertest.FakeConfig) {
+		c.NodeRows = append(c.NodeRows, dockertest.FakeNode{ID: "node-2", Hostname: "wrk-1", Role: "worker", EngineVersion: "29.1.0", OS: "linux"})
+	})
+	clk := newStepClock()
+	rig.deps.Clock = clk
+	oldPin := &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}
+	// The window before the swarm's updater acts: the task is still desired running on a node the new
+	// constraint excludes.
+	rig.fake.SetServiceTasks("pin_web", dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-1", Placement: oldPin})
+	_, in := stackInput(t, "pin", "services:\n  web:\n    image: busybox:1.36\n    deploy:\n      placement:\n        constraints: [node.hostname==wrk-1]\n", nil)
+	d := rig.startDeploy(t, in)
+	d.until(t, "the first read to show 0 of 1 tasks on the new placement", func(items map[string]jobs.Item) bool {
+		it := items["service:pin_web"]
+		return it.Unit == "tasks" && it.Total == 1 && it.Current == 0
+	})
+	testsupport.Await(t, "the wait to arm its next poll", clk.armed)
+	// The swarm's replacement runs where the constraint says, and the old task is shut down.
+	rig.fake.SetServiceTasks("pin_web",
+		dockertest.FakeServiceTask{Slot: 1, State: "running", Node: "node-2"},
+		dockertest.FakeServiceTask{Slot: 1, State: "shutdown", Desired: "shutdown", Node: "node-1", Placement: oldPin},
+	)
+	clk.Advance(stackops.PollInterval)
+	res, job := d.finish(t)
+
+	if !res.OK() {
+		t.Fatalf("result = %+v, want the deploy to settle once the replacement runs", res)
+	}
+	web := itemByID(t, job, "service:pin_web")
+	if web.State != jobs.ItemDone || web.Result["settled"] != "true" || web.Result["running"] != "1" {
+		t.Errorf("web row = %+v, want done, settled, 1 running", web)
+	}
+}
+
 func TestDeploySwarmDoesNotFailASlotTheSwarmRefillsAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	rig := newSwarmRig(t, nil)

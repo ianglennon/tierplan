@@ -192,6 +192,75 @@ func TestTaskSpecHashIgnoresRuntimeAndMatchesTheTemplateOfTheSameSpec(t *testing
 	}
 }
 
+func TestTaskPlacementFreeHashSetsOnlyThePlacementAside(t *testing.T) {
+	t.Parallel()
+	spec := func(env []string, constraint string) swarm.TaskSpec {
+		return swarm.TaskSpec{
+			ContainerSpec: &swarm.ContainerSpec{Image: "img:2", Env: env},
+			Placement:     &swarm.Placement{Constraints: []string{constraint}},
+		}
+	}
+	mk := func(id string, s swarm.TaskSpec) swarm.Task {
+		task := fakeTask(id, "web-id", "node-a", 1, "running", "running", time.Minute)
+		task.Spec = s
+		return task
+	}
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{
+		SwarmState: "active", SwarmControl: true, SwarmClusterID: "cluster-1",
+		NodeRows: []dockertest.FakeNode{{ID: "node-a", Hostname: "alpha", Role: "manager"}},
+		ServiceRows: []dockertest.FakeService{
+			{ID: "web-id", Name: "web", Mode: "replicated", Spec: &swarm.ServiceSpec{
+				Annotations:  swarm.Annotations{Name: "web"},
+				TaskTemplate: spec([]string{"A=1"}, "node.role==manager"),
+			}},
+			{ID: "bare-id", Name: "bare", Mode: "replicated", Spec: &swarm.ServiceSpec{
+				Annotations:  swarm.Annotations{Name: "bare"},
+				TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: "img:2"}},
+			}},
+		},
+		Tasks: []swarm.Task{
+			mk("t-same", spec([]string{"A=1"}, "node.role==manager")),
+			mk("t-placement", spec([]string{"A=1"}, "node.hostname==alpha")),
+			mk("t-env", spec([]string{"A=2"}, "node.hostname==alpha")),
+		},
+	})
+	c := newClient(t, fake)
+
+	detail, _, err := c.ServiceInspect(context.Background(), "web-id")
+	if err != nil {
+		t.Fatalf("ServiceInspect: %v", err)
+	}
+	if len(detail.Constraints) != 1 || detail.Constraints[0] != "node.role==manager" {
+		t.Errorf("Constraints = %v, want the template's", detail.Constraints)
+	}
+	bare, _, err := c.ServiceInspect(context.Background(), "bare-id")
+	if err != nil {
+		t.Fatalf("ServiceInspect bare: %v", err)
+	}
+	if bare.Constraints != nil {
+		t.Errorf("Constraints of a template with no Placement = %v, want nil", bare.Constraints)
+	}
+	rows, err := c.Tasks(context.Background(), dockerx.TaskFilter{ServiceIDs: []string{"web-id"}})
+	if err != nil {
+		t.Fatalf("Tasks: %v", err)
+	}
+	byID := map[string]dockerx.TaskRow{}
+	for _, r := range rows {
+		byID[r.ID] = r
+	}
+	same, placement, env := byID["t-same"], byID["t-placement"], byID["t-env"]
+	if same.SpecHash != detail.TemplateHash || same.PlacementFreeHash != detail.PlacementFreeHash {
+		t.Errorf("the identical task differs from the template: %+v vs %+v", same, detail)
+	}
+	if placement.SpecHash == detail.TemplateHash || placement.PlacementFreeHash != detail.PlacementFreeHash {
+		t.Errorf("a task that differs in Placement alone: SpecHash equal = %v, PlacementFreeHash equal = %v; want false, true",
+			placement.SpecHash == detail.TemplateHash, placement.PlacementFreeHash == detail.PlacementFreeHash)
+	}
+	if env.SpecHash == detail.TemplateHash || env.PlacementFreeHash == detail.PlacementFreeHash {
+		t.Errorf("a task that also differs in Env matches in a hash: %+v", env)
+	}
+}
+
 func TestScriptedServiceTasksComeBackNewestFirstOnTheTemplateTheyName(t *testing.T) {
 	t.Parallel()
 	fake := dockertest.NewFake(t, dockertest.FakeConfig{
