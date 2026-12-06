@@ -947,3 +947,24 @@ type UserShellPref struct {
 	WorkingDir string
 	UpdatedAt  int64
 }
+
+type VulnDbState struct {
+	Schema              int64
+	UpstreamRef         string
+	ManifestDigest      string
+	Digest              string
+	Size                int64
+	Sha256              string
+	UnpackedSize        int64
+	BuiltAt             int64
+	FetchedAt           int64
+	LastCheckAt         int64
+	LastErrorCode       string
+	LastErrorDetail     string
+	ConsecutiveFailures int64
+	PrevDigest          string
+	LastReportedAt      int64
+	RefusalCode         string
+	RefusalCount        int64
+	UpdatedAt           int64
+}
