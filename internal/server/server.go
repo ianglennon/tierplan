@@ -110,6 +110,8 @@ func newHTTPServer(h http.Handler, _ *tls.Config, readTimeout time.Duration) *ht
 type Server struct {
 	// resolver chooses the stored credential a pull or a service write is sent with.
 	resolver *registry.Resolver
+	// vulnDB is the mirror of the vulnerability DB and its scheduler (phase 31).
+	vulnDB *vulnDB
 	// refusals folds a signed-in user's repeated refusals into one audit entry.
 	refusals *auth.RefusalCoalescer
 	cfg      config.Config
@@ -358,6 +360,9 @@ type buildOptions struct {
 	settingsClock   instance.Clock
 	noJanitorSched  bool
 	noUpdateSched   bool
+	// vulnDB and scanSetting are the Go-only seams of the vulnerability DB mirror (WithVulnDB, WithScanSetting).
+	vulnDB      VulnDBOptions
+	scanSetting tunnel.ScanSettingSource
 }
 
 // WithRefusalClock replaces the clock of the refusal coalescer, which decides
@@ -1150,6 +1155,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// Every call the server makes to a registry dials through one egress policy (T-05-38).
 	registryEgress := registry.NewEgressPolicy(cfg.RegistryBlockCIDRs)
 	registryClients := registry.NewClientCache(registryEgress, buildinfo.Get().Version, log)
+	// The vulnerability DB mirror (phase 31) reads the registries through the same egress policy and stored
+	// credentials, and hands what it mirrors to the agents through the hub. The hub does not serve yet.
+	if bo.scanSetting != nil {
+		tunnelHub.WithScanSetting(bo.scanSetting)
+	}
+	vdb := buildVulnDB(ctx, st, info.Path, registryEgress, resolver, tunnelHub, bo.vulnDB, log)
 	// Git over HTTPS dials through the same policy. go-git keeps its protocols in a package variable, so the
 	// transport is installed once, here, before any route can run a git call (Phase 9, T-09-01).
 	gitx.InstallTransport(registryEgress)
@@ -1566,6 +1577,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		stats:      statsHub,
 		resolver:   resolver,
 		tunnel:     tunnelHub,
+		vulnDB:     vdb,
 		agents:     agentSvc,
 		updater:    updater,
 		router:     router,
@@ -1583,6 +1595,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The nightly audit.Prune runs in this process for as long as the server does.
 	bg, stop := context.WithCancel(ctx)
 	srv.stopBackground = stop
+	// A fetch of the mirror ends when the server stops, and the previous DB stays in use.
+	vdb.mirror.Base = bg
 	srv.background.Go(func() { audit.RunNightly(bg, srv.audit, cfg.AuditRetentionDays, log) })
 	// A renewed self-signed certificate and a replaced cert-file pair are picked up here, off
 	// the handshake path, so a handshake never waits on the disk.
@@ -1755,6 +1769,9 @@ func (s *Server) shutdownGitSync() {
 func (s *Server) Close() error {
 	s.stopBackground()
 	s.background.Wait()
+	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the
+	// database closes.
+	s.vulnDB.mirror.Wait()
 	// The checks of git stacks, and the automatic deploys that follow them, run apart from the poller (and a webhook
 	// starts them too). They are ended and waited for before the jobs and the database close, so none writes to either
 	// afterwards.
