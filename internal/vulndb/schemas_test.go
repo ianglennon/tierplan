@@ -223,8 +223,36 @@ func TestNoteSchemaIgnoresSchemasOutsideTheRange(t *testing.T) {
 	}
 	rg.m.NoteSchema(dbwire.MaxSchema)
 	rg.m.Wait()
-	if _, ok, _ := rg.ss.Get(testsupport.Context(t), dbwire.MaxSchema); !ok {
-		t.Fatal("the largest valid schema was ignored")
+	if _, ok, _ := rg.ss.Get(testsupport.Context(t), dbwire.MaxSchema); ok {
+		t.Fatal("the largest valid schema was tracked: it is not within one of the default")
+	}
+}
+
+// An agent may report any schema in 1..MaxSchema, so the mirror tracks only those within one of the default: a
+// faulty or hostile agent must not make it create rows and ask an upstream for schemas that do not exist (B-WR-07).
+func TestNoteSchemaTracksOnlyTheSchemasNearTheDefault(t *testing.T) {
+	rg := newRig(t)
+	ctx := testsupport.Context(t)
+	var wakes atomic.Int32
+	rg.m.Wake = func() { wakes.Add(1) }
+	for s := 1; s <= dbwire.MaxSchema; s++ {
+		rg.m.NoteSchema(s)
+	}
+	rg.m.Wait()
+	rows, err := rg.ss.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, r := range rows {
+		got = append(got, r.Schema)
+	}
+	slices.Sort(got)
+	if want := []int{DefaultSchema - 1, DefaultSchema, DefaultSchema + 1}; !slices.Equal(got, want) {
+		t.Fatalf("schemas tracked after one report of each of 1..%d = %v, want %v", dbwire.MaxSchema, got, want)
+	}
+	if wakes.Load() != 3 {
+		t.Fatalf("Wake called %d times, want once for each of the 3 tracked schemas", wakes.Load())
 	}
 }
 

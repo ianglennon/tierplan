@@ -22,6 +22,11 @@ const (
 	// noteEvery is the least time between two writes of one schema's last_reported_at. Agents say their schema
 	// at every connect, and a row write per hello is not needed to keep a 14 day clock.
 	noteEvery = time.Hour
+	// noteWindow is how far from DefaultSchema a schema an agent reports may be and still be tracked. A scanner
+	// one schema behind or ahead of the pinned one is a real case (an agent not yet updated, or one ahead); a
+	// schema further off is not a scanner this release knows, and an agent must not be able to make the mirror
+	// create a row and ask an upstream for each of the 1000 numbers it could name (B-WR-07).
+	noteWindow = 1
 	// noteTimeout bounds the store call NoteSchema and Refused make on their own goroutine.
 	noteTimeout = 5 * time.Second
 )
@@ -86,9 +91,13 @@ func (m *Mirror) DropStale(ctx context.Context, now time.Time) error {
 
 // NoteSchema records that an agent runs a scanner that reads schema (D-16). It returns at once: the write, and
 // the Wake for a schema with no state row, happen on a goroutine under a bounded context. A schema outside
-// 1..dbwire.MaxSchema is ignored, and one reported within the last hour writes nothing.
+// DefaultSchema-1..DefaultSchema+1 is ignored with a debug log, and one reported within the last hour writes nothing.
 func (m *Mirror) NoteSchema(schema int) {
 	if !validSchema(schema) {
+		return
+	}
+	if schema < DefaultSchema-noteWindow || schema > DefaultSchema+noteWindow {
+		m.log().Debug("vulndb: ignore a reported schema outside the tracked window", "schema", schema, "default", DefaultSchema)
 		return
 	}
 	now := m.now()
