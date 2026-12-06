@@ -95,6 +95,16 @@ func Artifact(layerMediaType string, blob []byte) Manifest {
 // ArtifactLayers is Artifact with one layer for each of blobs, in order, for a test of a manifest
 // that does not have exactly one.
 func ArtifactLayers(layerMediaType string, blobs ...[]byte) Manifest {
+	return artifact(layerMediaType, "", blobs)
+}
+
+// ArtifactNoted is Artifact with a note in the manifest's annotations, so the same blob under two notes has
+// two manifest digests: an upstream that republishes a manifest without changing the layer.
+func ArtifactNoted(layerMediaType, note string, blob []byte) Manifest {
+	return artifact(layerMediaType, note, [][]byte{blob})
+}
+
+func artifact(layerMediaType, note string, blobs [][]byte) Manifest {
 	layers := make([]descriptor, 0, len(blobs))
 	stored := map[string][]byte{emptyDigest: []byte("{}")}
 	for _, blob := range blobs {
@@ -106,13 +116,17 @@ func ArtifactLayers(layerMediaType string, blobs ...[]byte) Manifest {
 		})
 		stored[ld] = blob
 	}
-	m := newManifest(mediaImage, map[string]any{
+	body := map[string]any{
 		"schemaVersion": 2,
 		"mediaType":     mediaImage,
 		"artifactType":  artifactType,
 		"config":        descriptor{MediaType: mediaEmpty, Digest: emptyDigest, Size: 2},
 		"layers":        layers,
-	}, nil)
+	}
+	if note != "" {
+		body["annotations"] = map[string]string{"io.tierplan.test.note": note}
+	}
+	m := newManifest(mediaImage, body, nil)
 	m.blobs = stored
 	return m
 }

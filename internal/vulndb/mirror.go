@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/distribution/reference"
@@ -138,7 +139,9 @@ func (m *Mirror) limits() dbwire.Limits {
 
 func (m *Mirror) store() storage { return storage{dir: m.Dir} }
 
-// Refresh checks upstream for the DB of schema and promotes a newer build (D-13). A failure of the refresh is an
+// Refresh checks upstream for the DB of schema and promotes a newer build (D-13). The upstreams are tried in
+// order, moving on after any error that is the registry's or the network's (D-14); a blob that fails
+// verification is the artifact's fault, so it is recorded and the walk stops. A failure of the refresh is an
 // Outcome with State OutcomeFailed, not an error; an error is a failure of the mirror's own state.
 func (m *Mirror) Refresh(ctx context.Context, schema int) (Outcome, error) {
 	if err := m.Store.Ensure(ctx, schema); err != nil {
@@ -148,22 +151,54 @@ func (m *Mirror) Refresh(ctx context.Context, schema int) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
-	repos := m.upstreams()
-	return m.attempt(ctx, schema, repos[0], row)
+	repos, err := m.upstreams(ctx)
+	if err != nil {
+		return Outcome{}, err
+	}
+	var tried []string
+	for _, repo := range repos {
+		out, soft, err := m.attempt(ctx, schema, repo, row)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if !soft {
+			return out, nil
+		}
+		tried = append(tried, out.Detail)
+		if ctx.Err() != nil {
+			tried = append(tried, "the refresh was stopped: "+ctx.Err().Error())
+			break
+		}
+	}
+	ref := row.UpstreamRef
+	if ref == "" {
+		ref = repos[0] + ":" + strconv.Itoa(schema)
+	}
+	return m.failure(ctx, schema, row, ref, dbwire.ErrFetchFailed, strings.Join(tried, "; "))
 }
 
-func (m *Mirror) upstreams() []string {
-	if len(m.Defaults) > 0 {
-		return m.Defaults
+// upstreams is the admin's one override when it is set, else the built-in list (D-14).
+func (m *Mirror) upstreams(ctx context.Context) ([]string, error) {
+	if m.Settings != nil {
+		s, err := m.Settings(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("vulndb: read the settings: %w", err)
+		}
+		if s.Upstream != "" {
+			return []string{s.Upstream}, nil
+		}
 	}
-	return DefaultUpstreams
+	if len(m.Defaults) > 0 {
+		return m.Defaults, nil
+	}
+	return DefaultUpstreams, nil
 }
 
 // failure records code against the row and returns the failed Outcome. The record is written under a context
 // that outlives ctx, so a fetch cut by the server stopping still leaves its reason.
 func (m *Mirror) failure(ctx context.Context, schema int, row State, ref, code, detail string) (Outcome, error) {
 	if len(detail) > dbwire.MaxDetailLen {
-		detail = detail[:dbwire.MaxDetailLen]
+		detail = strings.ToValidUTF8(detail[:dbwire.MaxDetailLen], "")
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -174,80 +209,92 @@ func (m *Mirror) failure(ctx context.Context, schema int, row State, ref, code, 
 	return Outcome{State: OutcomeFailed, Ref: ref, Digest: row.Digest, BuiltAt: row.BuiltAt, Code: code, Detail: detail}, nil
 }
 
-// attempt reads one upstream: HEAD, manifest, blob.
-func (m *Mirror) attempt(ctx context.Context, schema int, repo string, row State) (Outcome, error) {
+// soft is the Outcome of an upstream that did not answer: nothing is recorded, and the next upstream is tried.
+func soft(full string, err error) (Outcome, bool, error) {
+	return Outcome{State: OutcomeFailed, Ref: full, Code: dbwire.ErrFetchFailed, Detail: fmt.Sprintf("%s: %v", full, err)}, true, nil
+}
+
+// recorded writes a failure and ends the walk.
+func (m *Mirror) recorded(ctx context.Context, schema int, row State, ref, code, detail string) (Outcome, bool, error) {
+	out, err := m.failure(ctx, schema, row, ref, code, detail)
+	return out, false, err
+}
+
+// attempt reads one upstream: HEAD, manifest, blob. The bool is true when the upstream could not be read and
+// the next one should be tried; the Outcome then holds only the detail line.
+func (m *Mirror) attempt(ctx context.Context, schema int, repo string, row State) (Outcome, bool, error) {
 	tag := strconv.Itoa(schema)
 	full := repo + ":" + tag
 	named, err := reference.ParseNormalizedNamed(repo)
 	if err != nil {
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, fmt.Sprintf("%s: not a repository reference", repo))
+		return soft(full, errors.New("not a repository reference"))
 	}
 	path := reference.Path(named)
 	cli, err := m.Clients(ctx, repo)
 	if err != nil {
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, fmt.Sprintf("%s: %v", full, err))
+		return soft(full, err)
 	}
 	head, err := cli.ManifestDigest(ctx, path, tag)
 	if err != nil {
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, fmt.Sprintf("%s: %v", full, err))
+		return soft(full, err)
 	}
 	now := m.now()
 	if row.Digest != "" && row.ManifestDigest == head && row.UpstreamRef == full {
 		if err := m.Store.RecordCheck(ctx, schema, full, head, now); err != nil {
-			return Outcome{}, err
+			return Outcome{}, false, err
 		}
-		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, nil
+		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, false, nil
 	}
 	manifest, layers, err := cli.ArtifactLayers(ctx, path, tag)
 	if err != nil {
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, fmt.Sprintf("%s: %v", full, err))
+		return soft(full, err)
 	}
 	if len(layers) != 1 || layers[0].MediaType != ArtifactMediaType {
-		return m.failure(ctx, schema, row, full, dbwire.ErrBadLayout,
+		return m.recorded(ctx, schema, row, full, dbwire.ErrBadLayout,
 			fmt.Sprintf("%s: the artifact must be one layer of %s, it has %d layers", full, ArtifactMediaType, len(layers)))
 	}
 	layer := layers[0]
 	if !dbwire.ValidDigest(layer.Digest) || layer.Size <= 0 {
-		return m.failure(ctx, schema, row, full, dbwire.ErrBadLayout, fmt.Sprintf("%s: the layer has no usable digest or size", full))
+		return m.recorded(ctx, schema, row, full, dbwire.ErrBadLayout, fmt.Sprintf("%s: the layer has no usable digest or size", full))
 	}
 	if layer.Digest == row.Digest {
 		if err := m.Store.RecordCheck(ctx, schema, full, manifest, now); err != nil {
-			return Outcome{}, err
+			return Outcome{}, false, err
 		}
-		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, nil
+		return Outcome{State: OutcomeUnchanged, Ref: full, Digest: row.Digest, BuiltAt: row.BuiltAt}, false, nil
 	}
 	return m.download(ctx, schema, cli, path, full, manifest, layer, row)
 }
 
 // download streams the layer through the .part file and the verifier in one pass, then promotes it.
-func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client, path, full, manifest string, layer registry.Layer, row State) (Outcome, error) {
+func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client, path, full, manifest string, layer registry.Layer, row State) (Outcome, bool, error) {
 	bctx, cancel := context.WithTimeout(m.base(), BlobTimeout)
 	defer cancel()
 	st := m.store()
 	p, err := st.Begin(schema, layer.Digest)
 	if err != nil {
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, err.Error())
+		return m.recorded(ctx, schema, row, full, dbwire.ErrFetchFailed, err.Error())
 	}
 	defer p.Abort()
 	rc, err := cli.Blob(bctx, path, layer)
 	if err != nil {
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, fmt.Sprintf("%s: %v", full, err))
+		return soft(full, err)
 	}
 	defer func() { _ = rc.Close() }()
 	res, err := dbwire.Verify(io.TeeReader(rc, p), dbwire.Want{Digest: layer.Digest, Size: layer.Size, Schema: schema}, m.limits(), nil)
 	if err != nil {
 		var ve *dbwire.VerifyError
 		if errors.As(err, &ve) {
-			return m.failure(ctx, schema, row, full, ve.Code, fmt.Sprintf("%s: %s", full, ve.Detail))
+			return m.recorded(ctx, schema, row, full, ve.Code, fmt.Sprintf("%s: %s", full, ve.Detail))
 		}
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, fmt.Sprintf("%s: %v", full, err))
+		return soft(full, err)
 	}
 	if p.Written() != res.Compressed {
-		return m.failure(ctx, schema, row, full, dbwire.ErrTruncated,
+		return m.recorded(ctx, schema, row, full, dbwire.ErrTruncated,
 			fmt.Sprintf("%s: %d bytes reached the disk of %d read", full, p.Written(), res.Compressed))
 	}
 	if err := p.Commit(); err != nil {
-		return m.failure(ctx, schema, row, full, dbwire.ErrFetchFailed, err.Error())
+		return m.recorded(ctx, schema, row, full, dbwire.ErrFetchFailed, err.Error())
 	}
 	now := m.now()
 	err = m.Store.RecordPromotion(ctx, schema, Promotion{
@@ -255,13 +302,13 @@ func (m *Mirror) download(ctx context.Context, schema int, cli *registry.Client,
 		BuiltAt: res.UpdatedAt, FetchedAt: now, CheckedAt: now, UpstreamRef: full, ManifestDigest: manifest,
 	})
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{}, false, err
 	}
 	m.log().Info("vulndb: promoted a DB", "schema", schema, "ref", full, "digest", layer.Digest, "built_at", res.UpdatedAt)
 	if m.OnPromote != nil {
 		m.OnPromote(schema)
 	}
-	return Outcome{State: OutcomePromoted, Ref: full, Digest: layer.Digest, BuiltAt: res.UpdatedAt}, nil
+	return Outcome{State: OutcomePromoted, Ref: full, Digest: layer.Digest, BuiltAt: res.UpdatedAt}, false, nil
 }
 
 // Latest is the promoted build of schema; the bool is false when the schema has none. What it names is a
