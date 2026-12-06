@@ -182,8 +182,9 @@ func (c Convergence) Current(r dockerx.TaskRow) bool { return c.current[r.ID] }
 //
 // The node check is needed, and the desired state alone is not enough: the controlapi resets the
 // UpdateStatus on a write and the updater acts later, so in between a task that is about to be moved
-// is still desired running and carries no update status. A constraint that does not parse counts as
-// not current (the swarm validates constraints on write, so this does not occur; it only keeps waiting).
+// is still desired running and carries no update status. The check is envs.NodeMatches, which answers as
+// swarmkit does, including for constraints that do not parse: the swarm logs the error and matches every
+// node, so it keeps the task and so does this.
 func RunsTemplate(detail dockerx.ServiceDetail, r dockerx.TaskRow, nodes []dockerx.NodeRow) bool {
 	if detail.TemplateHash != "" && r.SpecHash == detail.TemplateHash {
 		return true
@@ -195,8 +196,7 @@ func RunsTemplate(detail dockerx.ServiceDetail, r dockerx.TaskRow, nodes []docke
 		if n.ID != r.NodeID {
 			continue
 		}
-		ok, err := envs.MatchesAll(detail.Constraints, envs.NodeFactsOf(n))
-		return err == nil && ok
+		return envs.NodeMatches(detail.Constraints, envs.NodeFactsOf(n))
 	}
 	return false
 }

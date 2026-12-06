@@ -806,7 +806,11 @@ func TestProgressCountsATaskTheSwarmKeptThroughAPlacementOnlyChangeOnlyOnANodeIt
 		{"nil nodes", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, nil, 0, false},
 		{"its node is not listed", placementService(), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n2", Hostname: "beta"}}, 0, false},
 		{"another field changed as well", placementService(), []dockerx.TaskRow{otherDiffers}, alpha, 0, false},
-		{"a constraint that does not parse", placementService("not a constraint"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 0, false},
+		// swarmkit's nodeMatches logs a Parse error and goes on with no constraints, so the swarm keeps the task.
+		{"a constraint that does not parse is no constraint, as in swarmkit", placementService("not a constraint"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, alpha, 1, true},
+		{"a bar in a label value is a constraint like any other", placementService("node.labels.tier==a|b"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n1", Hostname: "alpha", Labels: map[string]string{"tier": "a|b"}}}, 1, true},
+		{"a label prefix in another case", placementService("Node.Labels.zone==a"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n1", Hostname: "alpha", Labels: map[string]string{"zone": "a"}}}, 1, true},
+		{"a node whose role is held, not asked for", placementService("node.role==manager"), []dockerx.TaskRow{placementTask("t1", "n1", "running", "running")}, []dockerx.NodeRow{{ID: "n1", Hostname: "alpha", Role: "worker", ObservedRole: "manager"}}, 1, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
