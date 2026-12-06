@@ -114,8 +114,14 @@ type Mirror struct {
 	// set. The code stays reserved.
 	Signature func(ctx context.Context, ref, manifestDigest string) error
 
+	// Wake is called once when an agent reports a schema the mirror has no state row for, so the scheduler can
+	// refresh it now instead of at the next tick (D-16). Nil is a no-op.
+	Wake func()
+
 	mu    sync.Mutex
 	calls map[int]*call
+	// noted is when NoteSchema last wrote each schema's last_reported_at; it throttles the write to once an hour.
+	noted map[int]time.Time
 	wg    sync.WaitGroup
 	// onJoin, when set, is called with the schema each time a Refresh joins a refresh that is already running.
 	// It is a seam for tests, which must know a second caller has joined before they let the fetch finish.
@@ -129,7 +135,8 @@ type call struct {
 	err  error
 }
 
-// Wait blocks until no fetch of this Mirror is running. Cancel Base first to end them.
+// Wait blocks until no fetch of this Mirror is running and no NoteSchema or Refused write is pending. Cancel Base
+// first to end the fetches.
 func (m *Mirror) Wait() { m.wg.Wait() }
 
 func (m *Mirror) now() time.Time {
