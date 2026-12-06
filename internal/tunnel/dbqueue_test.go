@@ -218,8 +218,13 @@ func TestPromotionFansOutUnderTheServerWideCap(t *testing.T) {
 			t.Errorf("agent %d was opened %d DB streams, want 1", i, n)
 		}
 	}
-	if m := shared.Max.Load(); m != 2 {
-		t.Errorf("at most %d DB streams were open at once on the agents, want exactly 2", m)
+	// The hub gives back its server-wide place once db_end is written (B-WR-06), so a
+	// finished sender's stream may still be open on its agent (installing) while the next
+	// transfer starts. The cap is on sending, which DBServerActive pins below; the agents
+	// may see up to all four streams open at once, and must have seen at least the two the
+	// cap allows.
+	if m := shared.Max.Load(); m < 2 || m > 4 {
+		t.Errorf("at most %d DB streams were open at once on the agents, want 2 to 4", m)
 	}
 	if _, most := srv.Hub.DBServerActive(); most != 2 {
 		t.Errorf("the hub ran at most %d transfers at once, want exactly 2", most)
