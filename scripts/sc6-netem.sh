@@ -74,8 +74,11 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "sc6-netem: building the test binary" >&2
-CGO_ENABLED=0 go test -c -tags sc6 -o "${OUT}/tunnel.test" ./internal/tunnel
+# SC6_NO_BUILD=1 reuses build/sc6/tunnel.test, so several --case runs can start at once.
+if [ "${SC6_NO_BUILD:-0}" != 1 ]; then
+  echo "sc6-netem: building the test binary" >&2
+  CGO_ENABLED=0 go test -c -tags sc6 -o "${OUT}/tunnel.test" ./internal/tunnel
+fi
 
 if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
   echo "sc6-netem: building ${IMAGE} from ${BASE_IMAGE}" >&2

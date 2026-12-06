@@ -290,9 +290,14 @@ func (p *sc6D04) rates() (lo, hi, mean, final float64) { return p.trace.get() }
 // sc6PingLaw is RESEARCH Pattern 4: a base RTT from three pings before the transfer, slow
 // start from 128 KiB/s doubling every 2 s, then +256 KiB/s a second, halved (floor 16 KiB/s)
 // whenever a ping round trip exceeds base + max(100 ms, base/2). Writes are at most 32 KiB.
+//
+// With scaled set it is the variant ping-scaled, which this spike added after the matrix
+// showed a fixed +256 KiB/s step overshooting a link slower than the step: the step is then
+// an eighth of the current rate, between 16 KiB/s and 256 KiB/s.
 type sc6PingLaw struct {
-	base time.Duration
-	ceil func() float64
+	base   time.Duration
+	ceil   func() float64
+	scaled bool
 
 	mu         sync.Mutex
 	rate       float64
@@ -334,6 +339,8 @@ func (p *sc6PingLaw) onPing(rtt time.Duration) {
 			p.rate *= 2
 			p.lastDouble = time.Now()
 		}
+	case p.scaled:
+		p.rate += math.Max(16*sc6KiB, math.Min(p.rate/8, sc6Step))
 	default:
 		p.rate += sc6Step
 	}
@@ -751,8 +758,10 @@ func (r *sc6Run) pacerFor(ctx context.Context, sess *tunnel.Session) sc6Pacer {
 		p = &sc6Unpaced{}
 	case "d04":
 		p = newSC6D04(r.ceiling)
-	case "ping", "separate-ping":
-		p = newSC6PingLaw(r.basePing(ctx, sess), r.ceiling)
+	case "ping", "separate-ping", "ping-scaled":
+		pl := newSC6PingLaw(r.basePing(ctx, sess), r.ceiling)
+		pl.scaled = r.variant == "ping-scaled"
+		p = pl
 	default:
 		r.t.Fatalf("sc6: unknown variant %q", r.variant)
 	}
