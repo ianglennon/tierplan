@@ -241,3 +241,61 @@ func TestDBInstallWithNoPartAndNoMatchingMarkerIsTruncated(t *testing.T) {
 		})
 	}
 }
+
+// A blob whose build is older than, or equal to, the installed DB's is refused with
+// older_build and changes nothing, even when the offer claimed a newer build (C-WR-02).
+func TestDBInstallRefusesABlobThatIsNotNewerThanTheInstalledDB(t *testing.T) {
+	fixture := dbwiretest.FixtureBlob(t)
+	for name, built := range map[string]time.Time{
+		"older": fixture.UpdatedAt.Add(-time.Hour),
+		"equal": fixture.UpdatedAt,
+	} {
+		t.Run(name, func(t *testing.T) {
+			te := newTestEnv(t)
+			placeDB(t, te)
+			trivy := filepath.Join(te.Root, "db", "trivy")
+			want := treeHash(t, trivy)
+			blob := dbwiretest.BuildBlob(t, dbwiretest.Options{UpdatedAt: built})
+			part := putPart(t, te, blob.Digest, blob.Bytes)
+
+			res := DBInstall(te.Env, blob.Digest, blob.Size, dbSchema)
+			if res.Error != dbwire.ErrOlderBuild || res.BuiltAt != nil {
+				t.Fatalf("%+v, want older_build", res)
+			}
+			sameTree(t, treeHash(t, trivy), want)
+			if exists(part) || exists(filepath.Join(te.Root, "db", "trivy.old")) {
+				t.Fatal("the part or db/trivy.old is left behind")
+			}
+			if names := stagingEntries(t, te); len(names) != 0 {
+				t.Fatalf("staging holds %v, want nothing", names)
+			}
+		})
+	}
+}
+
+// The installed digest sent again with its part still on the volume is the repeated
+// install, not an older build: it answers as the no-op does and clears the part.
+func TestDBInstallOfTheInstalledDigestWithAPartStaysIdempotent(t *testing.T) {
+	te := newTestEnv(t)
+	blob := dbwiretest.FixtureBlob(t)
+	putPart(t, te, blob.Digest, blob.Bytes)
+	first := DBInstall(te.Env, blob.Digest, blob.Size, dbSchema)
+	if first.Error != "" {
+		t.Fatalf("first install: %+v", first)
+	}
+	trivy := filepath.Join(te.Root, "db", "trivy")
+	want := treeHash(t, trivy)
+	part := putPart(t, te, blob.Digest, blob.Bytes)
+
+	second := DBInstall(te.Env, blob.Digest, blob.Size, dbSchema)
+	if second.Error != "" || second.Schema != first.Schema || second.BuiltAt == nil || first.BuiltAt == nil || !second.BuiltAt.Equal(*first.BuiltAt) {
+		t.Fatalf("second install %+v differs from the first %+v", second, first)
+	}
+	sameTree(t, treeHash(t, trivy), want)
+	if exists(part) {
+		t.Fatal("the part is left behind")
+	}
+	if names := stagingEntries(t, te); len(names) != 0 {
+		t.Fatalf("staging holds %v, want nothing", names)
+	}
+}

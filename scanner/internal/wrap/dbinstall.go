@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/ianglennon/tierplan/proto/dbwire"
 )
@@ -24,7 +25,7 @@ var errNoSpace = errors.New("not enough free space to unpack the DB")
 // staging directory to db/trivy, then it removes db/trivy.old and the .part. Any
 // failure leaves db/trivy as it was and removes the staging directory. A blob the
 // verifier refuses also loses its .part, because the next offer starts at 0 (D-07);
-// a full disk or any other failure keeps it.
+// an older_build refusal removes it too; a full disk or any other failure keeps it.
 //
 // With no .part, and a marker naming the same digest over a DB that is present, the
 // answer is that DB's schema and build time, so a repeated install is a no-op.
@@ -86,6 +87,21 @@ func DBInstall(env Env, digest string, size int64, schema int) dbwire.InstallRes
 		default:
 			return fail(dbwire.ErrInstallFailed, "%v", err)
 		}
+	}
+
+	// A blob that is not newer than the installed DB is refused (D-09, D-15 check 5),
+	// so a wrong offer cannot roll the DB back. The same digest as the installed one
+	// is the repeated install: nothing changes and it answers as the no-op does.
+	if cur, gerr := readDBInfo(env.Root); gerr == nil && !verified.UpdatedAt.After(cur.updatedAt) {
+		_ = os.RemoveAll(stage)
+		_ = os.Remove(partPath(env.Root, hex))
+		if m, ok := readInstalled(env.Root); ok && m.Digest == digest && m.Schema == verified.Schema {
+			built := cur.updatedAt
+			res.Schema, res.BuiltAt = m.Schema, &built
+			return res
+		}
+		return fail(dbwire.ErrOlderBuild, "the DB build time %s is not newer than the installed one, %s",
+			verified.UpdatedAt.UTC().Format(time.RFC3339), cur.updatedAt.UTC().Format(time.RFC3339))
 	}
 
 	if err := swap(env, stage); err != nil {

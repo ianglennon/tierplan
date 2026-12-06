@@ -312,7 +312,8 @@ func TestDBInstallRefusesDigestMismatchWhenTheOfferedDigestIsAnotherBlobs(t *tes
 }
 
 func TestDBInstallNoSpaceDuringExtractionKeepsThePart(t *testing.T) {
-	blob := dbwiretest.FixtureBlob(t)
+	// The installed DB is the fixture's, so the blob must be a newer build to be installed.
+	blob := dbwiretest.BuildBlob(t, dbwiretest.Options{UpdatedAt: time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)})
 	te := newTestEnv(t)
 	placeDB(t, te)
 	trivy := filepath.Join(te.Root, "db", "trivy")

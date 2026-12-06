@@ -18,9 +18,12 @@ const (
 	// after the preflight. It can return ErrNoSpace, ErrInvalidOffer (a bad digest
 	// or offset) and ErrInstallFailed.
 	CmdReceive = "db-receive"
-	// CmdInstall ("db-install") runs the D-09 checks and the swap. It can return
-	// ErrDigestMismatch, ErrTruncated, ErrBadLayout, ErrSizeOutOfBand,
-	// ErrWrongSchema, ErrOlderBuild, ErrBadDBFile, ErrSignatureInvalid,
+	// CmdInstall ("db-install") runs the D-09 checks and the swap. It re-checks the
+	// digest, the layout, the schema, that the build is newer than the installed one
+	// (the same digest as the installed one is a no-op) and the bolt pages. The size
+	// band is the mirror's check alone: the agent only caps the unpacked file. It can
+	// return ErrDigestMismatch, ErrTruncated, ErrBadLayout, ErrSizeOutOfBand (the
+	// cap), ErrWrongSchema, ErrOlderBuild, ErrBadDBFile, ErrSignatureInvalid,
 	// ErrNoSpace and ErrInstallFailed.
 	CmdInstall = "db-install"
 )
