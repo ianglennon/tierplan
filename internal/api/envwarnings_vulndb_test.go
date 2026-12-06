@@ -129,3 +129,41 @@ func TestVulnDBBehindErrorCodeEnumIsTheAgentCodeEnum(t *testing.T) {
 		t.Errorf("EnvWarningBody.DBError enum = %q, want the agents' %q", got, want)
 	}
 }
+
+// TestVulnDBBehindIsToldOnlyToThoseWhoCanReadTheEnvironment pins T-31-49: a viewer of the environment sees its item, and a user
+// with no grant, or a grant on another environment only, sees nothing of it.
+func TestVulnDBBehindIsToldOnlyToThoseWhoCanReadTheEnvironment(t *testing.T) {
+	t.Parallel()
+	f, fake := vulnDBBellFix(t)
+	env := f.srv.NewEnvironment(t, "Home swarm")
+	other := f.srv.NewEnvironment(t, "Elsewhere")
+	now := f.tclk.Now()
+	fake.mirror[1] = now.Add(-time.Hour)
+	for _, e := range []string{env.ID, other.ID} {
+		fake.scanOn[e] = true
+	}
+	fake.agents[env.ID] = []tunnel.AgentDB{{AgentID: "a1", Hostname: "n1", DB: "present", Schema: 1, BuiltAt: now.Add(-100 * time.Hour)}}
+	fake.agents[other.ID] = []tunnel.AgentDB{{AgentID: "a9", Hostname: "n9", DB: "absent", Schema: 1, State: tunnel.DBStateFailed}}
+
+	f.addUser(t, "bell-viewer", false)
+	f.addEnvRole(t, "bell-viewer", env.ID, "viewer")
+	cookie, csrf := f.signIn(t, "bell-viewer", false)
+	got := f.vulnDBItems(t, cookie, csrf)
+	if len(got) != 1 || got[0].EnvID != env.ID || got[0].Node != "n1" {
+		t.Errorf("a viewer of the environment got %+v, want only its own item", got)
+	}
+
+	f.addUser(t, "bell-nobody", false)
+	cookie, csrf = f.signIn(t, "bell-nobody", false)
+	if got := f.vulnDBItems(t, cookie, csrf); len(got) != 0 {
+		t.Errorf("a user with no grant got %+v, want nothing: the bell must not reveal what the caller cannot open", got)
+	}
+
+	// An environment whose scan setting is off says nothing, even to the admin.
+	fake.scanOn[env.ID] = false
+	for _, it := range f.vulnDBItems(t, f.cookie, f.csrf) {
+		if it.EnvID == env.ID {
+			t.Errorf("scan setting off: got %+v, want no item for the environment", it)
+		}
+	}
+}
