@@ -87,7 +87,7 @@ func getServiceRollout(ctx context.Context, d ServicesDeps, envID, serviceID str
 // rolloutBody builds the answer from a service and its tasks (newest first). The counting is
 // stackops.Progress, the same a stack deploy waits on.
 func rolloutBody(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) RolloutBody {
-	c := stackops.Progress(detail, rows)
+	c := stackops.Progress(detail, rows, nil)
 	body := RolloutBody{
 		State: c.State, Message: cleanTaskText(c.Message), Updated: c.Running, Total: c.Desired,
 		LatestTaskError: cleanTaskText(c.Err),

@@ -105,7 +105,7 @@ func TestProgressCountsRunningTasksOnTheCurrentTemplateAgainstWhatTheSwarmWants(
 		task("t1", "shutdown", "shutdown", "old", ""),
 	}
 	rows[0].StateSince = time.Date(2026, 10, 19, 11, 59, 0, 0, time.UTC)
-	c := stackops.Progress(convService("replicated", 3, "new", nil), rows)
+	c := stackops.Progress(convService("replicated", 3, "new", nil), rows, nil)
 	if c.Running != 1 || c.Desired != 3 || c.Want != 3 || c.State != stackops.UpdateNone {
 		t.Fatalf("progress = %+v, want 1 of 3 running on the new template, wanting 3, no update", c)
 	}
@@ -120,11 +120,11 @@ func TestProgressCountsRunningTasksOnTheCurrentTemplateAgainstWhatTheSwarmWants(
 func TestProgressOfAGlobalServiceWantsAsManyTasksAsTheSwarmMadeOneForEachEligibleNode(t *testing.T) {
 	t.Parallel()
 	rows := []dockerx.TaskRow{task("a", "running", "running", "h", ""), task("b", "running", "running", "h", "")}
-	c := stackops.Progress(convService("global", 0, "h", nil), rows)
+	c := stackops.Progress(convService("global", 0, "h", nil), rows, nil)
 	if c.Running != 2 || c.Desired != 2 || c.Want != 2 || !c.Settled() {
 		t.Fatalf("progress = %+v, want 2 of 2 and settled", c)
 	}
-	if none := stackops.Progress(convService("global", 0, "h", nil), nil); none.Settled() {
+	if none := stackops.Progress(convService("global", 0, "h", nil), nil, nil); none.Settled() {
 		t.Errorf("a global service with no task yet reads as settled: %+v", none)
 	}
 }
@@ -137,7 +137,7 @@ func TestProgressReadsTheUpdateStatusTheNewestTaskErrorAndAnImagePull(t *testing
 		task("t2", "rejected", "shutdown", "h", "No such image: web:2"),
 		task("t1", "failed", "shutdown", "h", "older error"),
 	}
-	c := stackops.Progress(convService("replicated", 1, "h", up), rows)
+	c := stackops.Progress(convService("replicated", 1, "h", up), rows, nil)
 	if c.State != "updating" || c.Message != "update in progress" || c.Err != "No such image: web:2" || !c.Pulling || c.Settled() {
 		t.Fatalf("progress = %+v, want an update in progress, the newest error and a pull", c)
 	}
@@ -160,7 +160,7 @@ func TestASettledServiceNeedsNoUpdateStillRollingOut(t *testing.T) {
 		{"scaled to zero with a task still going down", convService("replicated", 0, "h", nil), []dockerx.TaskRow{task("t", "running", "running", "h", "")}, false},
 		{"no task made yet for a replica", convService("replicated", 2, "h", nil), nil, false},
 	} {
-		if got := stackops.Progress(tc.service, tc.rows).Settled(); got != tc.settled {
+		if got := stackops.Progress(tc.service, tc.rows, nil).Settled(); got != tc.settled {
 			t.Errorf("%s: settled = %v, want %v", tc.name, got, tc.settled)
 		}
 	}
@@ -169,7 +169,7 @@ func TestASettledServiceNeedsNoUpdateStillRollingOut(t *testing.T) {
 func TestAPausedOrRolledBackUpdateIsStopped(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"paused", "rollback_paused", "rollback_completed"} {
-		c := stackops.Progress(convService("replicated", 1, "h", &dockerx.ServiceUpdateStatus{State: state}), nil)
+		c := stackops.Progress(convService("replicated", 1, "h", &dockerx.ServiceUpdateStatus{State: state}), nil, nil)
 		if !c.Stopped() || c.Settled() {
 			t.Errorf("%s: stopped = %v, settled = %v, want stopped and not settled", state, c.Stopped(), c.Settled())
 		}
@@ -181,16 +181,16 @@ func TestAnUpdateStatusFromBeforeTheWriteIsNotThisDeploys(t *testing.T) {
 	started := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 	old := &dockerx.ServiceUpdateStatus{State: "rollback_completed", Message: "rollback completed", StartedAt: started, CompletedAt: started.Add(time.Minute)}
 	same := *old
-	c := stackops.Progress(convService("replicated", 1, "h", &same), nil).IgnoringUpdate(old)
+	c := stackops.Progress(convService("replicated", 1, "h", &same), nil, nil).IgnoringUpdate(old)
 	if c.Stopped() || c.State != stackops.UpdateNone {
 		t.Errorf("the status read before the write still stops the wait: %+v", c)
 	}
 	newer := *old
 	newer.StartedAt = started.Add(time.Hour)
-	if c := stackops.Progress(convService("replicated", 1, "h", &newer), nil).IgnoringUpdate(old); !c.Stopped() {
+	if c := stackops.Progress(convService("replicated", 1, "h", &newer), nil, nil).IgnoringUpdate(old); !c.Stopped() {
 		t.Errorf("a new status is ignored: %+v", c)
 	}
-	if c := stackops.Progress(convService("replicated", 1, "h", &same), nil).IgnoringUpdate(nil); !c.Stopped() {
+	if c := stackops.Progress(convService("replicated", 1, "h", &same), nil, nil).IgnoringUpdate(nil); !c.Stopped() {
 		t.Errorf("a service with no earlier status ignored its status: %+v", c)
 	}
 }
@@ -429,7 +429,7 @@ func TestProgressFindsTheSlotsTheSwarmWillNotStartAgain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := stackops.Progress(tc.detail, tc.rows)
+			c := stackops.Progress(tc.detail, tc.rows, nil)
 			if c.Live != tc.live || c.Dead != tc.dead || c.DeadErr != tc.deadErr {
 				t.Errorf("live, dead, dead error = %d, %d, %q; want %d, %d, %q", c.Live, c.Dead, c.DeadErr, tc.live, tc.dead, tc.deadErr)
 			}
@@ -446,7 +446,7 @@ func TestProgressFindsTheSlotsTheSwarmWillNotStartAgain(t *testing.T) {
 func TestProgressOfARestartInItsDelayStillCarriesTheFailedTasksWords(t *testing.T) {
 	t.Parallel()
 	rows := []dockerx.TaskRow{slotTask("t2", 1, "ready", "ready", "h", ""), slotTask("t1", 1, "failed", "shutdown", "h", "task: non-zero exit (1)")}
-	if c := stackops.Progress(convService("replicated", 1, "h", nil), rows); c.Err != "task: non-zero exit (1)" {
+	if c := stackops.Progress(convService("replicated", 1, "h", nil), rows, nil); c.Err != "task: non-zero exit (1)" {
 		t.Errorf("Err = %q, want the failed task's words, as before", c.Err)
 	}
 }
@@ -516,7 +516,7 @@ func TestProgressListsTheTasksStillWaitingForAnAddressAndTheOnesStillStopping(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := stackops.Progress(convService("replicated", 3, "h", nil), tc.rows)
+			c := stackops.Progress(convService("replicated", 3, "h", nil), tc.rows, nil)
 			if !slices.Equal(c.Waiting, tc.waiting) || c.Stopping != tc.stopping {
 				t.Errorf("waiting, stopping = %v, %v; want %v, %v", c.Waiting, c.Stopping, tc.waiting, tc.stopping)
 			}

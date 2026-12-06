@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/envs"
 )
 
 // The states of a swarm service's UpdateStatus and of a swarm task that convergence reads.
@@ -154,9 +155,6 @@ type Convergence struct {
 	// Held counts the Waiting tasks that have been new for NewTaskHold or longer, by the clock of the wait
 	// that read them. WaitConverged sets it; Progress leaves it 0.
 	Held int
-	// Template is the hash of the service's current task template: the SpecHash of a task that runs
-	// it.
-	Template string
 	// Pulling is true while a task on the current template is preparing, which is where the swarm
 	// pulls the image.
 	Pulling bool
@@ -165,19 +163,83 @@ type Convergence struct {
 	Runners map[string]time.Time
 	// update is the status this was read from, to tell a stale one from a new one.
 	update *dockerx.ServiceUpdateStatus
+	// current holds the IDs of the tasks RunsTemplate counted as on the current template.
+	current map[string]bool
 }
 
-// Progress counts how far a service has got from its inspect and its tasks (newest first).
-func Progress(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) Convergence {
-	c := Convergence{State: UpdateNone, Mode: detail.Mode, Template: detail.TemplateHash}
+// Current reports whether Progress counted the task as running the service's current version, by
+// RunsTemplate. A task Progress did not read is not current.
+func (c Convergence) Current(r dockerx.TaskRow) bool { return c.current[r.ID] }
+
+// RunsTemplate reports whether a task runs the service's current version, the one rule every reader of
+// the question uses. A task whose spec hash equals the template's does. So does a task that differs from
+// the template only in its Placement, when the swarm means to run it and its node satisfies the
+// template's constraints: swarmkit does not replace such a task (IsTaskDirty returns false when
+// IsTaskDirtyPlacementConstraintsOnly holds and nodeMatches does). IsTaskDirtyPlacementConstraintsOnly
+// sets the whole Placement aside, constraints, preferences, max replicas and platforms alike, and
+// nodeMatches checks the node against the constraints only, not the platforms; a node that is not
+// there is no match.
+//
+// The node check is needed, and the desired state alone is not enough: the controlapi resets the
+// UpdateStatus on a write and the updater acts later, so in between a task that is about to be moved
+// is still desired running and carries no update status. A constraint that does not parse counts as
+// not current (the swarm validates constraints on write, so this does not occur; it only keeps waiting).
+func RunsTemplate(detail dockerx.ServiceDetail, r dockerx.TaskRow, nodes []dockerx.NodeRow) bool {
+	if detail.TemplateHash != "" && r.SpecHash == detail.TemplateHash {
+		return true
+	}
+	if !placementOnly(detail, r) {
+		return false
+	}
+	for _, n := range nodes {
+		if n.ID != r.NodeID {
+			continue
+		}
+		ok, err := envs.MatchesAll(detail.Constraints, envs.NodeFactsOf(n))
+		return err == nil && ok
+	}
+	return false
+}
+
+// placementOnly reports whether a task the swarm means to run differs from the template, in its hashes,
+// by its Placement alone.
+func placementOnly(detail dockerx.ServiceDetail, r dockerx.TaskRow) bool {
+	return wantsToRun(r.DesiredState) && detail.PlacementFreeHash != "" &&
+		r.PlacementFreeHash == detail.PlacementFreeHash && r.SpecHash != detail.TemplateHash
+}
+
+// NeedsNodes reports whether RunsTemplate would need the nodes to answer for some row: a row the swarm
+// means to run that differs from the template only in its placement. A caller reads the nodes only then.
+func NeedsNodes(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) bool {
+	for _, r := range rows {
+		if placementOnly(detail, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// Progress counts how far a service has got from its inspect, its tasks (newest first) and the nodes
+// RunsTemplate needs (see NeedsNodes; nil when it does not).
+func Progress(detail dockerx.ServiceDetail, rows []dockerx.TaskRow, nodes []dockerx.NodeRow) Convergence {
+	c := Convergence{State: UpdateNone, Mode: detail.Mode}
+	onTemplate := make([]bool, len(rows))
+	for i, r := range rows {
+		if onTemplate[i] = RunsTemplate(detail, r, nodes); onTemplate[i] {
+			if c.current == nil {
+				c.current = map[string]bool{}
+			}
+			c.current[r.ID] = true
+		}
+	}
 	if u := detail.UpdateStatus; u != nil && u.State != "" {
 		c.State, c.Message, c.update = u.State, u.Message, u
 	}
 	latestSeen := false
-	for _, r := range rows {
+	for i, r := range rows {
 		if r.DesiredState == TaskRunning {
 			c.Desired++
-			current := detail.TemplateHash != "" && r.SpecHash == detail.TemplateHash
+			current := onTemplate[i]
 			if r.State == TaskRunning && current {
 				c.Running++
 				if c.Runners == nil {
@@ -198,17 +260,17 @@ func Progress(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) Convergence 
 	if detail.Mode == modeReplicated {
 		c.Want = int(min(detail.Replicas, math.MaxInt32))
 	}
-	c.countSlots(detail, rows)
-	c.findWaiting(detail, rows)
+	c.countSlots(detail, rows, onTemplate)
+	c.findWaiting(rows, onTemplate)
 	return c
 }
 
 // findWaiting sets Waiting and Stopping from the rows.
-func (c *Convergence) findWaiting(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) {
-	for _, r := range rows {
+func (c *Convergence) findWaiting(rows []dockerx.TaskRow, onTemplate []bool) {
+	for i, r := range rows {
 		switch {
 		case wantsToRun(r.DesiredState):
-			if r.State == taskNew && detail.TemplateHash != "" && r.SpecHash == detail.TemplateHash {
+			if r.State == taskNew && onTemplate[i] {
 				c.Waiting = append(c.Waiting, r.ID)
 			}
 		case holdsAddress(r.State):
@@ -244,7 +306,11 @@ type slotFacts struct {
 // and a live slot above Want is a real slot toward Want. The accepted trade-off: a slot above Want that a
 // scale-down kept and that then dies alone is not counted, so that shape ends at the converge timeout and
 // not as exhausted. One snapshot of the slots cannot tell it from the stale slot.
-func (c *Convergence) countSlots(detail dockerx.ServiceDetail, rows []dockerx.TaskRow) {
+//
+// onTemplate says per row whether RunsTemplate counted it. A task the swarm no longer means to run is
+// on the template only by its full hash, so a failed task kept through a placement-only update does not
+// make its slot dead, as a task of an earlier version never did.
+func (c *Convergence) countSlots(detail dockerx.ServiceDetail, rows []dockerx.TaskRow, onTemplate []bool) {
 	slots := map[string]*slotFacts{}
 	for i, r := range rows {
 		key := r.NodeID
@@ -259,7 +325,7 @@ func (c *Convergence) countSlots(detail dockerx.ServiceDetail, rows []dockerx.Ta
 		if wantsToRun(r.DesiredState) {
 			f.live = true
 		}
-		if f.newest < 0 && detail.TemplateHash != "" && r.SpecHash == detail.TemplateHash {
+		if f.newest < 0 && onTemplate[i] {
 			f.newest = i
 		}
 	}

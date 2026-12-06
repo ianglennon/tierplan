@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/swarm"
+
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -507,6 +509,28 @@ func TestDeploySwarmWaitsThroughARestartDelay(t *testing.T) {
 	}
 	if api := itemByID(t, job, "service:web_api"); api.State != jobs.ItemDone || api.Result["settled"] != "true" {
 		t.Errorf("api row = %+v, want done and settled", api)
+	}
+}
+
+func TestDeploySwarmSettlesAtOnceWhenTheSwarmKeepsATaskThroughAPlacementOnlyChange(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, nil)
+	clk := newStepClock()
+	rig.deps.Clock = clk
+	// The task the swarm kept with its old pin: its node still fits the new, empty, placement.
+	rig.fake.SetServiceTasks("pin_web", dockertest.FakeServiceTask{Slot: 1, State: "running",
+		Placement: &swarm.Placement{Constraints: []string{"node.hostname==mgr-1"}}})
+	_, in := stackInput(t, "pin", "services:\n  web:\n    image: busybox:1.36\n", nil)
+	d := rig.startDeploy(t, in)
+	// The clock never moves: a settle that needed a second read would block here.
+	res, job := d.finish(t)
+
+	if !res.OK() {
+		t.Fatalf("result = %+v, want the deploy to settle on the first read", res)
+	}
+	web := itemByID(t, job, "service:pin_web")
+	if web.State != jobs.ItemDone || web.Result["settled"] != "true" || web.Result["running"] != "1" {
+		t.Errorf("web row = %+v, want done, settled, 1 running", web)
 	}
 }
 

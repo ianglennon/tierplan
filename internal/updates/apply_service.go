@@ -282,7 +282,7 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, run Run, 
 // with a health check stays in until the check passes.
 func anyStarting(c stackops.Convergence, rows []dockerx.TaskRow) bool {
 	for _, row := range rows {
-		if row.DesiredState == stackops.TaskRunning && row.State == taskStarting && row.SpecHash == c.Template {
+		if row.DesiredState == stackops.TaskRunning && row.State == taskStarting && c.Current(row) {
 			return true
 		}
 	}
@@ -313,7 +313,7 @@ func (a *Applier) waitServiceSettled(ctx context.Context, t target, id string, p
 		}); err != nil {
 			return stackops.Convergence{}, nil, err
 		}
-		c := stackops.Progress(d, rows).IgnoringUpdate(prior)
+		c := stackops.Progress(d, rows, nil).IgnoringUpdate(prior)
 		if restoring && c.State == updateRollbackCompleted {
 			c = c.IgnoringUpdate(d.UpdateStatus)
 		}

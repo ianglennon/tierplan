@@ -511,7 +511,7 @@ func (e *vipChangeRun) progress(ctx context.Context) (stackops.Convergence, []do
 		}
 		rows = left
 	}
-	c := stackops.Progress(d, rows).IgnoringUpdate(e.prior)
+	c := stackops.Progress(d, rows, nil).IgnoringUpdate(e.prior)
 	if c.Live > c.Desired {
 		c.Desired, c.Want = c.Live, c.Live
 	}

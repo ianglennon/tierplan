@@ -74,9 +74,12 @@ type ServiceDetail struct {
 	Labels map[string]string
 	// Replicas is the replica count of a replicated service, zero otherwise.
 	Replicas uint64
-	// TemplateHash identifies the spec's TaskTemplate, Runtime aside: the SpecHash of a task
-	// that runs the service's current version.
-	TemplateHash string
+	// TemplateHash identifies the spec's TaskTemplate, Runtime aside, and PlacementFreeHash the same
+	// template with its Placement set aside as well. They are compared with a task's SpecHash and
+	// PlacementFreeHash, by stackops.RunsTemplate, which decides whether a task runs the current version.
+	TemplateHash, PlacementFreeHash string
+	// Constraints are the template's placement constraints, nil when it has no Placement.
+	Constraints []string
 	// NetworkIDs is every network the service's tasks need an address on: its task
 	// template's attachment targets (an ID, or a name as a write gave it, which a network
 	// inspect accepts alike) and the networks its endpoint has a virtual IP on (ingress
@@ -108,10 +111,13 @@ func serviceDetail(s swarm.Service) (ServiceDetail, error) {
 	d := ServiceDetail{
 		ID: s.ID, Name: s.Spec.Name, Mode: serviceMode(s.Spec.Mode), Stack: s.Spec.Labels[stackLabel],
 		Version: s.Version.Index, CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(), Agent: isAgentService(s), Ingress: isIngressService(s),
-		Labels: s.Spec.Labels, TemplateHash: specHash(s.Spec.TaskTemplate),
+		Labels: s.Spec.Labels, TemplateHash: specHash(s.Spec.TaskTemplate), PlacementFreeHash: placementFreeHash(s.Spec.TaskTemplate),
 	}
 	if cs := s.Spec.TaskTemplate.ContainerSpec; cs != nil {
 		d.Image = cs.Image
+	}
+	if pl := s.Spec.TaskTemplate.Placement; pl != nil {
+		d.Constraints = pl.Constraints
 	}
 	if r := s.Spec.Mode.Replicated; r != nil && r.Replicas != nil {
 		d.Replicas = *r.Replicas
