@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -209,5 +210,126 @@ func TestVulnScanOnDemandStart(t *testing.T) {
 	}
 	if n := len(f.starter.requests()); n != 1 {
 		t.Errorf("starter called %d times after the refusal, want still once", n)
+	}
+}
+
+// afterLimit moves the fixture clock past the start limit, so the next start by the same person is not refused for coming too soon.
+func (f *scanJobsFix) afterLimit() { f.clk.t = f.clk.t.Add(11 * time.Second) }
+
+func TestVulnScanOnDemandScopes(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+
+	// A body that names no scope, two, or a platform with no image is refused before anything is started, and does not use
+	// the person's slot: the start right after it is not too soon.
+	for name, body := range map[string]string{
+		"nothing":           `{}`,
+		"all false":         `{"all":false}`,
+		"image and stack":   `{"image":"x","stack":"y"}`,
+		"stack and all":     `{"stack":"shop","all":true}`,
+		"platform no image": `{"all":true,"platform":"linux/arm64"}`,
+		"force alone":       `{"force":true}`,
+	} {
+		code, _, got := f.start(t, "operator", f.envA, body)
+		if code != http.StatusUnprocessableEntity || refusalType(got) != "invalid_scan_scope" {
+			t.Errorf("%s: start = %d %s, want 422 invalid_scan_scope", name, code, got)
+		}
+	}
+	if n := len(f.starter.requests()); n != 0 {
+		t.Fatalf("starter called %d times for refused bodies, want none", n)
+	}
+
+	for _, tc := range []struct {
+		name, body string
+		scope      vulnscan.ScanScope
+		force      bool
+	}{
+		{"whole environment", `{"all":true}`, vulnscan.ScanScope{All: true}, false},
+		{"stack", `{"stack":"shop"}`, vulnscan.ScanScope{Stack: "shop"}, false},
+		{"image with a platform", `{"image":"nginx:1.27","platform":"linux/arm64"}`, vulnscan.ScanScope{Image: "nginx:1.27", Platform: "linux/arm64"}, false},
+		{"force", `{"all":true,"force":true}`, vulnscan.ScanScope{All: true}, true},
+	} {
+		code, started, got := f.start(t, "operator", f.envA, tc.body)
+		if code != http.StatusAccepted || started.JobID == "" {
+			t.Fatalf("%s: start = %d %s, want 202", tc.name, code, got)
+		}
+		calls := f.starter.requests()
+		last := calls[len(calls)-1]
+		if last.Scope != tc.scope || last.Force != tc.force {
+			t.Errorf("%s: request = %+v, want scope %+v force %v", tc.name, last, tc.scope, tc.force)
+		}
+		f.afterLimit()
+	}
+
+	// A body with a field the route does not know is refused by the schema.
+	if code, _, got := f.start(t, "operator", f.envA, `{"all":true,"images":["x"]}`); code != http.StatusUnprocessableEntity {
+		t.Errorf("unknown field: start = %d %s, want 422", code, got)
+	}
+}
+
+func TestVulnScanOnDemandRefusals(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+		typ  string
+	}{
+		{"scanning off", vulnscan.ErrScanningOff, http.StatusConflict, "scanning_off"},
+		{"nothing in scope", vulnscan.ErrNothingToScan, http.StatusUnprocessableEntity, "nothing_to_scan"},
+		{"a scope the service refuses", vulnscan.ErrBadScope, http.StatusUnprocessableEntity, "invalid_scan_scope"},
+		{"too many running", jobs.ErrTooMany, http.StatusTooManyRequests, "too_many_scans"},
+	} {
+		f.starter.mu.Lock()
+		f.starter.err = tc.err
+		f.starter.mu.Unlock()
+		code, _, got := f.start(t, "operator", f.envA, `{"all":true}`)
+		if code != tc.code || refusalType(got) != tc.typ {
+			t.Errorf("%s: start = %d %s, want %d %s", tc.name, code, got, tc.code, tc.typ)
+		}
+		f.afterLimit()
+	}
+	// The empty edge: an environment that holds no image starts no job.
+	if n := len(f.hub.List(func(jobs.Job) bool { return true })); n != 0 {
+		t.Errorf("hub holds %d jobs after the refusals, want none", n)
+	}
+}
+
+func TestVulnScanOnDemandRateLimit(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	f.addUser(t, "operator2", false)
+	f.addEnvRole(t, "operator2", f.envA, "operator")
+	f.addEnvRole(t, "operator", f.envB, "operator")
+	c2, csrf2 := f.signIn(t, "operator2", false)
+	f.cookies["operator2"] = [2]string{c2, csrf2}
+
+	if code, _, got := f.start(t, "operator", f.envA, `{"all":true}`); code != http.StatusAccepted {
+		t.Fatalf("first start = %d %s, want 202", code, got)
+	}
+	first := f.clk.t
+
+	// 9.999 s later the same person is too soon, and the starter is not called.
+	f.clk.t = first.Add(10*time.Second - time.Millisecond)
+	code, _, got := f.start(t, "operator", f.envA, `{"all":true}`)
+	if code != http.StatusTooManyRequests || refusalType(got) != "too_many_requests" || !strings.Contains(got, "10 seconds") {
+		t.Fatalf("second start = %d %s, want 429 too_many_requests that says to wait 10 seconds", code, got)
+	}
+	if n := len(f.starter.requests()); n != 1 {
+		t.Fatalf("starter called %d times, want once", n)
+	}
+	// Another person, and the same person on another environment, are not limited.
+	if code, _, got := f.start(t, "operator2", f.envA, `{"all":true}`); code != http.StatusAccepted {
+		t.Errorf("another person: start = %d %s, want 202", code, got)
+	}
+	if code, _, got := f.start(t, "operator", f.envB, `{"all":true}`); code != http.StatusAccepted {
+		t.Errorf("another environment: start = %d %s, want 202", code, got)
+	}
+
+	// At exactly 10 s it goes through.
+	f.clk.t = first.Add(10 * time.Second)
+	if code, _, got := f.start(t, "operator", f.envA, `{"all":true}`); code != http.StatusAccepted {
+		t.Errorf("start at 10 s = %d %s, want 202", code, got)
 	}
 }

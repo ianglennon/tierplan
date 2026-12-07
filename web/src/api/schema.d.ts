@@ -4447,7 +4447,7 @@ export interface paths {
         put?: never;
         /**
          * Scan an image, a stack or the whole environment now
-         * @description Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all. Needs vulns.scan (Operator) on the environment.
+         * @description Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all; none, or more than one, is 422 invalid_scan_scope. With force every image is scanned in full; without it an image whose stored result is current is left alone, and one that only needs a newer vulnerability DB is re-evaluated. Scanning that is off for the environment is 409 scanning_off; a scope that matches no image the environment holds is 422 nothing_to_scan. One start per person per environment every 10 seconds: another is 429 too_many_requests and starts nothing; a person who already has the most scan jobs running is 429 too_many_scans. Writes one vuln.scan_started audit row. Needs vulns.scan (Operator) on the environment.
          */
         post: operations["startVulnScan"];
         delete?: never;

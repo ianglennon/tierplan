@@ -5,8 +5,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -29,6 +31,16 @@ var _ VulnScanStarter = (*vulnscan.OnDemand)(nil)
 // problemVulnScanJobNotFound is the 404 for a job that is not a scan of this environment: it is another environment's, it
 // is another kind of job, it never existed, or it ended longer ago than the hub keeps a job.
 const problemVulnScanJobNotFound = "vuln_scan_job_not_found"
+
+// The refusals of the start route.
+const (
+	problemScanningOff    = "scanning_off"
+	problemNothingToScan  = "nothing_to_scan"
+	problemInvalidScope   = "invalid_scan_scope"
+	problemTooManyScans   = "too_many_scans"
+	vulnScanEvery         = 10 * time.Second
+	vulnScanTooSoonDetail = "Too many scans started. Wait 10 seconds and try again."
+)
 
 const vulnScanJobGone = "This scan is no longer here. Scans are kept for 10 minutes after they end."
 
@@ -136,16 +148,21 @@ func vulnScanJobBody(j jobs.Job) VulnScanJobBody {
 
 // registerVulnScanJobs registers the on-demand scan routes.
 func registerVulnScanJobs(r *httpx.Router, d VulnScanDeps) {
+	// One start per person per environment in every vulnScanEvery: a whole-environment scan is the costly request.
+	limiter := &intervalLimiter{every: vulnScanEvery}
 	httpx.Register(r, huma.Operation{
 		OperationID: "startVulnScan", Method: http.MethodPost, Path: "/api/env/{envId}/vulns/scan",
 		Summary: "Scan an image, a stack or the whole environment now",
 		Description: "Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. " +
-			"The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all. " +
-			"Needs vulns.scan (Operator) on the environment.",
+			"The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all; none, or more than one, is 422 " + problemInvalidScope + ". " +
+			"With force every image is scanned in full; without it an image whose stored result is current is left alone, and one that only needs a newer vulnerability DB is re-evaluated. " +
+			"Scanning that is off for the environment is 409 " + problemScanningOff + "; a scope that matches no image the environment holds is 422 " + problemNothingToScan + ". " +
+			"One start per person per environment every 10 seconds: another is 429 " + problemTooManyRequests + " and starts nothing; a person who already has the most scan jobs running is 429 " + problemTooManyScans + ". " +
+			"Writes one vuln.scan_started audit row. Needs vulns.scan (Operator) on the environment.",
 		Tags: []string{"images"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermVulnsScan, Scope: rbac.ScopeEnvironment},
 		func(ctx context.Context, in *StartVulnScanInput) (*StartVulnScanOutput, error) {
-			return startVulnScan(ctx, d, in)
+			return startVulnScan(ctx, d, limiter, in)
 		})
 	httpx.Register(r, huma.Operation{
 		OperationID: "getVulnScanJob", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/scan/jobs/{jobId}",
@@ -159,7 +176,7 @@ func registerVulnScanJobs(r *httpx.Router, d VulnScanDeps) {
 		})
 }
 
-func startVulnScan(ctx context.Context, d VulnScanDeps, in *StartVulnScanInput) (*StartVulnScanOutput, error) {
+func startVulnScan(ctx context.Context, d VulnScanDeps, limiter *intervalLimiter, in *StartVulnScanInput) (*StartVulnScanOutput, error) {
 	p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
 	if p == nil {
 		return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -168,6 +185,14 @@ func startVulnScan(ctx context.Context, d VulnScanDeps, in *StartVulnScanInput) 
 		return nil, vulnImagesUnavailable()
 	}
 	b := in.Body
+	// A body that names no scope, or two, is refused before the limiter, so it does not use the person's slot.
+	if !vulnScanOneScope(b) {
+		return nil, httpx.Problem(http.StatusUnprocessableEntity, problemInvalidScope,
+			"Name exactly one thing to scan: an image (with an optional platform), a stack, or all images of the environment.")
+	}
+	if !limiter.allow(string(p.Type)+":"+p.ID+"/"+env.ID, d.now()) {
+		return nil, httpx.Problem(http.StatusTooManyRequests, problemTooManyRequests, vulnScanTooSoonDetail)
+	}
 	// The audit row keeps the request's values (the caller's address) but not its cancellation: a browser that closes must
 	// not leave a started scan without its record.
 	job, err := d.OnDemand.Start(context.WithoutCancel(ctx), vulnscan.StartRequest{
@@ -175,9 +200,40 @@ func startVulnScan(ctx context.Context, d VulnScanDeps, in *StartVulnScanInput) 
 		Owner: pullOwner(p), Actor: p.AuditActor(), IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent,
 	})
 	if err != nil {
+		if problem := vulnScanStartProblem(err); problem != nil {
+			return nil, problem
+		}
 		return nil, vulnScanFailure(d, "start a scan", err)
 	}
 	return &StartVulnScanOutput{CacheControl: "no-store", Body: VulnScanStartedBody{JobID: job.ID, Items: len(job.Items)}}, nil
+}
+
+// vulnScanOneScope reports whether the body names exactly one scope, and a platform only with an image.
+func vulnScanOneScope(b VulnScanStartBody) bool {
+	n := 0
+	for _, set := range []bool{b.Image != "", b.Stack != "", b.All} {
+		if set {
+			n++
+		}
+	}
+	return n == 1 && (b.Platform == "" || b.Image != "")
+}
+
+// vulnScanStartProblem maps a refusal of the start to its problem, and answers nil for any other error.
+func vulnScanStartProblem(err error) error {
+	switch {
+	case errors.Is(err, vulnscan.ErrScanningOff):
+		return httpx.Problem(http.StatusConflict, problemScanningOff,
+			"Scanning is off for this environment. Turn it on in the environment's scan settings to scan its images.")
+	case errors.Is(err, vulnscan.ErrNothingToScan):
+		return httpx.Problem(http.StatusUnprocessableEntity, problemNothingToScan, "This environment holds no image that matches what you asked to scan.")
+	case errors.Is(err, vulnscan.ErrBadScope):
+		return httpx.Problem(http.StatusUnprocessableEntity, problemInvalidScope,
+			"That is not something to scan. Name an image ID or reference (with an optional platform), a stack, or all images of the environment.")
+	case errors.Is(err, jobs.ErrTooMany):
+		return httpx.Problem(http.StatusTooManyRequests, problemTooManyScans, "You already have the most scans running at once. Wait for one to finish.")
+	}
+	return nil
 }
 
 func getVulnScanJob(_ context.Context, d VulnScanDeps, in *VulnScanJobPathInput) (*VulnScanJobOutput, error) {
