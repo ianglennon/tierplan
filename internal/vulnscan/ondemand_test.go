@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -565,6 +567,162 @@ func TestOnDemandCancel(t *testing.T) {
 	}
 	if n := len(f.hub.requests()); n != 1 {
 		t.Errorf("%d scans, want only the running one", n)
+	}
+}
+
+// items resolves what env holds into job items and the specs of a job that has them, as Start does.
+func (f *odFix) items(env string) ([]*odItem, []jobs.ItemSpec) {
+	f.t.Helper()
+	groups, err := f.od.resolve(testsupport.Context(f.t), env, func(Holder) bool { return true })
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	items := make([]*odItem, len(groups))
+	specs := make([]jobs.ItemSpec, len(groups))
+	for i, g := range groups {
+		items[i] = newODItem(strconv.Itoa(i+1), g)
+		specs[i] = jobs.ItemSpec{ID: items[i].id, Label: g.name, Kind: "image"}
+	}
+	return items, specs
+}
+
+// cancelWaiting takes the waiter off an item that waits, and only off that one: not off a running item, whose scan
+// finishes (D-20), and not off one that ended, whose outcome is on its way. The look at the item and the removal are
+// one step in the queue; the old look at Live and then Remove reported an item that had ended as cancelled.
+func TestOnDemandCancelWaiting(t *testing.T) {
+	f := newODFix(t, "env-a")
+	f.svc.SetCaps(Caps{Env: 1, Global: 4, RematchGlobal: 2})
+	kA, kB := storeKey(1), storeKey(2)
+	f.addClassic("env-a", "agent-a", kA)
+	f.name("env-a", "agent-a", []string{"a:1"}, nil)
+	f.addClassic("env-a", "agent-b", kB)
+	f.name("env-a", "agent-b", []string{"b:1"}, nil)
+	release := f.hub.holdAgent("agent-a")
+
+	items, _ := f.items("env-a")
+	if len(items) != 2 {
+		t.Fatalf("%d items, want 2", len(items))
+	}
+	a, b := items[0], items[1]
+	for _, it := range items {
+		it.env, it.scope = "env-a", ScopeShared
+		f.od.submit(it, f.od.scanRequest(it))
+	}
+	if c := testsupport.Await(t, "the first scan to start", f.hub.started); c.Agent != "agent-a" {
+		t.Fatalf("the first scan ran on %s, want agent-a", c.Agent)
+	}
+
+	if f.od.cancelWaiting(a) {
+		t.Error("cancelWaiting took the waiter off a running item")
+	}
+	if !f.od.cancelWaiting(b) {
+		t.Error("cancelWaiting did not take the waiter off the waiting item")
+	}
+	if f.od.cancelWaiting(b) {
+		t.Error("cancelWaiting took a waiter off twice")
+	}
+	if f.svc.queue.Has(b.qid) {
+		t.Error("the waiting item is still queued with nobody waiting for it")
+	}
+	live := f.svc.Live("env-a")
+	if len(live) != 1 || live[0].State != ViewScanning || live[0].Target.Key == nil || *live[0].Target.Key != kA {
+		t.Fatalf("queue after the cancel = %+v, want only the running scan of %v", live, kA)
+	}
+
+	close(release)
+	if o := testsupport.Await(t, "the running scan's outcome", a.outcome); o.State != StateScanned {
+		t.Errorf("outcome of the running scan = %+v, want it scanned: its waiter was left alone", o)
+	}
+	if f.od.cancelWaiting(a) {
+		t.Error("cancelWaiting returned true for an item whose scan ended and was reported")
+	}
+	if n := len(f.hub.requests()); n != 1 {
+		t.Errorf("%d scans, want only the running one", n)
+	}
+}
+
+// A cancel that reaches a driver after its scan ended, so that the job's cancel and the scan's outcome are both ready,
+// still ends the item done: a scan that ran is stored, and the item says so whichever the driver looks at first.
+func TestOnDemandDriveEndedItemWinsOverCancel(t *testing.T) {
+	f := newODFix(t, "env-a")
+	const n = 16
+	items := make([]*odItem, n)
+	specs := make([]jobs.ItemSpec, n)
+	for i := range items {
+		id := strconv.Itoa(i + 1)
+		items[i] = newODItem(id, nil)
+		items[i].env = "env-a"
+		specs[i] = jobs.ItemSpec{ID: id, Label: "image " + id, Kind: "image"}
+	}
+	job, err := f.jh.Start(jobs.Spec{Kind: JobKind, EnvID: "env-a", Owner: "user:u1", Items: specs}, func(ctx context.Context, r *jobs.Reporter) {
+		if err := f.jh.Cancel(r.JobID()); err != nil {
+			t.Errorf("Cancel: %v", err)
+		}
+		var wg sync.WaitGroup
+		for _, it := range items {
+			// The scan ended before the driver looked: nothing is queued, and the outcome is on the channel.
+			it.outcome <- Outcome{State: StateScanned}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				f.od.drive(ctx, r, it)
+			}()
+		}
+		wg.Wait()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := f.wait(job.ID)
+	for _, it := range got.Items {
+		if it.State != jobs.ItemDone {
+			t.Errorf("item %s = %s (%s), want done: its scan ended before the cancel was seen", it.ID, it.State, it.Code)
+		}
+	}
+	if got.State != jobs.JobDone {
+		t.Errorf("job = %s, want done", got.State)
+	}
+}
+
+// A job cancelled before every item was queued ends the items it did not queue at once. It must not leave them
+// waiting until the scans that are already running have finished, which may be minutes.
+func TestOnDemandRunEndsItemsItDidNotQueue(t *testing.T) {
+	f := newODFix(t, "env-a")
+	f.addClassic("env-a", "agent-a", storeKey(1))
+	f.name("env-a", "agent-a", []string{"a:1"}, nil)
+	f.addClassic("env-a", "agent-b", storeKey(2))
+	f.name("env-a", "agent-b", []string{"b:1"}, nil)
+	items, specs := f.items("env-a")
+
+	// The job can end inside run, once its items have, so what run left is handed over on a channel.
+	returned := make(chan []jobs.Item, 1)
+	job, err := f.jh.Start(jobs.Spec{Kind: JobKind, EnvID: "env-a", Owner: "user:u1", Items: specs}, func(ctx context.Context, r *jobs.Reporter) {
+		if err := f.jh.Cancel(r.JobID()); err != nil {
+			t.Errorf("Cancel: %v", err)
+		}
+		f.od.run(ctx, r, StartRequest{EnvID: "env-a"}, ScopeShared, items)
+		// Read before the hub settles the job: what run itself left unfinished would still be waiting.
+		j, _ := f.jh.Get(r.JobID())
+		returned <- j.Items
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	atReturn := testsupport.Await(t, "run to return", returned)
+	got := f.wait(job.ID)
+	if len(atReturn) != 2 {
+		t.Fatalf("items when run returned = %+v, want both", atReturn)
+	}
+	for _, it := range atReturn {
+		if it.State != jobs.ItemCancelled || it.Code != jobs.CodeCancelled {
+			t.Errorf("item %s when run returned = %s (%s), want cancelled", it.ID, it.State, it.Code)
+		}
+	}
+	if got.State != jobs.JobCancelled {
+		t.Errorf("job = %s, want cancelled", got.State)
+	}
+	if n := len(f.hub.requests()); n != 0 {
+		t.Errorf("%d scans, want none: the job was cancelled before anything was queued", n)
 	}
 }
 

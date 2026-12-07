@@ -643,6 +643,105 @@ func TestQueueCancel(t *testing.T) {
 	})
 }
 
+// RemoveWaiting takes a waiter off only an item that is waiting. False says the waiter was left alone or was not
+// there, so a caller that reports the waiter's item cancelled on true never reports one whose scan ran.
+func TestQueueRemoveWaiting(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a waiting item", func(t *testing.T) {
+		t.Parallel()
+		q := NewQueue(bigCaps())
+		id := add(t, q, 1, addOpt{env: "e", waiter: 1})
+		add(t, q, 1, addOpt{env: "e", waiter: 2})
+		if !q.RemoveWaiting(id, 1) {
+			t.Error("RemoveWaiting did not take a waiter off a waiting item")
+		}
+		if q.RemoveWaiting(id, 1) {
+			t.Error("RemoveWaiting of a waiter that is gone returned true")
+		}
+		if !q.Has(id) {
+			t.Error("the item was dropped while it still had a waiter")
+		}
+		if !q.RemoveWaiting(id, 2) {
+			t.Error("RemoveWaiting did not take the last waiter off")
+		}
+		if q.Has(id) || q.Len() != 0 {
+			t.Errorf("Len = %d, Has = %v; want the item nobody waits for dropped", q.Len(), q.Has(id))
+		}
+	})
+
+	t.Run("a running item keeps its waiter", func(t *testing.T) {
+		t.Parallel()
+		q := NewQueue(bigCaps())
+		id := add(t, q, 1, addOpt{env: "e", waiter: 1})
+		q.Next(plan(map[ItemID]Assignment{id: {AgentID: "A", EnvID: "e"}}))
+		if q.RemoveWaiting(id, 1) {
+			t.Error("RemoveWaiting took a waiter off a running item")
+		}
+		if ws, ok := q.Done(id); !ok || len(ws) != 1 || ws[0].ID != 1 {
+			t.Errorf("Done = %+v, %v; want the waiter still on the item to be told", ws, ok)
+		}
+	})
+
+	t.Run("an item that ended", func(t *testing.T) {
+		t.Parallel()
+		q := NewQueue(bigCaps())
+		id := add(t, q, 1, addOpt{env: "e", waiter: 1})
+		q.Next(plan(map[ItemID]Assignment{id: {AgentID: "A", EnvID: "e"}}))
+		if _, ok := q.Done(id); !ok {
+			t.Fatal("Done did not end the running item")
+		}
+		if q.RemoveWaiting(id, 1) {
+			t.Error("RemoveWaiting returned true for an item that already ended, whose waiter was told its outcome")
+		}
+	})
+
+	t.Run("a waiter the item does not hold", func(t *testing.T) {
+		t.Parallel()
+		q := NewQueue(bigCaps())
+		id := add(t, q, 1, addOpt{env: "e", waiter: 1})
+		if q.RemoveWaiting(id, 9) || q.RemoveWaiting(id, 0) {
+			t.Error("RemoveWaiting returned true for a waiter that is not on the item")
+		}
+		if !q.Has(id) {
+			t.Error("the item lost a waiter that was not the one named")
+		}
+	})
+
+	t.Run("a follow-up of a running re-match", func(t *testing.T) {
+		t.Parallel()
+		q := NewQueue(bigCaps())
+		id := add(t, q, 1, addOpt{mode: ModeRematch, prio: PriorityRematch, env: "e1", waiter: 1})
+		q.Next(plan(map[ItemID]Assignment{id: {AgentID: "A", EnvID: "e1"}}))
+		k := keyN(t, 1)
+		if _, err := q.Add(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "e2", Priority: PriorityOnDemand, Mode: ModeScan, Force: true, Waiter: Waiter{ID: 2, EnvID: "e2"}}); err != nil {
+			t.Fatal(err)
+		}
+		if q.RemoveWaiting(id, 2) {
+			t.Error("RemoveWaiting took a waiter off an item that is running")
+		}
+		if _, ups, _ := q.Finish(id); len(ups) != 1 || ups[0].Waiter.ID != 2 {
+			t.Errorf("Finish follow-ups = %+v, want the follow-up left as it was", ups)
+		}
+	})
+
+	t.Run("a requeued item waits again", func(t *testing.T) {
+		t.Parallel()
+		q := NewQueue(bigCaps())
+		id := add(t, q, 1, addOpt{env: "e", waiter: 1})
+		q.Next(plan(map[ItemID]Assignment{id: {AgentID: "A", EnvID: "e"}}))
+		if q.RemoveWaiting(id, 1) {
+			t.Fatal("RemoveWaiting took a waiter off a running item")
+		}
+		if _, ok := q.Requeue(id, "", false); !ok {
+			t.Fatal("Requeue dropped the item")
+		}
+		if !q.RemoveWaiting(id, 1) {
+			t.Error("RemoveWaiting did not take the waiter off an item that is waiting again")
+		}
+	})
+}
+
 func TestQueueSnapshot(t *testing.T) {
 	t.Parallel()
 	q := NewQueue(bigCaps())

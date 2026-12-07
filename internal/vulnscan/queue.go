@@ -364,16 +364,41 @@ func (q *Queue) Remove(id ItemID, waiterID uint64) bool {
 		it.followUps = slices.Delete(it.followUps, j, j+1)
 		return false
 	}
+	_, dropped := q.removeWaiterLocked(it, waiterID)
+	return dropped
+}
+
+// removeWaiterLocked takes one waiter off the item's waiters. It reports whether the waiter was there, and whether
+// that left a waiting item with no waiter and so dropped it. The caller holds q.mu.
+func (q *Queue) removeWaiterLocked(it *Item, waiterID uint64) (found, dropped bool) {
 	i := slices.IndexFunc(it.waiters, func(w Waiter) bool { return w.ID == waiterID })
 	if i < 0 {
-		return false
+		return false, false
 	}
 	it.waiters = slices.Delete(it.waiters, i, i+1)
 	if it.running == nil && len(it.waiters) == 0 {
-		delete(q.items, id)
-		return true
+		delete(q.items, it.ID)
+		return true, true
 	}
-	return false
+	return true, false
+}
+
+// RemoveWaiting takes one waiter off an item, but only while the item is waiting, and reports whether it did. The
+// look at the item and the removal are one step under the queue's lock, so the item cannot start in between. It
+// takes nothing off an item that is running, whose scan finishes and whose waiters are told how it ended (D-20),
+// nor off an item the queue no longer holds, or that does not hold the waiter any more: the item ended, was dropped
+// or was cancelled for its environment, and whoever did that told the waiter. So false means the waiter is not on
+// a waiting item, and, unless the caller took it off itself, an outcome has been sent to it or will be. An item left
+// with no waiter is dropped, as Remove does.
+func (q *Queue) RemoveWaiting(id ItemID, waiterID uint64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	it, ok := q.items[id]
+	if !ok || it.running != nil {
+		return false
+	}
+	found, _ := q.removeWaiterLocked(it, waiterID)
+	return found
 }
 
 // CancelEnv removes every waiter that acts for the environment, from waiting and

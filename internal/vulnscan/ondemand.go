@@ -470,8 +470,13 @@ func (od *OnDemand) canRematch(hs []Holder) bool {
 // the job's context ends the ones still waiting.
 func (od *OnDemand) run(ctx context.Context, r *jobs.Reporter, req StartRequest, scope Scope, items []*odItem) {
 	var wg sync.WaitGroup
-	for _, it := range items {
+	for i, it := range items {
 		if ctx.Err() != nil {
+			// The job was cancelled before the rest were queued. They never will be, so they end now: left to the
+			// job's end, they would show as waiting until the scans already running had finished.
+			for _, rest := range items[i:] {
+				r.Finish(rest.id, jobs.ItemCancelled, codeCancelled, messageOf(codeCancelled), nil)
+			}
 			break
 		}
 		it.env, it.scope, it.force = req.EnvID, scope, req.Force
@@ -529,20 +534,18 @@ func (od *OnDemand) drive(ctx context.Context, r *jobs.Reporter, it *odItem) {
 				r.Finish(it.id, jobs.ItemCancelled, codeCancelled, messageOf(codeCancelled), nil)
 				return
 			}
-			// The scan is running on an agent. It finishes and its result is stored (D-20), so the item waits for it.
+			// The scan is running on an agent, or has just ended. It finishes and its result is stored (D-20), so the
+			// item waits for its outcome, which may be on the channel already.
 		}
 	}
 }
 
-// cancelWaiting takes the item's waiter off the queue unless the item is running, and reports whether it did.
+// cancelWaiting takes the item's waiter off the queue while the item is still waiting there, and reports whether it
+// did. False means the item is running or has ended, not that it is cancelled: its outcome is on the way, or on the
+// channel already, and the item waits for it (D-20). The queue does the look and the removal in one step; an item that
+// is not shown as scanning may be one that ended a moment ago, or one that starts a moment from now.
 func (od *OnDemand) cancelWaiting(it *odItem) bool {
-	for _, v := range od.Service.Live(it.env) {
-		if v.State == ViewScanning && v.Scope == it.qid.Scope && v.Target.Content() == it.qid.Content {
-			return false
-		}
-	}
-	od.Service.Cancel(it.qid, it.waiterID)
-	return true
+	return od.Service.CancelWaiting(it.qid, it.waiterID)
 }
 
 // progress puts an agent's progress frame on the item. Only the states the protocol names are shown, and a

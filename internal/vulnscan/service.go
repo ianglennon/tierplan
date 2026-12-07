@@ -245,6 +245,14 @@ func (s *Service) Cancel(id ItemID, waiterID uint64) bool {
 	return s.queue.Remove(id, waiterID)
 }
 
+// CancelWaiting takes one waiter off an item only while the item is waiting in the queue, and reports whether it
+// did. When it is false the item is running or has ended, and the waiter is told its outcome: the scan of a running
+// item finishes and its result is stored whatever happens to its waiters (D-20). The check and the removal are one
+// step, which is what a caller that then reports the waiter's item as cancelled needs.
+func (s *Service) CancelWaiting(id ItemID, waiterID uint64) bool {
+	return s.queue.RemoveWaiting(id, waiterID)
+}
+
 // CancelEnv takes every waiter of the environment off the items, ends them cancelled and returns how many
 // there were. A scan that is running finishes and is stored (D-20, D-24).
 func (s *Service) CancelEnv(envID string) int {
