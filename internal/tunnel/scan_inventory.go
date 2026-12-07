@@ -12,6 +12,8 @@ import (
 	"io"
 	"time"
 
+	"github.com/hashicorp/yamux"
+
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -30,6 +32,11 @@ const maxInventoryFrameBytes = (scanwire.MaxInventoryChunkFromAgent+2)/3*4 + 1<<
 type ScanCall struct {
 	// Request is the scan to run.
 	Request scanwire.ScanRequest
+	// Inventory is the gzip inventory a rematch sends: 1 to scanwire.MaxInventoryBytes
+	// bytes, which RunScan cuts into chunks of at most
+	// scanwire.MaxInventoryChunkToAgent after the request. It is empty for an
+	// ordinary scan and required for a rematch.
+	Inventory []byte
 	// Progress, when not nil, is called for each valid progress frame.
 	Progress func(scanwire.ScanProgress)
 }
@@ -52,9 +59,10 @@ type ScanOutcome struct {
 }
 
 // RunScan is Scan that also returns the inventory the agent sends after its result
-// (D-08). It asks only an agent that reported scan facts in its handshake. The
-// outcome's Result is set whenever the error is nil, whatever became of the
-// inventory.
+// (D-08) and sends a rematch inventory after its request (D-08a). It asks only an
+// agent that reported scan facts in its handshake. The outcome's Result is set
+// whenever the error is nil, whatever became of the inventory. An invalid call is
+// ErrInvalidScanRequest and nothing is sent.
 func (s *Session) RunScan(ctx context.Context, call ScanCall) (ScanOutcome, error) {
 	var zero ScanOutcome
 	if s == nil {
@@ -67,6 +75,14 @@ func (s *Session) RunScan(ctx context.Context, call ScanCall) (ScanOutcome, erro
 	if err := validateScanRequest(req); err != nil {
 		return zero, err
 	}
+	switch n := len(call.Inventory); {
+	case req.Mode == scanwire.ModeRematch && (n < 1 || n > scanwire.MaxInventoryBytes):
+		return zero, fmt.Errorf("%w: a rematch inventory must be 1 to %d bytes, not %d", ErrInvalidScanRequest, scanwire.MaxInventoryBytes, n)
+	case req.Mode != scanwire.ModeRematch && n > 0:
+		return zero, fmt.Errorf("%w: only a rematch sends an inventory", ErrInvalidScanRequest)
+	}
+	// The size announced is the one sent, whatever the caller put in the request.
+	req.InventorySize = int64(len(call.Inventory))
 	req.T = scanwire.TypeScanRequest
 	req.V = scanwire.ProtoVersion
 	if err := ctx.Err(); err != nil {
@@ -91,6 +107,9 @@ func (s *Session) RunScan(ctx context.Context, call ScanCall) (ScanOutcome, erro
 	}
 	if err := scanwire.WriteFrame(st, req); err != nil {
 		return zero, StreamTransport{s: s}.wrap(err)
+	}
+	if err := s.writeInventory(ctx, st, req.JobID, call.Inventory); err != nil {
+		return zero, err
 	}
 	lr := io.LimitReader(st, MaxScanStreamBytes)
 	for {
@@ -165,6 +184,40 @@ func (s *Session) RunScan(ctx context.Context, call ScanCall) (ScanOutcome, erro
 	}
 }
 
+// writeInventory sends inv, the gzip bytes of a rematch, as ScanInventoryChunk
+// frames of at most scanwire.MaxInventoryChunkToAgent raw bytes, Seq from 0, then one
+// ScanInventoryEnd with the total size and SHA-256 (D-08a). Each frame is written
+// under a fresh deadline of the idle gap, so an agent that stops reading cannot hold
+// the write, and the context is looked at after the deadline is set, as the
+// request write does. It sends nothing for an empty inv.
+func (s *Session) writeInventory(ctx context.Context, st *yamux.Stream, jobID string, inv []byte) error {
+	if len(inv) == 0 {
+		return nil
+	}
+	send := func(frame any) error {
+		_ = st.SetWriteDeadline(time.Now().Add(s.scanGap()))
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := scanwire.WriteFrame(st, frame); err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			return StreamTransport{s: s}.wrap(err)
+		}
+		return nil
+	}
+	for seq, off := 0, 0; off < len(inv); seq++ {
+		n := min(scanwire.MaxInventoryChunkToAgent, len(inv)-off)
+		if err := send(scanwire.ScanInventoryChunk{T: scanwire.TypeScanInventoryChunk, JobID: jobID, Seq: seq, Data: inv[off : off+n]}); err != nil {
+			return err
+		}
+		off += n
+	}
+	sum := sha256.Sum256(inv)
+	return send(scanwire.ScanInventoryEnd{T: scanwire.TypeScanInventoryEnd, JobID: jobID, Size: int64(len(inv)), SHA256: hex.EncodeToString(sum[:])})
+}
+
 // readInventory reads the chunk frames and the end frame an agent sends after a
 // result that announced size gzip bytes (D-08, D-07), from lr, under the idle gap of
 // the session for each frame. It returns the bytes and their SHA-256 only when every
@@ -174,7 +227,7 @@ func (s *Session) RunScan(ctx context.Context, call ScanCall) (ScanOutcome, erro
 // bytes read and size. Nothing is decompressed. Any other frame is a violation, and
 // so is a read that fails: the error wraps ErrInventory, or is the context's error
 // when it was cancelled.
-func (s *Session) readInventory(ctx context.Context, st interface{ SetReadDeadline(time.Time) error }, lr io.Reader, jobID string, size int64) ([]byte, string, error) {
+func (s *Session) readInventory(ctx context.Context, st *yamux.Stream, lr io.Reader, jobID string, size int64) ([]byte, string, error) {
 	bad := func(format string, a ...any) error {
 		return fmt.Errorf("agent %s: %w: %s", s.AgentID, ErrInventory, fmt.Sprintf(format, a...))
 	}

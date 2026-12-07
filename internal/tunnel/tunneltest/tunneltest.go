@@ -438,6 +438,9 @@ type Conn struct {
 	// ScanStreams counts the streams among them that began with
 	// wire.StreamKindScan.
 	ScanStreams atomic.Int32
+	// ScanInventoryChunks counts the inventory chunks AnswerScanWith has received
+	// from the hub on rematch requests.
+	ScanInventoryChunks atomic.Int32
 	// DBStreams counts the streams among them that began with wire.StreamKindDB, and
 	// DBChunks and DBBytes the chunks and payload bytes AnswerDB received on them.
 	DBStreams atomic.Int32
@@ -889,7 +892,7 @@ func (c *Conn) serveScanBody(t testing.TB, st net.Conn, p ScanPeer) {
 		var inv []byte
 		if req.Mode == scanwire.ModeRematch && req.InventorySize > 0 {
 			var ok bool
-			if inv, ok = readRematchInventory(t, st, req); !ok {
+			if inv, ok = c.readRematchInventory(t, st, req); !ok {
 				return
 			}
 		}
@@ -931,7 +934,7 @@ func (c *Conn) serveScanBody(t testing.TB, st net.Conn, p ScanPeer) {
 // request, each frame under scanwire.MaxRequestFrameBytes as a real agent reads
 // them, and reports a break of the order, a size or the SHA-256 with t.Errorf. ok is
 // false when the inventory did not arrive whole.
-func readRematchInventory(t testing.TB, st net.Conn, req scanwire.ScanRequest) (inv []byte, ok bool) {
+func (c *Conn) readRematchInventory(t testing.TB, st net.Conn, req scanwire.ScanRequest) (inv []byte, ok bool) {
 	for next := 0; ; {
 		body, err := scanwire.ReadFrame(st, scanwire.MaxRequestFrameBytes)
 		if err != nil {
@@ -964,6 +967,7 @@ func readRematchInventory(t testing.TB, st net.Conn, req scanwire.ScanRequest) (
 				return nil, false
 			}
 			inv = append(inv, ck.Data...)
+			c.ScanInventoryChunks.Add(1)
 		case scanwire.TypeScanInventoryEnd:
 			var end scanwire.ScanInventoryEnd
 			if err := json.Unmarshal(body, &end); err != nil {

@@ -46,8 +46,11 @@ const (
 	// maxScanOffBytes is the most the server reads from a ScanOff stream.
 	maxScanOffBytes = 1 << 20
 	// MaxScanStreamBytes is the most the server reads from one scan stream in all:
-	// one result frame at its cap and a megabyte of progress frames around it.
-	MaxScanStreamBytes = scanwire.MaxResultFrameBytes + 1<<20
+	// one result frame at its cap and a megabyte of progress frames around it, plus
+	// (D-08a) the inventory the agent may send after the result: MaxInventoryBytes of
+	// gzip as base64, which is 4/3 larger, and a megabyte for the framing of its
+	// chunks and end frame.
+	MaxScanStreamBytes = scanwire.MaxResultFrameBytes + 1<<20 + (scanwire.MaxInventoryBytes+2)/3*4 + 1<<20
 )
 
 // Scan asks the agent to scan one image its host holds: one stream of kind
@@ -236,6 +239,10 @@ func validProgressState(s string) bool {
 }
 
 // validateScanRequest is the server's own check of a request, before it is sent.
+// An ordinary scan (Mode empty) names an image; a rematch (Mode scanwire.ModeRematch)
+// names none and carries the config digest its report must have and the platform
+// of the inventory (D-08a). The inventory's own length is checked by RunScan, which
+// sets InventorySize from it.
 func validateScanRequest(req scanwire.ScanRequest) error {
 	if n := len(req.JobID); n < 1 || n > scanwire.MaxJobIDLen {
 		return fmt.Errorf("%w: the job ID must be 1 to %d characters", ErrInvalidScanRequest, scanwire.MaxJobIDLen)
@@ -246,8 +253,26 @@ func validateScanRequest(req scanwire.ScanRequest) error {
 			return fmt.Errorf("%w: the job ID may hold only letters, digits, '.', '_' and '-'", ErrInvalidScanRequest)
 		}
 	}
-	if req.Image == "" || len(req.Image) > wire.MaxImageLen {
-		return fmt.Errorf("%w: the image must be 1 to %d bytes", ErrInvalidScanRequest, wire.MaxImageLen)
+	switch req.Mode {
+	case "":
+		if req.Image == "" || len(req.Image) > wire.MaxImageLen {
+			return fmt.Errorf("%w: the image must be 1 to %d bytes", ErrInvalidScanRequest, wire.MaxImageLen)
+		}
+		if req.ConfigDigest != "" {
+			return fmt.Errorf("%w: only a rematch names a config digest", ErrInvalidScanRequest)
+		}
+	case scanwire.ModeRematch:
+		if req.Image != "" {
+			return fmt.Errorf("%w: a rematch names no image", ErrInvalidScanRequest)
+		}
+		if !validConfigDigest(req.ConfigDigest) {
+			return fmt.Errorf("%w: a rematch needs a config digest of the form sha256:<64 lower-case hex>", ErrInvalidScanRequest)
+		}
+		if req.Platform == "" {
+			return fmt.Errorf("%w: a rematch needs a platform", ErrInvalidScanRequest)
+		}
+	default:
+		return fmt.Errorf("%w: the mode %q is not one the server knows", ErrInvalidScanRequest, cleanText(req.Mode, maxErrCodeEcho, false))
 	}
 	if len(req.Platform) > scanwire.MaxPlatformLen {
 		return fmt.Errorf("%w: the platform is longer than %d bytes", ErrInvalidScanRequest, scanwire.MaxPlatformLen)
@@ -259,6 +284,20 @@ func validateScanRequest(req scanwire.ScanRequest) error {
 		return fmt.Errorf("%w: a limit is negative", ErrInvalidScanRequest)
 	}
 	return nil
+}
+
+// validConfigDigest reports whether s is "sha256:" and 64 lower-case hex digits.
+func validConfigDigest(s string) bool {
+	hexPart, ok := strings.CutPrefix(s, "sha256:")
+	if !ok || len(hexPart) != 64 {
+		return false
+	}
+	for _, r := range hexPart {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Caps on the strings of a result. They match what the agent's normaliser cuts to,
