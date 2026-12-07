@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,8 +31,11 @@ type periodicFix struct {
 	p     *Periodic
 	clk   *testClock
 	ended chan []string
-	envs  []string
-	busy  func(string) bool
+	// started is told, from inside the round, of each pass the scheduler starts: once a round is settled, an
+	// empty channel means no pass was started in it.
+	started chan string
+	envs    []string
+	busy    func(string) bool
 	// armed is true when settle has taken the token of the timer the scheduler is waiting on.
 	armed bool
 }
@@ -40,13 +44,16 @@ type periodicFix struct {
 // for none of them yet.
 func newPeriodicFix(t *testing.T, envs ...string) *periodicFix {
 	t.Helper()
-	f := &periodicFix{rig: newRig(t, envs...), clk: newTestClock(periodicStart), ended: make(chan []string, 64), envs: envs}
+	f := &periodicFix{
+		rig: newRig(t, envs...), clk: newTestClock(periodicStart), ended: make(chan []string, 64), started: make(chan string, 64), envs: envs,
+	}
 	f.p = &Periodic{
 		Service: f.svc, Store: f.store, Policy: f.cache, Holders: f.holders,
 		Envs:  func(context.Context) ([]string, error) { return f.envs, nil },
 		Clock: f.clk, Loc: time.UTC,
-		Busy:  func(env string) bool { return f.busy != nil && f.busy(env) },
-		Ended: func(ids []string) { f.ended <- ids },
+		Busy:    func(env string) bool { return f.busy != nil && f.busy(env) },
+		Ended:   func(ids []string) { f.ended <- ids },
+		Started: func(id string) { f.started <- id },
 	}
 	return f
 }
@@ -121,6 +128,15 @@ func (f *periodicFix) advanceTo(at time.Time) {
 	f.advance(at.Sub(f.clk.Now()))
 }
 
+// noPass fails the test if the scheduler started a pass in the round it has just finished or any before it.
+func (f *periodicFix) noPass(what string) {
+	f.t.Helper()
+	f.settle()
+	if n := len(f.started); n != 0 {
+		f.t.Fatalf("%d passes started %s, want none", n, what)
+	}
+}
+
 // awaitEnded waits for the end of one pass and returns the environments it covered.
 func (f *periodicFix) awaitEnded() []string {
 	f.t.Helper()
@@ -149,9 +165,7 @@ func TestPeriodicDailySlot(t *testing.T) {
 	if at.Before(slotStart) || !at.Before(slotStart.Add(schedule.MaxJitter)) {
 		t.Fatalf("next pass at %v, want from 03:30 up to the jitter %v later", at, schedule.MaxJitter)
 	}
-	if n := len(f.hub.requests()); n != 0 {
-		t.Fatalf("%d scans before the slot, want 0", n)
-	}
+	f.noPass("before the slot")
 
 	// The slot and the environment's jitter: the pass submits the used image only.
 	f.advanceTo(at)
@@ -412,10 +426,7 @@ func TestPeriodicFirstPass(t *testing.T) {
 	t.Run("restart_with_results_waits_for_the_slot", func(t *testing.T) {
 		f, _ := setup(t, results)
 		f.advance(5 * time.Minute)
-		f.settle()
-		if n := len(f.hub.requests()) + len(f.ended); n != 0 {
-			t.Fatalf("a pass started before the slot with results present (%d events)", n)
-		}
+		f.noPass("before the slot with results present")
 		f.runPass("env-a")
 		if n := len(f.hub.requests()); n != 1 {
 			t.Fatalf("the hub saw %d scans at the slot, want 1", n)
@@ -471,14 +482,21 @@ func TestPeriodicMaxTwo(t *testing.T) {
 		t.Fatalf("passes started for %v, want the two earliest slots %v", started, want)
 	}
 	f.settle()
-	if n := len(f.hub.requests()); n != 2 {
-		t.Fatalf("%d scans while two passes run, want 2", n)
+	if n := len(f.started); n != 2 {
+		t.Fatalf("%d passes started in the tick, want 2", n)
+	}
+	for range 2 {
+		<-f.started
 	}
 
 	// The third waits until one ends.
 	close(holds[agents[order[0].env]])
 	f.awaitEnded()
 	f.advance(DefaultPeriodicTick)
+	f.settle()
+	if n := len(f.started); n != 1 {
+		t.Fatalf("%d passes started once one had ended, want the third", n)
+	}
 	if third := testsupport.Await(t, "the third scan to start", f.hub.started).Agent; third != agents[order[2].env] {
 		t.Fatalf("the third pass scanned on %q, want %q", third, agents[order[2].env])
 	}
@@ -543,5 +561,47 @@ func TestPeriodicJoinsOnDemand(t *testing.T) {
 	f.awaitEnded()
 	if calls := f.hub.requests(); len(calls) != 1 || calls[0].Call.Request.Image != h.InspectID {
 		t.Errorf("the hub saw %+v, want the one scan both waited for", calls)
+	}
+}
+
+// A pass does not start while a janitor run or an update check of the environment is going on. It starts after
+// that ends plus the environment's own jitter, not at once (D-18).
+func TestPeriodicWaitsForBusy(t *testing.T) {
+	f := newPeriodicFix(t, "env-a")
+	h := f.addUsed("env-a", "agent-a", storeKey(1))
+	f.scanOn("env-a")
+	// A result of the environment's own: it is not a first run, so its pass waits for its slot.
+	f.seedResult(storeKey(9), nil)
+	var busy atomic.Bool
+	f.busy = func(string) bool { return busy.Load() }
+	f.run()
+	f.settle()
+
+	// The slot comes while the environment's janitor is running: the pass is held, tick after tick.
+	at, _ := f.p.Next("env-a")
+	busy.Store(true)
+	f.advanceTo(at)
+	f.noPass("while the environment was busy")
+	f.advance(10 * time.Minute)
+	f.noPass("while the environment was still busy")
+
+	// The run ends: the pass is due, but its own jitter comes first.
+	busy.Store(false)
+	f.advance(DefaultPeriodicTick)
+	f.noPass("the moment the environment stopped being busy")
+	sched, err := schedule.ParseSchedule(DefaultSchedule, MinInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jitter := schedule.Jitter("env-a", sched, f.clk.Now())
+	if jitter <= 2*DefaultPeriodicTick {
+		t.Fatalf("the jitter of env-a is %v: pick an environment ID whose jitter is longer than two ticks", jitter)
+	}
+	f.advance(jitter - time.Second)
+	f.noPass("before the jitter was over")
+	f.advance(time.Second + DefaultPeriodicTick)
+	f.awaitEnded()
+	if calls := f.hub.requests(); len(calls) != 1 || calls[0].Call.Request.Image != h.InspectID {
+		t.Fatalf("the hub saw %+v, want one scan of %q", calls, h.InspectID)
 	}
 }
