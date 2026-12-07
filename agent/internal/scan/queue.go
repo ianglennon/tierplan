@@ -48,6 +48,8 @@ type entry struct {
 	stopped chan struct{}
 	done    chan struct{}
 	result  scanwire.ScanResult
+	// invIn is a rematch's input: the gzip inventory the server sent. Nil for a scan.
+	invIn []byte
 	// inventory is the gzip inventory that goes to the server behind a report;
 	// written once before done closes, like result. Nil when there is none.
 	inventory []byte

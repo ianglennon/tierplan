@@ -102,14 +102,20 @@ func (s *Service) admit(ctx context.Context, req scanwire.ScanRequest) (*listene
 		}
 		return nil, nil, 0, &res
 	}
-	host, err := s.limits(cctx)
+	return s.enqueue(cctx, req, nil, func(eff Effective) string { return joinKey(img.ID, req.Platform, eff) })
+}
+
+// enqueue derives a request's limits and queues it, for admit and admitRematch. It
+// returns what they do. inventory is a rematch's input, kept on its entry.
+func (s *Service) enqueue(ctx context.Context, req scanwire.ScanRequest, inventory []byte, keyOf func(Effective) string) (*listener, *entry, int, *scanwire.ScanResult) {
+	host, err := s.limits(ctx)
 	s.noteHost(err)
 	if err != nil {
 		res := resultOf(err)
 		return nil, nil, 0, &res
 	}
 	eff := ForRequest(host, req.Limits, req.BudgetSeconds)
-	key := joinKey(img.ID, req.Platform, eff)
+	key := keyOf(eff)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -124,6 +130,9 @@ func (s *Service) admit(ctx context.Context, req scanwire.ScanRequest) (*listene
 	if code != "" {
 		res := failure(code, "the agent already holds as many waiting scans as it takes")
 		return nil, nil, 0, &res
+	}
+	if e.invIn == nil {
+		e.invIn = inventory
 	}
 	pos := s.q.position(e)
 	s.pushLocked(l, scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: l.jobID, State: scanwire.StateQueued, QueuePosition: pos})
@@ -371,14 +380,20 @@ func (s *Service) dispatchOne() bool {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		res := s.runJob(e.ctx, id, api, job{
+		j := job{
 			req:        e.req,
 			eff:        e.eff,
 			progress:   func(p scanwire.ScanProgress) { s.report(e, p) },
 			beforeKill: func() { s.containerKilled(e) },
 			afterKill:  s.killDone,
 			stopped:    e.stopped,
-		})
+		}
+		var res jobResult
+		if e.req.Mode == scanwire.ModeRematch {
+			res = s.runRematch(e.ctx, id, j, e.invIn)
+		} else {
+			res = s.runJob(e.ctx, id, api, j)
+		}
 		s.noteTrailer(res.Trailer)
 		if res.ContainerKilled {
 			s.log.Warn("the scanner container was killed at a job's deadline; the other jobs in it ended as stopped")

@@ -110,3 +110,15 @@ const s = "c.ImageSave()"
 		t.Errorf("found %d calls (%v), want 3: the method, the field's method and the function", len(got), got)
 	}
 }
+
+// TestARematchNeverCallsImageSave pins D-08 in the source: a rematch has no image,
+// so the file that serves one makes no call to ImageSave (and, with the runtime
+// check in TestRematchServe, none reaches the engine).
+func TestARematchNeverCallsImageSave(t *testing.T) {
+	if os.Getenv(expectOfflineEnv) != "" {
+		t.Skip("the agent's source tree is not in the offline test container; the guard runs in make test-go")
+	}
+	if got := imageSaveCalls(t, token.NewFileSet(), "rematch.go", nil); len(got) != 0 {
+		t.Errorf("rematch.go calls ImageSave at %v; a rematch exports no image", got)
+	}
+}

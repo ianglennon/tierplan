@@ -152,13 +152,33 @@ func validateRequest(req scanwire.ScanRequest) string {
 	if n := len(req.JobID); n < 1 || n > scanwire.MaxJobIDLen || !jobIDPattern.MatchString(req.JobID) {
 		return fmt.Sprintf("jobId: 1 to %d characters of letters, digits, '.', '_' and '-'", scanwire.MaxJobIDLen)
 	}
-	if req.Image == "" || len(req.Image) > wire.MaxImageLen {
-		return fmt.Sprintf("image: 1 to %d characters", wire.MaxImageLen)
-	}
-	if !imageIDPattern.MatchString(req.Image) {
-		if _, err := reference.ParseNormalizedNamed(req.Image); err != nil {
-			return "image: not an image reference or an image ID"
+	switch req.Mode {
+	case "":
+		if req.Image == "" || len(req.Image) > wire.MaxImageLen {
+			return fmt.Sprintf("image: 1 to %d characters", wire.MaxImageLen)
 		}
+		if !imageIDPattern.MatchString(req.Image) {
+			if _, err := reference.ParseNormalizedNamed(req.Image); err != nil {
+				return "image: not an image reference or an image ID"
+			}
+		}
+	case scanwire.ModeRematch:
+		// A rematch names no image: it re-matches the inventory that follows the
+		// request, for the config digest and platform the request names (D-08).
+		if req.Image != "" {
+			return "image: a rematch names no image"
+		}
+		if !imageIDPattern.MatchString(req.ConfigDigest) {
+			return "configDigest: sha256: and 64 lower-case hex characters"
+		}
+		if req.Platform == "" {
+			return "platform: a rematch needs one"
+		}
+		if req.InventorySize < 1 || req.InventorySize > scanwire.MaxInventoryBytes {
+			return fmt.Sprintf("inventorySize: 1 to %d bytes", scanwire.MaxInventoryBytes)
+		}
+	default:
+		return "mode: empty or rematch"
 	}
 	if req.Platform != "" && (len(req.Platform) > scanwire.MaxPlatformLen || !platformPattern.MatchString(req.Platform)) {
 		return "platform: expected os/arch or os/arch/variant"
@@ -244,6 +264,19 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		_ = writeResult(w, refusal(req.JobID, scanwire.ErrInvalidRequest, msg))
 		return
 	}
+	// A rematch's inventory follows its request on the stream: read it before the
+	// reader below takes over the stream.
+	var inventory []byte
+	if req.Mode == scanwire.ModeRematch {
+		var err error
+		inventory, err = readRematchInventory(&deadlineReader{c: st, d: readRequestTimeout}, req)
+		// The reader below waits for the server to close its end, with no deadline.
+		_ = st.SetReadDeadline(time.Time{})
+		if err != nil {
+			_ = writeResult(w, refusal(req.JobID, scanwire.ErrInvalidRequest, err.Error()))
+			return
+		}
+	}
 
 	// The server closing its end ends the request: the reader sees EOF and cancels.
 	reqCtx, cancel := context.WithCancel(ctx)
@@ -253,7 +286,17 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		cancel()
 	}()
 
-	l, e, pos, res := s.admit(reqCtx, req)
+	var (
+		l   *listener
+		e   *entry
+		pos int
+		res *scanwire.ScanResult
+	)
+	if req.Mode == scanwire.ModeRematch {
+		l, e, pos, res = s.admitRematch(reqCtx, req, inventory)
+	} else {
+		l, e, pos, res = s.admit(reqCtx, req)
+	}
 	if res != nil {
 		res.T = scanwire.TypeScanResult
 		res.JobID = req.JobID

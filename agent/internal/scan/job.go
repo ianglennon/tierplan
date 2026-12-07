@@ -189,6 +189,9 @@ type driveOptions struct {
 	// sbom says the report is `trivy sbom`'s, so its identity is the agent's own
 	// (D-09a); a full scan also takes it when the inventory section was there.
 	sbom bool
+	// rematch says the input is an inventory, not an image, for the wording of a
+	// failed transfer.
+	rematch bool
 	// feed supplies the exec's input.
 	feed feeder
 }
@@ -435,6 +438,7 @@ func (s *Service) drive(ctx context.Context, containerID, execID string, conn Ex
 		normErr:   normErr,
 		report:    rep,
 		tail:      tail,
+		rematch:   opts.rematch,
 	}), false)
 	out.Trailer = trailer
 	if out.Result.Report != nil {
