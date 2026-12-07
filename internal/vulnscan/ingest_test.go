@@ -648,6 +648,51 @@ func TestIngestMismatchForgetsTheAlias(t *testing.T) {
 	}
 }
 
+// TestIngestRefusesAFutureDB: a report whose DB build is later than the mirror's for its schema (or, with no DB in the
+// mirror, later than now plus a small skew) is refused, because it would freeze the result (review WR-06).
+func TestIngestRefusesAFutureDB(t *testing.T) {
+	k := storeKey(1)
+	built := ingestDBBuilt
+	for _, c := range []struct {
+		name    string
+		mirror  func(int) (time.Time, bool)
+		updated time.Time
+		refused bool
+	}{
+		{"the mirror's own build", func(int) (time.Time, bool) { return built, true }, built, false},
+		{"an older build", func(int) (time.Time, bool) { return built, true }, built.Add(-6 * time.Hour), false},
+		{"a build after the mirror's", func(int) (time.Time, bool) { return built, true }, built.Add(time.Second), true},
+		{"a far future build", func(int) (time.Time, bool) { return built, true }, storeT0.AddDate(10, 0, 0), true},
+		{"another schema's mirror is not the one asked", func(s int) (time.Time, bool) { return built.Add(24 * time.Hour), s != 2 }, storeT0.Add(2 * time.Hour), true},
+		{"no DB in the mirror, a build within the skew", func(int) (time.Time, bool) { return time.Time{}, false }, storeT0.Add(dbBuildSkew), false},
+		{"no DB in the mirror, a build past the skew", func(int) (time.Time, bool) { return time.Time{}, false }, storeT0.Add(dbBuildSkew + time.Minute), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ing, s := newTestIngester(t)
+			sink := &fakeAudit{}
+			ing.Audit, ing.Mirror = sink, c.mirror
+			r := ingestReport(k, testFinding("CVE-1"))
+			r.DB.UpdatedAt = c.updated
+			res, err := ing.Ingest(testsupport.Context(t), ingestJob(&k, "x1"), ingestOutcome(r, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.refused {
+				if res.Stored || res.Code != CodeBadReport || len(sink.rows()) != 1 {
+					t.Fatalf("Ingested = %+v, %d audit rows; want a refusal and one row", res, len(sink.rows()))
+				}
+				if n := countTables(t, s); n != (tableCounts{}) {
+					t.Errorf("a refused report stored %+v", n)
+				}
+				return
+			}
+			if !res.Stored || res.Code != "" {
+				t.Fatalf("Ingested = %+v, want it stored", res)
+			}
+		})
+	}
+}
+
 func TestIngestEmpty(t *testing.T) {
 	for _, analysable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("analysable %v", analysable), func(t *testing.T) {

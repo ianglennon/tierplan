@@ -35,6 +35,10 @@ var ErrAudit = errors.New("vulnscan: the refusal could not be audited")
 // older engine the agent saves the image by ID and the platform is whatever the engine holds.
 const platformSaveMinAPI = "1.48"
 
+// dbBuildSkew is how far past the server's clock a DB build time may be when the mirror holds no DB of the schema to
+// compare it with.
+const dbBuildSkew = time.Hour
+
 // AuditSink is where a refusal is recorded; *audit.Writer is one.
 type AuditSink interface {
 	Record(ctx context.Context, e audit.Entry) error
@@ -91,7 +95,12 @@ type Ingester struct {
 	Audit AuditSink
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
-	Log *slog.Logger
+	// Mirror returns the build time of the DB of a schema that the server's mirror holds. When set, a report whose
+	// DB build is later than the mirror's for its schema (or, when the mirror holds none, later than now plus
+	// dbBuildSkew) is refused: an agent only ever receives a DB from the mirror, so a later build is a lie that would
+	// make the result look newer than any DB. Nil checks nothing.
+	Mirror func(schema int) (time.Time, bool)
+	Log    *slog.Logger
 
 	// mu serialises ingests (D-16): one 50,000-finding write at a time, so a burst cannot starve other writers.
 	mu sync.Mutex
@@ -133,6 +142,9 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 	}
 	if out.InventoryErr != nil {
 		return i.refuse(ctx, job, rep, "the inventory that came with the report is not valid")
+	}
+	if reason := i.futureDB(rep); reason != "" {
+		return i.refuse(ctx, job, rep, reason)
 	}
 	if reason := mismatch(job, reported); reason != "" {
 		i.forgetContradictedAlias(ctx, job)
@@ -211,6 +223,23 @@ func (i *Ingester) forgetContradictedAlias(ctx context.Context, job Job) {
 	if err := i.Store.ForgetAlias(ctx, job.EnvID, job.Holder.InspectID, job.Holder.Platform, job.Expected.Digest); err != nil {
 		i.log().Warn("could not forget an alias a report contradicted", "env", job.EnvID, "agent", job.AgentID, "err", err)
 	}
+}
+
+// futureDB returns the reason a report's DB build time is not believed, or "" when it is: no agent holds a DB the
+// server's mirror has not built, so a later time would freeze the result (nothing is newer to re-match it against, and
+// an honest re-match then reads as stale) until a forced full scan.
+func (i *Ingester) futureDB(rep *scanwire.Report) string {
+	if i.Mirror == nil {
+		return ""
+	}
+	built, ok := i.Mirror(rep.DB.Schema)
+	if !ok {
+		built = i.now().Add(dbBuildSkew)
+	}
+	if rep.DB.UpdatedAt.After(built) {
+		return "the report's DB was built after the newest DB the server holds"
+	}
+	return ""
 }
 
 // storeKindOf is the informational store kind of an alias: "classic" or "containerd", and "" for anything else,

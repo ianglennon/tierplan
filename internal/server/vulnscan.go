@@ -108,7 +108,7 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 		sink = in.Audit
 	}
 	st := vulnscan.NewStore(in.Store, now)
-	ingest := &vulnscan.Ingester{Store: st, Audit: sink, Now: now, Log: in.Log}
+	ingest := &vulnscan.Ingester{Store: st, Audit: sink, Now: now, Mirror: in.Mirror, Log: in.Log}
 	service := vulnscan.NewService(vulnscan.ServiceConfig{
 		Store: st, Policy: in.Policy, Holders: in.Holders, Hub: in.Hub, Ingest: ingest, Mirror: in.Mirror, Clock: in.Clock, Log: in.Log,
 	})
