@@ -73,7 +73,7 @@ func runSharedHelper() int {
 	}
 	if args[0] == "sbom" {
 		// The inventory the first step wrote must still be there.
-		if _, err := os.Stat(args[1]); err != nil {
+		if _, err := os.Stat(args[1]); err != nil { //nolint:gosec // G703: the inventory path the wrapper passed
 			fmt.Fprintf(os.Stderr, "shared helper: the job's inventory is gone: %v\n", err)
 			return 7
 		}

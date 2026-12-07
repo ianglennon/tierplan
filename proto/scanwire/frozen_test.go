@@ -221,7 +221,7 @@ func fixedInventoryBytes(n int) []byte {
 	b := make([]byte, n)
 	copy(b, []byte{0x1f, 0x8b, 0x08, 0x00})
 	for i := 4; i < n; i++ {
-		b[i] = byte(i*31 + 7)
+		b[i] = byte((i*31 + 7) & 0xff)
 	}
 	return b
 }

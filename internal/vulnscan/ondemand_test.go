@@ -166,17 +166,6 @@ func labels(job jobs.Job) []string {
 	return out
 }
 
-// requestsOf are the requests the hub saw, by mode.
-func (f *odFix) requestsOf(mode string) []hubCall {
-	var out []hubCall
-	for _, c := range f.hub.requests() {
-		if c.Call.Request.Mode == mode || (mode == "" && c.Call.Request.Mode != scanwire.ModeRematch) {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 func TestOnDemandItemsPerKey(t *testing.T) {
 	f := newODFix(t, "env-a")
 	amd := func(n int) Key { return storeKey(n) }

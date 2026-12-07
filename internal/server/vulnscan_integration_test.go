@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -911,7 +912,7 @@ func TestRematch(t *testing.T) {
 	if len(seen) != len(contents) {
 		t.Errorf("the re-matches were for %d keys, want %d", len(seen), len(contents))
 	}
-	if chunks := nodeA.conn.ScanInventoryChunks.Load() + nodeB.conn.ScanInventoryChunks.Load(); chunks != int32(len(contents)) {
+	if chunks := nodeA.conn.ScanInventoryChunks.Load() + nodeB.conn.ScanInventoryChunks.Load(); int(chunks) != len(contents) {
 		t.Errorf("the agents received %d inventory chunks, want one for each re-match", chunks)
 	}
 	for _, env := range []string{envA.ID, envB.ID} {
@@ -1105,7 +1106,7 @@ func TestScanRestart(t *testing.T) {
 			case frame.digest:
 				// An agent that sends a result frame whose length passes the cap.
 				over := uint32(scanwire.MaxResultFrameBytes + 1)
-				return []any{tunneltest.RawFrame{byte(over >> 24), byte(over >> 16), byte(over >> 8), byte(over)}}, true
+				return []any{tunneltest.RawFrame(binary.BigEndian.AppendUint32(nil, over))}, true
 			}
 			return nil, false
 		})

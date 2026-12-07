@@ -276,10 +276,10 @@ const sbomReport = `{"SchemaVersion":2,"ArtifactType":"cyclonedx","Trivy":{"Vers
 // patterned returns n bytes that do not compress, from a fixed seed. The inventory
 // is opaque to the agent, so these stand in for the gzip bytes.
 func patterned(n int) []byte {
-	r := rand.New(rand.NewPCG(1, 2))
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: a fixed seed, test data that does not compress
 	b := make([]byte, n)
 	for i := range b {
-		b[i] = byte(r.Uint32())
+		b[i] = byte(r.Uint32() & 0xff)
 	}
 	return b
 }

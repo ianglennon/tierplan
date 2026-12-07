@@ -5,6 +5,7 @@ package pin
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -264,7 +265,7 @@ func TestParseAcceptsWrapperProtoOneAndTwo(t *testing.T) {
 	for _, n := range []string{"1", "2"} {
 		doc := `{"v":1,"repository":"` + repo + `","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2,"wrapperProto":` + n + `}`
 		p, err := parse([]byte(doc))
-		if err != nil || strings.TrimSpace(n) != string(rune('0'+p.WrapperProto)) {
+		if err != nil || strings.TrimSpace(n) != strconv.Itoa(p.WrapperProto) {
 			t.Errorf("wrapperProto %s: %+v, %v", n, p, err)
 		}
 	}

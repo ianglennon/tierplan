@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -184,7 +185,7 @@ func TestChainPromote(t *testing.T) {
 	t.Parallel()
 	var got []string
 	record := func(name string) func(int) {
-		return func(schema int) { got = append(got, name+":"+string(rune('0'+schema))) }
+		return func(schema int) { got = append(got, name+":"+strconv.Itoa(schema)) }
 	}
 	chainPromote(record("a"), nil, record("b"))(2)
 	if want := []string{"a:2", "b:2"}; !slices.Equal(got, want) {

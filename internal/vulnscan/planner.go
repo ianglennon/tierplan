@@ -309,10 +309,11 @@ func managerRank(h Holder) int {
 // byte between them. It spreads equal candidates the same way on every call.
 func rankHash(h Holder, content string) uint64 {
 	f := fnv.New64a()
-	f.Write([]byte(h.EnvID))
-	f.Write([]byte{0})
-	f.Write([]byte(h.AgentID))
-	f.Write([]byte{0})
-	f.Write([]byte(content))
+	// A hash's Write never returns an error.
+	_, _ = f.Write([]byte(h.EnvID))
+	_, _ = f.Write([]byte{0})
+	_, _ = f.Write([]byte(h.AgentID))
+	_, _ = f.Write([]byte{0})
+	_, _ = f.Write([]byte(content))
 	return f.Sum64()
 }

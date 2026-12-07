@@ -168,9 +168,6 @@ func answer(o tunnel.ScanOutcome, err error) hubStep {
 	return func(context.Context, tunnel.ScanCall) (tunnel.ScanOutcome, error) { return o, err }
 }
 
-// answerFor is the answer of an honest agent whose image holds the key k.
-func answerFor(k Key) hubStep { return answer(okOutcome(k), nil) }
-
 // gone is the answer of an agent whose session ended.
 func gone() hubStep { return answer(tunnel.ScanOutcome{}, tunnel.ErrAgentGone) }
 
@@ -206,18 +203,6 @@ func (f *fakeHolders) set(envID string, hs ...Holder) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.byEnv[envID] = hs
-}
-
-func (f *fakeHolders) remove(envID, agent string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.byEnv[envID] = slices.DeleteFunc(f.byEnv[envID], func(h Holder) bool { return h.AgentID == agent })
-}
-
-func (f *fakeHolders) readCount(envID string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.reads[envID]
 }
 
 // classicHolder is a connected holder on a classic store, whose inspect ID is the key's digest.
