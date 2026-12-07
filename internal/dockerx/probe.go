@@ -53,21 +53,54 @@ const (
 	TypeStandalone   = "standalone"
 )
 
+// Image store kinds (D-04a). They tell a holder's inspect ID what it stands for: on the classic
+// store it is the image's config digest, on the containerd store it is the index or manifest digest.
+const (
+	StoreKindClassic    = "classic"
+	StoreKindContainerd = "containerd"
+)
+
+// driverTypeContainerd is the DriverStatus value of an engine that uses the containerd image store.
+const driverTypeContainerd = "io.containerd.snapshotter.v1"
+
+// storeKindOf reads the image store kind from Info.DriverStatus (29-SPIKE-RECORD SC3): the
+// containerd image store reports a driver-type pair with the snapshotter v1 value, a graphdriver
+// such as overlay2 reports no driver-type pair. A driver-type with any other value is not
+// something this code knows how to read, so it is empty. Empty means unknown and must never be read
+// as classic. It is called only when the info read succeeded; a failed read leaves the kind empty.
+func storeKindOf(driverStatus [][2]string) string {
+	kind := StoreKindClassic
+	for _, kv := range driverStatus {
+		if kv[0] != "driver-type" {
+			continue
+		}
+		if kv[1] != driverTypeContainerd {
+			return ""
+		}
+		kind = StoreKindContainerd
+	}
+	return kind
+}
+
 // ProbeResult is what TierPlan learned about an engine.
 type ProbeResult struct {
-	Reachable      bool   `json:"reachable"`
-	Supported      bool   `json:"supported"`
-	Reason         string `json:"reason,omitempty"`
-	Detail         string `json:"detail,omitempty"`
-	EngineName     string `json:"engineName,omitempty"`
-	EngineVersion  string `json:"engineVersion,omitempty"`
-	APIVersion     string `json:"apiVersion,omitempty"`
-	NegotiatedAPI  string `json:"negotiatedApi,omitempty"`
-	OSType         string `json:"osType,omitempty"`
-	OS             string `json:"os,omitempty"`
-	Arch           string `json:"arch,omitempty"`
-	KernelVersion  string `json:"kernelVersion,omitempty"`
-	StorageDriver  string `json:"storageDriver,omitempty"`
+	Reachable     bool   `json:"reachable"`
+	Supported     bool   `json:"supported"`
+	Reason        string `json:"reason,omitempty"`
+	Detail        string `json:"detail,omitempty"`
+	EngineName    string `json:"engineName,omitempty"`
+	EngineVersion string `json:"engineVersion,omitempty"`
+	APIVersion    string `json:"apiVersion,omitempty"`
+	NegotiatedAPI string `json:"negotiatedApi,omitempty"`
+	OSType        string `json:"osType,omitempty"`
+	OS            string `json:"os,omitempty"`
+	Arch          string `json:"arch,omitempty"`
+	KernelVersion string `json:"kernelVersion,omitempty"`
+	StorageDriver string `json:"storageDriver,omitempty"`
+	// StoreKind is the engine's image store kind: StoreKindContainerd, StoreKindClassic, or empty
+	// when it is unknown (the info read failed, the engine is below the API floor, or its
+	// driver-type is not one this code reads). Empty is never classic (D-04, D-04a).
+	StoreKind      string `json:"storeKind,omitempty"`
 	NCPU           int    `json:"ncpu,omitempty"`
 	MemTotal       int64  `json:"memTotal,omitempty"`
 	Hostname       string `json:"hostname,omitempty"`
@@ -327,6 +360,7 @@ func (c *Client) Probe(ctx context.Context) (ProbeResult, error) {
 		res.Hostname = in.Info.Name
 		res.KernelVersion = in.Info.KernelVersion
 		res.StorageDriver = in.Info.Driver
+		res.StoreKind = storeKindOf(in.Info.DriverStatus)
 		res.NCPU = in.Info.NCPU
 		res.MemTotal = in.Info.MemTotal
 		res.SwarmNodeState = info.SwarmNodeState
