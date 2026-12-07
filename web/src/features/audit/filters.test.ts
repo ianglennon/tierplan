@@ -522,6 +522,39 @@ describe("the agent and environment lifecycle actions (D-13)", () => {
   });
 });
 
+describe("the scan service actions (Phase 32, D-23)", () => {
+  const SCAN = [
+    "vuln.scan_policy_changed",
+    "vuln.scan_defaults_changed",
+    "vuln.scan_started",
+    "vuln.report_refused",
+    "vuln.result_source_revoked",
+  ];
+
+  it("lists every one in the Action filter", () => {
+    for (const key of SCAN) expect(KNOWN_ACTIONS, key).toContain(key);
+  });
+
+  it("is an environment event except the instance-wide defaults", () => {
+    for (const key of SCAN) {
+      if (key === "vuln.scan_defaults_changed") {
+        expect(ENV_SCOPED_ACTIONS, key).not.toContain(key);
+      } else {
+        expect(ENV_SCOPED_ACTIONS, key).toContain(key);
+      }
+    }
+  });
+
+  it("names every one with its own audit.json label, not the raw key", () => {
+    const labels = audit.audit.actions as Record<string, Record<string, string>>;
+    for (const key of SCAN) {
+      const [area, name] = key.split(".") as [string, string];
+      expect(labels[area]?.[name], key).toBeTruthy();
+      expect(actionLabel(key, echo)).toBe(`t:audit.actions.${key}`);
+    }
+  });
+});
+
 // The labels of UI-SPEC "Audit log changes", plus the two actions the backend added
 // after it (automation.resumed, backup.schedule_updated). Written out here, not
 // read back from audit.json, so a label that drifts fails.
