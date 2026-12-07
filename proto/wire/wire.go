@@ -244,8 +244,15 @@ type PolicyFacts struct {
 }
 
 const (
-	// ScanProtoVersion is the version of ScanFacts, ScanFacts.V.
-	ScanProtoVersion = 1
+	// ScanProtoVersion is the newest ScanFacts.V this tree speaks. An agent reports 1
+	// up to it, by what its scanner image can do (the pin's wrapperProto), so V can
+	// be lower; the version a feature needs is its own
+	// constant, ScanProtoRematch for a rematch.
+	ScanProtoVersion = 2
+	// ScanProtoRematch is the ScanFacts.V from which an agent speaks the rematch
+	// mode and the inventory frames of scanwire. An agent reporting ScanFacts.V
+	// below it is never sent a rematch (D-08).
+	ScanProtoRematch = 2
 	// MaxScanFactText is the longest any string of ScanFacts is. The agent cuts to
 	// it, so the hello stays under MaxHandshakeBytes however long an engine's or a
 	// file's text is, and the server cuts to it again when it accepts the hello.

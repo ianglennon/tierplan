@@ -278,6 +278,46 @@ func (c *Client) ImageDetail(ctx context.Context, id string) (ImageDetail, []byt
 	return d, raw.Bytes(), nil
 }
 
+// ImageIdentity is what the planner's hint reads of one held image (D-04, D-05).
+type ImageIdentity struct {
+	// ID is the image ID the engine answers for the inspect.
+	ID string
+	// OS, Architecture and Variant are the inspect's own.
+	OS, Architecture, Variant string
+	// Platform is os/arch[/variant] from the inspect's own fields, which is the export's
+	// platform string: it names the platform from the same image config verbatim.
+	Platform string
+	// Layers are the RootFS layer digests in the engine's order. Never nil.
+	Layers []string
+}
+
+// ImageIdentity reads one image's ID, platform and RootFS layers by ID, from the engine's
+// inspect. Platform is os/arch[/variant] as the inspect states them, so it is the string the
+// export carries (arm with variant v7 gives linux/arm/v7, arm with none gives linux/arm). An image the engine does not have is an error IsNotFound reports; an image with
+// no layers gives an empty, non-nil Layers and no error.
+func (c *Client) ImageIdentity(ctx context.Context, id string) (ImageIdentity, error) {
+	res, err := c.cur().ImageInspect(ctx, id)
+	if err != nil {
+		return ImageIdentity{}, fmt.Errorf("inspect image on %s: %w", c.t.Describe(), err)
+	}
+	// An inspect reports the image config's own OCI architecture and variant, and the
+	// export names the platform from that same config verbatim, so this does too:
+	// OCIArch is for the engine's uname names and would turn an arm image with no
+	// variant into arm/v7 (WR-05).
+	platform := res.Os + "/" + res.Architecture
+	if res.Variant != "" {
+		platform += "/" + res.Variant
+	}
+	layers := slices.Clone(res.RootFS.Layers)
+	if layers == nil {
+		layers = []string{}
+	}
+	return ImageIdentity{
+		ID: res.ID, OS: res.Os, Architecture: res.Architecture, Variant: res.Variant,
+		Platform: platform, Layers: layers,
+	}, nil
+}
+
 // HistoryRow is one layer of an image's history, as the engine reports it. CreatedBy is the
 // command that made the layer, which a build can have a secret in; it is shown as the
 // engine says it.

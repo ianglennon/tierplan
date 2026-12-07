@@ -88,6 +88,15 @@ type Input struct {
 	DB             scanwire.DBInfo
 	Duration       time.Duration
 	Stats          scanwire.Stats
+	// Platform is the platform of the exported image or of the inventory's image,
+	// read by the agent from the export or taken from the rematch request. It is
+	// used, in place of the scanner's own, when FromSBOM is set.
+	Platform string
+	// FromSBOM says the output is that of `trivy sbom` over an inventory (D-09a): it
+	// carries no image ID, config or platform, so the key is ConfigDigest and
+	// Platform as the agent knows them and the output's Metadata.ImageID is not
+	// compared. Without it the output is `trivy image`'s and must name ConfigDigest.
+	FromSBOM bool
 }
 
 // Normaliser builds a Report from a scanner's output.
@@ -271,7 +280,9 @@ func decode(dec *stream, in Input) (scanwire.Report, error) {
 	if err != nil {
 		return scanwire.Report{}, fmt.Errorf("normalise: read the scanner output: %w", err)
 	}
-	if !haveMeta || meta.ImageID != in.ConfigDigest {
+	// A `trivy sbom` report may have no Metadata at all (an image with no OS), and
+	// its identity is never read from the output (D-09a).
+	if !in.FromSBOM && (!haveMeta || meta.ImageID != in.ConfigDigest) {
 		return scanwire.Report{}, ErrImageMismatch
 	}
 	if col.over {
@@ -279,13 +290,17 @@ func decode(dec *stream, in Input) (scanwire.Report, error) {
 	}
 
 	findings := sortAndDedupe(col.findings)
+	imagePlatform := platform(meta)
+	if in.FromSBOM {
+		imagePlatform = in.Platform
+	}
 	rep := scanwire.Report{
 		V: scanwire.ReportVersion,
 		Image: scanwire.ImageInfo{
 			Ref:            in.Ref,
 			ConfigDigest:   in.ConfigDigest,
 			ManifestDigest: in.ManifestDigest,
-			Platform:       platform(meta),
+			Platform:       imagePlatform,
 		},
 		Scanner:    scanwire.ScannerInfo{Name: scannerName, Version: clean(version, maxScannerVer)},
 		DB:         in.DB,

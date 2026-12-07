@@ -244,7 +244,10 @@ func TestFrozenScanFactsNamesDoNotChange(t *testing.T) {
 	if !ok || field.Tag.Get("json") != "dbSyncSchema,omitempty" {
 		t.Errorf("ScanFacts.DBSyncSchema json tag = %q, want %q", field.Tag.Get("json"), "dbSyncSchema,omitempty")
 	}
-	if ScanProtoVersion != 1 {
-		t.Errorf("ScanProtoVersion = %d, want 1", ScanProtoVersion)
+	if ScanProtoVersion != 2 {
+		t.Errorf("ScanProtoVersion = %d, want 2", ScanProtoVersion)
+	}
+	if ScanProtoVersion < ScanProtoRematch {
+		t.Errorf("ScanProtoVersion = %d, below ScanProtoRematch %d", ScanProtoVersion, ScanProtoRematch)
 	}
 }

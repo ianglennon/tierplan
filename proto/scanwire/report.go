@@ -3,7 +3,13 @@
 
 package scanwire
 
-import "time"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
 
 const (
 	// ReportVersion is the version of the normalised report, Report.V.
@@ -144,4 +150,83 @@ type Trailer struct {
 	// Error is ErrTimeout, ErrTooLarge, ErrNoSpace, ErrDBMissing, ErrDBSchema or
 	// ErrScannerError, or empty when the wrapper has nothing to add.
 	Error string `json:"error,omitempty"`
+}
+
+// The scan runs in two steps (D-09): the wrapper first writes the inventory, then
+// the Trivy JSON, both on stdout. The inventory comes first as one
+// InventoryPrefix line holding an InventoryHeader, then exactly Size gzip bytes
+// (CycloneDX JSON, at most MaxInventoryBytes), then the Trivy JSON.
+//
+// The sbom step's JSON has no image config, layers or platform (D-09a). The
+// agent therefore takes ConfigDigest and Platform from the export's manifest.json
+// and never from that output; the inventory is only what a later rematch
+// evaluates.
+const (
+	// InventoryPrefix precedes the InventoryHeader line on stdout.
+	InventoryPrefix = "tierplan-scanner-inventory: "
+	// InventoryHeaderVersion is InventoryHeader.V.
+	InventoryHeaderVersion = 1
+)
+
+// InventoryHeader describes the inventory bytes that follow its line on stdout.
+type InventoryHeader struct {
+	V int `json:"v"`
+	// Size is the number of gzip bytes that follow the line.
+	Size int64 `json:"size"`
+	// SHA256 is the lower-case hex SHA-256 of those gzip bytes.
+	SHA256 string `json:"sha256"`
+}
+
+// FormatInventoryHeader returns the line the wrapper prints: InventoryPrefix, the
+// header as one line of JSON, and a final newline.
+func FormatInventoryHeader(h InventoryHeader) []byte {
+	body, err := json.Marshal(h)
+	if err != nil {
+		// A struct of an int, an int64 and a string always marshals.
+		panic("scanwire: marshal inventory header: " + err.Error())
+	}
+	line := make([]byte, 0, len(InventoryPrefix)+len(body)+1)
+	line = append(line, InventoryPrefix...)
+	line = append(line, body...)
+	return append(line, '\n')
+}
+
+// ParseInventoryHeader reads the line FormatInventoryHeader wrote, with or
+// without its final newline. It refuses a line without the prefix, a size that
+// is negative or above MaxInventoryBytes, and a SHA256 that is not 64
+// lower-case hex characters.
+func ParseInventoryHeader(line []byte) (InventoryHeader, error) {
+	line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+	body, ok := bytes.CutPrefix(line, []byte(InventoryPrefix))
+	if !ok {
+		return InventoryHeader{}, errors.New("scanwire: inventory header has no prefix")
+	}
+	var h InventoryHeader
+	if err := json.Unmarshal(body, &h); err != nil {
+		return InventoryHeader{}, fmt.Errorf("scanwire: inventory header: %w", err)
+	}
+	if h.V != InventoryHeaderVersion {
+		return InventoryHeader{}, fmt.Errorf("scanwire: inventory header version %d", h.V)
+	}
+	if h.Size < 0 || h.Size > MaxInventoryBytes {
+		return InventoryHeader{}, fmt.Errorf("scanwire: inventory size %d outside 0..%d", h.Size, MaxInventoryBytes)
+	}
+	if !ValidSHA256Hex(h.SHA256) {
+		return InventoryHeader{}, errors.New("scanwire: inventory sha256 is not 64 lower-case hex characters")
+	}
+	return h, nil
+}
+
+// ValidSHA256Hex reports whether s is exactly 64 lower-case hex characters.
+func ValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

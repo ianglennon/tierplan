@@ -56,6 +56,9 @@ var (
 	// itself: issued, renewed, failed, deleted and moved (Phase 20). Like SystemACME it is an audit actor only and holds
 	// no permission.
 	SystemIngress = Actor{Type: ActorSystem, ID: "system:ingress", Name: "system:ingress"}
+	// SystemVulnScan writes the rows the scan service records on its own: a refused report and the results of a revoked
+	// source (Phase 32, D-02a). Like SystemACME it is an audit actor only and holds no permission.
+	SystemVulnScan = Actor{Type: ActorSystem, ID: "system:vulnscan", Name: "system:vulnscan"}
 )
 
 // Result is the outcome of an action.
@@ -445,6 +448,30 @@ const (
 	// An instance admin asked for an upstream check now. The entry is written before the run starts and carries
 	// state: "started" when no run was under way as the request arrived, "running" when one was.
 	ActionVulnDBRefreshRequested = "vulndb.refresh_requested"
+)
+
+// The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key
+// containing password, token, secret, key, cookie, session or csrf, so a digest is never recorded under a name like
+// "image_key".
+const (
+	// An environment's scan settings changed. TargetType "environment", EnvID set. The entry carries <field>_from and
+	// <field>_to for each of enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes
+	// and budget_seconds that changed. When share_results goes to false it also carries shared_results_kept: "true",
+	// because results already shared stay visible (D-03).
+	ActionVulnScanPolicyChanged = "vuln.scan_policy_changed"
+	// An instance admin changed the default scan settings. Instance level: TargetType "vulnscan", TargetID "vulnscan",
+	// no environment. The entry carries the same <field>_from and <field>_to keys as the environment action, and
+	// env_cap, global_cap and rematch_concurrency the same way.
+	ActionVulnScanDefaultsChanged = "vuln.scan_defaults_changed"
+	// A scan was started by hand. EnvID set. The entry carries scope, image, platform, stack, force, items and job.
+	ActionVulnScanStarted = "vuln.scan_started"
+	// A scan report was refused, for a digest or platform that does not match what was asked or for another reason.
+	// Written by SystemVulnScan and security-tagged: the entry sets Details[DetailTag] = TagSecurity. It carries agent,
+	// node, expected_digest, reported_digest, expected_platform, reported_platform and reason.
+	ActionVulnReportRefused = "vuln.report_refused"
+	// The results an agent reported were marked as from a revoked source. One row per agent, written by
+	// SystemVulnScan, with agent, results and requeued (how many scans were queued again).
+	ActionVulnResultSourceRevoked = "vuln.result_source_revoked"
 )
 
 // ActionAuthLinkRefused is an anonymous visitor's refused use of an invite or

@@ -328,6 +328,22 @@ func (h *Hub) offerDB(s *Session) {
 	go h.syncSession(s)
 }
 
+// OfferDB offers the live session of agentID the mirror's DB now, as a hello does,
+// and under the same eligibility: only when the environment's scan setting is on,
+// the agent reported the schema it reads, and the mirror's build for that schema is
+// newer than the one the agent holds. It returns false when the agent has no live
+// session, and true when it has one, whether or not an offer was started: the
+// transfer itself runs on its own goroutine, so it returns at once. Callers: the scan
+// service (plan 32-14), when a rematch waits on an agent that needs a DB.
+func (h *Hub) OfferDB(agentID string) bool {
+	s := h.Session(agentID)
+	if s == nil || s.isGone() {
+		return false
+	}
+	h.offerDB(s)
+	return true
+}
+
 // maxSyncRounds bounds how many transfers one run of syncSession makes in a row: a
 // digest_mismatch retry and a build promoted while a transfer ran are each one more.
 const maxSyncRounds = 8

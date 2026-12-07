@@ -4,9 +4,13 @@
 package scan
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -263,4 +267,174 @@ func argAfter(args []string, flag string) string {
 		return args[i+1]
 	}
 	return ""
+}
+
+// sbomReport is what the real `trivy sbom` prints for the fixture inventory: it
+// names no image, config or platform (D-09a).
+const sbomReport = `{"SchemaVersion":2,"ArtifactType":"cyclonedx","Trivy":{"Version":"0.76.2"},"Metadata":{"OS":{"Family":"alpine","Name":"3.12.12"}},"Results":[]}`
+
+// patterned returns n bytes that do not compress, from a fixed seed. The inventory
+// is opaque to the agent, so these stand in for the gzip bytes.
+func patterned(n int) []byte {
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: a fixed seed, test data that does not compress
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(r.Uint32() & 0xff)
+	}
+	return b
+}
+
+// headerFor is the wrapper's header line for inv.
+func headerFor(inv []byte) []byte {
+	sum := sha256.Sum256(inv)
+	return scanwire.FormatInventoryHeader(scanwire.InventoryHeader{V: scanwire.InventoryHeaderVersion, Size: int64(len(inv)), SHA256: hex.EncodeToString(sum[:])})
+}
+
+// twoStepWrapper is the far side of a scan whose stdout is compose(report): the
+// real wrapper's start line and trailer, the image read to its end, and the
+// stdout the test chooses. Every other command is the default wrapper's.
+func (f *fakeEngine) twoStepWrapper(compose func() []byte) func(*execRun) int {
+	return func(x *execRun) int {
+		if len(x.Cmd) < 2 || x.Cmd[1] != "scan" {
+			return f.wrapper(x)
+		}
+		writeLine(x.Stderr, scanwire.StartPrefix, scanwire.Start{V: 1})
+		in := &countReader{r: x.Stdin}
+		_, _ = io.Copy(io.Discard, in)
+		_, _ = x.Stdout.Write(compose())
+		writeLine(x.Stderr, scanwire.TrailerPrefix, scanwire.Trailer{V: 1, Bytes: in.n, DBSchema: 2, DBUpdatedAt: "2026-11-30T18:59:40Z"})
+		return 0
+	}
+}
+
+// withInventory composes stdout as a two-step wrapper prints it: header, the
+// bytes, the sbom report.
+func withInventory(inv []byte) func() []byte {
+	return func() []byte {
+		var out bytes.Buffer
+		out.Write(headerFor(inv))
+		out.Write(inv)
+		out.WriteString(sbomReport)
+		return out.Bytes()
+	}
+}
+
+func TestJobInventoryIsKeptAndTheReportKeyComesFromTheExport(t *testing.T) {
+	r := newJobRig(t)
+	inv := patterned(2 << 20)
+	r.eng.script = r.eng.twoStepWrapper(withInventory(inv))
+
+	res := r.run(t, r.request(nil))
+	if res.Result.Error != "" || res.Result.Report == nil {
+		t.Fatalf("result = %+v, want a report", res.Result)
+	}
+	if !bytes.Equal(res.Inventory, inv) {
+		t.Errorf("Inventory is %d bytes, want the %d the wrapper printed", len(res.Inventory), len(inv))
+	}
+	// The sbom output names no image: the key and the platform are the export's.
+	rep := res.Result.Report
+	if rep.Image.ConfigDigest != scantest.FixtureIdentity() || rep.Image.Platform != "linux/amd64" {
+		t.Errorf("Image = %+v, want the export's config digest and linux/amd64", rep.Image)
+	}
+	if !rep.Analysable || rep.OS == nil || rep.OS.Family != "alpine" {
+		t.Errorf("report = %+v, want the OS the sbom output names", rep)
+	}
+}
+
+func TestJobInventoryAbsentGivesNoInventory(t *testing.T) {
+	r := newJobRig(t) // the default wrapper prints the report alone, as an older one does
+	res := r.run(t, r.request(nil))
+	if res.Result.Report == nil || res.Result.Error != "" {
+		t.Fatalf("result = %+v, want a report", res.Result)
+	}
+	if res.Inventory != nil {
+		t.Errorf("Inventory = %d bytes, want none", len(res.Inventory))
+	}
+}
+
+func TestJobInventoryZeroSizeIsNoInventory(t *testing.T) {
+	r := newJobRig(t)
+	r.eng.script = r.eng.twoStepWrapper(withInventory(nil))
+	res := r.run(t, r.request(nil))
+	if res.Result.Report == nil || len(res.Inventory) != 0 {
+		t.Fatalf("result = %+v with %d inventory bytes, want a report and none", res.Result, len(res.Inventory))
+	}
+}
+
+func TestJobInventoryRefusals(t *testing.T) {
+	inv := patterned(4096)
+	good := headerFor(inv)
+	otherSum := sha256.Sum256([]byte("other"))
+	cases := map[string]struct {
+		stdout func() []byte
+		detail string
+	}{
+		"a sha256 that does not match": {
+			stdout: func() []byte {
+				h := scanwire.FormatInventoryHeader(scanwire.InventoryHeader{V: 1, Size: int64(len(inv)), SHA256: hex.EncodeToString(otherSum[:])})
+				return slices.Concat(h, inv, []byte(sbomReport))
+			},
+			detail: "SHA-256",
+		},
+		"fewer bytes than the header declares": {
+			stdout: func() []byte { return slices.Concat(good, inv[:100]) },
+			detail: "ends before",
+		},
+		"a size over the cap": {
+			stdout: func() []byte {
+				h := scanwire.FormatInventoryHeader(scanwire.InventoryHeader{V: 1, Size: scanwire.MaxInventoryBytes + 1, SHA256: hex.EncodeToString(otherSum[:])})
+				return slices.Concat(h, inv, []byte(sbomReport))
+			},
+			detail: "not valid",
+		},
+		"a header line with no end": {
+			stdout: func() []byte { return slices.Concat([]byte(scanwire.InventoryPrefix), bytes.Repeat([]byte("x"), 4096)) },
+			detail: "longer than 1 KiB",
+		},
+		"a header cut by the end of the output": {
+			stdout: func() []byte { return []byte(scanwire.InventoryPrefix + `{"v":1`) },
+			detail: "ends early",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newJobRig(t)
+			r.eng.script = r.eng.twoStepWrapper(tc.stdout)
+			res := r.run(t, r.request(nil))
+			if res.Result.Error != scanwire.ErrScannerError || res.Result.Report != nil || res.Inventory != nil {
+				t.Fatalf("result = %+v with %d inventory bytes, want scanner_error and no report", res.Result, len(res.Inventory))
+			}
+			if !strings.Contains(res.Result.Detail, tc.detail) {
+				t.Errorf("detail = %q, want it to say %q", res.Result.Detail, tc.detail)
+			}
+		})
+	}
+}
+
+// A two-step wrapper whose inventory was too big to send prints the sbom report
+// alone, with no header ahead of it. Its report is still an sbom's, so the key
+// comes from the export; and no inventory is reported.
+func TestJobInventoryOverTheCapStillTakesTheKeyFromTheExport(t *testing.T) {
+	stdout := func() []byte { return []byte(sbomReport) }
+
+	r := newJobRig(t)
+	r.eng.script = r.eng.twoStepWrapper(stdout)
+	r.svc.pin.WrapperProto = 2 // the pinned wrapper scans in two steps
+	res := r.run(t, r.request(nil))
+	if res.Result.Report == nil || res.Result.Error != "" {
+		t.Fatalf("result = %+v, want a report", res.Result)
+	}
+	if res.Inventory != nil {
+		t.Errorf("Inventory = %d bytes, want none", len(res.Inventory))
+	}
+	if im := res.Result.Report.Image; im.ConfigDigest != scantest.FixtureIdentity() || im.Platform != "linux/amd64" {
+		t.Errorf("Image = %+v, want the export's key", im)
+	}
+
+	// Without a two-step wrapper the same output is not an image report and is refused.
+	r = newJobRig(t)
+	r.eng.script = r.eng.twoStepWrapper(stdout)
+	if res := r.run(t, r.request(nil)); res.Result.Report != nil || res.Result.Error != scanwire.ErrScannerError {
+		t.Errorf("an older wrapper printing an sbom report: result = %+v, want scanner_error", res.Result)
+	}
 }

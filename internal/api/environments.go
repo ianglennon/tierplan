@@ -101,8 +101,19 @@ type EnvironmentsDeps struct {
 	// Updater is asked to look at an environment's agents when automatic updates
 	// are switched on for it. Nil means nothing is, until an agent connects.
 	Updater *agents.Updater
+	// Changed, when set, is called after an environment was added, removed or folded away. The scan policy cache
+	// follows the set of environments, and a snapshot taken before the change would count the wrong ones (Phase 32,
+	// D-24). It must not fail the request: the change is committed.
+	Changed func(ctx context.Context)
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
+}
+
+// environmentsChanged tells Changed that the set of environments moved.
+func (d EnvironmentsDeps) environmentsChanged(ctx context.Context) {
+	if d.Changed != nil {
+		d.Changed(ctx)
+	}
 }
 
 // EnvironmentIssueBody is one reason an environment is degraded: a node that is
@@ -521,6 +532,7 @@ func RegisterEnvironments(r *httpx.Router, d EnvironmentsDeps) {
 		if err != nil {
 			return nil, fail("add environment", err)
 		}
+		d.environmentsChanged(ctx)
 		return &AddEnvironmentOutput{CacheControl: "no-store", Body: AddEnvironmentBody{EnvironmentBody: environmentBody(e)}}, nil
 	})
 
@@ -597,6 +609,7 @@ func RegisterEnvironments(r *httpx.Router, d EnvironmentsDeps) {
 		if err := d.Envs.Remove(ctx, p.AuditActor(), in.EnvID, httpx.ClientIP(ctx), in.UserAgent, in.UninstallAgents); err != nil {
 			return nil, fail("remove environment", err)
 		}
+		d.environmentsChanged(ctx)
 		return nil, nil
 	})
 
@@ -625,6 +638,7 @@ func RegisterEnvironments(r *httpx.Router, d EnvironmentsDeps) {
 		if err := d.Envs.FoldLocal(ctx, p.AuditActor(), in.EnvID, httpx.ClientIP(ctx), in.UserAgent); err != nil {
 			return nil, fail("fold the local host", err)
 		}
+		d.environmentsChanged(ctx)
 		e, err := d.Envs.Get(ctx, in.EnvID)
 		if err != nil {
 			return nil, fail("read the environment", err)
@@ -707,6 +721,7 @@ func addAgentEnvironment(ctx context.Context, d EnvironmentsDeps, fail func(stri
 	if err != nil {
 		return nil, fail("add agent environment", err)
 	}
+	d.environmentsChanged(ctx)
 	e, err := d.Envs.Get(ctx, created.EnvID)
 	if err != nil {
 		return nil, fail("read the new environment", err)

@@ -197,3 +197,75 @@ func TestSaveOptionsHonourAPI148(t *testing.T) {
 		t.Errorf("no ID on API 1.43: (%q, %v), want the reference and no platform", got, p)
 	}
 }
+
+// teePlatform tees in and returns the identity the tee found.
+func teePlatform(t *testing.T, in []byte) teeResult {
+	t.Helper()
+	tee, result := identityTee(bytes.NewReader(in))
+	if _, err := io.Copy(io.Discard, tee); err != nil {
+		t.Fatalf("the forwarded copy failed: %v", err)
+	}
+	return result()
+}
+
+func TestIdentityTeeReadsThePlatformOfTheNamedConfig(t *testing.T) {
+	const arm = `{"architecture":"arm64","os":"linux","variant":"v8","config":{}}`
+	manifestClassic := `[{"Config":"` + hexA + `.json","Layers":[]}]`
+	manifestOCI := `[{"Config":"blobs/sha256/` + hexA + `","Layers":[]}]`
+	cases := map[string]struct {
+		files []tarFile
+		want  string
+	}{
+		"the fixture, config before the manifest": {files: nil, want: "linux/amd64"},
+		"classic layout, config after the manifest": {
+			files: []tarFile{{"manifest.json", manifestClassic}, {hexA + ".json", arm}},
+			want:  "linux/arm64/v8",
+		},
+		"OCI layout, config before the manifest and a layer blob that is not JSON": {
+			files: []tarFile{{"blobs/sha256/" + hexB, "\x1f\x8bnot json"}, {"blobs/sha256/" + hexA, arm}, {"manifest.json", manifestOCI}},
+			want:  "linux/arm64/v8",
+		},
+		"another config in the archive is not the named one": {
+			files: []tarFile{{hexB + ".json", `{"architecture":"s390x","os":"linux"}`}, {hexA + ".json", arm}, {"manifest.json", manifestClassic}},
+			want:  "linux/arm64/v8",
+		},
+		"a config with no architecture": {
+			files: []tarFile{{hexA + ".json", `{"os":"linux"}`}, {"manifest.json", manifestClassic}},
+			want:  "",
+		},
+		"a platform that is not of the wire's syntax": {
+			files: []tarFile{{hexA + ".json", `{"os":"Linux","architecture":"AMD64"}`}, {"manifest.json", manifestClassic}},
+			want:  "",
+		},
+		"a config that is not JSON": {
+			files: []tarFile{{hexA + ".json", "nope"}, {"manifest.json", manifestClassic}},
+			want:  "",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			in := scantest.FixtureTar()
+			wantConfig := scantest.FixtureIdentity()
+			if tc.files != nil {
+				in = tarOf(t, tc.files...)
+				wantConfig = "sha256:" + hexA
+			}
+			res := teePlatform(t, in)
+			if res.err != nil {
+				t.Fatalf("err = %v, want none", res.err)
+			}
+			if res.config != wantConfig || res.platform != tc.want {
+				t.Errorf("config %q platform %q, want %q and %q", res.config, res.platform, wantConfig, tc.want)
+			}
+		})
+	}
+}
+
+func TestIdentityTeeLeavesAConfigOverTheCapUnread(t *testing.T) {
+	big := `{"os":"linux","architecture":"amd64","pad":"` + strings.Repeat("a", maxConfigEntry) + `"}`
+	in := tarOf(t, tarFile{hexA + ".json", big}, tarFile{"manifest.json", `[{"Config":"` + hexA + `.json"}]`})
+	res := teePlatform(t, in)
+	if res.err != nil || res.config != "sha256:"+hexA || res.platform != "" {
+		t.Errorf("result = %+v, want the digest and no platform for a config over %d bytes", res, maxConfigEntry)
+	}
+}

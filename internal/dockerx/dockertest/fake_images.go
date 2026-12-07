@@ -99,11 +99,15 @@ func (f *Fake) serveImageInspect(w http.ResponseWriter, r *http.Request, p strin
 		}
 		config["ExposedPorts"] = exposed
 	}
+	layers := []string{fakeDigest("layer:" + fi.ID)}
+	if fi.Layers != nil {
+		layers = fi.Layers
+	}
 	doc := map[string]any{
 		"Id": fi.ID, "RepoTags": orEmpty(fi.RepoTags), "RepoDigests": orEmpty(fi.RepoDigests),
 		"Os": os, "Architecture": arch, "Size": fi.Size,
 		"Config": config,
-		"RootFS": map[string]any{"Type": "layers", "Layers": []string{fakeDigest("layer:" + fi.ID)}},
+		"RootFS": map[string]any{"Type": "layers", "Layers": layers},
 	}
 	if fi.Variant != "" {
 		doc["Variant"] = fi.Variant

@@ -1349,6 +1349,23 @@ else
   echo "test-scripts: cosign is not on PATH; skipping the scanner-source cases"
 fi
 
+# scanner-pin-check: wrapperProto must be the number 1 or 2, as the agent's int decode needs
+# (IN-02); a string, a boolean or another number fails, a number or no field passes.
+if command -v jq >/dev/null 2>&1; then
+  wp_pin="agent/internal/scan/pin/scanner.pin.json"
+  wp_run() { jq "${1}" "${wp_pin}" >"${scratch}/wp.pin.json" && scripts/scanner-pin-check.sh --pin "${scratch}/wp.pin.json"; }
+  expect pass "scanner-pin-wrapperproto-absent" wp_run '.'
+  expect pass "scanner-pin-wrapperproto-number-1" wp_run '.wrapperProto = 1'
+  expect pass "scanner-pin-wrapperproto-number-2" wp_run '.wrapperProto = 2'
+  expect fail "scanner-pin-wrapperproto-string" wp_run '.wrapperProto = "2"'
+  expect_out "scanner-pin-wrapperproto-string says so" "must be the number 1 or 2"
+  expect fail "scanner-pin-wrapperproto-false" wp_run '.wrapperProto = false'
+  expect fail "scanner-pin-wrapperproto-null" wp_run '.wrapperProto = null'
+  expect fail "scanner-pin-wrapperproto-3" wp_run '.wrapperProto = 3'
+else
+  echo "test-scripts: jq is not on PATH; skipping the scanner-pin-check cases"
+fi
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

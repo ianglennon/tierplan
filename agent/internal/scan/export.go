@@ -5,20 +5,33 @@ package scan
 
 import (
 	"archive/tar"
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // maxManifestEntry bounds how much of manifest.json or index.json the tee reads
 // (T-30-37): the file comes from the image, so its size is not trusted.
 const maxManifestEntry = 1 << 20
+
+// maxConfigEntry bounds how much of one image config the tee reads for the
+// platform (T-30-37): the file comes from the image, so its size is not trusted. A
+// config over it gives no platform.
+const maxConfigEntry = 8 << 20
+
+// configEntryRE matches the tar entries that can be an image config: the classic
+// "<hex>.json" and the OCI layout's "blobs/sha256/<hex>".
+var configEntryRE = regexp.MustCompile(`^(?:[0-9a-f]{64}\.json|blobs/sha256/[0-9a-f]{64})$`)
 
 // platformMinAPI is the first Engine API version whose image save accepts a
 // platform (Pitfall 9).
@@ -101,6 +114,10 @@ func configDigestOf(path string) (string, error) {
 type teeResult struct {
 	config   string
 	manifest string
+	// platform is "os/arch[/variant]" of the config that manifest.json names, or ""
+	// when the export holds none that can be read. It is the platform of what was
+	// exported, which a `trivy sbom` report does not carry (D-09a).
+	platform string
 	err      error
 }
 
@@ -113,6 +130,16 @@ type teeResult struct {
 // pipe so the copy of the image into the scanner can never block on it. The error
 // is reported by the returned func instead.
 func manifestTee(r io.Reader) (io.Reader, func() (config, manifest string, err error)) {
+	tee, result := identityTee(r)
+	return tee, func() (string, string, error) {
+		res := result()
+		return res.config, res.manifest, res.err
+	}
+}
+
+// identityTee is manifestTee with the platform too: the returned func waits until
+// the stream has ended and returns everything the tee found.
+func identityTee(r io.Reader) (io.Reader, func() teeResult) {
 	pr, pw := io.Pipe()
 	var (
 		res  teeResult
@@ -127,12 +154,12 @@ func manifestTee(r io.Reader) (io.Reader, func() (config, manifest string, err e
 	}()
 	tee := &closingTee{r: io.TeeReader(r, pw), pw: pw}
 	var once sync.Once
-	return tee, func() (string, string, error) {
+	return tee, func() teeResult {
 		// A caller that stops reading early (a failed export) must not wait for a
 		// stream that will never end.
 		once.Do(func() { _ = pw.CloseWithError(io.ErrClosedPipe) })
 		<-done
-		return res.config, res.manifest, res.err
+		return res
 	}
 }
 
@@ -162,6 +189,10 @@ func readIdentity(r io.Reader) teeResult {
 		haveConfig  bool
 		haveIndex   bool
 		manifestErr error
+		configPath  string
+		// platforms holds the platform of every tar entry that reads as an image
+		// config, by entry name: the config may come before or after manifest.json.
+		platforms = map[string]string{}
 	)
 	tr := tar.NewReader(r)
 	for {
@@ -178,7 +209,7 @@ func readIdentity(r io.Reader) teeResult {
 			if haveConfig {
 				continue
 			}
-			res.config, manifestErr = readConfigDigest(tr)
+			res.config, configPath, manifestErr = readConfigDigest(tr)
 			haveConfig = manifestErr == nil
 		case "index.json":
 			if haveIndex {
@@ -188,8 +219,15 @@ func readIdentity(r io.Reader) teeResult {
 				res.manifest = d
 				haveIndex = true
 			}
+		default:
+			if hdr.Typeflag == tar.TypeReg && hdr.Size <= maxConfigEntry && configEntryRE.MatchString(hdr.Name) {
+				if p, ok := readPlatform(tr); ok {
+					platforms[hdr.Name] = p
+				}
+			}
 		}
 	}
+	res.platform = platforms[configPath]
 	switch {
 	case manifestErr != nil:
 		res.err = manifestErr
@@ -199,24 +237,61 @@ func readIdentity(r io.Reader) teeResult {
 	return res
 }
 
-func readConfigDigest(r io.Reader) (string, error) {
+// readConfigDigest returns the config digest manifest.json[0] names and the tar
+// path of that config.
+func readConfigDigest(r io.Reader) (digest, path string, err error) {
 	b, err := io.ReadAll(io.LimitReader(r, maxManifestEntry+1))
 	if err != nil {
-		return "", fmt.Errorf("read manifest.json: %w", err)
+		return "", "", fmt.Errorf("read manifest.json: %w", err)
 	}
 	if len(b) > maxManifestEntry {
-		return "", errors.New("manifest.json is larger than 1 MiB")
+		return "", "", errors.New("manifest.json is larger than 1 MiB")
 	}
 	var entries []struct {
 		Config string `json:"Config"`
 	}
 	if err := json.Unmarshal(b, &entries); err != nil {
-		return "", fmt.Errorf("parse manifest.json: %w", err)
+		return "", "", fmt.Errorf("parse manifest.json: %w", err)
 	}
 	if len(entries) == 0 || entries[0].Config == "" {
-		return "", errors.New("manifest.json names no config")
+		return "", "", errors.New("manifest.json names no config")
 	}
-	return configDigestOf(entries[0].Config)
+	digest, err = configDigestOf(entries[0].Config)
+	if err != nil {
+		return "", "", err
+	}
+	return digest, entries[0].Config, nil
+}
+
+// readPlatform reads one tar entry as an image config and returns its platform. An
+// entry that is not a JSON object, has no os or architecture, or has a platform
+// that does not have the wire's syntax gives false. Only a '{' entry is read, so a
+// layer blob costs one byte.
+func readPlatform(r io.Reader) (string, bool) {
+	br := bufio.NewReaderSize(r, 16)
+	if head, err := br.Peek(1); err != nil || head[0] != '{' {
+		return "", false
+	}
+	b, err := io.ReadAll(io.LimitReader(br, maxConfigEntry+1))
+	if err != nil || len(b) > maxConfigEntry {
+		return "", false
+	}
+	var cfg struct {
+		OS           string `json:"os"`
+		Architecture string `json:"architecture"`
+		Variant      string `json:"variant"`
+	}
+	if json.Unmarshal(b, &cfg) != nil || cfg.OS == "" || cfg.Architecture == "" {
+		return "", false
+	}
+	p := cfg.OS + "/" + cfg.Architecture
+	if cfg.Variant != "" {
+		p += "/" + cfg.Variant
+	}
+	if len(p) > scanwire.MaxPlatformLen || !platformPattern.MatchString(p) {
+		return "", false
+	}
+	return p, true
 }
 
 // readIndexDigest returns index.json manifests[0].digest. An index that cannot be

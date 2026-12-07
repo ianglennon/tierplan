@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/dbwire/dbwiretest"
@@ -158,5 +159,58 @@ func TestDBRefusesBadArgumentsWithExit2AndCreatesNothing(t *testing.T) {
 		if entries, _ := os.ReadDir(env.Root); len(entries) != 0 {
 			t.Fatalf("%q created %d entries on the volume, want none", args, len(entries))
 		}
+	}
+}
+
+func TestRematchIsDispatchedAndRefusesAZeroSize(t *testing.T) {
+	env := volumeEnv(t)
+	env.Now = time.Now // the trailer's duration is read from the clock
+	sum := strings.Repeat("a", 64)
+	var out, errb bytes.Buffer
+	code := runEnv(testsupport.Context(t), env, []string{"rematch", "--job", "j", "--size", "0", "--sha256", sum, "--db-schema", "2"}, strings.NewReader("x"), &out, &errb)
+	// Exit 1 and a trailer, not exit 2 and the usage: the wrapper was reached and
+	// refused the size.
+	if code != 1 || out.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, want 1 and no stdout; stderr %q", code, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), `"error":"invalid_request"`) || strings.Contains(errb.String(), "usage:") {
+		t.Fatalf("stderr %q, want a trailer with invalid_request and no usage", errb.String())
+	}
+	if entries, _ := os.ReadDir(env.Root); len(entries) != 0 {
+		t.Fatalf("a refused rematch created %d entries on the volume, want none", len(entries))
+	}
+}
+
+func TestRematchRefusesBadArgumentsWithExit2(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	for _, args := range [][]string{
+		{"rematch"},
+		{"rematch", "--size", "10", "--sha256", sum, "--db-schema", "2"},
+		{"rematch", "--job", "j", "--sha256", sum, "--db-schema", "2"},
+		{"rematch", "--job", "j", "--size", "10", "--db-schema", "2"},
+		{"rematch", "--job", "j", "--size", "10", "--sha256", sum},
+		{"rematch", "--job", "j", "--size", "-1", "--sha256", sum, "--db-schema", "2"},
+		{"rematch", "--job", "j", "--size", "10", "--sha256", sum, "--db-schema", "2", "--budget", "0s"},
+		{"rematch", "--job", "j", "--size", "10", "--sha256", sum, "--db-schema", "2", "extra"},
+		{"rematch", "--bogus"},
+	} {
+		env := volumeEnv(t)
+		var out, errb bytes.Buffer
+		if code := runEnv(testsupport.Context(t), env, args, strings.NewReader("x"), &out, &errb); code != 2 {
+			t.Fatalf("%q exit %d, want 2; stderr %q", args, code, errb.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("%q printed %q on stdout, want nothing", args, out.String())
+		}
+		if entries, _ := os.ReadDir(env.Root); len(entries) != 0 {
+			t.Fatalf("%q created %d entries on the volume, want none", args, len(entries))
+		}
+	}
+}
+
+func TestUsageListsRematch(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run(context.Background(), nil, strings.NewReader(""), &out, &errb); code != 2 || !strings.Contains(errb.String(), "tierplan-scanner rematch --job ID --size N --sha256 HEX") {
+		t.Fatalf("usage = %q (exit %d), want it to list rematch", errb.String(), code)
 	}
 }

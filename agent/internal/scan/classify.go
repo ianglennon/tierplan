@@ -36,6 +36,8 @@ type classifyInput struct {
 	report  *scanwire.Report
 	// tail is the cleaned stderr tail (parseStderr).
 	tail string
+	// rematch is true for a job that sent an inventory, not an image.
+	rematch bool
 }
 
 // The most the agent keeps of the scanner's stderr, and what it cuts a detail to.
@@ -83,7 +85,11 @@ func classify(in classifyInput) scanwire.ScanResult {
 	}
 	if err := errors.Join(in.exportErr, in.copyErr); err != nil {
 		// The agent never accepts a result for an image that did not go in whole.
-		return fail(scanwire.ErrScannerError, joinDetail("the image export did not complete: "+err.Error(), in.tail))
+		what := "the image export did not complete: "
+		if in.rematch {
+			what = "the inventory did not reach the scanner whole: "
+		}
+		return fail(scanwire.ErrScannerError, joinDetail(what+err.Error(), in.tail))
 	}
 	if in.exit != 0 {
 		what := fmt.Sprintf("the scanner exited with status %d", in.exit)

@@ -134,6 +134,10 @@ type FakeConfig struct {
 	SwarmRemoteManagerAddrs []string
 	// FailInfo makes /info answer 500, for the partial-failure path.
 	FailInfo bool
+	// DriverStatus is Info.DriverStatus. A containerd image store engine reports
+	// [["driver-type", "io.containerd.snapshotter.v1"]]; nil leaves it out, as a graphdriver
+	// engine without status lines would.
+	DriverStatus [][2]string
 	// SwarmDefaultAddrPool and SwarmSubnetSize are Info.Swarm.Cluster.DefaultAddrPool and
 	// SubnetSize, what a manager reports of the pool its swarm allocates networks from. They
 	// make the Cluster exist, as SwarmClusterID does; a manager with neither is reported with a
@@ -587,6 +591,9 @@ type FakeImage struct {
 	// History is the layers /images/{name}/history answers, newest first. Empty gives one
 	// layer.
 	History []FakeLayer
+	// Layers is the inspect's RootFS.Layers, in the order given (the engine's order). Nil keeps
+	// the single generated layer; a non-nil empty slice answers none.
+	Layers []string
 }
 
 // FakeLayer is one entry of an image's history.
@@ -1093,6 +1100,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			Architecture:    "x86_64",
 			KernelVersion:   "7.0.0-fake",
 			Driver:          "overlayfs",
+			DriverStatus:    cfg.DriverStatus,
 			NCPU:            4,
 			MemTotal:        8 << 30,
 			SecurityOptions: cfg.SecurityOptions,

@@ -87,6 +87,8 @@ var sharedCaseOptions = map[string]func(*servertest.Options){
 		o.JanitorClock = func() *janitorShift { c := &janitorShift{}; c.by.Store(int64(janitorSwarmShift)); return c }()
 		o.AddressSpaceClock = func() time.Time { return time.Now().Add(janitorSwarmShift) }
 	},
+	// WorkerScan scans on a real worker, so scanning is on for the environment.
+	"WorkerScan": func(o *servertest.Options) { o.ScanSetting = swarmScanOn{} },
 	// ImageUpdateHealth gives the server the shortest converge timeout it takes, so an update to a build that never becomes
 	// healthy is judged within a minute and the case measures that.
 	imageUpdateHealthCase: func(o *servertest.Options) {

@@ -393,3 +393,47 @@ func TestScannerImageIsKept(t *testing.T) {
 		}
 	})
 }
+
+// An image a scan is exporting counts as used on that node (D-21): it is not listed, and not among what was
+// left alone either. The same image on another node is judged as before, and a nil set changes nothing.
+func TestInFlightPlan(t *testing.T) {
+	t.Parallel()
+	onNode := func(id, nodeID, node string) Image {
+		img := bareImage(id, 72*time.Hour)
+		img.NodeID, img.Node = nodeID, node
+		return img
+	}
+	s := Snapshot{
+		Nodes:  []Node{{ID: "node-1", Name: "one"}, {ID: "node-2", Name: "two"}},
+		Images: []Image{onNode("a", "node-1", "one"), onNode("a", "node-2", "two"), onNode("b", "node-1", "one")},
+		ReadAt: t0,
+	}
+	exporting := func(nodeID, imageID string) bool { return nodeID == "node-1" && imageID == "sha256:a" }
+
+	t.Run("an exporting image is neither listed nor withheld", func(t *testing.T) {
+		t.Parallel()
+		plan := Build(Input{Snapshot: s, Exporting: exporting}, DefaultPolicy(), t0)
+		for _, it := range append(slices.Clone(plan.Items), plan.NotRemoved...) {
+			if it.NodeID == "node-1" && it.Ref == "sha256:a" {
+				t.Errorf("item %+v is in the plan, want the exporting image left out of it", it)
+			}
+		}
+		if got := len(plan.Items); got != 2 {
+			t.Errorf("items = %v, want the image on the other node and the other image on this one", refs(plan.Items))
+		}
+	})
+	t.Run("the same image on another node is removable", func(t *testing.T) {
+		t.Parallel()
+		plan := Build(Input{Snapshot: s, Exporting: exporting}, DefaultPolicy(), t0)
+		if !slices.ContainsFunc(plan.Items, func(it Item) bool { return it.NodeID == "node-2" && it.Ref == "sha256:a" }) {
+			t.Errorf("items = %+v, want sha256:a on node-2 listed", plan.Items)
+		}
+	})
+	t.Run("a nil set is today's plan", func(t *testing.T) {
+		t.Parallel()
+		plan := Build(Input{Snapshot: s}, DefaultPolicy(), t0)
+		if got := len(plan.Items); got != 3 {
+			t.Errorf("items = %v, want all three images listed", refs(plan.Items))
+		}
+	})
+}

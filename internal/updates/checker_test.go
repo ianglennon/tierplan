@@ -60,6 +60,9 @@ type fakeHeads struct {
 	gate      chan struct{}
 	entered   chan struct{}
 	credCalls int
+	// tagGates hold the Digest of one tag each until its channel is closed, after sending on entered, so that
+	// two checks can be ended one after the other.
+	tagGates map[string]chan struct{}
 }
 
 // indexAnswer is what the fake registry says a digest names.
@@ -137,9 +140,12 @@ func (f *fakeHeads) Digest(_ context.Context, envID string, ref registry.Ref) (s
 	if !ok {
 		a, ok = f.answers[k]
 	}
-	gate, entered := f.gate, f.entered
+	gate, entered, tagGate := f.gate, f.entered, f.tagGates[k]
 	f.mu.Unlock()
-	if gate != nil {
+	if tagGate != nil {
+		entered <- struct{}{}
+		<-tagGate
+	} else if gate != nil {
 		// The registry is slow to answer: the test says when.
 		entered <- struct{}{}
 		<-gate
@@ -1118,4 +1124,176 @@ func TestMinRecheck(t *testing.T) {
 	if n := r.heads.requests(); n != 3 {
 		t.Errorf("a scheduled run %v after a good check made %d requests in all, want 3", updates.MinRecheck, n)
 	}
+}
+
+// activeFix is a rig whose registry holds every answer open, so that a check can be seen while it is in
+// progress.
+type activeFix struct {
+	*rig
+	ws []updates.Workload
+}
+
+func newActiveFix(t *testing.T) *activeFix {
+	t.Helper()
+	r := newRig(t)
+	r.heads.set("docker.io/library/nginx:1.27", answer{digest: dg('9')})
+	r.heads.gate, r.heads.entered = make(chan struct{}), make(chan struct{}, 8)
+	return &activeFix{rig: r, ws: workloads(t, row("app", "docker.io/library/nginx:1.27@"+dg('a')))}
+}
+
+// asyncErr runs f in a goroutine and returns the channel its error arrives on.
+func asyncErr(f func() error) <-chan error {
+	ch := make(chan error, 1)
+	go func() { ch <- f() }()
+	return ch
+}
+
+// While a CheckFleet that names an environment is in progress, Active says so for that environment alone, and
+// it stops when the call returns, whether it succeeded or was cut short (D-18: the scan scheduler keeps off).
+func TestCheckerActive(t *testing.T) {
+	t.Parallel()
+	ctx := testsupport.Context(t)
+	f := newActiveFix(t)
+	if f.chk.Active("env-1") {
+		t.Fatal("Active before any check")
+	}
+
+	done := asyncErr(func() error {
+		_, err := f.chk.CheckFleet(ctx, []string{"env-1"}, map[string][]updates.Workload{"env-1": f.ws}, false)
+		return err
+	})
+	testsupport.Await(t, "the registry to be asked", f.heads.entered)
+	if !f.chk.Active("env-1") {
+		t.Error("Active(env-1) is false while its check is in progress")
+	}
+	if f.chk.Active("env-2") {
+		t.Error("Active(env-2) is true while only env-1 is checked")
+	}
+	close(f.heads.gate)
+	if err := testsupport.Await(t, "the check to end", done); err != nil {
+		t.Fatalf("CheckFleet: %v", err)
+	}
+	if f.chk.Active("env-1") {
+		t.Error("Active(env-1) is true after its check returned")
+	}
+
+	// A check cut short releases the count as well.
+	g := newActiveFix(t)
+	cctx, cancel := context.WithCancel(ctx)
+	cut := asyncErr(func() error {
+		_, err := g.chk.CheckFleet(cctx, []string{"env-1"}, map[string][]updates.Workload{"env-1": g.ws}, false)
+		return err
+	})
+	testsupport.Await(t, "the registry to be asked", g.heads.entered)
+	cancel()
+	close(g.heads.gate)
+	<-cut
+	if g.chk.Active("env-1") {
+		t.Error("Active(env-1) is true after its check was cancelled")
+	}
+
+	// So does a check that fails before it asks anybody.
+	h := newActiveFix(t)
+	h.chk.Heads = failingCredentials{h.heads}
+	if _, err := h.chk.CheckFleet(ctx, []string{"env-1"}, map[string][]updates.Workload{"env-1": h.ws}, false); err == nil {
+		t.Fatal("CheckFleet with a credential lookup that fails returned no error")
+	}
+	if h.chk.Active("env-1") {
+		t.Error("Active(env-1) is true after its check failed")
+	}
+}
+
+// failingCredentials is a registry whose credential lookups fail.
+type failingCredentials struct{ *fakeHeads }
+
+func (failingCredentials) CredentialID(context.Context, string, registry.Ref) (string, error) {
+	return "", errors.New("the vault is locked")
+}
+
+// Every way a check starts is one CheckFleet: a person's Check now of an environment, the fleet check of
+// several, and two checks at once keep the environment active until the second ends.
+func TestCheckerActiveManual(t *testing.T) {
+	t.Parallel()
+	ctx := testsupport.Context(t)
+
+	t.Run("check_now", func(t *testing.T) {
+		f := newActiveFix(t)
+		snap := &countingSnap{agg: aggOf([]envs.ImageRow{img(dg('c'), "docker.io/library/nginx@"+dg('1'))}, ctr("web", "docker.io/library/nginx:1.27", dg('c'), nil))}
+		f.svc.Aggregator = snap
+		done := asyncErr(func() error { _, err := f.svc.CheckNow(ctx, "env-1"); return err })
+		testsupport.Await(t, "the registry to be asked", f.heads.entered)
+		if !f.chk.Active("env-1") {
+			t.Error("Active(env-1) is false while Check now runs")
+		}
+		close(f.heads.gate)
+		if err := testsupport.Await(t, "Check now to end", done); err != nil {
+			t.Fatalf("CheckNow: %v", err)
+		}
+		if f.chk.Active("env-1") {
+			t.Error("Active(env-1) is true after Check now ended")
+		}
+	})
+
+	t.Run("fleet_check", func(t *testing.T) {
+		f := newActiveFix(t)
+		other := workloads(t, row("app", "docker.io/library/nginx:1.27@"+dg('a')))
+		for i := range other {
+			other[i].EnvID = "env-2"
+		}
+		done := asyncErr(func() error {
+			_, err := f.svc.CheckFleet(ctx, map[string][]updates.Workload{"env-1": f.ws, "env-2": other})
+			return err
+		})
+		testsupport.Await(t, "the registry to be asked", f.heads.entered)
+		for _, env := range []string{"env-1", "env-2"} {
+			if !f.chk.Active(env) {
+				t.Errorf("Active(%s) is false while the fleet check that names it runs", env)
+			}
+		}
+		if f.chk.Active("env-3") {
+			t.Error("Active(env-3) is true, but the fleet check does not name it")
+		}
+		close(f.heads.gate)
+		if err := testsupport.Await(t, "the fleet check to end", done); err != nil {
+			t.Fatalf("CheckFleet: %v", err)
+		}
+		if f.chk.Active("env-1") || f.chk.Active("env-2") {
+			t.Error("an environment is active after the fleet check ended")
+		}
+	})
+
+	t.Run("overlapping", func(t *testing.T) {
+		f := newActiveFix(t)
+		f.heads.gate = nil
+		f.heads.set("ghcr.io/acme/app:2", answer{digest: dg('9')})
+		gateA, gateB := make(chan struct{}), make(chan struct{})
+		f.heads.tagGates = map[string]chan struct{}{"docker.io/library/nginx:1.27": gateA, "ghcr.io/acme/app:2": gateB}
+		wsB := workloads(t, row("b", "ghcr.io/acme/app:2@"+dg('b')))
+
+		first := asyncErr(func() error {
+			_, err := f.chk.CheckFleet(ctx, []string{"env-1"}, map[string][]updates.Workload{"env-1": f.ws}, false)
+			return err
+		})
+		testsupport.Await(t, "the first check to ask", f.heads.entered)
+		second := asyncErr(func() error {
+			_, err := f.chk.CheckFleet(ctx, []string{"env-1"}, map[string][]updates.Workload{"env-1": wsB}, false)
+			return err
+		})
+		testsupport.Await(t, "the second check to ask", f.heads.entered)
+
+		close(gateA)
+		if err := testsupport.Await(t, "the first check to end", first); err != nil {
+			t.Fatalf("first CheckFleet: %v", err)
+		}
+		if !f.chk.Active("env-1") {
+			t.Error("Active(env-1) is false while the second of two overlapping checks runs")
+		}
+		close(gateB)
+		if err := testsupport.Await(t, "the second check to end", second); err != nil {
+			t.Fatalf("second CheckFleet: %v", err)
+		}
+		if f.chk.Active("env-1") {
+			t.Error("Active(env-1) is true after both checks ended")
+		}
+	})
 }

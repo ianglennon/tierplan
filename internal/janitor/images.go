@@ -136,8 +136,10 @@ func ImageNamedBySpec(specs []string, id string) bool {
 }
 
 // addImages adds the images of the snapshot to the plan. A container on a node counts against an
-// image of that node only: the same image ID on two nodes is two items, judged per node.
-func addImages(plan *Plan, s Snapshot, p Policy, now time.Time) {
+// image of that node only: the same image ID on two nodes is two items, judged per node. An image that
+// exporting names for its node is being read out for a vulnerability scan (D-21) and counts as used there,
+// so it is not listed at all. A nil exporting names none.
+func addImages(plan *Plan, s Snapshot, exporting func(nodeID, imageID string) bool, p Policy, now time.Time) {
 	used := make(map[[2]string]bool, len(s.Containers))
 	for _, c := range s.Containers {
 		if c.ImageID != "" {
@@ -146,7 +148,8 @@ func addImages(plan *Plan, s Snapshot, p Policy, now time.Time) {
 	}
 	servicesRead := !s.Swarm || s.ServicesRead
 	for _, img := range s.Images {
-		item, listed := ClassifyImage(img, used[[2]string{img.NodeID, img.ID}], ImageNamedBySpec(s.ServiceImages, img.ID), servicesRead, p, now)
+		inUse := used[[2]string{img.NodeID, img.ID}] || (exporting != nil && exporting(img.NodeID, img.ID))
+		item, listed := ClassifyImage(img, inUse, ImageNamedBySpec(s.ServiceImages, img.ID), servicesRead, p, now)
 		switch {
 		case !listed:
 		case item.Class == ClassRemovable:

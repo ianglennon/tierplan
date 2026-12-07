@@ -311,7 +311,7 @@ func (h *Hub) agentStream(s *Session, st *yamux.Stream) {
 	if h.updates != nil {
 		h.updates.ControlOpened(s)
 	}
-	h.reconcileScan(s)
+	h.reconcileScan(s, false)
 	h.offerDB(s)
 	h.readControl(s, st)
 }

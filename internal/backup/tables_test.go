@@ -57,7 +57,11 @@ func TestEveryTableIsClassifiedForBackups(t *testing.T) {
 }
 
 func TestTheTablesThatMustNeverTravelAreExcludedAndTheRestIncluded(t *testing.T) {
-	for _, name := range []string{"sessions", "user_links", "env_join_tokens", "backup_runs"} {
+	for _, name := range []string{
+		"sessions", "user_links", "env_join_tokens", "backup_runs",
+		// Rebuilt by scanning (Phase 32 D-19): a restored instance scans again.
+		"vuln_results", "vuln_findings", "vuln_inventories", "vuln_aliases", "vuln_failures",
+	} {
 		if got, ok := backup.Tables[name]; !ok || got != backup.Excluded {
 			t.Errorf("%s = %v (present %v), want Excluded", name, got, ok)
 		}
@@ -66,6 +70,7 @@ func TestTheTablesThatMustNeverTravelAreExcludedAndTheRestIncluded(t *testing.T)
 		"users", "teams", "team_members", "role_assignments", "assignment_extras", "environments", "env_cas",
 		"agents", "agent_blocks", "settings", "audit_log", "owned_resources", "user_recent_environments", "user_shell_prefs",
 		"roles", "backup_schedule", "registry_credentials", "restart_loop_mutes", "git_credentials", "git_repos",
+		"vuln_scan_defaults", "vuln_scan_env_policy",
 	} {
 		if got, ok := backup.Tables[name]; !ok || got != backup.Included {
 			t.Errorf("%s = %v (present %v), want Included", name, got, ok)

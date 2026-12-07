@@ -20,7 +20,18 @@ const (
 	TypeScanOff = "scan_off"
 	// TypeScanOffResult is the agent's answer to a ScanOff.
 	TypeScanOffResult = "scan_off_result"
+	// TypeScanInventoryChunk carries one slice of a gzip-compressed inventory. The
+	// server sends them after a rematch request and the agent after a result.
+	TypeScanInventoryChunk = "scan_inventory_chunk"
+	// TypeScanInventoryEnd closes an inventory: its total size and its SHA-256.
+	TypeScanInventoryEnd = "scan_inventory_end"
 )
+
+// ModeRematch is the value of ScanRequest.Mode that asks the agent to evaluate an
+// inventory the server sends against its own vulnerability DB, without exporting
+// or scanning an image. An empty Mode is the ordinary scan. A rematch request
+// carries no image reference.
+const ModeRematch = "rematch"
 
 // Caps on what a request and a result may carry.
 const (
@@ -37,6 +48,18 @@ const (
 	// MaxQueued is how many jobs an agent holds waiting. A job beyond it is
 	// answered with ErrBusy.
 	MaxQueued = 16
+	// MaxInventoryBytes is the most gzip bytes an inventory may have, in either
+	// direction. The inventory is CycloneDX JSON, gzip-compressed (D-07).
+	MaxInventoryBytes = 8 << 20
+	// MaxInventoryChunkToAgent is the most raw bytes one ScanInventoryChunk carries
+	// from the server to the agent. The agent reads requests under
+	// MaxRequestFrameBytes (64 KiB), and the bytes ride as base64 in JSON, which is
+	// 4/3 larger: 32 KiB raw is about 43.7 KiB encoded, so a full chunk frame fits.
+	MaxInventoryChunkToAgent = 32 << 10
+	// MaxInventoryChunkFromAgent is the most raw bytes one ScanInventoryChunk
+	// carries from the agent to the server. The server reads results under
+	// MaxResultFrameBytes (32 MiB), so a 1 MiB chunk is about 1.4 MiB encoded.
+	MaxInventoryChunkFromAgent = 1 << 20
 )
 
 // ScanRequest asks the agent to scan one image its own host holds. The agent
@@ -56,6 +79,16 @@ type ScanRequest struct {
 	// Limits may only lower what the host owner set. The agent clamps to its own
 	// ceiling, so a server can never raise a limit.
 	Limits *Limits `json:"limits,omitempty"`
+	// Mode is empty for an ordinary scan or ModeRematch. A rematch sends Image
+	// empty and follows the request with InventorySize bytes of inventory, as
+	// ScanInventoryChunk frames and one ScanInventoryEnd, in that order.
+	Mode string `json:"mode,omitempty"`
+	// ConfigDigest is the config digest (the key) the server expects the rematch
+	// report to carry. Required for a rematch, absent for an ordinary scan.
+	ConfigDigest string `json:"configDigest,omitempty"`
+	// InventorySize is the gzip size of the inventory the server sends after this
+	// request. Absent or zero means no inventory frames follow.
+	InventorySize int64 `json:"inventorySize,omitempty"`
 }
 
 // Limits are lower limits a request may ask for. A zero field asks for nothing.
@@ -108,6 +141,33 @@ type ScanResult struct {
 	// Counts accompanies ErrResultTooLarge only, so the server still knows how
 	// many findings the image had.
 	Counts *Counts `json:"counts,omitempty"`
+	// InventorySize is the gzip size of the inventory the agent sends after this
+	// result: ScanInventoryChunk frames (Seq from 0, strictly ascending), then one
+	// ScanInventoryEnd. Absent or zero means no inventory frames follow.
+	InventorySize int64 `json:"inventorySize,omitempty"`
+}
+
+// ScanInventoryChunk is one slice of a gzip-compressed CycloneDX inventory. On
+// the server-to-agent leg the order is the ScanRequest, the chunks, then the end
+// frame; on the agent-to-server leg it is the ScanResult, the chunks, then the
+// end frame. Data holds at most MaxInventoryChunkToAgent raw bytes toward the
+// agent and MaxInventoryChunkFromAgent raw bytes toward the server.
+type ScanInventoryChunk struct {
+	T     string `json:"t"`
+	JobID string `json:"jobId"`
+	// Seq starts at 0 and rises by one per chunk.
+	Seq  int    `json:"seq"`
+	Data []byte `json:"data"`
+}
+
+// ScanInventoryEnd closes an inventory. The receiver checks that it got Size
+// bytes whose SHA-256 (lower-case hex) is SHA256, and treats a mismatch as a bad
+// inventory.
+type ScanInventoryEnd struct {
+	T      string `json:"t"`
+	JobID  string `json:"jobId"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
 }
 
 // ScanOff asks the agent to remove the scanner container and its volume,

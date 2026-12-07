@@ -392,3 +392,77 @@ func TestImageUsersNamesTheContainersCreatedFromTheImageWhetherTheyRunOrNot(t *t
 		t.Fatalf("ImageUsers of an unused image = %v, %v, want an empty list", none, err)
 	}
 }
+
+// One image's identity, what the planner's hint is made of (plan 32-05, D-04, D-05).
+
+func TestImageIdentity(t *testing.T) {
+	l1 := "sha256:" + strings.Repeat("1", 64)
+	l2 := "sha256:" + strings.Repeat("2", 64)
+	l3 := "sha256:" + strings.Repeat("3", 64)
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{
+		{ID: imgA, OS: "linux", Architecture: "arm64", Variant: "v8", Layers: []string{l2, l1, l3}},
+		{ID: imgB},
+	}})
+	c := newClient(t, fake)
+	got, err := c.ImageIdentity(context.Background(), imgA)
+	if err != nil {
+		t.Fatalf("ImageIdentity: %v", err)
+	}
+	if got.ID != imgA || got.OS != "linux" || got.Architecture != "arm64" || got.Variant != "v8" || got.Platform != "linux/arm64/v8" {
+		t.Errorf("identity = %+v, want the ID, OS, architecture, variant and platform linux/arm64/v8", got)
+	}
+	// The engine's order is kept, because the hint hashes the layers in order.
+	if !slices.Equal(got.Layers, []string{l2, l1, l3}) {
+		t.Errorf("Layers = %v, want the engine's order %v", got.Layers, []string{l2, l1, l3})
+	}
+	// An image with no variant and no stated platform is the fake's linux/amd64, and its one
+	// generated layer is unchanged.
+	bare, err := c.ImageIdentity(context.Background(), imgB)
+	if err != nil {
+		t.Fatalf("ImageIdentity(bare): %v", err)
+	}
+	if bare.Platform != "linux/amd64" || len(bare.Layers) != 1 {
+		t.Errorf("bare identity = %+v, want linux/amd64 and the one generated layer", bare)
+	}
+	if w := fake.Writes(); len(w) != 0 {
+		t.Errorf("a read wrote: %v", w)
+	}
+}
+
+// The platform is the image config's own, as the export names it: an arm image with variant v7
+// is linux/arm/v7, and one with no variant is linux/arm, not an invented arm/v7 (WR-05).
+func TestImageIdentityPlatformIsTheConfigsOwn(t *testing.T) {
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{
+		{ID: imgA, OS: "linux", Architecture: "arm", Variant: "v7"},
+		{ID: imgB, OS: "linux", Architecture: "arm"},
+	}})
+	c := newClient(t, fake)
+	for id, want := range map[string]string{imgA: "linux/arm/v7", imgB: "linux/arm"} {
+		got, err := c.ImageIdentity(context.Background(), id)
+		if err != nil {
+			t.Fatalf("ImageIdentity(%s): %v", id, err)
+		}
+		if got.Platform != want {
+			t.Errorf("Platform of %s = %q, want %q", id, got.Platform, want)
+		}
+	}
+}
+
+func TestImageIdentityNoLayers(t *testing.T) {
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA, Layers: []string{}}}})
+	got, err := newClient(t, fake).ImageIdentity(context.Background(), imgA)
+	if err != nil {
+		t.Fatalf("ImageIdentity: %v", err)
+	}
+	if got.Layers == nil || len(got.Layers) != 0 {
+		t.Errorf("Layers = %#v, want an empty slice (never nil) and no error", got.Layers)
+	}
+}
+
+func TestImageIdentityUnknown(t *testing.T) {
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA}}})
+	_, err := newClient(t, fake).ImageIdentity(context.Background(), imgB)
+	if !dockerx.IsNotFound(err) {
+		t.Fatalf("ImageIdentity(unknown) = %v, want the engine's not-found error wrapped", err)
+	}
+}

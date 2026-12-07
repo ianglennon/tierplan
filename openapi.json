@@ -17048,6 +17048,9 @@
           "storageDriver": {
             "type": "string"
           },
+          "storeKind": {
+            "type": "string"
+          },
           "supported": {
             "type": "boolean"
           },
@@ -29791,6 +29794,90 @@
         ],
         "type": "object"
       },
+      "VulnCVSSBody": {
+        "additionalProperties": false,
+        "properties": {
+          "v2Score": {
+            "description": "The CVSS v2 base score, 0 when the source gave none",
+            "format": "double",
+            "type": "number"
+          },
+          "v2Vector": {
+            "description": "The CVSS v2 vector, empty when the source gave none",
+            "type": "string"
+          },
+          "v3Score": {
+            "description": "The CVSS v3 base score, 0 when the source gave none",
+            "format": "double",
+            "type": "number"
+          },
+          "v3Vector": {
+            "description": "The CVSS v3 vector, empty when the source gave none",
+            "type": "string"
+          },
+          "v40Score": {
+            "description": "The CVSS v4.0 base score, 0 when the source gave none",
+            "format": "double",
+            "type": "number"
+          },
+          "v40Vector": {
+            "description": "The CVSS v4.0 vector, empty when the source gave none",
+            "type": "string"
+          }
+        },
+        "required": [
+          "v2Score",
+          "v3Score",
+          "v40Score",
+          "v2Vector",
+          "v3Vector",
+          "v40Vector"
+        ],
+        "type": "object"
+      },
+      "VulnCountsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "critical": {
+            "description": "Findings of critical severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high": {
+            "description": "Findings of high severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "low": {
+            "description": "Findings of low severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medium": {
+            "description": "Findings of medium severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown": {
+            "description": "Findings the scanner gave no severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "unknown"
+        ],
+        "type": "object"
+      },
       "VulnDBMirrorSchema": {
         "additionalProperties": false,
         "properties": {
@@ -29974,6 +30061,845 @@
           "upstreams",
           "refreshing",
           "schemas"
+        ],
+        "type": "object"
+      },
+      "VulnFindingBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cvss": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/VulnCVSSBody"
+            },
+            "description": "The scores by source (nvd, redhat, ghsa, and so on). Absent for a finding with no scores, which is not a zero score",
+            "type": "object"
+          },
+          "dataSource": {
+            "description": "The advisory database the finding came from. Empty when the scanner gave none",
+            "type": "string"
+          },
+          "fixed": {
+            "description": "The version that fixes it. Empty when none is known",
+            "type": "string"
+          },
+          "installed": {
+            "description": "The version found in the image",
+            "type": "string"
+          },
+          "pkg": {
+            "description": "The package the vulnerability is in",
+            "type": "string"
+          },
+          "pkgType": {
+            "description": "What kind of package it is, for example os",
+            "type": "string"
+          },
+          "severity": {
+            "description": "The severity, as the scanner gave it",
+            "type": "string"
+          },
+          "status": {
+            "description": "The scanner's status of the finding, for example fixed or affected. Empty when it gave none",
+            "type": "string"
+          },
+          "vulnId": {
+            "description": "The advisory ID, for example CVE-2024-12345",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vulnId",
+          "pkg",
+          "pkgType",
+          "installed",
+          "fixed",
+          "status",
+          "severity",
+          "dataSource"
+        ],
+        "type": "object"
+      },
+      "VulnImageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "The failure code of a failed image. Empty otherwise",
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/VulnCountsBody",
+            "description": "The findings by severity. All zero with hasResult false means not scanned, not clean"
+          },
+          "dbBuiltAt": {
+            "description": "The build time of the vulnerability DB the result was matched against. Absent with no result",
+            "format": "date-time",
+            "type": "string"
+          },
+          "dbSchema": {
+            "description": "The schema of the vulnerability DB the result was matched against. 0 with no result",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hasResult": {
+            "description": "Whether a stored scan result is behind the counts",
+            "type": "boolean"
+          },
+          "imageIds": {
+            "description": "The IDs the environment's engines list for the image, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "The content key in the form the details route takes: the config digest hex, then the platform parts joined with underscores. Empty while the image's content key is not known yet",
+            "type": "string"
+          },
+          "names": {
+            "description": "The image's tags and digests, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nextRetry": {
+            "description": "The earliest the scan of a failed image is tried again. Absent when it is tried at the next pass",
+            "format": "date-time",
+            "type": "string"
+          },
+          "nodes": {
+            "description": "How many nodes of the environment hold the image",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "platform": {
+            "description": "The image's platform, os/arch or os/arch/variant. Empty when its identity could not be read",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise",
+            "type": "string"
+          },
+          "scannedAt": {
+            "description": "When the result was produced. Absent with no result",
+            "format": "date-time",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/VulnSourceBody",
+            "description": "Where the result came from. Absent with no result"
+          },
+          "stacks": {
+            "description": "The stacks whose containers use the image, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "Where the image is. queued and scanning still carry the last result; stale_db and source_revoked are results that are due to be replaced; unscannable says why in reason",
+            "enum": [
+              "not_scanned",
+              "queued",
+              "scanning",
+              "scanned",
+              "failed",
+              "unscannable",
+              "stale_db",
+              "source_revoked"
+            ],
+            "type": "string"
+          },
+          "used": {
+            "description": "Whether a container that is not dead uses the image",
+            "type": "boolean"
+          },
+          "via": {
+            "description": "full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result",
+            "enum": [
+              "full",
+              "rematch",
+              ""
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "platform",
+          "names",
+          "imageIds",
+          "stacks",
+          "nodes",
+          "used",
+          "state",
+          "code",
+          "reason",
+          "counts",
+          "hasResult",
+          "dbSchema",
+          "via"
+        ],
+        "type": "object"
+      },
+      "VulnImageDetailBody": {
+        "additionalProperties": false,
+        "properties": {
+          "findings": {
+            "description": "The findings of the stored result, critical first, then by vulnerability ID, then by package. Empty when the image has no result",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "image": {
+            "$ref": "#/components/schemas/VulnImageBody",
+            "description": "The image's entry, the same as in the list"
+          }
+        },
+        "required": [
+          "image",
+          "findings"
+        ],
+        "type": "object"
+      },
+      "VulnImageListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "images": {
+            "description": "Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key",
+            "items": {
+              "$ref": "#/components/schemas/VulnImageBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "images"
+        ],
+        "type": "object"
+      },
+      "VulnScanCancelBody": {
+        "additionalProperties": false,
+        "properties": {
+          "jobId": {
+            "description": "The scan that is being stopped: follow it at GET .../vulns/scan/jobs/{jobId} or its stream until it reads cancelled",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId"
+        ],
+        "type": "object"
+      },
+      "VulnScanDefaultsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "budgetSeconds": {
+            "description": "How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering",
+            "format": "int64",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Whether scheduled scanning is on for an environment that does not set this itself. A person can still scan one image by hand",
+            "type": "boolean"
+          },
+          "envCap": {
+            "description": "How many scans run at once in one environment, 1 to 16",
+            "format": "int64",
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "globalCap": {
+            "description": "How many scans run at once in all environments together, 1 to 16",
+            "format": "int64",
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxImageBytes": {
+            "description": "The largest image a scan accepts, in bytes. It only lowers the agent's own ceiling; 0 means no lowering",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memoryBytes": {
+            "description": "The most memory a scan may use, in bytes. It only lowers the agent's own ceiling; 0 means no lowering",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nanoCpus": {
+            "description": "The most CPU a scan may use, in billionths of a CPU. It only lowers the agent's own ceiling; 0 means no lowering",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rematchConcurrency": {
+            "description": "How many re-matches against a newer vulnerability DB run at once, 1 to 8",
+            "format": "int64",
+            "maximum": 8,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "schedule": {
+            "description": "A five-field cron expression that fires no more often than every hour, read in the server's time zone",
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "schedulePreset": {
+            "description": "The preset the schedule came from, shown on the page; custom for one written by hand",
+            "enum": [
+              "hourly",
+              "every_6h",
+              "daily",
+              "weekly",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "description": "How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "schedule",
+          "schedulePreset",
+          "memoryBytes",
+          "nanoCpus",
+          "maxImageBytes",
+          "budgetSeconds",
+          "envCap",
+          "globalCap",
+          "rematchConcurrency",
+          "version"
+        ],
+        "type": "object"
+      },
+      "VulnScanEffective": {
+        "additionalProperties": false,
+        "properties": {
+          "budgetSeconds": {
+            "description": "How many seconds one scan may take, 0 to 86400; 0 means no lowering",
+            "format": "int64",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Whether scheduled scanning is on for the environment. A person can still scan one image by hand",
+            "type": "boolean"
+          },
+          "maxImageBytes": {
+            "description": "The largest image a scan accepts, in bytes; 0 means no lowering",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memoryBytes": {
+            "description": "The most memory a scan may use, in bytes; 0 means no lowering of the agent's ceiling",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nanoCpus": {
+            "description": "The most CPU a scan may use, in billionths of a CPU; 0 means no lowering",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schedule": {
+            "description": "The five-field cron expression, read in the server's time zone",
+            "type": "string"
+          },
+          "schedulePreset": {
+            "description": "The preset the schedule came from; custom for one written by hand",
+            "enum": [
+              "hourly",
+              "every_6h",
+              "daily",
+              "weekly",
+              "custom"
+            ],
+            "type": "string"
+          },
+          "shareResults": {
+            "description": "Whether this environment's results may be shared with other environments. On unless set off",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "schedule",
+          "schedulePreset",
+          "shareResults",
+          "memoryBytes",
+          "nanoCpus",
+          "maxImageBytes",
+          "budgetSeconds"
+        ],
+        "type": "object"
+      },
+      "VulnScanEnvPolicyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "budgetSeconds": {
+            "description": "The environment's own time budget of a scan in seconds. Null follows the instance default",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "effective": {
+            "$ref": "#/components/schemas/VulnScanEffective",
+            "description": "The policy that applies: each override, or the instance default where it is null"
+          },
+          "enabled": {
+            "description": "The environment's own on or off. Null follows the instance default",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "envId": {
+            "description": "The environment ID",
+            "type": "string"
+          },
+          "maxImageBytes": {
+            "description": "The environment's own largest image in bytes. Null follows the instance default",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memoryBytes": {
+            "description": "The environment's own memory limit in bytes. Null follows the instance default",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "nanoCpus": {
+            "description": "The environment's own CPU limit in billionths of a CPU. Null follows the instance default",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "schedule": {
+            "description": "The environment's own cron expression. Null follows the instance default",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedulePreset": {
+            "description": "The preset the environment's own schedule came from. Null while the schedule is null",
+            "enum": [
+              "hourly",
+              "every_6h",
+              "daily",
+              "weekly",
+              "custom"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shareResults": {
+            "description": "The environment's own choice whether its results are shared with other environments. Null means shared",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "envId",
+          "enabled",
+          "schedule",
+          "schedulePreset",
+          "shareResults",
+          "memoryBytes",
+          "nanoCpus",
+          "maxImageBytes",
+          "budgetSeconds",
+          "version",
+          "effective"
+        ],
+        "type": "object"
+      },
+      "VulnScanEnvPolicyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "budgetSeconds": {
+            "description": "How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default",
+            "format": "int64",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "Whether scheduled scanning is on. Needs vulns.toggle on the environment. Null follows the instance default",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "maxImageBytes": {
+            "description": "The largest image a scan accepts, in bytes. Needs vulns.schedule on the environment. Null follows the instance default",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "memoryBytes": {
+            "description": "The most memory a scan may use, in bytes. Needs vulns.schedule on the environment. Null follows the instance default",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "nanoCpus": {
+            "description": "The most CPU a scan may use, in billionths of a CPU. Needs vulns.schedule on the environment. Null follows the instance default",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "schedule": {
+            "description": "A five-field cron expression that fires no more often than every hour. Needs vulns.schedule on the environment. Null follows the instance default",
+            "maxLength": 100,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedulePreset": {
+            "description": "The preset the schedule came from. Needs a schedule; custom when null with a schedule. Needs vulns.schedule on the environment",
+            "enum": [
+              "hourly",
+              "every_6h",
+              "daily",
+              "weekly",
+              "custom"
+            ],
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shareResults": {
+            "description": "Whether this environment's results may be shared with other environments. Needs vulns.share, which is the instance admin's. Null means shared",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "The version read with the policy; a save against another version is 409 settings_changed",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "VulnScanItemBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "A stable word for how the item ended when it was not a plain scan: up_to_date for a current result, otherwise why it failed or was left out. Empty otherwise",
+            "type": "string"
+          },
+          "current": {
+            "description": "How many bytes of the image have been exported so far while it is exported, 0 otherwise",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "description": "While the scan runs, where it is: queued, assigned, exporting or scanning. Empty otherwise",
+            "type": "string"
+          },
+          "id": {
+            "description": "The item, in the order the job created them",
+            "type": "string"
+          },
+          "label": {
+            "description": "The image's name and platform",
+            "type": "string"
+          },
+          "message": {
+            "description": "A sentence for the code. The SPA words the code itself",
+            "type": "string"
+          },
+          "result": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "What a finished item produced: the findings by severity (critical, high, medium, low, unknown), keys when the item covered several contents, analysable false when the scanner could not analyse the image, and queue_position while it waits",
+            "type": "object"
+          },
+          "state": {
+            "description": "Where the scan of the image is. A scan that found the stored result current ends done with the code up_to_date",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed",
+              "skipped",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "description": "The image's size in bytes when known, 0 otherwise",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "state",
+          "code",
+          "message",
+          "detail",
+          "current",
+          "total",
+          "result"
+        ],
+        "type": "object"
+      },
+      "VulnScanJobBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "description": "When the job started, RFC 3339 UTC",
+            "type": "string"
+          },
+          "done": {
+            "description": "How many items have ended",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "finishedAt": {
+            "description": "When the job ended, RFC 3339 UTC, empty while it runs",
+            "type": "string"
+          },
+          "force": {
+            "description": "Whether every image is scanned in full",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The job ID",
+            "type": "string"
+          },
+          "image": {
+            "description": "The image asked for, empty unless the scope is image",
+            "type": "string"
+          },
+          "items": {
+            "description": "One item for each image content and platform, ordered by image name, then platform",
+            "items": {
+              "$ref": "#/components/schemas/VulnScanItemBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "platform": {
+            "description": "The platform asked for, empty for every platform",
+            "type": "string"
+          },
+          "scope": {
+            "description": "What was asked to be scanned",
+            "enum": [
+              "image",
+              "stack",
+              "environment"
+            ],
+            "type": "string"
+          },
+          "stack": {
+            "description": "The stack asked for, empty unless the scope is stack",
+            "type": "string"
+          },
+          "state": {
+            "description": "running until every item has ended, then done when every item is, partial when some are, failed when none is and one failed, cancelled when none is done and none failed",
+            "enum": [
+              "running",
+              "done",
+              "partial",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "description": "How many items the job holds",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "image",
+          "platform",
+          "stack",
+          "force",
+          "state",
+          "createdAt",
+          "finishedAt",
+          "done",
+          "total",
+          "items"
+        ],
+        "type": "object"
+      },
+      "VulnScanStartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "Every image the environment holds",
+            "type": "boolean"
+          },
+          "force": {
+            "description": "Scan every image in full, even when a stored result is current. Without it an image that is already up to date is left alone and one whose result only needs a newer vulnerability DB is re-evaluated",
+            "type": "boolean"
+          },
+          "image": {
+            "description": "One image, by its image ID (sha256:...) or by a reference such as nginx:1.27 or registry.example/app@sha256:..., which matches a held image by its names",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "platform": {
+            "description": "With image only: narrow the scan to one platform, os/arch or os/arch/variant. Empty means every platform the image is held as",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "stack": {
+            "description": "Every image used by the containers of the stack with this name",
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "VulnScanStartedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "How many scans the job holds: one for each distinct image content and platform in scope",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "jobId": {
+            "description": "The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "items"
+        ],
+        "type": "object"
+      },
+      "VulnSourceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "description": "The agent that ran the scan. Empty unless you may read the environment",
+            "type": "string"
+          },
+          "envId": {
+            "description": "The environment's ID. Empty unless you may read the environment",
+            "type": "string"
+          },
+          "envName": {
+            "description": "The environment the result was scanned in: its name when you may read it (environments.read), otherwise another environment, or a removed environment when it no longer exists",
+            "type": "string"
+          },
+          "nodeId": {
+            "description": "The node the scan ran on. Empty unless you may read the environment",
+            "type": "string"
+          },
+          "scannerDigest": {
+            "description": "The digest of the scanner image the agent reported",
+            "type": "string"
+          },
+          "scannerName": {
+            "description": "The scanner that produced the result",
+            "type": "string"
+          },
+          "scannerVersion": {
+            "description": "The scanner's version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "envName",
+          "envId",
+          "agentId",
+          "nodeId",
+          "scannerName",
+          "scannerVersion",
+          "scannerDigest"
         ],
         "type": "object"
       },
@@ -46456,6 +47382,412 @@
         ]
       }
     },
+    "/api/env/{envId}/vulns/images": {
+      "get": {
+        "description": "Every image the environment holds now, one entry for each content key (or for each image ID and platform whose key is not known yet), with its state (not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. The list is the environment's own images joined with the results it may read: its own, then the shared ones (an environment that does not share its own results still reads the shared ones of others). Nothing about another environment's images is read. The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.",
+        "operationId": "listVulnImages",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnImageListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the environment's images with their scan state",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/images/{key}": {
+      "get": {
+        "description": "The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.",
+        "operationId": "getVulnImage",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example \u003chex\u003e_linux_arm64_v8)",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "description": "The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example \u003chex\u003e_linux_arm64_v8)",
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnImageDetailBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read the raw findings of one image of the environment",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/scan": {
+      "post": {
+        "description": "Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all; none, or more than one, is 422 invalid_scan_scope. With force every image is scanned in full; without it an image whose stored result is current is left alone, and one that only needs a newer vulnerability DB is re-evaluated. Scanning that is off for the environment is 409 scanning_off; a scope that matches no image the environment holds is 422 nothing_to_scan. One start per person per environment every 10 seconds: another is 429 too_many_requests and starts nothing. A start that is refused (409, 422, or the 429 below) starts nothing and does not use the slot. A person who already has the most scan jobs running is 429 too_many_scans. Writes one vuln.scan_started audit row. Needs vulns.scan (Operator) on the environment.",
+        "operationId": "startVulnScan",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnScanStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanStartedBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Scan an image, a stack or the whole environment now",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/scan/jobs/{jobId}": {
+      "get": {
+        "description": "The scan as it stands now. A job is kept for 10 minutes after it ends. A job of another environment, of another kind, or one that is gone is 404 vuln_scan_job_not_found. Needs images.read (Viewer).",
+        "operationId": "getVulnScanJob",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job ID the start answered with",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "The job ID the start answered with",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanJobBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "One scan job and its items",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/scan/jobs/{jobId}/cancel": {
+      "post": {
+        "description": "Stops the scan from starting any image it has not reached and answers 202 at once; follow the job until it reads cancelled. An image waiting in the queue is taken off it. A scan already running on an agent finishes and its result is stored, so that image ends done and the job ends partial. A job that has ended answers 409 job_finished and nothing changes, so cancelling twice is safe; a job of another environment, of another kind, or one that is gone is 404 vuln_scan_job_not_found. A cancel is a change and is never retried. Needs vulns.scan (Operator), not necessarily the person who started the scan.",
+        "operationId": "cancelVulnScanJob",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job ID the start answered with",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "The job ID the start answered with",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanCancelBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel a scan that is running",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/scan/policy": {
+      "get": {
+        "description": "The overrides this environment sets itself (enabled, schedule with its preset, shareResults and the four limits; null follows the instance default), the policy that applies (effective) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
+        "operationId": "getVulnScanEnvPolicy",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanEnvPolicyBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read an environment's scan policy",
+        "tags": [
+          "environments"
+        ]
+      },
+      "put": {
+        "description": "Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field.",
+        "operationId": "setVulnScanEnvPolicy",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnScanEnvPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanEnvPolicyBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change an environment's scan policy",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
     "/api/environments": {
       "get": {
         "description": "Each environment comes with its health: for an agent environment the rollup of its agents (pending, reconnecting, online, degraded with its issues, offline, unsupported, revoked or cluster_changed, each with a stable reason code and since), for the local socket the health monitor's status. An environment the caller does not hold environments.read for is left out, so the list never reveals what the caller cannot open.",
@@ -50718,6 +52050,92 @@
           }
         },
         "summary": "Check upstream for a newer vulnerability DB now",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/vulns/scan": {
+      "get": {
+        "description": "The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once) and the version a save must send back. Needs settings.read, which is the instance admin's.",
+        "operationId": "getVulnScanDefaults",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanDefaultsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read the instance-wide scan defaults",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "description": "Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field.",
+        "operationId": "setVulnScanDefaults",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnScanDefaultsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanDefaultsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change the instance-wide scan defaults",
         "tags": [
           "settings"
         ]

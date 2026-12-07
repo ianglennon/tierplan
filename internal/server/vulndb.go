@@ -99,6 +99,12 @@ func buildVulnDB(ctx context.Context, st *store.Store, dataDir string, egress re
 	return &vulnDB{mirror: m, sched: sched, source: src}
 }
 
+// built is the build time of the DB the mirror holds for schema, the scan service's Mirror.
+func (v *vulnDB) built(schema int) (time.Time, bool) {
+	b, ok := v.mirror.Latest(schema)
+	return b.BuiltAt, ok
+}
+
 // transferSettings is where the hub reads the sender's settings. The hub asks from a session's goroutine, a few
 // times a second while a transfer runs, so each read is bounded. A read that fails keeps the last settings that
 // were read, so a transient database error does not lift a ceiling the operator set low for a thin link; only

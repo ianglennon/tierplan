@@ -1,0 +1,692 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/config"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
+)
+
+// The scan policy routes (Phase 32, D-17, D-22, D-23, D-24, D-03b): the instance defaults with the queue caps, and each
+// environment's overrides. The policy store is the real one over the fixture's database; the change hook is a counter.
+
+type vulnScanFix struct {
+	*authFixture
+	// changed counts the calls of VulnScanDeps.Changed.
+	changed int
+}
+
+// attachVulnScan registers the scan service routes on f, which may be a fixture with environments.
+func attachVulnScan(t *testing.T, f *authFixture) *vulnScanFix {
+	t.Helper()
+	v := &vulnScanFix{authFixture: f}
+	f.vulnscan = &api.VulnScanDeps{
+		Policy:  &vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write},
+		Changed: func(context.Context) { v.changed++ },
+		Now:     f.clk.now,
+	}
+	f.h = f.build(t)
+	return v
+}
+
+// scanAudit is one audit row of the scan policy actions with its details.
+type scanAudit struct {
+	TargetType, TargetID, EnvID, Result string
+	Details                             map[string]string
+}
+
+func (f *authFixture) scanAudits(t *testing.T, action string) []scanAudit {
+	t.Helper()
+	rows, err := f.st.Read.Query(`SELECT target_type, target_id, COALESCE(env_id, ''), result, COALESCE(details, '{}')
+		FROM audit_log WHERE action = ? ORDER BY seq`, action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []scanAudit
+	for rows.Next() {
+		var r scanAudit
+		var details string
+		if err := rows.Scan(&r.TargetType, &r.TargetID, &r.EnvID, &r.Result, &details); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(details), &r.Details); err != nil {
+			t.Fatalf("details %q: %v", details, err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// scanDefaultsResp is the answer of GET and PUT /api/settings/vulns/scan.
+type scanDefaultsResp struct {
+	Enabled            bool   `json:"enabled"`
+	Schedule           string `json:"schedule"`
+	SchedulePreset     string `json:"schedulePreset"`
+	MemoryBytes        int64  `json:"memoryBytes"`
+	NanoCPUs           int64  `json:"nanoCpus"`
+	MaxImageBytes      int64  `json:"maxImageBytes"`
+	BudgetSeconds      int64  `json:"budgetSeconds"`
+	EnvCap             int    `json:"envCap"`
+	GlobalCap          int    `json:"globalCap"`
+	RematchConcurrency int    `json:"rematchConcurrency"`
+	Version            int64  `json:"version"`
+}
+
+// scanDefaultsBody is the seeded defaults with the fields of over replaced, as a save body at version.
+func scanDefaultsBody(version int64, over map[string]any) string {
+	body := map[string]any{
+		"enabled": false, "schedule": "30 3 * * *", "schedulePreset": "daily", "memoryBytes": 0, "nanoCpus": 0,
+		"maxImageBytes": 0, "budgetSeconds": 0, "envCap": 2, "globalCap": 4, "rematchConcurrency": 2, "version": version,
+	}
+	for k, v := range over {
+		body[k] = v
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func (v *vulnScanFix) putDefaults(t *testing.T, cookie, csrf, body string) (int, scanDefaultsResp) {
+	t.Helper()
+	rec := v.call(t, authReq{method: http.MethodPut, path: "/api/settings/vulns/scan", cookie: cookie, csrf: csrf, body: body})
+	var got scanDefaultsResp
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+	}
+	return rec.Code, got
+}
+
+func TestVulnScanDefaults(t *testing.T) {
+	t.Parallel()
+	t.Run("an instance admin reads the seeded defaults", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, _ := v.signIn(t, "admin", false)
+		rec := v.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: cookie})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("get = %d %s", rec.Code, rec.Body)
+		}
+		var got scanDefaultsResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		want := scanDefaultsResp{Schedule: "30 3 * * *", SchedulePreset: "daily", EnvCap: 2, GlobalCap: 4, RematchConcurrency: 2, Version: 1}
+		if got != want {
+			t.Fatalf("defaults = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("turning scanning on is audited and told to the service", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"enabled": true}))
+		if code != http.StatusOK || !got.Enabled || got.Version != 2 {
+			t.Fatalf("put = %d %+v, want 200, enabled, version 2", code, got)
+		}
+		rows := v.scanAudits(t, "vuln.scan_defaults_changed")
+		if len(rows) != 1 {
+			t.Fatalf("audit rows = %+v, want one", rows)
+		}
+		r := rows[0]
+		if r.TargetType != "vulnscan" || r.TargetID != "vulnscan" || r.EnvID != "" || r.Result != "success" {
+			t.Errorf("row = %+v, want an instance level success row", r)
+		}
+		if len(r.Details) != 2 || r.Details["enabled_from"] != "false" || r.Details["enabled_to"] != "true" {
+			t.Errorf("details = %v, want exactly enabled_from false and enabled_to true", r.Details)
+		}
+		if v.changed != 1 {
+			t.Errorf("Changed called %d times, want once", v.changed)
+		}
+	})
+
+	t.Run("every changed field is named with its old and new value", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{
+			"schedule": "0 */6 * * *", "schedulePreset": "every_6h", "memoryBytes": 1 << 30, "envCap": 3, "globalCap": 6, "rematchConcurrency": 4,
+		}))
+		if code != http.StatusOK {
+			t.Fatalf("put = %d", code)
+		}
+		rows := v.scanAudits(t, "vuln.scan_defaults_changed")
+		if len(rows) != 1 {
+			t.Fatalf("audit rows = %+v, want one", rows)
+		}
+		for k, want := range map[string]string{
+			"schedule_from": "30 3 * * *", "schedule_to": "0 */6 * * *", "schedule_preset_from": "daily", "schedule_preset_to": "every_6h",
+			"memory_bytes_from": "0", "memory_bytes_to": "1073741824", "env_cap_from": "2", "env_cap_to": "3",
+			"global_cap_from": "4", "global_cap_to": "6", "rematch_concurrency_from": "2", "rematch_concurrency_to": "4",
+		} {
+			if rows[0].Details[k] != want {
+				t.Errorf("details[%s] = %q, want %q (all: %v)", k, rows[0].Details[k], want, rows[0].Details)
+			}
+		}
+		if _, ok := rows[0].Details["enabled_from"]; ok {
+			t.Errorf("details = %v, want no entry for a field that did not change", rows[0].Details)
+		}
+	})
+
+	t.Run("a stale version is 409 and stores nothing", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(7, map[string]any{"enabled": true})); code != http.StatusConflict {
+			t.Fatalf("a stale save = %d, want 409", code)
+		}
+		if n := len(v.scanAudits(t, "vuln.scan_defaults_changed")); n != 0 || v.changed != 0 {
+			t.Errorf("audit rows = %d, Changed calls = %d, want none", n, v.changed)
+		}
+	})
+
+	t.Run("of two saves that read the same version the first wins", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"envCap": 3})); code != http.StatusOK {
+			t.Fatalf("first save = %d, want 200", code)
+		}
+		if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"envCap": 5})); code != http.StatusConflict {
+			t.Fatalf("second save = %d, want 409", code)
+		}
+		got := v.getDefaults(t, cookie)
+		if got.EnvCap != 3 || got.Version != 2 {
+			t.Errorf("defaults = %+v, want the first save's envCap 3 at version 2", got)
+		}
+	})
+
+	t.Run("a value out of range is 422 and stores nothing", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		for name, over := range map[string]map[string]any{
+			"envCap 0":              {"envCap": 0},
+			"envCap 17":             {"envCap": 17},
+			"globalCap 0":           {"globalCap": 0},
+			"rematch concurrency 9": {"rematchConcurrency": 9},
+			"negative memory":       {"memoryBytes": -1},
+			"budget past a day":     {"budgetSeconds": 86401},
+			"budget overflowing":    {"budgetSeconds": int64(9223372036854775807)},
+			"ten minute schedule":   {"schedule": "*/10 * * * *", "schedulePreset": "custom"},
+			"not a schedule":        {"schedule": "whenever", "schedulePreset": "custom"},
+		} {
+			if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, over)); code != http.StatusUnprocessableEntity {
+				t.Errorf("%s: %d, want 422", name, code)
+			}
+		}
+		if got := v.getDefaults(t, cookie); got.Version != 1 || v.changed != 0 {
+			t.Errorf("defaults = %+v, Changed calls = %d, want the seed untouched", got, v.changed)
+		}
+	})
+
+	t.Run("a schedule at the one hour minimum is accepted", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"schedule": "0 * * * *", "schedulePreset": "hourly"}))
+		if code != http.StatusOK || got.Schedule != "0 * * * *" || got.SchedulePreset != "hourly" {
+			t.Fatalf("put = %d %+v, want the hourly schedule saved", code, got)
+		}
+	})
+
+	t.Run("a save that changes nothing is 200 with no audit row and no hook", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, nil))
+		if code != http.StatusOK || got.Version != 1 {
+			t.Fatalf("put = %d %+v, want 200 at version 1", code, got)
+		}
+		if n := len(v.scanAudits(t, "vuln.scan_defaults_changed")); n != 0 || v.changed != 0 {
+			t.Errorf("audit rows = %d, Changed calls = %d, want none", n, v.changed)
+		}
+	})
+
+	t.Run("a field the contract does not have is refused", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"shareResults": false})); code != http.StatusUnprocessableEntity {
+			t.Errorf("an unknown field = %d, want 422", code)
+		}
+	})
+
+	t.Run("someone who is not an instance admin gets 403 on both", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		v.addUser(t, "bob", false)
+		cookie, csrf := v.signIn(t, "bob", false)
+		if rec := v.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: cookie}); rec.Code != http.StatusForbidden {
+			t.Errorf("get = %d, want 403", rec.Code)
+		}
+		if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"enabled": true})); code != http.StatusForbidden {
+			t.Errorf("put = %d, want 403", code)
+		}
+		if v.changed != 0 {
+			t.Errorf("Changed calls = %d, want none", v.changed)
+		}
+	})
+
+	t.Run("without a policy store the routes answer 503", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		f.vulnscan = &api.VulnScanDeps{}
+		f.h = f.build(t)
+		cookie, _ := f.signIn(t, "admin", false)
+		if rec := f.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: cookie}); rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("get = %d, want 503", rec.Code)
+		}
+	})
+}
+
+func (v *vulnScanFix) getDefaults(t *testing.T, cookie string) scanDefaultsResp {
+	t.Helper()
+	rec := v.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: cookie})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get = %d %s", rec.Code, rec.Body)
+	}
+	var got scanDefaultsResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// scanEnvResp is the answer of GET and PUT /api/env/{envId}/vulns/scan/policy. The overrides are pointers so that a
+// null is told from a value, and raw keeps the JSON to check that a null is present and not left out.
+type scanEnvResp struct {
+	EnvID          string  `json:"envId"`
+	Enabled        *bool   `json:"enabled"`
+	Schedule       *string `json:"schedule"`
+	SchedulePreset *string `json:"schedulePreset"`
+	ShareResults   *bool   `json:"shareResults"`
+	MemoryBytes    *int64  `json:"memoryBytes"`
+	NanoCPUs       *int64  `json:"nanoCpus"`
+	MaxImageBytes  *int64  `json:"maxImageBytes"`
+	BudgetSeconds  *int64  `json:"budgetSeconds"`
+	Version        int64   `json:"version"`
+	Effective      struct {
+		Enabled        bool   `json:"enabled"`
+		Schedule       string `json:"schedule"`
+		SchedulePreset string `json:"schedulePreset"`
+		ShareResults   bool   `json:"shareResults"`
+		MemoryBytes    int64  `json:"memoryBytes"`
+		NanoCPUs       int64  `json:"nanoCpus"`
+		MaxImageBytes  int64  `json:"maxImageBytes"`
+		BudgetSeconds  int64  `json:"budgetSeconds"`
+	} `json:"effective"`
+	raw map[string]json.RawMessage
+}
+
+// scanEnvFix is a vulnerability scan fixture with one agent environment and the users who hold each role on it.
+type scanEnvFix struct {
+	*vulnScanFix
+	envID string
+	// viewer, operator and envadmin hold that role on the environment only; admin is the instance admin; stranger
+	// holds no role on it.
+	cookies map[string][2]string
+}
+
+func newScanEnvFix(t *testing.T) *scanEnvFix {
+	t.Helper()
+	a := newAgentFix(t)
+	v := attachVulnScan(t, a.authFixture)
+	env := a.srv.NewEnvironment(t, "Home swarm")
+	for name, role := range map[string]string{"viewer": "viewer", "operator": "operator", "envadmin": "admin"} {
+		v.addUser(t, name, false)
+		v.addEnvRole(t, name, env.ID, role)
+	}
+	v.addUser(t, "stranger", false)
+	f := &scanEnvFix{vulnScanFix: v, envID: env.ID, cookies: map[string][2]string{}}
+	for _, name := range []string{"admin", "viewer", "operator", "envadmin", "stranger"} {
+		cookie, csrf := v.signIn(t, name, false)
+		f.cookies[name] = [2]string{cookie, csrf}
+	}
+	return f
+}
+
+func (f *scanEnvFix) path() string { return "/api/env/" + f.envID + "/vulns/scan/policy" }
+
+func (f *scanEnvFix) get(t *testing.T, who string) (int, scanEnvResp) {
+	t.Helper()
+	c := f.cookies[who]
+	return f.decode(t, f.call(t, authReq{method: http.MethodGet, path: f.path(), cookie: c[0]}))
+}
+
+// put saves the overrides in body, which is a JSON object, as who.
+func (f *scanEnvFix) put(t *testing.T, who, body string) (int, scanEnvResp) {
+	t.Helper()
+	c := f.cookies[who]
+	return f.decode(t, f.call(t, authReq{method: http.MethodPut, path: f.path(), cookie: c[0], csrf: c[1], body: body}))
+}
+
+func (f *scanEnvFix) decode(t *testing.T, rec *httptest.ResponseRecorder) (int, scanEnvResp) {
+	t.Helper()
+	var got scanEnvResp
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got.raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return rec.Code, got
+}
+
+// stored is the number of environment policy rows, so that a refused save is shown to have written nothing.
+func (f *scanEnvFix) stored(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := f.st.Read.QueryRow(`SELECT COUNT(*) FROM vuln_scan_env_policy WHERE env_id = ?`, f.envID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestVulnScanEnvPolicy(t *testing.T) {
+	t.Parallel()
+	t.Run("an environment with no row follows every default at version 0", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		code, got := f.get(t, "viewer")
+		if code != http.StatusOK {
+			t.Fatalf("get = %d", code)
+		}
+		if got.Enabled != nil || got.Schedule != nil || got.SchedulePreset != nil || got.ShareResults != nil ||
+			got.MemoryBytes != nil || got.NanoCPUs != nil || got.MaxImageBytes != nil || got.BudgetSeconds != nil {
+			t.Errorf("overrides = %+v, want every one null", got)
+		}
+		for _, key := range []string{"enabled", "schedule", "schedulePreset", "shareResults", "memoryBytes", "nanoCpus", "maxImageBytes", "budgetSeconds"} {
+			if string(got.raw[key]) != "null" {
+				t.Errorf("%s = %s, want null present in the answer", key, got.raw[key])
+			}
+		}
+		e := got.Effective
+		if got.Version != 0 || got.EnvID != f.envID || e.Enabled || e.Schedule != "30 3 * * *" || e.SchedulePreset != "daily" || !e.ShareResults {
+			t.Errorf("answer = %+v, want version 0, this environment and the defaults with sharing on", got)
+		}
+	})
+
+	t.Run("an environment admin turns scanning on, audited and told to the service", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		code, got := f.put(t, "envadmin", `{"version":0,"enabled":true}`)
+		if code != http.StatusOK || got.Enabled == nil || !*got.Enabled || !got.Effective.Enabled || got.Version != 1 {
+			t.Fatalf("put = %d %+v, want 200, enabled, version 1", code, got)
+		}
+		rows := f.scanAudits(t, "vuln.scan_policy_changed")
+		if len(rows) != 1 {
+			t.Fatalf("audit rows = %+v, want one", rows)
+		}
+		r := rows[0]
+		if r.TargetType != "environment" || r.TargetID != f.envID || r.EnvID != f.envID || r.Result != "success" {
+			t.Errorf("row = %+v, want an environment row for %s", r, f.envID)
+		}
+		if len(r.Details) != 2 || r.Details["enabled_from"] != "default" || r.Details["enabled_to"] != "true" {
+			t.Errorf("details = %v, want enabled_from default and enabled_to true only", r.Details)
+		}
+		if f.changed != 1 {
+			t.Errorf("Changed called %d times, want once", f.changed)
+		}
+	})
+
+	t.Run("a follows-again null is a change and shows as default", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"enabled":true}`); code != http.StatusOK {
+			t.Fatalf("first save = %d", code)
+		}
+		code, got := f.put(t, "envadmin", `{"version":1,"enabled":null}`)
+		if code != http.StatusOK || got.Enabled != nil || got.Effective.Enabled {
+			t.Fatalf("put = %d %+v, want enabled following the default (off) again", code, got)
+		}
+		rows := f.scanAudits(t, "vuln.scan_policy_changed")
+		if len(rows) != 2 || rows[1].Details["enabled_from"] != "true" || rows[1].Details["enabled_to"] != "default" {
+			t.Fatalf("audit rows = %+v, want a second row from true to default", rows)
+		}
+	})
+
+	t.Run("an environment admin sets the schedule and the limits", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		code, got := f.put(t, "envadmin", `{"version":0,"schedule":"0 * * * *","schedulePreset":"hourly","memoryBytes":1073741824,"budgetSeconds":600}`)
+		if code != http.StatusOK || got.Effective.Schedule != "0 * * * *" || got.Effective.SchedulePreset != "hourly" ||
+			got.Effective.MemoryBytes != 1<<30 || got.Effective.BudgetSeconds != 600 || got.Effective.NanoCPUs != 0 {
+			t.Fatalf("put = %d %+v, want the hourly schedule and the two limits applied", code, got)
+		}
+		rows := f.scanAudits(t, "vuln.scan_policy_changed")
+		if len(rows) != 1 {
+			t.Fatalf("audit rows = %+v, want one", rows)
+		}
+		for k, want := range map[string]string{
+			"schedule_from": "default", "schedule_to": "0 * * * *", "schedule_preset_from": "default", "schedule_preset_to": "hourly",
+			"memory_bytes_from": "default", "memory_bytes_to": "1073741824", "budget_seconds_from": "default", "budget_seconds_to": "600",
+		} {
+			if rows[0].Details[k] != want {
+				t.Errorf("details[%s] = %q, want %q (all: %v)", k, rows[0].Details[k], want, rows[0].Details)
+			}
+		}
+	})
+
+	t.Run("a save that changes nothing is 200 with no row, no audit and no hook", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		code, got := f.put(t, "envadmin", `{"version":0}`)
+		if code != http.StatusOK || got.Version != 0 {
+			t.Fatalf("put = %d %+v, want 200 at version 0", code, got)
+		}
+		if n := len(f.scanAudits(t, "vuln.scan_policy_changed")); n != 0 || f.changed != 0 || f.stored(t) != 0 {
+			t.Errorf("audit rows = %d, Changed calls = %d, stored = %d, want none", n, f.changed, f.stored(t))
+		}
+	})
+
+	t.Run("a field the contract does not have is refused", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"envCap":3}`); code != http.StatusUnprocessableEntity {
+			t.Errorf("an unknown field = %d, want 422", code)
+		}
+	})
+}
+
+func TestVulnScanEnvPolicyPermissions(t *testing.T) {
+	t.Parallel()
+	t.Run("an operator cannot turn scanning on or change the schedule", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		for name, body := range map[string]string{
+			"enabled":  `{"version":0,"enabled":true}`,
+			"schedule": `{"version":0,"schedule":"0 4 * * *","schedulePreset":"custom"}`,
+			"limits":   `{"version":0,"nanoCpus":1000000000}`,
+		} {
+			if code, _ := f.put(t, "operator", body); code != http.StatusForbidden {
+				t.Errorf("an operator changing %s = %d, want 403", name, code)
+			}
+		}
+		if f.stored(t) != 0 || f.changed != 0 {
+			t.Errorf("stored = %d, Changed calls = %d, want nothing", f.stored(t), f.changed)
+		}
+	})
+
+	t.Run("an environment admin cannot change shareResults without the global permission", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		rec := f.call(t, authReq{
+			method: http.MethodPut, path: f.path(), cookie: f.cookies["envadmin"][0], csrf: f.cookies["envadmin"][1],
+			body: `{"version":0,"shareResults":false}`,
+		})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("put = %d %s, want 403", rec.Code, rec.Body)
+		}
+		if !strings.Contains(rec.Body.String(), "shareResults") {
+			t.Errorf("body = %s, want it to name shareResults", rec.Body)
+		}
+		if f.stored(t) != 0 || len(f.scanAudits(t, "vuln.scan_policy_changed")) != 0 || f.changed != 0 {
+			t.Errorf("stored = %d, want nothing stored, audited or told", f.stored(t))
+		}
+	})
+
+	t.Run("one missing permission refuses the whole request", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		// The admin may turn scanning on, but not change sharing: neither is stored.
+		if code, _ := f.put(t, "envadmin", `{"version":0,"enabled":true,"shareResults":false}`); code != http.StatusForbidden {
+			t.Fatalf("put = %d, want 403", code)
+		}
+		if f.stored(t) != 0 {
+			t.Errorf("stored = %d rows, want the enabled change not stored either", f.stored(t))
+		}
+	})
+
+	t.Run("an instance admin turns sharing off and the audit row says results are kept", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		code, got := f.put(t, "admin", `{"version":0,"shareResults":false}`)
+		if code != http.StatusOK || got.ShareResults == nil || *got.ShareResults || got.Effective.ShareResults {
+			t.Fatalf("put = %d %+v, want sharing off", code, got)
+		}
+		rows := f.scanAudits(t, "vuln.scan_policy_changed")
+		if len(rows) != 1 {
+			t.Fatalf("audit rows = %+v, want one", rows)
+		}
+		d := rows[0].Details
+		if d["share_results_from"] != "default" || d["share_results_to"] != "false" || d["shared_results_kept"] != "true" {
+			t.Errorf("details = %v, want share_results default to false with shared_results_kept true", d)
+		}
+	})
+
+	t.Run("turning sharing on does not claim results were kept", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "admin", `{"version":0,"shareResults":false}`); code != http.StatusOK {
+			t.Fatalf("first save = %d", code)
+		}
+		if code, _ := f.put(t, "admin", `{"version":1,"shareResults":true}`); code != http.StatusOK {
+			t.Fatalf("second save = %d", code)
+		}
+		rows := f.scanAudits(t, "vuln.scan_policy_changed")
+		if len(rows) != 2 {
+			t.Fatalf("audit rows = %+v, want two", rows)
+		}
+		if _, ok := rows[1].Details["shared_results_kept"]; ok {
+			t.Errorf("details = %v, want no shared_results_kept when sharing goes on", rows[1].Details)
+		}
+	})
+
+	t.Run("a viewer reads but cannot change anything", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.get(t, "viewer"); code != http.StatusOK {
+			t.Errorf("get = %d, want 200", code)
+		}
+		if code, _ := f.put(t, "viewer", `{"version":0,"enabled":true}`); code != http.StatusForbidden {
+			t.Errorf("put = %d, want 403", code)
+		}
+	})
+}
+
+func TestVulnScanEnvPolicyInvisible(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	if code, _ := f.get(t, "stranger"); code != http.StatusNotFound {
+		t.Errorf("get = %d, want 404 for a caller with no access", code)
+	}
+	if code, _ := f.put(t, "stranger", `{"version":0,"enabled":true}`); code != http.StatusNotFound {
+		t.Errorf("put = %d, want 404 for a caller with no access", code)
+	}
+	c := f.cookies["admin"]
+	if rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/no-such-env/vulns/scan/policy", cookie: c[0]}); rec.Code != http.StatusNotFound {
+		t.Errorf("get of an environment that does not exist = %d, want 404", rec.Code)
+	}
+	if f.stored(t) != 0 || f.changed != 0 {
+		t.Errorf("stored = %d, Changed calls = %d, want nothing", f.stored(t), f.changed)
+	}
+}
+
+func TestVulnScanEnvPolicyValidation(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	for name, body := range map[string]string{
+		"a ten minute schedule":     `{"version":0,"schedule":"*/10 * * * *","schedulePreset":"custom"}`,
+		"not a schedule":            `{"version":0,"schedule":"whenever"}`,
+		"a preset with no schedule": `{"version":0,"schedulePreset":"daily"}`,
+		"a negative limit":          `{"version":0,"memoryBytes":-1}`,
+		"a budget past a day":       `{"version":0,"budgetSeconds":86401}`,
+		"a budget that overflows":   `{"version":0,"budgetSeconds":9223372036854775807}`,
+	} {
+		if code, _ := f.put(t, "envadmin", body); code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: %d, want 422", name, code)
+		}
+	}
+	if code, _ := f.put(t, "envadmin", `{"version":4,"enabled":true}`); code != http.StatusConflict {
+		t.Errorf("a stale version: %d, want 409", code)
+	}
+	if code, got := f.put(t, "envadmin", `{"version":0,"schedule":"0 * * * *"}`); code != http.StatusOK || got.Effective.SchedulePreset != "custom" {
+		t.Errorf("a schedule at the one hour minimum: %d %+v, want 200 with the preset custom", code, got)
+	}
+	if code, _ := f.put(t, "envadmin", `{"version":0,"enabled":true}`); code != http.StatusConflict {
+		t.Errorf("of two saves that read version 0, the second: %d, want 409", code)
+	}
+	if f.changed != 1 {
+		t.Errorf("Changed calls = %d, want the one save that went through", f.changed)
+	}
+}
+
+// IN-02: the 409 of a stale save names who saved last only to a caller who may change the policy. A Viewer, who can reach
+// the route, learns that it changed and not by whom.
+func TestVulnScanEnvPolicyStaleSaveNamesTheAuthorOnlyToAnEditor(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	if code, _ := f.put(t, "admin", `{"version":0,"schedule":"0 * * * *","schedulePreset":"hourly"}`); code != http.StatusOK {
+		t.Fatalf("the first save = %d, want 200", code)
+	}
+	// The stale save repeats the stored values, so it changes no field and a Viewer is not refused for a field.
+	stale := func(who string) (code int, changedBy, detail string) {
+		c := f.cookies[who]
+		rec := f.call(t, authReq{method: http.MethodPut, path: f.path(), cookie: c[0], csrf: c[1], body: `{"version":0,"schedule":"0 * * * *","schedulePreset":"hourly"}`})
+		var p struct {
+			Detail string `json:"detail"`
+			Errors []struct {
+				Location string `json:"location"`
+				Message  string `json:"message"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+		for _, e := range p.Errors {
+			if e.Location == "changedBy" {
+				changedBy = e.Message
+			}
+		}
+		return rec.Code, changedBy, p.Detail
+	}
+	if code, by, detail := stale("envadmin"); code != http.StatusConflict || by == "" || !strings.Contains(detail, by) {
+		t.Errorf("an Env Admin's stale save = %d changedBy %q detail %q, want 409 naming the author", code, by, detail)
+	}
+	for _, who := range []string{"viewer", "operator"} {
+		code, by, detail := stale(who)
+		if code != http.StatusConflict || by != "" || !strings.Contains(detail, "someone else") {
+			t.Errorf("a %s's stale save = %d changedBy %q detail %q, want 409 that names no one", who, code, by, detail)
+		}
+	}
+}

@@ -1542,3 +1542,44 @@ func TestEnvironmentAddAgentWithoutATrustSourceDerivesItFromThePin(t *testing.T)
 		}
 	}
 }
+
+// AP-05: the scan policy cache follows the set of environments, so an add, an agent add and a remove each tell
+// EnvironmentsDeps.Changed once, and a refused one tells nothing.
+func TestEnvironmentsChangedHookRunsAfterAddAndRemove(t *testing.T) {
+	t.Parallel()
+	f := newEnvFix(t, dockertest.FakeConfig{Hostname: "node-1"})
+	f.inst.Apply("TierPlan", "https://example.com/tierplan")
+
+	if rec := f.req(t, http.MethodPost, "/api/environments", `{"kind":"local","name":"`+strings.Repeat("x", 65)+`"}`); rec.code < 400 {
+		t.Fatalf("a bad add: %d, want a refusal", rec.code)
+	}
+	if n := f.envsChanged.Load(); n != 0 {
+		t.Fatalf("Changed ran %d times after a refused add, want 0", n)
+	}
+	rec := f.req(t, http.MethodPost, "/api/environments", `{"kind":"local"}`)
+	if rec.code != http.StatusCreated {
+		t.Fatalf("add local: %d %s", rec.code, rec.body)
+	}
+	local := rec.env(t)
+	if n := f.envsChanged.Load(); n != 1 {
+		t.Fatalf("Changed ran %d times after a local add, want 1", n)
+	}
+	if rec := f.req(t, http.MethodPost, "/api/environments", `{"kind":"agent","name":"Production"}`); rec.code != http.StatusCreated {
+		t.Fatalf("add agent: %d %s", rec.code, rec.body)
+	}
+	if n := f.envsChanged.Load(); n != 2 {
+		t.Fatalf("Changed ran %d times after an agent add, want 2", n)
+	}
+	if rec := f.req(t, http.MethodDelete, "/api/environments/nope", ""); rec.code != http.StatusNotFound {
+		t.Fatalf("remove unknown: %d", rec.code)
+	}
+	if n := f.envsChanged.Load(); n != 2 {
+		t.Fatalf("Changed ran %d times after a refused remove, want 2", n)
+	}
+	if rec := f.req(t, http.MethodDelete, "/api/environments/"+local.ID, ""); rec.code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", rec.code, rec.body)
+	}
+	if n := f.envsChanged.Load(); n != 3 {
+		t.Fatalf("Changed ran %d times after a remove, want 3", n)
+	}
+}

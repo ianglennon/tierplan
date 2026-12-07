@@ -14,8 +14,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -436,6 +438,9 @@ type Conn struct {
 	// ScanStreams counts the streams among them that began with
 	// wire.StreamKindScan.
 	ScanStreams atomic.Int32
+	// ScanInventoryChunks counts the inventory chunks AnswerScanWith has received
+	// from the hub on rematch requests.
+	ScanInventoryChunks atomic.Int32
 	// DBStreams counts the streams among them that began with wire.StreamKindDB, and
 	// DBChunks and DBBytes the chunks and payload bytes AnswerDB received on them.
 	DBStreams atomic.Int32
@@ -799,6 +804,29 @@ type RawFrame []byte
 // test can end a wait by deadline or by cancel.
 type Wait <-chan struct{}
 
+// ScanPeer is how a fake agent answers the scan streams of one connection.
+type ScanPeer struct {
+	// OnRequest is handed each scan_request, with the inventory bytes a rematch
+	// request carried (nil for any other request), and the values it returns are
+	// written in order: a RawFrame as it is, a Wait by blocking, anything else with
+	// scanwire.WriteFrame, so a scanwire.ScanInventoryChunk and a
+	// scanwire.ScanInventoryEnd go out as frames like any other value. Nil answers
+	// nothing and closes the stream.
+	OnRequest func(req scanwire.ScanRequest, inventory []byte) []any
+	// OnOff is handed each scan_off, and its result is written with the type and ID
+	// filled in when empty. Nil answers nothing and closes the stream.
+	OnOff func(scanwire.ScanOff) scanwire.ScanOffResult
+}
+
+// scanPeerOf adapts the two handlers of AnswerScan to a ScanPeer.
+func scanPeerOf(onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult) ScanPeer {
+	p := ScanPeer{OnOff: onOff}
+	if onRequest != nil {
+		p.OnRequest = func(req scanwire.ScanRequest, _ []byte) []any { return onRequest(req) }
+	}
+	return p
+}
+
 // AnswerScan serves the streams the hub opens on this connection like an agent that
 // scans. A stream that begins with wire.StreamKindScan is read for one frame. A
 // scan_request is handed to onRequest, and each value it returns is written in
@@ -810,6 +838,15 @@ type Wait <-chan struct{}
 // until the connection ends.
 func (c *Conn) AnswerScan(t testing.TB, onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult) {
 	t.Helper()
+	c.AnswerScanWith(t, scanPeerOf(onRequest, onOff))
+}
+
+// AnswerScanWith is AnswerScan for a fake agent that also receives a rematch
+// inventory: after a scan_request with mode rematch and an inventory size above
+// zero it reads the chunks and the end frame the hub sends, checks their order,
+// sizes and SHA-256 with t.Errorf, and hands the bytes to p.OnRequest.
+func (c *Conn) AnswerScanWith(t testing.TB, p ScanPeer) {
+	t.Helper()
 	if c.Mux == nil {
 		t.Fatal("tunneltest: no multiplexer on this connection")
 	}
@@ -820,23 +857,23 @@ func (c *Conn) AnswerScan(t testing.TB, onRequest func(scanwire.ScanRequest) []a
 				return
 			}
 			c.Streams.Add(1)
-			go c.serveScan(st, onRequest, onOff)
+			go c.serveScan(t, st, p)
 		}
 	}()
 }
 
-// serveScan answers one stream of AnswerScan.
-func (c *Conn) serveScan(st net.Conn, onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult) {
+// serveScan answers one stream of AnswerScanWith.
+func (c *Conn) serveScan(t testing.TB, st net.Conn, p ScanPeer) {
 	defer func() { _ = st.Close() }()
 	var kind [1]byte
 	if _, err := io.ReadFull(st, kind[:]); err != nil || kind[0] != wire.StreamKindScan {
 		return
 	}
-	c.serveScanBody(st, onRequest, onOff)
+	c.serveScanBody(t, st, p)
 }
 
 // serveScanBody answers a scan stream whose kind byte has been read.
-func (c *Conn) serveScanBody(st net.Conn, onRequest func(scanwire.ScanRequest) []any, onOff func(scanwire.ScanOff) scanwire.ScanOffResult) {
+func (c *Conn) serveScanBody(t testing.TB, st net.Conn, p ScanPeer) {
 	c.ScanStreams.Add(1)
 	body, err := scanwire.ReadFrame(st, scanwire.MaxRequestFrameBytes)
 	if err != nil {
@@ -849,10 +886,17 @@ func (c *Conn) serveScanBody(st net.Conn, onRequest func(scanwire.ScanRequest) [
 	switch typ {
 	case scanwire.TypeScanRequest:
 		var req scanwire.ScanRequest
-		if onRequest == nil || json.Unmarshal(body, &req) != nil {
+		if p.OnRequest == nil || json.Unmarshal(body, &req) != nil {
 			return
 		}
-		for _, f := range onRequest(req) {
+		var inv []byte
+		if req.Mode == scanwire.ModeRematch && req.InventorySize > 0 {
+			var ok bool
+			if inv, ok = c.readRematchInventory(t, st, req); !ok {
+				return
+			}
+		}
+		for _, f := range p.OnRequest(req, inv) {
 			switch v := f.(type) {
 			case RawFrame:
 				if _, err := st.Write(v); err != nil {
@@ -872,10 +916,10 @@ func (c *Conn) serveScanBody(st net.Conn, onRequest func(scanwire.ScanRequest) [
 		}
 	case scanwire.TypeScanOff:
 		var off scanwire.ScanOff
-		if onOff == nil || json.Unmarshal(body, &off) != nil {
+		if p.OnOff == nil || json.Unmarshal(body, &off) != nil {
 			return
 		}
-		res := onOff(off)
+		res := p.OnOff(off)
 		if res.T == "" {
 			res.T = scanwire.TypeScanOffResult
 		}
@@ -883,6 +927,63 @@ func (c *Conn) serveScanBody(st net.Conn, onRequest func(scanwire.ScanRequest) [
 			res.ID = off.ID
 		}
 		_ = scanwire.WriteFrame(st, res)
+	}
+}
+
+// readRematchInventory reads the chunks and the end frame that follow a rematch
+// request, each frame under scanwire.MaxRequestFrameBytes as a real agent reads
+// them, and reports a break of the order, a size or the SHA-256 with t.Errorf. ok is
+// false when the inventory did not arrive whole.
+func (c *Conn) readRematchInventory(t testing.TB, st net.Conn, req scanwire.ScanRequest) (inv []byte, ok bool) {
+	for next := 0; ; {
+		body, err := scanwire.ReadFrame(st, scanwire.MaxRequestFrameBytes)
+		if err != nil {
+			t.Errorf("tunneltest: a rematch inventory frame is over %d bytes or cut short: %v", scanwire.MaxRequestFrameBytes, err)
+			return nil, false
+		}
+		typ, err := scanwire.Peek(body)
+		if err != nil {
+			t.Errorf("tunneltest: a rematch inventory frame has no type: %v", err)
+			return nil, false
+		}
+		switch typ {
+		case scanwire.TypeScanInventoryChunk:
+			var ck scanwire.ScanInventoryChunk
+			if err := json.Unmarshal(body, &ck); err != nil {
+				t.Errorf("tunneltest: a rematch inventory chunk is not valid: %v", err)
+				return nil, false
+			}
+			if ck.JobID != req.JobID {
+				t.Errorf("tunneltest: an inventory chunk names job %q, want %q", ck.JobID, req.JobID)
+				return nil, false
+			}
+			if ck.Seq != next {
+				t.Errorf("tunneltest: inventory chunk seq = %d, want %d", ck.Seq, next)
+				return nil, false
+			}
+			next++
+			if len(ck.Data) == 0 || len(ck.Data) > scanwire.MaxInventoryChunkToAgent {
+				t.Errorf("tunneltest: an inventory chunk carries %d bytes, want 1 to %d", len(ck.Data), scanwire.MaxInventoryChunkToAgent)
+				return nil, false
+			}
+			inv = append(inv, ck.Data...)
+			c.ScanInventoryChunks.Add(1)
+		case scanwire.TypeScanInventoryEnd:
+			var end scanwire.ScanInventoryEnd
+			if err := json.Unmarshal(body, &end); err != nil {
+				t.Errorf("tunneltest: the rematch inventory end frame is not valid: %v", err)
+				return nil, false
+			}
+			sum := sha256.Sum256(inv)
+			if end.JobID != req.JobID || end.Size != int64(len(inv)) || end.Size != req.InventorySize || end.SHA256 != hex.EncodeToString(sum[:]) {
+				t.Errorf("tunneltest: the rematch inventory end frame %+v does not match the %d bytes read (announced %d)", end, len(inv), req.InventorySize)
+				return nil, false
+			}
+			return inv, true
+		default:
+			t.Errorf("tunneltest: unexpected frame type %q in a rematch inventory", typ)
+			return nil, false
+		}
 	}
 }
 
@@ -1135,7 +1236,7 @@ func (c *Conn) AnswerScanAndDB(t testing.TB, onRequest func(scanwire.ScanRequest
 				}
 				switch kind[0] {
 				case wire.StreamKindScan:
-					c.serveScanBody(st, onRequest, onOff)
+					c.serveScanBody(t, st, scanPeerOf(onRequest, onOff))
 				case wire.StreamKindDB:
 					c.serveDBBody(st, p)
 				}

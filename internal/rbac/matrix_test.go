@@ -69,6 +69,10 @@ func TestRequirementOfEveryRegisteredPermission(t *testing.T) {
 		rbac.PermGitInstance:           {Kind: rbac.NeedInstance},
 		rbac.PermIngressManage:         {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
 		rbac.PermIngressRead:           {Kind: rbac.NeedRole, Role: rbac.RoleViewer},
+		rbac.PermVulnsScan:             {Kind: rbac.NeedRole, Role: rbac.RoleOperator},
+		rbac.PermVulnsToggle:           {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
+		rbac.PermVulnsSchedule:         {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
+		rbac.PermVulnsShare:            {Kind: rbac.NeedInstance},
 	}
 	all := rbac.All()
 	if len(all) != len(want) {
@@ -116,5 +120,33 @@ func TestMatrixRowsAreSortedAndFollowTheRegistry(t *testing.T) {
 	users := byName["users.manage"]
 	if users.Viewer || users.Operator || users.Admin || users.Scope != "global" {
 		t.Errorf("users.manage = %+v, want instance admin only", users)
+	}
+}
+
+// The scan service's permissions (Phase 32, D-23, D-03b). Starting a scan is an Operator action and the Viewer one step
+// below lacks it, yet that Viewer still reads results through images.read. Sharing is instance-level, so no environment
+// role holds it.
+func TestVulnsPermissionsByRole(t *testing.T) {
+	byName := map[string]rbac.MatrixRow{}
+	for _, r := range rbac.MatrixRows(rbac.DefaultRegistry()) {
+		byName[r.Name] = r
+	}
+	scan := byName["vulns.scan"]
+	if scan.Viewer || !scan.Operator || !scan.Admin || scan.Scope != "environment" {
+		t.Errorf("vulns.scan = %+v, want Operator and Admin, not Viewer", scan)
+	}
+	for _, name := range []string{"vulns.toggle", "vulns.schedule"} {
+		r := byName[name]
+		if r.Viewer || r.Operator || !r.Admin || r.Scope != "environment" {
+			t.Errorf("%s = %+v, want environment Admin only", name, r)
+		}
+	}
+	share := byName["vulns.share"]
+	if share.Viewer || share.Operator || share.Admin || share.Scope != "global" {
+		t.Errorf("vulns.share = %+v, want instance admin only", share)
+	}
+	// A role holding no vulns.* permission still reads results through images.read.
+	if read := byName["images.read"]; !read.Viewer {
+		t.Errorf("images.read = %+v, want the Viewer to hold it", read)
 	}
 }

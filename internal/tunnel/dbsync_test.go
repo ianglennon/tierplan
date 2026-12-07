@@ -530,7 +530,7 @@ func TestDBSyncOpensOneStreamPerAgent(t *testing.T) {
 	testsupport.Await(t, "the peer to hold the first transfer", held)
 
 	for range 3 {
-		srv.Hub.OfferDB(s)
+		srv.Hub.OfferDB(s.AgentID)
 	}
 	close(hold)
 	awaitDB(t, s, func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent })

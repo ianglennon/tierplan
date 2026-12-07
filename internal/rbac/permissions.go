@@ -84,6 +84,10 @@ const (
 	PermGitInstance           Perm = "git.instance"
 	PermIngressManage         Perm = "ingress.manage"
 	PermIngressRead           Perm = "ingress.read"
+	PermVulnsScan             Perm = "vulns.scan"
+	PermVulnsToggle           Perm = "vulns.toggle"
+	PermVulnsSchedule         Perm = "vulns.schedule"
+	PermVulnsShare            Perm = "vulns.share"
 )
 
 // Registry is a list of permissions. The Checker consults one, so a test can
@@ -154,6 +158,10 @@ var defaultRegistry = Registry{
 	{Name: PermGitInstance, Scope: ScopeGlobal, Dangerous: true, Description: "Manage git repositories and credentials that apply to every environment"},
 	{Name: PermIngressRead, Scope: ScopeEnvironment, MinRole: RoleViewer, Description: "View this environment's ingress: routes and their conditions, certificates and their budget, nodes, the virtual IP's status and moves, domains and reserved names (never a DNS token), the join token's details (never the token) and the ingress status"},
 	{Name: PermIngressManage, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Register, replace the DNS token of and delete this environment's ingress domains, reserve and release hostnames, and preview and change a domain's issuer; request, retry, upload and switch back its hostname certificates; make, rotate and disable the ingress join token; preview and switch ingress and the virtual IP on, change or off and follow their jobs; switch the proxy access log and resume a restored environment"},
+	{Name: PermVulnsScan, Scope: ScopeEnvironment, MinRole: RoleOperator, Description: "Start a vulnerability scan of an image, a stack or the environment"},
+	{Name: PermVulnsToggle, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Turn vulnerability scanning on or off for the environment"},
+	{Name: PermVulnsSchedule, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Change the environment's scan schedule and scan limits"},
+	{Name: PermVulnsShare, Scope: ScopeGlobal, Description: "Choose whether an environment's scan results are shared with other environments"},
 }
 
 // DefaultRegistry returns a copy of the registry production runs with.

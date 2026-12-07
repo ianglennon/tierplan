@@ -6,8 +6,15 @@
 //
 //	tierplan-scanner scan --job ID --budget 10m --max-bytes N --db-schema 2
 //
-// scan writes Trivy's JSON report to stdout and a stats trailer to stderr, and
-// exits 0 only when Trivy produced a report. The container's own command is
+// scan runs Trivy twice, image to CycloneDX inventory and inventory to report, and
+// writes the gzipped inventory (an inventory header line and its bytes) and then
+// Trivy's JSON report to stdout, and a stats trailer to stderr. It exits 0 only
+// when Trivy produced a report. rematch matches a stored inventory again, offline:
+//
+//	tierplan-scanner rematch --job ID --size N --sha256 HEX --db-schema 2 [--budget 10m]   (gzip inventory on stdin)
+//
+// It writes only the report to stdout and the same trailer to stderr, and never
+// reads an image. The container's own command is
 // idle, a PID 1 that sweeps the job scratch no running scan holds and reaps
 // children. sweep does that sweep once, selfcheck prints the sandbox as seen
 // from inside and stats the cgroup's OOM count and memory.
@@ -37,7 +44,7 @@ import (
 	"github.com/ianglennon/tierplan/scanner/internal/wrap"
 )
 
-const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]\n       tierplan-scanner idle | sweep | selfcheck | stats\n       tierplan-scanner db-status | db-receive --digest D --offset N --size N | db-install --digest D --size N --schema N"
+const usage = "usage: tierplan-scanner scan --job ID --db-schema N [--budget D] [--max-bytes N] [--reserve N] [--estimate N]\n       tierplan-scanner rematch --job ID --size N --sha256 HEX --db-schema N [--budget D] [--reserve N]\n       tierplan-scanner idle | sweep | selfcheck | stats\n       tierplan-scanner db-status | db-receive --digest D --offset N --size N | db-install --digest D --size N --schema N"
 
 // maxDBSchema is the largest --schema db-install accepts; Trivy's is 2.
 const maxDBSchema = 1000
@@ -69,6 +76,8 @@ func runEnv(ctx context.Context, env wrap.Env, args []string, stdin io.Reader, s
 	switch args[0] {
 	case "scan":
 		return runScan(ctx, env, args[1:], stdin, stdout, stderr)
+	case "rematch":
+		return runRematch(ctx, env, args[1:], stdin, stdout, stderr)
 	case dbwire.CmdStatus:
 		return runDBStatus(env, args[1:], stdout, stderr)
 	case dbwire.CmdReceive:
@@ -126,6 +135,28 @@ func runScan(ctx context.Context, env wrap.Env, args []string, stdin io.Reader, 
 		return 2
 	}
 	return wrap.Scan(ctx, opts, env, stdin, stdout, stderr)
+}
+
+// runRematch parses the rematch flags and runs the rematch. --size has no default
+// so a missing one is a usage error; a given 0 is the wrapper's to refuse.
+func runRematch(ctx context.Context, env wrap.Env, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	var opts wrap.RematchOptions
+	fs := flag.NewFlagSet("rematch", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&opts.Job, "job", "", "job name, [a-z0-9-]{1,64}")
+	fs.DurationVar(&opts.Budget, "budget", defaultBudget, "scanner run time allowed")
+	fs.Int64Var(&opts.Size, "size", -1, "the gzip bytes of inventory on stdin")
+	fs.StringVar(&opts.SHA256, "sha256", "", "the SHA-256 of those bytes, lower-case hex")
+	fs.IntVar(&opts.DBSchema, "db-schema", 0, "the DB schema version the scanner reads")
+	fs.Int64Var(&opts.Reserve, "reserve", defaultReserve, "free space that must stay on the volume")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if opts.Job == "" || opts.Size < 0 || opts.SHA256 == "" || opts.DBSchema <= 0 || opts.Budget <= 0 || opts.Reserve < 0 || fs.NArg() != 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	return wrap.Rematch(ctx, opts, env, stdin, stdout, stderr)
 }
 
 // printResult writes v as one JSON line.

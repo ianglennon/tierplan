@@ -229,6 +229,8 @@ type Service struct {
 	notifier EnvNotifier
 	live     LiveSessions
 	nodes    NodeLists
+	// revokeHook is told of every revoke once it has committed and the sessions are closed (WithRevokeHook).
+	revokeHook func(envID string, agentIDs []string)
 
 	// seen is when last_seen_at was last written for each agent, so TouchLastSeen
 	// can skip all but one write a minute.
@@ -283,6 +285,17 @@ func (s *Service) WithLive(l LiveSessions) *Service {
 // service is used.
 func (s *Service) WithNodeLists(n NodeLists) *Service {
 	s.nodes = n
+	return s
+}
+
+// WithRevokeHook registers f, which is called once for every revoke, whichever path made it (Revoke, AutoRevoke,
+// RevokeRemovedNode, an agent replaced at enrolment, the duplicates retired for a node list), after the change has
+// committed and the agents' sessions are closed. It gets the environment and the revoked agents' IDs in the order
+// they were revoked, and a copy it may keep. f must return at once and must never fail the revoke: the scan
+// service marks what the agents produced in the background (D-03). Registering again replaces f. Call it before
+// the service is used.
+func (s *Service) WithRevokeHook(f func(envID string, agentIDs []string)) *Service {
+	s.revokeHook = f
 	return s
 }
 
@@ -950,6 +963,9 @@ func (s *Service) afterRevoke(envID string, agentIDs ...string) {
 			s.kicker.Kick(id, tunnel.DisconnectRevoked)
 		}
 	}
+	if s.revokeHook != nil {
+		s.revokeHook(envID, append([]string(nil), agentIDs...))
+	}
 	if s.notifier != nil {
 		s.notifier.Notify(envID)
 	}
@@ -990,7 +1006,8 @@ func (s *Service) identityRefused(ctx context.Context, envID string, dec Decisio
 // and, on a swarm, the swarm node ID of its host are blocked so the host cannot
 // enrol again with a join token that is still valid, and agent.revoked and
 // agent.blocked are audited, all in one transaction. Once that has committed the
-// agent's live session is closed. It never changes anything on the host: removing
+// agent's live session is closed, the environment's health is recomputed and the revoke hook is called (afterRevoke).
+// It never changes anything on the host: removing
 // the agent from it is the admin's to do. reason is optional, at most 256
 // characters, and is shown in the audit log.
 //
@@ -1048,13 +1065,7 @@ func (s *Service) Revoke(ctx context.Context, actor audit.Actor, envID, agentID,
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
-	s.seenMu.Lock()
-	delete(s.seen, agentID)
-	s.seenMu.Unlock()
-	// After the commit, so the hub's check of the agent's status sees the revoke.
-	if s.kicker != nil {
-		s.kicker.Kick(agentID, tunnel.DisconnectRevoked)
-	}
+	s.afterRevoke(envID, agentID)
 	return nil
 }
 

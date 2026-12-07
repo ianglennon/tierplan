@@ -15,6 +15,7 @@ export const GLOBAL_PERMISSIONS = [
   "settings.write",
   "teams.manage",
   "users.manage",
+  "vulns.share",
 ] as const;
 
 // Permissions checked against one environment.
@@ -64,6 +65,9 @@ export const ENVIRONMENT_PERMISSIONS = [
   "volumes.create",
   "volumes.delete",
   "volumes.read",
+  "vulns.scan",
+  "vulns.schedule",
+  "vulns.toggle",
 ] as const;
 
 // Environment permissions an Operator holds only when the assignment carries them.
@@ -155,4 +159,8 @@ export const PERMISSION_REQUIREMENTS: Record<PermissionName, PermissionRequireme
   "volumes.create": { kind: "role", role: "admin" },
   "volumes.delete": { kind: "extra", role: "operator" },
   "volumes.read": { kind: "role", role: "viewer" },
+  "vulns.scan": { kind: "role", role: "operator" },
+  "vulns.schedule": { kind: "role", role: "admin" },
+  "vulns.share": { kind: "instance" },
+  "vulns.toggle": { kind: "role", role: "admin" },
 };

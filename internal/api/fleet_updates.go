@@ -65,6 +65,14 @@ func (l *intervalLimiter) allow(key string, now time.Time) bool {
 	return true
 }
 
+// forget gives key its slot back, for a caller that was let through by allow and then started nothing: a refusal that
+// does no work must not cost the person the interval.
+func (l *intervalLimiter) forget(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.last, key)
+}
+
 // The values of the show query.
 const (
 	fleetShowUpdates  = "updates"

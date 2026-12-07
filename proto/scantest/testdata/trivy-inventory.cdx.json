@@ -1,0 +1,404 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:36b66643-ad20-40b9-a665-29b01d59fa48",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-07T01:21:14+00:00",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "manufacturer": {
+            "name": "Aqua Security Software Ltd."
+          },
+          "group": "aquasecurity",
+          "name": "trivy",
+          "version": "0.76.2"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "5dfe18f1-5292-44e9-880b-ec6222155d79",
+      "type": "container",
+      "name": "/tmp/c/in.tar",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:DiffID",
+          "value": "sha256:5fb4f61d779e1f61402944ef2ff25bb30a90cc3d730854001c28719377be83ea"
+        },
+        {
+          "name": "aquasecurity:trivy:ImageID",
+          "value": "sha256:a78666bfa06f5df3f659a21e94ea24cdea3f6cf8b286536d7e8fa7192be91a4d"
+        },
+        {
+          "name": "aquasecurity:trivy:Reference",
+          "value": "tierplan-scan-fixture:1"
+        },
+        {
+          "name": "aquasecurity:trivy:RepoTag",
+          "value": "tierplan-scan-fixture:1"
+        },
+        {
+          "name": "aquasecurity:trivy:SchemaVersion",
+          "value": "2"
+        },
+        {
+          "name": "aquasecurity:trivy:Size",
+          "value": "3072"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "bom-ref": "afe7e5c6-8ffa-4e9a-a800-106a4bb65d5b",
+      "type": "operating-system",
+      "name": "alpine",
+      "version": "3.12.12",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:Class",
+          "value": "os-pkgs"
+        },
+        {
+          "name": "aquasecurity:trivy:Type",
+          "value": "alpine"
+        }
+      ]
+    },
+    {
+      "bom-ref": "pkg:apk/alpine/zlib@1.2.12-r0?arch=x86_64&distro=3.12.12",
+      "type": "library",
+      "name": "zlib",
+      "version": "1.2.12-r0",
+      "licenses": [
+        {
+          "license": {
+            "id": "Zlib"
+          }
+        }
+      ],
+      "purl": "pkg:apk/alpine/zlib@1.2.12-r0?arch=x86_64&distro=3.12.12",
+      "properties": [
+        {
+          "name": "aquasecurity:trivy:LayerDiffID",
+          "value": "sha256:5fb4f61d779e1f61402944ef2ff25bb30a90cc3d730854001c28719377be83ea"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgID",
+          "value": "zlib@1.2.12-r0"
+        },
+        {
+          "name": "aquasecurity:trivy:PkgType",
+          "value": "alpine"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcName",
+          "value": "zlib"
+        },
+        {
+          "name": "aquasecurity:trivy:SrcVersion",
+          "value": "1.2.12-r0"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "5dfe18f1-5292-44e9-880b-ec6222155d79",
+      "dependsOn": [
+        "afe7e5c6-8ffa-4e9a-a800-106a4bb65d5b"
+      ]
+    },
+    {
+      "ref": "afe7e5c6-8ffa-4e9a-a800-106a4bb65d5b",
+      "dependsOn": [
+        "pkg:apk/alpine/zlib@1.2.12-r0?arch=x86_64&distro=3.12.12"
+      ]
+    },
+    {
+      "ref": "pkg:apk/alpine/zlib@1.2.12-r0?arch=x86_64&distro=3.12.12",
+      "dependsOn": []
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "id": "CVE-2022-37434",
+      "source": {
+        "name": "alpine",
+        "url": "https://secdb.alpinelinux.org/"
+      },
+      "ratings": [
+        {
+          "source": {
+            "name": "alma"
+          },
+          "severity": "medium"
+        },
+        {
+          "source": {
+            "name": "amazon"
+          },
+          "severity": "high"
+        },
+        {
+          "source": {
+            "name": "azure"
+          },
+          "severity": "critical"
+        },
+        {
+          "source": {
+            "name": "bottlerocket"
+          },
+          "severity": "medium"
+        },
+        {
+          "source": {
+            "name": "cbl-mariner"
+          },
+          "severity": "critical"
+        },
+        {
+          "source": {
+            "name": "julia"
+          },
+          "score": 9.8,
+          "severity": "critical",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        },
+        {
+          "source": {
+            "name": "nvd"
+          },
+          "score": 9.8,
+          "severity": "critical",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        },
+        {
+          "source": {
+            "name": "oracle-oval"
+          },
+          "severity": "medium"
+        },
+        {
+          "source": {
+            "name": "photon"
+          },
+          "severity": "critical"
+        },
+        {
+          "source": {
+            "name": "redhat"
+          },
+          "score": 7,
+          "severity": "medium",
+          "method": "CVSSv31",
+          "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:H"
+        },
+        {
+          "source": {
+            "name": "rocky"
+          },
+          "severity": "medium"
+        },
+        {
+          "source": {
+            "name": "ubuntu"
+          },
+          "severity": "medium"
+        }
+      ],
+      "cwes": [
+        787,
+        120
+      ],
+      "description": "zlib through 1.2.12 has a heap-based buffer over-read or buffer overflow in inflate in inflate.c via a large gzip header extra field. NOTE: only applications that call inflateGetHeader are affected. Some common applications bundle the affected zlib source code but may be unable to call inflateGetHeader (e.g., see the nodejs/node reference).",
+      "recommendation": "Upgrade zlib to version 1.2.12-r2",
+      "advisories": [
+        {
+          "url": "https://avd.aquasec.com/nvd/cve-2022-37434"
+        },
+        {
+          "url": "http://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2022-37434"
+        },
+        {
+          "url": "http://seclists.org/fulldisclosure/2022/Oct/37"
+        },
+        {
+          "url": "http://seclists.org/fulldisclosure/2022/Oct/38"
+        },
+        {
+          "url": "http://seclists.org/fulldisclosure/2022/Oct/41"
+        },
+        {
+          "url": "http://seclists.org/fulldisclosure/2022/Oct/42"
+        },
+        {
+          "url": "http://www.openwall.com/lists/oss-security/2022/08/05/2"
+        },
+        {
+          "url": "http://www.openwall.com/lists/oss-security/2022/08/09/1"
+        },
+        {
+          "url": "https://access.redhat.com/errata/RHSA-2022:8291"
+        },
+        {
+          "url": "https://access.redhat.com/security/cve/CVE-2022-37434"
+        },
+        {
+          "url": "https://bugzilla.redhat.com/2116639"
+        },
+        {
+          "url": "https://bugzilla.redhat.com/show_bug.cgi?id=2053198"
+        },
+        {
+          "url": "https://bugzilla.redhat.com/show_bug.cgi?id=2077431"
+        },
+        {
+          "url": "https://bugzilla.redhat.com/show_bug.cgi?id=2081296"
+        },
+        {
+          "url": "https://bugzilla.redhat.com/show_bug.cgi?id=2116639"
+        },
+        {
+          "url": "https://cert-portal.siemens.com/productcert/html/ssa-150063.html"
+        },
+        {
+          "url": "https://cert-portal.siemens.com/productcert/html/ssa-202008.html"
+        },
+        {
+          "url": "https://cert-portal.siemens.com/productcert/html/ssa-398330.html"
+        },
+        {
+          "url": "https://cert-portal.siemens.com/productcert/html/ssa-470355.html"
+        },
+        {
+          "url": "https://cert-portal.siemens.com/productcert/html/ssa-561322.html"
+        },
+        {
+          "url": "https://creativecommons.org/licenses/by/4.0/"
+        },
+        {
+          "url": "https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2022-37434"
+        },
+        {
+          "url": "https://errata.almalinux.org/9/ALSA-2022-8291.html"
+        },
+        {
+          "url": "https://errata.rockylinux.org/RLSA-2022:8291"
+        },
+        {
+          "url": "https://github.com/bottlerocket-os/bottlerocket/security/advisories/GHSA-w5mr-8397-m99w"
+        },
+        {
+          "url": "https://github.com/curl/curl/issues/9271"
+        },
+        {
+          "url": "https://github.com/ivd38/zlib_overflow"
+        },
+        {
+          "url": "https://github.com/madler/zlib/blob/21767c654d31d2dccdde4330529775c6c5fd5389/zlib.h#L1062-L1063"
+        },
+        {
+          "url": "https://github.com/madler/zlib/commit/1eb7682f845ac9e9bf9ae35bbfb3bad5dacbd91d"
+        },
+        {
+          "url": "https://github.com/madler/zlib/commit/eff308af425b67093bab25f80f1ae950166bece1"
+        },
+        {
+          "url": "https://github.com/nodejs/node/blob/75b68c6e4db515f76df73af476eccf382bbcb00a/deps/zlib/inflate.c#L762-L764"
+        },
+        {
+          "url": "https://linux.oracle.com/cve/CVE-2022-37434.html"
+        },
+        {
+          "url": "https://linux.oracle.com/errata/ELSA-2023-1095.html"
+        },
+        {
+          "url": "https://lists.debian.org/debian-lts-announce/2022/09/msg00012.html"
+        },
+        {
+          "url": "https://lists.fedoraproject.org/archives/list/package-announce@lists.fedoraproject.org/message/JWN4VE3JQR4O2SOUS5TXNLANRPMHWV4I/"
+        },
+        {
+          "url": "https://lists.fedoraproject.org/archives/list/package-announce@lists.fedoraproject.org/message/NMBOJ77A7T7PQCARMDUK75TE6LLESZ3O/"
+        },
+        {
+          "url": "https://lists.fedoraproject.org/archives/list/package-announce@lists.fedoraproject.org/message/PAVPQNCG3XRLCLNSQRM3KAN5ZFMVXVTY/"
+        },
+        {
+          "url": "https://lists.fedoraproject.org/archives/list/package-announce@lists.fedoraproject.org/message/X5U7OTKZSHY2I3ZFJSR2SHFHW72RKGDK/"
+        },
+        {
+          "url": "https://lists.fedoraproject.org/archives/list/package-announce@lists.fedoraproject.org/message/YRQAI7H4M4RQZ2IWZUEEXECBE5D56BH2/"
+        },
+        {
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2022-37434"
+        },
+        {
+          "url": "https://security.netapp.com/advisory/ntap-20220901-0005/"
+        },
+        {
+          "url": "https://security.netapp.com/advisory/ntap-20230427-0007/"
+        },
+        {
+          "url": "https://support.apple.com/kb/HT213488"
+        },
+        {
+          "url": "https://support.apple.com/kb/HT213489"
+        },
+        {
+          "url": "https://support.apple.com/kb/HT213490"
+        },
+        {
+          "url": "https://support.apple.com/kb/HT213491"
+        },
+        {
+          "url": "https://support.apple.com/kb/HT213493"
+        },
+        {
+          "url": "https://support.apple.com/kb/HT213494"
+        },
+        {
+          "url": "https://ubuntu.com/security/notices/USN-5570-1"
+        },
+        {
+          "url": "https://ubuntu.com/security/notices/USN-5570-2"
+        },
+        {
+          "url": "https://ubuntu.com/security/notices/USN-5573-1"
+        },
+        {
+          "url": "https://ubuntu.com/security/notices/USN-6736-1"
+        },
+        {
+          "url": "https://ubuntu.com/security/notices/USN-6736-2"
+        },
+        {
+          "url": "https://www.cve.org/CVERecord?id=CVE-2022-37434"
+        },
+        {
+          "url": "https://www.debian.org/security/2022/dsa-5218"
+        }
+      ],
+      "published": "2022-08-05T07:15:07+00:00",
+      "updated": "2026-10-14T18:17:03+00:00",
+      "affects": [
+        {
+          "ref": "pkg:apk/alpine/zlib@1.2.12-r0?arch=x86_64&distro=3.12.12",
+          "versions": [
+            {
+              "version": "1.2.12-r0",
+              "status": "affected"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

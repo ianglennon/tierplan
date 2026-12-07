@@ -6,6 +6,7 @@ package wrap
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,9 @@ const (
 	modeHang    = "hang"    // start a grandchild in the process group, say "ready", block
 	modeSleeper = "sleeper" // the grandchild: block
 	modeOOM     = "oom"     // raise oom_kill in memory.events, then kill itself with SIGKILL
+	modeFail    = "fail"    // exit 7 in the step failEnv names ("image" or "sbom"), answer like the fake in the other
+	failEnv     = "WRAP_TEST_FAIL_STEP"
+	modeJobDir  = "jobdir" // exit 8 if its working directory holds in.tar or lacks the inventory, else answer like the fake
 	pidFileEnv  = "WRAP_TEST_PIDFILE"
 	eventsEnv   = "WRAP_TEST_EVENTS"
 	helperReady = "ready\n"
@@ -50,12 +54,28 @@ func maybeRunHelper() {
 		if err := os.WriteFile(os.Getenv(pidFileEnv), pid, 0o600); err != nil { //nolint:gosec // G703: a path the parent test passed in the environment
 			os.Exit(3)
 		}
-		_, _ = os.Stdout.WriteString(helperReady)
+		_, _ = os.Stderr.WriteString(helperReady)
 		<-time.After(time.Hour)
 		os.Exit(0)
 	case modeSleeper:
 		<-time.After(time.Hour)
 		os.Exit(0)
+	case modeJobDir:
+		if _, err := os.Stat("in.tar"); err == nil {
+			fmt.Fprintln(os.Stderr, "the job directory holds an image")
+			os.Exit(8)
+		}
+		if _, err := os.Stat("inventory.cdx.json"); err != nil {
+			fmt.Fprintf(os.Stderr, "the job directory holds no inventory: %v\n", err)
+			os.Exit(8)
+		}
+		os.Exit(scantest.Run(os.Stdin, os.Args[1:], os.Stdout, os.Stderr))
+	case modeFail:
+		if len(os.Args) > 1 && os.Args[1] == os.Getenv(failEnv) {
+			fmt.Fprintln(os.Stderr, "the failing step")
+			os.Exit(7)
+		}
+		os.Exit(scantest.Run(os.Stdin, os.Args[1:], os.Stdout, os.Stderr))
 	case modeShared:
 		os.Exit(runSharedHelper())
 	case modeOOM:
@@ -68,7 +88,9 @@ func maybeRunHelper() {
 	}
 }
 
-// readyWriter is a stdout that closes ready when the helper says "ready".
+// readyWriter is a stderr that closes ready when the helper says "ready". The
+// first step of a full scan has its stdout discarded, so a helper that hangs in
+// it can only say so on stderr.
 type readyWriter struct {
 	once  sync.Once
 	ready chan struct{}
@@ -77,6 +99,13 @@ type readyWriter struct {
 }
 
 func newReadyWriter() *readyWriter { return &readyWriter{ready: make(chan struct{})} }
+
+// String is what has been written so far.
+func (w *readyWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
 
 func (w *readyWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
@@ -94,7 +123,7 @@ type hung struct {
 	te     *testEnv
 	pid    int
 	done   chan result
-	stdout *readyWriter
+	stderr *readyWriter
 }
 
 // startHung runs Scan with the hanging Trivy in the background and returns once
@@ -103,15 +132,15 @@ func startHung(t *testing.T, te *testEnv, opts Options) *hung {
 	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	te.TrivyEnv = []string{helperEnv + "=" + modeHang, pidFileEnv + "=" + pidFile}
-	h := &hung{te: te, done: make(chan result, 1), stdout: newReadyWriter()}
+	h := &hung{te: te, done: make(chan result, 1), stderr: newReadyWriter()}
 	ctx := testsupport.Context(t)
 	tarball := scantest.FixtureTar()
 	go func() {
-		var errb bytes.Buffer
-		code := Scan(ctx, opts, te.Env, bytes.NewReader(tarball), h.stdout, &errb)
-		h.done <- parse(t, code, nil, errb.String())
+		var outb bytes.Buffer
+		code := Scan(ctx, opts, te.Env, bytes.NewReader(tarball), &outb, h.stderr)
+		h.done <- parse(t, code, nil, h.stderr.String())
 	}()
-	testsupport.Await(t, "the hanging Trivy to start", h.stdout.ready)
+	testsupport.Await(t, "the hanging Trivy to start", h.stderr.ready)
 	raw, err := os.ReadFile(pidFile) //nolint:gosec // G304: the path the test built
 	if err != nil {
 		t.Fatal(err)
@@ -555,15 +584,15 @@ func TestInterruptedScanIsScannerError(t *testing.T) {
 	te.TrivyEnv = []string{helperEnv + "=" + modeHang, pidFileEnv + "=" + pidFile}
 	ctx, cancel := context.WithCancel(testsupport.Context(t))
 	defer cancel()
-	out := newReadyWriter()
+	errw := newReadyWriter()
 	done := make(chan result, 1)
 	tarball := scantest.FixtureTar()
 	go func() {
-		var errb bytes.Buffer
-		code := Scan(ctx, defaultOptions(), te.Env, bytes.NewReader(tarball), out, &errb)
-		done <- parse(t, code, nil, errb.String())
+		var outb bytes.Buffer
+		code := Scan(ctx, defaultOptions(), te.Env, bytes.NewReader(tarball), &outb, errw)
+		done <- parse(t, code, nil, errw.String())
 	}()
-	testsupport.Await(t, "Trivy to start", out.ready)
+	testsupport.Await(t, "Trivy to start", errw.ready)
 	cancel()
 	r := testsupport.Await(t, "the scan to end", done)
 	if r.code == 0 || r.trailer.Error != scanwire.ErrScannerError {

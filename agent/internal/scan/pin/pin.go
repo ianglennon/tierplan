@@ -54,7 +54,20 @@ type Pin struct {
 	ConfigDigests map[string]string `json:"configDigests"`
 	TrivyVersion  string            `json:"trivyVersion"`
 	DBSchema      int               `json:"dbSchema"`
+	// WrapperProto is the protocol of the wrapper in the pinned image: 2 when it
+	// scans in two steps (inventory, then sbom) and has the rematch subcommand
+	// (Phase 32). Absent reads as 1, an image built before that phase, which the
+	// agent must never send a rematch to (D-08a).
+	WrapperProto int `json:"wrapperProto,omitempty"`
 }
+
+// Wrapper protocols a pin may name.
+const (
+	// WrapperProtoScan is the wrapper that only scans an image.
+	WrapperProtoScan = 1
+	// WrapperProtoRematch is the wrapper that also re-matches an inventory.
+	WrapperProtoRematch = 2
+)
 
 // ImageFacts are the parts of a local image inspect the pin check needs.
 type ImageFacts struct {
@@ -95,6 +108,9 @@ func parse(b []byte) (Pin, error) {
 	}
 	if p.TrivyVersion == "" || p.DBSchema == 0 {
 		return Pin{}, errors.New("pin: trivyVersion and dbSchema are required")
+	}
+	if p.WrapperProto != 0 && p.WrapperProto != WrapperProtoScan && p.WrapperProto != WrapperProtoRematch {
+		return Pin{}, fmt.Errorf("pin: wrapperProto %d is not 1 or 2", p.WrapperProto)
 	}
 	return p, nil
 }
@@ -158,6 +174,10 @@ type Choice struct {
 	Digest   string
 	Override bool
 	Warning  string
+	// Rematch is true when the chosen image can re-match an inventory: the pin says
+	// wrapperProto 2, or a development override names the image (a developer's own
+	// build is assumed current). The agent advertises rematch only then (D-08a).
+	Rematch bool
 }
 
 func isDev(version string) bool {
@@ -174,7 +194,7 @@ func Select(p Pin, version, override string) (Choice, error) {
 			if err != nil {
 				return Choice{}, fmt.Errorf("pin: %s %q is not an image reference: %w", overrideVar, override, err)
 			}
-			c := Choice{Ref: override, Override: true}
+			c := Choice{Ref: override, Override: true, Rematch: true}
 			if canon, ok := named.(reference.Canonical); ok {
 				c.Digest = canon.Digest().String()
 			} else {
@@ -187,7 +207,7 @@ func Select(p Pin, version, override string) (Choice, error) {
 	if !p.Published() {
 		return Choice{Warning: warning}, ErrUnpublished
 	}
-	return Choice{Ref: p.Reference(), Digest: p.IndexDigest, Warning: warning}, nil
+	return Choice{Ref: p.Reference(), Digest: p.IndexDigest, Warning: warning, Rematch: p.WrapperProto >= WrapperProtoRematch}, nil
 }
 
 // AcceptsChoice reports whether img is acceptable for c: the pin check when c

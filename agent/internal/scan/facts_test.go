@@ -27,7 +27,7 @@ func TestFactsBeforeProbeIsUnknown(t *testing.T) {
 	f := s.Facts()
 
 	want := wire.ScanFacts{
-		V:              wire.ScanProtoVersion,
+		V:              1, // the test pin names no wrapperProto: no rematch
 		Scanner:        "trivy",
 		ScannerVersion: "0.76.2",
 		ScannerDigest:  testIndexDigest,
@@ -327,5 +327,46 @@ func TestFactsStringsAreCapped(t *testing.T) {
 	}
 	if got := cutText("short"); got != "short" {
 		t.Errorf("cutText(short) = %q", got)
+	}
+}
+
+// Facts.Scan.V is the rematch protocol only when the scanner image the agent would
+// run can re-match, so the server never sends a rematch to a wrapper that cannot
+// (D-08a).
+func TestFactsScanProtoFollowsTheSelectedScannerImage(t *testing.T) {
+	withProto := func(n int) func(*Config) {
+		return func(c *Config) { p := *c.Pin; p.WrapperProto = n; c.Pin = &p }
+	}
+	rows := []struct {
+		name string
+		mod  func(*Config)
+		want int
+	}{
+		{"a pin with no wrapperProto", nil, 1},
+		{"wrapperProto 1", withProto(1), 1},
+		{"wrapperProto 2", withProto(2), wire.ScanProtoRematch},
+		{"an unpublished pin with wrapperProto 2", func(c *Config) { c.Pin = unpublishedPin(); c.Pin.WrapperProto = 2 }, 1},
+		{"a development override over a pin with no wrapperProto", func(c *Config) {
+			c.Version, c.Override = "dev", "registry.example/scanner:dev"
+		}, wire.ScanProtoRematch},
+		{"an override in a release build is ignored", func(c *Config) {
+			c.Version, c.Override = "v0.3.0", "registry.example/scanner:dev"
+		}, 1},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			s := newTestService(t, nil, func(c *Config) {
+				c.Engine = noEngine{}
+				if row.mod != nil {
+					row.mod(c)
+				}
+			})
+			if got := s.Facts().V; got != row.want {
+				t.Errorf("Facts().V = %d, want %d", got, row.want)
+			}
+			if got := s.canRematch(); got != (row.want == wire.ScanProtoRematch) {
+				t.Errorf("canRematch = %v for V %d", got, row.want)
+			}
+		})
 	}
 }

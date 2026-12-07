@@ -5,6 +5,8 @@ package scan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +88,45 @@ func writeResult(w io.Writer, res scanwire.ScanResult) error {
 	return scanwire.WriteFrame(w, small)
 }
 
+// writeScanResult sends a result and, when the job has an inventory and the result
+// frame itself fitted, the inventory behind it: chunks of at most
+// scanwire.MaxInventoryChunkFromAgent raw bytes (Seq from 0) and one end frame with
+// the size and the SHA-256 (D-08). A result that had to become result_too_large
+// sends no inventory, and an empty inventory sends none and no InventorySize.
+func writeScanResult(w io.Writer, res scanwire.ScanResult, inventory []byte) error {
+	if len(inventory) == 0 || res.Report == nil {
+		return writeResult(w, res)
+	}
+	res.InventorySize = int64(len(inventory))
+	if err := scanwire.WriteFrame(w, res); err != nil {
+		if errors.Is(err, scanwire.ErrFrameTooLarge) {
+			return writeResult(w, res)
+		}
+		return err
+	}
+	return writeInventory(w, res.JobID, inventory)
+}
+
+// writeInventory writes inventory as chunk frames and an end frame.
+func writeInventory(w io.Writer, jobID string, inventory []byte) error {
+	seq := 0
+	for rest := inventory; len(rest) > 0; seq++ {
+		n := min(len(rest), scanwire.MaxInventoryChunkFromAgent)
+		chunk := scanwire.ScanInventoryChunk{T: scanwire.TypeScanInventoryChunk, JobID: jobID, Seq: seq, Data: rest[:n]}
+		if err := scanwire.WriteFrame(w, chunk); err != nil {
+			return err
+		}
+		rest = rest[n:]
+	}
+	sum := sha256.Sum256(inventory)
+	return scanwire.WriteFrame(w, scanwire.ScanInventoryEnd{
+		T:      scanwire.TypeScanInventoryEnd,
+		JobID:  jobID,
+		Size:   int64(len(inventory)),
+		SHA256: hex.EncodeToString(sum[:]),
+	})
+}
+
 // echoID is the job ID a refusal repeats: the request's own when it is a valid
 // one, so a hostile frame cannot make the agent send back 64 KiB of its choosing.
 func echoID(id string) string {
@@ -111,13 +152,33 @@ func validateRequest(req scanwire.ScanRequest) string {
 	if n := len(req.JobID); n < 1 || n > scanwire.MaxJobIDLen || !jobIDPattern.MatchString(req.JobID) {
 		return fmt.Sprintf("jobId: 1 to %d characters of letters, digits, '.', '_' and '-'", scanwire.MaxJobIDLen)
 	}
-	if req.Image == "" || len(req.Image) > wire.MaxImageLen {
-		return fmt.Sprintf("image: 1 to %d characters", wire.MaxImageLen)
-	}
-	if !imageIDPattern.MatchString(req.Image) {
-		if _, err := reference.ParseNormalizedNamed(req.Image); err != nil {
-			return "image: not an image reference or an image ID"
+	switch req.Mode {
+	case "":
+		if req.Image == "" || len(req.Image) > wire.MaxImageLen {
+			return fmt.Sprintf("image: 1 to %d characters", wire.MaxImageLen)
 		}
+		if !imageIDPattern.MatchString(req.Image) {
+			if _, err := reference.ParseNormalizedNamed(req.Image); err != nil {
+				return "image: not an image reference or an image ID"
+			}
+		}
+	case scanwire.ModeRematch:
+		// A rematch names no image: it re-matches the inventory that follows the
+		// request, for the config digest and platform the request names (D-08).
+		if req.Image != "" {
+			return "image: a rematch names no image"
+		}
+		if !imageIDPattern.MatchString(req.ConfigDigest) {
+			return "configDigest: sha256: and 64 lower-case hex characters"
+		}
+		if req.Platform == "" {
+			return "platform: a rematch needs one"
+		}
+		if req.InventorySize < 1 || req.InventorySize > scanwire.MaxInventoryBytes {
+			return fmt.Sprintf("inventorySize: 1 to %d bytes", scanwire.MaxInventoryBytes)
+		}
+	default:
+		return "mode: empty or rematch"
 	}
 	if req.Platform != "" && (len(req.Platform) > scanwire.MaxPlatformLen || !platformPattern.MatchString(req.Platform)) {
 		return "platform: expected os/arch or os/arch/variant"
@@ -191,17 +252,46 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		_ = writeResult(w, refusal("", scanwire.ErrInvalidRequest, "the request is not valid JSON"))
 		return
 	}
+	// refuse answers the request with one code and, for a rematch, then takes in
+	// the inventory the server is already sending (WR-01): it writes the whole
+	// inventory before it reads a byte, and a stream that is closed unread sends
+	// no window update, so a refusal over a yamux window of inventory would stall
+	// the server's write and the result would never be read.
+	refuse := func(code, detail string) {
+		_ = writeResult(w, refusal(req.JobID, code, detail))
+		if req.Mode == scanwire.ModeRematch {
+			drainInventory(st)
+		}
+	}
 	if !s.cfg.On {
 		detail := "scanning is turned off on this host"
 		if s.cfg.OffReason != "" {
 			detail += " (" + s.cfg.OffReason + ")"
 		}
-		_ = writeResult(w, refusal(req.JobID, scanwire.ErrDisabledByHost, detail))
+		refuse(scanwire.ErrDisabledByHost, detail)
 		return
 	}
 	if msg := validateRequest(req); msg != "" {
-		_ = writeResult(w, refusal(req.JobID, scanwire.ErrInvalidRequest, msg))
+		refuse(scanwire.ErrInvalidRequest, msg)
 		return
+	}
+	// A rematch's inventory follows its request on the stream: read it before the
+	// reader below takes over the stream.
+	var inventory []byte
+	if req.Mode == scanwire.ModeRematch {
+		if !s.canRematch() {
+			// The wrapper in this agent's scanner image has no rematch subcommand.
+			refuse(scanwire.ErrInvalidRequest, "this agent's scanner cannot re-match")
+			return
+		}
+		var err error
+		inventory, err = readRematchInventory(&deadlineReader{c: st, d: readRequestTimeout}, req)
+		// The reader below waits for the server to close its end, with no deadline.
+		_ = st.SetReadDeadline(time.Time{})
+		if err != nil {
+			refuse(scanwire.ErrInvalidRequest, err.Error())
+			return
+		}
 	}
 
 	// The server closing its end ends the request: the reader sees EOF and cancels.
@@ -212,7 +302,17 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		cancel()
 	}()
 
-	l, e, pos, res := s.admit(reqCtx, req)
+	var (
+		l   *listener
+		e   *entry
+		pos int
+		res *scanwire.ScanResult
+	)
+	if req.Mode == scanwire.ModeRematch {
+		l, e, pos, res = s.admitRematch(reqCtx, req, inventory)
+	} else {
+		l, e, pos, res = s.admit(reqCtx, req)
+	}
 	if res != nil {
 		res.T = scanwire.TypeScanResult
 		res.JobID = req.JobID
@@ -225,6 +325,20 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		return
 	}
 	s.pump(reqCtx, w, e, l)
+}
+
+// maxInventoryWire is the most bytes a rematch inventory takes on the stream: the
+// largest inventory as base64 in JSON chunk frames, with a margin for the frame
+// fields and the length prefixes.
+const maxInventoryWire = (scanwire.MaxInventoryBytes+2)/3*4 + 1<<20
+
+// drainInventory reads and discards what a server sends after a rematch request
+// that was refused, until the server closes its end, the stream stays quiet for
+// readRequestTimeout, or maxInventoryWire bytes have gone by. It keeps the
+// stream's receive window open so the server's writes finish and it reads the
+// refusal that is already on the stream.
+func drainInventory(st net.Conn) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(&deadlineReader{c: st, d: readRequestTimeout}, maxInventoryWire))
 }
 
 // sameProgress says whether b adds nothing to a that was already sent: the same
@@ -277,7 +391,7 @@ func (s *Service) pump(ctx context.Context, w io.Writer, e *entry, l *listener) 
 			}
 			res := e.result
 			res.JobID = l.jobID
-			_ = writeResult(w, res)
+			_ = writeScanResult(w, res, e.inventory)
 			return
 		case <-l.wake:
 		case <-timer:
