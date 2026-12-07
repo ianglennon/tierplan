@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package vulnscan
+
+import (
+	"bytes"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/store/storetest"
+	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+var storeT0 = time.Date(2026, 12, 7, 3, 30, 0, 0, time.UTC)
+
+// storeKey is a valid key whose digest differs by n.
+func storeKey(n int) Key {
+	return Key{Digest: fmt.Sprintf("sha256:%064x", n), Platform: "linux/amd64"}
+}
+
+func testReport(findings ...scanwire.Finding) *scanwire.Report {
+	return &scanwire.Report{
+		V:          scanwire.ReportVersion,
+		Analysable: true,
+		OS:         &scanwire.OSInfo{Family: "debian", Name: "12.5"},
+		Findings:   findings,
+		Counts:     scanwire.Counts{High: len(findings)},
+	}
+}
+
+func testFinding(id string) scanwire.Finding {
+	return scanwire.Finding{
+		ID: id, Pkg: "openssl", PkgType: "os", Installed: "3.0.1", Fixed: "3.0.2", Severity: "HIGH",
+		CVSS: map[string]scanwire.CVSS{"nvd": {V3Score: 7.5, V3Vector: "CVSS:3.1/AV:N"}},
+	}
+}
+
+func saveInput(k Key, scope Scope, at time.Time, fs ...scanwire.Finding) SaveInput {
+	return SaveInput{
+		Key: k, Scope: scope, Via: ViaScan, ScannedAt: at, DBSchema: 2, DBBuiltAt: at.Add(-time.Hour),
+		Source: Source{EnvID: "env-a", AgentID: "agent-a", NodeID: "node-a", ScannerName: "trivy", ScannerVersion: "0.60.0"},
+		Report: testReport(fs...),
+	}
+}
+
+// newTestStore is a Store over a migrated database whose clock is the returned fake.
+func newTestStore(t testing.TB) (*Store, *testClock) {
+	t.Helper()
+	clk := newTestClock(storeT0)
+	return NewStore(storetest.New(t), clk.Now), clk
+}
+
+func TestStoreScopePrecedence(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(1)
+	shared := saveInput(k, ScopeShared, storeT0, testFinding("CVE-SHARED"))
+	shared.Source.EnvID = "env-x"
+	envA := saveInput(k, "env-a", storeT0.Add(time.Minute), testFinding("CVE-A"))
+	envC := saveInput(k, "env-c", storeT0.Add(2*time.Minute), testFinding("CVE-C"))
+	for _, in := range []SaveInput{shared, envA, envC} {
+		if err := s.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	read := func(env string) Result {
+		t.Helper()
+		r, ok, err := s.ReadResult(ctx, k, env)
+		if err != nil || !ok {
+			t.Fatalf("ReadResult(%q) = ok %v, err %v", env, ok, err)
+		}
+		return r
+	}
+	if r := read("env-a"); r.Scope != "env-a" {
+		t.Errorf("env-a read scope %q, want its own", r.Scope)
+	}
+	if r := read("env-b"); r.Scope != ScopeShared {
+		t.Errorf("env-b read scope %q, want shared", r.Scope)
+	}
+	if r := read(""); r.Scope != ScopeShared {
+		t.Errorf("a reader with no environment read scope %q, want shared", r.Scope)
+	}
+	// env-c's row is invisible to everyone else, whichever way they ask.
+	for _, env := range []string{"env-a", "env-b", ""} {
+		if r := read(env); r.Scope == "env-c" {
+			t.Errorf("env %q read env-c's result", env)
+		}
+	}
+	fs, err := s.Findings(ctx, read("env-b").ID)
+	if err != nil || len(fs) != 1 || fs[0].ID != "CVE-SHARED" {
+		t.Errorf("env-b findings = %+v, %v", fs, err)
+	}
+
+	// With no shared row, a reader whose own scope has none gets nothing, though another env has one.
+	only := storeKey(2)
+	if err := s.Save(ctx, saveInput(only, "env-c", storeT0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ReadResult(ctx, only, "env-a"); err != nil || ok {
+		t.Errorf("env-a read env-c's only result: ok %v, err %v", ok, err)
+	}
+	if _, ok, err := s.ReadResult(ctx, only, "env-c"); err != nil || !ok {
+		t.Errorf("env-c did not read its own result: ok %v, err %v", ok, err)
+	}
+}
+
+func TestStoreReadEmpty(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	r, ok, err := s.ReadResult(ctx, storeKey(9), "env-a")
+	if err != nil || ok || r.ID != 0 {
+		t.Errorf("ReadResult on an empty store = %+v, %v, %v; want zero, false, nil", r, ok, err)
+	}
+	if _, ok, err := s.ResolveAlias(ctx, "env-a", "sha256:x", "linux/amd64"); err != nil || ok {
+		t.Errorf("ResolveAlias on an empty store: ok %v, err %v", ok, err)
+	}
+	if _, _, ok, err := s.Inventory(ctx, 1); err != nil || ok {
+		t.Errorf("Inventory on an empty store: ok %v, err %v", ok, err)
+	}
+}
+
+func TestStoreSaveReplaces(t *testing.T) {
+	s, clk := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(4)
+
+	first := saveInput(k, ScopeShared, storeT0, testFinding("CVE-1"), testFinding("CVE-2"))
+	first.Inventory = []byte("first-inventory")
+	if err := s.Save(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	r1, _, _ := s.ReadResult(ctx, k, "")
+
+	clk.Advance(48 * time.Hour)
+	second := saveInput(k, ScopeShared, clk.Now(), testFinding("CVE-3"))
+	second.Inventory = []byte("second-inventory")
+	if err := s.Save(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	r2, _, _ := s.ReadResult(ctx, k, "")
+
+	if r2.ID != r1.ID {
+		t.Errorf("the header id changed from %d to %d: it is one header per key and scope", r1.ID, r2.ID)
+	}
+	if !r2.FirstSeenAt.Equal(r1.FirstSeenAt) || !r2.FirstSeenAt.Equal(storeT0) {
+		t.Errorf("first_seen_at = %v, want %v kept", r2.FirstSeenAt, storeT0)
+	}
+	if !r2.LastSeenAt.Equal(clk.Now()) {
+		t.Errorf("last_seen_at = %v, want %v advanced", r2.LastSeenAt, clk.Now())
+	}
+	if !r2.ScannedAt.Equal(clk.Now()) {
+		t.Errorf("scanned_at = %v, want %v", r2.ScannedAt, clk.Now())
+	}
+	fs, err := s.Findings(ctx, r2.ID)
+	if err != nil || len(fs) != 1 || fs[0].ID != "CVE-3" {
+		t.Errorf("findings = %+v, %v; want only the second set", fs, err)
+	}
+	gz, sha, ok, err := s.Inventory(ctx, r2.ID)
+	if err != nil || !ok || string(gz) != "second-inventory" || len(sha) != 64 {
+		t.Errorf("inventory = %q sha %q ok %v err %v; want the second", gz, sha, ok, err)
+	}
+	var headers, findings int
+	if err := s.St.Read.QueryRow(`SELECT COUNT(*) FROM vuln_results`).Scan(&headers); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.St.Read.QueryRow(`SELECT COUNT(*) FROM vuln_findings`).Scan(&findings); err != nil {
+		t.Fatal(err)
+	}
+	if headers != 1 || findings != 1 {
+		t.Errorf("%d headers and %d findings stored, want 1 and 1: no history is kept", headers, findings)
+	}
+
+	// The CVSS map comes back as the agent normalised it.
+	if got := fs[0].CVSS["nvd"]; got.V3Score != 7.5 || got.V3Vector != "CVSS:3.1/AV:N" {
+		t.Errorf("cvss = %+v", fs[0].CVSS)
+	}
+
+	// A save with zero findings stores the header and an empty set; with no inventory it removes the old.
+	clk.Advance(time.Hour)
+	if err := s.Save(ctx, saveInput(k, ScopeShared, clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	r3, ok, err := s.ReadResult(ctx, k, "")
+	if err != nil || !ok || r3.Status != StatusScanned {
+		t.Fatalf("zero-finding save: %+v ok %v err %v", r3, ok, err)
+	}
+	if fs, err := s.Findings(ctx, r3.ID); err != nil || len(fs) != 0 {
+		t.Errorf("findings after a zero-finding save = %+v, %v", fs, err)
+	}
+	if _, _, ok, _ := s.Inventory(ctx, r3.ID); ok {
+		t.Error("a save with no inventory and no KeepInventory left the old inventory")
+	}
+	if r3.OSFamily != "debian" || !r3.Analysable || r3.Source.AgentID != "agent-a" || r3.Via != ViaScan {
+		t.Errorf("header fields not stored: %+v", r3)
+	}
+}
+
+func TestStoreSaveAliases(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(5)
+	const inspect = "sha256:" + "5555555555555555555555555555555555555555555555555555555555555555"
+
+	in := saveInput(k, ScopeShared, storeT0)
+	in.Aliases = []Alias{{Scope: ScopeShared, InspectID: inspect, Platform: k.Platform, StoreKind: "containerd"}}
+	if err := s.Save(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// A second report for the same inspect ID, in env A's scope, teaches A's own alias.
+	k2 := storeKey(6)
+	in2 := saveInput(k2, "env-a", storeT0)
+	in2.Aliases = []Alias{{Scope: "env-a", InspectID: inspect, Platform: k2.Platform}}
+	if err := s.Save(ctx, in2); err != nil {
+		t.Fatal(err)
+	}
+
+	resolve := func(env string) (Key, bool) {
+		t.Helper()
+		got, ok, err := s.ResolveAlias(ctx, env, inspect, k.Platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got, ok
+	}
+	if got, ok := resolve("env-a"); !ok || got != k2 {
+		t.Errorf("env-a resolved %v %v, want its own alias %v", got, ok, k2)
+	}
+	if got, ok := resolve("env-b"); !ok || got != k {
+		t.Errorf("env-b resolved %v %v, want the shared alias %v", got, ok, k)
+	}
+	if got, ok := resolve("env-c"); !ok || got != k {
+		t.Errorf("env-c resolved %v %v, want the shared alias, never env-a's", got, ok)
+	}
+
+	// An alias scoped to env A alone is invisible to B and C.
+	const only = "sha256:" + "6666666666666666666666666666666666666666666666666666666666666666"
+	in3 := saveInput(storeKey(7), "env-a", storeT0)
+	in3.Aliases = []Alias{{Scope: "env-a", InspectID: only, Platform: "linux/amd64"}}
+	if err := s.Save(ctx, in3); err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []string{"env-b", "env-c", ""} {
+		if _, ok, _ := s.ResolveAlias(ctx, env, only, "linux/amd64"); ok {
+			t.Errorf("env %q resolved an alias scoped to env-a", env)
+		}
+	}
+
+	// A Save writes an alias only for an inspect ID it was given.
+	var n int
+	if err := s.St.Read.QueryRow(`SELECT COUNT(*) FROM vuln_aliases`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Errorf("%d alias rows, want exactly the 3 given", n)
+	}
+
+	// An alias for another platform than the key's is refused: the table has one platform for both.
+	bad := saveInput(storeKey(8), ScopeShared, storeT0)
+	bad.Aliases = []Alias{{Scope: ScopeShared, InspectID: inspect, Platform: "linux/arm64"}}
+	if err := s.Save(ctx, bad); !errors.Is(err, ErrBadSave) {
+		t.Errorf("an alias for another platform: err = %v, want ErrBadSave", err)
+	}
+	if _, ok, _ := s.ResultFor(ctx, storeKey(8), ScopeShared); ok {
+		t.Error("a refused save left a header behind")
+	}
+}
+
+func TestStoreSaveKeepsInventory(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(10)
+	first := saveInput(k, ScopeShared, storeT0)
+	first.Inventory = []byte("inventory-bytes")
+	first.InventorySHA = strings.Repeat("ab", 32)
+	if err := s.Save(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	rematch := saveInput(k, ScopeShared, storeT0.Add(time.Hour), testFinding("CVE-NEW"))
+	rematch.Via = ViaRematch
+	rematch.KeepInventory = true
+	if err := s.Save(ctx, rematch); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ := s.ReadResult(ctx, k, "")
+	gz, sha, ok, err := s.Inventory(ctx, r.ID)
+	if err != nil || !ok || !bytes.Equal(gz, []byte("inventory-bytes")) || sha != first.InventorySHA {
+		t.Errorf("inventory after a re-match = %q %q ok %v err %v; want the stored one", gz, sha, ok, err)
+	}
+	if r.Via != ViaRematch || !r.LastRematchAt.Equal(rematch.ScannedAt) {
+		t.Errorf("via %q last_rematch_at %v; want rematch at %v", r.Via, r.LastRematchAt, rematch.ScannedAt)
+	}
+
+	// A full scan after a re-match leaves the pacing clock where the re-match put it.
+	full := saveInput(k, ScopeShared, storeT0.Add(2*time.Hour))
+	if err := s.Save(ctx, full); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ = s.ReadResult(ctx, k, "")
+	if !r.LastRematchAt.Equal(rematch.ScannedAt) || r.Via != ViaScan {
+		t.Errorf("after a full scan: via %q last_rematch_at %v", r.Via, r.LastRematchAt)
+	}
+
+	// An inventory over the cap is refused, not stored.
+	big := saveInput(storeKey(11), ScopeShared, storeT0)
+	big.Inventory = make([]byte, scanwire.MaxInventoryBytes+1)
+	if err := s.Save(ctx, big); !errors.Is(err, ErrInventoryTooLarge) {
+		t.Errorf("an oversize inventory: err = %v", err)
+	}
+}
+
+func TestStoreSaveClearsFailure(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	const inspect = "sha256:" + "7777777777777777777777777777777777777777777777777777777777777777"
+	for _, id := range []string{inspect, "other"} {
+		err := s.St.Q.UpsertVulnFailure(ctx, sqlc.UpsertVulnFailureParams{
+			Scope: string(ScopeShared), InspectID: id, Platform: "linux/amd64", EnvID: "env-a",
+			LastError: "too_large", Attempts: 1, LastSeenAt: nanos(storeT0),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	has := func(id string) bool {
+		t.Helper()
+		_, err := s.St.RQ.GetVulnFailure(ctx, sqlc.GetVulnFailureParams{Scope: string(ScopeShared), InspectID: id, Platform: "linux/amd64"})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	in := saveInput(storeKey(12), ScopeShared, storeT0)
+	in.ClearFailures = []FailureRef{{Scope: ScopeShared, InspectID: inspect, Platform: "linux/amd64"}}
+	if err := s.Save(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if has(inspect) {
+		t.Error("the failure the Save learned the key for is still there")
+	}
+	if !has("other") {
+		t.Error("another holder's failure went too")
+	}
+}
+
+func TestStoreSaveAtomic(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(13)
+	first := saveInput(k, ScopeShared, storeT0, testFinding("CVE-OLD-1"), testFinding("CVE-OLD-2"))
+	first.Inventory = []byte("old-inventory")
+	if err := s.Save(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+
+	// 500 findings, one of which has no ID: the table refuses it in the second batch, after the first
+	// batch of 200 was already written inside the transaction.
+	var many []scanwire.Finding
+	for i := range 500 {
+		id := fmt.Sprintf("CVE-NEW-%d", i)
+		if i == 350 {
+			id = ""
+		}
+		many = append(many, testFinding(id))
+	}
+	second := saveInput(k, ScopeShared, storeT0.Add(time.Hour), many...)
+	second.Inventory = []byte("new-inventory")
+	second.Aliases = []Alias{{Scope: ScopeShared, InspectID: "never-stored", Platform: k.Platform}}
+	if err := s.Save(ctx, second); err == nil {
+		t.Fatal("a finding with no ID was stored")
+	}
+
+	r, ok, err := s.ReadResult(ctx, k, "")
+	if err != nil || !ok {
+		t.Fatalf("the previous result is gone: ok %v err %v", ok, err)
+	}
+	if !r.ScannedAt.Equal(storeT0) {
+		t.Errorf("scanned_at = %v, want the previous %v", r.ScannedAt, storeT0)
+	}
+	fs, _ := s.Findings(ctx, r.ID)
+	if len(fs) != 2 || fs[0].ID != "CVE-OLD-1" || fs[1].ID != "CVE-OLD-2" {
+		t.Errorf("findings = %+v, want the previous two", fs)
+	}
+	if gz, _, _, _ := s.Inventory(ctx, r.ID); string(gz) != "old-inventory" {
+		t.Errorf("inventory = %q, want the previous", gz)
+	}
+	if _, ok, _ := s.ResolveAlias(ctx, "", "never-stored", k.Platform); ok {
+		t.Error("an alias of the failed save was stored")
+	}
+}
+
+func TestFindingsInsertUsesPlaceholdersOnly(t *testing.T) {
+	stmt := findingsInsert(3)
+	if got := strings.Count(stmt, "?"); got != 3*findingColumns {
+		t.Errorf("%d placeholders, want %d", got, 3*findingColumns)
+	}
+	if strings.Contains(stmt, "CVE") || strings.Contains(stmt, "'") {
+		t.Errorf("the statement holds a value: %s", stmt)
+	}
+}
+
+// BenchmarkStoreSave50k is one Save of a report at the 50,000-finding cap (research A3). It is reported,
+// not asserted: the number says how long the single writer is held.
+func BenchmarkStoreSave50k(b *testing.B) {
+	s, _ := newTestStore(b)
+	ctx := testsupport.Context(b)
+	findings := make([]scanwire.Finding, scanwire.MaxFindings)
+	for i := range findings {
+		findings[i] = testFinding(fmt.Sprintf("CVE-2026-%06d", i))
+		findings[i].Pkg = fmt.Sprintf("pkg-%d", i%900)
+	}
+	in := saveInput(storeKey(1), ScopeShared, storeT0, findings...)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := s.Save(ctx, in); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
