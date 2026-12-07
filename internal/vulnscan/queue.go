@@ -44,11 +44,17 @@ type Progress struct {
 
 // Outcome is how an item ended: a state ("scanned", "up_to_date", "failed",
 // "skipped", "unscannable", "cancelled") and a code and detail for the ones that
-// are not a success.
+// are not a success. Stored is true when the item stored a result; Key is the last
+// key it stored and Keys every key it stored (more than one for an item whose
+// content key was not known, when its holders' images share layers and differ in
+// config).
 type Outcome struct {
 	State  string
 	Code   string
 	Detail string
+	Stored bool
+	Key    *Key
+	Keys   []Key
 }
 
 // Event is what the scan service sends to a Waiter. The queue never sends one: it
@@ -144,6 +150,9 @@ type Step struct {
 	Assignment Assignment
 	Dropped    string
 	Waiters    []Waiter
+	// Item is a copy of the item as it was when it started (Attempts, Target, Mode and
+	// Exclude included). It is nil for a dropped item.
+	Item *Item
 }
 
 // Caps are the concurrency limits the queue enforces in Next (D-13, D-10). The
@@ -248,6 +257,14 @@ func (q *Queue) Caps() Caps {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.caps
+}
+
+// Has reports whether the queue holds the item, waiting or running.
+func (q *Queue) Has(id ItemID) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	_, ok := q.items[id]
+	return ok
 }
 
 // Len is how many items the queue holds, waiting or running.
@@ -472,7 +489,7 @@ func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
 			continue
 		}
 		it.running = &a
-		st := Step{ID: id, Assignment: a, Waiters: slices.Clone(it.waiters)}
+		st := Step{ID: id, Assignment: a, Waiters: slices.Clone(it.waiters), Item: it.clone()}
 		q.mu.Unlock()
 		return st, true
 	}
