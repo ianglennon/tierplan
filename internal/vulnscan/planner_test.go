@@ -409,3 +409,60 @@ func TestPlanRematchGate(t *testing.T) {
 		}
 	})
 }
+
+// TestPlanScanWaitsForFirstDB: a full scan that no candidate holds any DB for, as on the first pass after scanning
+// is turned on, waits for the mirror's DB to be pushed instead of being placed to fail db_missing.
+func TestPlanScanWaitsForFirstDB(t *testing.T) {
+	none := factsWith(func(f *AgentFacts) { f.DBBuiltAt = time.Time{}; f.Facts.DB = wire.ScanDBAbsent })
+	scan := func() *Item { return planItem(PriorityPeriodic, ModeScan) }
+
+	t.Run("no candidate holds a DB and the mirror has one", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "b", "worker"), holderOf("e1", "a", "worker")},
+			map[string]AgentFacts{"a": none, "b": none})
+		d := Plan(in)
+		if !d.Wait || d.Assign != nil || d.Drop != "" || len(d.OfferDB) != 2 || d.OfferDB[0] != "a" || d.OfferDB[1] != "b" {
+			t.Errorf("Plan = %+v, want Wait with OfferDB [a b]", d)
+		}
+	})
+
+	t.Run("one candidate holds a DB", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker"), holderOf("e1", "b", "worker")},
+			map[string]AgentFacts{"a": none, "b": goodFacts()})
+		if got := agentOf(t, Plan(in)); got != "b" {
+			t.Errorf("chose %q, want b", got)
+		}
+	})
+
+	t.Run("the mirror holds no DB", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.Mirror = func(int) (time.Time, bool) { return time.Time{}, false }
+		if got := agentOf(t, Plan(in)); got != "a" {
+			t.Errorf("chose %q, want a: no DB is coming, so the scan is placed", got)
+		}
+	})
+
+	t.Run("scanning is off", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.ScanOn = func(string) bool { return false }
+		if got := agentOf(t, Plan(in)); got != "a" {
+			t.Errorf("chose %q, want a: nothing will push a DB", got)
+		}
+	})
+
+	t.Run("the agent cannot receive a DB", func(t *testing.T) {
+		cannot := none
+		cannot.DBSchema = 0
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": cannot})
+		if got := agentOf(t, Plan(in)); got != "a" {
+			t.Errorf("chose %q, want a", got)
+		}
+	})
+
+	t.Run("NoDBWait places it", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.NoDBWait = true
+		if got := agentOf(t, Plan(in)); got != "a" {
+			t.Errorf("chose %q, want a", got)
+		}
+	})
+}

@@ -477,6 +477,53 @@ func TestServiceRematchWait(t *testing.T) {
 	}
 }
 
+// TestServiceScanWaitsForFirstDB: the first pass after scanning is turned on runs before the agents hold a DB. A
+// full scan waits for the mirror's DB to be pushed instead of failing db_missing until the next pass, and is
+// placed as before once the push has had tunnel.DBInstallWait to arrive.
+func TestServiceScanWaitsForFirstDB(t *testing.T) {
+	setup := func(t *testing.T) (*rig, <-chan Event) {
+		t.Helper()
+		k := storeKey(1)
+		r := newRig(t, "env-a")
+		r.addClassic("env-a", "agent-a", k)
+		r.setDB("agent-a", time.Time{})
+		r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+		r.start()
+		w, ev := newWaiter("env-a")
+		r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+		if got := testsupport.Await(t, "an offer of the DB", r.hub.offerCh); got != "agent-a" {
+			t.Fatalf("offered to %q, want agent-a", got)
+		}
+		if n := len(r.hub.requests()); n != 0 {
+			t.Fatalf("%d scans while the DB was being offered", n)
+		}
+		return r, ev
+	}
+
+	t.Run("the DB arrives", func(t *testing.T) {
+		r, ev := setup(t)
+		r.clk.Tick(t, time.Minute)
+		r.setDB("agent-a", ingestDBBuilt)
+		r.clk.Tick(t, DefaultTick)
+		out, _ := awaitOutcome(t, ev)
+		if out.State != StateScanned {
+			t.Fatalf("outcome = %+v, want scanned", out)
+		}
+		if n, offers := len(r.hub.requests()), r.hub.offered(); n != 1 || len(offers) != 1 {
+			t.Errorf("scans = %d, offers = %v; want one scan and one offer", n, offers)
+		}
+	})
+
+	t.Run("the DB never arrives", func(t *testing.T) {
+		r, ev := setup(t)
+		r.clk.Tick(t, tunnel.DBInstallWait)
+		awaitOutcome(t, ev)
+		if n := len(r.hub.requests()); n != 1 {
+			t.Errorf("scans = %d, want the scan placed once the install wait is over", n)
+		}
+	})
+}
+
 func TestServiceOrder(t *testing.T) {
 	r := newRig(t, "env-a")
 	blocker, low, high := storeKey(1), storeKey(2), storeKey(3)

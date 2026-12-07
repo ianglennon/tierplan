@@ -114,7 +114,7 @@ type Service struct {
 	mu sync.Mutex
 	// busy holds, for each item, the agents that answered busy since the last tick (D-13).
 	busy map[ItemID]map[string]bool
-	// offers holds, for each rematch item, when each agent was offered a DB (D-10a).
+	// offers holds, for each item waiting for a DB, when each agent was offered one (D-10a).
 	offers map[ItemID]map[string]time.Time
 	// groups holds, for each running hint item, the inspect IDs it has exported and the keys it stored (D-04).
 	groups map[ItemID]*hintGroup
@@ -503,26 +503,30 @@ func (s *Service) planner(ctx context.Context, p *pass) func(*Item, Load) Decisi
 				return Decision{Wait: true}
 			}
 		}
-		d := Plan(PlanInput{
+		in := PlanInput{
 			Item: it, Holders: usable, Facts: s.factsOf, Load: load, Caps: s.queue.Caps(), Mirror: secondsMirror(s.Mirror),
 			ScanOn: func(envID string) bool { return s.policy(envID).Enabled },
-		})
-		switch {
-		case d.Drop != "":
-			p.dropped[it.ID] = holders
-		case d.Wait && len(d.OfferDB) > 0:
+		}
+		d := Plan(in)
+		if d.Wait && len(d.OfferDB) > 0 {
 			d = s.offerDB(it, d)
-			if d.Drop != "" {
-				p.dropped[it.ID] = holders
+			if d.Drop != "" && it.Mode == ModeScan {
+				// The DB did not arrive in time: place the scan as before, where it fails db_missing and is retried
+				// at the next pass, rather than keep it queued.
+				in.NoDBWait = true
+				d = Plan(in)
 			}
+		}
+		if d.Drop != "" {
+			p.dropped[it.ID] = holders
 		}
 		return d
 	}
 }
 
-// offerDB acts on a rematch that waits for a DB (D-10a): it offers the DB once to each agent the planner names,
-// keeps the item, and gives up with stale_db when every one of them was offered tunnel.DBInstallWait ago and
-// none is current.
+// offerDB acts on an item that waits for a DB (a rematch, D-10a, or a full scan no candidate holds a DB for): it
+// offers the DB once to each agent the planner names, keeps the item, and gives up with stale_db when every one of
+// them was offered tunnel.DBInstallWait ago and none is current. The planner places a full scan that gives up.
 func (s *Service) offerDB(it *Item, d Decision) Decision {
 	now := s.Clock.Now()
 	var fresh []string

@@ -79,6 +79,9 @@ type PlanInput struct {
 	Mirror func(schema int) (time.Time, bool)
 	// ScanOn says whether scanning is turned on for an environment.
 	ScanOn func(envID string) bool
+	// NoDBWait places a full scan even when no candidate holds a DB yet. The service sets it once the DB it
+	// offered for the item has had tunnel.DBInstallWait to arrive.
+	NoDBWait bool
 }
 
 // Reasons a planner drops an item (D-12, D-10a, SCAN-06). The string values are what the
@@ -110,7 +113,8 @@ type candidate struct {
 // Plan places an item on the best capable holder, or says why it cannot (D-12). It is a
 // pure function of its input and gives the same answer for the same input. The decision
 // is one of: an Assign; a Drop with exactly one reason; a Wait, when a holder could take
-// the item but is busy now (or, for a rematch, when a DB push is offered first, OfferDB).
+// the item but is busy now (or when a DB push is offered first, OfferDB: for a rematch to
+// agents without a current DB, for a full scan when no candidate holds any DB).
 //
 // The order is: the filter (connected, not revoked, not excluded, facts present, state
 // idle or running, never a holder reached only through the local socket), then for a
@@ -153,6 +157,10 @@ func Plan(in PlanInput) Decision {
 			return Decision{Wait: true, OfferDB: offer}
 		}
 		cands = current
+	} else if offer := dbWanted(in, cands); len(offer) > 0 {
+		// No candidate holds a DB yet, as on the first pass after scanning is turned on: a scan placed now would
+		// only fail db_missing and wait for the next pass. The mirror holds one, so wait for the push instead.
+		return Decision{Wait: true, OfferDB: offer}
 	}
 
 	caps := in.Caps
@@ -188,6 +196,29 @@ func Plan(in PlanInput) Decision {
 		Image: best.h.InspectID, Platform: best.h.Platform,
 		AgentCap: best.f.Facts.Limits.Concurrency, Expected: item.Target.Key,
 	}}
+}
+
+// dbWanted lists the agents a full scan should wait for a DB push to (no candidate holds any DB, the mirror holds
+// one of the schema the agent reads, and scanning is on in its environment), or nil when the scan should be placed
+// now: NoDBWait is set, a candidate holds a DB, or no DB is coming.
+func dbWanted(in PlanInput, cands []candidate) []string {
+	if in.NoDBWait || in.Mirror == nil || in.ScanOn == nil {
+		return nil
+	}
+	var offer []string
+	for _, c := range cands {
+		if !c.f.DBBuiltAt.IsZero() {
+			return nil
+		}
+		if c.f.DBSchema <= 0 || !in.ScanOn(c.h.EnvID) || slices.Contains(offer, c.h.AgentID) {
+			continue
+		}
+		if _, ok := in.Mirror(c.f.DBSchema); ok {
+			offer = append(offer, c.h.AgentID)
+		}
+	}
+	slices.Sort(offer)
+	return offer
 }
 
 // filterCandidates keeps the holders whose agent can take work, and when there are none
