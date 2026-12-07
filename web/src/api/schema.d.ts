@@ -4436,6 +4436,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan an image, a stack or the whole environment now
+         * @description Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all. Needs vulns.scan (Operator) on the environment.
+         */
+        post: operations["startVulnScan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/env/{envId}/vulns/scan/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One scan job and its items
+         * @description The scan as it stands now. A job is kept for 10 minutes after it ends. A job of another environment, of another kind, or one that is gone is 404 vuln_scan_job_not_found. Needs images.read (Viewer).
+         */
+        get: operations["getVulnScanJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/scan/policy": {
         parameters: {
             query?: never;
@@ -19208,6 +19248,96 @@ export interface components {
              */
             version: number;
         };
+        VulnScanItemBody: {
+            /** @description A stable word for how the item ended when it was not a plain scan: up_to_date for a current result, otherwise why it failed or was left out. Empty otherwise */
+            code: string;
+            /**
+             * Format: int64
+             * @description How many bytes of the image have been exported so far while it is exported, 0 otherwise
+             */
+            current: number;
+            /** @description While the scan runs, where it is: queued, assigned, exporting or scanning. Empty otherwise */
+            detail: string;
+            /** @description The item, in the order the job created them */
+            id: string;
+            /** @description The image's name and platform */
+            label: string;
+            /** @description A sentence for the code. The SPA words the code itself */
+            message: string;
+            /** @description What a finished item produced: the findings by severity (critical, high, medium, low, unknown), keys when the item covered several contents, analysable false when the scanner could not analyse the image, and queue_position while it waits */
+            result: {
+                [key: string]: string;
+            };
+            /**
+             * @description Where the scan of the image is. A scan that found the stored result current ends done with the code up_to_date
+             * @enum {string}
+             */
+            state: "waiting" | "running" | "done" | "failed" | "skipped" | "cancelled";
+            /**
+             * Format: int64
+             * @description The image's size in bytes when known, 0 otherwise
+             */
+            total: number;
+        };
+        VulnScanJobBody: {
+            /** @description When the job started, RFC 3339 UTC */
+            createdAt: string;
+            /**
+             * Format: int64
+             * @description How many items have ended
+             */
+            done: number;
+            /** @description When the job ended, RFC 3339 UTC, empty while it runs */
+            finishedAt: string;
+            /** @description Whether every image is scanned in full */
+            force: boolean;
+            /** @description The job ID */
+            id: string;
+            /** @description The image asked for, empty unless the scope is image */
+            image: string;
+            /** @description One item for each image content and platform, ordered by image name, then platform */
+            items: components["schemas"]["VulnScanItemBody"][] | null;
+            /** @description The platform asked for, empty for every platform */
+            platform: string;
+            /**
+             * @description What was asked to be scanned
+             * @enum {string}
+             */
+            scope: "image" | "stack" | "environment";
+            /** @description The stack asked for, empty unless the scope is stack */
+            stack: string;
+            /**
+             * @description running until every item has ended, then done when every item is, partial when some are, failed when none is and one failed, cancelled when none is done and none failed
+             * @enum {string}
+             */
+            state: "running" | "done" | "partial" | "failed" | "cancelled";
+            /**
+             * Format: int64
+             * @description How many items the job holds
+             */
+            total: number;
+        };
+        VulnScanStartBody: {
+            /** @description Every image the environment holds */
+            all?: boolean;
+            /** @description Scan every image in full, even when a stored result is current. Without it an image that is already up to date is left alone and one whose result only needs a newer vulnerability DB is re-evaluated */
+            force?: boolean;
+            /** @description One image, by its image ID (sha256:...) or by a reference such as nginx:1.27 or registry.example/app@sha256:..., which matches a held image by its names */
+            image?: string;
+            /** @description With image only: narrow the scan to one platform, os/arch or os/arch/variant. Empty means every platform the image is held as */
+            platform?: string;
+            /** @description Every image used by the containers of the stack with this name */
+            stack?: string;
+        };
+        VulnScanStartedBody: {
+            /**
+             * Format: int64
+             * @description How many scans the job holds: one for each distinct image content and platform in scope
+             */
+            items: number;
+            /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
+            jobId: string;
+        };
         VulnSourceBody: {
             /** @description The agent that ran the scan. Empty unless you may read the environment */
             agentId: string;
@@ -28766,6 +28896,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnImageDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startVulnScan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnScanStartBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanStartedBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getVulnScanJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The job ID the start answered with */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanJobBody"];
                 };
             };
             /** @description Error */

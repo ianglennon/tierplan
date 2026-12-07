@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
+)
+
+// The on-demand scan routes (Phase 32, D-20, D-22): start a scan of an image, a stack or the whole environment as a job,
+// read the job, and cancel it. A job is found only through the environment it belongs to.
+
+// VulnScanStarter starts an on-demand scan as a job; *vulnscan.OnDemand is one.
+type VulnScanStarter interface {
+	Start(ctx context.Context, req vulnscan.StartRequest) (jobs.Job, error)
+}
+
+var _ VulnScanStarter = (*vulnscan.OnDemand)(nil)
+
+// problemVulnScanJobNotFound is the 404 for a job that is not a scan of this environment: it is another environment's, it
+// is another kind of job, it never existed, or it ended longer ago than the hub keeps a job.
+const problemVulnScanJobNotFound = "vuln_scan_job_not_found"
+
+const vulnScanJobGone = "This scan is no longer here. Scans are kept for 10 minutes after they end."
+
+// VulnScanStartBody is what to scan: exactly one of image, stack and all.
+type VulnScanStartBody struct {
+	Image    string `json:"image,omitempty" maxLength:"512" doc:"One image, by its image ID (sha256:...) or by a reference such as nginx:1.27 or registry.example/app@sha256:..., which matches a held image by its names"`
+	Platform string `json:"platform,omitempty" maxLength:"64" doc:"With image only: narrow the scan to one platform, os/arch or os/arch/variant. Empty means every platform the image is held as"`
+	Stack    string `json:"stack,omitempty" maxLength:"512" doc:"Every image used by the containers of the stack with this name"`
+	All      bool   `json:"all,omitempty" doc:"Every image the environment holds"`
+	Force    bool   `json:"force,omitempty" doc:"Scan every image in full, even when a stored result is current. Without it an image that is already up to date is left alone and one whose result only needs a newer vulnerability DB is re-evaluated"`
+}
+
+// StartVulnScanInput is the request of the start route.
+type StartVulnScanInput struct {
+	EnvironmentPathInput
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	Body      VulnScanStartBody
+}
+
+// VulnScanStartedBody is the answer of the start route.
+type VulnScanStartedBody struct {
+	JobID string `json:"jobId" doc:"The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream"`
+	Items int    `json:"items" minimum:"1" doc:"How many scans the job holds: one for each distinct image content and platform in scope"`
+}
+
+// StartVulnScanOutput wraps VulnScanStartedBody for huma.
+type StartVulnScanOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnScanStartedBody
+}
+
+// VulnScanItemBody is one image of a scan job.
+type VulnScanItemBody struct {
+	ID      string            `json:"id" doc:"The item, in the order the job created them"`
+	Label   string            `json:"label" doc:"The image's name and platform"`
+	State   string            `json:"state" enum:"waiting,running,done,failed,skipped,cancelled" doc:"Where the scan of the image is. A scan that found the stored result current ends done with the code up_to_date"`
+	Code    string            `json:"code" doc:"A stable word for how the item ended when it was not a plain scan: up_to_date for a current result, otherwise why it failed or was left out. Empty otherwise"`
+	Message string            `json:"message" doc:"A sentence for the code. The SPA words the code itself"`
+	Detail  string            `json:"detail" doc:"While the scan runs, where it is: queued, assigned, exporting or scanning. Empty otherwise"`
+	Current int64             `json:"current" minimum:"0" doc:"How many bytes of the image have been exported so far while it is exported, 0 otherwise"`
+	Total   int64             `json:"total" minimum:"0" doc:"The image's size in bytes when known, 0 otherwise"`
+	Result  map[string]string `json:"result" doc:"What a finished item produced: the findings by severity (critical, high, medium, low, unknown), keys when the item covered several contents, analysable false when the scanner could not analyse the image, and queue_position while it waits"`
+}
+
+// VulnScanJobBody is a scan job.
+type VulnScanJobBody struct {
+	ID         string             `json:"id" doc:"The job ID"`
+	Scope      string             `json:"scope" enum:"image,stack,environment" doc:"What was asked to be scanned"`
+	Image      string             `json:"image" doc:"The image asked for, empty unless the scope is image"`
+	Platform   string             `json:"platform" doc:"The platform asked for, empty for every platform"`
+	Stack      string             `json:"stack" doc:"The stack asked for, empty unless the scope is stack"`
+	Force      bool               `json:"force" doc:"Whether every image is scanned in full"`
+	State      string             `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every item has ended, then done when every item is, partial when some are, failed when none is and one failed, cancelled when none is done and none failed"`
+	CreatedAt  string             `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
+	FinishedAt string             `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
+	Done       int                `json:"done" minimum:"0" doc:"How many items have ended"`
+	Total      int                `json:"total" minimum:"0" doc:"How many items the job holds"`
+	Items      []VulnScanItemBody `json:"items" doc:"One item for each image content and platform, ordered by image name, then platform"`
+}
+
+// VulnScanJobPathInput is the path of a scan job.
+type VulnScanJobPathInput struct {
+	EnvironmentPathInput
+	JobID string `path:"jobId" doc:"The job ID the start answered with"`
+}
+
+// VulnScanJobOutput wraps VulnScanJobBody for huma.
+type VulnScanJobOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnScanJobBody
+}
+
+// vulnScanJobOf reports whether a job in the hub is an on-demand scan of this environment.
+func vulnScanJobOf(j jobs.Job, envID string) bool {
+	return j.Kind == vulnscan.JobKind && j.EnvID == envID
+}
+
+func vulnScanItemBody(it jobs.Item) VulnScanItemBody {
+	res := it.Result
+	if res == nil {
+		res = map[string]string{}
+	}
+	return VulnScanItemBody{
+		ID: it.ID, Label: it.Label, State: it.State, Code: it.Code, Message: it.Message, Detail: it.Detail,
+		Current: it.Current, Total: it.Total, Result: res,
+	}
+}
+
+func vulnScanJobBody(j jobs.Job) VulnScanJobBody {
+	done, total := janitorJobProgress(j)
+	b := VulnScanJobBody{
+		ID: j.ID, Scope: j.Meta["scope"], Image: j.Meta["image"], Platform: j.Meta["platform"], Stack: j.Meta["stack"],
+		Force: j.Meta["force"] == strconv.FormatBool(true), State: j.State, CreatedAt: rfc3339(j.CreatedAt),
+		Done: done, Total: total, Items: make([]VulnScanItemBody, 0, len(j.Items)),
+	}
+	if j.Finished() {
+		b.FinishedAt = rfc3339(j.FinishedAt)
+	}
+	for _, it := range j.Items {
+		b.Items = append(b.Items, vulnScanItemBody(it))
+	}
+	return b
+}
+
+// registerVulnScanJobs registers the on-demand scan routes.
+func registerVulnScanJobs(r *httpx.Router, d VulnScanDeps) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "startVulnScan", Method: http.MethodPost, Path: "/api/env/{envId}/vulns/scan",
+		Summary: "Scan an image, a stack or the whole environment now",
+		Description: "Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. " +
+			"The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all. " +
+			"Needs vulns.scan (Operator) on the environment.",
+		Tags: []string{"images"}, DefaultStatus: http.StatusAccepted,
+	}, rbac.Requirement{Perm: rbac.PermVulnsScan, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *StartVulnScanInput) (*StartVulnScanOutput, error) {
+			return startVulnScan(ctx, d, in)
+		})
+	httpx.Register(r, huma.Operation{
+		OperationID: "getVulnScanJob", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/scan/jobs/{jobId}",
+		Summary: "One scan job and its items",
+		Description: "The scan as it stands now. A job is kept for 10 minutes after it ends. A job of another environment, of another kind, or one that is gone is 404 " + problemVulnScanJobNotFound + ". " +
+			"Needs images.read (Viewer).",
+		Tags: []string{"images"},
+	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *VulnScanJobPathInput) (*VulnScanJobOutput, error) {
+			return getVulnScanJob(ctx, d, in)
+		})
+}
+
+func startVulnScan(ctx context.Context, d VulnScanDeps, in *StartVulnScanInput) (*StartVulnScanOutput, error) {
+	p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+	if p == nil {
+		return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+	}
+	if env == nil || d.OnDemand == nil || d.Jobs == nil {
+		return nil, vulnImagesUnavailable()
+	}
+	b := in.Body
+	// The audit row keeps the request's values (the caller's address) but not its cancellation: a browser that closes must
+	// not leave a started scan without its record.
+	job, err := d.OnDemand.Start(context.WithoutCancel(ctx), vulnscan.StartRequest{
+		EnvID: env.ID, Scope: vulnscan.ScanScope{Image: b.Image, Platform: b.Platform, Stack: b.Stack, All: b.All}, Force: b.Force,
+		Owner: pullOwner(p), Actor: p.AuditActor(), IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent,
+	})
+	if err != nil {
+		return nil, vulnScanFailure(d, "start a scan", err)
+	}
+	return &StartVulnScanOutput{CacheControl: "no-store", Body: VulnScanStartedBody{JobID: job.ID, Items: len(job.Items)}}, nil
+}
+
+func getVulnScanJob(_ context.Context, d VulnScanDeps, in *VulnScanJobPathInput) (*VulnScanJobOutput, error) {
+	if d.Jobs == nil {
+		return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Scans are not available right now.")
+	}
+	job, ok := d.Jobs.Get(in.JobID)
+	if !ok || !vulnScanJobOf(job, in.EnvID) {
+		return nil, httpx.Problem(http.StatusNotFound, problemVulnScanJobNotFound, vulnScanJobGone)
+	}
+	return &VulnScanJobOutput{CacheControl: "no-store", Body: vulnScanJobBody(job)}, nil
+}

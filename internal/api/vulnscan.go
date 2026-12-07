@@ -11,6 +11,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
@@ -34,6 +35,14 @@ type VulnScanDeps struct {
 	Images VulnImageReader
 	// Envs names the environment a result was scanned in.
 	Envs *envs.Service
+	// OnDemand starts the scans a person asks for; *vulnscan.OnDemand is one. Nil makes the start route 503.
+	OnDemand VulnScanStarter
+	// Jobs is the hub the scans run in, read by the job routes. Nil makes them 503.
+	Jobs *jobs.Hub
+	// Heartbeat is how often an idle stream gets a ping, MaxLifetime the longest one stream lives and MaxStreamsPerUser how
+	// many scan streams one person may hold open. Zero takes the defaults.
+	Heartbeat, MaxLifetime time.Duration
+	MaxStreamsPerUser      int
 	// Changed is called after a policy change is committed, so the running service learns of it (the wiring points it
 	// at PolicyCache.Load): turning scanning off cancels the queued items and turning it on starts a first pass.
 	// Nil means nothing is told.
@@ -66,8 +75,10 @@ func (d VulnScanDeps) changed(ctx context.Context) {
 }
 
 // RegisterVulnScan registers the scan service routes: the policy under /api/settings/vulns/scan and
-// /api/env/{envId}/vulns/scan/policy, and the read routes under /api/env/{envId}/vulns/images.
+// /api/env/{envId}/vulns/scan/policy, the read routes under /api/env/{envId}/vulns/images, and the on-demand scan
+// routes under /api/env/{envId}/vulns/scan.
 func RegisterVulnScan(r *httpx.Router, d VulnScanDeps) {
 	registerVulnScanPolicy(r, d)
 	registerVulnScanImages(r, d)
+	registerVulnScanJobs(r, d)
 }

@@ -30637,6 +30637,213 @@
         ],
         "type": "object"
       },
+      "VulnScanItemBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "A stable word for how the item ended when it was not a plain scan: up_to_date for a current result, otherwise why it failed or was left out. Empty otherwise",
+            "type": "string"
+          },
+          "current": {
+            "description": "How many bytes of the image have been exported so far while it is exported, 0 otherwise",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "description": "While the scan runs, where it is: queued, assigned, exporting or scanning. Empty otherwise",
+            "type": "string"
+          },
+          "id": {
+            "description": "The item, in the order the job created them",
+            "type": "string"
+          },
+          "label": {
+            "description": "The image's name and platform",
+            "type": "string"
+          },
+          "message": {
+            "description": "A sentence for the code. The SPA words the code itself",
+            "type": "string"
+          },
+          "result": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "What a finished item produced: the findings by severity (critical, high, medium, low, unknown), keys when the item covered several contents, analysable false when the scanner could not analyse the image, and queue_position while it waits",
+            "type": "object"
+          },
+          "state": {
+            "description": "Where the scan of the image is. A scan that found the stored result current ends done with the code up_to_date",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed",
+              "skipped",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "description": "The image's size in bytes when known, 0 otherwise",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "state",
+          "code",
+          "message",
+          "detail",
+          "current",
+          "total",
+          "result"
+        ],
+        "type": "object"
+      },
+      "VulnScanJobBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "description": "When the job started, RFC 3339 UTC",
+            "type": "string"
+          },
+          "done": {
+            "description": "How many items have ended",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "finishedAt": {
+            "description": "When the job ended, RFC 3339 UTC, empty while it runs",
+            "type": "string"
+          },
+          "force": {
+            "description": "Whether every image is scanned in full",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The job ID",
+            "type": "string"
+          },
+          "image": {
+            "description": "The image asked for, empty unless the scope is image",
+            "type": "string"
+          },
+          "items": {
+            "description": "One item for each image content and platform, ordered by image name, then platform",
+            "items": {
+              "$ref": "#/components/schemas/VulnScanItemBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "platform": {
+            "description": "The platform asked for, empty for every platform",
+            "type": "string"
+          },
+          "scope": {
+            "description": "What was asked to be scanned",
+            "enum": [
+              "image",
+              "stack",
+              "environment"
+            ],
+            "type": "string"
+          },
+          "stack": {
+            "description": "The stack asked for, empty unless the scope is stack",
+            "type": "string"
+          },
+          "state": {
+            "description": "running until every item has ended, then done when every item is, partial when some are, failed when none is and one failed, cancelled when none is done and none failed",
+            "enum": [
+              "running",
+              "done",
+              "partial",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "description": "How many items the job holds",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "image",
+          "platform",
+          "stack",
+          "force",
+          "state",
+          "createdAt",
+          "finishedAt",
+          "done",
+          "total",
+          "items"
+        ],
+        "type": "object"
+      },
+      "VulnScanStartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "Every image the environment holds",
+            "type": "boolean"
+          },
+          "force": {
+            "description": "Scan every image in full, even when a stored result is current. Without it an image that is already up to date is left alone and one whose result only needs a newer vulnerability DB is re-evaluated",
+            "type": "boolean"
+          },
+          "image": {
+            "description": "One image, by its image ID (sha256:...) or by a reference such as nginx:1.27 or registry.example/app@sha256:..., which matches a held image by its names",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "platform": {
+            "description": "With image only: narrow the scan to one platform, os/arch or os/arch/variant. Empty means every platform the image is held as",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "stack": {
+            "description": "Every image used by the containers of the stack with this name",
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "VulnScanStartedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "How many scans the job holds: one for each distinct image content and platform in scope",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "jobId": {
+            "description": "The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "items"
+        ],
+        "type": "object"
+      },
       "VulnSourceBody": {
         "additionalProperties": false,
         "properties": {
@@ -47267,6 +47474,128 @@
           }
         },
         "summary": "Read the raw findings of one image of the environment",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/scan": {
+      "post": {
+        "description": "Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all. Needs vulns.scan (Operator) on the environment.",
+        "operationId": "startVulnScan",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnScanStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanStartedBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Scan an image, a stack or the whole environment now",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/scan/jobs/{jobId}": {
+      "get": {
+        "description": "The scan as it stands now. A job is kept for 10 minutes after it ends. A job of another environment, of another kind, or one that is gone is 404 vuln_scan_job_not_found. Needs images.read (Viewer).",
+        "operationId": "getVulnScanJob",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job ID the start answered with",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "The job ID the start answered with",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanJobBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "One scan job and its items",
         "tags": [
           "images"
         ]
