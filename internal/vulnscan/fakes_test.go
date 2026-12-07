@@ -29,8 +29,8 @@ type hubCall struct {
 type hubStep func(ctx context.Context, call tunnel.ScanCall) (tunnel.ScanOutcome, error)
 
 // fakeHub is a ScanHub whose agents answer from a script. An agent with no script left answers with the report
-// of the key its image is registered for (images), or with image_gone when it has none. hold, when set, is waited
-// on inside RunScan, with started told first, so a test can keep a scan open.
+// of the key its image is registered for (images), or with image_gone when it has none. A channel in holds is
+// waited on inside RunScan, with started told first, so a test can keep an agent's scan open.
 type fakeHub struct {
 	mu      sync.Mutex
 	views   map[string]tunnel.ScanView
@@ -39,7 +39,8 @@ type fakeHub struct {
 	calls   []hubCall
 	offers  []string
 	started chan hubCall
-	hold    chan struct{}
+	holds   map[string]chan struct{}
+	offerCh chan string
 	active  int
 	peak    int
 	// onCall, when set, runs inside RunScan after the call is logged.
@@ -49,7 +50,7 @@ type fakeHub struct {
 func newFakeHub() *fakeHub {
 	return &fakeHub{
 		views: map[string]tunnel.ScanView{}, images: map[string]Key{}, scripts: map[string][]hubStep{},
-		started: make(chan hubCall, 64),
+		started: make(chan hubCall, 64), holds: map[string]chan struct{}{}, offerCh: make(chan string, 64),
 	}
 }
 
@@ -64,6 +65,7 @@ func (h *fakeHub) OfferDB(agentID string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.offers = append(h.offers, agentID)
+	h.offerCh <- agentID
 	_, ok := h.views[agentID]
 	return ok
 }
@@ -76,7 +78,7 @@ func (h *fakeHub) RunScan(ctx context.Context, agentID string, call tunnel.ScanC
 	if q := h.scripts[agentID]; len(q) > 0 {
 		step, h.scripts[agentID] = q[0], q[1:]
 	}
-	hold, onCall := h.hold, h.onCall
+	hold, onCall := h.holds[agentID], h.onCall
 	h.active++
 	h.peak = max(h.peak, h.active)
 	h.mu.Unlock()
@@ -129,6 +131,15 @@ func (h *fakeHub) offered() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.offers)
+}
+
+// holdAgent makes every scan on the agent wait until the returned channel is closed.
+func (h *fakeHub) holdAgent(agent string) chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ch := make(chan struct{})
+	h.holds[agent] = ch
+	return ch
 }
 
 func (h *fakeHub) peakActive() int {
@@ -317,6 +328,15 @@ func (r *rig) addAgent(agent string, concurrency int) {
 	r.hub.views[agent] = idleView(concurrency)
 }
 
+// setDB sets the build of the DB an agent holds.
+func (r *rig) setDB(agent string, built time.Time) {
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	v := r.hub.views[agent]
+	v.DB.BuiltAt = built
+	r.hub.views[agent] = v
+}
+
 // addClassic puts a classic holder of k on an agent in env, adds the agent and teaches the hub the image.
 func (r *rig) addClassic(env, agent string, k Key) Holder {
 	r.t.Helper()
@@ -360,6 +380,20 @@ func awaitOutcome(t *testing.T, ch <-chan Event) (Outcome, []string) {
 			states = append(states, e.Progress.State)
 		case EventOutcome:
 			return e.Outcome, states
+		}
+	}
+}
+
+// awaitProgress waits for the waiter to be told the state, and fails if its outcome comes first.
+func awaitProgress(t *testing.T, ch <-chan Event, state string) {
+	t.Helper()
+	for {
+		e := testsupport.Await(t, "the progress state "+state, ch)
+		if e.Kind == EventOutcome {
+			t.Fatalf("the item ended (%+v) before it reported %q", e.Outcome, state)
+		}
+		if e.Progress.State == state {
+			return
 		}
 	}
 }
