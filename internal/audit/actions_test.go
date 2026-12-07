@@ -697,6 +697,71 @@ func TestEveryPhase31ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) 
 	}
 }
 
+// phase32DetailKeys pins the documented detail keys of the five scan service actions (D-23, D-02a, T-32-07). None holds
+// a secret word, so the whole table is recorded through the real Writer. The refused report matters most: its
+// security-tagged row must always be written, and "key" must not appear in any of its keys (F5).
+var phase32DetailKeys = map[string][]string{
+	audit.ActionVulnScanPolicyChanged: {"enabled_from", "enabled_to", "schedule_from", "schedule_to",
+		"schedule_preset_from", "schedule_preset_to", "share_results_from", "share_results_to", "shared_results_kept",
+		"memory_bytes_from", "memory_bytes_to", "nano_cpus_from", "nano_cpus_to", "max_image_bytes_from",
+		"max_image_bytes_to", "budget_seconds_from", "budget_seconds_to"},
+	audit.ActionVulnScanDefaultsChanged: {"enabled_from", "enabled_to", "schedule_from", "schedule_to",
+		"schedule_preset_from", "schedule_preset_to", "share_results_from", "share_results_to", "memory_bytes_from",
+		"memory_bytes_to", "nano_cpus_from", "nano_cpus_to", "max_image_bytes_from", "max_image_bytes_to",
+		"budget_seconds_from", "budget_seconds_to", "env_cap_from", "env_cap_to", "global_cap_from", "global_cap_to",
+		"rematch_concurrency_from", "rematch_concurrency_to"},
+	audit.ActionVulnScanStarted: {"scope", "image", "platform", "stack", "force", "items", "job"},
+	audit.ActionVulnReportRefused: {audit.DetailTag, "agent", "node", "expected_digest", "reported_digest",
+		"expected_platform", "reported_platform", "reason"},
+	audit.ActionVulnResultSourceRevoked: {"agent", "results", "requeued"},
+}
+
+func TestEveryPhase32ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
+	f := newFixture(t)
+	for action, keys := range phase32DetailKeys {
+		details := make(map[string]string, len(keys))
+		for _, k := range keys {
+			details[k] = "x"
+		}
+		e := ent(action)
+		e.Details = details
+		if action == audit.ActionVulnReportRefused {
+			e.Actor = audit.SystemVulnScan
+			e.Details[audit.DetailTag] = audit.TagSecurity
+		}
+		if err := f.w.Record(context.Background(), e); err != nil {
+			if errors.Is(err, audit.ErrSecretField) {
+				t.Errorf("%s: a documented detail key trips the secret-word filter: %v", action, err)
+			} else {
+				t.Errorf("%s: Record: %v", action, err)
+			}
+		}
+	}
+	if len(phase32DetailKeys) != 5 {
+		t.Fatalf("phase32DetailKeys pins %d actions, want the 5 scan service actions", len(phase32DetailKeys))
+	}
+	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase32DetailKeys) {
+		t.Fatalf("verify = %+v", got)
+	}
+	for key, constant := range map[string]string{
+		"vuln.scan_policy_changed":   audit.ActionVulnScanPolicyChanged,
+		"vuln.scan_defaults_changed": audit.ActionVulnScanDefaultsChanged,
+		"vuln.scan_started":          audit.ActionVulnScanStarted,
+		"vuln.report_refused":        audit.ActionVulnReportRefused,
+		"vuln.result_source_revoked": audit.ActionVulnResultSourceRevoked,
+	} {
+		if key != constant {
+			t.Errorf("constant = %q, want %q", constant, key)
+		}
+		if strings.Count(constant, ".") != 1 {
+			t.Errorf("%q must have exactly one dot so the audit page finds its label", constant)
+		}
+	}
+	if audit.SystemVulnScan.Type != audit.ActorSystem || audit.SystemVulnScan.ID != "system:vulnscan" {
+		t.Errorf("SystemVulnScan = %+v, want the system actor system:vulnscan", audit.SystemVulnScan)
+	}
+}
+
 // The four virtual IP actions can never hold the VRRP key under any name (A-14, D-03, T-26-07): a detail key that is or
 // contains key, secret, token or password is refused by Record and nothing is written, while the documented keys
 // (address, router_id, generation, node, holder, outcome) record. The key generation is a number under "generation".

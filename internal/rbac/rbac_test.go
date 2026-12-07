@@ -101,6 +101,10 @@ func TestRegistryPinsEveryPermissionsScopeMinRoleAndExtra(t *testing.T) {
 		"git.instance":           g(true),
 		"ingress.manage":         e(rbac.RoleAdmin),
 		"ingress.read":           e(rbac.RoleViewer),
+		"vulns.scan":             e(rbac.RoleOperator),
+		"vulns.toggle":           e(rbac.RoleAdmin),
+		"vulns.schedule":         e(rbac.RoleAdmin),
+		"vulns.share":            g(false),
 	}
 	for name, w := range want {
 		p, ok := m[name]
