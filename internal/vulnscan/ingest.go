@@ -16,6 +16,15 @@ import (
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
+// CodeStaleDB is the item code of a re-match that was not saved because the DB it ran against is older than the
+// one the stored result was matched against (D-10a). It is not a refusal: the report was well-formed.
+const CodeStaleDB = "stale_db"
+
+// ErrAudit is wrapped by the error Ingest returns when a refusal could not be written to the audit log. The
+// refusal itself still stands: the Ingested that comes with the error has Code CodeBadReport and nothing was
+// stored.
+var ErrAudit = errors.New("vulnscan: the refusal could not be audited")
+
 // AuditSink is where a refusal is recorded; *audit.Writer is one.
 type AuditSink interface {
 	Record(ctx context.Context, e audit.Entry) error
