@@ -4,13 +4,16 @@
 package vulnscan
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -478,4 +481,155 @@ func TestOnDemandHintTwoKeys(t *testing.T) {
 			t.Errorf("result of %v = %+v, %v, %v", k, res.Counts, ok, err)
 		}
 	}
+}
+
+func TestOnDemandProgress(t *testing.T) {
+	f := newODFix(t, "env-a")
+	k := storeKey(1)
+	f.addClassic("env-a", "agent-a", k)
+	next := make(chan struct{})
+	f.hub.script("agent-a", func(ctx context.Context, call tunnel.ScanCall) (tunnel.ScanOutcome, error) {
+		step := func(p scanwire.ScanProgress) {
+			call.Progress(p)
+			select {
+			case <-next:
+			case <-ctx.Done():
+			}
+		}
+		step(scanwire.ScanProgress{State: scanwire.StateExporting, Bytes: 4096})
+		step(scanwire.ScanProgress{State: scanwire.StateScanning})
+		step(scanwire.ScanProgress{State: scanwire.StateQueued, QueuePosition: -3})
+		step(scanwire.ScanProgress{State: "some other words of the agent", Bytes: -5})
+		return okOutcome(k), nil
+	})
+	job, err := f.start("env-a", ScanScope{Image: k.Digest}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	it := f.awaitItem(job.ID, "1", func(it jobs.Item) bool { return it.Detail == "exporting" })
+	if it.State != jobs.ItemRunning || it.Current != 4096 || it.Unit != "bytes" {
+		t.Errorf("exporting item = %+v, want running with 4096 bytes", it)
+	}
+	next <- struct{}{}
+	it = f.awaitItem(job.ID, "1", func(it jobs.Item) bool { return it.Detail == "scanning" })
+	if it.State != jobs.ItemRunning || it.Current != 4096 {
+		t.Errorf("scanning item = %+v, want running, with the bytes kept", it)
+	}
+	next <- struct{}{}
+	it = f.awaitItem(job.ID, "1", func(it jobs.Item) bool { return it.Detail == "queued" })
+	if it.Result["queue_position"] != "0" {
+		t.Errorf("queued item result = %v, want a position of -3 shown as 0", it.Result)
+	}
+	next <- struct{}{}
+	next <- struct{}{}
+	job = f.wait(job.ID)
+	it = job.Items[0]
+	if it.State != jobs.ItemDone || it.Detail == "some other words of the agent" || it.Current < 0 {
+		t.Errorf("finished item = %+v, want done and none of the agent's own words", it)
+	}
+}
+
+func TestOnDemandCancel(t *testing.T) {
+	f := newODFix(t, "env-a")
+	f.svc.SetCaps(Caps{Env: 1, Global: 4, RematchGlobal: 2})
+	kA, kB := storeKey(1), storeKey(2)
+	f.addClassic("env-a", "agent-a", kA)
+	f.name("env-a", "agent-a", []string{"a:1"}, nil)
+	f.addClassic("env-a", "agent-b", kB)
+	f.name("env-a", "agent-b", []string{"b:1"}, nil)
+	release := f.hub.holdAgent("agent-a")
+
+	job, err := f.start("env-a", ScanScope{All: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := testsupport.Await(t, "the first scan to start", f.hub.started); c.Agent != "agent-a" {
+		t.Fatalf("the first scan ran on %s, want agent-a", c.Agent)
+	}
+	if err := f.jh.Cancel(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The waiting item is cancelled and its waiter is off the queue; the running one is not touched.
+	it := f.awaitItem(job.ID, "2", func(it jobs.Item) bool { return it.State == jobs.ItemCancelled })
+	if it.Code != jobs.CodeCancelled {
+		t.Errorf("cancelled item = %+v", it)
+	}
+	live := f.svc.Live("env-a")
+	if len(live) != 1 || live[0].State != ViewScanning || live[0].Target.Key == nil || *live[0].Target.Key != kA {
+		t.Fatalf("queue after the cancel = %+v, want only the running scan of %v", live, kA)
+	}
+
+	close(release)
+	job = f.wait(job.ID)
+	if got := job.Items[0]; got.State != jobs.ItemDone || got.Result["high"] != "1" {
+		t.Errorf("running item = %+v, want it to finish done after the cancel", got)
+	}
+	if job.State != jobs.JobPartial {
+		t.Errorf("job = %s, want partial: one item done, one cancelled", job.State)
+	}
+	if res, ok, err := f.store.ReadResult(testsupport.Context(t), kA, "env-a"); err != nil || !ok || res.Status != StatusScanned {
+		t.Errorf("result of the running scan = %+v, %v, %v; want it stored", res, ok, err)
+	}
+	if _, ok, _ := f.store.ReadResult(testsupport.Context(t), kB, "env-a"); ok {
+		t.Error("the cancelled item was scanned")
+	}
+	if n := len(f.hub.requests()); n != 1 {
+		t.Errorf("%d scans, want only the running one", n)
+	}
+}
+
+func TestOnDemandHubClosing(t *testing.T) {
+	f := newODFix(t, "env-a")
+	k := storeKey(1)
+	f.addClassic("env-a", "agent-a", k)
+	release := f.hub.holdAgent("agent-a")
+	job, err := f.start("env-a", ScanScope{All: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testsupport.Await(t, "the scan to start", f.hub.started)
+	f.jh.Close()
+	got, ok := f.jh.Get(job.ID)
+	if !ok || got.State != jobs.JobCancelled || got.Items[0].State != jobs.ItemCancelled {
+		t.Errorf("job after the hub closed = %+v, want its item cancelled", got)
+	}
+	close(release)
+}
+
+func TestOnDemandImageGone(t *testing.T) {
+	t.Run("no other holder", func(t *testing.T) {
+		f := newODFix(t, "env-a")
+		k := storeKey(1)
+		f.addClassic("env-a", "agent-a", k)
+		f.hub.script("agent-a", answer(errOutcome(scanwire.ErrImageGone), nil))
+		job := f.finished("env-a", ScanScope{All: true}, false)
+		it := job.Items[0]
+		if it.State != jobs.ItemSkipped || it.Message != "image removed" || it.Code != scanwire.ErrImageGone {
+			t.Errorf("item = %+v, want skipped with the message image removed", it)
+		}
+		if _, ok, _ := f.store.ReadResult(testsupport.Context(t), k, "env-a"); ok {
+			t.Error("a result was stored for an image that was gone")
+		}
+	})
+	t.Run("another holder", func(t *testing.T) {
+		f := newODFix(t, "env-a")
+		k := storeKey(1)
+		f.addClassic("env-a", "agent-a", k)
+		f.addClassic("env-a", "agent-b", k)
+		var first atomic.Bool
+		gone := func(_ context.Context, call tunnel.ScanCall) (tunnel.ScanOutcome, error) {
+			if first.CompareAndSwap(false, true) {
+				return errOutcome(scanwire.ErrImageGone), nil
+			}
+			return okOutcome(k), nil
+		}
+		f.hub.script("agent-a", gone)
+		f.hub.script("agent-b", gone)
+		job := f.finished("env-a", ScanScope{All: true}, false)
+		calls := f.hub.requests()
+		if job.Items[0].State != jobs.ItemDone || len(calls) != 2 || calls[0].Agent == calls[1].Agent {
+			t.Errorf("item = %+v after %+v, want it scanned on the other holder", job.Items[0], calls)
+		}
+	})
 }
