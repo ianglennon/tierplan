@@ -154,7 +154,9 @@ type Server struct {
 	stats *api.StatsHub
 	// tunnel holds the live agent connections; agents creates agent
 	// environments and enrols agents.
-	tunnel  *tunnel.Hub
+	tunnel *tunnel.Hub
+	// scanSrc is where the tunnel hub, the mirror's scheduler and the bell read an environment's scan setting.
+	scanSrc tunnel.ScanSettingSource
 	agents  *agents.Service
 	updater *agents.Updater
 	router  *httpx.Router
@@ -1167,10 +1169,25 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	registryClients := registry.NewClientCache(registryEgress, buildinfo.Get().Version, log)
 	// The vulnerability DB mirror (phase 31) reads the registries through the same egress policy and stored
 	// credentials, and hands what it mirrors to the agents through the hub. The hub does not serve yet.
-	if bo.scanSetting != nil {
-		tunnelHub.WithScanSetting(bo.scanSetting)
+	// The scan policy is loaded before the hub reconciles any agent, so the hub never asks an empty cache and never
+	// sees an unset setting (D-24). The WithScanSetting and WithVulnDB test options still override what production uses.
+	vsPolicy, scanCache, err := buildVulnScanPolicy(ctx, st, log)
+	if err != nil {
+		jobHub.Close()
+		tunnelHub.Close()
+		_ = st.Close()
+		return nil, err
 	}
-	vdb := buildVulnDB(ctx, st, info.Path, registryEgress, resolver, tunnelHub, bo.vulnDB, log)
+	var scanSrc tunnel.ScanSettingSource = scanCache
+	if bo.scanSetting != nil {
+		scanSrc = bo.scanSetting
+	}
+	tunnelHub.WithScanSetting(scanSrc)
+	vdbOpts := bo.vulnDB
+	if vdbOpts.ScanningInUse == nil {
+		vdbOpts.ScanningInUse = scanCache.InUse
+	}
+	vdb := buildVulnDB(ctx, st, info.Path, registryEgress, resolver, tunnelHub, vdbOpts, log)
 	// Git over HTTPS dials through the same policy. go-git keeps its protocols in a package variable, so the
 	// transport is installed once, here, before any route can run a git call (Phase 9, T-09-01).
 	gitx.InstallTransport(registryEgress)
@@ -1444,7 +1461,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			IngressCerts:  certMgr.Alerts,
 			IngressRender: ingressRecon.Failures,
 			VulnDBStates:  vdb.mirror.Store.List,
-			ScanningInUse: bo.vulnDB.ScanningInUse,
+			ScanningInUse: vdbOpts.ScanningInUse,
 			ListenPort:    listenPort(cfg.Listen),
 			// Five password-change attempts per user at once, then one every 12
 			// seconds (T-01-60): ample for a person, slow for a guesser.
@@ -1494,8 +1511,17 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Recent:        api.RecentDeps{Store: st, Envs: envSvc, Checker: checker, Refusals: refusals, Log: log},
 		Audit:         api.AuditDeps{Store: st, RetentionDays: cfg.AuditRetentionDays, Checker: checker, Refusals: refusals, Log: log},
 		VulnDB:        vdb.apiDeps(st, aud, tunnelHub, log),
-		VulnDBBell:    vdb.bellDeps(tunnelHub, bo.scanSetting),
-		Settings:      api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
+		VulnDBBell:    vdb.bellDeps(tunnelHub, scanSrc),
+		VulnScan: api.VulnScanDeps{
+			Store: st, Policy: vsPolicy, Checker: checker, Audit: aud, Envs: envSvc, Log: log,
+			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
+			Changed: func(ctx context.Context) {
+				if err := scanCache.Load(ctx); err != nil {
+					log.Warn("vulnscan: reload the scan policy after a change", "err", err)
+				}
+			},
+		},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1591,6 +1617,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		stats:      statsHub,
 		resolver:   resolver,
 		tunnel:     tunnelHub,
+		scanSrc:    scanSrc,
 		vulnDB:     vdb,
 		agents:     agentSvc,
 		updater:    updater,
@@ -1758,6 +1785,10 @@ func (s *Server) TLSPin() string { return s.https.Pin() }
 
 // Tunnel holds the live agent connections.
 func (s *Server) Tunnel() *tunnel.Hub { return s.tunnel }
+
+// ScanSettings is the source the tunnel hub reads an environment's scan setting from: the scan policy cache, unless a
+// test set WithScanSetting. A test reads it to see what the hub is told.
+func (s *Server) ScanSettings() tunnel.ScanSettingSource { return s.scanSrc }
 
 // Agents creates agent environments and enrols agents.
 func (s *Server) Agents() *agents.Service { return s.agents }
