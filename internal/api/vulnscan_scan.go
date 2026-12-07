@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -114,6 +115,17 @@ type VulnScanJobOutput struct {
 	Body         VulnScanJobBody
 }
 
+// VulnScanCancelBody is the answer to a cancel: the scan is being stopped.
+type VulnScanCancelBody struct {
+	JobID string `json:"jobId" doc:"The scan that is being stopped: follow it at GET .../vulns/scan/jobs/{jobId} or its stream until it reads cancelled"`
+}
+
+// VulnScanCancelOutput wraps VulnScanCancelBody for huma.
+type VulnScanCancelOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnScanCancelBody
+}
+
 // vulnScanJobOf reports whether a job in the hub is an on-demand scan of this environment.
 func vulnScanJobOf(j jobs.Job, envID string) bool {
 	return j.Kind == vulnscan.JobKind && j.EnvID == envID
@@ -148,6 +160,15 @@ func vulnScanJobBody(j jobs.Job) VulnScanJobBody {
 
 // registerVulnScanJobs registers the on-demand scan routes.
 func registerVulnScanJobs(r *httpx.Router, d VulnScanDeps) {
+	if d.Heartbeat <= 0 {
+		d.Heartbeat = defaultHeartbeat
+	}
+	if d.MaxLifetime <= 0 {
+		d.MaxLifetime = defaultMaxStreamLifetime
+	}
+	if d.MaxStreamsPerUser <= 0 {
+		d.MaxStreamsPerUser = defaultMaxStreams
+	}
 	// One start per person per environment in every vulnScanEvery: a whole-environment scan is the costly request.
 	limiter := &intervalLimiter{every: vulnScanEvery}
 	httpx.Register(r, huma.Operation{
@@ -174,6 +195,25 @@ func registerVulnScanJobs(r *httpx.Router, d VulnScanDeps) {
 		func(ctx context.Context, in *VulnScanJobPathInput) (*VulnScanJobOutput, error) {
 			return getVulnScanJob(ctx, d, in)
 		})
+	httpx.Register(r, huma.Operation{
+		OperationID: "cancelVulnScanJob", Method: http.MethodPost, Path: "/api/env/{envId}/vulns/scan/jobs/{jobId}/cancel",
+		Summary: "Cancel a scan that is running",
+		Description: "Stops the scan from starting any image it has not reached and answers 202 at once; follow the job until it reads cancelled. " +
+			"An image waiting in the queue is taken off it. A scan already running on an agent finishes and its result is stored, so that image ends done and the job ends partial. " +
+			"A job that has ended answers 409 " + problemJobFinished + " and nothing changes, so cancelling twice is safe; a job of another environment, of another kind, or one that is gone is 404 " + problemVulnScanJobNotFound + ". " +
+			"A cancel is a change and is never retried. Needs vulns.scan (Operator), not necessarily the person who started the scan.",
+		Tags: []string{"images"}, DefaultStatus: http.StatusAccepted,
+	}, rbac.Requirement{Perm: rbac.PermVulnsScan, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *VulnScanJobPathInput) (*VulnScanCancelOutput, error) {
+			return cancelVulnScanJob(ctx, d, in)
+		})
+
+	lim := &streamLimiter{max: d.MaxStreamsPerUser, open: map[string]int{}}
+	r.Guarded(http.MethodGet, "/api/env/{envId}/vulns/scan/jobs/{jobId}/stream",
+		rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+		http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			serveVulnScanJobStream(w, req, d, lim)
+		}))
 }
 
 func startVulnScan(ctx context.Context, d VulnScanDeps, limiter *intervalLimiter, in *StartVulnScanInput) (*StartVulnScanOutput, error) {
@@ -245,4 +285,62 @@ func getVulnScanJob(_ context.Context, d VulnScanDeps, in *VulnScanJobPathInput)
 		return nil, httpx.Problem(http.StatusNotFound, problemVulnScanJobNotFound, vulnScanJobGone)
 	}
 	return &VulnScanJobOutput{CacheControl: "no-store", Body: vulnScanJobBody(job)}, nil
+}
+
+// cancelVulnScanJob asks a running scan of this environment to stop. The job's context ends: a waiting image leaves the
+// queue, and one already running on an agent finishes and is stored (vulnscan.OnDemand).
+func cancelVulnScanJob(_ context.Context, d VulnScanDeps, in *VulnScanJobPathInput) (*VulnScanCancelOutput, error) {
+	if d.Jobs == nil {
+		return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Scans are not available right now.")
+	}
+	gone := httpx.Problem(http.StatusNotFound, problemVulnScanJobNotFound, vulnScanJobGone)
+	job, ok := d.Jobs.Get(in.JobID)
+	if !ok || !vulnScanJobOf(job, in.EnvID) {
+		return nil, gone
+	}
+	switch err := d.Jobs.Cancel(in.JobID); {
+	case errors.Is(err, jobs.ErrFinished):
+		return nil, httpx.Problem(http.StatusConflict, problemJobFinished, "This scan has already ended.")
+	case errors.Is(err, jobs.ErrNotFound):
+		return nil, gone
+	case err != nil:
+		return nil, vulnScanFailure(d, "cancel a scan", err)
+	}
+	return &VulnScanCancelOutput{CacheControl: "no-store", Body: VulnScanCancelBody{JobID: in.JobID}}, nil
+}
+
+// serveVulnScanJobStream follows one scan through the shared job stream: the job as it stands, an item frame for each image as
+// it changes and a done frame at the end, resumed from Last-Event-ID. Only a scan of this environment can be followed; any
+// other job is the same 404 as one that is gone. The scan does not depend on the stream: closing it stops nothing.
+func serveVulnScanJobStream(w http.ResponseWriter, req *http.Request, d VulnScanDeps, lim *streamLimiter) {
+	ctx := req.Context()
+	p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+	if p == nil || env == nil {
+		writeJSONProblem(w, http.StatusInternalServerError, "", "internal error")
+		return
+	}
+	if d.Jobs == nil {
+		writeJSONProblem(w, http.StatusServiceUnavailable, problemJobsUnavail, "Scans are not available right now.")
+		return
+	}
+	jobID := chi.URLParam(req, "jobId")
+	if job, ok := d.Jobs.Get(jobID); !ok || !vulnScanJobOf(job, env.ID) {
+		writeJSONProblem(w, http.StatusNotFound, problemVulnScanJobNotFound, vulnScanJobGone)
+		return
+	}
+	serveJobStream(w, req, jobStream{
+		Hub: d.Jobs, JobID: jobID, Key: string(p.Type) + ":" + p.ID, Limiter: lim, What: "scan",
+		GoneType: problemVulnScanJobNotFound, GoneDetail: vulnScanJobGone, TooManyType: problemTooManyStreams,
+		Heartbeat: d.Heartbeat, MaxLifetime: d.MaxLifetime, Log: d.log(),
+		Snapshot: func(j jobs.Job) any { return vulnScanJobBody(j) },
+		Encode: func(ev jobs.Event) (any, bool) {
+			switch {
+			case ev.Type == jobs.EventItem && ev.Item != nil:
+				return vulnScanItemBody(*ev.Item), true
+			case ev.Type == jobs.EventDone && ev.Job != nil:
+				return vulnScanJobBody(*ev.Job), true
+			}
+			return nil, false
+		},
+	})
 }

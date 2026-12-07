@@ -4476,6 +4476,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/scan/jobs/{jobId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a scan that is running
+         * @description Stops the scan from starting any image it has not reached and answers 202 at once; follow the job until it reads cancelled. An image waiting in the queue is taken off it. A scan already running on an agent finishes and its result is stored, so that image ends done and the job ends partial. A job that has ended answers 409 job_finished and nothing changes, so cancelling twice is safe; a job of another environment, of another kind, or one that is gone is 404 vuln_scan_job_not_found. A cancel is a change and is never retried. Needs vulns.scan (Operator), not necessarily the person who started the scan.
+         */
+        post: operations["cancelVulnScanJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/scan/policy": {
         parameters: {
             query?: never;
@@ -19084,6 +19104,10 @@ export interface components {
             /** @description Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key */
             images: components["schemas"]["VulnImageBody"][] | null;
         };
+        VulnScanCancelBody: {
+            /** @description The scan that is being stopped: follow it at GET .../vulns/scan/jobs/{jobId} or its stream until it reads cancelled */
+            jobId: string;
+        };
         VulnScanDefaultsBody: {
             /**
              * Format: int64
@@ -28968,6 +28992,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnScanJobBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    cancelVulnScanJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The job ID the start answered with */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanCancelBody"];
                 };
             };
             /** @description Error */

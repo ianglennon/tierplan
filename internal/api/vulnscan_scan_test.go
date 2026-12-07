@@ -7,11 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -331,5 +334,206 @@ func TestVulnScanOnDemandRateLimit(t *testing.T) {
 	f.clk.t = first.Add(10 * time.Second)
 	if code, _, got := f.start(t, "operator", f.envA, `{"all":true}`); code != http.StatusAccepted {
 		t.Errorf("start at 10 s = %d %s, want 202", code, got)
+	}
+}
+
+// scanFrame is the job as the stream's snapshot and done frames carry it, and an item as an item frame carries it.
+type scanItemFrame struct {
+	ID     string            `json:"id"`
+	Label  string            `json:"label"`
+	State  string            `json:"state"`
+	Code   string            `json:"code"`
+	Result map[string]string `json:"result"`
+}
+
+func (f *scanJobsFix) streamPath(envID, jobID string) string {
+	return "/api/env/" + envID + "/vulns/scan/jobs/" + jobID + "/stream"
+}
+
+func TestVulnScanJobStream(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	// The run holds until the stream is open, then updates the items in turn.
+	open := make(chan struct{})
+	f.starter.items = 3
+	f.starter.run = func(ctx context.Context, r *jobs.Reporter) {
+		select {
+		case <-open:
+		case <-ctx.Done():
+			return
+		}
+		r.Update("1", func(it *jobs.Item) { it.State = jobs.ItemRunning; it.Detail = "scanning" })
+		for _, id := range []string{"1", "2", "3"} {
+			r.Finish(id, jobs.ItemDone, "", "", map[string]string{"critical": id})
+		}
+	}
+	_, started, body := f.start(t, "operator", f.envA, `{"all":true}`)
+	if started.JobID == "" {
+		t.Fatalf("start = %s", body)
+	}
+	cookie := f.cookies["viewer"][0]
+
+	c := openSSE(t, f.authFixture, f.streamPath(f.envA, started.JobID), cookie, "")
+	if c.status0() != http.StatusOK || c.header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("stream status = %d headers = %v", c.status0(), c.header)
+	}
+	first := nextFrame(t, c)
+	var snap scanJob
+	if first.event != "snapshot" || first.id != "" || json.Unmarshal([]byte(first.data), &snap) != nil || snap.ID != started.JobID || snap.State != "running" {
+		t.Fatalf("first frame = %+v, want the snapshot of job %s without an event id", first, started.JobID)
+	}
+	// The ordering edge: the items are in the order the job created them.
+	if len(snap.Items) != 3 || snap.Items[0].ID != "1" || snap.Items[1].ID != "2" || snap.Items[2].ID != "3" ||
+		snap.Items[0].Label != "image-a (linux/amd64)" || snap.Items[2].Label != "image-c (linux/amd64)" {
+		t.Fatalf("snapshot items = %+v, want 1, 2, 3 in creation order", snap.Items)
+	}
+	close(open)
+
+	var firstItemID string
+	var seen []string
+	var done scanJob
+	for {
+		fr := nextFrame(t, c)
+		if fr.event == "item" {
+			var it scanItemFrame
+			if err := json.Unmarshal([]byte(fr.data), &it); err != nil {
+				t.Fatalf("item frame %q: %v", fr.data, err)
+			}
+			if firstItemID == "" {
+				firstItemID = fr.id
+			}
+			seen = append(seen, it.ID+":"+it.State)
+			continue
+		}
+		if fr.event != "done" {
+			t.Fatalf("unexpected frame %+v", fr)
+		}
+		if err := json.Unmarshal([]byte(fr.data), &done); err != nil {
+			t.Fatalf("done frame %q: %v", fr.data, err)
+		}
+		break
+	}
+	if len(seen) == 0 || seen[0] != "1:running" {
+		t.Errorf("item frames = %v, want the first item running first", seen)
+	}
+	if done.State != "done" || done.Done != 3 || done.Total != 3 || done.FinishedAt == "" || len(done.Items) != 3 || done.Items[0].ID != "1" || done.Items[2].ID != "3" {
+		t.Fatalf("done job = %+v, want three finished items in creation order", done)
+	}
+	c.awaitEnd(t, "the done frame")
+
+	// A reconnect after the first item frame is sent a new snapshot and what it missed after that id, and ends with done.
+	r := openSSE(t, f.authFixture, f.streamPath(f.envA, started.JobID), cookie, firstItemID)
+	if fr := nextFrame(t, r); fr.event != "snapshot" || fr.id != "" {
+		t.Fatalf("resumed first frame = %+v, want the snapshot", fr)
+	}
+	firstN, err := strconv.ParseUint(firstItemID, 10, 64)
+	if err != nil {
+		t.Fatalf("first item frame id %q: %v", firstItemID, err)
+	}
+	var replay int
+	for {
+		fr := nextFrame(t, r)
+		if fr.event == "done" {
+			break
+		}
+		if n, err := strconv.ParseUint(fr.id, 10, 64); fr.event != "item" || err != nil || n <= firstN {
+			t.Fatalf("resumed frame = %+v, want only item frames after id %s", fr, firstItemID)
+		}
+		replay++
+	}
+	if replay != len(seen)-1 {
+		t.Errorf("resumed with %d item frames, want the %d after the first", replay, len(seen)-1)
+	}
+	r.awaitEnd(t, "the done frame of the resumed stream")
+}
+
+func TestVulnScanJobCancel(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	f.starter.run = func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() }
+	_, started, body := f.start(t, "operator", f.envA, `{"all":true}`)
+	if started.JobID == "" {
+		t.Fatalf("start = %s", body)
+	}
+	cancelPath := "/api/env/" + f.envA + "/vulns/scan/jobs/" + started.JobID + "/cancel"
+	call := func(who string) *httptest.ResponseRecorder {
+		c := f.cookies[who]
+		return f.call(t, authReq{method: http.MethodPost, path: cancelPath, cookie: c[0], csrf: c[1]})
+	}
+
+	if rec := call("viewer"); rec.Code != http.StatusForbidden {
+		t.Errorf("viewer cancel = %d %s, want 403", rec.Code, rec.Body)
+	}
+	if job, ok := f.hub.Get(started.JobID); !ok || job.Finished() {
+		t.Fatalf("the viewer's refused cancel ended the job: %+v", job)
+	}
+	rec := call("operator")
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), started.JobID) {
+		t.Fatalf("cancel = %d %s, want 202 naming the job", rec.Code, rec.Body)
+	}
+	job, err := f.hub.Wait(testsupport.Context(t), started.JobID)
+	if err != nil || job.State != jobs.JobCancelled {
+		t.Fatalf("job = %+v, %v, want cancelled", job, err)
+	}
+	code, got, body := f.getJob(t, "viewer", f.envA, started.JobID)
+	if code != http.StatusOK || got.State != "cancelled" {
+		t.Errorf("get = %d %s, want the cancelled job", code, body)
+	}
+	// An ended job cannot be cancelled again.
+	if rec := call("operator"); rec.Code != http.StatusConflict || refusalType(rec.Body.String()) != "job_finished" {
+		t.Errorf("second cancel = %d %s, want 409 job_finished", rec.Code, rec.Body)
+	}
+}
+
+// T-32-40: a job is reached only through its own environment, as a scan. The same 404 answers a job of another environment, a job
+// of another kind and a job that is not there.
+func TestVulnScanJobOtherEnv(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	hold := func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() }
+	f.starter.run = hold
+	other, err := f.starter.Start(context.Background(), vulnscan.StartRequest{EnvID: f.envB, Scope: vulnscan.ScanScope{All: true}, Owner: "user:x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	janitorJob, err := f.hub.Start(jobs.Spec{Kind: janitor.JobKind, EnvID: f.envA, Owner: "user:x"}, hold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := f.starter.Start(context.Background(), vulnscan.StartRequest{EnvID: f.envA, Scope: vulnscan.ScanScope{All: true}, Owner: "user:x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, id := range map[string]string{"another environment's scan": other.ID, "a janitor job": janitorJob.ID, "no such job": "no-such-job"} {
+		c := f.cookies["operator"]
+		base := "/api/env/" + f.envA + "/vulns/scan/jobs/" + id
+		for _, rq := range []authReq{
+			{method: http.MethodGet, path: base, cookie: c[0]},
+			{method: http.MethodGet, path: base + "/stream", cookie: c[0]},
+			{method: http.MethodPost, path: base + "/cancel", cookie: c[0], csrf: c[1]},
+		} {
+			rec := f.call(t, rq)
+			if rec.Code != http.StatusNotFound || refusalType(rec.Body.String()) != "vuln_scan_job_not_found" {
+				t.Errorf("%s: %s %s = %d %s, want 404 vuln_scan_job_not_found", name, rq.method, rq.path, rec.Code, rec.Body)
+			}
+		}
+	}
+	for _, id := range []string{other.ID, janitorJob.ID} {
+		if job, ok := f.hub.Get(id); !ok || job.Finished() {
+			t.Errorf("job %s was ended through another environment's routes: %+v", id, job)
+		}
+	}
+
+	// A person with no role on the environment reads nothing: the policy layer's own 404.
+	sc := f.cookies["stranger"]
+	for _, rq := range []authReq{
+		{method: http.MethodGet, path: "/api/env/" + f.envA + "/vulns/scan/jobs/" + mine.ID, cookie: sc[0]},
+		{method: http.MethodGet, path: f.streamPath(f.envA, mine.ID), cookie: sc[0]},
+		{method: http.MethodPost, path: "/api/env/" + f.envA + "/vulns/scan/jobs/" + mine.ID + "/cancel", cookie: sc[0], csrf: sc[1]},
+	} {
+		if rec := f.call(t, rq); rec.Code != http.StatusNotFound || refusalType(rec.Body.String()) == "vuln_scan_job_not_found" {
+			t.Errorf("stranger %s %s = %d %s, want the policy layer's 404", rq.method, rq.path, rec.Code, rec.Body)
+		}
 	}
 }

@@ -30296,6 +30296,19 @@
         ],
         "type": "object"
       },
+      "VulnScanCancelBody": {
+        "additionalProperties": false,
+        "properties": {
+          "jobId": {
+            "description": "The scan that is being stopped: follow it at GET .../vulns/scan/jobs/{jobId} or its stream until it reads cancelled",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId"
+        ],
+        "type": "object"
+      },
       "VulnScanDefaultsBody": {
         "additionalProperties": false,
         "properties": {
@@ -47596,6 +47609,67 @@
           }
         },
         "summary": "One scan job and its items",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/scan/jobs/{jobId}/cancel": {
+      "post": {
+        "description": "Stops the scan from starting any image it has not reached and answers 202 at once; follow the job until it reads cancelled. An image waiting in the queue is taken off it. A scan already running on an agent finishes and its result is stored, so that image ends done and the job ends partial. A job that has ended answers 409 job_finished and nothing changes, so cancelling twice is safe; a job of another environment, of another kind, or one that is gone is 404 vuln_scan_job_not_found. A cancel is a change and is never retried. Needs vulns.scan (Operator), not necessarily the person who started the scan.",
+        "operationId": "cancelVulnScanJob",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job ID the start answered with",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "The job ID the start answered with",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnScanCancelBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel a scan that is running",
         "tags": [
           "images"
         ]
