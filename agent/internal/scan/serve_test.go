@@ -5,12 +5,15 @@ package scan
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -536,5 +539,136 @@ func TestFramesAreWrittenInChunksWithARenewedDeadline(t *testing.T) {
 		if i > 0 && d.Before(rec.deadlines[i-1]) {
 			t.Errorf("deadline %d = %v is before deadline %d = %v, want each renewed", i, d, i-1, rec.deadlines[i-1])
 		}
+	}
+}
+
+// inventoryFrames splits the frames after a result into chunks and the end frame.
+func inventoryFrames(t *testing.T, frames []frame) (chunks []scanwire.ScanInventoryChunk, end *scanwire.ScanInventoryEnd, other []string) {
+	t.Helper()
+	for _, f := range frames {
+		switch f.typ {
+		case scanwire.TypeScanInventoryChunk:
+			var c scanwire.ScanInventoryChunk
+			if err := json.Unmarshal(f.raw, &c); err != nil {
+				t.Fatalf("decode a chunk: %v", err)
+			}
+			chunks = append(chunks, c)
+		case scanwire.TypeScanInventoryEnd:
+			var e scanwire.ScanInventoryEnd
+			if err := json.Unmarshal(f.raw, &e); err != nil {
+				t.Fatalf("decode the end frame: %v", err)
+			}
+			end = &e
+		default:
+			other = append(other, f.typ)
+		}
+	}
+	return chunks, end, other
+}
+
+// afterResult returns the frames that come after the scan_result and the result.
+func afterResult(t *testing.T, all []frame) (scanwire.ScanResult, []frame) {
+	t.Helper()
+	for i, f := range all {
+		if f.typ != scanwire.TypeScanResult {
+			continue
+		}
+		var res scanwire.ScanResult
+		if err := json.Unmarshal(f.raw, &res); err != nil {
+			t.Fatalf("decode the result: %v", err)
+		}
+		return res, all[i+1:]
+	}
+	t.Fatal("no scan_result on the stream")
+	return scanwire.ScanResult{}, nil
+}
+
+func TestServeInventoryFramesFollowTheResult(t *testing.T) {
+	cases := map[string]int{
+		"one byte":                       1,
+		"2 MiB and one byte":             2<<20 + 1,
+		"8 MiB, the cap (8 full chunks)": scanwire.MaxInventoryBytes,
+	}
+	for name, size := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newServeRig(t, 0, nil)
+			inv := patterned(size)
+			r.eng.script = r.eng.twoStepWrapper(withInventory(inv))
+			c := r.open(r.request("job-1", scantest.FixtureRef))
+			c.accepted(t)
+			res, rest := afterResult(t, c.drain(t))
+			if res.Report == nil || res.InventorySize != int64(size) {
+				t.Fatalf("result = %+v, want a report and InventorySize %d", res, size)
+			}
+			chunks, end, other := inventoryFrames(t, rest)
+			if len(other) != 0 {
+				t.Errorf("frames after the result include %v, want only inventory frames", other)
+			}
+			wantChunks := (size + scanwire.MaxInventoryChunkFromAgent - 1) / scanwire.MaxInventoryChunkFromAgent
+			if len(chunks) != wantChunks {
+				t.Fatalf("%d chunks, want %d", len(chunks), wantChunks)
+			}
+			var got []byte
+			for i, ch := range chunks {
+				if ch.Seq != i || ch.JobID != "job-1" || len(ch.Data) == 0 || len(ch.Data) > scanwire.MaxInventoryChunkFromAgent {
+					t.Fatalf("chunk %d = seq %d job %q with %d bytes", i, ch.Seq, ch.JobID, len(ch.Data))
+				}
+				got = append(got, ch.Data...)
+			}
+			if !bytes.Equal(got, inv) {
+				t.Error("the chunks do not add up to the inventory")
+			}
+			sum := sha256.Sum256(inv)
+			if end == nil || end.Size != int64(size) || end.SHA256 != hex.EncodeToString(sum[:]) || end.JobID != "job-1" {
+				t.Errorf("end frame = %+v, want size %d and the inventory's sha256", end, size)
+			}
+		})
+	}
+}
+
+func TestServeSendsNoInventoryFrameWhenThereIsNone(t *testing.T) {
+	r := newServeRig(t, 0, nil) // the default wrapper prints no inventory section
+	c := r.open(r.request("job-1", scantest.FixtureRef))
+	c.accepted(t)
+	res, rest := afterResult(t, c.drain(t))
+	if res.Report == nil || res.InventorySize != 0 || len(rest) != 0 {
+		t.Fatalf("result = %+v with %d frames after it, want a report with no InventorySize and nothing after", res, len(rest))
+	}
+}
+
+func TestServeSendsNoInventoryWithAnErrorResult(t *testing.T) {
+	r := newServeRig(t, 0, nil)
+	inv := patterned(1024)
+	r.eng.script = r.eng.twoStepWrapper(func() []byte {
+		h := scanwire.FormatInventoryHeader(scanwire.InventoryHeader{V: 1, Size: int64(len(inv)), SHA256: strings.Repeat("0", 64)})
+		return slices.Concat(h, inv, []byte(sbomReport))
+	})
+	c := r.open(r.request("job-1", scantest.FixtureRef))
+	c.accepted(t)
+	res, rest := afterResult(t, c.drain(t))
+	if res.Error != scanwire.ErrScannerError || res.InventorySize != 0 || len(rest) != 0 {
+		t.Fatalf("result = %+v with %d frames after it, want scanner_error and no inventory", res, len(rest))
+	}
+}
+
+func TestServeSendsNoInventoryWhenTheResultIsTooLarge(t *testing.T) {
+	var buf bytes.Buffer
+	res := scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: "j", Report: &scanwire.Report{Findings: make([]scanwire.Finding, 0)}}
+	// A report whose frame passes the 32 MiB cap becomes result_too_large.
+	big := strings.Repeat("a", scanwire.MaxResultFrameBytes)
+	res.Report.Image.Ref = big
+	if err := writeScanResult(&buf, res, patterned(10)); err != nil {
+		t.Fatalf("writeScanResult: %v", err)
+	}
+	body, err := scanwire.ReadFrame(&buf, scanwire.MaxResultFrameBytes)
+	if err != nil {
+		t.Fatalf("read the frame: %v", err)
+	}
+	var got scanwire.ScanResult
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Error != scanwire.ErrResultTooLarge || got.InventorySize != 0 || buf.Len() != 0 {
+		t.Errorf("result = %+v with %d bytes after it, want result_too_large and no inventory", got, buf.Len())
 	}
 }

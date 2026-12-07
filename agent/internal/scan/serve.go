@@ -5,6 +5,8 @@ package scan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,6 +86,45 @@ func writeResult(w io.Writer, res scanwire.ScanResult) error {
 		small.Counts = &c
 	}
 	return scanwire.WriteFrame(w, small)
+}
+
+// writeScanResult sends a result and, when the job has an inventory and the result
+// frame itself fitted, the inventory behind it: chunks of at most
+// scanwire.MaxInventoryChunkFromAgent raw bytes (Seq from 0) and one end frame with
+// the size and the SHA-256 (D-08). A result that had to become result_too_large
+// sends no inventory, and an empty inventory sends none and no InventorySize.
+func writeScanResult(w io.Writer, res scanwire.ScanResult, inventory []byte) error {
+	if len(inventory) == 0 || res.Report == nil {
+		return writeResult(w, res)
+	}
+	res.InventorySize = int64(len(inventory))
+	if err := scanwire.WriteFrame(w, res); err != nil {
+		if errors.Is(err, scanwire.ErrFrameTooLarge) {
+			return writeResult(w, res)
+		}
+		return err
+	}
+	return writeInventory(w, res.JobID, inventory)
+}
+
+// writeInventory writes inventory as chunk frames and an end frame.
+func writeInventory(w io.Writer, jobID string, inventory []byte) error {
+	seq := 0
+	for rest := inventory; len(rest) > 0; seq++ {
+		n := min(len(rest), scanwire.MaxInventoryChunkFromAgent)
+		chunk := scanwire.ScanInventoryChunk{T: scanwire.TypeScanInventoryChunk, JobID: jobID, Seq: seq, Data: rest[:n]}
+		if err := scanwire.WriteFrame(w, chunk); err != nil {
+			return err
+		}
+		rest = rest[n:]
+	}
+	sum := sha256.Sum256(inventory)
+	return scanwire.WriteFrame(w, scanwire.ScanInventoryEnd{
+		T:      scanwire.TypeScanInventoryEnd,
+		JobID:  jobID,
+		Size:   int64(len(inventory)),
+		SHA256: hex.EncodeToString(sum[:]),
+	})
 }
 
 // echoID is the job ID a refusal repeats: the request's own when it is a valid
@@ -277,7 +318,7 @@ func (s *Service) pump(ctx context.Context, w io.Writer, e *entry, l *listener) 
 			}
 			res := e.result
 			res.JobID = l.jobID
-			_ = writeResult(w, res)
+			_ = writeScanResult(w, res, e.inventory)
 			return
 		case <-l.wake:
 		case <-timer:

@@ -226,6 +226,13 @@ func (s *Service) detach(e *entry, l *listener) {
 // was ended on purpose (scanning off, a stop, another job's deadline) or the agent
 // is closing.
 func (s *Service) finish(e *entry, res scanwire.ScanResult) {
+	s.finishWith(e, res, nil)
+}
+
+// finishWith is finish for a job that also has an inventory to send behind its
+// report. The inventory goes only with a report: a result replaced by stopped, or
+// that is an error, sends none.
+func (s *Service) finishWith(e *entry, res scanwire.ScanResult, inventory []byte) {
 	res.T = scanwire.TypeScanResult
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -241,6 +248,9 @@ func (s *Service) finish(e *entry, res scanwire.ScanResult) {
 	}
 	delete(s.q.running, e)
 	e.result = res
+	if res.Report != nil {
+		e.inventory = inventory
+	}
 	if e.cancel != nil {
 		e.cancel()
 	}
@@ -373,7 +383,7 @@ func (s *Service) dispatchOne() bool {
 		if res.ContainerKilled {
 			s.log.Warn("the scanner container was killed at a job's deadline; the other jobs in it ended as stopped")
 		}
-		s.finish(e, res.Result)
+		s.finishWith(e, res.Result, res.Inventory)
 	}()
 	return true
 }

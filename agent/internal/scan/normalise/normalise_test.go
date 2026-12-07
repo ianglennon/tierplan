@@ -553,3 +553,34 @@ func TestMissingFixedAndCVSSStayEmpty(t *testing.T) {
 		t.Errorf("finding JSON = %s, want no fixed and no cvss", b)
 	}
 }
+
+// A `trivy sbom` report names no image and no platform: with FromSBOM the key is
+// the agent's own, and nothing in the output is compared with it (D-09a).
+func TestFromSBOMTakesTheKeyFromTheInput(t *testing.T) {
+	const platform = "linux/arm64/v8"
+	cases := map[string]string{
+		"no image ID":      `{"Metadata":{"OS":{"Family":"alpine","Name":"3.20"}},"Results":[]}`,
+		"no Metadata":      `{"Results":[]}`,
+		"another image ID": `{"Metadata":{"ImageID":"sha256:` + strings.Repeat("0", 64) + `","ImageConfig":{"os":"linux","architecture":"s390x"}},"Results":[]}`,
+	}
+	for name, doc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rep, err := Trivy{}.Normalise(strings.NewReader(doc), Input{
+				ConfigDigest: scantest.FixtureIdentity(),
+				Platform:     platform,
+				FromSBOM:     true,
+			})
+			if err != nil {
+				t.Fatalf("Normalise: %v", err)
+			}
+			if rep.Image.ConfigDigest != scantest.FixtureIdentity() || rep.Image.Platform != platform {
+				t.Errorf("Image = %+v, want the input's digest and platform, nothing from the output", rep.Image)
+			}
+		})
+	}
+	// Without FromSBOM the output must still name the image.
+	_, err := Trivy{}.Normalise(strings.NewReader(`{"Results":[]}`), Input{ConfigDigest: scantest.FixtureIdentity()})
+	if !errors.Is(err, ErrImageMismatch) {
+		t.Errorf("no FromSBOM and no image ID: err = %v, want ErrImageMismatch", err)
+	}
+}

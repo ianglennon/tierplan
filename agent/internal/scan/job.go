@@ -4,8 +4,11 @@
 package scan
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -108,6 +111,9 @@ type jobResult struct {
 	// Trailer is the wrapper's trailer when the job got as far as reading one; it
 	// says what DB the scan used (D-19a).
 	Trailer *scanwire.Trailer
+	// Inventory is the gzip CycloneDX inventory the wrapper printed ahead of the
+	// report, kept only for a job that ended with a report; nil when there was none.
+	Inventory []byte
 }
 
 // jobName makes the scanner's job directory name. The agent generates it: the
@@ -153,6 +159,38 @@ func (c *countWriter) Write(p []byte) (int, error) {
 		c.onStep(total)
 	}
 	return n, err
+}
+
+// feedResult is how a job's input ended: what the engine or the copy failed with,
+// and, when an image was exported, what the tee read from it.
+type feedResult struct {
+	exportErr error
+	copyErr   error
+	// identity waits for the end of the input and returns the identity the report
+	// is keyed by: what the tee found in an exported tar, or the rematch request's
+	// own. It is nil when the input never got that far (a failed export).
+	identity func() teeResult
+}
+
+// feeder streams a job's input into the exec's stdin and always closes the write
+// side. It counts the bytes it sent in sent.
+type feeder func(ctx context.Context, sent *atomic.Int64) feedResult
+
+// driveOptions says how drive reads the exec's output.
+type driveOptions struct {
+	// ref is the report's image reference ("" for a rematch).
+	ref string
+	// platform is the platform the report names when the exported image names none
+	// and the output is an sbom's.
+	platform string
+	// inventory says stdout may start with the wrapper's inventory section, which
+	// drive reads and keeps (a full scan, D-07).
+	inventory bool
+	// sbom says the report is `trivy sbom`'s, so its identity is the agent's own
+	// (D-09a); a full scan also takes it when the inventory section was there.
+	sbom bool
+	// feed supplies the exec's input.
+	feed feeder
 }
 
 // runJob scans one image the host's engine holds, in the scanner container
@@ -206,42 +244,65 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 
 	// Export: the image goes from the engine, through the manifest tee, into the
 	// exec's stdin in fixed 64 KiB pieces, and the stdin is closed at the end.
+	feed := func(exportCtx context.Context, sent *atomic.Int64) feedResult {
+		var fr feedResult
+		j.report(scanwire.StateExporting, 0)
+		rc, err := s.eng.ImageSave(exportCtx, saveRef, platform)
+		if err != nil {
+			fr.exportErr = err
+			_ = conn.CloseWrite()
+			return fr
+		}
+		defer func() { _ = rc.Close() }()
+		tee, result := identityTee(rc)
+		fr.identity = result
+		cw := &countWriter{w: conn, n: sent, onStep: func(total int64) { j.report(scanwire.StateExporting, total) }}
+		if j.eff.MaxImageBytes > 0 {
+			cw.limit = j.eff.MaxImageBytes + imageSlack
+		}
+		if _, err := io.CopyBuffer(cw, tee, make([]byte, 64<<10)); err != nil {
+			fr.copyErr = err
+		}
+		// The scanner must see the end of its input whatever happened, or it waits
+		// for it until its budget runs out.
+		if err := conn.CloseWrite(); err != nil && fr.copyErr == nil {
+			fr.copyErr = err
+		}
+		if fr.copyErr == nil {
+			j.report(scanwire.StateScanning, sent.Load())
+		}
+		return fr
+	}
+	return s.drive(ctx, containerID, execID, conn, j, started, driveOptions{
+		ref:       req.Image,
+		platform:  req.Platform,
+		inventory: true,
+		feed:      feed,
+	})
+}
+
+// drive runs one exec of the wrapper whose input opts.feed supplies: it reads the
+// exec's multiplexed output, waits for the end under the job's budget, deadline
+// and cancellation, and classifies how it ended. A scan and a rematch end the same
+// way, so both go through it.
+func (s *Service) drive(ctx context.Context, containerID, execID string, conn ExecConn, j job, started time.Time, opts driveOptions) jobResult {
+	req := j.req
+	finish := func(res scanwire.ScanResult, killed bool) jobResult {
+		res.T = scanwire.TypeScanResult
+		res.JobID = req.JobID
+		return jobResult{Result: res, ContainerKilled: killed}
+	}
+
 	var (
 		sent       atomic.Int64
-		exportErr  error
-		copyErr    error
-		teeInfo    func() (string, string, error)
+		fr         feedResult
 		exportDone = make(chan struct{})
 	)
 	exportCtx, cancelExport := context.WithCancel(ctx)
 	defer cancelExport()
 	go func() {
 		defer close(exportDone)
-		j.report(scanwire.StateExporting, 0)
-		rc, err := s.eng.ImageSave(exportCtx, saveRef, platform)
-		if err != nil {
-			exportErr = err
-			_ = conn.CloseWrite()
-			return
-		}
-		defer func() { _ = rc.Close() }()
-		tee, result := manifestTee(rc)
-		teeInfo = result
-		cw := &countWriter{w: conn, n: &sent, onStep: func(total int64) { j.report(scanwire.StateExporting, total) }}
-		if j.eff.MaxImageBytes > 0 {
-			cw.limit = j.eff.MaxImageBytes + imageSlack
-		}
-		if _, err := io.CopyBuffer(cw, tee, make([]byte, 64<<10)); err != nil {
-			copyErr = err
-		}
-		// The scanner must see the end of its input whatever happened, or it waits
-		// for it until its budget runs out.
-		if err := conn.CloseWrite(); err != nil && copyErr == nil {
-			copyErr = err
-		}
-		if copyErr == nil {
-			j.report(scanwire.StateScanning, sent.Load())
-		}
+		fr = opts.feed(exportCtx, &sent)
 	}()
 
 	// Output: the exec's multiplexed stream splits into stdout, which feeds the
@@ -257,36 +318,54 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 		defer close(demuxDone)
 		_, demuxErr = stdcopy.StdCopy(stdoutW, sink, conn)
 		_ = stdoutW.CloseWithError(demuxErr)
-		// The exec has ended, so the image can no longer be consumed: do not leave
-		// the export waiting on a scanner that has gone.
+		// The exec has ended, so the input can no longer be consumed: do not leave
+		// the feed waiting on a scanner that has gone.
 		_ = conn.Close()
 		cancelExport()
 	}()
 
 	var (
-		rep      *scanwire.Report
-		normErr  error
-		normDone = make(chan struct{})
+		rep       *scanwire.Report
+		inventory []byte
+		normErr   error
+		normDone  = make(chan struct{})
 	)
 	go func() {
 		defer close(normDone)
-		// Wait for the export so the config digest is known; the scanner prints
-		// nothing on stdout before it has read its whole input.
+		// Wait for the feed so the identity is known; the scanner prints nothing on
+		// stdout before it has read its whole input.
 		<-exportDone
 		defer func() { _, _ = io.Copy(io.Discard, stdoutR) }()
-		if teeInfo == nil {
+		if fr.identity == nil {
+			// The input never got as far as an identity (a failed export).
 			return
 		}
-		config, manifest, terr := teeInfo()
-		if terr != nil {
-			normErr = fmt.Errorf("the exported image has no readable identity: %w", terr)
+		id := fr.identity()
+		if id.err != nil {
+			normErr = fmt.Errorf("the exported image has no readable identity: %w", id.err)
 			return
 		}
-		r, nerr := normalise.Trivy{}.Normalise(stdoutR, normalise.Input{
-			Ref:            req.Image,
-			ConfigDigest:   config,
-			ManifestDigest: manifest,
-		})
+		in := normalise.Input{
+			Ref:            opts.ref,
+			ConfigDigest:   id.config,
+			ManifestDigest: id.manifest,
+			Platform:       cmp.Or(id.platform, opts.platform),
+			FromSBOM:       opts.sbom,
+		}
+		var out io.Reader = stdoutR
+		if opts.inventory {
+			br := bufio.NewReaderSize(stdoutR, 64<<10)
+			inv, seen, ierr := readInventorySection(br)
+			if ierr != nil {
+				normErr = ierr
+				return
+			}
+			if seen {
+				inventory, in.FromSBOM = inv, true
+			}
+			out = br
+		}
+		r, nerr := normalise.Trivy{}.Normalise(out, in)
 		if nerr != nil {
 			normErr = nerr
 			return
@@ -342,11 +421,12 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 	if rep != nil && trailer != nil {
 		completeReport(rep, trailer, sent.Load(), s.clk.Now().Sub(started))
 	}
+	copyErr := fr.copyErr
 	if demuxErr != nil {
 		copyErr = errors.Join(copyErr, fmt.Errorf("read the scanner's output: %w", demuxErr))
 	}
 	out := finish(classify(classifyInput{
-		exportErr: exportErr,
+		exportErr: fr.exportErr,
 		copyErr:   copyErr,
 		exit:      exit,
 		trailer:   trailer,
@@ -357,7 +437,52 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 		tail:      tail,
 	}), false)
 	out.Trailer = trailer
+	if out.Result.Report != nil {
+		out.Inventory = inventory
+	}
 	return out
+}
+
+// maxInventoryHeaderLine bounds the header line of the inventory section (T-32-17).
+const maxInventoryHeaderLine = 1 << 10
+
+// readInventorySection reads the wrapper's inventory section from the start of
+// stdout when it has one: the header line, then exactly the declared number of gzip
+// bytes whose SHA-256 must match (D-07). A stdout that does not start with the
+// section's prefix (an older wrapper) has none, and nothing is consumed from it. A
+// bad header, a short read or a hash mismatch is an error: the scan ends as
+// scanner_error and no report is sent.
+func readInventorySection(br *bufio.Reader) (inv []byte, seen bool, err error) {
+	head, _ := br.Peek(len(scanwire.InventoryPrefix))
+	if string(head) != scanwire.InventoryPrefix {
+		return nil, false, nil
+	}
+	line := make([]byte, 0, 128)
+	for {
+		b, rerr := br.ReadByte()
+		if rerr != nil {
+			return nil, true, fmt.Errorf("the scanner's inventory header ends early: %w", rerr)
+		}
+		line = append(line, b)
+		if b == '\n' {
+			break
+		}
+		if len(line) > maxInventoryHeaderLine {
+			return nil, true, errors.New("the scanner's inventory header line is longer than 1 KiB")
+		}
+	}
+	h, perr := scanwire.ParseInventoryHeader(line)
+	if perr != nil {
+		return nil, true, fmt.Errorf("the scanner's inventory header is not valid: %w", perr)
+	}
+	inv = make([]byte, h.Size)
+	if _, rerr := io.ReadFull(br, inv); rerr != nil {
+		return nil, true, fmt.Errorf("the scanner's inventory ends before the %d bytes its header declares: %w", h.Size, rerr)
+	}
+	if sum := sha256.Sum256(inv); hex.EncodeToString(sum[:]) != h.SHA256 {
+		return nil, true, errors.New("the scanner's inventory does not match the SHA-256 in its header")
+	}
+	return inv, true, nil
 }
 
 // completeReport adds what only the wrapper knows: the DB the scan used and the

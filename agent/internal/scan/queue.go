@@ -48,6 +48,9 @@ type entry struct {
 	stopped chan struct{}
 	done    chan struct{}
 	result  scanwire.ScanResult
+	// inventory is the gzip inventory that goes to the server behind a report;
+	// written once before done closes, like result. Nil when there is none.
+	inventory []byte
 }
 
 // stopLocked ends a started job on purpose: its result becomes stopped with
