@@ -190,22 +190,28 @@ func Plan(in PlanInput) Decision {
 // filterCandidates keeps the holders whose agent can take work, and when there are none
 // says why with the one reason that fits.
 func filterCandidates(in PlanInput) ([]candidate, string) {
+	return filterHolders(in.Holders, in.Item.Exclude, in.Facts)
+}
+
+// filterHolders is the filter of Plan over a list of holders, an optional set of excluded agents and the
+// facts of each agent. UnscannableReason uses it too, so the view and the planner cannot drift.
+func filterHolders(holders []Holder, exclude map[string]bool, facts func(agentID string) (AgentFacts, bool)) ([]candidate, string) {
 	var cands []candidate
 	var needsUpdate bool
 	var considered, disabled int
 	local := 0
-	for _, h := range in.Holders {
+	for _, h := range holders {
 		if h.Local {
 			local++
 			continue
 		}
-		if h.AgentID == "" || !h.Connected || h.Revoked || in.Item.Exclude[h.AgentID] {
+		if h.AgentID == "" || !h.Connected || h.Revoked || exclude[h.AgentID] {
 			continue
 		}
 		var f AgentFacts
 		ok := false
-		if in.Facts != nil {
-			f, ok = in.Facts(h.AgentID)
+		if facts != nil {
+			f, ok = facts(h.AgentID)
 		}
 		if !ok || f.Facts == nil {
 			needsUpdate = true
@@ -222,7 +228,7 @@ func filterCandidates(in PlanInput) ([]candidate, string) {
 	switch {
 	case len(cands) > 0:
 		return cands, ""
-	case len(in.Holders) > 0 && local == len(in.Holders):
+	case len(holders) > 0 && local == len(holders):
 		return nil, ReasonLocalSocketOnly
 	case needsUpdate:
 		return nil, ReasonAgentNeedsUpdate
@@ -230,6 +236,19 @@ func filterCandidates(in PlanInput) ([]candidate, string) {
 		return nil, ReasonDisabledByHost
 	}
 	return nil, ReasonNoCapableHolder
+}
+
+// UnscannableReason says why no holder can scan an image now, when the reason is one the user can act on
+// (D-12): the holders are all reached only through the local socket (ReasonLocalSocketOnly), a holder's agent is
+// too old to scan (ReasonAgentNeedsUpdate), or the agents' hosts turned scanning off (ReasonDisabledByHost). It
+// answers false when some holder can scan, and when the cause is only that no agent is connected. It is built
+// from the predicates Plan filters with.
+func UnscannableReason(holders []Holder, facts func(agentID string) (AgentFacts, bool)) (string, bool) {
+	cands, reason := filterHolders(holders, nil, facts)
+	if len(cands) > 0 || reason == ReasonNoCapableHolder {
+		return "", false
+	}
+	return reason, true
 }
 
 // dbAtLeast reports whether the agent's DB is at least as new as the mirror's of its

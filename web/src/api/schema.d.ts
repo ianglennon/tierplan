@@ -4396,6 +4396,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the environment's images with their scan state
+         * @description Every image the environment holds now, one entry for each content key (or for each image ID and platform whose key is not known yet), with its state (not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. The list is the environment's own images joined with the results it may read: its own, then the shared ones while it shares its results. Nothing about another environment's images is read. The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.
+         */
+        get: operations["listVulnImages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/scan/policy": {
         parameters: {
             query?: never;
@@ -18779,6 +18799,33 @@ export interface components {
             /** @description A container's state (running, exited ...). For a service: running when any task runs, stopped when it is scaled to zero, starting otherwise; empty when the cluster read does not have it */
             state: string;
         };
+        VulnCountsBody: {
+            /**
+             * Format: int64
+             * @description Findings of critical severity
+             */
+            critical: number;
+            /**
+             * Format: int64
+             * @description Findings of high severity
+             */
+            high: number;
+            /**
+             * Format: int64
+             * @description Findings of low severity
+             */
+            low: number;
+            /**
+             * Format: int64
+             * @description Findings of medium severity
+             */
+            medium: number;
+            /**
+             * Format: int64
+             * @description Findings the scanner gave no severity
+             */
+            unknown: number;
+        };
         VulnDBMirrorSchema: {
             /**
              * Format: int64
@@ -18862,6 +18909,69 @@ export interface components {
             settings: components["schemas"]["VulnDBSettingsBody"];
             /** @description The repositories the mirror reads, in the order it tries them: the upstream setting when set, else the built-in list */
             upstreams: string[] | null;
+        };
+        VulnImageBody: {
+            /** @description The failure code of a failed image. Empty otherwise */
+            code: string;
+            /** @description The findings by severity. All zero with hasResult false means not scanned, not clean */
+            counts: components["schemas"]["VulnCountsBody"];
+            /**
+             * Format: date-time
+             * @description The build time of the vulnerability DB the result was matched against. Absent with no result
+             */
+            dbBuiltAt?: string;
+            /**
+             * Format: int64
+             * @description The schema of the vulnerability DB the result was matched against. 0 with no result
+             */
+            dbSchema: number;
+            /** @description Whether a stored scan result is behind the counts */
+            hasResult: boolean;
+            /** @description The IDs the environment's engines list for the image, sorted */
+            imageIds: string[] | null;
+            /** @description The content key in the form the details route takes: the config digest hex, then the platform parts joined with underscores. Empty while the image's content key is not known yet */
+            key: string;
+            /** @description The image's tags and digests, sorted */
+            names: string[] | null;
+            /**
+             * Format: date-time
+             * @description The earliest the scan of a failed image is tried again. Absent when it is tried at the next pass
+             */
+            nextRetry?: string;
+            /**
+             * Format: int64
+             * @description How many nodes of the environment hold the image
+             */
+            nodes: number;
+            /** @description The image's platform, os/arch or os/arch/variant. Empty when its identity could not be read */
+            platform: string;
+            /** @description Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise */
+            reason: string;
+            /**
+             * Format: date-time
+             * @description When the result was produced. Absent with no result
+             */
+            scannedAt?: string;
+            /** @description Where the result came from. Absent with no result */
+            source?: components["schemas"]["VulnSourceBody"];
+            /** @description The stacks whose containers use the image, sorted */
+            stacks: string[] | null;
+            /**
+             * @description Where the image is. queued and scanning still carry the last result; stale_db and source_revoked are results that are due to be replaced; unscannable says why in reason
+             * @enum {string}
+             */
+            state: "not_scanned" | "queued" | "scanning" | "scanned" | "failed" | "unscannable" | "stale_db" | "source_revoked";
+            /** @description Whether a container that is not dead uses the image */
+            used: boolean;
+            /**
+             * @description full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result
+             * @enum {string}
+             */
+            via: "full" | "rematch" | "";
+        };
+        VulnImageListBody: {
+            /** @description Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key */
+            images: components["schemas"]["VulnImageBody"][] | null;
         };
         VulnScanDefaultsBody: {
             /**
@@ -19026,6 +19136,22 @@ export interface components {
              * @description The version read with the policy; a save against another version is 409 settings_changed
              */
             version: number;
+        };
+        VulnSourceBody: {
+            /** @description The agent that ran the scan. Empty unless you may read the environment */
+            agentId: string;
+            /** @description The environment's ID. Empty unless you may read the environment */
+            envId: string;
+            /** @description The environment the result was scanned in: its name when you may read it (environments.read), otherwise another environment, or a removed environment when it no longer exists */
+            envName: string;
+            /** @description The node the scan ran on. Empty unless you may read the environment */
+            nodeId: string;
+            /** @description The digest of the scanner image the agent reported */
+            scannerDigest: string;
+            /** @description The scanner that produced the result */
+            scannerName: string;
+            /** @description The scanner's version */
+            scannerVersion: string;
         };
         WarningBody: {
             /**
@@ -28501,6 +28627,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EnvVulnDBBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listVulnImages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnImageListBody"];
                 };
             };
             /** @description Error */

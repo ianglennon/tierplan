@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -29,6 +30,10 @@ type VulnScanDeps struct {
 	Checker *rbac.Checker
 	// Audit records the changes. Required by the write routes.
 	Audit *audit.Writer
+	// Images reads the scan state of an environment's images; *vulnscan.Viewer is one. Nil makes the read routes 503.
+	Images VulnImageReader
+	// Envs names the environment a result was scanned in.
+	Envs *envs.Service
 	// Changed is called after a policy change is committed, so the running service learns of it (the wiring points it
 	// at PolicyCache.Load): turning scanning off cancels the queued items and turning it on starts a first pass.
 	// Nil means nothing is told.
@@ -61,7 +66,8 @@ func (d VulnScanDeps) changed(ctx context.Context) {
 }
 
 // RegisterVulnScan registers the scan service routes: the policy under /api/settings/vulns/scan and
-// /api/env/{envId}/vulns/scan/policy.
+// /api/env/{envId}/vulns/scan/policy, and the read routes under /api/env/{envId}/vulns/images.
 func RegisterVulnScan(r *httpx.Router, d VulnScanDeps) {
 	registerVulnScanPolicy(r, d)
+	registerVulnScanImages(r, d)
 }

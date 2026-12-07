@@ -29794,6 +29794,49 @@
         ],
         "type": "object"
       },
+      "VulnCountsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "critical": {
+            "description": "Findings of critical severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high": {
+            "description": "Findings of high severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "low": {
+            "description": "Findings of low severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medium": {
+            "description": "Findings of medium severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unknown": {
+            "description": "Findings the scanner gave no severity",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "unknown"
+        ],
+        "type": "object"
+      },
       "VulnDBMirrorSchema": {
         "additionalProperties": false,
         "properties": {
@@ -29977,6 +30020,159 @@
           "upstreams",
           "refreshing",
           "schemas"
+        ],
+        "type": "object"
+      },
+      "VulnImageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "The failure code of a failed image. Empty otherwise",
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/VulnCountsBody",
+            "description": "The findings by severity. All zero with hasResult false means not scanned, not clean"
+          },
+          "dbBuiltAt": {
+            "description": "The build time of the vulnerability DB the result was matched against. Absent with no result",
+            "format": "date-time",
+            "type": "string"
+          },
+          "dbSchema": {
+            "description": "The schema of the vulnerability DB the result was matched against. 0 with no result",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hasResult": {
+            "description": "Whether a stored scan result is behind the counts",
+            "type": "boolean"
+          },
+          "imageIds": {
+            "description": "The IDs the environment's engines list for the image, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "The content key in the form the details route takes: the config digest hex, then the platform parts joined with underscores. Empty while the image's content key is not known yet",
+            "type": "string"
+          },
+          "names": {
+            "description": "The image's tags and digests, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nextRetry": {
+            "description": "The earliest the scan of a failed image is tried again. Absent when it is tried at the next pass",
+            "format": "date-time",
+            "type": "string"
+          },
+          "nodes": {
+            "description": "How many nodes of the environment hold the image",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "platform": {
+            "description": "The image's platform, os/arch or os/arch/variant. Empty when its identity could not be read",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise",
+            "type": "string"
+          },
+          "scannedAt": {
+            "description": "When the result was produced. Absent with no result",
+            "format": "date-time",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/VulnSourceBody",
+            "description": "Where the result came from. Absent with no result"
+          },
+          "stacks": {
+            "description": "The stacks whose containers use the image, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "Where the image is. queued and scanning still carry the last result; stale_db and source_revoked are results that are due to be replaced; unscannable says why in reason",
+            "enum": [
+              "not_scanned",
+              "queued",
+              "scanning",
+              "scanned",
+              "failed",
+              "unscannable",
+              "stale_db",
+              "source_revoked"
+            ],
+            "type": "string"
+          },
+          "used": {
+            "description": "Whether a container that is not dead uses the image",
+            "type": "boolean"
+          },
+          "via": {
+            "description": "full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result",
+            "enum": [
+              "full",
+              "rematch",
+              ""
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "platform",
+          "names",
+          "imageIds",
+          "stacks",
+          "nodes",
+          "used",
+          "state",
+          "code",
+          "reason",
+          "counts",
+          "hasResult",
+          "dbSchema",
+          "via"
+        ],
+        "type": "object"
+      },
+      "VulnImageListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "images": {
+            "description": "Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key",
+            "items": {
+              "$ref": "#/components/schemas/VulnImageBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "images"
         ],
         "type": "object"
       },
@@ -30318,6 +30514,49 @@
         },
         "required": [
           "version"
+        ],
+        "type": "object"
+      },
+      "VulnSourceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "agentId": {
+            "description": "The agent that ran the scan. Empty unless you may read the environment",
+            "type": "string"
+          },
+          "envId": {
+            "description": "The environment's ID. Empty unless you may read the environment",
+            "type": "string"
+          },
+          "envName": {
+            "description": "The environment the result was scanned in: its name when you may read it (environments.read), otherwise another environment, or a removed environment when it no longer exists",
+            "type": "string"
+          },
+          "nodeId": {
+            "description": "The node the scan ran on. Empty unless you may read the environment",
+            "type": "string"
+          },
+          "scannerDigest": {
+            "description": "The digest of the scanner image the agent reported",
+            "type": "string"
+          },
+          "scannerName": {
+            "description": "The scanner that produced the result",
+            "type": "string"
+          },
+          "scannerVersion": {
+            "description": "The scanner's version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "envName",
+          "envId",
+          "agentId",
+          "nodeId",
+          "scannerName",
+          "scannerVersion",
+          "scannerDigest"
         ],
         "type": "object"
       },
@@ -46797,6 +47036,57 @@
         "summary": "Get the vulnerability DB state of an environment's agents",
         "tags": [
           "environments"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/images": {
+      "get": {
+        "description": "Every image the environment holds now, one entry for each content key (or for each image ID and platform whose key is not known yet), with its state (not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. The list is the environment's own images joined with the results it may read: its own, then the shared ones while it shares its results. Nothing about another environment's images is read. The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.",
+        "operationId": "listVulnImages",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnImageListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the environment's images with their scan state",
+        "tags": [
+          "images"
         ]
       }
     },

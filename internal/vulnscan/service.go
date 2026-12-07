@@ -421,6 +421,9 @@ func withKeys(o Outcome, keys []Key) Outcome {
 
 // factsOf is the planner's view of an agent: the facts it reported and the DB it holds now.
 func (s *Service) factsOf(agentID string) (AgentFacts, bool) {
+	if s.Hub == nil {
+		return AgentFacts{}, false
+	}
 	v, ok := s.Hub.ScanView(agentID)
 	if !ok {
 		return AgentFacts{}, false
