@@ -131,6 +131,9 @@ type Item struct {
 	waiters []Waiter
 	seq     uint64
 	running *Assignment
+	// joined counts the requests that joined the item while it waited. Next compares it before and after the
+	// planner ran, to tell that the decision was made without a waiter that came in meanwhile.
+	joined uint64
 }
 
 // Load is how much work is in flight, for the planner to rank holders by.
@@ -312,6 +315,7 @@ func (q *Queue) Add(req Request) (ItemID, error) {
 		it = &Item{ID: id, Target: req.Target, Scope: req.Scope, Priority: req.Priority, Mode: req.Mode, Force: req.Force, Exclude: map[string]bool{}, seq: q.seq}
 		q.items[id] = it
 	case it.running == nil:
+		it.joined++
 		it.Priority = max(it.Priority, req.Priority)
 		if req.Mode == ModeScan {
 			it.Mode = ModeScan
@@ -445,7 +449,9 @@ func (q *Queue) fitsLocked(it *Item, a Assignment, l Load) bool {
 // the first decision that takes effect: a Drop ends the item, an Assign starts it. A
 // Wait, an OfferDB, an assignment that would break a cap and an item that changed
 // while try ran all leave the item queued and move on, so an item that cannot be
-// placed now never blocks the ones behind it. try runs without the queue's lock, on a
+// placed now never blocks the ones behind it. An item changed while try ran is one
+// that a request joined: the decision was made without that waiter's environment, so
+// it is not applied, and the item is planned again on the next run. try runs without the queue's lock, on a
 // copy of the item and of the load, and may call back into the queue; what it decided
 // is checked again before it is applied. Next returns false when nothing was done.
 func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
@@ -473,7 +479,7 @@ func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
 
 		q.mu.Lock()
 		it, ok = q.items[id]
-		if !ok || it.running != nil {
+		if !ok || it.running != nil || it.joined != cp.joined {
 			q.mu.Unlock()
 			continue
 		}

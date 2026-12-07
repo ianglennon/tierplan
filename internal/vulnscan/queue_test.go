@@ -662,3 +662,32 @@ func TestQueueNextDoesNotHoldTheLockInTry(t *testing.T) {
 		t.Errorf("Len = %d, want 2 (the running item and the new one)", q.Len())
 	}
 }
+
+// A request that joins an item while the planner is deciding about it was not part of that decision: a drop made
+// without the waiter's environment must not end the waiter too. The item stays queued, with both waiters, to be
+// planned again.
+func TestQueueNextDoesNotApplyADecisionMadeWithoutAJoiner(t *testing.T) {
+	t.Parallel()
+	q := NewQueue(bigCaps())
+	a := add(t, q, 1, addOpt{env: "e1", waiter: 1})
+	if st, ok := q.Next(func(it *Item, _ Load) Decision {
+		// No holder in e1; a request for e2 joins while this is decided.
+		add(t, q, 1, addOpt{env: "e2", waiter: 2})
+		return Decision{Drop: "no_capable_holder"}
+	}); ok {
+		t.Fatalf("Next = %+v, want the drop not applied: the joiner was not part of the decision", st)
+	}
+	if !q.Has(a) {
+		t.Fatal("the item was dropped with a waiter that joined after the planner read it")
+	}
+	// Planned again with both waiters, the same drop applies to both.
+	st, ok := q.Next(func(it *Item, _ Load) Decision {
+		if it.WaiterCount() != 2 {
+			t.Errorf("the planner saw %d waiters, want 2", it.WaiterCount())
+		}
+		return Decision{Drop: "no_capable_holder"}
+	})
+	if !ok || st.ID != a || len(st.Waiters) != 2 {
+		t.Errorf("Next = %+v, %v; want the item dropped with both waiters", st, ok)
+	}
+}
