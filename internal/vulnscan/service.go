@@ -5,11 +5,14 @@ package vulnscan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -810,13 +813,19 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 			return verdict{outcome: Outcome{State: StateSkipped, Code: ReasonRematchUnsupported, Detail: "the stored result's source was revoked"}}
 		}
 		var inv []byte
+		var sum string
 		if found {
-			if inv, _, _, err = s.Store.Inventory(ctx, res.ID); err != nil {
+			if inv, sum, _, err = s.Store.Inventory(ctx, res.ID); err != nil {
 				return fail(CodeStoreError, err.Error(), 0)
 			}
 		}
 		if len(inv) == 0 {
 			return verdict{outcome: Outcome{State: StateSkipped, Code: ReasonRematchUnsupported, Detail: "the stored result has no inventory"}}
+		}
+		// The hub computes a fresh checksum for the end frame, which would hide a blob that changed at rest: it is
+		// checked against the one stored with it, and a blob that fails is not sent (a full scan replaces it).
+		if got := sha256.Sum256(inv); !strings.EqualFold(hex.EncodeToString(got[:]), sum) {
+			return verdict{outcome: Outcome{State: StateSkipped, Code: ReasonRematchUnsupported, Detail: "the stored inventory does not match its checksum"}}
 		}
 		call.Request.Mode = scanwire.ModeRematch
 		call.Request.ConfigDigest, call.Request.Platform = it.Target.Key.Digest, it.Target.Key.Platform

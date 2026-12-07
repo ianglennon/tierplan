@@ -1195,3 +1195,27 @@ func TestServiceRevokedWhileIngesting(t *testing.T) {
 		t.Errorf("result = revoked %v source %q, %v; want %q's full scan to have replaced it", res.SourceRevoked, res.Source.AgentID, err, second.Agent)
 	}
 }
+
+// TestServiceRematchRefusesACorruptInventory: a stored inventory that no longer matches its checksum is not sent to an
+// agent; the re-match is skipped for the full scan that replaces it (review IN-03).
+func TestServiceRematchRefusesACorruptInventory(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	r.addClassic("env-a", "agent-a", k)
+	r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+	seedRematchable(t, r, k)
+	if _, err := r.store.St.Write.Exec(`UPDATE vuln_inventories SET gz = x'00ff00'`); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityRematch, Mode: ModeRematch, Waiter: w})
+	out, _ := awaitOutcome(t, ev)
+	if out.State != StateSkipped || out.Code != ReasonRematchUnsupported {
+		t.Fatalf("outcome = %+v, want the re-match skipped as unsupported, so the caller falls back to a full scan", out)
+	}
+	if n := len(r.hub.requests()); n != 0 {
+		t.Errorf("the hub saw %d requests, want the corrupt inventory sent nowhere", n)
+	}
+}
