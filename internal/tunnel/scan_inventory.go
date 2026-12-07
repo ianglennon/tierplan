@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package tunnel
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/wire"
+)
+
+// ErrInventory means the inventory an agent sent after a scan result is not valid:
+// a frame out of order, for another job, over a cap, or a size or SHA-256 that does
+// not match. It rides in ScanOutcome.InventoryErr; the result itself stays good.
+var ErrInventory = errors.New("the agent sent an inventory that is not valid")
+
+// maxInventoryFrameBytes is the largest frame of an inventory the server reads from
+// an agent: a chunk of scanwire.MaxInventoryChunkFromAgent raw bytes as base64 in
+// JSON, with room for the other fields.
+const maxInventoryFrameBytes = (scanwire.MaxInventoryChunkFromAgent+2)/3*4 + 1<<10
+
+// ScanCall is one call to RunScan.
+type ScanCall struct {
+	// Request is the scan to run.
+	Request scanwire.ScanRequest
+	// Progress, when not nil, is called for each valid progress frame.
+	Progress func(scanwire.ScanProgress)
+}
+
+// ScanOutcome is what RunScan returns once the agent has answered.
+type ScanOutcome struct {
+	// Result is the agent's answer, checked by validateResult.
+	Result scanwire.ScanResult
+	// Inventory is the gzip bytes the agent sent after the result, exactly as it sent
+	// them: the server never decompresses them. Nil when the result announced none
+	// or the inventory was not valid.
+	Inventory []byte
+	// InventorySHA256 is the lower-case hex SHA-256 of Inventory, which the agent's
+	// end frame matched. Empty when Inventory is nil.
+	InventorySHA256 string
+	// InventoryErr is non-nil, wrapping ErrInventory, when the agent announced an
+	// inventory the server could not read whole and verified. The caller ingests
+	// the Result without an inventory.
+	InventoryErr error
+}
+
+// RunScan is Scan that also returns the inventory the agent sends after its result
+// (D-08). It asks only an agent that reported scan facts in its handshake. The
+// outcome's Result is set whenever the error is nil, whatever became of the
+// inventory.
+func (s *Session) RunScan(ctx context.Context, call ScanCall) (ScanOutcome, error) {
+	var zero ScanOutcome
+	if s == nil {
+		return zero, fmt.Errorf("%w: no session", ErrAgentGone)
+	}
+	if s.Facts.Scan == nil {
+		return zero, fmt.Errorf("agent %s: %w", s.AgentID, ErrScanUnsupported)
+	}
+	req := call.Request
+	if err := validateScanRequest(req); err != nil {
+		return zero, err
+	}
+	req.T = scanwire.TypeScanRequest
+	req.V = scanwire.ProtoVersion
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	st, release, err := s.openScan(ctx, false)
+	if err != nil {
+		return zero, err
+	}
+	defer release()
+
+	// The request is written under the idle gap, as ScanOff writes under its own
+	// deadline, so an agent that stops reading cannot hold the write (IN-03). The
+	// deadline just set may have overwritten the one a cancel put in the past, so
+	// the context is looked at after it is set.
+	_ = st.SetWriteDeadline(time.Now().Add(s.scanGap()))
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if _, err := st.Write([]byte{wire.StreamKindScan}); err != nil {
+		return zero, StreamTransport{s: s}.wrap(err)
+	}
+	if err := scanwire.WriteFrame(st, req); err != nil {
+		return zero, StreamTransport{s: s}.wrap(err)
+	}
+	lr := io.LimitReader(st, MaxScanStreamBytes)
+	for {
+		_ = st.SetReadDeadline(time.Now().Add(s.scanGap()))
+		// The deadline just set may have overwritten the one a cancel put in the
+		// past, so the context is looked at after it is set, not before.
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		body, err := scanwire.ReadFrame(lr, scanwire.MaxResultFrameBytes)
+		if err != nil {
+			return zero, s.scanReadError(ctx, err)
+		}
+		typ, err := scanwire.Peek(body)
+		if err != nil {
+			return zero, fmt.Errorf("agent %s sent a scan frame that is not valid: %w", s.AgentID, err)
+		}
+		switch typ {
+		case scanwire.TypeScanAccepted:
+			var f scanwire.ScanAccepted
+			if err := s.decodeScanFrame(body, &f); err != nil {
+				return zero, err
+			}
+			if err := s.checkJob(req.JobID, f.JobID); err != nil {
+				return zero, err
+			}
+			if call.Progress != nil {
+				// A negative position from the agent is no position.
+				call.Progress(scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: f.JobID, State: scanwire.StateQueued, QueuePosition: max(f.QueuePosition, 0)})
+			}
+		case scanwire.TypeScanProgress:
+			var f scanwire.ScanProgress
+			if err := s.decodeScanFrame(body, &f); err != nil {
+				return zero, err
+			}
+			if err := s.checkJob(req.JobID, f.JobID); err != nil {
+				return zero, err
+			}
+			// Progress is advisory: a state the server does not know is no news, and a
+			// negative count from the agent reads as zero.
+			if call.Progress != nil && validProgressState(f.State) {
+				f.Bytes, f.QueuePosition = max(f.Bytes, 0), max(f.QueuePosition, 0)
+				call.Progress(f)
+			}
+		case scanwire.TypeScanResult:
+			var f scanwire.ScanResult
+			if err := s.decodeScanFrame(body, &f); err != nil {
+				return zero, err
+			}
+			if err := s.checkJob(req.JobID, f.JobID); err != nil {
+				return zero, err
+			}
+			validateResult(&f)
+			out := ScanOutcome{Result: f}
+			if f.InventorySize == 0 {
+				return out, nil
+			}
+			inv, sum, err := s.readInventory(ctx, st, lr, req.JobID, f.InventorySize)
+			if err != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					return zero, cerr
+				}
+				out.InventoryErr = err
+				return out, nil
+			}
+			out.Inventory, out.InventorySHA256 = inv, sum
+			return out, nil
+		default:
+			// A frame type this server does not know is ignored, so a later agent can
+			// add one.
+		}
+	}
+}
+
+// readInventory reads the chunk frames and the end frame an agent sends after a
+// result that announced size gzip bytes (D-08, D-07), from lr, under the idle gap of
+// the session for each frame. It returns the bytes and their SHA-256 only when every
+// check passed: the job ID of each frame, Seq from 0 rising by one, a chunk of at
+// most MaxInventoryChunkFromAgent bytes (the frame cap does not enforce that), a
+// running total never over size, and an end frame whose Size and SHA256 match the
+// bytes read and size. Nothing is decompressed. Any other frame is a violation, and
+// so is a read that fails: the error wraps ErrInventory, or is the context's error
+// when it was cancelled.
+func (s *Session) readInventory(ctx context.Context, st interface{ SetReadDeadline(time.Time) error }, lr io.Reader, jobID string, size int64) ([]byte, string, error) {
+	bad := func(format string, a ...any) error {
+		return fmt.Errorf("agent %s: %w: %s", s.AgentID, ErrInventory, fmt.Sprintf(format, a...))
+	}
+	if size < 0 || size > scanwire.MaxInventoryBytes {
+		return nil, "", bad("it announced %d bytes, more than the %d the server takes", size, scanwire.MaxInventoryBytes)
+	}
+	var (
+		inv  = make([]byte, 0, min(size, scanwire.MaxInventoryChunkFromAgent))
+		next int
+		sum  = sha256.New()
+	)
+	for {
+		_ = st.SetReadDeadline(time.Now().Add(s.scanGap()))
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		body, err := scanwire.ReadFrame(lr, maxInventoryFrameBytes)
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, "", cerr
+			}
+			return nil, "", bad("the stream ended or a frame was over its cap after %d of %d bytes: %v", len(inv), size, err)
+		}
+		typ, err := scanwire.Peek(body)
+		if err != nil {
+			return nil, "", bad("a frame is not valid: %v", err)
+		}
+		switch typ {
+		case scanwire.TypeScanInventoryChunk:
+			var ck scanwire.ScanInventoryChunk
+			if err := s.decodeScanFrame(body, &ck); err != nil {
+				return nil, "", bad("a chunk is not valid: %v", err)
+			}
+			switch {
+			case ck.JobID != jobID:
+				return nil, "", bad("a chunk is for another job")
+			case ck.Seq != next:
+				return nil, "", bad("chunk %d came where chunk %d belongs", ck.Seq, next)
+			case len(ck.Data) == 0:
+				return nil, "", bad("chunk %d is empty", ck.Seq)
+			case len(ck.Data) > scanwire.MaxInventoryChunkFromAgent:
+				return nil, "", bad("chunk %d is %d bytes, over the %d cap", ck.Seq, len(ck.Data), scanwire.MaxInventoryChunkFromAgent)
+			case int64(len(inv)+len(ck.Data)) > size:
+				return nil, "", bad("the chunks run past the announced %d bytes", size)
+			}
+			inv = append(inv, ck.Data...)
+			sum.Write(ck.Data)
+			next++
+		case scanwire.TypeScanInventoryEnd:
+			var end scanwire.ScanInventoryEnd
+			if err := s.decodeScanFrame(body, &end); err != nil {
+				return nil, "", bad("the end frame is not valid: %v", err)
+			}
+			got := hex.EncodeToString(sum.Sum(nil))
+			switch {
+			case end.JobID != jobID:
+				return nil, "", bad("the end frame is for another job")
+			case int64(len(inv)) != size:
+				return nil, "", bad("the end frame came after %d of the announced %d bytes", len(inv), size)
+			case end.Size != size:
+				return nil, "", bad("the end frame says %d bytes, the result said %d", end.Size, size)
+			case end.SHA256 != got:
+				return nil, "", bad("the SHA-256 in the end frame does not match the bytes read")
+			}
+			return inv, got, nil
+		default:
+			return nil, "", bad("an unexpected %q frame", typ)
+		}
+	}
+}
+
+// RunScan runs Session.RunScan on the live session of agentID. ErrAgentGone when
+// the agent has none. When the result says the agent has no DB it can scan with,
+// the hub offers it one under the eligibility of a hello (D-12). Callers: the scan
+// service (plan 32-14) and, through Hub.Scan, the callers of earlier phases.
+func (h *Hub) RunScan(ctx context.Context, agentID string, call ScanCall) (ScanOutcome, error) {
+	s := h.Session(agentID)
+	if s == nil {
+		return ScanOutcome{}, fmt.Errorf("agent %s: %w", agentID, ErrAgentGone)
+	}
+	out, err := s.RunScan(ctx, call)
+	if err == nil && out.Result.Error == scanwire.ErrDBMissing {
+		// The agent has no DB it can scan with (a volume that was lost, a first scan before
+		// the first sync): offer it one now, under the eligibility of a hello (D-12). The
+		// result is the agent's own word that it holds no usable DB, so the view seeded at
+		// hello or left by an earlier install is wrong now: reset it, or the build it names
+		// reads as current and nothing is offered.
+		s.setDB(func(v *dbView) { v.DB, v.BuiltAt = wire.ScanDBAbsent, time.Time{} })
+		h.offerDB(s)
+	}
+	return out, err
+}

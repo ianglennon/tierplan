@@ -55,121 +55,18 @@ const (
 // result. progress, when not nil, is called for each valid progress frame, with
 // the agent's accepted frame reported as a queued progress. Every frame is read
 // under a cap and is untrusted. It asks only an agent that reported scan facts in
-// its handshake.
+// its handshake. It is RunScan without an inventory: one the agent sends after the
+// result is read and dropped.
 func (s *Session) Scan(ctx context.Context, req scanwire.ScanRequest, progress func(scanwire.ScanProgress)) (scanwire.ScanResult, error) {
-	var zero scanwire.ScanResult
-	if s == nil {
-		return zero, fmt.Errorf("%w: no session", ErrAgentGone)
-	}
-	if s.Facts.Scan == nil {
-		return zero, fmt.Errorf("agent %s: %w", s.AgentID, ErrScanUnsupported)
-	}
-	if err := validateScanRequest(req); err != nil {
-		return zero, err
-	}
-	req.T = scanwire.TypeScanRequest
-	req.V = scanwire.ProtoVersion
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	st, release, err := s.openScan(ctx, false)
-	if err != nil {
-		return zero, err
-	}
-	defer release()
-
-	// The request is written under the idle gap, as ScanOff writes under its own
-	// deadline, so an agent that stops reading cannot hold the write (IN-03). The
-	// deadline just set may have overwritten the one a cancel put in the past, so
-	// the context is looked at after it is set.
-	_ = st.SetWriteDeadline(time.Now().Add(s.scanGap()))
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
-	if _, err := st.Write([]byte{wire.StreamKindScan}); err != nil {
-		return zero, StreamTransport{s: s}.wrap(err)
-	}
-	if err := scanwire.WriteFrame(st, req); err != nil {
-		return zero, StreamTransport{s: s}.wrap(err)
-	}
-	lr := io.LimitReader(st, MaxScanStreamBytes)
-	for {
-		_ = st.SetReadDeadline(time.Now().Add(s.scanGap()))
-		// The deadline just set may have overwritten the one a cancel put in the
-		// past, so the context is looked at after it is set, not before.
-		if err := ctx.Err(); err != nil {
-			return zero, err
-		}
-		body, err := scanwire.ReadFrame(lr, scanwire.MaxResultFrameBytes)
-		if err != nil {
-			return zero, s.scanReadError(ctx, err)
-		}
-		typ, err := scanwire.Peek(body)
-		if err != nil {
-			return zero, fmt.Errorf("agent %s sent a scan frame that is not valid: %w", s.AgentID, err)
-		}
-		switch typ {
-		case scanwire.TypeScanAccepted:
-			var f scanwire.ScanAccepted
-			if err := s.decodeScanFrame(body, &f); err != nil {
-				return zero, err
-			}
-			if err := s.checkJob(req.JobID, f.JobID); err != nil {
-				return zero, err
-			}
-			if progress != nil {
-				// A negative position from the agent is no position.
-				progress(scanwire.ScanProgress{T: scanwire.TypeScanProgress, JobID: f.JobID, State: scanwire.StateQueued, QueuePosition: max(f.QueuePosition, 0)})
-			}
-		case scanwire.TypeScanProgress:
-			var f scanwire.ScanProgress
-			if err := s.decodeScanFrame(body, &f); err != nil {
-				return zero, err
-			}
-			if err := s.checkJob(req.JobID, f.JobID); err != nil {
-				return zero, err
-			}
-			// Progress is advisory: a state the server does not know is no news, and a
-			// negative count from the agent reads as zero.
-			if progress != nil && validProgressState(f.State) {
-				f.Bytes, f.QueuePosition = max(f.Bytes, 0), max(f.QueuePosition, 0)
-				progress(f)
-			}
-		case scanwire.TypeScanResult:
-			var f scanwire.ScanResult
-			if err := s.decodeScanFrame(body, &f); err != nil {
-				return zero, err
-			}
-			if err := s.checkJob(req.JobID, f.JobID); err != nil {
-				return zero, err
-			}
-			validateResult(&f)
-			return f, nil
-		default:
-			// A frame type this server does not know is ignored, so a later agent can
-			// add one.
-		}
-	}
+	out, err := s.RunScan(ctx, ScanCall{Request: req, Progress: progress})
+	return out.Result, err
 }
 
 // Scan runs Session.Scan on the live session of agentID. ErrAgentGone when the
-// agent has none.
+// agent has none. It is RunScan with the inventory dropped.
 func (h *Hub) Scan(ctx context.Context, agentID string, req scanwire.ScanRequest, progress func(scanwire.ScanProgress)) (scanwire.ScanResult, error) {
-	s := h.Session(agentID)
-	if s == nil {
-		return scanwire.ScanResult{}, fmt.Errorf("agent %s: %w", agentID, ErrAgentGone)
-	}
-	res, err := s.Scan(ctx, req, progress)
-	if err == nil && res.Error == scanwire.ErrDBMissing {
-		// The agent has no DB it can scan with (a volume that was lost, a first scan before
-		// the first sync): offer it one now, under the eligibility of a hello (D-12). The
-		// result is the agent's own word that it holds no usable DB, so the view seeded at
-		// hello or left by an earlier install is wrong now: reset it, or the build it names
-		// reads as current and nothing is offered.
-		s.setDB(func(v *dbView) { v.DB, v.BuiltAt = wire.ScanDBAbsent, time.Time{} })
-		h.offerDB(s)
-	}
-	return res, err
+	out, err := h.RunScan(ctx, agentID, ScanCall{Request: req, Progress: progress})
+	return out.Result, err
 }
 
 // ScanOff asks the agent to remove its scanner container and volume, the
