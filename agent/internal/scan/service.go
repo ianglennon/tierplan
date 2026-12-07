@@ -260,6 +260,9 @@ func (s *Service) finishWith(e *entry, res scanwire.ScanResult, inventory []byte
 	if res.Report != nil {
 		e.inventory = inventory
 	}
+	// A finished entry stays reachable through its listeners until the last stream
+	// detaches; it does not keep a rematch's input of up to 8 MiB meanwhile (IN-03).
+	e.invIn = nil
 	if e.cancel != nil {
 		e.cancel()
 	}

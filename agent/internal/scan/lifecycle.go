@@ -110,6 +110,7 @@ func (s *Service) endJobsLocked(detail string) []chan struct{} {
 	for _, e := range s.q.waiting {
 		e.result = failure(scanwire.ErrStopped, detail)
 		e.result.T = scanwire.TypeScanResult
+		e.invIn = nil
 		close(e.done)
 	}
 	s.q.waiting = nil

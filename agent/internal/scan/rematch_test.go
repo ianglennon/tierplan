@@ -505,3 +505,31 @@ func TestRematchRefusalOverAYamuxWindowIsRead(t *testing.T) {
 		})
 	}
 }
+
+// A finished rematch entry does not keep its input: it stays reachable through its
+// listeners until the last stream detaches, and the input is up to 8 MiB (IN-03).
+func TestRematchEntryDropsItsInputWhenItEnds(t *testing.T) {
+	inv := gzipOf(t, scantest.FixtureInventory())
+	r := newServeRig(t, 0, rematchPin)
+	run := &rematchRun{}
+	r.eng.script = r.eng.rematchWrapper(run)
+	req := rematchRequest("rm-1", inv, nil)
+	l, e, _, res := r.svc.admitRematch(t.Context(), req, inv)
+	if res != nil {
+		t.Fatalf("admitRematch refused: %+v", res)
+	}
+	defer r.svc.detach(e, l)
+	testsupport.Await(t, "the rematch to finish", e.done)
+	r.svc.mu.Lock()
+	held := e.invIn
+	r.svc.mu.Unlock()
+	if held != nil {
+		t.Errorf("a finished entry holds %d bytes of input, want none", len(held))
+	}
+	if e.result.Report == nil {
+		t.Errorf("result = %+v, want the report", e.result)
+	}
+	if run.count() != 1 {
+		t.Errorf("the wrapper ran %d times, want 1", run.count())
+	}
+}
