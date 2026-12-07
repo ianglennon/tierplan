@@ -103,7 +103,7 @@ func (r *Rematch) rand(n int64) int64 {
 	if r.Rand != nil {
 		return r.Rand(n)
 	}
-	return rand.Int64N(n)
+	return rand.Int64N(n) //nolint:gosec // G404: an offset that spreads start times, not a secret
 }
 
 // OnPromote is the mirror's hook for a promoted DB of a schema. It records the schema, wakes the loop and
@@ -277,6 +277,9 @@ func (r *Rematch) start(ctx context.Context, s rematchSlot, now time.Time) {
 	}
 	envs := r.readers(s.ref)
 	if len(envs) == 0 {
+		if err := r.Store.SetStaleDB(ctx, s.ref, true); err != nil && ctx.Err() == nil {
+			r.log().Warn("could not mark a result as waiting for a current DB", "err", err)
+		}
 		return
 	}
 	for _, env := range envs {
@@ -312,12 +315,29 @@ func (r *Rematch) readers(ref ResultRef) []string {
 	return out
 }
 
-// rematchNotify is the waiter of a re-match request.
+// rematchNotify is the waiter of a re-match request. A re-match no holder can do (rematch_unsupported: the
+// agents predate it, or the inventory is gone) becomes a full scan at periodic priority in the same scope,
+// inside the same paced stream (D-08).
 func (r *Rematch) rematchNotify(ref ResultRef, env string) func(Event) {
 	return func(e Event) {
 		if e.Kind != EventOutcome {
 			return
 		}
+		if e.Outcome.Code == ReasonRematchUnsupported {
+			k := ref.Key
+			r.add(1)
+			r.Service.Submit(Request{
+				Target: Target{Key: &k}, Scope: ref.Scope, EnvID: env, Priority: PriorityPeriodic, Mode: ModeScan,
+				Waiter: Waiter{EnvID: env, Notify: r.scanNotify},
+			})
+		}
+		r.finish()
+	}
+}
+
+// scanNotify is the waiter of a fallback full scan.
+func (r *Rematch) scanNotify(e Event) {
+	if e.Kind == EventOutcome {
 		r.finish()
 	}
 }
