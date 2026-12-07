@@ -11,15 +11,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/hashicorp/yamux"
+
 	"github.com/ianglennon/tierplan/agent/internal/scan/pin"
 	"github.com/ianglennon/tierplan/proto/scantest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 const (
@@ -397,6 +401,107 @@ func TestRematchRefusedWhenTheScannerCannotRematch(t *testing.T) {
 				t.Errorf("the wrapper ran %d times, want none", run.count())
 			}
 			r.noEngineCalls(t, name)
+		})
+	}
+}
+
+// A rematch the agent refuses before it reads the inventory still reads the
+// inventory off the stream, so the server's write of it finishes and the server
+// reads the refusal (WR-01). The test runs over yamux, where a stream that is closed
+// unread sends no window update and the sender's write stops at the 256 KiB window;
+// a pipe, where a closed end fails the write, cannot show that. The inventory is
+// 1 MiB, four windows.
+func TestRematchRefusalOverAYamuxWindowIsRead(t *testing.T) {
+	inv := bytes.Repeat([]byte{0x5a}, 1<<20)
+	cases := map[string]struct {
+		mod    func(*Config)
+		req    func(*scanwire.ScanRequest)
+		code   string
+		detail string
+	}{
+		"scanning off on the host": {
+			mod:  func(c *Config) { c.On = false; rematchPin(c) },
+			code: scanwire.ErrDisabledByHost, detail: "turned off",
+		},
+		"a request that is not valid": {
+			mod:  rematchPin,
+			req:  func(q *scanwire.ScanRequest) { q.Platform = "Linux" },
+			code: scanwire.ErrInvalidRequest, detail: "platform",
+		},
+		"a scanner that cannot re-match": {
+			code: scanwire.ErrInvalidRequest, detail: "cannot re-match",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newServeRig(t, 0, tc.mod)
+			a, b := net.Pipe()
+			agentSide, err := yamux.Server(a, yamux.DefaultConfig())
+			if err != nil {
+				t.Fatalf("yamux server: %v", err)
+			}
+			serverSide, err := yamux.Client(b, yamux.DefaultConfig())
+			if err != nil {
+				t.Fatalf("yamux client: %v", err)
+			}
+			t.Cleanup(func() { _ = serverSide.Close(); _ = agentSide.Close() })
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				st, err := agentSide.AcceptStream()
+				if err != nil {
+					return
+				}
+				r.svc.Serve(t.Context(), st)
+			}()
+			st, err := serverSide.OpenStream()
+			if err != nil {
+				t.Fatalf("open the stream: %v", err)
+			}
+			// What RunScan does: the request, the whole inventory, then the read.
+			type outcome struct {
+				res scanwire.ScanResult
+				err error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				req := rematchRequest("rm-1", inv, tc.req)
+				if err := scanwire.WriteFrame(st, req); err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				seq := 0
+				for rest := inv; len(rest) > 0; seq++ {
+					n := min(len(rest), scanwire.MaxInventoryChunkToAgent)
+					if err := scanwire.WriteFrame(st, scanwire.ScanInventoryChunk{T: scanwire.TypeScanInventoryChunk, JobID: "rm-1", Seq: seq, Data: rest[:n]}); err != nil {
+						done <- outcome{err: err}
+						return
+					}
+					rest = rest[n:]
+				}
+				sum := sha256.Sum256(inv)
+				if err := scanwire.WriteFrame(st, scanwire.ScanInventoryEnd{T: scanwire.TypeScanInventoryEnd, JobID: "rm-1", Size: int64(len(inv)), SHA256: hex.EncodeToString(sum[:])}); err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				body, err := scanwire.ReadFrame(st, scanwire.MaxResultFrameBytes)
+				if err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				var res scanwire.ScanResult
+				err = json.Unmarshal(body, &res)
+				done <- outcome{res: res, err: err}
+			}()
+			got := testsupport.Await(t, "the refusal to reach the server", done)
+			if got.err != nil {
+				t.Fatalf("the server's write or read failed: %v", got.err)
+			}
+			if got.res.Error != tc.code || !strings.Contains(got.res.Detail, tc.detail) {
+				t.Errorf("result = %+v, want %s with %q in its detail", got.res, tc.code, tc.detail)
+			}
+			_ = st.Close()
+			testsupport.Await(t, "Serve to return", served)
 		})
 	}
 }

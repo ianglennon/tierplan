@@ -252,16 +252,27 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		_ = writeResult(w, refusal("", scanwire.ErrInvalidRequest, "the request is not valid JSON"))
 		return
 	}
+	// refuse answers the request with one code and, for a rematch, then takes in
+	// the inventory the server is already sending (WR-01): it writes the whole
+	// inventory before it reads a byte, and a stream that is closed unread sends
+	// no window update, so a refusal over a yamux window of inventory would stall
+	// the server's write and the result would never be read.
+	refuse := func(code, detail string) {
+		_ = writeResult(w, refusal(req.JobID, code, detail))
+		if req.Mode == scanwire.ModeRematch {
+			drainInventory(st)
+		}
+	}
 	if !s.cfg.On {
 		detail := "scanning is turned off on this host"
 		if s.cfg.OffReason != "" {
 			detail += " (" + s.cfg.OffReason + ")"
 		}
-		_ = writeResult(w, refusal(req.JobID, scanwire.ErrDisabledByHost, detail))
+		refuse(scanwire.ErrDisabledByHost, detail)
 		return
 	}
 	if msg := validateRequest(req); msg != "" {
-		_ = writeResult(w, refusal(req.JobID, scanwire.ErrInvalidRequest, msg))
+		refuse(scanwire.ErrInvalidRequest, msg)
 		return
 	}
 	// A rematch's inventory follows its request on the stream: read it before the
@@ -270,7 +281,7 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 	if req.Mode == scanwire.ModeRematch {
 		if !s.canRematch() {
 			// The wrapper in this agent's scanner image has no rematch subcommand.
-			_ = writeResult(w, refusal(req.JobID, scanwire.ErrInvalidRequest, "this agent's scanner cannot re-match"))
+			refuse(scanwire.ErrInvalidRequest, "this agent's scanner cannot re-match")
 			return
 		}
 		var err error
@@ -278,7 +289,7 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		// The reader below waits for the server to close its end, with no deadline.
 		_ = st.SetReadDeadline(time.Time{})
 		if err != nil {
-			_ = writeResult(w, refusal(req.JobID, scanwire.ErrInvalidRequest, err.Error()))
+			refuse(scanwire.ErrInvalidRequest, err.Error())
 			return
 		}
 	}
@@ -314,6 +325,20 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 		return
 	}
 	s.pump(reqCtx, w, e, l)
+}
+
+// maxInventoryWire is the most bytes a rematch inventory takes on the stream: the
+// largest inventory as base64 in JSON chunk frames, with a margin for the frame
+// fields and the length prefixes.
+const maxInventoryWire = (scanwire.MaxInventoryBytes+2)/3*4 + 1<<20
+
+// drainInventory reads and discards what a server sends after a rematch request
+// that was refused, until the server closes its end, the stream stays quiet for
+// readRequestTimeout, or maxInventoryWire bytes have gone by. It keeps the
+// stream's receive window open so the server's writes finish and it reads the
+// refusal that is already on the stream.
+func drainInventory(st net.Conn) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(&deadlineReader{c: st, d: readRequestTimeout}, maxInventoryWire))
 }
 
 // sameProgress says whether b adds nothing to a that was already sent: the same
