@@ -30,7 +30,9 @@ func TestBackoffClasses(t *testing.T) {
 		scanwire.ErrScannerDigestMismatch: ClassTransient, scanwire.ErrScannerUnavailable: ClassTransient,
 		scanwire.ErrDisabledByHost: ClassTransient, scanwire.ErrHostTooSmall: ClassTransient,
 		scanwire.ErrSandboxMismatch: ClassTransient, scanwire.ErrInvalidRequest: ClassTransient,
-		scanwire.ErrInsecureSession: ClassTransient, CodeBadReport: ClassTransient,
+		scanwire.ErrInsecureSession: ClassTransient,
+		// A refusal repeats for the same content and holder, so it is backed off like a content failure (review WR-03).
+		CodeBadReport: ClassContent,
 		// An unknown code is transient.
 		"": ClassTransient, "something_new": ClassTransient,
 	}

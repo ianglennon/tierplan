@@ -1032,3 +1032,34 @@ func TestServiceRematchFailureLeavesTheResultAlone(t *testing.T) {
 		})
 	}
 }
+
+// TestServiceBadReportIsBackedOff: a report the server refuses is not exported and audited again at every pass: the
+// refusal is recorded as a content-bound failure, 24 hours and then doubling, and a later pass finds it not due
+// (D-15; review WR-03).
+func TestServiceBadReportIsBackedOff(t *testing.T) {
+	k, other := storeKey(1), storeKey(2)
+	r := newRig(t, "env-a")
+	r.addClassic("env-a", "agent-a", k)
+	r.hub.script("agent-a", answer(okOutcome(other), nil), answer(okOutcome(other), nil))
+	r.start()
+	ctx := testsupport.Context(t)
+
+	for attempt, wait := range []time.Duration{24 * time.Hour, 48 * time.Hour} {
+		w, ev := newWaiter("env-a")
+		r.svc.Submit(keyReq(k, "env-a", PriorityOnDemand, w))
+		if out, _ := awaitOutcome(t, ev); out.State != StateFailed || out.Code != CodeBadReport {
+			t.Fatalf("attempt %d: outcome = %+v, want a bad_report refusal", attempt+1, out)
+		}
+		res, ok, err := r.store.ResultFor(ctx, k, ScopeShared)
+		if err != nil || !ok || res.LastError != CodeBadReport || res.Attempts != attempt+1 || !res.NextAttemptAt.Equal(storeT0.Add(wait)) {
+			t.Fatalf("attempt %d: header = %+v, %v, %v; want bad_report, attempts %d, next %v", attempt+1, res, ok, err, attempt+1, wait)
+		}
+		due := Due(DueInput{
+			Code: res.LastError, Attempts: res.Attempts, NextAttempt: res.NextAttemptAt, ScannerVersion: res.BackoffScannerVersion,
+			Limits: res.BackoffLimits, CurrentScannerVersion: res.BackoffScannerVersion, CurrentLimits: res.BackoffLimits, Now: storeT0,
+		})
+		if due {
+			t.Errorf("attempt %d: a pass at once finds the refused key due again", attempt+1)
+		}
+	}
+}

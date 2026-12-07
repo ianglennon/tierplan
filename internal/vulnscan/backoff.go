@@ -42,9 +42,10 @@ const (
 
 // ClassOf returns the class of a failure code (D-15).
 //
-//   - transient: agent_gone and bad_report (the codes the server gives), busy, stopped, no_space, db_missing and
-//     scanner_error;
-//   - content-bound: too_large, resource_limit, timeout and result_too_large;
+//   - transient: agent_gone (the code the server gives), busy, stopped, no_space, db_missing and scanner_error;
+//   - content-bound: too_large, resource_limit, timeout and result_too_large, and bad_report: a refusal is a
+//     function of the content and the holder, so repeating it at every pass would export the image again and
+//     write another security audit row each time;
 //   - schema-bound: db_schema;
 //   - benign: image_gone.
 //
@@ -54,7 +55,7 @@ const (
 // so they rarely reach a stored failure, and when one does the next pass may find another holder.
 func ClassOf(code string) Class {
 	switch code {
-	case scanwire.ErrTooLarge, scanwire.ErrResourceLimit, scanwire.ErrTimeout, scanwire.ErrResultTooLarge:
+	case scanwire.ErrTooLarge, scanwire.ErrResourceLimit, scanwire.ErrTimeout, scanwire.ErrResultTooLarge, CodeBadReport:
 		return ClassContent
 	case scanwire.ErrDBSchema:
 		return ClassSchema
