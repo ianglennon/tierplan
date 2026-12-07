@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/registry/registrytest"
 	"github.com/ianglennon/tierplan/internal/server/servertest"
 	"github.com/ianglennon/tierplan/internal/tunnel"
@@ -133,5 +136,91 @@ func TestVulnScanBellFollowsPolicy(t *testing.T) {
 	setScanning(t, srv, false)
 	if items := staleVulnDBItems(t, srv); len(items) != 0 {
 		t.Fatalf("with scanning off again the bell has %+v, want none", items)
+	}
+}
+
+// problemCode is the type of a refusal body, the code a person or a client reads.
+func problemCode(t *testing.T, body []byte) string {
+	t.Helper()
+	var p struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(body, &p); err != nil {
+		t.Fatalf("decode the refusal: %v: %s", err, body)
+	}
+	return p.Type
+}
+
+// D-24, SC1 to SC5: on a running server every Phase 32 route answers (none is the 503 of an unwired dependency), and the
+// start route follows the environment's policy. The environment is the local host, on a fake daemon with no image, so it
+// is online and holds nothing.
+func TestVulnScanRoutesLive(t *testing.T) {
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{Hostname: "node-1"})
+	srv := servertest.Start(t, servertest.Options{Host: "127.0.0.1", Env: map[string]string{"DOCKER_HOST": "unix://" + fake.SocketPath()}})
+	offlineDBUpstream(t, srv)
+	added, err := srv.Core().Environments().AddLocal(testsupport.Context(t), audit.SystemCLI, "", false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.WaitOnline(added.ID, 30*time.Second)
+	base := "/api/env/" + added.ID
+
+	code, body := srv.Do(http.MethodGet, base+"/vulns/images", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET vulns/images: %d %s", code, body)
+	}
+	var images struct {
+		Images []json.RawMessage `json:"images"`
+	}
+	if err := json.Unmarshal(body, &images); err != nil || images.Images == nil || len(images.Images) != 0 {
+		t.Fatalf("GET vulns/images answered %s (%v), want images []", body, err)
+	}
+
+	// A refused start uses the person's one start every 10 seconds on that environment, so the refusal for scanning off is
+	// asked of another environment (an agent environment, which has scanning off as every environment does at first).
+	other := srv.CreateAgentEnvironment("Other")
+	code, body = srv.Do(http.MethodPost, "/api/env/"+other.ID+"/vulns/scan", map[string]any{"all": true})
+	if code != http.StatusConflict || problemCode(t, body) != "scanning_off" {
+		t.Fatalf("a scan of an environment with scanning off: %d %s, want 409 scanning_off", code, body)
+	}
+
+	// Scanning on for this environment only, through the policy route.
+	code, body = srv.Do(http.MethodGet, base+"/vulns/scan/policy", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET the environment policy: %d %s", code, body)
+	}
+	var pol struct {
+		Version int64 `json:"version"`
+	}
+	if err := json.Unmarshal(body, &pol); err != nil {
+		t.Fatal(err)
+	}
+	code, body = srv.Do(http.MethodPut, base+"/vulns/scan/policy", map[string]any{"enabled": true, "version": pol.Version})
+	if code != http.StatusOK {
+		t.Fatalf("PUT the environment policy: %d %s", code, body)
+	}
+	if got := srv.Core().ScanSettings().ScanSetting(added.ID); got != tunnel.ScanSettingOn {
+		t.Fatalf("the hub's scan setting after the environment's policy was turned on is %v, want on", got)
+	}
+	code, body = srv.Do(http.MethodPost, base+"/vulns/scan", map[string]any{"all": true})
+	if code != http.StatusUnprocessableEntity || problemCode(t, body) != "nothing_to_scan" {
+		t.Fatalf("a scan of an environment that holds nothing: %d %s, want 422 nothing_to_scan", code, body)
+	}
+
+	// The job routes answer too: a job nobody started is a 404 of the scan routes, not a 503 of an unwired hub.
+	code, body = srv.Do(http.MethodGet, base+"/vulns/scan/jobs/no-such-job", nil)
+	if code != http.StatusNotFound || problemCode(t, body) != "vuln_scan_job_not_found" {
+		t.Fatalf("GET an unknown scan job: %d %s, want 404 vuln_scan_job_not_found", code, body)
+	}
+}
+
+// An environment that cannot be read yet (an agent environment no agent has joined) answers the scan routes with the
+// standard not-online problem, never a 500 and never the 503 of an unwired service.
+func TestVulnScanRoutesOfAPendingEnvironment(t *testing.T) {
+	srv := servertest.Start(t, servertest.Options{Host: "127.0.0.1"})
+	env := srv.CreateAgentEnvironment("Pending")
+	code, body := srv.Do(http.MethodGet, "/api/env/"+env.ID+"/vulns/images", nil)
+	if code != http.StatusServiceUnavailable || problemCode(t, body) != "environment_offline" {
+		t.Fatalf("GET vulns/images of a pending environment: %d %s, want 503 environment_offline", code, body)
 	}
 }

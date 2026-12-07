@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/schedule"
@@ -80,6 +81,12 @@ func vulnScanUnavailable() error {
 
 // vulnScanFailure logs a failed read or write of the policy and answers it as an internal error.
 func vulnScanFailure(d VulnScanDeps, what string, err error) error {
+	// An environment that cannot be read now (pending, offline, revoked) is the standard not-online answer of the
+	// environment's routes, not a server fault.
+	var down envs.ErrNotOnline
+	if errors.As(err, &down) {
+		return notOnlineProblem(down)
+	}
 	d.log().Error("vulnscan policy request failed", "step", what, "error", err)
 	return huma.Error500InternalServerError("internal error")
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/registry/registrytest"
+	"github.com/ianglennon/tierplan/internal/schedule"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/storetest"
@@ -28,6 +29,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/dbwire/dbwiretest"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -348,5 +350,132 @@ func TestVulnScanBusy(t *testing.T) {
 	}
 	if busy("env-b") {
 		t.Error("another environment's update check makes this one busy")
+	}
+}
+
+// D-19, D-24: an environment whose scanning turns off has its waiting items cancelled and its agents told to remove
+// their scanner, through the change hook, with nothing but the policy write to start it.
+func TestVulnScanOffCancelsAndReconciles(t *testing.T) {
+	rig := newScanRig(t, nil)
+	env := rig.srv.NewEnvironment(t, "Production")
+	rig.setEnvScan(t, env.ID, true)
+
+	c := rig.scanNode(t, env, scanFacts(2))
+	offs := make(chan scanwire.ScanOff, 4)
+	c.AnswerScan(t, nil, func(off scanwire.ScanOff) scanwire.ScanOffResult {
+		offs <- off
+		return scanwire.ScanOffResult{Removed: true}
+	})
+	_ = c.OpenControl(t)
+
+	// The service is not running, so the item stays queued, as one held behind a busy agent does.
+	k := vulnscan.Key{Digest: "sha256:0000000000000000000000000000000000000000000000000000000000000001", Platform: "linux/amd64"}
+	outcomes := make(chan vulnscan.Outcome, 2)
+	rig.vs.service.Submit(vulnscan.Request{
+		Target: vulnscan.Target{Key: &k}, Scope: vulnscan.Scope(env.ID), EnvID: env.ID,
+		Priority: vulnscan.PriorityOnDemand, Mode: vulnscan.ModeScan,
+		Waiter: vulnscan.Waiter{EnvID: env.ID, Notify: func(e vulnscan.Event) {
+			if e.Kind == vulnscan.EventOutcome {
+				outcomes <- e.Outcome
+			}
+		}},
+	})
+	if n := len(rig.vs.service.Live(env.ID)); n != 1 {
+		t.Fatalf("%d items are queued before the policy changes, want 1", n)
+	}
+	select {
+	case off := <-offs:
+		t.Fatalf("an agent was told to remove its scanner while scanning is on: %+v", off)
+	default:
+	}
+
+	rig.setEnvScan(t, env.ID, false)
+
+	if got := testsupport.Await(t, "the queued item's waiter to be told", outcomes); got.State != vulnscan.StateCancelled {
+		t.Errorf("the waiter ended %+v, want cancelled", got)
+	}
+	testsupport.Await(t, "the agent to be told to remove its scanner", offs)
+	if n := len(rig.vs.service.Live(env.ID)); n != 0 {
+		t.Errorf("%d items are still queued after scanning was turned off, want none", n)
+	}
+}
+
+// D-19: turning scanning on starts the environment's first pass within its jitter window instead of at its slot. The
+// environment has a result of its own, so the slot (a half hour away) is the only other way a pass could start.
+func TestVulnScanOnStartsPass(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)
+	clk := newStepClock(t0)
+	rig := newScanRig(t, clk)
+	env := rig.srv.NewEnvironment(t, "Production")
+	ctx := testsupport.Context(t)
+
+	k := vulnscan.Key{Digest: "sha256:0000000000000000000000000000000000000000000000000000000000000002", Platform: "linux/amd64"}
+	if err := rig.vs.store.Save(ctx, vulnscan.SaveInput{
+		Key: k, Scope: vulnscan.Scope(env.ID), Via: vulnscan.ViaScan, ScannedAt: t0.Add(-time.Hour), DBSchema: 2, DBBuiltAt: t0.Add(-2 * time.Hour),
+		Source: vulnscan.Source{EnvID: env.ID, AgentID: "agent-1", NodeID: "node-1", ScannerName: "trivy", ScannerVersion: "0.76.2"},
+		Report: &scanwire.Report{V: scanwire.ReportVersion, Analysable: true, OS: &scanwire.OSInfo{Family: "debian", Name: "12.5"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan string, 4)
+	ended := make(chan []string, 4)
+	rig.vs.periodic.Loc = time.UTC
+	rig.vs.periodic.Started = func(id string) { started <- id }
+	rig.vs.periodic.Ended = func(ids []string) { ended <- ids }
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.vs.periodic.Run(runCtx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testsupport.Await(t, "the scheduler to stop", done)
+	})
+	// The first round has looked at the environment with scanning off and is waiting for its next tick.
+	clk.WaitArmed(t)
+
+	rig.setEnvScan(t, env.ID, true)
+
+	sched, err := schedule.ParseSchedule(vulnscan.DefaultSchedule, vulnscan.MinInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One step over the jitter, and over a tick so that the scheduler looks: a first pass is due, the slot is not.
+	clk.Advance(max(schedule.Jitter(env.ID, sched, t0), vulnscan.DefaultPeriodicTick))
+	if got := testsupport.Await(t, "the first pass to start", started); got != env.ID {
+		t.Fatalf("a pass started for %q, want %q", got, env.ID)
+	}
+	if got := testsupport.Await(t, "the first pass to end", ended); !slices.Equal(got, []string{env.ID}) {
+		t.Fatalf("the pass ended for %v, want [%s]", got, env.ID)
+	}
+	if !clk.Now().Before(t0.Add(30 * time.Minute)) {
+		t.Fatalf("the pass ran at %v, not before the slot at 03:30", clk.Now())
+	}
+}
+
+// D-13, D-10: the caps of the instance defaults reach the queue on the next change, and are in force from boot.
+func TestVulnScanCapsFollowDefaults(t *testing.T) {
+	rig := newScanRig(t, nil)
+	ctx := testsupport.Context(t)
+
+	if got, want := rig.vs.service.Caps(), (vulnscan.Caps{Env: 2, Global: 4, RematchGlobal: 2}); got != want {
+		t.Fatalf("the caps at boot are %+v, want the seeded defaults %+v", got, want)
+	}
+	d, version, err := rig.policy.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.EnvCap, d.RematchConcurrency = 1, 1
+	if _, err := rig.policy.SetDefaults(ctx, rig.st.Q, d, version, "tester", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.vs.service.Caps(); got.Env != 2 {
+		t.Fatalf("the caps moved to %+v before the change hook ran", got)
+	}
+	rig.vs.changed(ctx)
+	if got, want := rig.vs.service.Caps(), (vulnscan.Caps{Env: 1, Global: 4, RematchGlobal: 1}); got != want {
+		t.Fatalf("the caps after the change are %+v, want %+v", got, want)
 	}
 }

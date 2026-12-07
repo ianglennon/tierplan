@@ -225,6 +225,9 @@ func (s *Service) SetCaps(c Caps) {
 	s.kickNow()
 }
 
+// Caps are the caps the queue runs under now, as SetCaps last set them. The wiring's tests read them.
+func (s *Service) Caps() Caps { return s.queue.Caps() }
+
 // Run dispatches until ctx ends: on a kick, and at every tick of the clock, it plans the waiting items. It
 // waits for the scans it started before it returns; they end with ctx.
 func (s *Service) Run(ctx context.Context) {

@@ -112,7 +112,7 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 	service := vulnscan.NewService(vulnscan.ServiceConfig{
 		Store: st, Policy: in.Policy, Holders: in.Holders, Hub: in.Hub, Ingest: ingest, Mirror: in.Mirror, Clock: in.Clock, Log: in.Log,
 	})
-	return &vulnScan{
+	v := &vulnScan{
 		store:   st,
 		service: service,
 		onDemand: &vulnscan.OnDemand{
@@ -128,6 +128,13 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 		gc:      vulnscan.GCDeps{Store: st, Clock: in.Clock, Log: in.Log},
 		hub:     in.Hub, jobs: in.Jobs, policy: in.Policy, log: log,
 	}
+	// The cache tells the service of every policy change, and the caps of the defaults are in force from the start;
+	// both are in place before any loop runs.
+	if in.Policy != nil {
+		in.Policy.OnChange = v.onChange
+		v.applyCaps()
+	}
+	return v
 }
 
 // vulnScanWiring are the other parts of the server the scan service is hooked into.
@@ -183,13 +190,38 @@ func (v *vulnScan) start(bg context.Context, goFn func(func())) {
 	goFn(func() { vulnscan.RunGC(bg, v.gc) })
 }
 
-// changed is the hook the API runs after a committed policy write: it reloads the policy cache, which in turn tells
-// onChange of each environment whose policy changed (D-19, D-24). A failed reload keeps the policy as it was and is
-// logged.
+// changed is the hook the API runs after a committed policy write: it reloads the policy cache, which tells onChange of
+// each environment whose policy changed, and then applies the queue caps of the defaults (D-19, D-24). A failed reload
+// keeps the policy as it was and is logged.
 func (v *vulnScan) changed(ctx context.Context) {
 	if err := v.policy.Load(ctx); err != nil {
 		v.log.Warn("vulnscan: reload the scan policy after a change", "err", err)
+		return
 	}
+	v.applyCaps()
+}
+
+// onChange follows one environment whose effective scan policy changed (D-19, D-24). The cache calls it after each Load,
+// outside its lock, so nothing here reads the database or waits on an agent. An environment whose scanning turned off has
+// its waiting items cancelled, a scan that is running finishes and is stored (D-20), and its agents are told to remove
+// their scanner; one whose scanning turned on has its agents offered the DB and gets a first pass within the jitter window
+// instead of waiting for its slot.
+func (v *vulnScan) onChange(c vulnscan.Change) {
+	switch {
+	case c.Before.Enabled && !c.After.Enabled:
+		v.service.CancelEnv(c.EnvID)
+		v.hub.ReconcileScanEnv(c.EnvID)
+	case !c.Before.Enabled && c.After.Enabled:
+		v.hub.ReconcileScanEnv(c.EnvID)
+		v.periodic.Enabled(c.EnvID)
+	}
+}
+
+// applyCaps hands the queue the caps of the instance defaults (D-13, D-10): how many scans run at once in one environment
+// and everywhere, and how many re-matches run at once.
+func (v *vulnScan) applyCaps() {
+	d := v.policy.Defaults()
+	v.service.SetCaps(vulnscan.Caps{Env: d.EnvCap, Global: d.GlobalCap, RematchGlobal: d.RematchConcurrency})
 }
 
 // apiDeps completes the dependencies of the scan routes with the read model, the starter and the jobs hub.
