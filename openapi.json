@@ -30313,8 +30313,9 @@
         "additionalProperties": false,
         "properties": {
           "budgetSeconds": {
-            "description": "How many seconds one scan may take. It only lowers the agent's own ceiling; 0 means no lowering",
+            "description": "How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering",
             "format": "int64",
+            "maximum": 86400,
             "minimum": 0,
             "type": "integer"
           },
@@ -30404,8 +30405,9 @@
         "additionalProperties": false,
         "properties": {
           "budgetSeconds": {
-            "description": "How many seconds one scan may take; 0 means no lowering",
+            "description": "How many seconds one scan may take, 0 to 86400; 0 means no lowering",
             "format": "int64",
+            "maximum": 86400,
             "minimum": 0,
             "type": "integer"
           },
@@ -30567,8 +30569,9 @@
         "additionalProperties": false,
         "properties": {
           "budgetSeconds": {
-            "description": "How many seconds one scan may take. Needs vulns.schedule on the environment. Null follows the instance default",
+            "description": "How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default",
             "format": "int64",
+            "maximum": 86400,
             "minimum": 0,
             "type": [
               "integer",

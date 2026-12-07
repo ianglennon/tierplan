@@ -19111,7 +19111,7 @@ export interface components {
         VulnScanDefaultsBody: {
             /**
              * Format: int64
-             * @description How many seconds one scan may take. It only lowers the agent's own ceiling; 0 means no lowering
+             * @description How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering
              */
             budgetSeconds: number;
             /** @description Whether scheduled scanning is on for an environment that does not set this itself. A person can still scan one image by hand */
@@ -19162,7 +19162,7 @@ export interface components {
         VulnScanEffective: {
             /**
              * Format: int64
-             * @description How many seconds one scan may take; 0 means no lowering
+             * @description How many seconds one scan may take, 0 to 86400; 0 means no lowering
              */
             budgetSeconds: number;
             /** @description Whether scheduled scanning is on for the environment. A person can still scan one image by hand */
@@ -19237,7 +19237,7 @@ export interface components {
         VulnScanEnvPolicyRequest: {
             /**
              * Format: int64
-             * @description How many seconds one scan may take. Needs vulns.schedule on the environment. Null follows the instance default
+             * @description How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default
              */
             budgetSeconds?: number | null;
             /** @description Whether scheduled scanning is on. Needs vulns.toggle on the environment. Null follows the instance default */

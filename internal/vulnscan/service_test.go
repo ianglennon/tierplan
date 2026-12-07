@@ -5,6 +5,7 @@ package vulnscan
 
 import (
 	"context"
+	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -330,6 +331,40 @@ func TestServiceHardDeadline(t *testing.T) {
 	res, ok, err := r.store.ResultFor(testsupport.Context(t), k, ScopeShared)
 	if err != nil || !ok || res.Attempts != 2 || res.LastError != CodeAgentGone {
 		t.Errorf("header = %+v, %v, %v; want agent_gone with 2 attempts", res, ok, err)
+	}
+}
+
+// TestServiceHugeStoredBudgetKeepsTheDeadline is AP-03: a budget stored past the bound (a row written before the bound
+// existed, or by hand) must not overflow time.Duration and fire the hard deadline at once.
+func TestServiceHugeStoredBudgetKeepsTheDeadline(t *testing.T) {
+	k := storeKey(1)
+	r := twoAgents(t, k)
+	r.hub.holdAgent("agent-a")
+	r.hub.holdAgent("agent-b")
+	r.setPolicy("env-a", Overrides{BudgetSeconds: ptr(int64(300))})
+	if _, err := r.store.St.Write.ExecContext(testsupport.Context(t), `UPDATE vuln_scan_env_policy SET budget_seconds = ? WHERE env_id = 'env-a'`, int64(math.MaxInt64)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cache.Load(testsupport.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+
+	first := testsupport.Await(t, "the scan to start", r.hub.started)
+	if got := r.hub.requests()[0].Call.Request.BudgetSeconds; got != MaxBudgetSeconds {
+		t.Errorf("the request carries a budget of %d s, want it clamped to %d", got, MaxBudgetSeconds)
+	}
+	// The deadline is the clamped budget and two minutes: the first scan is retried on the other holder only then.
+	r.clk.Advance(MaxBudgetSeconds*time.Second + deadlineSlack)
+	second := testsupport.Await(t, "the retry to start on another holder", r.hub.started)
+	if first.Agent != "agent-a" || second.Agent != "agent-b" {
+		t.Fatalf("scans started on %q then %q, want agent-a then agent-b", first.Agent, second.Agent)
+	}
+	r.clk.Advance(MaxBudgetSeconds*time.Second + deadlineSlack)
+	if out, _ := awaitOutcome(t, ev); out.State != StateFailed || out.Code != CodeAgentGone {
+		t.Fatalf("outcome = %+v, want failed agent_gone after two deadlines", out)
 	}
 }
 

@@ -223,6 +223,8 @@ func TestVulnScanDefaults(t *testing.T) {
 			"globalCap 0":           {"globalCap": 0},
 			"rematch concurrency 9": {"rematchConcurrency": 9},
 			"negative memory":       {"memoryBytes": -1},
+			"budget past a day":     {"budgetSeconds": 86401},
+			"budget overflowing":    {"budgetSeconds": int64(9223372036854775807)},
 			"ten minute schedule":   {"schedule": "*/10 * * * *", "schedulePreset": "custom"},
 			"not a schedule":        {"schedule": "whenever", "schedulePreset": "custom"},
 		} {
@@ -628,6 +630,8 @@ func TestVulnScanEnvPolicyValidation(t *testing.T) {
 		"not a schedule":            `{"version":0,"schedule":"whenever"}`,
 		"a preset with no schedule": `{"version":0,"schedulePreset":"daily"}`,
 		"a negative limit":          `{"version":0,"memoryBytes":-1}`,
+		"a budget past a day":       `{"version":0,"budgetSeconds":86401}`,
+		"a budget that overflows":   `{"version":0,"budgetSeconds":9223372036854775807}`,
 	} {
 		if code, _ := f.put(t, "envadmin", body); code != http.StatusUnprocessableEntity {
 			t.Errorf("%s: %d, want 422", name, code)

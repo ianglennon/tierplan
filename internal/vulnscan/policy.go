@@ -148,6 +148,11 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidPolicy, fmt.Sprintf(format, args...))
 }
 
+// MaxBudgetSeconds is the longest time budget a policy may set: 24 hours. The budget only lowers the agent's own
+// ceiling (D-17), so a day is far past any scan, and a bound keeps the budget in seconds from overflowing a
+// time.Duration (about 9.2e9 s) when the service turns it into a deadline.
+const MaxBudgetSeconds = 24 * 60 * 60
+
 func validLimits(l Limits) error {
 	for _, f := range []struct {
 		name string
@@ -157,12 +162,15 @@ func validLimits(l Limits) error {
 			return invalid("the %s must not be negative", f.name)
 		}
 	}
+	if l.BudgetSeconds > MaxBudgetSeconds {
+		return invalid("the time budget must not be more than %d seconds (24 hours)", MaxBudgetSeconds)
+	}
 	return nil
 }
 
 // Validate checks the values an environment would save: the schedule through schedule.ParseSchedule with
 // the one hour floor (ErrInvalidSchedule, ErrTooFrequent), a preset that names a schedule, and limits that
-// are not negative. A nil field is not checked: it follows the default.
+// are not negative, with a time budget of at most MaxBudgetSeconds. A nil field is not checked: it follows the default.
 func Validate(o Overrides) error {
 	if o.Schedule != nil {
 		if _, err := schedule.ParseSchedule(*o.Schedule, MinInterval); err != nil {

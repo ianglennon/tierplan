@@ -764,6 +764,13 @@ func (s *Service) recordFailure(ctx context.Context, it *Item, a Assignment, h H
 	}
 }
 
+// clampBudget keeps a time budget in seconds within 0 to MaxBudgetSeconds. A stored policy is validated on save, but
+// the conversion to a time.Duration must not rely on that: a value past about 9.2e9 s would wrap negative, and the
+// hard deadline would fire at once for every scan (D-14).
+func clampBudget(seconds int64) int64 {
+	return min(max(seconds, 0), MaxBudgetSeconds)
+}
+
 // execute sends the item to its agent and ingests what comes back.
 func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	it, a := step.Item, step.Assignment
@@ -796,7 +803,7 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	}
 	scannerVersion = view.Facts.ScannerVersion
 
-	req := scanwire.ScanRequest{JobID: s.NewJobID(), BudgetSeconds: int(pol.Limits.BudgetSeconds)}
+	req := scanwire.ScanRequest{JobID: s.NewJobID(), BudgetSeconds: int(clampBudget(pol.Limits.BudgetSeconds))}
 	if l := pol.Limits; l.MemoryBytes != 0 || l.NanoCPUs != 0 || l.MaxImageBytes != 0 {
 		req.Limits = &scanwire.Limits{MemoryBytes: l.MemoryBytes, NanoCPUs: l.NanoCPUs, MaxImageBytes: l.MaxImageBytes}
 	}
@@ -839,7 +846,7 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 
 	// The hard deadline is on the injected clock: the budget and two minutes, and no longer (D-14, T-32-26).
 	// The timer is armed before the request is sent, so a test that sees the request knows it is armed.
-	budget := time.Duration(call.Request.BudgetSeconds) * time.Second
+	budget := time.Duration(clampBudget(int64(call.Request.BudgetSeconds))) * time.Second
 	if budget <= 0 {
 		budget = scanwire.DefaultBudgetSeconds * time.Second
 	}

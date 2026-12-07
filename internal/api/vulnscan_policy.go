@@ -38,7 +38,7 @@ type VulnScanDefaultsBody struct {
 	MemoryBytes        int64  `json:"memoryBytes" minimum:"0" doc:"The most memory a scan may use, in bytes. It only lowers the agent's own ceiling; 0 means no lowering"`
 	NanoCPUs           int64  `json:"nanoCpus" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU. It only lowers the agent's own ceiling; 0 means no lowering"`
 	MaxImageBytes      int64  `json:"maxImageBytes" minimum:"0" doc:"The largest image a scan accepts, in bytes. It only lowers the agent's own ceiling; 0 means no lowering"`
-	BudgetSeconds      int64  `json:"budgetSeconds" minimum:"0" doc:"How many seconds one scan may take. It only lowers the agent's own ceiling; 0 means no lowering"`
+	BudgetSeconds      int64  `json:"budgetSeconds" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering"`
 	EnvCap             int    `json:"envCap" minimum:"1" maximum:"16" doc:"How many scans run at once in one environment, 1 to 16"`
 	GlobalCap          int    `json:"globalCap" minimum:"1" maximum:"16" doc:"How many scans run at once in all environments together, 1 to 16"`
 	RematchConcurrency int    `json:"rematchConcurrency" minimum:"1" maximum:"8" doc:"How many re-matches against a newer vulnerability DB run at once, 1 to 8"`
@@ -243,7 +243,7 @@ type VulnScanEffective struct {
 	MemoryBytes    int64  `json:"memoryBytes" minimum:"0" doc:"The most memory a scan may use, in bytes; 0 means no lowering of the agent's ceiling"`
 	NanoCPUs       int64  `json:"nanoCpus" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU; 0 means no lowering"`
 	MaxImageBytes  int64  `json:"maxImageBytes" minimum:"0" doc:"The largest image a scan accepts, in bytes; 0 means no lowering"`
-	BudgetSeconds  int64  `json:"budgetSeconds" minimum:"0" doc:"How many seconds one scan may take; 0 means no lowering"`
+	BudgetSeconds  int64  `json:"budgetSeconds" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400; 0 means no lowering"`
 }
 
 // VulnScanEnvPolicyBody is the scan policy of an environment: the overrides it sets itself (null follows the instance
@@ -278,7 +278,7 @@ type VulnScanEnvPolicyRequest struct {
 	MemoryBytes    *int64  `json:"memoryBytes,omitempty" nullable:"true" minimum:"0" doc:"The most memory a scan may use, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
 	NanoCPUs       *int64  `json:"nanoCpus,omitempty" nullable:"true" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU. Needs vulns.schedule on the environment. Null follows the instance default"`
 	MaxImageBytes  *int64  `json:"maxImageBytes,omitempty" nullable:"true" minimum:"0" doc:"The largest image a scan accepts, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
-	BudgetSeconds  *int64  `json:"budgetSeconds,omitempty" nullable:"true" minimum:"0" doc:"How many seconds one scan may take. Needs vulns.schedule on the environment. Null follows the instance default"`
+	BudgetSeconds  *int64  `json:"budgetSeconds,omitempty" nullable:"true" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default"`
 	Version        int64   `json:"version" minimum:"0" doc:"The version read with the policy; a save against another version is 409 settings_changed"`
 }
 

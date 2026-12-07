@@ -5,6 +5,7 @@ package vulnscan
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -115,6 +116,8 @@ func TestPolicyValidate(t *testing.T) {
 		{"unknown preset", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("0 4 * * *"), Preset: ptr("fortnightly")})},
 		{"negative memory", ErrInvalidPolicy, Validate(Overrides{MemoryBytes: ptr(int64(-1))})},
 		{"negative budget", ErrInvalidPolicy, Validate(Overrides{BudgetSeconds: ptr(int64(-1))})},
+		{"budget past a day", ErrInvalidPolicy, Validate(Overrides{BudgetSeconds: ptr(int64(MaxBudgetSeconds + 1))})},
+		{"budget that overflows a duration", ErrInvalidPolicy, Validate(Overrides{BudgetSeconds: ptr(int64(math.MaxInt64))})},
 	}
 	for _, tc := range bad {
 		if !errors.Is(tc.got, tc.err) {
@@ -126,6 +129,9 @@ func TestPolicyValidate(t *testing.T) {
 	}
 	if err := Validate(Overrides{}); err != nil {
 		t.Errorf("empty overrides: %v", err)
+	}
+	if err := Validate(Overrides{BudgetSeconds: ptr(int64(MaxBudgetSeconds))}); err != nil {
+		t.Errorf("a budget of exactly a day: %v", err)
 	}
 
 	mut := func(f func(d *Defaults)) error {
