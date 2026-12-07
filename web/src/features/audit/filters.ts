@@ -258,6 +258,12 @@ export const KNOWN_ACTIONS: readonly string[] = [
   // The vulnerability DB (Phase 31). Instance-level: "vulndb." is not an environment-scoped prefix.
   "vulndb.settings_updated",
   "vulndb.refresh_requested",
+  // The scan service (Phase 32). "vuln." is environment-scoped; vuln.scan_defaults_changed is the instance-level one.
+  "vuln.scan_policy_changed",
+  "vuln.scan_defaults_changed",
+  "vuln.scan_started",
+  "vuln.report_refused",
+  "vuln.result_source_revoked",
 ];
 
 // The actions that can carry an environment, which is all an env Admin's scoped
@@ -291,9 +297,14 @@ const ENV_SCOPED_PREFIXES = [
   "swarm.",
   "updates.",
   "ingress.",
+  "vuln.",
 ];
-// The janitor's and the update checks' defaults are the changes that belong to the instance, not to an environment.
-const INSTANCE_LEVEL_ACTIONS = ["janitor.defaults_changed", "updates.defaults_changed"];
+// The janitor's, the update checks' and the scan service's defaults are the changes that belong to the instance, not to an environment.
+const INSTANCE_LEVEL_ACTIONS = [
+  "janitor.defaults_changed",
+  "updates.defaults_changed",
+  "vuln.scan_defaults_changed",
+];
 export const ENV_SCOPED_ACTIONS: readonly string[] = KNOWN_ACTIONS.filter(
   (key) =>
     key === "permission.denied" ||

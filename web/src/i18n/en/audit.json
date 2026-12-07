@@ -442,6 +442,13 @@
       "vulndb": {
         "settings_updated": "Vulnerability DB settings changed",
         "refresh_requested": "Vulnerability DB refresh requested"
+      },
+      "vuln": {
+        "scan_policy_changed": "Scan settings of the environment changed",
+        "scan_defaults_changed": "Default scan settings changed",
+        "scan_started": "Vulnerability scan started",
+        "report_refused": "Scan report refused",
+        "result_source_revoked": "Scan results of a revoked agent marked"
       }
     },
     "coalesced": {
