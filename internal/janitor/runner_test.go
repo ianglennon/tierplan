@@ -1595,8 +1595,8 @@ func TestInFlightAtRemoval(t *testing.T) {
 	if g := itemOutcomes(items); !slices.Equal(g, want) {
 		t.Fatalf("items = %v, want %v", g, want)
 	}
-	if got.State != StatePartial || got.Counts.RemovedImages != 1 {
-		t.Errorf("run = %+v, want partial with the one other image removed", got)
+	if got.State != StateCompleted || got.Counts.RemovedImages != 1 || got.Counts.Kept != 1 {
+		t.Errorf("run = %+v, want completed with the one other image removed and the exporting one kept", got)
 	}
 	var msg string
 	for _, it := range jobOf(t, hub, "env-1").Items {
