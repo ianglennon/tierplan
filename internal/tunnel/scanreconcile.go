@@ -74,6 +74,56 @@ func (h *Hub) reconcileScan(s *Session) {
 	}()
 }
 
+// ReconcileScanEnv applies the current scan setting of environment envID to every
+// live session of it at once, where a hello applies it to one agent (D-24, D-03a):
+// when it is off, each agent that holds a scanner container or volume is sent a
+// ScanOff, on its own goroutine within the session's MaxScanOffStreams; when it is
+// on, each agent is offered the mirror's DB under the eligibility of a hello. An
+// unset setting, or a hub with no source, does nothing. It returns before any
+// transfer or ScanOff completes. Caller: the policy change hook, plan 32-22, when
+// the scan setting of an environment changes.
+func (h *Hub) ReconcileScanEnv(envID string) {
+	if h.scanSetting == nil {
+		return
+	}
+	setting := h.scanSetting.ScanSetting(envID)
+	if setting == ScanSettingUnset {
+		return
+	}
+	for _, s := range h.Sessions() {
+		if s.EnvID != envID {
+			continue
+		}
+		switch setting {
+		case ScanSettingOff:
+			h.reconcileScan(s)
+		case ScanSettingOn:
+			h.offerDB(s)
+		}
+	}
+}
+
+// ScanView is what the hub knows of the scanning of one live agent: the scan facts
+// from its handshake, already cleaned, and its vulnerability DB view.
+type ScanView struct {
+	// Facts is a copy of the agent's scan facts.
+	Facts wire.ScanFacts
+	// DB is the agent's DB build and schema, and the state of the transfer to it.
+	DB AgentDB
+}
+
+// ScanView returns the scan facts and the DB view of the live session of agentID,
+// and false when it has no live session or reported no scan facts (an agent too old
+// to scan). Caller: the scan service (plan 32-14), to place a job on an agent that
+// can take it.
+func (h *Hub) ScanView(agentID string) (ScanView, bool) {
+	s := h.Session(agentID)
+	if s == nil || s.isGone() || s.Facts.Scan == nil {
+		return ScanView{}, false
+	}
+	return ScanView{Facts: *s.Facts.Scan, DB: s.agentDB()}, true
+}
+
 // cleanScanFacts makes the scan facts of a handshake safe to keep, as
 // wire.ScanFacts documents: every string is stripped of control and format
 // characters and cut to wire.MaxScanFactText at a character boundary; a DB value
