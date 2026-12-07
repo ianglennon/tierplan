@@ -5,6 +5,8 @@ package scanwire
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -212,6 +214,52 @@ func fixedTrailer() Trailer {
 
 func fixedStart() Start { return Start{V: 1, OOMKill: 3} }
 
+// fixedInventoryBytes returns n fixed bytes that start with the gzip magic and
+// then follow a fixed pattern: no clock, no random. They stand in for a gzip
+// inventory, since the wire only carries the bytes and never reads them.
+func fixedInventoryBytes(n int) []byte {
+	b := make([]byte, n)
+	copy(b, []byte{0x1f, 0x8b, 0x08, 0x00})
+	for i := 4; i < n; i++ {
+		b[i] = byte(i*31 + 7)
+	}
+	return b
+}
+
+func fixedSHA256(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// fixedRequestRematch is a rematch: no image reference, the key the report must
+// carry, its platform and the size of the inventory that follows.
+func fixedRequestRematch() ScanRequest {
+	return ScanRequest{
+		T: TypeScanRequest, V: ProtoVersion, JobID: "job-1", Image: "",
+		Platform: "linux/arm64", Mode: ModeRematch,
+		ConfigDigest:  "sha256:" + strings.Repeat("c", 64),
+		InventorySize: MaxInventoryChunkToAgent + 121,
+	}
+}
+
+func fixedResultReportInventory() ScanResult {
+	r := fixedResultReport()
+	r.InventorySize = 1200
+	return r
+}
+
+func fixedInventoryChunk() ScanInventoryChunk {
+	return ScanInventoryChunk{T: TypeScanInventoryChunk, JobID: "job-1", Seq: 0, Data: fixedInventoryBytes(16)}
+}
+
+func fixedInventoryEnd() ScanInventoryEnd {
+	return ScanInventoryEnd{T: TypeScanInventoryEnd, JobID: "job-1", Size: 1200, SHA256: strings.Repeat("ab", 32)}
+}
+
+func fixedInventoryHeader() InventoryHeader {
+	return InventoryHeader{V: InventoryHeaderVersion, Size: 1200, SHA256: strings.Repeat("ab", 32)}
+}
+
 // goldenCase is one frame with its golden name and a way to decode into its type.
 type goldenCase struct {
 	name  string
@@ -236,6 +284,11 @@ func goldenCases() []goldenCase {
 		{"scan_off_result_insecure", fixedOffResultInsecure(), func() any { return new(ScanOffResult) }},
 		{"trailer", fixedTrailer(), func() any { return new(Trailer) }},
 		{"start", fixedStart(), func() any { return new(Start) }},
+		{"scan_request_rematch", fixedRequestRematch(), func() any { return new(ScanRequest) }},
+		{"scan_result_report_inventory", fixedResultReportInventory(), func() any { return new(ScanResult) }},
+		{"scan_inventory_chunk", fixedInventoryChunk(), func() any { return new(ScanInventoryChunk) }},
+		{"scan_inventory_end", fixedInventoryEnd(), func() any { return new(ScanInventoryEnd) }},
+		{"inventory_header", fixedInventoryHeader(), func() any { return new(InventoryHeader) }},
 	}
 }
 
