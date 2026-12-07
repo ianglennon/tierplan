@@ -124,7 +124,7 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 			Envs: func(ctx context.Context) ([]string, error) { return environmentIDs(ctx, in.Store, true) },
 		},
 		rematch: &vulnscan.Rematch{Service: service, Store: st, Policy: in.Policy, Clock: in.Clock, Log: in.Log},
-		revoker: &vulnscan.Revoker{Store: st, Service: service, Policy: in.Policy, Audit: sink, Log: in.Log},
+		revoker: &vulnscan.Revoker{Store: st, Service: service, Policy: in.Policy, Audit: sink, Clock: in.Clock, Log: in.Log},
 		gc:      vulnscan.GCDeps{Store: st, Clock: in.Clock, Log: in.Log},
 		hub:     in.Hub, jobs: in.Jobs, policy: in.Policy, log: log,
 	}
@@ -181,12 +181,15 @@ func chainPromote(hooks ...func(schema int)) func(schema int) {
 	}
 }
 
-// start runs the scan service, the periodic scheduler, the re-match loop and the result sweep on go until bg ends
+// start runs the scan service, the periodic scheduler, the re-match loop, the revoke reconcile and the result sweep on go until bg ends
 // (D-14, D-25). Each ends when bg does, so the server's shutdown waits for all of them.
 func (v *vulnScan) start(bg context.Context, goFn func(func())) {
 	goFn(func() { v.service.Run(bg) })
 	goFn(func() { v.periodic.Run(bg) })
 	goFn(func() { v.rematch.Run(bg) })
+	// The results of agents revoked while the server was down, or whose marking failed, are marked at start and then
+	// at intervals (D-03).
+	goFn(func() { v.revoker.Run(bg) })
 	goFn(func() { vulnscan.RunGC(bg, v.gc) })
 }
 

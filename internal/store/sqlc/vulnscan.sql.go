@@ -613,6 +613,53 @@ func (q *Queries) ListVulnScanEnvPolicies(ctx context.Context) ([]VulnScanEnvPol
 	return items, nil
 }
 
+const markVulnResultsOfRevokedAgents = `-- name: MarkVulnResultsOfRevokedAgents :many
+UPDATE vuln_results SET source_revoked = 1
+WHERE source_revoked = 0 AND source_agent_id <> ''
+  AND source_agent_id IN (SELECT id FROM agents WHERE status = 'revoked')
+RETURNING digest, platform, scope, source_agent_id, source_env_id
+`
+
+type MarkVulnResultsOfRevokedAgentsRow struct {
+	Digest        string
+	Platform      string
+	Scope         string
+	SourceAgentID string
+	SourceEnvID   string
+}
+
+// The backstop of the revoke hook (D-03): marks every result whose source agent is revoked and is not marked yet,
+// and names it, so a revoke whose marking failed or was cut short by a restart is made good later. A result that
+// is marked already is not returned, so running it again queues and audits nothing twice.
+func (q *Queries) MarkVulnResultsOfRevokedAgents(ctx context.Context) ([]MarkVulnResultsOfRevokedAgentsRow, error) {
+	rows, err := q.db.QueryContext(ctx, markVulnResultsOfRevokedAgents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MarkVulnResultsOfRevokedAgentsRow
+	for rows.Next() {
+		var i MarkVulnResultsOfRevokedAgentsRow
+		if err := rows.Scan(
+			&i.Digest,
+			&i.Platform,
+			&i.Scope,
+			&i.SourceAgentID,
+			&i.SourceEnvID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markVulnResultsSourceRevoked = `-- name: MarkVulnResultsSourceRevoked :many
 UPDATE vuln_results SET source_revoked = 1
 WHERE source_agent_id = ? AND source_agent_id <> ''

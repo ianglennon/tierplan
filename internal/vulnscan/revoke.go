@@ -11,10 +11,14 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/stackops"
 )
 
 // revokeTimeout bounds the background work one revoke starts (T-32-34).
 const revokeTimeout = 2 * time.Minute
+
+// DefaultReconcileEvery is how often Run looks for results of revoked agents that the revoke hook did not mark.
+const DefaultReconcileEvery = 15 * time.Minute
 
 // Revoker is what follows the revoke of an agent (D-03, SCAN-04). A result is only as trustworthy as the agent that
 // produced it, so every result a revoked or retired agent produced is marked source_revoked, audited once per agent,
@@ -36,6 +40,13 @@ type Revoker struct {
 	// Done, when set, is called when the background work of one OnRevoked has ended, whatever its outcome. It is the
 	// seam a test waits on instead of sleeping.
 	Done func()
+	// Clock is the time Run's timer runs on. Nil means the wall clock.
+	Clock stackops.Clock
+	// Every is the period of Run's reconcile. Zero means DefaultReconcileEvery.
+	Every time.Duration
+	// Reconciled, when set, is called after each reconcile of Run with the number of results it marked. It is the
+	// seam a test waits on instead of sleeping.
+	Reconciled func(marked int)
 }
 
 func (r *Revoker) log() *slog.Logger {
@@ -58,6 +69,10 @@ func (r *Revoker) OnRevoked(envID string, agentIDs []string) {
 		}
 		return
 	}
+	if r.Service != nil {
+		// Told before the marking starts, so a scan of these agents that is still running is not stored unmarked.
+		r.Service.NoteRevoked(ids...)
+	}
 	go func() {
 		if r.Done != nil {
 			defer r.Done()
@@ -79,25 +94,97 @@ func cleanAgents(agentIDs []string) []string {
 	return out
 }
 
+// Run reconciles the results of revoked agents at once and then every r.Every until ctx ends. The revoke hook marks a
+// revoked agent's results once, in the background: a failure (a busy writer) or a restart inside that window would
+// otherwise leave them unmarked for good, so the agents table, which is where a revoke is committed, is read again
+// here and the results it names are marked, audited and queued as the hook would have (D-03).
+func (r *Revoker) Run(ctx context.Context) {
+	every := r.Every
+	if every <= 0 {
+		every = DefaultReconcileEvery
+	}
+	clock := r.Clock
+	if clock == nil {
+		clock = stackops.RealClock()
+	}
+	for {
+		n := r.Reconcile(ctx)
+		if r.Reconciled != nil {
+			r.Reconciled(n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-clock.After(every):
+		}
+	}
+}
+
+// Reconcile marks the results of agents the agents table says are revoked and that are not marked yet, audits one
+// row for each such agent and queues each marked key for a full scan, as OnRevoked does. It returns how many
+// results it marked. A result that is marked already is left alone, so a run after OnRevoked finds nothing to do.
+func (r *Revoker) Reconcile(ctx context.Context) int {
+	marks, err := r.Store.MarkRevokedAgentResults(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.log().Error("the results of revoked agents could not be reconciled", "error", err)
+		}
+		return 0
+	}
+	var agents []string
+	byAgent := map[string][]ResultRef{}
+	envOf := map[string]string{}
+	for _, m := range marks {
+		if _, seen := byAgent[m.AgentID]; !seen {
+			agents = append(agents, m.AgentID)
+			envOf[m.AgentID] = m.EnvID
+		}
+		byAgent[m.AgentID] = append(byAgent[m.AgentID], m.Ref)
+	}
+	var reqs [][]Request
+	for _, id := range agents {
+		reqs = append(reqs, r.requests(byAgent[id]))
+	}
+	for i, id := range agents {
+		r.record(ctx, envOf[id], id, len(byAgent[id]), len(reqs[i]))
+	}
+	if r.Service != nil {
+		for _, per := range reqs {
+			for _, req := range per {
+				r.Service.Submit(req)
+			}
+		}
+	}
+	return len(marks)
+}
+
+// requests are the forced full scans that replace the marked results, one for each environment that may read each.
+func (r *Revoker) requests(refs []ResultRef) []Request {
+	var out []Request
+	for _, ref := range refs {
+		for _, env := range r.readers(ref) {
+			k := ref.Key
+			out = append(out, Request{
+				Target: Target{Key: &k}, Scope: ref.Scope, EnvID: env, Priority: PriorityOnDemand, Mode: ModeScan,
+				Force:  true,
+				Waiter: Waiter{EnvID: env},
+			})
+		}
+	}
+	return out
+}
+
 func (r *Revoker) revoked(ctx context.Context, envID string, ids []string) {
 	byAgent, err := r.Store.MarkSourceRevokedByAgent(ctx, ids)
 	if err != nil {
-		r.log().Error("the results of a revoked agent could not be marked", "env", envID, "agents", ids, "error", err)
+		// Run's next reconcile marks them: the agents table already says the agent is revoked.
+		r.log().Error("the results of a revoked agent could not be marked; the next reconcile will", "env", envID, "agents", ids, "error", err)
 		return
 	}
 	// Every request is worked out before the first row is written, so a row says how many scans follow it.
 	reqs := make([][]Request, len(ids))
 	for i, refs := range byAgent {
-		for _, ref := range refs {
-			for _, env := range r.readers(ref) {
-				k := ref.Key
-				reqs[i] = append(reqs[i], Request{
-					Target: Target{Key: &k}, Scope: ref.Scope, EnvID: env, Priority: PriorityOnDemand, Mode: ModeScan,
-					Force:  true,
-					Waiter: Waiter{EnvID: env},
-				})
-			}
-		}
+		reqs[i] = r.requests(refs)
 	}
 	for i, id := range ids {
 		r.record(ctx, envID, id, len(byAgent[i]), len(reqs[i]))

@@ -1098,3 +1098,100 @@ func TestServiceWrongAliasHeals(t *testing.T) {
 		t.Errorf("alias = %v, %v, %v; want it to name %v", k, ok, err, right)
 	}
 }
+
+// TestServiceRevokedWhileScanning: a scan that was on an agent when it was revoked is not stored as that agent's
+// result: it is retried on another holder (review WR-07).
+func TestServiceRevokedWhileScanning(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	r.addClassic("env-a", "agent-a", k)
+	r.addClassic("env-a", "agent-b", k)
+	// Whichever agent is picked first is revoked while its scan runs.
+	var first atomic.Pointer[string]
+	r.hub.onCall = func(c hubCall) {
+		if first.CompareAndSwap(nil, &c.Agent) {
+			r.svc.NoteRevoked(c.Agent)
+		}
+	}
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+	if out, _ := awaitOutcome(t, ev); out.State != StateScanned || !out.Stored {
+		t.Fatalf("outcome = %+v, want a stored scan from the other agent", out)
+	}
+	revoked := *first.Load()
+	res, _, err := r.store.ResultFor(testsupport.Context(t), k, ScopeShared)
+	if err != nil || res.SourceRevoked || res.Source.AgentID == revoked || res.Source.AgentID == "" {
+		t.Errorf("result = revoked %v source %q, %v; want it stored from the agent that was not revoked (not %q)", res.SourceRevoked, res.Source.AgentID, err, revoked)
+	}
+	if n := len(r.hub.requests()); n != 2 {
+		t.Errorf("the hub saw %d scans, want 2", n)
+	}
+}
+
+// TestServiceRevokedWhileIngesting: an agent revoked after the check but before its result is stored (so the revoke's
+// marking may already have run) has its result marked, and the key is scanned again on another holder (review WR-07).
+func TestServiceRevokedWhileIngesting(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	r.addClassic("env-a", "agent-a", k)
+	r.addClassic("env-a", "agent-b", k)
+	// Whichever agent is picked first is the one revoked; the other one's scan is held until the test lets it go.
+	var first atomic.Pointer[string]
+	var release chan struct{}
+	r.hub.onCall = func(c hubCall) {
+		if !first.CompareAndSwap(nil, &c.Agent) {
+			return
+		}
+		other := "agent-a"
+		if c.Agent == other {
+			other = "agent-b"
+		}
+		release = r.hub.holdAgent(other)
+	}
+	// The revoke lands while the report is being stored: Ingest reads the clock then.
+	var noted atomic.Bool
+	r.svc.Ingest.Now = func() time.Time {
+		if f := first.Load(); f != nil && noted.CompareAndSwap(false, true) {
+			r.svc.NoteRevoked(*f)
+			// The holders now say the agent is revoked, as the environment's inputs do after a revoke.
+			hs := r.holdersOf("env-a")
+			for i := range hs {
+				hs[i].Revoked = hs[i].Revoked || hs[i].AgentID == *f
+			}
+			r.holders.set("env-a", hs...)
+		}
+		return r.clk.Now()
+	}
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+	if out, _ := awaitOutcome(t, ev); out.State != StateScanned || !out.Stored {
+		t.Fatalf("outcome = %+v, want the report stored", out)
+	}
+	revokedAgent := *first.Load()
+	ctx := testsupport.Context(t)
+	res, _, err := r.store.ResultFor(ctx, k, ScopeShared)
+	if err != nil || !res.SourceRevoked || res.Source.AgentID != revokedAgent {
+		t.Fatalf("result = revoked %v source %q, %v; want %q's result marked", res.SourceRevoked, res.Source.AgentID, err, revokedAgent)
+	}
+
+	// The forced scan on the other agent is under way. A request that joins it gets its outcome.
+	testsupport.Await(t, "the first scan's start", r.hub.started)
+	second := testsupport.Await(t, "the scan on the other agent", r.hub.started)
+	if second.Agent == revokedAgent {
+		t.Fatalf("the key was scanned again on the revoked agent %s", revokedAgent)
+	}
+	jw, jev := newWaiter("env-a")
+	r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, jw))
+	close(release)
+	if out, _ := awaitOutcome(t, jev); out.State != StateScanned {
+		t.Fatalf("the second scan ended %+v", out)
+	}
+	res, _, err = r.store.ResultFor(ctx, k, ScopeShared)
+	if err != nil || res.SourceRevoked || res.Source.AgentID != second.Agent {
+		t.Errorf("result = revoked %v source %q, %v; want %q's full scan to have replaced it", res.SourceRevoked, res.Source.AgentID, err, second.Agent)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -215,5 +216,84 @@ func TestRevokeDoesNotBlock(t *testing.T) {
 	f.awaitDone()
 	if rows := f.log.list(); len(rows) != 1 || details(rows[0])[1] != "1" {
 		t.Errorf("audit rows after the release = %+v", rows)
+	}
+}
+
+// insertAgentRow puts an agent row, as an enrolment and a later revoke would leave it.
+func (f *revokeFix) insertAgentRow(env, id, status string) {
+	f.t.Helper()
+	if _, err := f.store.St.Write.Exec(`INSERT INTO agents (id, env_id, name, role, engine_id, public_key, cert_serial, cert_fingerprint, cert_not_after, agent_version, status, created_at)
+		VALUES (?, ?, 'node', 'worker', 'ENG', x'00', '1', 'ff', 0, '0.2.0', ?, 0)`, id, env, status); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// TestRevokeReconcile: a revoke whose marking failed or was lost to a restart is made good from the agents table:
+// the results are marked, audited once and queued, and a second run finds nothing to do (review WR-07).
+func TestRevokeReconcile(t *testing.T) {
+	f := newRevokeFix(t, "env-a")
+	revokedKey, activeKey, marked := storeKey(1), storeKey(2), storeKey(3)
+	f.insertAgentRow("env-a", "agent-r", "revoked")
+	f.insertAgentRow("env-a", "agent-ok", "active")
+	f.seed(revokedKey, ScopeShared, "agent-r")
+	f.seed(activeKey, ScopeShared, "agent-ok")
+	f.seed(marked, "env-a", "agent-r")
+	// One of the revoked agent's results was marked by the hook already.
+	f.seed(marked, "env-a", "agent-r")
+	if _, err := f.store.St.Write.Exec(`UPDATE vuln_results SET source_revoked = 1 WHERE digest = ?`, marked.Digest); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := f.rv.Reconcile(testsupport.Context(t)); n != 1 {
+		t.Fatalf("Reconcile marked %d results, want only the unmarked one", n)
+	}
+	if !f.revoked(revokedKey, ScopeShared) || f.revoked(activeKey, ScopeShared) {
+		t.Error("the revoked agent's result is not marked, or the active agent's is")
+	}
+	rows := f.log.list()
+	if len(rows) != 1 || details(rows[0]) != [3]string{"agent-r", "1", "1"} || rows[0].EnvID != "env-a" {
+		t.Fatalf("audit rows = %+v, want one for agent-r with 1 result and 1 scan queued", rows)
+	}
+	if live := f.svc.Live("env-a"); len(live) != 1 || *live[0].Target.Key != revokedKey || live[0].Priority != PriorityOnDemand {
+		t.Errorf("queued = %+v, want the revoked key at on-demand priority", live)
+	}
+	if n := f.rv.Reconcile(testsupport.Context(t)); n != 0 || len(f.log.list()) != 1 {
+		t.Errorf("a second Reconcile marked %d and left %d rows, want nothing done twice", n, len(f.log.list()))
+	}
+}
+
+// TestRevokeRunReconcilesAtStartAndOnTheClock: Run reconciles when it starts, so a revoke lost to a restart is made
+// good, and again every period on the clock it was given (review WR-07).
+func TestRevokeRunReconcilesAtStartAndOnTheClock(t *testing.T) {
+	f := newRevokeFix(t, "env-a")
+	f.insertAgentRow("env-a", "agent-1", "revoked")
+	f.insertAgentRow("env-a", "agent-2", "revoked")
+	f.seed(storeKey(1), ScopeShared, "agent-1")
+	clk := newTestClock(storeT0)
+	counts := make(chan int, 4)
+	f.rv.Clock, f.rv.Every, f.rv.Reconciled = clk, time.Hour, func(n int) { counts <- n }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.rv.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testsupport.Await(t, "the reconcile loop to stop", done)
+	})
+
+	if n := testsupport.Await(t, "the first reconcile", counts); n != 1 {
+		t.Fatalf("the first reconcile marked %d, want 1", n)
+	}
+	// A result of the second revoked agent turns up (its marking failed): the next period finds it.
+	f.seed(storeKey(2), ScopeShared, "agent-2")
+	clk.Tick(t, time.Hour)
+	if n := testsupport.Await(t, "the second reconcile", counts); n != 1 {
+		t.Fatalf("the second reconcile marked %d, want 1", n)
+	}
+	if !f.revoked(storeKey(2), ScopeShared) {
+		t.Error("the second agent's result is not marked")
 	}
 }

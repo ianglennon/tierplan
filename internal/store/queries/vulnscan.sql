@@ -165,6 +165,15 @@ UPDATE vuln_results SET source_revoked = 1
 WHERE source_agent_id = ? AND source_agent_id <> ''
 RETURNING digest, platform, scope;
 
+-- name: MarkVulnResultsOfRevokedAgents :many
+-- The backstop of the revoke hook (D-03): marks every result whose source agent is revoked and is not marked yet,
+-- and names it, so a revoke whose marking failed or was cut short by a restart is made good later. A result that
+-- is marked already is not returned, so running it again queues and audits nothing twice.
+UPDATE vuln_results SET source_revoked = 1
+WHERE source_revoked = 0 AND source_agent_id <> ''
+  AND source_agent_id IN (SELECT id FROM agents WHERE status = 'revoked')
+RETURNING digest, platform, scope, source_agent_id, source_env_id;
+
 -- name: TouchVulnResultSeen :exec
 UPDATE vuln_results SET last_seen_at = ? WHERE digest = ? AND platform = ? AND scope = ?;
 

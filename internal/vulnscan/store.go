@@ -666,6 +666,31 @@ func (s *Store) MarkSourceRevokedByAgent(ctx context.Context, agentIDs []string)
 	return out, nil
 }
 
+// RevokedMark is a result MarkRevokedAgentResults marked: which one, and the agent and environment it came from.
+type RevokedMark struct {
+	Ref     ResultRef
+	AgentID string
+	EnvID   string
+}
+
+// MarkRevokedAgentResults marks every result whose source agent is revoked in the agents table and that is not marked
+// yet, and returns them (D-03). It is the backstop of MarkSourceRevoked: the revoke hook marks once, in the
+// background, and a failure or a restart would otherwise leave the results unmarked for good.
+func (s *Store) MarkRevokedAgentResults(ctx context.Context) ([]RevokedMark, error) {
+	rows, err := s.St.Q.MarkVulnResultsOfRevokedAgents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("vulnscan: mark results of revoked agents: %w", err)
+	}
+	out := make([]RevokedMark, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, RevokedMark{
+			Ref:     ResultRef{Key: Key{Digest: r.Digest, Platform: r.Platform}, Scope: Scope(r.Scope)},
+			AgentID: r.SourceAgentID, EnvID: r.SourceEnvID,
+		})
+	}
+	return out, nil
+}
+
 // TouchSeen stamps last_seen_at on the named results, aliases and backoff rows in one transaction: a pass of
 // an environment that holds the content saw it, which keeps it from the 30-day GC (D-25). A name with no row
 // is skipped.

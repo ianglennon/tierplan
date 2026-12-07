@@ -115,6 +115,9 @@ type Service struct {
 	offers map[ItemID]map[string]time.Time
 	// groups holds, for each running hint item, the inspect IDs it has exported and the keys it stored (D-04).
 	groups map[ItemID]*hintGroup
+	// revoked holds the agents revoked since the server started (NoteRevoked): a scan that was on one of them when
+	// it was revoked must not be stored unmarked (D-03).
+	revoked map[string]bool
 }
 
 // hintGroup is what one item of content with no known key has done so far. The item exports each distinct
@@ -147,6 +150,7 @@ func NewService(cfg ServiceConfig) *Service {
 	return &Service{
 		ServiceConfig: cfg, queue: NewQueue(caps), inflight: NewInFlight(), kick: make(chan struct{}, 1),
 		busy: map[ItemID]map[string]bool{}, offers: map[ItemID]map[string]time.Time{}, groups: map[ItemID]*hintGroup{},
+		revoked: map[string]bool{},
 	}
 }
 
@@ -191,6 +195,39 @@ func (s *Service) Submit(req Request) uint64 {
 	}
 	s.kickNow()
 	return req.Waiter.ID
+}
+
+// NoteRevoked tells the service that agents were revoked. A scan that is running on one of them is not stored as
+// the work of a trusted agent: one that returns after this is retried on another holder, and one that was stored
+// in the meantime is marked source_revoked and queued again (D-03).
+func (s *Service) NoteRevoked(agentIDs ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range agentIDs {
+		s.revoked[id] = true
+	}
+}
+
+func (s *Service) agentRevoked(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revoked[id]
+}
+
+// storedFromRevoked handles a result that was stored by an agent revoked while the scan ran: every result the agent
+// produced is marked, and the key is asked for again as a forced scan on another holder. The request is returned for
+// the caller to submit once the item has ended, since it names the item that is still running (D-03).
+func (s *Service) storedFromRevoked(ctx context.Context, it *Item, a Assignment, k Key) []Request {
+	if _, err := s.Store.MarkSourceRevokedByAgent(ctx, []string{a.AgentID}); err != nil {
+		if ctx.Err() == nil {
+			s.Log.Error("a result stored from an agent revoked mid-scan could not be marked; the next reconcile will", "agent", a.AgentID, "err", err)
+		}
+		return nil
+	}
+	return []Request{{
+		Target: Target{Key: &k}, Scope: it.Scope, EnvID: a.EnvID, Priority: PriorityOnDemand, Mode: ModeScan, Force: true,
+		Waiter: Waiter{EnvID: a.EnvID},
+	}}
 }
 
 // ItemIDOf is the ID of the item a request is queued under.
@@ -640,6 +677,8 @@ type verdict struct {
 	// busy is the agent that answered busy: it is skipped for the item until the next tick (D-13).
 	busy    string
 	outcome Outcome
+	// after are requests to submit once the item has ended or been put back, which could not be queued while it ran.
+	after []Request
 }
 
 // work runs one placed item: the scan or rematch through the hub, then ingest, then the end of the item.
@@ -648,6 +687,11 @@ func (s *Service) work(ctx context.Context, step Step, h Holder) {
 	defer s.kickNow()
 	notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ProgressAssigned}})
 	v := s.execute(ctx, step, h)
+	defer func() {
+		for _, req := range v.after {
+			s.Submit(req)
+		}
+	}()
 	if v.requeue {
 		if v.busy != "" {
 			s.markBusy(step.ID, v.busy)
@@ -849,6 +893,10 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		return fail(code, out.Result.Detail, 0)
 	}
 
+	if s.agentRevoked(a.AgentID) {
+		// Revoked while the scan ran: its report is not stored as a trusted agent's; another holder scans it (D-03).
+		return gone("the agent was revoked while the scan ran")
+	}
 	job := Job{
 		EnvID: a.EnvID, AgentID: a.AgentID, NodeID: a.NodeID, Scope: it.Scope, Mode: it.Mode, Expected: a.Expected,
 		RequestPlatform: a.Platform, EngineAPI: h.EngineAPI, Holder: h, ScannerDigest: view.Facts.ScannerDigest, Limits: limits,
@@ -874,15 +922,21 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	case res.Code != "":
 		return fail(res.Code, res.Detail, 0)
 	}
+	var after []Request
+	if s.agentRevoked(a.AgentID) {
+		// The agent was revoked between the check above and the store: the revoke's marking may have run before this
+		// result was written, so it is marked now.
+		after = s.storedFromRevoked(ctx, it, a, res.Key)
+	}
 	if it.Target.Key == nil {
 		// Content whose key was not known: the report named it. Another inspect ID of the group may be left (D-04).
 		keys := s.noteExport(it.ID, h.InspectID, res.Key)
 		if s.hintRemains(ctx, it) {
-			return verdict{requeue: true}
+			return verdict{requeue: true, after: after}
 		}
-		return verdict{outcome: withKeys(Outcome{State: StateScanned}, keys)}
+		return verdict{outcome: withKeys(Outcome{State: StateScanned}, keys), after: after}
 	}
-	return verdict{outcome: withKeys(Outcome{State: StateScanned}, []Key{res.Key})}
+	return verdict{outcome: withKeys(Outcome{State: StateScanned}, []Key{res.Key}), after: after}
 }
 
 // freshPass is a pass that reads the holders again.
