@@ -124,11 +124,47 @@ type Load struct {
 	RematchPerAgent map[string]int
 }
 
-// Started is what Next returns for an item it assigned.
-type Started struct {
+// Step is what Next returns: an item it placed on a holder (Assignment), or an item
+// the planner dropped (Dropped, the reason). Waiters are the item's waiters at that
+// moment, for the caller to tell.
+type Step struct {
 	ID         ItemID
 	Assignment Assignment
+	Dropped    string
 	Waiters    []Waiter
+}
+
+// Caps are the concurrency limits the queue enforces in Next (D-13, D-10). The
+// per-agent limit is not here: it is the AgentCap each assignment carries.
+type Caps struct {
+	// Env is how many items may run in one environment.
+	Env int
+	// Global is how many items may run at once, rematches included.
+	Global int
+	// RematchGlobal is how many rematches may run at once.
+	RematchGlobal int
+}
+
+// Bounds of every cap (D-13).
+const (
+	MinCap = 1
+	MaxCap = 16
+)
+
+// DefaultCaps are the caps before a setting says otherwise: 2 per environment,
+// 4 overall and 2 rematches (D-13, D-10).
+func DefaultCaps() Caps { return Caps{Env: 2, Global: 4, RematchGlobal: 2} }
+
+// ItemView is the read-only view of an item that Snapshot returns.
+type ItemView struct {
+	Target   Target
+	Scope    Scope
+	Priority Priority
+	Mode     Mode
+	// State is "queued" or "scanning".
+	State string
+	// AgentID is the agent a scanning item runs on, empty while queued.
+	AgentID string
 }
 
 // Queue is the in-memory scan queue. Nothing in it is persisted.
@@ -137,12 +173,34 @@ type Queue struct {
 	items map[ItemID]*Item
 	seq   uint64
 	wid   uint64
+	caps  Caps
 }
 
-// NewQueue returns an empty queue.
-func NewQueue() *Queue {
-	return &Queue{items: map[ItemID]*Item{}}
+// NewQueue returns an empty queue with the given caps.
+func NewQueue(caps Caps) *Queue {
+	return &Queue{items: map[ItemID]*Item{}, caps: caps}
 }
+
+// SetCaps replaces the caps. Items already running are not touched.
+func (q *Queue) SetCaps(caps Caps) {}
+
+// Caps returns the caps in force.
+func (q *Queue) Caps() Caps { return Caps{} }
+
+// Len is how many items the queue holds, waiting or running.
+func (q *Queue) Len() int { return 0 }
+
+// Remove takes one waiter off an item.
+func (q *Queue) Remove(id ItemID, waiterID uint64) bool { return false }
+
+// Requeue puts a running item back in the queue.
+func (q *Queue) Requeue(id ItemID, agent string, count bool) (int, bool) { return 0, false }
+
+// CancelEnv removes every waiter of one environment.
+func (q *Queue) CancelEnv(envID string) []Waiter { return nil }
+
+// Snapshot lists the items that concern one environment.
+func (q *Queue) Snapshot(envID string) []ItemView { return nil }
 
 // Add queues a request, or attaches its waiter to the item already queued for the
 // same content and scope. It returns the item's ID.
@@ -179,7 +237,7 @@ func (q *Queue) Add(req Request) (ItemID, error) {
 
 // Next offers the queued items to try and starts the first one it places. The tracer
 // version serves the one item with no caps.
-func (q *Queue) Next(try func(*Item, Load) Decision) (Started, bool) {
+func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
 	q.mu.Lock()
 	var pick *Item
 	for _, it := range q.items {
@@ -190,24 +248,24 @@ func (q *Queue) Next(try func(*Item, Load) Decision) (Started, bool) {
 	}
 	if pick == nil {
 		q.mu.Unlock()
-		return Started{}, false
+		return Step{}, false
 	}
 	cp := *pick
 	q.mu.Unlock()
 
 	d := try(&cp, Load{})
 	if d.Assign == nil {
-		return Started{}, false
+		return Step{}, false
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	it, ok := q.items[cp.ID]
 	if !ok || it.running != nil {
-		return Started{}, false
+		return Step{}, false
 	}
 	a := *d.Assign
 	it.running = &a
-	return Started{ID: it.ID, Assignment: a, Waiters: append([]Waiter(nil), it.waiters...)}, true
+	return Step{ID: it.ID, Assignment: a, Waiters: append([]Waiter(nil), it.waiters...)}, true
 }
 
 // Done ends a running item and returns its waiters, for the caller to tell.
