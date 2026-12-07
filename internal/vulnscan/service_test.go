@@ -1002,3 +1002,33 @@ func TestServiceRematchWithNoHolderMarksStaleDB(t *testing.T) {
 		})
 	}
 }
+
+// TestServiceRematchFailureLeavesTheResultAlone: a re-match that fails records no backoff on the scanned result, so
+// the periodic pass is not held off the full scan that D-11 relies on (review WR-05).
+func TestServiceRematchFailureLeavesTheResultAlone(t *testing.T) {
+	for _, code := range []string{scanwire.ErrTimeout, scanwire.ErrScannerError, scanwire.ErrResourceLimit} {
+		t.Run(code, func(t *testing.T) {
+			k := storeKey(1)
+			r := newRig(t, "env-a")
+			r.addClassic("env-a", "agent-a", k)
+			r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+			seedRematchable(t, r, k)
+			r.hub.script("agent-a", answer(errOutcome(code), nil))
+			r.start()
+
+			w, ev := newWaiter("env-a")
+			r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityRematch, Mode: ModeRematch, Waiter: w})
+			out, _ := awaitOutcome(t, ev)
+			if out.State != StateFailed || out.Code != code {
+				t.Fatalf("outcome = %+v, want the re-match failed with %s", out, code)
+			}
+			res, ok, err := r.store.ResultFor(testsupport.Context(t), k, ScopeShared)
+			if err != nil || !ok {
+				t.Fatalf("ResultFor = %v, %v", ok, err)
+			}
+			if res.Status != StatusScanned || res.LastError != "" || res.Attempts != 0 || !res.NextAttemptAt.IsZero() || !res.LastAttemptAt.Equal(storeT0) {
+				t.Errorf("header = status %q error %q attempts %d next %v last %v; want the scanned result with no backoff", res.Status, res.LastError, res.Attempts, res.NextAttemptAt, res.LastAttemptAt)
+			}
+		})
+	}
+}

@@ -725,7 +725,10 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	scannerVersion := ""
 
 	fail := func(code, detail string, attempts int) verdict {
-		if recordable(code) {
+		// A re-match that fails says nothing about the result it was to refresh, which has no problem: no backoff
+		// goes on its header, or it would hold back the full scan a revoked or inventory-less result needs (D-11,
+		// D-15). The re-match's own pacing (D-10) is what limits its retries.
+		if recordable(code) && it.Mode != ModeRematch {
 			s.recordFailure(ctx, it, a, h, code, attempts, scannerVersion, limits)
 		}
 		return verdict{outcome: Outcome{State: StateFailed, Code: code, Detail: detail}}
