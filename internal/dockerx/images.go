@@ -291,9 +291,33 @@ type ImageIdentity struct {
 	Layers []string
 }
 
-// ImageIdentity reads one image's platform and layers by ID. TODO(32-05): stub until the GREEN step.
+// ImageIdentity reads one image's ID, platform and RootFS layers by ID, from the engine's
+// inspect. Platform is os/arch[/variant] with the architecture named by OCIArch, so it is the
+// string the export carries (an engine that says arm with variant v7 gives linux/arm/v7, the
+// variant once). An image the engine does not have is an error IsNotFound reports; an image with
+// no layers gives an empty, non-nil Layers and no error.
 func (c *Client) ImageIdentity(ctx context.Context, id string) (ImageIdentity, error) {
-	return ImageIdentity{}, nil
+	res, err := c.cur().ImageInspect(ctx, id)
+	if err != nil {
+		return ImageIdentity{}, fmt.Errorf("inspect image on %s: %w", c.t.Describe(), err)
+	}
+	arch, archVariant, _ := strings.Cut(OCIArch(res.Architecture), "/")
+	variant := res.Variant
+	if variant == "" {
+		variant = archVariant
+	}
+	platform := res.Os + "/" + arch
+	if variant != "" {
+		platform += "/" + variant
+	}
+	layers := slices.Clone(res.RootFS.Layers)
+	if layers == nil {
+		layers = []string{}
+	}
+	return ImageIdentity{
+		ID: res.ID, OS: res.Os, Architecture: res.Architecture, Variant: res.Variant,
+		Platform: platform, Layers: layers,
+	}, nil
 }
 
 // HistoryRow is one layer of an image's history, as the engine reports it. CreatedBy is the
