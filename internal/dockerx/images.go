@@ -278,6 +278,24 @@ func (c *Client) ImageDetail(ctx context.Context, id string) (ImageDetail, []byt
 	return d, raw.Bytes(), nil
 }
 
+// ImageIdentity is what the planner's hint reads of one held image (D-04, D-05).
+type ImageIdentity struct {
+	// ID is the image ID the engine answers for the inspect.
+	ID string
+	// OS, Architecture and Variant are the inspect's own.
+	OS, Architecture, Variant string
+	// Platform is os/arch[/variant], built through OCIArch so that it matches the export's
+	// platform string.
+	Platform string
+	// Layers are the RootFS layer digests in the engine's order. Never nil.
+	Layers []string
+}
+
+// ImageIdentity reads one image's platform and layers by ID. TODO(32-05): stub until the GREEN step.
+func (c *Client) ImageIdentity(ctx context.Context, id string) (ImageIdentity, error) {
+	return ImageIdentity{}, nil
+}
+
 // HistoryRow is one layer of an image's history, as the engine reports it. CreatedBy is the
 // command that made the layer, which a build can have a secret in; it is shown as the
 // engine says it.

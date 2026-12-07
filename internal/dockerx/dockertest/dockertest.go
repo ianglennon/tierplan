@@ -591,6 +591,9 @@ type FakeImage struct {
 	// History is the layers /images/{name}/history answers, newest first. Empty gives one
 	// layer.
 	History []FakeLayer
+	// Layers is the inspect's RootFS.Layers, in the order given (the engine's order). Nil keeps
+	// the single generated layer; a non-nil empty slice answers none.
+	Layers []string
 }
 
 // FakeLayer is one entry of an image's history.
