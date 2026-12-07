@@ -146,11 +146,12 @@ else
   [ "${nconfig}" = "2" ] || fail "${PIN}: configDigests must hold exactly amd64 and arm64"
 fi
 
-wrapper_proto="$(field '.wrapperProto // empty')"
-case "${wrapper_proto}" in
-  "" | 1 | 2) ;;
-  *) fail "${PIN}: wrapperProto '${wrapper_proto}' must be 1 or 2 (absent reads as 1)" ;;
-esac
+# The type is tested in jq: the agent decodes wrapperProto into an int, so a string
+# ("2") or a boolean passes a text comparison but makes the agent reject the whole pin.
+wrapper_proto="$(field '.wrapperProto | tojson')"
+if [ "$(jq -r 'if has("wrapperProto") then (.wrapperProto | type == "number" and (. == 1 or . == 2)) else true end' "${PIN}")" != "true" ]; then
+  fail "${PIN}: wrapperProto '${wrapper_proto}' must be the number 1 or 2 (absent reads as 1)"
+fi
 
 pin_version="$(field '.trivyVersion // empty')"
 pin_schema="$(field '.dbSchema // empty')"
