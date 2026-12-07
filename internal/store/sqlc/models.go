@@ -948,6 +948,16 @@ type UserShellPref struct {
 	UpdatedAt  int64
 }
 
+type VulnAlias struct {
+	Scope      string
+	InspectID  string
+	Platform   string
+	StoreKind  string
+	Digest     string
+	LearnedAt  int64
+	LastSeenAt int64
+}
+
 type VulnDbState struct {
 	Schema              int64
 	UpstreamRef         string
@@ -967,4 +977,110 @@ type VulnDbState struct {
 	RefusalCode         string
 	RefusalCount        int64
 	UpdatedAt           int64
+}
+
+type VulnFailure struct {
+	Scope          string
+	InspectID      string
+	Platform       string
+	EnvID          string
+	LastAttemptAt  int64
+	LastError      string
+	Attempts       int64
+	NextAttemptAt  int64
+	ScannerVersion string
+	Limits         string
+	LastSeenAt     int64
+}
+
+type VulnFinding struct {
+	ResultID   int64
+	VulnID     string
+	Pkg        string
+	PkgType    string
+	Installed  string
+	Fixed      string
+	Status     string
+	Severity   string
+	Cvss       string
+	DataSource string
+}
+
+type VulnInventory struct {
+	ResultID  int64
+	Gz        []byte
+	Size      int64
+	Sha256    string
+	CreatedAt int64
+}
+
+type VulnResult struct {
+	ID                    int64
+	Digest                string
+	Platform              string
+	Scope                 string
+	ManifestDigest        string
+	Status                string
+	Via                   string
+	SourceEnvID           string
+	SourceAgentID         string
+	SourceNodeID          string
+	ScannerName           string
+	ScannerVersion        string
+	ScannerDigest         string
+	DbSchema              int64
+	DbBuiltAt             int64
+	ScannedAt             int64
+	OsFamily              string
+	OsName                string
+	OsEosl                int64
+	Analysable            int64
+	CountCritical         int64
+	CountHigh             int64
+	CountMedium           int64
+	CountLow              int64
+	CountUnknown          int64
+	SourceRevoked         int64
+	StaleDb               int64
+	LastAttemptAt         int64
+	LastError             string
+	Attempts              int64
+	NextAttemptAt         int64
+	BackoffScannerVersion string
+	BackoffLimits         string
+	LastRematchAt         int64
+	FirstSeenAt           int64
+	LastSeenAt            int64
+}
+
+type VulnScanDefault struct {
+	ID                 int64
+	Enabled            int64
+	Schedule           string
+	SchedulePreset     string
+	MemoryBytes        int64
+	NanoCpus           int64
+	MaxImageBytes      int64
+	BudgetSeconds      int64
+	EnvCap             int64
+	GlobalCap          int64
+	RematchConcurrency int64
+	Version            int64
+	UpdatedBy          string
+	UpdatedAt          int64
+}
+
+type VulnScanEnvPolicy struct {
+	EnvID          string
+	Enabled        sql.NullInt64
+	Schedule       sql.NullString
+	SchedulePreset sql.NullString
+	ShareResults   sql.NullInt64
+	MemoryBytes    sql.NullInt64
+	NanoCpus       sql.NullInt64
+	MaxImageBytes  sql.NullInt64
+	BudgetSeconds  sql.NullInt64
+	Version        int64
+	UpdatedBy      string
+	UpdatedAt      int64
 }

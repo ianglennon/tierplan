@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -257,6 +258,17 @@ func (f *exportFixture) seedExcluded(t *testing.T) {
 	f.exec(t, `INSERT INTO stack_git_state (stack_id) VALUES ('stack-1')`)
 	// The mirror of the Trivy vulnerability DB is state: a restored server mirrors again (Phase 31, D-17).
 	f.exec(t, `INSERT INTO vuln_db_state (schema, digest, built_at) VALUES (2, 'sha256:aaa', 1)`)
+	// The scan service's derived tables (Phase 32 D-19): a result with a finding and an inventory, an alias and
+	// a failure, none of which travel.
+	f.exec(t, `INSERT INTO vuln_results (id, digest, platform, scope, status, first_seen_at, last_seen_at)
+		VALUES (1, 'sha256:`+strings.Repeat("a", 64)+`', 'linux/amd64', 'shared', 'scanned', 1, 1)`)
+	f.exec(t, `INSERT INTO vuln_findings (result_id, vuln_id, pkg, pkg_type, installed, severity)
+		VALUES (1, 'CVE-2026-0001', 'openssl', 'os', '3.0.1', 'HIGH')`)
+	f.exec(t, `INSERT INTO vuln_inventories (result_id, gz, size, sha256, created_at) VALUES (1, x'1f8b', 2, 'ab', 1)`)
+	f.exec(t, `INSERT INTO vuln_aliases (scope, inspect_id, platform, digest, learned_at, last_seen_at)
+		VALUES ('shared', 'sha256:`+strings.Repeat("b", 64)+`', 'linux/amd64', 'sha256:`+strings.Repeat("a", 64)+`', 1, 1)`)
+	f.exec(t, `INSERT INTO vuln_failures (scope, inspect_id, platform, last_error, attempts, last_seen_at)
+		VALUES ('shared', 'sha256:`+strings.Repeat("c", 64)+`', 'linux/amd64', 'too_large', 1, 1)`)
 	// When the janitor first saw an image without a name is derived: a restored instance starts the clock again.
 	f.exec(t, `INSERT INTO image_dangling_seen (env_id, node_id, image_id, first_seen_at) VALUES ('env-1', 'env-1', 'sha256:a', 1)`)
 	// An open ACME order is the in-flight work of this instance: a restore must not resurrect it (Phase 14).

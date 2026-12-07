@@ -166,6 +166,19 @@ var Tables = map[string]Class{
 	// drive the mirror live in the Included settings table.
 	"vuln_db_state": Excluded, // re-mirrored after a restore (Phase 31 D-17)
 
+	// The scan service (Phase 32). The policy is configuration and travels: the instance defaults (one seeded
+	// row, scanning off) and each environment's overrides, where a NULL field follows the default. No secret.
+	// Everything else is derived by scanning: the latest result of each piece of image content, its findings,
+	// its package inventory, the aliases from an engine's image ID to that content, and the backoff of holders
+	// whose content is not known yet. A restored instance scans again rather than trust old rows (D-19).
+	"vuln_scan_defaults":   Included,
+	"vuln_scan_env_policy": Included,
+	"vuln_results":         Excluded, // rebuilt by scanning (Phase 32 D-19)
+	"vuln_findings":        Excluded, // rebuilt by scanning (Phase 32 D-19)
+	"vuln_inventories":     Excluded, // rebuilt by scanning (Phase 32 D-19)
+	"vuln_aliases":         Excluded, // rebuilt by scanning (Phase 32 D-19)
+	"vuln_failures":        Excluded, // rebuilt by scanning (Phase 32 D-19)
+
 	// Networks and address pools (Phase 10): when TierPlan first saw each network and last saw it in use
 	// (the orphan check's 24-hour grace clock, which the Phase 11 janitor reads too). It belongs to its
 	// environment and holds no secret.
