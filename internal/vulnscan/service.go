@@ -71,6 +71,9 @@ const (
 	CodeInvalidRequest = "invalid_request"
 	// CodeStoreError: the result could not be stored.
 	CodeStoreError = "store_error"
+	// ReasonResolved ends an item of content with no known key whose holders have all been resolved by an alias
+	// since it was queued, or exported by the item itself: there is nothing left for it to scan and nothing failed.
+	ReasonResolved = "resolved"
 )
 
 // ServiceConfig is what a Service is built from.
@@ -97,10 +100,11 @@ type ServiceConfig struct {
 type Service struct {
 	ServiceConfig
 
-	queue *Queue
-	kick  chan struct{}
-	wid   atomic.Uint64
-	wg    sync.WaitGroup
+	queue    *Queue
+	inflight *InFlight
+	kick     chan struct{}
+	wid      atomic.Uint64
+	wg       sync.WaitGroup
 
 	// mu guards what the dispatcher and the workers share about the items in flight. None of it is persisted
 	// (D-14): it is dropped when its item ends, and pruned when the queue no longer holds the item.
@@ -109,6 +113,16 @@ type Service struct {
 	busy map[ItemID]map[string]bool
 	// offers holds, for each rematch item, when each agent was offered a DB (D-10a).
 	offers map[ItemID]map[string]time.Time
+	// groups holds, for each running hint item, the inspect IDs it has exported and the keys it stored (D-04).
+	groups map[ItemID]*hintGroup
+}
+
+// hintGroup is what one item of content with no known key has done so far. The item exports each distinct
+// inspect ID among its holders at most once and one at a time; after each accepted export the aliases decide
+// whether another is needed, so a hint never yields a key and holders that share an inspect ID share one export.
+type hintGroup struct {
+	exported map[string]bool
+	keys     []Key
 }
 
 // NewService returns a Service over cfg. Its queue starts with the caps the policy's defaults give.
@@ -131,8 +145,8 @@ func NewService(cfg ServiceConfig) *Service {
 		caps = Caps{Env: d.EnvCap, Global: d.GlobalCap, RematchGlobal: d.RematchConcurrency}
 	}
 	return &Service{
-		ServiceConfig: cfg, queue: NewQueue(caps), kick: make(chan struct{}, 1),
-		busy: map[ItemID]map[string]bool{}, offers: map[ItemID]map[string]time.Time{},
+		ServiceConfig: cfg, queue: NewQueue(caps), inflight: NewInFlight(), kick: make(chan struct{}, 1),
+		busy: map[ItemID]map[string]bool{}, offers: map[ItemID]map[string]time.Time{}, groups: map[ItemID]*hintGroup{},
 	}
 }
 
@@ -200,7 +214,7 @@ func (s *Service) CancelEnv(envID string) int {
 }
 
 // InFlight is the set of images under export, for the janitor (D-21).
-func (s *Service) InFlight() *InFlight { return NewInFlight() }
+func (s *Service) InFlight() *InFlight { return s.inflight }
 
 // Live lists the items queued or scanning that concern an environment, from memory (D-14).
 func (s *Service) Live(envID string) []ItemView { return s.queue.Snapshot(envID) }
@@ -319,9 +333,15 @@ func (s *Service) candidateEnvs(it *Item) []string {
 }
 
 // matching returns the holders in the candidate environments that hold the item's content: for a keyed item
-// those whose key resolves to it, for a hint item those with the hint whose key is still unknown. failed is
-// true when an environment's holders could not be read.
-func (s *Service) matching(ctx context.Context, p *pass, it *Item) (match []Holder, failed bool) {
+// those whose key resolves to it, for a hint item those with the hint whose key is still unknown and whose
+// inspect ID the item has not exported yet. failed is true when an environment's holders could not be read.
+// settled is true for a hint item that has holders with its hint, none of which is left to export: each one
+// resolves through an alias now, or was exported by this item.
+func (s *Service) matching(ctx context.Context, p *pass, it *Item) (match []Holder, failed, settled bool) {
+	var exported map[string]bool
+	if it.Target.Key == nil {
+		exported = s.exportedBy(it.ID)
+	}
 	for _, env := range s.candidateEnvs(it) {
 		hs := s.holdersOf(ctx, p, env)
 		failed = failed || p.failed[env]
@@ -339,12 +359,64 @@ func (s *Service) matching(ctx context.Context, p *pass, it *Item) (match []Hold
 				if known && k == *it.Target.Key {
 					match = append(match, h)
 				}
-			case h.Hint != "" && h.Hint == it.Target.Hint && !known:
-				match = append(match, h)
+			case h.Hint != "" && h.Hint == it.Target.Hint:
+				if known || exported[h.InspectID] {
+					settled = true
+				} else {
+					match = append(match, h)
+				}
 			}
 		}
 	}
-	return match, failed
+	return match, failed, settled && len(match) == 0
+}
+
+// exportedBy returns the inspect IDs a hint item has exported so far.
+func (s *Service) exportedBy(id ItemID) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g := s.groups[id]; g != nil {
+		return maps.Clone(g.exported)
+	}
+	return nil
+}
+
+// noteExport records an accepted export of a hint item and returns the keys the item has stored so far.
+func (s *Service) noteExport(id ItemID, inspectID string, k Key) []Key {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.groups[id]
+	if g == nil {
+		g = &hintGroup{exported: map[string]bool{}}
+		s.groups[id] = g
+	}
+	g.exported[inspectID] = true
+	if !slices.Contains(g.keys, k) {
+		g.keys = append(g.keys, k)
+	}
+	return slices.Clone(g.keys)
+}
+
+// storedKeys returns the keys a hint item has stored so far.
+func (s *Service) storedKeys(id ItemID) []Key {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g := s.groups[id]; g != nil {
+		return slices.Clone(g.keys)
+	}
+	return nil
+}
+
+// withKeys adds the keys a hint item stored to the outcome it ends with: an item whose second export failed
+// still stored the first.
+func withKeys(o Outcome, keys []Key) Outcome {
+	if len(keys) == 0 || len(o.Keys) > 0 {
+		return o
+	}
+	o.Keys, o.Stored = keys, true
+	last := keys[len(keys)-1]
+	o.Key = &last
+	return o
 }
 
 // factsOf is the planner's view of an agent: the facts it reported and the DB it holds now.
@@ -361,10 +433,13 @@ func (s *Service) factsOf(agentID string) (AgentFacts, bool) {
 // live and asks Plan (D-12, late binding).
 func (s *Service) planner(ctx context.Context, p *pass) func(*Item, Load) Decision {
 	return func(it *Item, load Load) Decision {
-		holders, failed := s.matching(ctx, p, it)
+		holders, failed, settled := s.matching(ctx, p, it)
 		if len(holders) == 0 && failed {
 			// An environment could not be read: that says nothing about the content.
 			return Decision{Wait: true}
+		}
+		if settled {
+			return Decision{Drop: ReasonResolved}
 		}
 		usable := holders
 		if skip := s.busyAgents(it.ID); len(skip) > 0 {
@@ -452,6 +527,7 @@ func (s *Service) forget(id ItemID) {
 	defer s.mu.Unlock()
 	delete(s.busy, id)
 	delete(s.offers, id)
+	delete(s.groups, id)
 }
 
 // prune drops what the service keeps about items the queue no longer holds: a cancel takes an item away
@@ -463,6 +539,9 @@ func (s *Service) prune() {
 		ids = append(ids, id)
 	}
 	for id := range s.offers {
+		ids = append(ids, id)
+	}
+	for id := range s.groups {
 		ids = append(ids, id)
 	}
 	s.mu.Unlock()
@@ -478,17 +557,27 @@ func (s *Service) prune() {
 // records nothing, except that one that waited out the DB install marks the stored result stale (D-10a).
 func (s *Service) drop(ctx context.Context, p *pass, step Step) {
 	it, reason := step.Item, step.Dropped
+	keys := s.storedKeys(step.ID)
 	defer s.forget(step.ID)
 	out := Outcome{State: StateUnscannable, Code: reason}
-	if it.Mode == ModeRematch {
+	switch {
+	case reason == ReasonResolved:
+		// Nothing failed: what was left to export resolves through an alias now.
+		out = Outcome{State: StateSkipped, Code: reason}
+		if len(keys) > 0 {
+			out = Outcome{State: StateScanned}
+		}
+		out = withKeys(out, keys)
+	case it.Mode == ModeRematch:
 		out.State = StateSkipped
 		if reason == ReasonStaleDB && it.Target.Key != nil {
 			if err := s.Store.SetStaleDB(ctx, ResultRef{Key: *it.Target.Key, Scope: it.Scope}, true); err != nil {
 				s.Log.Warn("could not mark a result as waiting for a current DB", "err", err)
 			}
 		}
-	} else {
+	default:
 		s.recordDrop(ctx, p, it, reason)
+		out = withKeys(out, keys)
 	}
 	notify(step.Waiters, Event{Kind: EventOutcome, Outcome: out})
 }
@@ -562,9 +651,10 @@ func (s *Service) work(ctx context.Context, step Step, h Holder) {
 		notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ViewQueued}})
 		return
 	}
+	out := withKeys(v.outcome, s.storedKeys(step.ID))
 	s.forget(step.ID)
 	ws, _ := s.queue.Done(step.ID)
-	notify(ws, Event{Kind: EventOutcome, Outcome: v.outcome})
+	notify(ws, Event{Kind: EventOutcome, Outcome: out})
 }
 
 // recordable reports whether a failed item's code is written to the backoff: a benign outcome is no failure,
@@ -696,7 +786,14 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		}
 	}()
 
-	out, err := s.Hub.RunScan(runCtx, a.AgentID, call)
+	out, err := func() (tunnel.ScanOutcome, error) {
+		if call.Request.Mode != scanwire.ModeRematch {
+			// The image is under export from here until the request returns (D-21).
+			s.inflight.Add(a.EnvID, a.NodeID, a.Image)
+			defer s.inflight.Remove(a.EnvID, a.NodeID, a.Image)
+		}
+		return s.Hub.RunScan(runCtx, a.AgentID, call)
+	}()
 	switch {
 	case timedOut.Load():
 		return gone("the scan passed its deadline")
@@ -717,6 +814,12 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	case "":
 	case scanwire.ErrBusy:
 		return busy
+	case scanwire.ErrImageGone:
+		// Benign (D-15, D-21): another holder of the content takes the item, else it is skipped; nothing is stored.
+		if s.otherHolder(ctx, it, a.AgentID) {
+			return verdict{requeue: true, agent: a.AgentID}
+		}
+		return verdict{outcome: Outcome{State: StateSkipped, Code: code, Detail: "image removed"}}
 	case scanwire.ErrStopped:
 		if !s.policy(a.EnvID).Enabled {
 			return verdict{outcome: Outcome{State: StateCancelled, Code: code, Detail: "scanning is off for the environment"}}
@@ -747,6 +850,46 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	case res.Code != "":
 		return fail(res.Code, res.Detail, 0)
 	}
-	keys := []Key{res.Key}
-	return verdict{outcome: Outcome{State: StateScanned, Stored: true, Key: &keys[0], Keys: slices.Clone(keys)}}
+	if it.Target.Key == nil {
+		// Content whose key was not known: the report named it. Another inspect ID of the group may be left (D-04).
+		keys := s.noteExport(it.ID, h.InspectID, res.Key)
+		if s.hintRemains(ctx, it) {
+			return verdict{requeue: true}
+		}
+		return verdict{outcome: withKeys(Outcome{State: StateScanned}, keys)}
+	}
+	return verdict{outcome: withKeys(Outcome{State: StateScanned}, []Key{res.Key})}
+}
+
+// freshPass is a pass that reads the holders again.
+func freshPass() *pass {
+	return &pass{holders: map[string][]Holder{}, failed: map[string]bool{}, dropped: map[ItemID][]Holder{}}
+}
+
+// hintRemains reports whether a hint item that has just had an export accepted still has a holder to export:
+// one with its hint whose key still reports unknown against the alias table, and whose inspect ID it has not
+// exported yet.
+func (s *Service) hintRemains(ctx context.Context, it *Item) bool {
+	holders, _, _ := s.matching(ctx, freshPass(), it)
+	return len(holders) > 0
+}
+
+// otherHolder reports whether the item could be placed on a holder of another agent than the one that lost the
+// image (or, for a rematch, that cannot take it now): the planner's answer for the item without that agent is
+// anything but a drop. A wait counts, since a holder that is busy now will do.
+func (s *Service) otherHolder(ctx context.Context, it *Item, agent string) bool {
+	cp := *it
+	cp.Exclude = maps.Clone(it.Exclude)
+	if cp.Exclude == nil {
+		cp.Exclude = map[string]bool{}
+	}
+	cp.Exclude[agent] = true
+	holders, _, _ := s.matching(ctx, freshPass(), &cp)
+	d := Plan(PlanInput{
+		Item: &cp, Holders: holders, Facts: s.factsOf,
+		Load: Load{PerAgent: map[string]int{}, PerEnv: map[string]int{}, RematchPerAgent: map[string]int{}},
+		Caps: Caps{Env: MaxCap, Global: MaxCap, RematchGlobal: MaxCap}, Mirror: s.Mirror,
+		ScanOn: func(envID string) bool { return s.policy(envID).Enabled },
+	})
+	return d.Drop == ""
 }
