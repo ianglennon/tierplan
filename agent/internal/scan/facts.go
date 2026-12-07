@@ -57,7 +57,7 @@ func (s *Service) Facts() *wire.ScanFacts {
 	defer s.mu.Unlock()
 	c := s.facts
 	f := &wire.ScanFacts{
-		V:              wire.ScanProtoVersion,
+		V:              scanProto(choice, pinErr),
 		Scanner:        scannerName,
 		ScannerVersion: cutText(s.pin.TrivyVersion),
 		DB:             wire.ScanDBUnknown,
@@ -89,6 +89,22 @@ func (s *Service) Facts() *wire.ScanFacts {
 	}
 	f.State, f.Reason = s.stateLocked(pinErr)
 	return f
+}
+
+// scanProto is the ScanFacts.V the agent reports: ScanProtoRematch only when the
+// scanner image it would run can re-match an inventory, and 1 otherwise, so the
+// server never sends a rematch to a wrapper that cannot run it (D-08a).
+func scanProto(choice pin.Choice, pinErr error) int {
+	if pinErr == nil && choice.Rematch {
+		return wire.ScanProtoRematch
+	}
+	return 1
+}
+
+// canRematch says whether this agent's scanner can re-match an inventory.
+func (s *Service) canRematch() bool {
+	choice, err := pin.Select(s.pin, s.cfg.Version, s.cfg.Override)
+	return err == nil && choice.Rematch
 }
 
 // stateLocked is the hello's state and reason, in priority order (D-07, D-07a,

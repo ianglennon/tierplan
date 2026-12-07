@@ -268,6 +268,11 @@ func (s *Service) handleRequest(ctx context.Context, st net.Conn, w *chunkedWrit
 	// reader below takes over the stream.
 	var inventory []byte
 	if req.Mode == scanwire.ModeRematch {
+		if !s.canRematch() {
+			// The wrapper in this agent's scanner image has no rematch subcommand.
+			_ = writeResult(w, refusal(req.JobID, scanwire.ErrInvalidRequest, "this agent's scanner cannot re-match"))
+			return
+		}
 		var err error
 		inventory, err = readRematchInventory(&deadlineReader{c: st, d: readRequestTimeout}, req)
 		// The reader below waits for the server to close its end, with no deadline.

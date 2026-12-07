@@ -10,7 +10,12 @@
 #   1. the file is well formed: v 1, the scanner repository, and either no
 #      digests at all (unpublished) or an index digest plus both architectures,
 #      each sha256:<64 hex>;
-#   2. its Trivy version equals VERSION in scripts/scanner-source.sh, the
+#   2. an optional wrapperProto is 1 or 2 (absent reads as 1): the protocol of the
+#      wrapper in the pinned image. Images built before Phase 32 have no rematch
+#      subcommand, so their pin has no wrapperProto, and --emit writes 2 for
+#      images built from this commit on (the agent advertises rematch only for a
+#      pin that says 2);
+#   3. its Trivy version equals VERSION in scripts/scanner-source.sh, the
 #      TrivyVersion constant of proto/scantest/db.go and the tierplan.trivy.version
 #      label of scanner/Dockerfile, and its DB schema equals TrivyDBSchemaVersion.
 # make lint runs it, so the pin cannot drift from what the repository builds and
@@ -24,7 +29,7 @@
 # goreleaser so no v* release ships an agent that pins no scanner (D-15b).
 # --pin FILE checks FILE instead of the committed pin (the cross-file checks stay).
 # --emit validates the three digests and prints the pin JSON for them, with the
-# current Trivy version and schema; scanner-release.yml writes it to the job
+# current Trivy version and schema and "wrapperProto":2; scanner-release.yml writes it to the job
 # summary for the pin PR. Messages go to standard error.
 set -euo pipefail
 
@@ -112,7 +117,7 @@ if [ "${EMIT}" -eq 1 ]; then
   jq -cn --arg repo "${REPOSITORY}" --arg index "${EMIT_ARGS[0]}" \
     --arg amd64 "${EMIT_ARGS[1]}" --arg arm64 "${EMIT_ARGS[2]}" \
     --arg trivy "${src_version}" --argjson schema "${fix_schema}" \
-    '{v: 1, repository: $repo, indexDigest: $index, configDigests: {amd64: $amd64, arm64: $arm64}, trivyVersion: $trivy, dbSchema: $schema}'
+    '{v: 1, repository: $repo, indexDigest: $index, configDigests: {amd64: $amd64, arm64: $arm64}, trivyVersion: $trivy, dbSchema: $schema, wrapperProto: 2}'
   exit 0
 fi
 
@@ -140,6 +145,12 @@ else
   [[ "${arm64}" =~ ${DIGEST_RE} ]] || fail "${PIN}: configDigests.arm64 '${arm64}' is not sha256:<64 hex>"
   [ "${nconfig}" = "2" ] || fail "${PIN}: configDigests must hold exactly amd64 and arm64"
 fi
+
+wrapper_proto="$(field '.wrapperProto // empty')"
+case "${wrapper_proto}" in
+  "" | 1 | 2) ;;
+  *) fail "${PIN}: wrapperProto '${wrapper_proto}' must be 1 or 2 (absent reads as 1)" ;;
+esac
 
 pin_version="$(field '.trivyVersion // empty')"
 pin_schema="$(field '.dbSchema // empty')"

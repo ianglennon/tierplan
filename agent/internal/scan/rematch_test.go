@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/ianglennon/tierplan/agent/internal/scan/pin"
 	"github.com/ianglennon/tierplan/proto/scantest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
@@ -25,6 +26,13 @@ const (
 	rematchDigest   = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	rematchPlatform = "linux/arm64/v8"
 )
+
+// rematchPin makes the agent's pinned scanner one whose wrapper can re-match.
+func rematchPin(c *Config) {
+	p := *c.Pin
+	p.WrapperProto = pin.WrapperProtoRematch
+	c.Pin = &p
+}
 
 // gzipOf is the stored form of an inventory.
 func gzipOf(t *testing.T, b []byte) []byte {
@@ -115,7 +123,7 @@ func sendInventory(c *scanClient, jobID string, inv []byte, chunk int) {
 }
 
 func TestRematchServe(t *testing.T) {
-	r := newServeRig(t, 0, nil)
+	r := newServeRig(t, 0, rematchPin)
 	run := &rematchRun{}
 	r.eng.script = r.eng.rematchWrapper(run)
 	inv := gzipOf(t, scantest.FixtureInventory())
@@ -273,7 +281,7 @@ func TestRematchRefuses(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := newServeRig(t, 0, nil)
+			r := newServeRig(t, 0, rematchPin)
 			run := &rematchRun{}
 			r.eng.script = r.eng.rematchWrapper(run)
 			c := r.openRaw()
@@ -305,7 +313,7 @@ func TestRematchRefuses(t *testing.T) {
 
 // The largest inventory goes over in 32 KiB chunks, 256 of them, and is re-matched.
 func TestRematchTakesTheLargestInventoryInFullChunks(t *testing.T) {
-	r := newServeRig(t, 0, nil)
+	r := newServeRig(t, 0, rematchPin)
 	run := &rematchRun{}
 	r.eng.script = func(x *execRun) int {
 		if len(x.Cmd) > 1 && x.Cmd[1] == "rematch" {
@@ -341,7 +349,7 @@ func TestRematchTakesTheLargestInventoryInFullChunks(t *testing.T) {
 // A rematch that the wrapper ends with a trailer error is that error, and the
 // inventory is not reported as a failed image export.
 func TestRematchWrapperErrorIsTheTrailersCode(t *testing.T) {
-	r := newServeRig(t, 0, nil)
+	r := newServeRig(t, 0, rematchPin)
 	r.eng.script = func(x *execRun) int {
 		if len(x.Cmd) > 1 && x.Cmd[1] == "rematch" {
 			writeLine(x.Stderr, scanwire.StartPrefix, scanwire.Start{V: 1})
@@ -360,5 +368,35 @@ func TestRematchWrapperErrorIsTheTrailersCode(t *testing.T) {
 	c.accepted(t)
 	if res := c.result(t); res.Error != scanwire.ErrDBMissing || res.Report != nil {
 		t.Fatalf("result = %+v, want db_missing", res)
+	}
+}
+
+// An agent whose scanner image has no rematch subcommand refuses a rematch before
+// it reads an inventory or touches the engine, and says why.
+func TestRematchRefusedWhenTheScannerCannotRematch(t *testing.T) {
+	inv := gzipOf(t, scantest.FixtureInventory())
+	for name, mod := range map[string]func(*Config){
+		"a pin with no wrapperProto": nil,
+		"a pin with wrapperProto 1":  func(c *Config) { p := *c.Pin; p.WrapperProto = pin.WrapperProtoScan; c.Pin = &p },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newServeRig(t, 0, mod)
+			run := &rematchRun{}
+			r.eng.script = r.eng.rematchWrapper(run)
+			c := r.openRaw()
+			if err := scanwire.WriteFrame(c.conn, rematchRequest("rm-1", inv, nil)); err != nil {
+				t.Fatalf("send the request: %v", err)
+			}
+			go sendInventory(c, "rm-1", inv, scanwire.MaxInventoryChunkToAgent)
+			res := c.result(t)
+			if res.Error != scanwire.ErrInvalidRequest || res.Detail != "this agent's scanner cannot re-match" {
+				t.Fatalf("result = %+v, want invalid_request: this agent's scanner cannot re-match", res)
+			}
+			c.closeAndWait(t)
+			if run.count() != 0 {
+				t.Errorf("the wrapper ran %d times, want none", run.count())
+			}
+			r.noEngineCalls(t, name)
+		})
 	}
 }

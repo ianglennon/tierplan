@@ -410,3 +410,31 @@ func TestJobInventoryRefusals(t *testing.T) {
 		})
 	}
 }
+
+// A two-step wrapper whose inventory was too big to send prints the sbom report
+// alone, with no header ahead of it. Its report is still an sbom's, so the key
+// comes from the export; and no inventory is reported.
+func TestJobInventoryOverTheCapStillTakesTheKeyFromTheExport(t *testing.T) {
+	stdout := func() []byte { return []byte(sbomReport) }
+
+	r := newJobRig(t)
+	r.eng.script = r.eng.twoStepWrapper(stdout)
+	r.svc.pin.WrapperProto = 2 // the pinned wrapper scans in two steps
+	res := r.run(t, r.request(nil))
+	if res.Result.Report == nil || res.Result.Error != "" {
+		t.Fatalf("result = %+v, want a report", res.Result)
+	}
+	if res.Inventory != nil {
+		t.Errorf("Inventory = %d bytes, want none", len(res.Inventory))
+	}
+	if im := res.Result.Report.Image; im.ConfigDigest != scantest.FixtureIdentity() || im.Platform != "linux/amd64" {
+		t.Errorf("Image = %+v, want the export's key", im)
+	}
+
+	// Without a two-step wrapper the same output is not an image report and is refused.
+	r = newJobRig(t)
+	r.eng.script = r.eng.twoStepWrapper(stdout)
+	if res := r.run(t, r.request(nil)); res.Result.Report != nil || res.Result.Error != scanwire.ErrScannerError {
+		t.Errorf("an older wrapper printing an sbom report: result = %+v, want scanner_error", res.Result)
+	}
+}

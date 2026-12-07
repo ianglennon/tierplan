@@ -280,7 +280,10 @@ func (s *Service) runJob(ctx context.Context, containerID, apiVersion string, j 
 		ref:       req.Image,
 		platform:  req.Platform,
 		inventory: true,
-		feed:      feed,
+		// A two-step wrapper's report is an sbom's even when its inventory was too
+		// big to send and so has no section ahead of it.
+		sbom: s.canRematch(),
+		feed: feed,
 	})
 }
 

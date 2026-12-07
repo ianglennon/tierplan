@@ -61,6 +61,8 @@ func TestParseRefusesMalformedPins(t *testing.T) {
 		{"index without arm64", `{"v":1,"repository":"` + repo + `","indexDigest":"` + index + `","configDigests":{"amd64":"` + cfgAmd + `"},"trivyVersion":"0.76.2","dbSchema":2}`},
 		{"config without index", `{"v":1,"repository":"` + repo + `","indexDigest":"","configDigests":{"amd64":"` + cfgAmd + `","arm64":"` + cfgArm + `"},"trivyVersion":"0.76.2","dbSchema":2}`},
 		{"version 2", `{"v":2,"repository":"` + repo + `","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2}`},
+		{"wrapperProto 3", `{"v":1,"repository":"` + repo + `","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2,"wrapperProto":3}`},
+		{"wrapperProto negative", `{"v":1,"repository":"` + repo + `","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2,"wrapperProto":-1}`},
 		{"no trivy version", `{"v":1,"repository":"` + repo + `","indexDigest":"","configDigests":{},"trivyVersion":"","dbSchema":2}`},
 	}
 	for _, tc := range cases {
@@ -199,5 +201,71 @@ func TestAcceptsChoice(t *testing.T) {
 	}
 	if !AcceptsChoice(free, p, ImageFacts{ID: other}, "amd64") {
 		t.Error("an override without a digest accepts any image (dev only)")
+	}
+}
+
+// The committed pin names no wrapperProto until a scanner image with the Phase 32
+// wrapper is published and pinned, so an agent built from it reads as unable to
+// re-match (D-08a). A pin PR for that image adds "wrapperProto":2.
+func TestWrapperProtoDefaultsToNoRematch(t *testing.T) {
+	embedded, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if embedded.WrapperProto >= WrapperProtoRematch {
+		t.Skipf("the committed pin names wrapperProto %d: the scanner image with the rematch wrapper is pinned", embedded.WrapperProto)
+	}
+	c, err := Select(embedded, "v0.3.0", "")
+	if err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	if c.Rematch {
+		t.Error("the committed pin has no wrapperProto, but Select says it can re-match")
+	}
+}
+
+func TestSelectRematch(t *testing.T) {
+	withProto := func(n int) Pin { p := publishedPin(); p.WrapperProto = n; return p }
+	cases := []struct {
+		name     string
+		pin      Pin
+		version  string
+		override string
+		want     bool
+	}{
+		{"no wrapperProto reads as 1", publishedPin(), "v0.3.0", "", false},
+		{"wrapperProto 1", withProto(1), "v0.3.0", "", false},
+		{"wrapperProto 2", withProto(2), "v0.3.0", "", true},
+		{"a development override", publishedPin(), "dev", "registry.example/scanner:dev", true},
+		{"a snapshot build's override", publishedPin(), "v0.3.1-snapshot-abc", "registry.example/scanner@" + other, true},
+		{"an override in a release build is ignored", publishedPin(), "v0.3.0", "registry.example/scanner:dev", false},
+		{"an override in a release build with wrapperProto 2", withProto(2), "v0.3.0", "registry.example/scanner:dev", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Select(tc.pin, tc.version, tc.override)
+			if err != nil {
+				t.Fatalf("Select: %v", err)
+			}
+			if c.Rematch != tc.want {
+				t.Errorf("Rematch = %v, want %v", c.Rematch, tc.want)
+			}
+		})
+	}
+	// An unpublished pin selects nothing, so it can re-match nothing.
+	unpub := unpublishedPin()
+	unpub.WrapperProto = 2
+	if c, err := Select(unpub, "v0.3.0", ""); !errors.Is(err, ErrUnpublished) || c.Rematch {
+		t.Errorf("unpublished pin: Choice %+v, err %v, want ErrUnpublished and no rematch", c, err)
+	}
+}
+
+func TestParseAcceptsWrapperProtoOneAndTwo(t *testing.T) {
+	for _, n := range []string{"1", "2"} {
+		doc := `{"v":1,"repository":"` + repo + `","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2,"wrapperProto":` + n + `}`
+		p, err := parse([]byte(doc))
+		if err != nil || strings.TrimSpace(n) != string(rune('0'+p.WrapperProto)) {
+			t.Errorf("wrapperProto %s: %+v, %v", n, p, err)
+		}
 	}
 }
