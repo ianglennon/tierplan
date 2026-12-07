@@ -13540,6 +13540,7 @@ export interface components {
             reachable: boolean;
             reason?: string;
             storageDriver?: string;
+            storeKind?: string;
             supported: boolean;
             swarmClusterId?: string;
             swarmManagerHosts?: string[] | null;

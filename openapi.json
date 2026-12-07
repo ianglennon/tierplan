@@ -17048,6 +17048,9 @@
           "storageDriver": {
             "type": "string"
           },
+          "storeKind": {
+            "type": "string"
+          },
           "supported": {
             "type": "boolean"
           },
