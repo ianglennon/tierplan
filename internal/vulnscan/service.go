@@ -837,7 +837,7 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 
 	job := Job{
 		EnvID: a.EnvID, AgentID: a.AgentID, NodeID: a.NodeID, Scope: it.Scope, Mode: it.Mode, Expected: a.Expected,
-		RequestPlatform: a.Platform, Holder: h, ScannerDigest: view.Facts.ScannerDigest, Limits: limits,
+		RequestPlatform: a.Platform, EngineAPI: h.EngineAPI, Holder: h, ScannerDigest: view.Facts.ScannerDigest, Limits: limits,
 	}
 	res, err := s.Ingest.Ingest(ctx, job, out)
 	switch {

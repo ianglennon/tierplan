@@ -38,6 +38,9 @@ type Holder struct {
 	// StoreKind is the agent's engine's image store kind as its probe reported it
 	// (dockerx.StoreKindClassic, dockerx.StoreKindContainerd) or StoreKindUnknown.
 	StoreKind string
+	// EngineAPI is the engine API version the agent's probe reported ("1.47"), empty when unknown. Ingest holds
+	// a report to the requested platform only on an engine that honours one on save (D-05).
+	EngineAPI string
 	// InspectID is the image ID the node's engine lists.
 	InspectID string
 	// Platform is os/arch[/variant] of the image, empty when its identity could not be read.

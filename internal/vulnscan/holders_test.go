@@ -313,6 +313,32 @@ func TestHoldersStoreKind(t *testing.T) {
 	}
 }
 
+// TestHoldersEngineAPI is the wiring behind the D-05 platform check: a connected agent's holder carries the engine
+// API its probe reported, and one with no probe carries none (review CR-02).
+func TestHoldersEngineAPI(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		agent envs.AgentView
+		want  string
+	}{
+		{"a connected agent", envs.AgentView{ID: "A", Connected: true, Target: envs.Status{Probe: dockerx.ProbeResult{APIVersion: "1.52"}}}, "1.52"},
+		{"a connected agent with no probe yet", envs.AgentView{ID: "A", Connected: true}, ""},
+		{"a disconnected agent", envs.AgentView{ID: "A", Target: envs.Status{Probe: dockerx.ProbeResult{APIVersion: "1.52"}}}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			agg := envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1")}}
+			ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1")}}
+			got, err := oneNodeSource(agg, envs.KindAgent, []envs.AgentView{c.agent}, ids).Holders(t.Context(), "e1")
+			if err != nil || len(got) != 1 {
+				t.Fatalf("Holders = %v, %v", got, err)
+			}
+			if got[0].EngineAPI != c.want {
+				t.Errorf("EngineAPI = %q, want %q", got[0].EngineAPI, c.want)
+			}
+		})
+	}
+}
+
 func TestHoldersStoreKindUnknown(t *testing.T) {
 	probed := envs.Status{Probe: dockerx.ProbeResult{StoreKind: dockerx.StoreKindContainerd}}
 	for _, c := range []struct {

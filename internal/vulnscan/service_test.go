@@ -818,3 +818,44 @@ func TestServiceHintGroupFailure(t *testing.T) {
 		t.Errorf("the group's other inspect ID was marked failed: %+v", f)
 	}
 }
+
+// TestServiceHintPlatformCheckReachesIngest goes through execute and not only Ingest: the engine API of the holder
+// that exports reaches the job, so a report for another platform than the one requested is refused on an engine that
+// honours a platform on save (D-05) and accepted on an older one (review CR-02).
+func TestServiceHintPlatformCheckReachesIngest(t *testing.T) {
+	reported := Key{Digest: storeKey(1).Digest, Platform: "linux/arm64"}
+	for _, c := range []struct {
+		name, api string
+		refused   bool
+	}{
+		{"1.48 holds the platform requested", "1.48", true},
+		{"a later engine holds it too", "1.52", true},
+		{"an older engine reports whatever it exported", "1.47", false},
+		{"an engine of unknown version is an old one", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, "env-a")
+			h := hintHolder("env-a", "agent-a", "sha256:00000000000000000000000000000000000000000000000000000000000000a1", "layer-1")
+			h.EngineAPI = c.api
+			r.holders.set("env-a", h)
+			r.addAgent("agent-a", 1)
+			// The holder lists linux/amd64; the agent's export reports linux/arm64.
+			r.hub.images[h.InspectID] = reported
+			r.start()
+
+			w, ev := newWaiter("env-a")
+			r.svc.Submit(hintReq(h, "env-a", PriorityPeriodic, w))
+			out, _ := awaitOutcome(t, ev)
+			_, stored, err := r.store.ResultFor(testsupport.Context(t), reported, ScopeShared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.refused && (out.State != StateFailed || out.Code != CodeBadReport || stored) {
+				t.Errorf("outcome = %+v, stored = %v; want a bad_report refusal and nothing stored", out, stored)
+			}
+			if !c.refused && (out.State != StateScanned || !stored) {
+				t.Errorf("outcome = %+v, stored = %v; want the reported platform stored", out, stored)
+			}
+		})
+	}
+}

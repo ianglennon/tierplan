@@ -166,6 +166,7 @@ func (s *HolderSource) Holders(ctx context.Context, envID string) ([]Holder, err
 				// Copied as the probe reported it, empty included: an unknown store kind
 				// is never filled in (D-04, D-04a).
 				h.StoreKind = ag.Target.Probe.StoreKind
+				h.EngineAPI = ag.Target.Probe.APIVersion
 			}
 		}
 		k := nodeImage{img.NodeID, img.ID}
