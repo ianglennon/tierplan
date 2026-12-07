@@ -193,12 +193,14 @@ func (p Plan) Summary() (containers, networks, images int, estBytes int64, known
 // named, by container ID. Networks is the orphan check's judgement of every network, nil when
 // networks were not read: Build then lists none and withholds none. Nodes are the overrides of the
 // swarm nodes by swarm node ID (Snapshot.SwarmNodeOf maps a snapshot's nodes to them); nil means
-// every node follows the environment's policy.
+// every node follows the environment's policy. Exporting says whether an image is being read out for a
+// vulnerability scan on a node (D-21): such an image counts as used on that node. Nil means none is.
 type Input struct {
-	Snapshot Snapshot
-	Ends     map[string]ContainerEnd
-	Networks *NetworkReport
-	Nodes    map[string]NodeOverrides
+	Snapshot  Snapshot
+	Ends      map[string]ContainerEnd
+	Networks  *NetworkReport
+	Nodes     map[string]NodeOverrides
+	Exporting func(nodeID, imageID string) bool
 }
 
 // Build says what the janitor would remove at now, and why it leaves the rest. It is pure: the
@@ -265,7 +267,7 @@ func Build(in Input, p Policy, now time.Time) Plan {
 			plan.NotRemoved = append(plan.NotRemoved, item)
 		}
 	}
-	addImages(&plan, s, p, now)
+	addImages(&plan, s, in.Exporting, p, now)
 	protectKept(&plan, s)
 	protectStacks(&plan, s)
 	protectDisabled(&plan, disabledNodes(s, in.Nodes))

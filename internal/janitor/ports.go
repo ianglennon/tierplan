@@ -275,6 +275,16 @@ type Engine interface {
 	Evidence(ctx context.Context, envID, nodeID, id string) (EvidenceSource, error)
 }
 
+// ExportSet is the scan service's view of the images an agent is reading out to the scanner right now (D-21). It is
+// the scan service's in-memory set: a server restart empties it, and an agent's image_gone answer is the fallback
+// for a removal the set cannot see. The janitor treats an image the set names, on that node and in that
+// environment, as in use for the run: it is not listed, and it is not sent for removal.
+type ExportSet interface {
+	// Exporting reports whether the image imageID on the node nodeID of the environment envID is being exported
+	// for a scan.
+	Exporting(envID, nodeID, imageID string) bool
+}
+
 // What RemoveContainer answers when it does not remove the container. The runner reads them with
 // errors.Is; any other error is a failure of the removal itself.
 var (

@@ -62,6 +62,10 @@ type Runner struct {
 	// Store keeps the record of the runs. It is required: a run is on record before it removes
 	// anything, so a Runner with no Store starts nothing.
 	Store RunStore
+	// Exporting is the scan service's set of the images under export (D-21). An image it names for a node is
+	// counted as used there when a run plans, and is not sent for removal if an export began after the plan. Nil
+	// means no image is ever held back for a scan.
+	Exporting ExportSet
 	// Networks judges and removes networks, after the run's containers are gone. Nil means the run
 	// removes no network.
 	Networks Networks
@@ -585,7 +589,11 @@ func (r *Runner) plan(ctx context.Context, req RunRequest, run *runState) ([]Ite
 	}
 	ends := InspectCandidates(ctx, r.Engine, req.EnvID, CandidatesFor(snap, pol, nodes))
 	run.ends = ends
-	plan := Build(Input{Snapshot: snap, Ends: ends, Nodes: nodes}, pol, r.clock().Now().UTC())
+	in := Input{Snapshot: snap, Ends: ends, Nodes: nodes}
+	if r.Exporting != nil {
+		in.Exporting = func(nodeID, imageID string) bool { return r.Exporting.Exporting(req.EnvID, nodeID, imageID) }
+	}
+	plan := Build(in, pol, r.clock().Now().UTC())
 	if req.All {
 		return plan.Items, nil, nil
 	}
