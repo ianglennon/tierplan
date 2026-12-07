@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +26,10 @@ const CodeStaleDB = "stale_db"
 // refusal itself still stands: the Ingested that comes with the error has Code CodeBadReport and nothing was
 // stored.
 var ErrAudit = errors.New("vulnscan: the refusal could not be audited")
+
+// platformSaveMinAPI is the first engine API on which the platform of a save is exactly the one asked for (D-05). On an
+// older engine the agent saves the image by ID and the platform is whatever the engine holds.
+const platformSaveMinAPI = "1.48"
 
 // AuditSink is where a refusal is recorded; *audit.Writer is one.
 type AuditSink interface {
@@ -101,29 +107,55 @@ func (i *Ingester) log() *slog.Logger {
 	return slog.Default()
 }
 
-// ErrNoReport is returned by Ingest for a result that carries no report. The refusals of D-02 and D-16 and
-// their audit row follow in a later step.
-var ErrNoReport = errors.New("vulnscan: the result has no report")
-
-// Ingest stores the outcome of job as the result of the key its report names, in the job's scope, with its
-// source and inventory, and one alias for the inspect ID of the holder that exported the image (D-01, D-04,
-// D-04a, D-07). It holds the ingester's lock for its whole run.
+// Ingest checks the outcome of job and stores it, or refuses it. A refused report stores nothing, keeps the
+// previous result and writes one audit row; the Ingested then has Code CodeBadReport and the error is nil (or
+// wraps ErrAudit when the row could not be written). A re-match that ran against an older DB than the stored
+// result's is not saved either, and has Code CodeStaleDB. An error that is not ErrAudit means nothing was
+// decided: the store failed.
 func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) (Ingested, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
 	rep := out.Result.Report
 	if rep == nil {
-		return Ingested{}, ErrNoReport
+		return i.refuse(ctx, job, nil, "the result has no report")
 	}
 	reported, err := NewKey(rep.Image.ConfigDigest, rep.Image.Platform)
 	if err != nil {
-		return Ingested{}, err
+		return i.refuse(ctx, job, rep, "the report names no valid content: "+err.Error())
 	}
+	if reason := badReportBody(rep); reason != "" {
+		return i.refuse(ctx, job, rep, reason)
+	}
+	if out.InventoryErr != nil {
+		return i.refuse(ctx, job, rep, "the inventory that came with the report is not valid")
+	}
+	if reason := mismatch(job, reported); reason != "" {
+		return i.refuse(ctx, job, rep, reason)
+	}
+
+	rematch := job.Mode == ModeRematch
+	manifest := rep.Image.ManifestDigest
+	if rematch {
+		prev, ok, err := i.Store.ResultFor(ctx, reported, job.Scope)
+		if err != nil {
+			return Ingested{}, err
+		}
+		if ok {
+			if prev.Status == StatusScanned && rep.DB.UpdatedAt.Before(prev.DBBuiltAt) {
+				// A re-match never moves a result back to an older DB (D-10a).
+				return Ingested{Key: reported, Via: ViaRematch, Code: CodeStaleDB, Detail: "the re-match ran against an older DB than the stored result"}, nil
+			}
+			if manifest == "" {
+				manifest = prev.ManifestDigest
+			}
+		}
+	}
+
 	in := SaveInput{
 		Key:            reported,
 		Scope:          job.Scope,
-		ManifestDigest: rep.Image.ManifestDigest,
+		ManifestDigest: manifest,
 		Via:            ViaScan,
 		Source: Source{
 			EnvID: job.EnvID, AgentID: job.AgentID, NodeID: job.NodeID,
@@ -134,13 +166,19 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 		ScannedAt: i.now(),
 		Report:    rep,
 	}
-	if n := len(out.Inventory); n > 0 && n <= scanwire.MaxInventoryBytes {
-		in.Inventory, in.InventorySHA = out.Inventory, out.InventorySHA256
+	if rematch {
+		// A re-match keeps the inventory it was given and learns no alias (D-09, D-04a).
+		in.Via, in.KeepInventory = ViaRematch, true
+	} else {
+		// An inventory over the cap is dropped and the result kept, so the next DB re-scans in full (D-07, D-11).
+		if n := len(out.Inventory); n > 0 && n <= scanwire.MaxInventoryBytes {
+			in.Inventory, in.InventorySHA = out.Inventory, out.InventorySHA256
+		}
+		if job.Holder.InspectID != "" {
+			in.Aliases = []Alias{{Scope: job.Scope, InspectID: job.Holder.InspectID, Platform: reported.Platform, StoreKind: storeKindOf(job.Holder.StoreKind)}}
+		}
+		in.ClearFailures = clearedFailures(job, reported)
 	}
-	if job.Holder.InspectID != "" {
-		in.Aliases = []Alias{{Scope: job.Scope, InspectID: job.Holder.InspectID, Platform: reported.Platform, StoreKind: storeKindOf(job.Holder.StoreKind)}}
-	}
-	in.ClearFailures = clearedFailures(job, reported)
 	if err := i.Store.Save(ctx, in); err != nil {
 		return Ingested{}, fmt.Errorf("vulnscan: ingest: %w", err)
 	}
@@ -175,4 +213,130 @@ func clearedFailures(job Job, reported Key) []FailureRef {
 		refs = append(refs, FailureRef{Scope: job.Scope, InspectID: job.Holder.InspectID, Platform: p})
 	}
 	return refs
+}
+
+// badReportBody checks what the tunnel's own cleaning leaves open: a count below zero, a severity outside the
+// known set, a finding that names no advisory, or more findings than a report may carry. It returns the reason, or
+// "" for a body that is fine.
+func badReportBody(r *scanwire.Report) string {
+	c := r.Counts
+	if c.Critical < 0 || c.High < 0 || c.Medium < 0 || c.Low < 0 || c.Unknown < 0 {
+		return "a count is negative"
+	}
+	if len(r.Findings) > scanwire.MaxFindings {
+		return "the report has more findings than the server keeps"
+	}
+	for n := range r.Findings {
+		f := &r.Findings[n]
+		switch f.Severity {
+		case "CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN":
+		default:
+			return "a finding has a severity outside the known set"
+		}
+		if f.ID == "" {
+			return "a finding names no advisory"
+		}
+	}
+	return ""
+}
+
+// mismatch is the D-02 match: the report must be for what the job asked. It returns the reason, or "" when it is.
+func mismatch(job Job, reported Key) string {
+	if job.Mode == ModeRematch && job.Expected == nil {
+		return "a re-match has no expected content"
+	}
+	if job.Expected != nil {
+		switch {
+		case job.Expected.Digest != reported.Digest:
+			return "the report is for another config digest than the job's"
+		case job.Expected.Platform != reported.Platform:
+			return "the report is for another platform than the job's"
+		}
+		return ""
+	}
+	// Content whose key was not known: the digest is learned from the report. The platform is held to the one
+	// requested only where the engine honours a platform on save (D-05).
+	if job.RequestPlatform != "" && apiAtLeast(job.EngineAPI, platformSaveMinAPI) && reported.Platform != job.RequestPlatform {
+		return "the report is for another platform than the one requested"
+	}
+	return ""
+}
+
+// apiAtLeast reports whether the engine API version v ("1.47") is at least floor. An unparseable v is never at
+// least anything, so an engine of unknown version is treated as an old one.
+func apiAtLeast(v, floor string) bool {
+	vMaj, vMin, ok := parseAPI(v)
+	if !ok {
+		return false
+	}
+	fMaj, fMin, ok := parseAPI(floor)
+	if !ok {
+		return false
+	}
+	return vMaj > fMaj || vMaj == fMaj && vMin >= fMin
+}
+
+func parseAPI(v string) (major, minor int, ok bool) {
+	maj, mnr, found := strings.Cut(v, ".")
+	if !found {
+		return 0, 0, false
+	}
+	var err error
+	if major, err = strconv.Atoi(maj); err != nil || major < 0 {
+		return 0, 0, false
+	}
+	if minor, err = strconv.Atoi(mnr); err != nil || minor < 0 {
+		return 0, 0, false
+	}
+	return major, minor, true
+}
+
+// refuse records the refusal and returns the Ingested for it. Nothing was stored, so the previous result stays.
+func (i *Ingester) refuse(ctx context.Context, job Job, rep *scanwire.Report, reason string) (Ingested, error) {
+	var reportedDigest, reportedPlatform string
+	var key Key
+	if rep != nil {
+		reportedDigest, reportedPlatform = rep.Image.ConfigDigest, rep.Image.Platform
+		if k, err := NewKey(reportedDigest, reportedPlatform); err == nil {
+			key = k
+		}
+	}
+	var expectedDigest, expectedPlatform string
+	if job.Expected != nil {
+		expectedDigest, expectedPlatform = job.Expected.Digest, job.Expected.Platform
+	} else {
+		expectedPlatform = job.RequestPlatform
+	}
+	i.log().Warn("scan report refused", "env", job.EnvID, "agent", job.AgentID, "node", job.NodeID, "reason", reason)
+	res := Ingested{Key: key, Via: ViaScan, Code: CodeBadReport, Detail: reason}
+	if job.Mode == ModeRematch {
+		res.Via = ViaRematch
+	}
+	if i.Audit == nil {
+		return res, nil
+	}
+	err := i.Audit.Record(ctx, audit.Entry{
+		Actor:      audit.SystemVulnScan,
+		Action:     audit.ActionVulnReportRefused,
+		TargetType: "agent",
+		TargetID:   job.AgentID,
+		EnvID:      job.EnvID,
+		Result:     audit.ResultDenied,
+		Reason:     reason,
+		Details: map[string]string{
+			audit.DetailTag:     audit.TagSecurity,
+			"agent":             job.AgentID,
+			"node":              job.NodeID,
+			"expected_digest":   expectedDigest,
+			"reported_digest":   reportedDigest,
+			"expected_platform": expectedPlatform,
+			"reported_platform": reportedPlatform,
+			"reason":            reason,
+		},
+	})
+	if err != nil {
+		i.log().Error("the refusal of a scan report could not be audited", "env", job.EnvID, "agent", job.AgentID, "err", err)
+		return res, fmt.Errorf("%w: %w", ErrAudit, err)
+	}
+	return res, nil
 }
