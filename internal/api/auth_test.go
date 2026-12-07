@@ -310,6 +310,10 @@ type authFixture struct {
 	// vulndb, when set, registers the vulnerability DB routes (phase 31) over these dependencies. A test sets it
 	// and rebuilds the router; the store and audit writer default to the fixture's.
 	vulndb *api.VulnDBDeps
+	// vulnscan, when set, registers the scan service routes (phase 32) over these dependencies. A test sets it and
+	// rebuilds the router; the store, the audit writer and the checker default to the fixture's, so a test sets only
+	// the fields its routes need.
+	vulnscan *api.VulnScanDeps
 	// settingsIngressHosts, when set, is the install's ingress hostnames the settings
 	// routes check the agent URL and the public URL against (plan 28-23).
 	settingsIngressHosts func(context.Context) (map[string]ingress.ClaimInfo, error)
@@ -476,6 +480,19 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			vd.Audit = f.aud
 		}
 		api.RegisterVulnDB(r, vd)
+	}
+	if f.vulnscan != nil {
+		vs := *f.vulnscan
+		if vs.Store == nil {
+			vs.Store = f.st
+		}
+		if vs.Audit == nil {
+			vs.Audit = f.aud
+		}
+		if vs.Checker == nil {
+			vs.Checker = checker
+		}
+		api.RegisterVulnScan(r, vs)
 	}
 	api.RegisterHTTPS(r, f.https)
 	api.RegisterLocalHost(r, f.localHost)

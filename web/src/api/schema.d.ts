@@ -5890,6 +5890,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/vulns/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the instance-wide scan defaults
+         * @description The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once) and the version a save must send back. Needs settings.read, which is the instance admin's.
+         */
+        get: operations["getVulnScanDefaults"];
+        /**
+         * Change the instance-wide scan defaults
+         * @description Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field.
+         */
+        put: operations["setVulnScanDefaults"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/setup/complete": {
         parameters: {
             query?: never;
@@ -18815,6 +18839,57 @@ export interface components {
             /** @description The repositories the mirror reads, in the order it tries them: the upstream setting when set, else the built-in list */
             upstreams: string[] | null;
         };
+        VulnScanDefaultsBody: {
+            /**
+             * Format: int64
+             * @description How many seconds one scan may take. It only lowers the agent's own ceiling; 0 means no lowering
+             */
+            budgetSeconds: number;
+            /** @description Whether scheduled scanning is on for an environment that does not set this itself. A person can still scan one image by hand */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description How many scans run at once in one environment, 1 to 16
+             */
+            envCap: number;
+            /**
+             * Format: int64
+             * @description How many scans run at once in all environments together, 1 to 16
+             */
+            globalCap: number;
+            /**
+             * Format: int64
+             * @description The largest image a scan accepts, in bytes. It only lowers the agent's own ceiling; 0 means no lowering
+             */
+            maxImageBytes: number;
+            /**
+             * Format: int64
+             * @description The most memory a scan may use, in bytes. It only lowers the agent's own ceiling; 0 means no lowering
+             */
+            memoryBytes: number;
+            /**
+             * Format: int64
+             * @description The most CPU a scan may use, in billionths of a CPU. It only lowers the agent's own ceiling; 0 means no lowering
+             */
+            nanoCpus: number;
+            /**
+             * Format: int64
+             * @description How many re-matches against a newer vulnerability DB run at once, 1 to 8
+             */
+            rematchConcurrency: number;
+            /** @description A five-field cron expression that fires no more often than every hour, read in the server's time zone */
+            schedule: string;
+            /**
+             * @description The preset the schedule came from, shown on the page; custom for one written by hand
+             * @enum {string}
+             */
+            schedulePreset: "hourly" | "every_6h" | "daily" | "weekly" | "custom";
+            /**
+             * Format: int64
+             * @description How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed
+             */
+            version: number;
+        };
         WarningBody: {
             /**
              * Format: int64
@@ -31231,6 +31306,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RefreshVulnDBBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getVulnScanDefaults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanDefaultsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    setVulnScanDefaults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnScanDefaultsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanDefaultsBody"];
                 };
             };
             /** @description Error */

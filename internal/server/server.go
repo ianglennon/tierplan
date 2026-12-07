@@ -248,6 +248,9 @@ type RouterDeps struct {
 	// VulnDB serves the vulnerability DB mirror's status, settings and refresh, and each environment's agents' DB
 	// state (phase 31). The zero value registers the routes answering 503 vulndb_unavailable.
 	VulnDB api.VulnDBDeps
+	// VulnScan serves the scan service's policy (phase 32). The zero value registers the routes answering 503
+	// vulnscan_unavailable; Build leaves it zero until the scan service is wired.
+	VulnScan api.VulnScanDeps
 	// VulnDBBell reads the vulnerability DB facts of the environment bell's vuln_db_behind item (D-20). Nil lists none.
 	VulnDBBell *api.VulnDBBellDeps
 	// Ingress serves the domain and reservation routes under /api/env/{envId}/ingress/. The zero value registers every
@@ -297,6 +300,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterAccess(r, d.Access)
 	api.RegisterSettings(r, d.Settings)
 	api.RegisterVulnDB(r, d.VulnDB)
+	api.RegisterVulnScan(r, d.VulnScan)
 	api.RegisterHTTPS(r, d.HTTPS)
 	api.RegisterLocalHost(r, d.LocalHost)
 	api.RegisterEnvironments(r, d.Environments)
