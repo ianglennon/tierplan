@@ -148,6 +148,50 @@ type Checker struct {
 	once    sync.Once
 	pace    *hostPacer
 	flights singleflight.Group
+
+	// activeMu guards active, which counts for each environment the CheckFleet calls that name it and have
+	// not returned.
+	activeMu sync.Mutex
+	active   map[string]int
+}
+
+// Active says whether an update check of the environment is in progress: whether any CheckFleet call that
+// names it has not returned. Every check goes through CheckFleet, so this covers scheduled and manual checks
+// alike: the scheduler's pass (Scheduler.check), a person's Check now of one environment (Service.CheckNow,
+// behind POST /api/env/{envId}/updates/check), the fleet check of several (Service.CheckFleet, behind POST
+// /api/fleet/updates/check) and the check an update makes before it applies (CheckEnv). The scan scheduler
+// reads it, through the wiring's Busy, to keep a vulnerability scan pass off an environment while it is being
+// checked (D-18).
+func (c *Checker) Active(envID string) bool {
+	c.activeMu.Lock()
+	defer c.activeMu.Unlock()
+	return c.active[envID] > 0
+}
+
+// enter counts a CheckFleet call in for each of the environments it names, and returns the function that counts
+// it out, which CheckFleet defers so that an error or a cancelled context releases the count too. An
+// environment named twice in one call is counted once.
+func (c *Checker) enter(envIDs []string) (leave func()) {
+	named := slices.Clone(envIDs)
+	slices.Sort(named)
+	named = slices.Compact(named)
+	c.activeMu.Lock()
+	if c.active == nil {
+		c.active = map[string]int{}
+	}
+	for _, id := range named {
+		c.active[id]++
+	}
+	c.activeMu.Unlock()
+	return func() {
+		c.activeMu.Lock()
+		defer c.activeMu.Unlock()
+		for _, id := range named {
+			if c.active[id]--; c.active[id] <= 0 {
+				delete(c.active, id)
+			}
+		}
+	}
 }
 
 // CheckResult counts what one check of an environment found.
@@ -249,6 +293,7 @@ func (c *Checker) unitFor(ctx context.Context, env string, ref registry.Ref) (*u
 //
 // The result holds one CheckResult for each environment asked about.
 func (c *Checker) CheckFleet(ctx context.Context, envIDs []string, workloads map[string][]Workload, force bool) (map[string]CheckResult, error) {
+	defer c.enter(envIDs)()
 	began := c.now()
 	type entry struct {
 		env string

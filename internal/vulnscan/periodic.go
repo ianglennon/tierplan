@@ -63,6 +63,9 @@ type Periodic struct {
 	// Ended, when set, is told that a pass the scheduler started has ended, with the environment it
 	// covered. It is the seam a test waits on instead of sleeping.
 	Ended func(envIDs []string)
+	// Started, when set, is told of each pass the scheduler starts, from inside the round that starts it. A
+	// test that has seen a round end and nothing started knows no pass was.
+	Started func(envID string)
 	// Submitted, when set, is told of each request a pass put in the queue and the waiter ID it got. It is
 	// the seam a test waits on instead of sleeping.
 	Submitted func(req Request, waiterID uint64)
@@ -83,6 +86,11 @@ type envState struct {
 	// first, when not zero, is when the environment's first pass is due (D-19): a pass of its own, apart from
 	// the slots.
 	first time.Time
+	// held is true while a due pass is held back because the environment was busy (D-18); ready is when it
+	// may start, once the environment stopped being busy: that moment plus the environment's jitter. It is
+	// zero while the environment is busy.
+	held  bool
+	ready time.Time
 }
 
 func (p *Periodic) init() {
@@ -221,8 +229,32 @@ func (p *Periodic) round(ctx context.Context) {
 		empty[id] = n == 0
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	// Busy reads other subsystems, so it is asked before the lock is taken.
+	busy := make(map[string]bool, len(ids))
+	if p.Busy != nil {
+		for _, id := range ids {
+			if p.Policy.Effective(id).Enabled {
+				busy[id] = p.Busy(id)
+			}
+		}
+	}
+
+	var started []string
+	func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		started = p.look(ctx, ids, busy, empty, now)
+	}()
+	if p.Started != nil {
+		for _, id := range started {
+			p.Started(id)
+		}
+	}
+}
+
+// look works out the slot of each environment that has none or whose schedule changed and starts the pass of
+// those that are due and not held back, with the mutex held. It returns the environments whose pass it started.
+func (p *Periodic) look(ctx context.Context, ids []string, busy, empty map[string]bool, now time.Time) []string {
 	listed := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		listed[id] = true
@@ -261,6 +293,22 @@ func (p *Periodic) round(ctx context.Context) {
 			slotDue = !now.Before(st.at)
 		}
 		firstDue := !st.first.IsZero() && !now.Before(st.first)
+		if slotDue || firstDue {
+			// A pass does not start on top of a janitor run or an update check of its environment. It is held
+			// until that ends, and then starts after its own jitter, not at once (D-18).
+			switch {
+			case busy[id]:
+				st.held, st.ready = true, time.Time{}
+				continue
+			case st.held:
+				if st.ready.IsZero() {
+					st.ready = now.Add(p.jitter(id, pol.Schedule, now))
+				}
+				if now.Before(st.ready) {
+					continue
+				}
+			}
+		}
 		switch {
 		case slotDue && firstDue:
 			at := st.at
@@ -274,7 +322,7 @@ func (p *Periodic) round(ctx context.Context) {
 			due = append(due, dueEnv{id: id, at: st.first, first: true})
 		}
 	}
-	p.startDue(ctx, due, now)
+	return p.startDue(ctx, due, now)
 }
 
 // advance moves the slot of an environment to the next one after now, with the mutex held. It is from now,
@@ -291,7 +339,7 @@ func (p *Periodic) advance(id string, now time.Time) {
 // startDue starts the pass of the due environments, earliest first, with the mutex held. With
 // MaxConcurrentPasses passes going the others stay due and start on a later tick. An environment whose last
 // pass is still going misses this one instead of being scanned twice at once.
-func (p *Periodic) startDue(ctx context.Context, due []dueEnv, now time.Time) {
+func (p *Periodic) startDue(ctx context.Context, due []dueEnv, now time.Time) (started []string) {
 	slices.SortFunc(due, func(a, b dueEnv) int {
 		if c := a.at.Compare(b.at); c != 0 {
 			return c
@@ -310,6 +358,7 @@ func (p *Periodic) startDue(ctx context.Context, due []dueEnv, now time.Time) {
 		}
 		p.consume(d, st, now)
 		id := d.id
+		started = append(started, id)
 		p.running[id] = true
 		p.wg.Go(func() {
 			defer func() {
@@ -323,10 +372,12 @@ func (p *Periodic) startDue(ctx context.Context, due []dueEnv, now time.Time) {
 			p.pass(ctx, id)
 		})
 	}
+	return started
 }
 
-// consume takes what made an environment due: the slot moves on and the first pass is done.
+// consume takes what made an environment due: the slot moves on, the first pass is done and nothing is held.
 func (p *Periodic) consume(d dueEnv, st *envState, now time.Time) {
+	st.held, st.ready = false, time.Time{}
 	if d.slot {
 		p.advance(d.id, now)
 	}
