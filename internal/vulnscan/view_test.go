@@ -4,10 +4,13 @@
 package vulnscan
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 // viewer is a Viewer over the rig's service, store and policy cache.
@@ -49,5 +52,265 @@ func TestViewScanned(t *testing.T) {
 	}
 	if s.Nodes != 1 || !s.Used || len(s.Names) != 1 || s.Names[0] != "registry.example/app:1" || len(s.Stacks) != 1 || s.Stacks[0] != "web" || len(s.ImageIDs) != 1 {
 		t.Errorf("holders = %+v, want one node, used, one name, stack and ID", s)
+	}
+}
+
+// addNamed puts a classic holder of k, with the given names, on an agent in env that can take work.
+func (r *rig) addNamed(env, agent string, k Key, names ...string) Holder {
+	r.t.Helper()
+	h := classicHolder(env, agent, k)
+	h.Names = names
+	r.holders.set(env, append(r.holdersOf(env), h)...)
+	r.addAgent(agent, 1)
+	return h
+}
+
+// viewOf returns the entry of k in env's view.
+func viewOf(t *testing.T, v *Viewer, env string, k Key) ImageState {
+	t.Helper()
+	all, err := v.View(testsupport.Context(t), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range all {
+		if s.Key != nil && *s.Key == k {
+			return s
+		}
+	}
+	t.Fatalf("View(%q) = %+v, want an entry for %v", env, all, k)
+	return ImageState{}
+}
+
+func TestViewStates(t *testing.T) {
+	r := newRig(t, "env-a")
+	ctx := testsupport.Context(t)
+	v := r.viewer()
+	keys := map[string]Key{}
+	for i, name := range []string{"not_scanned", "scanning", "scanned", "failed", "unscannable", "stale_db", "source_revoked"} {
+		keys[name] = storeKey(i + 1)
+		r.addNamed("env-a", "agent-"+name, keys[name], name+":1")
+	}
+	save := func(name string, mutate func(*SaveInput)) {
+		t.Helper()
+		in := saveInput(keys[name], ScopeShared, storeT0, testFinding("CVE-2024-0001"))
+		in.Source.AgentID = "agent-" + name
+		if mutate != nil {
+			mutate(&in)
+		}
+		if err := r.store.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A scanning key keeps the counts of its last result.
+	save("scanning", nil)
+	save("scanned", nil)
+	save("stale_db", nil)
+	save("source_revoked", nil)
+	if err := r.store.SetStaleDB(ctx, ResultRef{Key: keys["stale_db"], Scope: ScopeShared}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.MarkSourceRevoked(ctx, []string{"agent-source_revoked"}); err != nil {
+		t.Fatal(err)
+	}
+	next := storeT0.Add(time.Hour)
+	err := r.store.RecordAttempt(ctx, Attempt{Key: keys["failed"], Scope: ScopeShared, EnvID: "env-a", Code: scanwire.ErrTooLarge, At: storeT0, Next: next, Attempts: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = r.store.RecordAttempt(ctx, Attempt{Key: keys["unscannable"], Scope: ScopeShared, EnvID: "env-a", Code: "no_os", At: storeT0, Attempts: 1, Unscannable: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The scanning key is held open on its agent.
+	release := r.hub.holdAgent("agent-scanning")
+	r.start()
+	w2, _ := newWaiter("env-a")
+	r.svc.Submit(keyReq(keys["scanning"], "env-a", PriorityOnDemand, w2))
+	testsupport.Await(t, "the scan to start", r.hub.started)
+	t.Cleanup(func() { close(release) })
+
+	for name, want := range map[string]string{
+		"not_scanned": ImageNotScanned, "scanning": ImageScanning, "scanned": ImageScanned, "failed": ImageFailed,
+		"unscannable": ImageUnscannable, "stale_db": ImageStaleDB, "source_revoked": ImageSourceRevoked,
+	} {
+		if got := viewOf(t, v, "env-a", keys[name]); got.State != want {
+			t.Errorf("%s: state = %q, want %q (%+v)", name, got.State, want, got)
+		}
+	}
+	if s := viewOf(t, v, "env-a", keys["scanning"]); !s.HasResult || s.Counts.High != 1 {
+		t.Errorf("scanning: %+v, want the last result's counts kept", s)
+	}
+	f := viewOf(t, v, "env-a", keys["failed"])
+	if f.Code != scanwire.ErrTooLarge || !f.NextRetry.Equal(next) || f.HasResult || f.Source != (SourceView{}) {
+		t.Errorf("failed: %+v, want code too_large, the next retry and no source", f)
+	}
+	if u := viewOf(t, v, "env-a", keys["unscannable"]); u.Reason != "no_os" {
+		t.Errorf("unscannable: reason %q, want the stored one", u.Reason)
+	}
+	if ns := viewOf(t, v, "env-a", keys["not_scanned"]); ns.HasResult || ns.Counts != (Counts{}) || ns.Via != "" {
+		t.Errorf("not_scanned: %+v, want no result", ns)
+	}
+}
+
+func TestViewLiveReasons(t *testing.T) {
+	r := newRig(t, "env-a")
+	v := r.viewer()
+	local, old, off := storeKey(1), storeKey(2), storeKey(3)
+
+	lh := classicHolder("env-a", "", local)
+	lh.Local = true
+	oh := classicHolder("env-a", "agent-old", old) // connected, but it reported no scan facts
+	r.holders.set("env-a", lh, oh)
+	r.addNamed("env-a", "agent-off", off)
+	r.hub.mu.Lock()
+	view := r.hub.views["agent-off"]
+	view.Facts.State = wire.ScanStateDisabledByHost
+	r.hub.views["agent-off"] = view
+	r.hub.mu.Unlock()
+
+	for k, want := range map[Key]string{local: "local_socket_only", old: "agent_needs_update", off: "disabled_by_host"} {
+		s := viewOf(t, v, "env-a", k)
+		if s.State != ImageUnscannable || s.Reason != want {
+			t.Errorf("%v: %q %q, want unscannable %q", k, s.State, s.Reason, want)
+		}
+	}
+	// A holder that can scan leaves the image not scanned.
+	ok := storeKey(4)
+	r.addNamed("env-a", "agent-ok", ok)
+	if s := viewOf(t, v, "env-a", ok); s.State != ImageNotScanned || s.Reason != "" {
+		t.Errorf("a capable holder: %q %q, want not_scanned", s.State, s.Reason)
+	}
+}
+
+func TestViewUnresolved(t *testing.T) {
+	r := newRig(t, "env-a")
+	ctx := testsupport.Context(t)
+	v := r.viewer()
+	h := hintHolder("env-a", "agent-a", "inspect-1", "layer-1")
+	r.holders.set("env-a", h)
+	r.addAgent("agent-a", 1)
+
+	all, err := v.View(ctx, "env-a")
+	if err != nil || len(all) != 1 {
+		t.Fatalf("View = %+v, %v, want one entry", all, err)
+	}
+	if s := all[0]; s.Key != nil || s.Platform != "linux/amd64" || s.State != ImageNotScanned || !slices.Equal(s.ImageIDs, []string{"inspect-1"}) {
+		t.Errorf("no failure row: %+v, want not_scanned keyed by image ID and platform", s)
+	}
+
+	next := storeT0.Add(time.Hour)
+	if err := r.store.RecordFailure(ctx, Failure{Scope: ScopeShared, InspectID: "inspect-1", Platform: "linux/amd64", EnvID: "env-a", Code: scanwire.ErrTooLarge, At: storeT0, Next: next, Attempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	all, err = v.View(ctx, "env-a")
+	if err != nil || len(all) != 1 {
+		t.Fatalf("View = %+v, %v, want one entry", all, err)
+	}
+	if s := all[0]; s.State != ImageFailed || s.Code != scanwire.ErrTooLarge || !s.NextRetry.Equal(next) || s.Key != nil {
+		t.Errorf("with a failure row: %+v, want failed too_large with the next retry", s)
+	}
+}
+
+func TestViewTwoEnvs(t *testing.T) {
+	r := newRig(t, "env-a", "env-b")
+	ctx := testsupport.Context(t)
+	v := r.viewer()
+	k := storeKey(1)
+	r.addNamed("env-a", "agent-a", k, "app:1")
+	r.addNamed("env-b", "agent-b", k, "app:1")
+	shared := saveInput(k, ScopeShared, storeT0, testFinding("CVE-SHARED"))
+	shared.Source.EnvID = "env-x"
+	if err := r.store.Save(ctx, shared); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, env := range []string{"env-a", "env-b"} {
+		if s := viewOf(t, v, env, k); s.State != ImageScanned || s.Scope != ScopeShared || s.Source.EnvID != "env-x" {
+			t.Errorf("%s sharing: %+v, want the one shared result", env, s)
+		}
+	}
+
+	// env-b stops sharing: it reads only its own scope, and the shared result is not its result.
+	off := false
+	r.setPolicy("env-b", Overrides{ShareResults: &off})
+	if s := viewOf(t, v, "env-b", k); s.State != ImageNotScanned || s.HasResult || s.Counts != (Counts{}) {
+		t.Errorf("env-b not sharing, no scoped result: %+v, want not_scanned", s)
+	}
+	if s := viewOf(t, v, "env-a", k); s.State != ImageScanned || s.Scope != ScopeShared {
+		t.Errorf("env-a after env-b stopped sharing: %+v, want the shared result still", s)
+	}
+	own := saveInput(k, "env-b", storeT0.Add(time.Minute), testFinding("CVE-B1"), testFinding("CVE-B2"), testFinding("CVE-B3"))
+	own.Source.EnvID = "env-b"
+	if err := r.store.Save(ctx, own); err != nil {
+		t.Fatal(err)
+	}
+	if s := viewOf(t, v, "env-b", k); s.State != ImageScanned || s.Scope != "env-b" || s.Counts.High != 3 {
+		t.Errorf("env-b with its own result: %+v, want its scoped result", s)
+	}
+	if s := viewOf(t, v, "env-a", k); s.Scope != ScopeShared || s.Counts.High != 1 {
+		t.Errorf("env-a: %+v, want it never to read env-b's scoped result", s)
+	}
+}
+
+func TestViewEmpty(t *testing.T) {
+	r := newRig(t, "env-a")
+	all, err := r.viewer().View(testsupport.Context(t), "env-a")
+	if err != nil || all == nil || len(all) != 0 {
+		t.Fatalf("View of an environment with no images = %#v, %v, want an empty non-nil slice", all, err)
+	}
+}
+
+func TestViewOrder(t *testing.T) {
+	r := newRig(t, "env-a")
+	zeta := storeKey(9)
+	alphaHigh, alphaLow := storeKey(5), storeKey(2)
+	alphaArm := Key{Digest: storeKey(1).Digest, Platform: "linux/arm64"}
+	r.addNamed("env-a", "agent-1", zeta, "zeta:1")
+	r.addNamed("env-a", "agent-2", alphaHigh, "beta:2", "alpha:1")
+	r.addNamed("env-a", "agent-3", alphaArm, "alpha:1")
+	r.addNamed("env-a", "agent-4", alphaLow, "alpha:1")
+
+	all, err := r.viewer().View(testsupport.Context(t), "env-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Key
+	for _, s := range all {
+		got = append(got, *s.Key)
+	}
+	want := []Key{alphaLow, alphaHigh, alphaArm, zeta}
+	if !slices.Equal(got, want) {
+		t.Errorf("order = %v, want first name, then platform, then key: %v", got, want)
+	}
+	if n := all[1].Names; !slices.Equal(n, []string{"alpha:1", "beta:2"}) {
+		t.Errorf("names = %v, want them sorted", n)
+	}
+}
+
+func TestViewQueued(t *testing.T) {
+	r := newRig(t, "env-a")
+	ctx := testsupport.Context(t)
+	k := storeKey(1)
+	r.addNamed("env-a", "agent-a", k, "app:1")
+	in := saveInput(k, ScopeShared, storeT0, testFinding("CVE-2024-0001"))
+	if err := r.store.Save(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// No service runs, so the item stays queued.
+	w, _ := newWaiter("env-a")
+	r.svc.Submit(keyReq(k, "env-a", PriorityOnDemand, w))
+
+	s := viewOf(t, r.viewer(), "env-a", k)
+	if s.State != ImageQueued || !s.HasResult || s.Counts.High != 1 || s.Source.AgentID != "agent-a" {
+		t.Errorf("entry = %+v, want queued with the last result's counts and source kept", s)
+	}
+	// Another environment's queue does not show on this one's view.
+	r2 := newRig(t, "env-a", "env-b")
+	r2.addNamed("env-b", "agent-b", k, "app:1")
+	w2, _ := newWaiter("env-a")
+	r2.svc.Submit(keyReq(k, "env-a", PriorityOnDemand, w2))
+	if s := viewOf(t, r2.viewer(), "env-b", k); s.State == ImageQueued {
+		t.Errorf("env-b = %+v, want env-a's queued item not to show on it", s)
 	}
 }

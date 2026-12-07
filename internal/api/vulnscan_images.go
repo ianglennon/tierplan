@@ -119,11 +119,12 @@ func (n *sourceNamer) of(src vulnscan.SourceView) *VulnSourceBody {
 		named = &VulnSourceBody{EnvName: anotherEnvironmentName}
 		dec := n.d.Checker.Check(n.ctx, n.p, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment}, id)
 		if dec.Err == nil && dec.Allowed {
-			named.EnvID, named.EnvName = id, removedEnvironmentName
-			if e, err := n.d.Envs.Get(n.ctx, id); err == nil {
-				named.EnvName = e.Name
-			} else if !errors.Is(err, envs.ErrNotFound) {
-				named.EnvName = anotherEnvironmentName
+			// The IDs are given only for an environment that exists: a removed one has none to show.
+			switch e, err := n.d.Envs.Get(n.ctx, id); {
+			case err == nil:
+				named.EnvID, named.EnvName = id, e.Name
+			case errors.Is(err, envs.ErrNotFound):
+				named.EnvName = removedEnvironmentName
 			}
 		}
 		n.seen[id] = named

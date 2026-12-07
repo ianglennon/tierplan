@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,3 +149,102 @@ func TestVulnImagesList(t *testing.T) {
 
 // fmtHex is a 64 digit hex string that differs by n.
 func fmtHex(n int) string { return fmt.Sprintf("%064x", n) }
+
+func TestVulnImagesSource(t *testing.T) {
+	t.Parallel()
+	images := &fakeImages{views: map[string][]vulnscan.ImageState{}}
+	f := newScanImagesFix(t, images)
+	gone := "env-gone-0000"
+	images.views[f.envA] = []vulnscan.ImageState{scannedState(1, f.envA), scannedState(2, f.envB), scannedState(3, gone)}
+
+	byKey := func(who string) map[string]*struct {
+		EnvName        string `json:"envName"`
+		EnvID          string `json:"envId"`
+		AgentID        string `json:"agentId"`
+		NodeID         string `json:"nodeId"`
+		ScannerName    string `json:"scannerName"`
+		ScannerVersion string `json:"scannerVersion"`
+		ScannerDigest  string `json:"scannerDigest"`
+	} {
+		t.Helper()
+		code, got := f.get(t, who, f.envA)
+		if code != http.StatusOK || len(got.Images) != 3 {
+			t.Fatalf("%s: get = %d %+v, want three images", who, code, got)
+		}
+		out := map[string]*struct {
+			EnvName        string `json:"envName"`
+			EnvID          string `json:"envId"`
+			AgentID        string `json:"agentId"`
+			NodeID         string `json:"nodeId"`
+			ScannerName    string `json:"scannerName"`
+			ScannerVersion string `json:"scannerVersion"`
+			ScannerDigest  string `json:"scannerDigest"`
+		}{}
+		for _, i := range got.Images {
+			if i.Source == nil {
+				t.Fatalf("%s: image %s has no source", who, i.Key)
+			}
+			// The scanner, its digest, the DB build and the way of scanning are shown to everyone.
+			if i.Source.ScannerName != "trivy" || i.Source.ScannerVersion != "0.77.0" || i.Source.ScannerDigest != "sha256:scanner" || i.DBBuiltAt == "" || i.Via != "full" {
+				t.Errorf("%s: image %+v, want the scanner, its digest, the DB build and the via", who, i)
+			}
+			out[i.Key] = i.Source
+		}
+		return out
+	}
+	key := func(n int) string { return scannedState(n, "").Key.Token() }
+
+	// A viewer of the first environment may read only it.
+	v := byKey("viewer")
+	if s := v[key(1)]; s.EnvName != "Home swarm" || s.EnvID != f.envA || s.AgentID != "agent-1" || s.NodeID != "node-1" {
+		t.Errorf("viewer, own environment: %+v, want its name and IDs", s)
+	}
+	for _, n := range []int{2, 3} {
+		if s := v[key(n)]; s.EnvName != "another environment" || s.EnvID != "" || s.AgentID != "" || s.NodeID != "" {
+			t.Errorf("viewer, source %d: %+v, want another environment with no IDs", n, s)
+		}
+	}
+
+	// An instance admin may read every environment, and a removed one is said to be removed.
+	a := byKey("admin")
+	if s := a[key(2)]; s.EnvName != "Lab swarm" || s.EnvID != f.envB || s.AgentID != "agent-1" {
+		t.Errorf("admin, other environment: %+v, want its name and IDs", s)
+	}
+	if s := a[key(3)]; s.EnvName != "a removed environment" || s.AgentID != "" {
+		t.Errorf("admin, removed environment: %+v, want a removed environment with no IDs", s)
+	}
+}
+
+func TestVulnImagesEmpty(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, &fakeImages{views: map[string][]vulnscan.ImageState{}})
+	c := f.cookies["viewer"]
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + f.envA + "/vulns/images", cookie: c[0]})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get = %d %s", rec.Code, rec.Body)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if string(raw["images"]) != "[]" {
+		t.Errorf("images = %s, want [] and never null", raw["images"])
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+}
+
+func TestVulnImagesInvisible(t *testing.T) {
+	t.Parallel()
+	images := &fakeImages{views: map[string][]vulnscan.ImageState{}}
+	f := newScanImagesFix(t, images)
+	images.views[f.envB] = []vulnscan.ImageState{scannedState(1, f.envB)}
+	for _, tc := range []struct{ who, env string }{{"stranger", f.envA}, {"viewer", f.envB}, {"admin", "no-such-env"}} {
+		c := f.cookies[tc.who]
+		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + tc.env + "/vulns/images", cookie: c[0]})
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "environment_not_found") {
+			t.Errorf("%s on %s = %d %s, want 404 environment_not_found", tc.who, tc.env, rec.Code, rec.Body)
+		}
+	}
+}
