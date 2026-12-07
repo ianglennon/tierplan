@@ -255,7 +255,8 @@ func (s *HolderSource) identities(ctx context.Context, envID string, rows []envs
 			continue
 		}
 		got[k] = *reads[i]
-		if s.size < limit {
+		// A concurrent Holders call may have stored this entry while it was being read: it is counted once.
+		if _, had := env[k]; !had && s.size < limit {
 			env[k] = *reads[i]
 			s.size++
 		}

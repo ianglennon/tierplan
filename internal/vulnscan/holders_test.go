@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -408,5 +409,51 @@ func TestHoldersErrors(t *testing.T) {
 		[]envs.AgentView{{ID: "A", Connected: true}}, &fakeIdentity{})
 	if _, err := ok.Holders(ctx, "e1"); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+// reentrantIdentity runs again on the first read it is asked for, as a second Holders call of the same environment
+// that reads and stores the same identity while the first one is still reading it.
+type reentrantIdentity struct {
+	inner  IdentityReader
+	during func()
+	armed  atomic.Bool
+}
+
+func (r *reentrantIdentity) Identity(ctx context.Context, envID, nodeID, imageID string) (dockerx.ImageIdentity, error) {
+	if r.armed.CompareAndSwap(true, false) {
+		r.during()
+	}
+	return r.inner.Identity(ctx, envID, nodeID, imageID)
+}
+
+// TestHoldersCacheSizeCountsAnEntryOnce: two Holders calls that both found an identity missing and both stored it keep
+// one entry, so the size does not drift upward until the cache stops caching (review WR-08).
+func TestHoldersCacheSizeCountsAnEntryOnce(t *testing.T) {
+	agg := envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1")}}
+	ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1")}}
+	src := oneNodeSource(agg, envs.KindAgent, []envs.AgentView{{ID: "A", Connected: true}}, ids)
+	re := &reentrantIdentity{inner: ids}
+	re.during = func() {
+		if _, err := src.Holders(t.Context(), "e1"); err != nil {
+			t.Error(err)
+		}
+	}
+	re.armed.Store(true)
+	src.Identity = re
+
+	if _, err := src.Holders(t.Context(), "e1"); err != nil {
+		t.Fatal(err)
+	}
+	if src.size != 1 || len(src.cache["e1"]) != 1 {
+		t.Errorf("cache size = %d for %d entries, want 1 and 1", src.size, len(src.cache["e1"]))
+	}
+	// The count matches the entries when they are dropped, too.
+	src.Snaps.(*fakeSnaps).aggs["e1"] = envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:other")}}
+	if _, err := src.Holders(t.Context(), "e1"); err != nil {
+		t.Fatal(err)
+	}
+	if src.size != 0 || len(src.cache) != 0 {
+		t.Errorf("after the image went: cache size = %d, environments cached %d, want 0 and 0", src.size, len(src.cache))
 	}
 }
