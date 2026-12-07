@@ -480,7 +480,7 @@ func (s *Service) factsOf(agentID string) (AgentFacts, bool) {
 		return AgentFacts{}, false
 	}
 	f := v.Facts
-	return AgentFacts{Facts: &f, DBBuiltAt: v.DB.BuiltAt, DBSchema: v.DB.Schema}, true
+	return AgentFacts{Facts: &f, DBBuiltAt: BuildTime(v.DB.BuiltAt), DBSchema: v.DB.Schema}, true
 }
 
 // planner is the function Queue.Next calls for each waiting item: it computes the item's candidate holders
@@ -504,7 +504,7 @@ func (s *Service) planner(ctx context.Context, p *pass) func(*Item, Load) Decisi
 			}
 		}
 		d := Plan(PlanInput{
-			Item: it, Holders: usable, Facts: s.factsOf, Load: load, Caps: s.queue.Caps(), Mirror: s.Mirror,
+			Item: it, Holders: usable, Facts: s.factsOf, Load: load, Caps: s.queue.Caps(), Mirror: secondsMirror(s.Mirror),
 			ScanOn: func(envID string) bool { return s.policy(envID).Enabled },
 		})
 		switch {
@@ -990,7 +990,7 @@ func (s *Service) otherHolder(ctx context.Context, it *Item, agent string) bool 
 	d := Plan(PlanInput{
 		Item: &cp, Holders: holders, Facts: s.factsOf,
 		Load: Load{PerAgent: map[string]int{}, PerEnv: map[string]int{}, RematchPerAgent: map[string]int{}},
-		Caps: Caps{Env: MaxCap, Global: MaxCap, RematchGlobal: MaxCap}, Mirror: s.Mirror,
+		Caps: Caps{Env: MaxCap, Global: MaxCap, RematchGlobal: MaxCap}, Mirror: secondsMirror(s.Mirror),
 		ScanOn: func(envID string) bool { return s.policy(envID).Enabled },
 	})
 	return d.Drop == ""

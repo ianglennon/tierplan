@@ -164,7 +164,7 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 				// trusted one. Only a full scan replaces it (D-03, D-11.3).
 				return Ingested{Key: reported, Via: ViaRematch, Code: CodeSourceRevoked, Detail: "the stored result's source was revoked"}, nil
 			}
-			if prev.Status == StatusScanned && rep.DB.UpdatedAt.Before(prev.DBBuiltAt) {
+			if prev.Status == StatusScanned && BuildTime(rep.DB.UpdatedAt).Before(BuildTime(prev.DBBuiltAt)) {
 				// A re-match never moves a result back to an older DB (D-10a).
 				return Ingested{Key: reported, Via: ViaRematch, Code: CodeStaleDB, Detail: "the re-match ran against an older DB than the stored result"}, nil
 			}
@@ -184,7 +184,7 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 			ScannerName: rep.Scanner.Name, ScannerVersion: rep.Scanner.Version, ScannerDigest: job.ScannerDigest,
 		},
 		DBSchema:  rep.DB.Schema,
-		DBBuiltAt: rep.DB.UpdatedAt,
+		DBBuiltAt: BuildTime(rep.DB.UpdatedAt),
 		ScannedAt: i.now(),
 		Report:    rep,
 	}
@@ -238,7 +238,7 @@ func (i *Ingester) futureDB(rep *scanwire.Report) string {
 	if !ok {
 		built = i.now().Add(dbBuildSkew)
 	}
-	if rep.DB.UpdatedAt.After(built) {
+	if BuildTime(rep.DB.UpdatedAt).After(BuildTime(built)) {
 		return "the report's DB was built after the newest DB the server holds"
 	}
 	return ""

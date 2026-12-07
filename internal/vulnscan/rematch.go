@@ -172,8 +172,8 @@ func (r *Rematch) plan(ctx context.Context) {
 	var build time.Time
 	if r.Service.Mirror != nil {
 		for _, s := range schemas {
-			if b, ok := r.Service.Mirror(s); ok && b.After(build) {
-				build = b
+			if b, ok := r.Service.Mirror(s); ok && BuildTime(b).After(build) {
+				build = BuildTime(b)
 			}
 		}
 	}
@@ -273,7 +273,7 @@ func (r *Rematch) start(ctx context.Context, s rematchSlot, now time.Time) {
 	}
 	// A scan or a re-match since the plan made it current: nothing to do. A result whose source was revoked since
 	// the plan is due a full scan (D-11.3), never a re-match of the inventory the revoked agent produced.
-	if !ok || res.Status != StatusScanned || res.SourceRevoked || !res.DBBuiltAt.Before(s.build) || res.LastRematchAt.After(now.Add(-rematchGap)) {
+	if !ok || res.Status != StatusScanned || res.SourceRevoked || !BuildTime(res.DBBuiltAt).Before(s.build) || res.LastRematchAt.After(now.Add(-rematchGap)) {
 		return
 	}
 	envs := r.Policy.ReadersOf(s.ref)

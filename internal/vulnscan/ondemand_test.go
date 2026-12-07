@@ -368,6 +368,49 @@ func TestOnDemandRematch(t *testing.T) {
 	}
 }
 
+// TestOnDemandSubSecondMirror: the mirror keeps the nanoseconds of the DB manifest, while a report and an agent's
+// hello carry whole seconds. The same build must read as the same build, or every result looks behind the mirror
+// and a re-match waits forever for a DB push the agent, which already holds that DB, never takes (found in the
+// Phase 32 dry run against real Trivy).
+func TestOnDemandSubSecondMirror(t *testing.T) {
+	f := newODFix(t, "env-a")
+	f.svc.Mirror = func(int) (time.Time, bool) { return ingestDBBuilt.Add(731363656 * time.Nanosecond), true }
+
+	// A result scanned on the mirror's build is up to date.
+	k := storeKey(1)
+	f.addClassic("env-a", "agent-a", k)
+	f.setDB("agent-a", ingestDBBuilt)
+	f.finished("env-a", ScanScope{Image: k.Digest}, false)
+	again := f.finished("env-a", ScanScope{Image: k.Digest}, false)
+	if it := again.Items[0]; it.Code != "up_to_date" || len(f.hub.requests()) != 1 {
+		t.Fatalf("second scan = %+v with %d requests, want up_to_date and no request", it, len(f.hub.requests()))
+	}
+
+	// A result on an older DB is re-matched at once by an agent that holds the mirror's build.
+	k2 := storeKey(2)
+	f.addClassic("env-a", "agent-b", k2)
+	f.setDB("agent-b", ingestDBBuilt)
+	in := saveInput(k2, ScopeShared, storeT0.Add(-30*time.Hour), testFinding("CVE-OLD"))
+	in.Source.EnvID = "env-a"
+	in.DBBuiltAt = ingestDBBuilt.Add(-6 * time.Hour)
+	in.Inventory = []byte("inventory")
+	if err := f.store.Save(testsupport.Context(t), in); err != nil {
+		t.Fatal(err)
+	}
+	job := f.finished("env-a", ScanScope{Image: k2.Digest}, false)
+	calls := f.hub.requests()
+	if job.Items[0].State != jobs.ItemDone || len(calls) != 2 || calls[1].Call.Request.Mode != scanwire.ModeRematch {
+		t.Fatalf("job = %+v, requests = %+v, want one re-match", job.Items[0], calls)
+	}
+	if offers := f.hub.offered(); len(offers) != 0 {
+		t.Errorf("DB offers = %v, want none: the agent holds the mirror's build", offers)
+	}
+	res, ok, err := f.store.ReadResult(testsupport.Context(t), k2, "env-a")
+	if err != nil || !ok || !res.DBBuiltAt.Equal(ingestDBBuilt) {
+		t.Errorf("result after the re-match = %+v, %v, %v, want it on the build %v", res.DBBuiltAt, ok, err, ingestDBBuilt)
+	}
+}
+
 func TestOnDemandRefusals(t *testing.T) {
 	f := newODFix(t, "env-a", "env-off", "env-empty")
 	f.setPolicy("env-off", Overrides{Enabled: ptr(false)})

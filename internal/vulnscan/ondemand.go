@@ -422,7 +422,7 @@ func (od *OnDemand) decide(ctx context.Context, env string, scope Scope, force b
 	dbCurrent := true
 	if od.Service.Mirror != nil {
 		if built, ok := od.Service.Mirror(res.DBSchema); ok {
-			dbCurrent = !res.DBBuiltAt.Before(built)
+			dbCurrent = !BuildTime(res.DBBuiltAt).Before(BuildTime(built))
 		}
 	}
 	if dbCurrent {

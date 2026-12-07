@@ -614,7 +614,7 @@ func (p *Periodic) due(ctx context.Context, envID string, scope Scope, pol Polic
 	versionChanged := current != "" && res.Source.ScannerVersion != current
 	noInventory := false
 	if p.Service.Mirror != nil {
-		if built, ok := p.Service.Mirror(res.DBSchema); ok && res.DBBuiltAt.Before(built) {
+		if built, ok := p.Service.Mirror(res.DBSchema); ok && BuildTime(res.DBBuiltAt).Before(BuildTime(built)) {
 			_, _, has, err := p.Store.Inventory(ctx, res.ID)
 			if err != nil {
 				return false, err
