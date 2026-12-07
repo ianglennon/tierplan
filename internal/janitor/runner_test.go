@@ -1541,3 +1541,90 @@ func TestRunnerFailsWhenNodePolicyUnreadable(t *testing.T) {
 		t.Fatalf("run = %+v items %+v removed %v, want a failed run that removed nothing", got, items, eng.removeCalls())
 	}
 }
+
+// fakeExports is a scan service's set of images under export, which a test fills as the run goes.
+type fakeExports struct {
+	mu   sync.Mutex
+	held map[[3]string]bool
+}
+
+func (f *fakeExports) hold(envID, nodeID, imageID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[[3]string]bool{}
+	}
+	f.held[[3]string{envID, nodeID, imageID}] = true
+}
+
+func (f *fakeExports) Exporting(envID, nodeID, imageID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held[[3]string{envID, nodeID, imageID}]
+}
+
+// An export that begins after the plan is made (D-21): the plan lists img-a, and the set starts naming it while
+// the run is removing its containers, which come before its images. The engine is never asked to remove the
+// image, and its item ends as the in-use outcome with the scan's own words. The other items go as before.
+func TestInFlightAtRemoval(t *testing.T) {
+	t.Parallel()
+	eng := newFakeEngine(5) // c1..c3 are beyond the two newest
+	eng.snap.ServicesRead = true
+	eng.snap.Images = []Image{
+		{ID: "sha256:img-a", NodeID: "n1-id", Node: "n1", Size: 10, Created: t0.Add(-72 * time.Hour)},
+		{ID: "sha256:img-b", NodeID: "n1-id", Node: "n1", Size: 20, Created: t0.Add(-96 * time.Hour)},
+	}
+	set := &fakeExports{}
+	// The first container removal comes after the plan and before any image removal.
+	eng.onRemove = func(id string) {
+		if id == "c1" {
+			set.hold("env-1", "n1-id", "sha256:img-a")
+		}
+	}
+	run, _, hub := newRunner(t, eng)
+	run.Exporting = set
+	got, items := finished(t, run, hub, RunRequest{EnvID: "env-1", Trigger: TriggerSchedule, Actor: "TierPlan", Owner: "system:janitor:env-1", All: true})
+
+	if want := []string{"c1", "c2", "c3", "image:sha256:img-b"}; !slices.Equal(eng.removeCalls(), want) {
+		t.Fatalf("calls = %v, want %v: the exporting image is never sent to the engine", eng.removeCalls(), want)
+	}
+	want := []string{
+		"container c1 removed ", "container c2 removed ", "container c3 removed ",
+		"image sha256:img-b removed ", "image sha256:img-a refused_in_use in_use",
+	}
+	if g := itemOutcomes(items); !slices.Equal(g, want) {
+		t.Fatalf("items = %v, want %v", g, want)
+	}
+	if got.State != StatePartial || got.Counts.RemovedImages != 1 {
+		t.Errorf("run = %+v, want partial with the one other image removed", got)
+	}
+	var msg string
+	for _, it := range jobOf(t, hub, "env-1").Items {
+		if it.ID == "image/n1-id/sha256:img-a" {
+			msg = it.Message
+		}
+	}
+	if want := "A vulnerability scan is reading it, so it was left alone."; msg != want {
+		t.Errorf("message = %q, want %q", msg, want)
+	}
+}
+
+// An export under way when the run plans keeps the image out of the run altogether, and only on its own node.
+func TestInFlightAtPlan(t *testing.T) {
+	t.Parallel()
+	eng := newFakeEngine(2)
+	eng.snap.ServicesRead = true
+	eng.snap.Images = []Image{
+		{ID: "sha256:img-a", NodeID: "n1-id", Node: "n1", Created: t0.Add(-72 * time.Hour)},
+		{ID: "sha256:img-b", NodeID: "n1-id", Node: "n1", Created: t0.Add(-72 * time.Hour)},
+	}
+	set := &fakeExports{}
+	set.hold("env-1", "n1-id", "sha256:img-a")
+	set.hold("env-2", "n1-id", "sha256:img-b") // another environment's export holds nothing here
+	run, _, hub := newRunner(t, eng)
+	run.Exporting = set
+	_, items := finished(t, run, hub, RunRequest{EnvID: "env-1", Trigger: TriggerSchedule, Actor: "TierPlan", Owner: "system:janitor:env-1", All: true})
+	if want := []string{"image sha256:img-b removed "}; !slices.Equal(itemOutcomes(items), want) {
+		t.Fatalf("items = %v, want %v: img-a is not listed, img-b is", itemOutcomes(items), want)
+	}
+}
