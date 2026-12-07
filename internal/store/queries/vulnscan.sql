@@ -51,8 +51,11 @@ SELECT * FROM vuln_results WHERE id = ?;
 
 -- name: UpsertVulnResult :one
 -- Writes the latest full scan or re-match of a key in a scope. A row that exists keeps its id and
--- first_seen_at; everything else is replaced, and the backoff, the revoked mark and the stale-DB mark are
--- cleared because a result was just produced. last_rematch_at moves only for a re-match.
+-- first_seen_at; everything else is replaced, and the backoff and the stale-DB mark are cleared because a
+-- result was just produced. A full scan also clears the revoked mark and takes the new source. A re-match keeps
+-- the source and the revoked mark: it re-matches the inventory the source produced, so it neither launders that
+-- inventory's origin onto the rematching agent nor ends a revocation (D-03, D-11.3); only a full scan does.
+-- last_rematch_at moves only for a re-match.
 INSERT INTO vuln_results (digest, platform, scope, manifest_digest, status, via, source_env_id, source_agent_id,
     source_node_id, scanner_name, scanner_version, scanner_digest, db_schema, db_built_at, scanned_at,
     os_family, os_name, os_eosl, analysable, count_critical, count_high, count_medium, count_low,
@@ -62,14 +65,21 @@ VALUES (?, ?, ?, ?, 'scanned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
     '', '', ?, ?, ?)
 ON CONFLICT (digest, platform, scope) DO UPDATE SET
     manifest_digest = excluded.manifest_digest, status = 'scanned', via = excluded.via,
-    source_env_id = excluded.source_env_id, source_agent_id = excluded.source_agent_id,
-    source_node_id = excluded.source_node_id, scanner_name = excluded.scanner_name,
+    source_env_id = CASE WHEN excluded.via = 'rematch' THEN vuln_results.source_env_id
+                         ELSE excluded.source_env_id END,
+    source_agent_id = CASE WHEN excluded.via = 'rematch' THEN vuln_results.source_agent_id
+                           ELSE excluded.source_agent_id END,
+    source_node_id = CASE WHEN excluded.via = 'rematch' THEN vuln_results.source_node_id
+                          ELSE excluded.source_node_id END,
+    scanner_name = excluded.scanner_name,
     scanner_version = excluded.scanner_version, scanner_digest = excluded.scanner_digest,
     db_schema = excluded.db_schema, db_built_at = excluded.db_built_at, scanned_at = excluded.scanned_at,
     os_family = excluded.os_family, os_name = excluded.os_name, os_eosl = excluded.os_eosl,
     analysable = excluded.analysable, count_critical = excluded.count_critical,
     count_high = excluded.count_high, count_medium = excluded.count_medium, count_low = excluded.count_low,
-    count_unknown = excluded.count_unknown, source_revoked = 0, stale_db = 0,
+    count_unknown = excluded.count_unknown,
+    source_revoked = CASE WHEN excluded.via = 'rematch' THEN vuln_results.source_revoked ELSE 0 END,
+    stale_db = 0,
     last_attempt_at = excluded.last_attempt_at, last_error = '', attempts = 0, next_attempt_at = 0,
     backoff_scanner_version = '', backoff_limits = '',
     last_rematch_at = CASE WHEN excluded.via = 'rematch' THEN excluded.last_rematch_at
@@ -161,9 +171,10 @@ UPDATE vuln_failures SET last_seen_at = ? WHERE scope = ? AND inspect_id = ? AND
 
 -- name: ListVulnResultsDueRematch :many
 -- Scanned results matched against a DB built before the given build and not re-matched since the given
--- instant, ordered by source environment then digest so the caller can spread them by environment (D-10).
+-- instant, ordered by source environment then digest so the caller can spread them by environment (D-10). A
+-- result whose source was revoked is not listed: it is due a full scan, never a re-match (D-11.3).
 SELECT * FROM vuln_results
-WHERE db_built_at < ? AND last_rematch_at < ? AND status = 'scanned'
+WHERE db_built_at < ? AND last_rematch_at < ? AND status = 'scanned' AND source_revoked = 0
 ORDER BY source_env_id, digest, platform, scope
 LIMIT ?;
 

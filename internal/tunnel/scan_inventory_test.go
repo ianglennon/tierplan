@@ -10,6 +10,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/tunnel/tunneltest"
@@ -272,6 +273,8 @@ func TestRunScanInventoryViolations(t *testing.T) {
 		{"an announced size over MaxInventoryBytes", scanwire.MaxInventoryBytes + 1, []any{chunk(job, 0, inv), end(job, size, good)}},
 		{"a negative announced size", -1, []any{chunk(job, 0, inv), end(job, size, good)}},
 		{"a frame of another type", size, []any{scanwire.ScanAccepted{T: scanwire.TypeScanAccepted, JobID: job}, chunk(job, 0, inv), end(job, size, good)}},
+		{"one-byte chunks that add up to the announced size", 3, []any{chunk(job, 0, inv[:1]), chunk(job, 1, inv[1:2]), chunk(job, 2, inv[2:3]), end(job, 3, sha256Hex(inv[:3]))}},
+		{"a chunk just under the floor that does not end the inventory", size, []any{chunk(job, 0, inv[:tunnel.InventoryMinChunk-1]), chunk(job, 1, inv[tunnel.InventoryMinChunk-1:]), end(job, size, good)}},
 		{"a stream that ends with no end frame", size, []any{chunk(job, 0, inv)}},
 	}
 	for _, tc := range cases {
@@ -293,6 +296,38 @@ func TestRunScanInventoryViolations(t *testing.T) {
 				t.Errorf("an inventory of %d bytes was returned beside an error", len(out.Inventory))
 			}
 		})
+	}
+}
+
+// A small last chunk is how an inventory ends, so the floor does not apply to it,
+// and a chunk exactly at the floor passes.
+func TestRunScanInventoryTakesASmallLastChunk(t *testing.T) {
+	inv := inventoryBytes(tunnel.InventoryMinChunk + 1)
+	srv, _, sess := scanAgentWith(t, nil, scanFacts(), func(req scanwire.ScanRequest) []any {
+		return append([]any{inventoryResult(req.JobID, int64(len(inv)))}, inventoryFrames(req.JobID, inv, tunnel.InventoryMinChunk)...)
+	}, nil)
+	out, err := srv.Hub.RunScan(testsupport.Context(t), sess.AgentID, scanCall("job-last"))
+	if err != nil || out.InventoryErr != nil || !bytes.Equal(out.Inventory, inv) {
+		t.Fatalf("err = %v, InventoryErr = %v, got %d bytes, want the %d sent", err, out.InventoryErr, len(out.Inventory), len(inv))
+	}
+}
+
+// The whole inventory read has a time bound that grows with its size and stops at a
+// cap, so a stream of frames each inside the idle gap cannot hold a scan slot
+// without end (WR-04).
+func TestInventoryBudget(t *testing.T) {
+	gap := time.Minute
+	if got := tunnel.InventoryBudget(1, gap); got != gap {
+		t.Errorf("budget of one byte = %v, want one idle gap", got)
+	}
+	if got, want := tunnel.InventoryBudget(scanwire.MaxInventoryBytes, gap), gap+128*time.Second; got != want {
+		t.Errorf("budget of the largest inventory = %v, want %v", got, want)
+	}
+	if got := tunnel.InventoryBudget(1<<40, gap); got != 5*time.Minute {
+		t.Errorf("budget of a huge size = %v, want the 5 minute cap", got)
+	}
+	if got := tunnel.InventoryBudget(1<<40, 10*time.Minute); got != 10*time.Minute {
+		t.Errorf("budget under a gap over the cap = %v, want the gap", got)
 	}
 }
 

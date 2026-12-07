@@ -28,6 +28,27 @@ var ErrInventory = errors.New("the agent sent an inventory that is not valid")
 // JSON, with room for the other fields.
 const maxInventoryFrameBytes = (scanwire.MaxInventoryChunkFromAgent+2)/3*4 + 1<<10
 
+// inventoryMinChunk is the smallest chunk the server accepts from an agent unless it
+// completes the inventory. An agent sends chunks of MaxInventoryChunkFromAgent, so
+// the floor costs a real agent nothing; it stops an agent that sends one byte per
+// frame to keep a scan slot open (WR-04).
+const inventoryMinChunk = 16 << 10
+
+// inventoryMinRate is the slowest rate, in bytes a second, at which the server waits
+// for an inventory; inventoryMaxTime caps the wait whatever the size.
+const (
+	inventoryMinRate = 64 << 10
+	inventoryMaxTime = 5 * time.Minute
+)
+
+// inventoryBudget is the most time readInventory spends on an inventory of size
+// bytes in all: one idle gap, plus the time size bytes take at inventoryMinRate,
+// never over inventoryMaxTime. The idle gap alone renews per frame, so it does not
+// bound the whole read (WR-04).
+func inventoryBudget(size int64, gap time.Duration) time.Duration {
+	return min(gap+time.Duration(size/inventoryMinRate)*time.Second, max(inventoryMaxTime, gap))
+}
+
 // ScanCall is one call to RunScan.
 type ScanCall struct {
 	// Request is the scan to run.
@@ -224,9 +245,17 @@ func (s *Session) writeInventory(ctx context.Context, st *yamux.Stream, jobID st
 	return send(scanwire.ScanInventoryEnd{T: scanwire.TypeScanInventoryEnd, JobID: jobID, Size: int64(len(inv)), SHA256: hex.EncodeToString(sum[:])})
 }
 
+// minTime is the earlier of a and b.
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
 // readInventory reads the chunk frames and the end frame an agent sends after a
 // result that announced size gzip bytes (D-08, D-07), from lr, under the idle gap of
-// the session for each frame. It returns the bytes and their SHA-256 only when every
+// the session for each frame and inventoryBudget for the whole. It returns the bytes and their SHA-256 only when every
 // check passed: the job ID of each frame, Seq from 0 rising by one, a chunk of at
 // most MaxInventoryChunkFromAgent bytes (the frame cap does not enforce that), a
 // running total never over size, and an end frame whose Size and SHA256 match the
@@ -241,12 +270,14 @@ func (s *Session) readInventory(ctx context.Context, st *yamux.Stream, lr io.Rea
 		return nil, "", bad("it announced %d bytes, more than the %d the server takes", size, scanwire.MaxInventoryBytes)
 	}
 	var (
-		inv  = make([]byte, 0, min(size, scanwire.MaxInventoryChunkFromAgent))
-		next int
-		sum  = sha256.New()
+		inv      = make([]byte, 0, min(size, scanwire.MaxInventoryChunkFromAgent))
+		next     int
+		sum      = sha256.New()
+		deadline = time.Now().Add(inventoryBudget(size, s.scanGap()))
 	)
 	for {
-		_ = st.SetReadDeadline(time.Now().Add(s.scanGap()))
+		// Each frame waits one idle gap, but the whole read ends at the deadline.
+		_ = st.SetReadDeadline(minTime(time.Now().Add(s.scanGap()), deadline))
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
@@ -255,7 +286,7 @@ func (s *Session) readInventory(ctx context.Context, st *yamux.Stream, lr io.Rea
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, "", cerr
 			}
-			return nil, "", bad("the stream ended or a frame was over its cap after %d of %d bytes: %v", len(inv), size, err)
+			return nil, "", bad("the stream ended, ran out of time or had a frame over its cap after %d of %d bytes: %v", len(inv), size, err)
 		}
 		typ, err := scanwire.Peek(body)
 		if err != nil {
@@ -278,6 +309,8 @@ func (s *Session) readInventory(ctx context.Context, st *yamux.Stream, lr io.Rea
 				return nil, "", bad("chunk %d is %d bytes, over the %d cap", ck.Seq, len(ck.Data), scanwire.MaxInventoryChunkFromAgent)
 			case int64(len(inv)+len(ck.Data)) > size:
 				return nil, "", bad("the chunks run past the announced %d bytes", size)
+			case len(ck.Data) < inventoryMinChunk && int64(len(inv)+len(ck.Data)) < size:
+				return nil, "", bad("chunk %d is %d bytes, under the %d a chunk that does not end the inventory has", ck.Seq, len(ck.Data), inventoryMinChunk)
 			}
 			inv = append(inv, ck.Data...)
 			sum.Write(ck.Data)

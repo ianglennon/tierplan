@@ -92,3 +92,11 @@ func (h *Hub) GatedDB(gate func()) *Hub {
 	h.dbPacer = func(*Session) dbPace { return gated{gate: gate} }
 	return h
 }
+
+// InventoryBudget exposes inventoryBudget to the black-box tests.
+func InventoryBudget(size int64, gap time.Duration) time.Duration {
+	return inventoryBudget(size, gap)
+}
+
+// InventoryMinChunk is the smallest chunk that does not end an inventory.
+const InventoryMinChunk = inventoryMinChunk
