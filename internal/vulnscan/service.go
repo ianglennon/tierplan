@@ -659,8 +659,12 @@ func (s *Service) work(ctx context.Context, step Step, h Holder) {
 	}
 	out := withKeys(v.outcome, s.storedKeys(step.ID))
 	s.forget(step.ID)
-	ws, _ := s.queue.Done(step.ID)
+	ws, followUps, _ := s.queue.Finish(step.ID)
 	notify(ws, Event{Kind: EventOutcome, Outcome: out})
+	// A full scan that joined a running re-match is queued now: the re-match could not serve it (D-11, D-03a).
+	for _, req := range followUps {
+		s.Submit(req)
+	}
 }
 
 // recordable reports whether a failed item's code is written to the backoff: a benign outcome is no failure,
@@ -750,6 +754,11 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		res, found, err := s.Store.ResultFor(ctx, *it.Target.Key, it.Scope)
 		if err != nil {
 			return fail(CodeStoreError, err.Error(), 0)
+		}
+		if found && res.SourceRevoked {
+			// Its inventory came from a revoked agent: no other agent is sent it, and a full scan replaces the
+			// result (D-03, D-11.3).
+			return verdict{outcome: Outcome{State: StateSkipped, Code: ReasonRematchUnsupported, Detail: "the stored result's source was revoked"}}
 		}
 		var inv []byte
 		if found {
@@ -853,6 +862,10 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 			}
 		}
 		return verdict{outcome: Outcome{State: StateSkipped, Code: res.Code, Detail: res.Detail}}
+	case res.Code == CodeSourceRevoked:
+		// The result was revoked while the re-match ran: nothing is stored, and the full scan the fallback asks for
+		// replaces it (D-11.3).
+		return verdict{outcome: Outcome{State: StateSkipped, Code: ReasonRematchUnsupported, Detail: res.Detail}}
 	case res.Code != "":
 		return fail(res.Code, res.Detail, 0)
 	}

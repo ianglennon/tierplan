@@ -859,3 +859,91 @@ func TestServiceHintPlatformCheckReachesIngest(t *testing.T) {
 		})
 	}
 }
+
+// seedRematchable stores a scanned result of k with an inventory, matched against a DB older than the mirror's.
+func seedRematchable(t *testing.T, r *rig, k Key, mutate ...func(*SaveInput)) {
+	t.Helper()
+	in := saveInput(k, ScopeShared, storeT0, testFinding("CVE-OLD"))
+	in.DBBuiltAt = ingestDBBuilt.Add(-6 * time.Hour)
+	in.Inventory = []byte("inventory")
+	for _, m := range mutate {
+		m(&in)
+	}
+	if err := r.store.Save(testsupport.Context(t), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestServiceForcedScanJoiningARunningRematch: a forced full scan that arrives while a re-match of the key is on an
+// agent is not answered with the re-match's outcome: it runs as a scan once the re-match ends (D-11, D-03a; review
+// CR-01, AP-01).
+func TestServiceForcedScanJoiningARunningRematch(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	h := r.addClassic("env-a", "agent-a", k)
+	r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+	seedRematchable(t, r, k)
+	release := r.hub.holdAgent("agent-a")
+	r.start()
+
+	rw, rev := newWaiter("env-a")
+	r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityRematch, Mode: ModeRematch, Waiter: rw})
+	if c := testsupport.Await(t, "the re-match to start", r.hub.started); c.Call.Request.Mode != scanwire.ModeRematch {
+		t.Fatalf("the first request is %+v, want the re-match", c.Call.Request)
+	}
+	fw, fev := newWaiter("env-a")
+	r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityOnDemand, Mode: ModeScan, Force: true, Waiter: fw})
+	close(release)
+
+	if out, _ := awaitOutcome(t, rev); out.State != StateScanned {
+		t.Errorf("the re-match's waiter got %+v", out)
+	}
+	if out, _ := awaitOutcome(t, fev); out.State != StateScanned || !out.Stored {
+		t.Fatalf("the forced scan's waiter got %+v, want its own stored scan", out)
+	}
+	calls := r.hub.requests()
+	if len(calls) != 2 || calls[0].Call.Request.Mode != scanwire.ModeRematch || calls[1].Call.Request.Mode == scanwire.ModeRematch || calls[1].Call.Request.Image != h.InspectID {
+		t.Fatalf("the hub saw %+v, want the re-match and then a full export of the image", calls)
+	}
+	res, _, err := r.store.ResultFor(testsupport.Context(t), k, ScopeShared)
+	if err != nil || res.Via != ViaScan {
+		t.Errorf("result = via %q, %v; want the full scan to have the last word", res.Via, err)
+	}
+}
+
+// TestServiceRematchOfARevokedResult: a re-match that reaches the service for a result whose source was revoked
+// sends no inventory to any agent, stores nothing and asks for the full scan the revocation needs (D-11.3; review
+// CR-01, AP-01).
+func TestServiceRematchOfARevokedResult(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	h := r.addClassic("env-a", "agent-a", k)
+	r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+	seedRematchable(t, r, k, func(in *SaveInput) { in.Source.AgentID = "agent-x" })
+	ctx := testsupport.Context(t)
+	if _, err := r.store.MarkSourceRevoked(ctx, []string{"agent-x"}); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityRematch, Mode: ModeRematch, Waiter: w})
+	out, _ := awaitOutcome(t, ev)
+	if out.State != StateSkipped || out.Code != ReasonRematchUnsupported {
+		t.Fatalf("outcome = %+v, want the re-match skipped, so the caller falls back to a full scan", out)
+	}
+	if n := len(r.hub.requests()); n != 0 {
+		t.Errorf("the hub saw %d requests, want the stored inventory sent nowhere", n)
+	}
+
+	// The full scan the fallback asks for replaces the result and ends the revocation.
+	fw, fev := newWaiter("env-a")
+	r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityPeriodic, Mode: ModeScan, Waiter: fw})
+	if out, _ := awaitOutcome(t, fev); out.State != StateScanned {
+		t.Fatalf("the full scan ended %+v", out)
+	}
+	res, _, err := r.store.ResultFor(ctx, k, ScopeShared)
+	if err != nil || res.SourceRevoked || res.Via != ViaScan || res.Source.AgentID != h.AgentID {
+		t.Errorf("result = %+v, %v; want the mark cleared by the full scan on agent-a", res, err)
+	}
+}

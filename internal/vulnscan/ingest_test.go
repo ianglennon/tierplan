@@ -532,7 +532,8 @@ func TestIngestRematch(t *testing.T) {
 		t.Fatalf("rematch = %+v, %v", res, err)
 	}
 	r, _, _ := s.ReadResult(ctx, k, "")
-	if r.Via != ViaRematch || !r.DBBuiltAt.Equal(ingestDBBuilt.Add(6*time.Hour)) || r.Source.AgentID != "agent-b" {
+	// The source stays the agent that produced the inventory: a re-match does not take the result over.
+	if r.Via != ViaRematch || !r.DBBuiltAt.Equal(ingestDBBuilt.Add(6*time.Hour)) || r.Source.AgentID != "agent-a" {
 		t.Errorf("header via/build/agent = %q/%v/%q", r.Via, r.DBBuiltAt, r.Source.AgentID)
 	}
 	if r.ManifestDigest != ingestManifest {
@@ -566,6 +567,37 @@ func TestIngestRematch(t *testing.T) {
 	}
 	if n := len(sink.rows()); n != 0 {
 		t.Errorf("%d audit rows for well-formed re-matches, want none", n)
+	}
+}
+
+// TestIngestRematchRefusesARevokedSource: a re-match of a result whose source was revoked stores nothing and keeps
+// the mark and the source, so the revoked agent's inventory is not re-attributed to the agent that re-matched it
+// (review CR-01, AP-01).
+func TestIngestRematchRefusesARevokedSource(t *testing.T) {
+	ing, s := newTestIngester(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(1)
+	if _, err := ing.Ingest(ctx, ingestJob(&k, "sha256:x1"), ingestOutcome(ingestReport(k, testFinding("CVE-OLD")), []byte("inventory"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkSourceRevoked(ctx, []string{"agent-a"}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := ingestReport(k, testFinding("CVE-NEW"))
+	r.DB.UpdatedAt = ingestDBBuilt.Add(6 * time.Hour)
+	job := ingestJob(&k, "sha256:other")
+	job.Mode, job.AgentID, job.NodeID = ModeRematch, "agent-b", "node-b"
+	res, err := ing.Ingest(ctx, job, ingestOutcome(r, nil))
+	if err != nil || res.Stored || res.Code != CodeSourceRevoked || res.Via != ViaRematch {
+		t.Fatalf("rematch = %+v, %v; want code %q and not stored", res, err, CodeSourceRevoked)
+	}
+	got, _, _ := s.ReadResult(ctx, k, "")
+	if !got.SourceRevoked || got.Source.AgentID != "agent-a" || got.Via != ViaScan {
+		t.Errorf("header = revoked %v agent %q via %q; want the revoked mark, agent-a and the full scan kept", got.SourceRevoked, got.Source.AgentID, got.Via)
+	}
+	if ids := findingIDs(t, s, k, ""); !reflect.DeepEqual(ids, []string{"CVE-OLD"}) {
+		t.Errorf("findings = %v, want the old ones kept", ids)
 	}
 }
 

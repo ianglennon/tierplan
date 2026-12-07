@@ -181,6 +181,110 @@ func TestQueueSingleFlight(t *testing.T) {
 	}
 }
 
+// TestQueueFullScanJoiningARunningRematch: a re-match on an agent cannot become a full scan, so a request for one
+// that joins it is kept apart and handed back by Finish for the service to queue again (D-11, D-03a; review CR-01,
+// AP-01). Without that the revoker's forced scan would receive the re-match's outcome and no scan would happen.
+func TestQueueFullScanJoiningARunningRematch(t *testing.T) {
+	t.Parallel()
+	startRematch := func(t *testing.T) (*Queue, ItemID) {
+		q := NewQueue(bigCaps())
+		id := add(t, q, 1, addOpt{mode: ModeRematch, prio: PriorityRematch, env: "e1", waiter: 1})
+		if _, ok := q.Next(func(*Item, Load) Decision { return Decision{Assign: &Assignment{AgentID: "A", EnvID: "e1"}} }); !ok {
+			t.Fatal("the re-match was not placed")
+		}
+		return q, id
+	}
+	k := keyN(t, 1)
+	force := Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "e2", Priority: PriorityOnDemand, Mode: ModeScan, Force: true, Waiter: Waiter{ID: 2, EnvID: "e2"}}
+
+	t.Run("Finish hands the full scan back", func(t *testing.T) {
+		q, id := startRematch(t)
+		if _, err := q.Add(force); err != nil {
+			t.Fatal(err)
+		}
+		// A re-match request joining it is only a waiter.
+		add(t, q, 1, addOpt{mode: ModeRematch, prio: PriorityRematch, env: "e3", waiter: 3})
+		ws, ups, ok := q.Finish(id)
+		if !ok || len(ws) != 2 || ws[0].ID != 1 || ws[1].ID != 3 {
+			t.Fatalf("Finish waiters = %+v, %v; want the two that wait on the re-match", ws, ok)
+		}
+		if len(ups) != 1 || ups[0].Waiter.ID != 2 || ups[0].Mode != ModeScan || !ups[0].Force || ups[0].Priority != PriorityOnDemand || ups[0].Target.Key == nil || *ups[0].Target.Key != k {
+			t.Fatalf("Finish follow-ups = %+v, want the forced scan with its waiter", ups)
+		}
+		if q.Len() != 0 {
+			t.Errorf("Len = %d after Finish, want 0", q.Len())
+		}
+	})
+
+	t.Run("a scan with no force joins the same way", func(t *testing.T) {
+		q, id := startRematch(t)
+		plain := force
+		plain.Force, plain.Waiter = false, Waiter{ID: 4, EnvID: "e2"}
+		if _, err := q.Add(plain); err != nil {
+			t.Fatal(err)
+		}
+		if _, ups, _ := q.Finish(id); len(ups) != 1 || ups[0].Waiter.ID != 4 {
+			t.Errorf("follow-ups = %+v, want the scan request", ups)
+		}
+	})
+
+	t.Run("Done leaves them to the caller that asked for no follow-ups", func(t *testing.T) {
+		q, id := startRematch(t)
+		if _, err := q.Add(force); err != nil {
+			t.Fatal(err)
+		}
+		if ws, ok := q.Done(id); !ok || len(ws) != 1 {
+			t.Errorf("Done = %+v, %v; want only the re-match's own waiter", ws, ok)
+		}
+	})
+
+	t.Run("a requeued item takes them as a waiting item does", func(t *testing.T) {
+		q, id := startRematch(t)
+		if _, err := q.Add(force); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := q.Requeue(id, "", false); !ok {
+			t.Fatal("Requeue dropped the item")
+		}
+		var got Item
+		q.Next(func(it *Item, _ Load) Decision {
+			got = *it
+			return Decision{Wait: true}
+		})
+		if got.Mode != ModeScan || !got.Force || got.Priority != PriorityOnDemand || got.WaiterCount() != 2 {
+			t.Errorf("requeued item = mode %q force %v priority %v waiters %d; want a forced on-demand scan with both waiters", got.Mode, got.Force, got.Priority, got.WaiterCount())
+		}
+		if _, ups, _ := q.Finish(id); ups != nil {
+			t.Errorf("a waiting item has follow-ups %+v", ups)
+		}
+	})
+
+	t.Run("Remove and CancelEnv reach a follow-up", func(t *testing.T) {
+		q, id := startRematch(t)
+		if _, err := q.Add(force); err != nil {
+			t.Fatal(err)
+		}
+		if q.Remove(id, 2) {
+			t.Error("Remove dropped a running item")
+		}
+		if _, ups, _ := q.Finish(id); len(ups) != 0 {
+			t.Errorf("a removed waiter's follow-up survived: %+v", ups)
+		}
+
+		q, id = startRematch(t)
+		if _, err := q.Add(force); err != nil {
+			t.Fatal(err)
+		}
+		removed := q.CancelEnv("e2")
+		if len(removed) != 1 || removed[0].ID != 2 {
+			t.Errorf("CancelEnv removed %+v, want the follow-up's waiter", removed)
+		}
+		if _, ups, _ := q.Finish(id); len(ups) != 0 {
+			t.Errorf("a cancelled environment's follow-up survived: %+v", ups)
+		}
+	})
+}
+
 func TestQueueScanModeWinsOverRematch(t *testing.T) {
 	t.Parallel()
 	q := NewQueue(bigCaps())

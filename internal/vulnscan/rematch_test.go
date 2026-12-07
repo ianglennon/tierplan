@@ -134,6 +134,44 @@ func TestRematchAfterPromote(t *testing.T) {
 	}
 }
 
+// TestRematchSkipsARevokedResult: a result whose source was revoked after the plan made it due is not re-matched
+// when its start comes (D-11.3): its inventory came from a revoked agent, and only a full scan replaces it (review
+// CR-01, AP-01).
+func TestRematchSkipsARevokedResult(t *testing.T) {
+	f := newRematchFix(t, "env-a")
+	k := storeKey(1)
+	f.addClassic("env-a", "agent-a", k)
+	f.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+	f.seed(k, ScopeShared, "env-a", func(in *SaveInput) { in.Source.AgentID = "agent-x" })
+	ctx := testsupport.Context(t)
+
+	f.rm.OnPromote(2)
+	f.rm.plan(ctx)
+	if len(f.rm.pending) != 1 {
+		t.Fatalf("%d starts planned, want the one result that is due", len(f.rm.pending))
+	}
+	// The revoke arrives between the plan and the start.
+	if _, err := f.store.MarkSourceRevoked(ctx, []string{"agent-x"}); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.Advance(DefaultRematchWindow)
+	f.rm.startDue(ctx)
+
+	// Nothing was submitted: the scheduler is idle at once, and the hub never saw a request.
+	select {
+	case <-f.ended:
+	default:
+		t.Fatal("the scheduler has work outstanding: a re-match was submitted for a revoked result")
+	}
+	if n := len(f.hub.requests()); n != 0 {
+		t.Errorf("the hub saw %d requests, want none", n)
+	}
+	res, _, err := f.store.ResultFor(ctx, k, ScopeShared)
+	if err != nil || !res.SourceRevoked || res.Source.AgentID != "agent-x" || res.Via != ViaScan {
+		t.Errorf("result = %+v, %v; want the revoked full-scan result untouched", res, err)
+	}
+}
+
 // setProto sets the scan protocol version an agent reports; 1 is an agent that predates the re-match.
 func (f *rematchFix) setProto(agent string, v int) {
 	f.hub.mu.Lock()

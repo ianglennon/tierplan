@@ -22,6 +22,10 @@ import (
 // one the stored result was matched against (D-10a). It is not a refusal: the report was well-formed.
 const CodeStaleDB = "stale_db"
 
+// CodeSourceRevoked is the item code of a re-match that was not saved because the stored result's source was revoked:
+// its inventory is distrusted, so only a full scan replaces it (D-03, D-11.3). It is not a refusal of the report.
+const CodeSourceRevoked = "source_revoked"
+
 // ErrAudit is wrapped by the error Ingest returns when a refusal could not be written to the audit log. The
 // refusal itself still stands: the Ingested that comes with the error has Code CodeBadReport and nothing was
 // stored.
@@ -72,8 +76,8 @@ type Ingested struct {
 	Via      Via
 	// Stored is true when the result was saved.
 	Stored bool
-	// Code is empty for a stored result, CodeBadReport for a refused report and CodeStaleDB for a re-match that
-	// was not saved.
+	// Code is empty for a stored result, CodeBadReport for a refused report, and CodeStaleDB or CodeSourceRevoked
+	// for a re-match that was not saved.
 	Code string
 	// Detail says why a result was not stored.
 	Detail string
@@ -142,6 +146,11 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 			return Ingested{}, err
 		}
 		if ok {
+			if prev.SourceRevoked {
+				// The inventory the result keeps came from a revoked agent: a re-match would re-attribute it to a
+				// trusted one. Only a full scan replaces it (D-03, D-11.3).
+				return Ingested{Key: reported, Via: ViaRematch, Code: CodeSourceRevoked, Detail: "the stored result's source was revoked"}, nil
+			}
 			if prev.Status == StatusScanned && rep.DB.UpdatedAt.Before(prev.DBBuiltAt) {
 				// A re-match never moves a result back to an older DB (D-10a).
 				return Ingested{Key: reported, Via: ViaRematch, Code: CodeStaleDB, Detail: "the re-match ran against an older DB than the stored result"}, nil

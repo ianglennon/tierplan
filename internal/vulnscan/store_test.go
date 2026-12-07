@@ -596,6 +596,76 @@ func TestStoreRevoked(t *testing.T) {
 	}
 }
 
+// TestStoreRematchKeepsTheRevokedMark: only a full scan ends a revocation (D-03, D-11.3). A re-match Save keeps the
+// revoked mark and the source of the inventory it re-matched, and a revoked result is not due a re-match (review
+// CR-01, AP-01).
+func TestStoreRematchKeepsTheRevokedMark(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(40)
+	first := saveInput(k, ScopeShared, storeT0, testFinding("CVE-OLD"))
+	first.Inventory = []byte("inventory")
+	if err := s.Save(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkSourceRevoked(ctx, []string{"agent-a"}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() Result {
+		t.Helper()
+		r, ok, err := s.ResultFor(ctx, k, ScopeShared)
+		if err != nil || !ok {
+			t.Fatalf("ResultFor: ok %v err %v", ok, err)
+		}
+		return r
+	}
+
+	due, err := s.DueRematch(ctx, storeT0.Add(24*time.Hour), storeT0.Add(24*time.Hour), 10)
+	if err != nil || len(due) != 0 {
+		t.Errorf("a revoked result is due a re-match: %v, %v", due, err)
+	}
+
+	rematch := saveInput(k, ScopeShared, storeT0.Add(time.Hour), testFinding("CVE-NEW"))
+	rematch.Via, rematch.KeepInventory = ViaRematch, true
+	rematch.Source = Source{EnvID: "env-b", AgentID: "agent-b", NodeID: "node-b", ScannerName: "trivy", ScannerVersion: "0.61.0"}
+	if err := s.Save(ctx, rematch); err != nil {
+		t.Fatal(err)
+	}
+	r := read()
+	if !r.SourceRevoked || r.Source.AgentID != "agent-a" || r.Source.EnvID != "env-a" || r.Source.NodeID != "node-a" {
+		t.Errorf("after a re-match: revoked %v source %+v; want the mark and agent-a's source kept", r.SourceRevoked, r.Source)
+	}
+	if r.Via != ViaRematch || r.Source.ScannerVersion != "0.61.0" {
+		t.Errorf("after a re-match: via %q scanner %q; want the re-match's own via and scanner", r.Via, r.Source.ScannerVersion)
+	}
+	if ids := keysFindings(t, s, r.ID); len(ids) != 1 || ids[0] != "CVE-NEW" {
+		t.Errorf("findings = %v, want the re-match's", ids)
+	}
+
+	full := saveInput(k, ScopeShared, storeT0.Add(2*time.Hour), testFinding("CVE-FULL"))
+	full.Source = Source{EnvID: "env-b", AgentID: "agent-b", NodeID: "node-b", ScannerName: "trivy", ScannerVersion: "0.61.0"}
+	if err := s.Save(ctx, full); err != nil {
+		t.Fatal(err)
+	}
+	if r := read(); r.SourceRevoked || r.Source.AgentID != "agent-b" || r.Via != ViaScan {
+		t.Errorf("after a full scan: revoked %v source %+v via %q; want the mark cleared and agent-b the source", r.SourceRevoked, r.Source, r.Via)
+	}
+}
+
+// keysFindings lists the vuln IDs stored for a result.
+func keysFindings(t testing.TB, s *Store, id int64) []string {
+	t.Helper()
+	fs, err := s.Findings(testsupport.Context(t), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, f := range fs {
+		out = append(out, f.ID)
+	}
+	return out
+}
+
 func TestStoreDueRematch(t *testing.T) {
 	s, _ := newTestStore(t)
 	ctx := testsupport.Context(t)

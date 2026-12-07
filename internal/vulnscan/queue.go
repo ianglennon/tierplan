@@ -129,8 +129,12 @@ type Item struct {
 	Exclude map[string]bool
 
 	waiters []Waiter
-	seq     uint64
-	running *Assignment
+	// followUps are the requests that joined a running re-match and want a full scan (D-11, D-03a): a re-match
+	// that is already on an agent cannot become one, so these wait for it to end and are then queued as a scan.
+	// Each carries its waiter, which is not among waiters.
+	followUps []Request
+	seq       uint64
+	running   *Assignment
 	// joined counts the requests that joined the item while it waited. Next compares it before and after the
 	// planner ran, to tell that the decision was made without a waiter that came in meanwhile.
 	joined uint64
@@ -208,6 +212,7 @@ func (it *Item) clone() *Item {
 	cp := *it
 	cp.Exclude = maps.Clone(it.Exclude)
 	cp.waiters = slices.Clone(it.waiters)
+	cp.followUps = slices.Clone(it.followUps)
 	if it.running != nil {
 		a := *it.running
 		cp.running = &a
@@ -281,8 +286,10 @@ func (q *Queue) Len() int {
 // same content and scope (single flight, D-13). Attaching to a waiting item may
 // raise its priority, never lower it, and a full scan or a force turns a rematch
 // item into one that scans; the item keeps the place it first got within its
-// priority. Attaching to a running item only adds the waiter. A zero Waiter.ID is
-// given the next number; a caller that will Remove its waiter sets its own.
+// priority. Attaching to a running item only adds the waiter, except that a full scan or a force joining a
+// running rematch cannot be served by it: that request is kept with the item and handed back by Finish (or applied
+// by Requeue), so the full scan still happens (D-11, D-03a). A zero Waiter.ID is given the next number; a caller
+// that will Remove its waiter sets its own.
 func (q *Queue) Add(req Request) (ItemID, error) {
 	content := req.Target.Content()
 	switch {
@@ -308,8 +315,20 @@ func (q *Queue) Add(req Request) (ItemID, error) {
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	w := req.Waiter
+	if w.EnvID == "" {
+		w.EnvID = req.EnvID
+	}
+	if w.ID == 0 {
+		q.wid++
+		w.ID = q.wid
+	}
 	it, ok := q.items[id]
 	switch {
+	case ok && it.running != nil && it.Mode == ModeRematch && (req.Mode == ModeScan || req.Force):
+		req.Waiter = w
+		it.followUps = append(it.followUps, req)
+		return id, nil
 	case !ok:
 		q.seq++
 		it = &Item{ID: id, Target: req.Target, Scope: req.Scope, Priority: req.Priority, Mode: req.Mode, Force: req.Force, Exclude: map[string]bool{}, seq: q.seq}
@@ -321,14 +340,6 @@ func (q *Queue) Add(req Request) (ItemID, error) {
 			it.Mode = ModeScan
 		}
 		it.Force = it.Force || req.Force
-	}
-	w := req.Waiter
-	if w.EnvID == "" {
-		w.EnvID = req.EnvID
-	}
-	if w.ID == 0 {
-		q.wid++
-		w.ID = q.wid
 	}
 	it.waiters = append(it.waiters, w)
 	return id, nil
@@ -342,6 +353,10 @@ func (q *Queue) Remove(id ItemID, waiterID uint64) bool {
 	defer q.mu.Unlock()
 	it, ok := q.items[id]
 	if !ok {
+		return false
+	}
+	if j := slices.IndexFunc(it.followUps, func(r Request) bool { return r.Waiter.ID == waiterID }); j >= 0 {
+		it.followUps = slices.Delete(it.followUps, j, j+1)
 		return false
 	}
 	i := slices.IndexFunc(it.waiters, func(w Waiter) bool { return w.ID == waiterID })
@@ -364,6 +379,15 @@ func (q *Queue) CancelEnv(envID string) []Waiter {
 	defer q.mu.Unlock()
 	var removed []Waiter
 	for _, it := range q.orderedLocked(func(*Item) bool { return true }) {
+		keptUps := it.followUps[:0:0]
+		for _, r := range it.followUps {
+			if r.Waiter.EnvID == envID {
+				removed = append(removed, r.Waiter)
+				continue
+			}
+			keptUps = append(keptUps, r)
+		}
+		it.followUps = keptUps
 		kept := it.waiters[:0:0]
 		for _, w := range it.waiters {
 			if w.EnvID == envID {
@@ -504,16 +528,26 @@ func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
 
 // Done ends a running item, frees its slot and returns its waiters, those that
 // joined while it ran included, for the caller to tell. It returns false for an item
-// that is not running.
+// that is not running. A caller that serves the full scans that joined a running
+// re-match uses Finish.
 func (q *Queue) Done(id ItemID) ([]Waiter, bool) {
+	ws, _, ok := q.Finish(id)
+	return ws, ok
+}
+
+// Finish is Done that also returns the requests that joined the item while it ran as a
+// re-match and asked for a full scan (D-11, D-03a). The caller tells the waiters the
+// item's outcome and submits each follow-up again, which queues it as a scan. It
+// returns false for an item that is not running.
+func (q *Queue) Finish(id ItemID) ([]Waiter, []Request, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	it, ok := q.items[id]
 	if !ok || it.running == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	delete(q.items, id)
-	return it.waiters, true
+	return it.waiters, it.followUps, true
 }
 
 // Requeue puts a running item back in the queue and frees its slot, keeping every
@@ -537,6 +571,16 @@ func (q *Queue) Requeue(id ItemID, agent string, count bool) (int, bool) {
 	if agent != "" {
 		it.Exclude[agent] = true
 	}
+	// An item waiting again takes the full scans that joined it while it ran as a re-match, as a request joining a
+	// waiting item does.
+	for _, r := range it.followUps {
+		it.joined++
+		it.Priority = max(it.Priority, r.Priority)
+		it.Mode = ModeScan
+		it.Force = it.Force || r.Force
+		it.waiters = append(it.waiters, r.Waiter)
+	}
+	it.followUps = nil
 	if len(it.waiters) == 0 {
 		delete(q.items, id)
 		return it.Attempts, false
@@ -553,7 +597,8 @@ func (q *Queue) Snapshot(envID string) []ItemView {
 		if it.running != nil && it.running.EnvID == envID {
 			return true
 		}
-		return slices.ContainsFunc(it.waiters, func(w Waiter) bool { return w.EnvID == envID })
+		return slices.ContainsFunc(it.waiters, func(w Waiter) bool { return w.EnvID == envID }) ||
+			slices.ContainsFunc(it.followUps, func(r Request) bool { return r.Waiter.EnvID == envID })
 	}
 	var out []ItemView
 	for _, it := range q.orderedLocked(concerns) {

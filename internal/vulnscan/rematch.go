@@ -271,8 +271,9 @@ func (r *Rematch) start(ctx context.Context, s rematchSlot, now time.Time) {
 		}
 		return
 	}
-	// A scan or a re-match since the plan made it current: nothing to do.
-	if !ok || res.Status != StatusScanned || !res.DBBuiltAt.Before(s.build) || res.LastRematchAt.After(now.Add(-rematchGap)) {
+	// A scan or a re-match since the plan made it current: nothing to do. A result whose source was revoked since
+	// the plan is due a full scan (D-11.3), never a re-match of the inventory the revoked agent produced.
+	if !ok || res.Status != StatusScanned || res.SourceRevoked || !res.DBBuiltAt.Before(s.build) || res.LastRematchAt.After(now.Add(-rematchGap)) {
 		return
 	}
 	envs := r.readers(s.ref)
