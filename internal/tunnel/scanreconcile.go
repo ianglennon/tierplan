@@ -52,10 +52,18 @@ func (h *Hub) WithScanSetting(src ScanSettingSource) *Hub {
 // its environment's setting is off and it still holds a scanner container or
 // volume. It returns at once in every case, as the UpdateObserver contract needs:
 // the ScanOff itself runs on its own goroutine under a bounded context.
-func (h *Hub) reconcileScan(s *Session) {
+//
+// At hello the facts are fresh, so a ScanOff is sent only to an agent whose facts
+// say it holds a scanner container or volume. At runtime (live is true) they are
+// not: Session.Facts is the hello copy, and the scanner is created lazily by the
+// first scan after it, so an agent that said "nothing" at hello may hold both now.
+// A live reconcile therefore sends to every agent that reported scan facts;
+// ScanOff is idempotent and says Removed=false when there was nothing to remove
+// (WR-02).
+func (h *Hub) reconcileScan(s *Session, live bool) {
 	send := h.scanSetting != nil && s.Facts.Scan != nil &&
 		h.scanSetting.ScanSetting(s.EnvID) == ScanSettingOff &&
-		(s.Facts.Scan.Container || s.Facts.Scan.Volume)
+		(live || s.Facts.Scan.Container || s.Facts.Scan.Volume)
 	if h.onScanReconcile != nil {
 		h.onScanReconcile(s.AgentID, send)
 	}
@@ -76,8 +84,9 @@ func (h *Hub) reconcileScan(s *Session) {
 
 // ReconcileScanEnv applies the current scan setting of environment envID to every
 // live session of it at once, where a hello applies it to one agent (D-24, D-03a):
-// when it is off, each agent that holds a scanner container or volume is sent a
-// ScanOff, on its own goroutine within the session's MaxScanOffStreams; when it is
+// when it is off, each agent that reported scan facts is sent a ScanOff, whatever
+// its hello said it held, because the hello is older than the scanner (WR-02), on
+// its own goroutine within the session's MaxScanOffStreams; when it is
 // on, each agent is offered the mirror's DB under the eligibility of a hello. An
 // unset setting, or a hub with no source, does nothing. It returns before any
 // transfer or ScanOff completes. Caller: the policy change hook, plan 32-22, when
@@ -96,7 +105,7 @@ func (h *Hub) ReconcileScanEnv(envID string) {
 		}
 		switch setting {
 		case ScanSettingOff:
-			h.reconcileScan(s)
+			h.reconcileScan(s, true)
 		case ScanSettingOn:
 			h.offerDB(s)
 		}
@@ -106,7 +115,10 @@ func (h *Hub) ReconcileScanEnv(envID string) {
 // ScanView is what the hub knows of the scanning of one live agent: the scan facts
 // from its handshake, already cleaned, and its vulnerability DB view.
 type ScanView struct {
-	// Facts is a copy of the agent's scan facts.
+	// Facts is a copy of the agent's scan facts as of its handshake. They are not
+	// refreshed while the session lives: V, Scanner and the limits hold, but State,
+	// Reason, Container and Volume can be older than the agent. Decide nothing from
+	// those four that a scan result or a ScanOff answer can say better.
 	Facts wire.ScanFacts
 	// DB is the agent's DB build and schema, and the state of the transfer to it.
 	DB AgentDB

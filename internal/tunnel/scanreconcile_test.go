@@ -189,7 +189,7 @@ func (e *envSettings) set(envID string, s tunnel.ScanSetting) {
 // A change of the setting reaches every live agent of the environment at once, and
 // only of that environment (D-24, D-03a).
 func TestReconcileScanEnv(t *testing.T) {
-	t.Run("off sends a ScanOff to the agents that hold a scanner, and returns first", func(t *testing.T) {
+	t.Run("off sends a ScanOff to every agent of the environment, and returns first", func(t *testing.T) {
 		settings := &envSettings{}
 		var mu sync.Mutex
 		decisions := map[string]bool{}
@@ -234,13 +234,15 @@ func TestReconcileScanEnv(t *testing.T) {
 		mu.Lock()
 		got := maps.Clone(decisions)
 		mu.Unlock()
-		want := map[string]bool{a1.Identity.AgentID: true, a2.Identity.AgentID: true, a3.Identity.AgentID: false}
+		// a3's hello said it held neither, but the scanner is made by the first scan
+		// after the hello, so the hello facts are no guide at runtime (WR-02).
+		want := map[string]bool{a1.Identity.AgentID: true, a2.Identity.AgentID: true, a3.Identity.AgentID: true}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("the reconcile decided %v, want %v (nothing for the agent of the other environment)", got, want)
 		}
 		seen := map[string]int{}
 		ctx := testsupport.Context(t)
-		for range 2 {
+		for range 3 {
 			select {
 			case id := <-offs:
 				seen[id]++
@@ -249,8 +251,8 @@ func TestReconcileScanEnv(t *testing.T) {
 			}
 		}
 		close(release)
-		if seen[a1.Identity.AgentID] != 1 || seen[a2.Identity.AgentID] != 1 {
-			t.Errorf("ScanOffs seen = %v, want one each for a1 and a2", seen)
+		if seen[a1.Identity.AgentID] != 1 || seen[a2.Identity.AgentID] != 1 || seen[a3.Identity.AgentID] != 1 {
+			t.Errorf("ScanOffs seen = %v, want one each for a1, a2 and a3", seen)
 		}
 		select {
 		case id := <-offs:
