@@ -5,6 +5,8 @@ package vulnscan
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,17 +35,42 @@ func (f *fakeInputs) Input(_ context.Context, envID string, _ time.Time) (envs.R
 	return in, nil
 }
 
-// fakeIdentity answers Identity from a table keyed by image ID.
+// fakeIdentity answers Identity from a table keyed by image ID, and counts the reads of
+// each (environment, node, image) and whether each carried a bound of at most ten seconds.
 type fakeIdentity struct {
 	ids map[string]dockerx.ImageIdentity
+
+	mu       sync.Mutex
+	calls    map[string]int
+	unbound  int
+	tooLarge int
 }
 
-func (f *fakeIdentity) Identity(_ context.Context, _, _, imageID string) (dockerx.ImageIdentity, error) {
+func (f *fakeIdentity) Identity(ctx context.Context, envID, nodeID, imageID string) (dockerx.ImageIdentity, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.calls == nil {
+		f.calls = map[string]int{}
+	}
+	f.calls[envID+"/"+nodeID+"/"+imageID]++
+	dl, ok := ctx.Deadline()
+	switch {
+	case !ok:
+		f.unbound++
+	case time.Until(dl) > 10*time.Second:
+		f.tooLarge++
+	}
 	id, ok := f.ids[imageID]
 	if !ok {
-		return dockerx.ImageIdentity{}, context.DeadlineExceeded
+		return dockerx.ImageIdentity{}, errors.New("no such image")
 	}
 	return id, nil
+}
+
+func (f *fakeIdentity) reads(key string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[key]
 }
 
 func amd64(imageID string, layers ...string) dockerx.ImageIdentity {
@@ -149,5 +176,211 @@ func TestHoldersUsedStacksAndNames(t *testing.T) {
 	}
 	if len(a1.Names) != 2 || a1.Names[0] != "web:1" || a1.Names[1] != "web@sha256:ff" {
 		t.Errorf("Names = %v, want the tag and the digest and no placeholder", a1.Names)
+	}
+}
+
+// oneNodeSource is a HolderSource over a single environment e1 whose agents are given.
+func oneNodeSource(agg envs.Aggregate, kind string, agents []envs.AgentView, ids *fakeIdentity) *HolderSource {
+	return &HolderSource{
+		Snaps:    &fakeSnaps{aggs: map[string]envs.Aggregate{"e1": agg}},
+		Inputs:   &fakeInputs{ins: map[string]envs.RollupInput{"e1": {EnvID: "e1", Kind: kind, Agents: agents}}},
+		Identity: ids,
+	}
+}
+
+func TestHoldersIdentityCache(t *testing.T) {
+	agg := envs.Aggregate{
+		Images: []envs.ImageRow{imageRow("A", "sha256:i1"), imageRow("A", "sha256:i2"), imageRow("B", "sha256:i1"), imageRow("A", "sha256:gone")},
+	}
+	ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{
+		"sha256:i1": amd64("sha256:i1", "sha256:l1"), "sha256:i2": amd64("sha256:i2", "sha256:l2"),
+	}}
+	src := oneNodeSource(agg, envs.KindAgent, []envs.AgentView{{ID: "A", Connected: true}, {ID: "B", Connected: true}}, ids)
+
+	var first []Holder
+	for call := range 2 {
+		got, err := src.Holders(t.Context(), "e1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 4 {
+			t.Fatalf("call %d: %d holders, want all 4 including the one whose identity failed: %+v", call, len(got), got)
+		}
+		if call == 0 {
+			first = got
+		}
+		for _, h := range got {
+			if h.InspectID == "sha256:gone" {
+				if h.Platform != "" || h.Hint != "" {
+					t.Errorf("call %d: the holder whose read failed has platform %q and hint %q, want none", call, h.Platform, h.Hint)
+				}
+				continue
+			}
+			if h.Platform != "linux/amd64" || h.Hint == "" {
+				t.Errorf("call %d: holder %s/%s = %+v, want its platform and hint", call, h.NodeID, h.InspectID, h)
+			}
+		}
+	}
+	for _, key := range []string{"e1/A/sha256:i1", "e1/A/sha256:i2", "e1/B/sha256:i1"} {
+		if n := ids.reads(key); n != 1 {
+			t.Errorf("%s was read %d times over two calls, want once", key, n)
+		}
+	}
+	if n := ids.reads("e1/A/sha256:gone"); n != 2 {
+		t.Errorf("the failed read was made %d times, want 2: a failure is not cached", n)
+	}
+	if ids.unbound != 0 || ids.tooLarge != 0 {
+		t.Errorf("%d reads had no deadline and %d had more than ten seconds", ids.unbound, ids.tooLarge)
+	}
+	if first[0].Hint == first[1].Hint {
+		t.Error("two different images have the same hint")
+	}
+}
+
+func TestHoldersIdentityCacheDropsWhatIsNotSeen(t *testing.T) {
+	snaps := &fakeSnaps{aggs: map[string]envs.Aggregate{"e1": {Images: []envs.ImageRow{imageRow("A", "sha256:i1"), imageRow("A", "sha256:i2")}}}}
+	ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1"), "sha256:i2": amd64("sha256:i2")}}
+	src := &HolderSource{
+		Snaps:    snaps,
+		Inputs:   &fakeInputs{ins: map[string]envs.RollupInput{"e1": {EnvID: "e1", Kind: envs.KindAgent, Agents: []envs.AgentView{{ID: "A", Connected: true}}}}},
+		Identity: ids,
+	}
+	read := func() {
+		t.Helper()
+		if _, err := src.Holders(t.Context(), "e1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	snaps.aggs["e1"] = envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1")}}
+	read() // i2 is not seen: its entry is dropped
+	snaps.aggs["e1"] = envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1"), imageRow("A", "sha256:i2")}}
+	read()
+	if n := ids.reads("e1/A/sha256:i1"); n != 1 {
+		t.Errorf("i1 was read %d times, want once", n)
+	}
+	if n := ids.reads("e1/A/sha256:i2"); n != 2 {
+		t.Errorf("i2 was read %d times, want twice: its entry was dropped when it was not listed", n)
+	}
+}
+
+func TestHoldersIdentityCacheIsBounded(t *testing.T) {
+	agg := envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1"), imageRow("A", "sha256:i2"), imageRow("A", "sha256:i3")}}
+	ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{
+		"sha256:i1": amd64("sha256:i1"), "sha256:i2": amd64("sha256:i2"), "sha256:i3": amd64("sha256:i3"),
+	}}
+	src := oneNodeSource(agg, envs.KindAgent, []envs.AgentView{{ID: "A", Connected: true}}, ids)
+	src.cacheMax = 2
+	for range 2 {
+		got, err := src.Holders(t.Context(), "e1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range got {
+			if h.Platform == "" {
+				t.Errorf("holder %s has no platform: an uncached read must still be answered", h.InspectID)
+			}
+		}
+	}
+	total := 0
+	for _, key := range []string{"e1/A/sha256:i1", "e1/A/sha256:i2", "e1/A/sha256:i3"} {
+		total += ids.reads(key)
+	}
+	if total != 4 { // two cached once, the third read on both calls
+		t.Errorf("%d reads over two calls, want 4: a cache of 2 keeps two identities", total)
+	}
+	if src.size != 2 {
+		t.Errorf("cache size = %d, want 2", src.size)
+	}
+}
+
+func TestHoldersStoreKind(t *testing.T) {
+	for _, kind := range []string{dockerx.StoreKindContainerd, dockerx.StoreKindClassic} {
+		t.Run(kind, func(t *testing.T) {
+			agg := envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1")}}
+			ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1")}}
+			src := oneNodeSource(agg, envs.KindAgent, []envs.AgentView{{
+				ID: "A", Connected: true, Target: envs.Status{Probe: dockerx.ProbeResult{StoreKind: kind}},
+			}}, ids)
+			got, err := src.Holders(t.Context(), "e1")
+			if err != nil || len(got) != 1 {
+				t.Fatalf("Holders = %v, %v", got, err)
+			}
+			if got[0].StoreKind != kind {
+				t.Errorf("StoreKind = %q, want %q", got[0].StoreKind, kind)
+			}
+		})
+	}
+}
+
+func TestHoldersStoreKindUnknown(t *testing.T) {
+	probed := envs.Status{Probe: dockerx.ProbeResult{StoreKind: dockerx.StoreKindContainerd}}
+	for _, c := range []struct {
+		name   string
+		kind   string
+		nodeID string
+		agents []envs.AgentView
+	}{
+		{"a disconnected agent", envs.KindAgent, "A", []envs.AgentView{{ID: "A", Connected: false}}},
+		{"a disconnected agent with a stale target", envs.KindAgent, "A", []envs.AgentView{{ID: "A", Connected: false, Target: probed}}},
+		{"a probe with no store kind", envs.KindAgent, "A", []envs.AgentView{{ID: "A", Connected: true, Target: envs.Status{Probe: dockerx.ProbeResult{Reachable: true, Supported: true}}}}},
+		{"a connected agent with no probe yet", envs.KindAgent, "A", []envs.AgentView{{ID: "A", Connected: true}}},
+		{"the local socket", envs.KindLocal, "e1", nil},
+		{"the host folded into a swarm", envs.KindAgent, "socket:e1", []envs.AgentView{{ID: "socket:e1", Socket: true, Connected: true, Target: probed}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			agg := envs.Aggregate{Images: []envs.ImageRow{imageRow(c.nodeID, "sha256:i1")}}
+			ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1", "sha256:l1")}}
+			got, err := oneNodeSource(agg, c.kind, c.agents, ids).Holders(t.Context(), "e1")
+			if err != nil || len(got) != 1 {
+				t.Fatalf("Holders = %v, %v; want the holder to be listed", got, err)
+			}
+			h := got[0]
+			if h.StoreKind != StoreKindUnknown {
+				t.Errorf("StoreKind = %q, want unknown (empty), never classic", h.StoreKind)
+			}
+			if h.InspectID != "sha256:i1" || h.Platform != "linux/amd64" || h.Hint == "" {
+				t.Errorf("holder = %+v, want its inspect ID, platform and hint", h)
+			}
+		})
+	}
+}
+
+func TestHoldersLocalAndRevoked(t *testing.T) {
+	ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1")}}
+	local, err := oneNodeSource(envs.Aggregate{Images: []envs.ImageRow{imageRow("e1", "sha256:i1")}}, envs.KindLocal, nil, ids).Holders(t.Context(), "e1")
+	if err != nil || len(local) != 1 || !local[0].Local || local[0].AgentID != "" {
+		t.Errorf("local environment: %+v, %v; want one Local holder with no agent", local, err)
+	}
+	folded, err := oneNodeSource(envs.Aggregate{Images: []envs.ImageRow{imageRow("socket:e1", "sha256:i1")}}, envs.KindAgent,
+		[]envs.AgentView{{ID: "socket:e1", Socket: true, Connected: true}}, ids).Holders(t.Context(), "e1")
+	if err != nil || len(folded) != 1 || !folded[0].Local {
+		t.Errorf("folded host: %+v, %v; want one Local holder", folded, err)
+	}
+	rev, err := oneNodeSource(envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1")}}, envs.KindAgent,
+		[]envs.AgentView{{ID: "A", Revoked: true}}, ids).Holders(t.Context(), "e1")
+	if err != nil || len(rev) != 1 || !rev[0].Revoked || rev[0].Connected || rev[0].Local {
+		t.Errorf("revoked agent: %+v, %v; want a holder marked Revoked", rev, err)
+	}
+	// The standalone host named by the environment's own ID is reached by its agent.
+	stand, err := oneNodeSource(envs.Aggregate{Images: []envs.ImageRow{imageRow("e1", "sha256:i1")}}, envs.KindAgent,
+		[]envs.AgentView{{ID: "old", Revoked: true}, {ID: "S", Connected: true}}, ids).Holders(t.Context(), "e1")
+	if err != nil || len(stand) != 1 || stand[0].AgentID != "S" || !stand[0].Connected {
+		t.Errorf("standalone: %+v, %v; want agent S", stand, err)
+	}
+}
+
+func TestHoldersErrors(t *testing.T) {
+	snaps := &fakeSnaps{err: envs.ErrNotFound}
+	src := &HolderSource{Snaps: snaps, Inputs: &fakeInputs{}, Identity: &fakeIdentity{}}
+	if _, err := src.Holders(t.Context(), "e1"); !errors.Is(err, envs.ErrNotFound) {
+		t.Errorf("err = %v, want the snapshot's", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ok := oneNodeSource(envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1")}}, envs.KindAgent,
+		[]envs.AgentView{{ID: "A", Connected: true}}, &fakeIdentity{})
+	if _, err := ok.Holders(ctx, "e1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
 	}
 }
