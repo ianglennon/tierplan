@@ -917,7 +917,7 @@ func TestRematch(t *testing.T) {
 	}
 	for _, env := range []string{envA.ID, envB.ID} {
 		for _, s := range rig.view(t, env) {
-			if s.State != vulnscan.ImageScanned || s.Via != vulnscan.ImageViaRematch || s.Counts != (vulnscan.Counts{High: 2}) || !s.DBBuiltAt.Equal(blob.UpdatedAt) {
+			if s.State != vulnscan.ImageScanned || s.Via != vulnscan.ImageViaRematch || s.Counts != (vulnscan.Counts{High: 2}) || !s.DBBuiltAt.Equal(vulnscan.BuildTime(blob.UpdatedAt)) {
 				t.Errorf("after the re-match an image reads %+v, want via rematch on the new DB build with the new finding", s)
 			}
 		}
