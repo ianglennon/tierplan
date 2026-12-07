@@ -947,3 +947,58 @@ func TestServiceRematchOfARevokedResult(t *testing.T) {
 		t.Errorf("result = %+v, %v; want the mark cleared by the full scan on agent-a", res, err)
 	}
 }
+
+// TestServiceRematchWithNoHolderMarksStaleDB: D-10 says a result with no capable holder stays as it is, marked
+// stale_db, until one exists, whatever the planner's reason is. Only a re-match no agent speaks is left unmarked,
+// for the full scan that replaces the result (review WR-01).
+func TestServiceRematchWithNoHolderMarksStaleDB(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		setup  func(r *rig, k Key)
+		reason string
+		stale  bool
+	}{
+		{"no live holder", func(*rig, Key) {}, ReasonNoCapableHolder, true},
+		{"the host turned scanning off", func(r *rig, k Key) {
+			r.addClassic("env-a", "agent-a", k)
+			r.hub.mu.Lock()
+			v := r.hub.views["agent-a"]
+			v.Facts.State = wire.ScanStateDisabledByHost
+			r.hub.views["agent-a"] = v
+			r.hub.mu.Unlock()
+		}, ReasonDisabledByHost, true},
+		{"only the local socket holds it", func(r *rig, k Key) {
+			h := classicHolder("env-a", "", k)
+			h.AgentID, h.Local = "", true
+			r.holders.set("env-a", h)
+		}, ReasonLocalSocketOnly, true},
+		{"the agents predate the re-match", func(r *rig, k Key) {
+			r.addClassic("env-a", "agent-a", k)
+			r.hub.mu.Lock()
+			v := r.hub.views["agent-a"]
+			v.Facts.V = 1
+			r.hub.views["agent-a"] = v
+			r.hub.mu.Unlock()
+		}, ReasonRematchUnsupported, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k := storeKey(1)
+			r := newRig(t, "env-a")
+			c.setup(r, k)
+			r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+			seedRematchable(t, r, k)
+			r.start()
+
+			w, ev := newWaiter("env-a")
+			r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityRematch, Mode: ModeRematch, Waiter: w})
+			out, _ := awaitOutcome(t, ev)
+			if out.State != StateSkipped || out.Code != c.reason {
+				t.Fatalf("outcome = %+v, want the re-match skipped with %s", out, c.reason)
+			}
+			res, ok, err := r.store.ResultFor(testsupport.Context(t), k, ScopeShared)
+			if err != nil || !ok || res.Status != StatusScanned || res.StaleDB != c.stale {
+				t.Errorf("result = %+v, %v, %v; want it scanned with stale_db %v", res, ok, err, c.stale)
+			}
+		})
+	}
+}

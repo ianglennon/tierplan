@@ -560,7 +560,7 @@ func (s *Service) prune() {
 
 // drop ends an item the planner dropped (D-12): its reason is recorded on the key's header, or on the failure row
 // of each holder whose key is not known, and its waiters are told. A re-match is not a failure of the result: it
-// records nothing, except that one that waited out the DB install marks the stored result stale (D-10a).
+// records nothing, except that one that no holder can take marks the stored result stale (D-10, D-10a).
 func (s *Service) drop(ctx context.Context, p *pass, step Step) {
 	it, reason := step.Item, step.Dropped
 	keys := s.storedKeys(step.ID)
@@ -576,7 +576,9 @@ func (s *Service) drop(ctx context.Context, p *pass, step Step) {
 		out = withKeys(out, keys)
 	case it.Mode == ModeRematch:
 		out.State = StateSkipped
-		if reason == ReasonStaleDB && it.Target.Key != nil {
+		// With no holder that can re-match it, the result stays as it is, marked stale_db until one exists (D-10).
+		// The one exception is a re-match no agent speaks: the caller falls back to a full scan, which replaces it.
+		if reason != ReasonRematchUnsupported && it.Target.Key != nil {
 			if err := s.Store.SetStaleDB(ctx, ResultRef{Key: *it.Target.Key, Scope: it.Scope}, true); err != nil {
 				s.Log.Warn("could not mark a result as waiting for a current DB", "err", err)
 			}
