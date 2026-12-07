@@ -27,20 +27,21 @@ SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, 
        budget_seconds, version, updated_by, updated_at
 FROM vuln_scan_env_policy ORDER BY env_id;
 
--- name: UpsertVulnScanEnvPolicy :execrows
--- Saves an environment's overrides (NULL for every field it follows). The first save passes version 0 and
--- inserts at version 1; a later one updates only when the stored version is the one the caller read, so
--- zero rows means the save was made from a stale read.
+-- name: InsertVulnScanEnvPolicy :execrows
+-- Saves an environment's first overrides (NULL for every field it follows) at version 1. An existing row
+-- means the caller read a stale version 0, so nothing is written and zero rows is answered.
 INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
     nano_cpus, max_image_bytes, budget_seconds, version, updated_by, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-ON CONFLICT (env_id) DO UPDATE SET
-    enabled = excluded.enabled, schedule = excluded.schedule, schedule_preset = excluded.schedule_preset,
-    share_results = excluded.share_results, memory_bytes = excluded.memory_bytes,
-    nano_cpus = excluded.nano_cpus, max_image_bytes = excluded.max_image_bytes,
-    budget_seconds = excluded.budget_seconds, version = vuln_scan_env_policy.version + 1,
-    updated_by = excluded.updated_by, updated_at = excluded.updated_at
-WHERE vuln_scan_env_policy.version = ?;
+ON CONFLICT (env_id) DO NOTHING;
+
+-- name: UpdateVulnScanEnvPolicy :execrows
+-- Saves an environment's overrides only when the stored version is the one the caller read; zero rows
+-- means the save was made from a stale read.
+UPDATE vuln_scan_env_policy
+SET enabled = ?, schedule = ?, schedule_preset = ?, share_results = ?, memory_bytes = ?, nano_cpus = ?,
+    max_image_bytes = ?, budget_seconds = ?, version = version + 1, updated_by = ?, updated_at = ?
+WHERE env_id = ? AND version = ?;
 
 -- name: GetVulnResult :one
 SELECT * FROM vuln_results WHERE digest = ? AND platform = ? AND scope = ?;

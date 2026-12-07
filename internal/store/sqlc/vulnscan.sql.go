@@ -366,6 +366,49 @@ func (q *Queries) GetVulnScanEnvPolicy(ctx context.Context, envID string) (VulnS
 	return i, err
 }
 
+const insertVulnScanEnvPolicy = `-- name: InsertVulnScanEnvPolicy :execrows
+INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
+    nano_cpus, max_image_bytes, budget_seconds, version, updated_by, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+ON CONFLICT (env_id) DO NOTHING
+`
+
+type InsertVulnScanEnvPolicyParams struct {
+	EnvID          string
+	Enabled        sql.NullInt64
+	Schedule       sql.NullString
+	SchedulePreset sql.NullString
+	ShareResults   sql.NullInt64
+	MemoryBytes    sql.NullInt64
+	NanoCpus       sql.NullInt64
+	MaxImageBytes  sql.NullInt64
+	BudgetSeconds  sql.NullInt64
+	UpdatedBy      string
+	UpdatedAt      int64
+}
+
+// Saves an environment's first overrides (NULL for every field it follows) at version 1. An existing row
+// means the caller read a stale version 0, so nothing is written and zero rows is answered.
+func (q *Queries) InsertVulnScanEnvPolicy(ctx context.Context, arg InsertVulnScanEnvPolicyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertVulnScanEnvPolicy,
+		arg.EnvID,
+		arg.Enabled,
+		arg.Schedule,
+		arg.SchedulePreset,
+		arg.ShareResults,
+		arg.MemoryBytes,
+		arg.NanoCpus,
+		arg.MaxImageBytes,
+		arg.BudgetSeconds,
+		arg.UpdatedBy,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const listVulnFindings = `-- name: ListVulnFindings :many
 SELECT vuln_id, pkg, pkg_type, installed, fixed, status, severity, cvss, data_source
 FROM vuln_findings WHERE result_id = ? ORDER BY rowid
@@ -774,6 +817,51 @@ func (q *Queries) TouchVulnResultSeen(ctx context.Context, arg TouchVulnResultSe
 	return err
 }
 
+const updateVulnScanEnvPolicy = `-- name: UpdateVulnScanEnvPolicy :execrows
+UPDATE vuln_scan_env_policy
+SET enabled = ?, schedule = ?, schedule_preset = ?, share_results = ?, memory_bytes = ?, nano_cpus = ?,
+    max_image_bytes = ?, budget_seconds = ?, version = version + 1, updated_by = ?, updated_at = ?
+WHERE env_id = ? AND version = ?
+`
+
+type UpdateVulnScanEnvPolicyParams struct {
+	Enabled        sql.NullInt64
+	Schedule       sql.NullString
+	SchedulePreset sql.NullString
+	ShareResults   sql.NullInt64
+	MemoryBytes    sql.NullInt64
+	NanoCpus       sql.NullInt64
+	MaxImageBytes  sql.NullInt64
+	BudgetSeconds  sql.NullInt64
+	UpdatedBy      string
+	UpdatedAt      int64
+	EnvID          string
+	Version        int64
+}
+
+// Saves an environment's overrides only when the stored version is the one the caller read; zero rows
+// means the save was made from a stale read.
+func (q *Queries) UpdateVulnScanEnvPolicy(ctx context.Context, arg UpdateVulnScanEnvPolicyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateVulnScanEnvPolicy,
+		arg.Enabled,
+		arg.Schedule,
+		arg.SchedulePreset,
+		arg.ShareResults,
+		arg.MemoryBytes,
+		arg.NanoCpus,
+		arg.MaxImageBytes,
+		arg.BudgetSeconds,
+		arg.UpdatedBy,
+		arg.UpdatedAt,
+		arg.EnvID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const upsertVulnAlias = `-- name: UpsertVulnAlias :exec
 INSERT INTO vuln_aliases (scope, inspect_id, platform, store_kind, digest, learned_at, last_seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -965,54 +1053,4 @@ func (q *Queries) UpsertVulnResult(ctx context.Context, arg UpsertVulnResultPara
 	var id int64
 	err := row.Scan(&id)
 	return id, err
-}
-
-const upsertVulnScanEnvPolicy = `-- name: UpsertVulnScanEnvPolicy :execrows
-INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
-    nano_cpus, max_image_bytes, budget_seconds, version, updated_by, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-ON CONFLICT (env_id) DO UPDATE SET
-    enabled = excluded.enabled, schedule = excluded.schedule, schedule_preset = excluded.schedule_preset,
-    share_results = excluded.share_results, memory_bytes = excluded.memory_bytes,
-    nano_cpus = excluded.nano_cpus, max_image_bytes = excluded.max_image_bytes,
-    budget_seconds = excluded.budget_seconds, version = vuln_scan_env_policy.version + 1,
-    updated_by = excluded.updated_by, updated_at = excluded.updated_at
-WHERE vuln_scan_env_policy.version = ?
-`
-
-type UpsertVulnScanEnvPolicyParams struct {
-	EnvID          string
-	Enabled        sql.NullInt64
-	Schedule       sql.NullString
-	SchedulePreset sql.NullString
-	ShareResults   sql.NullInt64
-	MemoryBytes    sql.NullInt64
-	NanoCpus       sql.NullInt64
-	MaxImageBytes  sql.NullInt64
-	BudgetSeconds  sql.NullInt64
-	UpdatedBy      string
-	UpdatedAt      int64
-}
-
-// Saves an environment's overrides (NULL for every field it follows). The first save passes version 0 and
-// inserts at version 1; a later one updates only when the stored version is the one the caller read, so
-// zero rows means the save was made from a stale read.
-func (q *Queries) UpsertVulnScanEnvPolicy(ctx context.Context, arg UpsertVulnScanEnvPolicyParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, upsertVulnScanEnvPolicy,
-		arg.EnvID,
-		arg.Enabled,
-		arg.Schedule,
-		arg.SchedulePreset,
-		arg.ShareResults,
-		arg.MemoryBytes,
-		arg.NanoCpus,
-		arg.MaxImageBytes,
-		arg.BudgetSeconds,
-		arg.UpdatedBy,
-		arg.UpdatedAt,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }
