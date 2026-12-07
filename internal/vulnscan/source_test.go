@@ -286,3 +286,40 @@ func TestPolicyCacheReadersOf(t *testing.T) {
 		t.Errorf("a nil cache has readers %v", got)
 	}
 }
+
+// AP-05: InUse counts the environments of the last Load, so a Load after the set of environments moves (the API
+// runs one after an add, a remove or a fold) is what keeps the mirror's predicate right.
+func TestPolicyCacheInUseFollowsTheEnvironmentSet(t *testing.T) {
+	t.Parallel()
+	f := newCacheFixture(t, "env-1", "env-2")
+	live := []string{"env-1", "env-2"}
+	f.cache.Envs = func(context.Context) ([]string, error) { return slices.Clone(live), nil }
+
+	// The only scanning environment is deleted.
+	f.setEnv("env-2", Overrides{Enabled: ptr(true)})
+	f.load()
+	if !f.cache.InUse() {
+		t.Fatal("not InUse with env-2 on")
+	}
+	live = []string{"env-1"}
+	if !f.cache.InUse() {
+		t.Fatal("InUse changed before the reload: the snapshot is the answer between loads")
+	}
+	f.load()
+	if f.cache.InUse() {
+		t.Fatal("still InUse after the only scanning environment was removed and the cache reloaded")
+	}
+
+	// Defaults on, every environment overridden off, then a new environment follows the defaults.
+	f.setDefaults(func(d *Defaults) { d.Enabled = true })
+	f.setEnv("env-1", Overrides{Enabled: ptr(false)})
+	f.load()
+	if f.cache.InUse() {
+		t.Fatal("InUse with defaults on and the one environment off")
+	}
+	live = []string{"env-1", "env-3"}
+	f.load()
+	if !f.cache.InUse() || f.cache.ScanSetting("env-3") != tunnel.ScanSettingOn {
+		t.Fatal("a new environment on the defaults did not make the cache InUse after the reload")
+	}
+}

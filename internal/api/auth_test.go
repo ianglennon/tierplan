@@ -96,15 +96,17 @@ func (s *syncBuffer) String() string {
 }
 
 type authFixture struct {
-	h       http.Handler
-	st      *store.Store
-	v       *vault.Vault
-	aud     *audit.Writer
-	sess    *auth.Sessions
-	inst    *instance.Instance
-	clk     *fakeClock
-	logs    *syncBuffer
-	limiter *auth.IPLimiter
+	// envsChanged counts the calls of EnvironmentsDeps.Changed: the environments added, removed or folded away.
+	envsChanged atomic.Int64
+	h           http.Handler
+	st          *store.Store
+	v           *vault.Vault
+	aud         *audit.Writer
+	sess        *auth.Sessions
+	inst        *instance.Instance
+	clk         *fakeClock
+	logs        *syncBuffer
+	limiter     *auth.IPLimiter
 	// dataInfo and acctVault feed the account routes (plan 14). A test sets them
 	// before calling build; the defaults are a persisted directory and the
 	// environment-keyed vault.
@@ -499,6 +501,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	api.RegisterEnvironments(r, api.EnvironmentsDeps{
 		Envs: f.envSvc, Agents: agents.NewService(f.st, f.v, f.aud, f.clk.now), Instance: f.inst,
 		TLSPin: func() string { return f.tlsPin }, TLSTrust: func() string { return f.tlsTrust }, Checker: checker, Updater: f.updater, Log: log,
+		Changed: func(context.Context) { f.envsChanged.Add(1) },
 	})
 	if f.fleet != nil && f.envSvc != nil {
 		fleetDeps := *f.fleet

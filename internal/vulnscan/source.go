@@ -24,7 +24,8 @@ type Change struct {
 // PolicyCache is the scan policy in memory (D-24). The hub asks it for an environment's scan setting from
 // the goroutine that reads an agent's control stream, and the mirror asks whether any environment scans,
 // so both answer from a snapshot and never read the database. Load rebuilds the snapshot from the store;
-// the API calls it after it saves a policy, and the wiring calls it at start.
+// the API calls it after it saves a policy and after an environment is added, removed or folded away (the snapshot
+// counts the environments it was loaded with), and the wiring calls it at start.
 //
 // The zero value of the snapshot is the default policy with no environment seen, so a cache that has not
 // loaded yet answers "off" like a fresh database does.
