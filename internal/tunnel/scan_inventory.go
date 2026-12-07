@@ -75,6 +75,12 @@ func (s *Session) RunScan(ctx context.Context, call ScanCall) (ScanOutcome, erro
 	if err := validateScanRequest(req); err != nil {
 		return zero, err
 	}
+	// An agent below the rematch version is never sent a rematch (D-08): this is
+	// the one place every caller passes, so it is enforced here, not only by the
+	// planner (WR-03).
+	if req.Mode == scanwire.ModeRematch && s.Facts.Scan.V < wire.ScanProtoRematch {
+		return zero, fmt.Errorf("agent %s: %w: it does not speak rematch (scan facts v%d)", s.AgentID, ErrScanUnsupported, s.Facts.Scan.V)
+	}
 	switch n := len(call.Inventory); {
 	case req.Mode == scanwire.ModeRematch && (n < 1 || n > scanwire.MaxInventoryBytes):
 		return zero, fmt.Errorf("%w: a rematch inventory must be 1 to %d bytes, not %d", ErrInvalidScanRequest, scanwire.MaxInventoryBytes, n)

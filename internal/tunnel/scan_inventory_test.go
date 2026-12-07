@@ -219,6 +219,27 @@ func TestRunScanRefusesBadRematch(t *testing.T) {
 	}
 }
 
+// An agent whose scan facts are below the rematch version is never sent a rematch,
+// by whoever calls (D-08, WR-03): nothing is opened and the error says it needs an
+// update. An ordinary scan of the same agent still runs.
+func TestRunScanRefusesARematchForAnAgentBelowTheRematchVersion(t *testing.T) {
+	facts := scanFacts()
+	facts.V = wire.ScanProtoRematch - 1
+	srv, c, sess := scanAgentWith(t, nil, facts, func(req scanwire.ScanRequest) []any {
+		return []any{scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: req.JobID, Report: goodReport()}}
+	}, nil)
+	ctx := testsupport.Context(t)
+	if _, err := srv.Hub.RunScan(ctx, sess.AgentID, rematchCall("job-old", inventoryBytes(100))); !errors.Is(err, tunnel.ErrScanUnsupported) {
+		t.Fatalf("RunScan = %v, want ErrScanUnsupported", err)
+	}
+	if n := c.ScanStreams.Load(); n != 0 {
+		t.Fatalf("the agent saw %d scan streams, want none", n)
+	}
+	if _, err := srv.Hub.RunScan(ctx, sess.AgentID, scanCall("job-plain")); err != nil {
+		t.Fatalf("an ordinary scan of the same agent: %v", err)
+	}
+}
+
 func TestRunScanInventoryViolations(t *testing.T) {
 	inv := inventoryBytes(100 << 10)
 	const job = "job-v"
