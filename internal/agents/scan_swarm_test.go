@@ -18,6 +18,12 @@ import (
 	"github.com/ianglennon/tierplan/proto/wire"
 )
 
+// swarmScanOn answers "on" for every environment: the case scans on a real host, and the server's own source is the scan
+// policy, whose default is off. An off environment has its agent's scanner and volume, the DB included, removed.
+type swarmScanOn struct{}
+
+func (swarmScanOn) ScanSetting(string) tunnel.ScanSetting { return tunnel.ScanSettingOn }
+
 // sharedWorkerScan is SC1 on a swarm worker: on a swarm of three managers and a worker, the
 // agent of the worker scans an image that is loaded on that worker and nowhere else, in a
 // scanner container of its own on that worker, and the server gets a report that names the

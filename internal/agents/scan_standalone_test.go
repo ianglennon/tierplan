@@ -81,6 +81,11 @@ func startScanRigCfg(t *testing.T, o servertest.Options, c scanRigConfig) *scanR
 	}
 	dumpOnFailure(t, host)
 	o.Host = host.Gateway
+	if o.ScanSetting == nil {
+		// These tests scan on a real host, so scanning is on for the environment. The server's own source is the scan
+		// policy, whose default is off, and an off environment has its agent's scanner and volume removed.
+		o.ScanSetting = scanEverywhere{}
+	}
 	srv := servertest.Start(t, o)
 
 	created := srv.CreateAgentEnvironment("")
