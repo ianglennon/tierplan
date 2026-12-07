@@ -1063,3 +1063,38 @@ func TestServiceBadReportIsBackedOff(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceWrongAliasHeals: an alias that names the wrong digest sends the holder to a refusal; the refusal deletes
+// the alias, and the next pass plans the holder from its hint and learns the right key (review WR-04).
+func TestServiceWrongAliasHeals(t *testing.T) {
+	right, wrong := storeKey(1), storeKey(2)
+	r := newRig(t, "env-a")
+	h := r.addHint("env-a", "agent-a", "sha256:00000000000000000000000000000000000000000000000000000000000000a1", "layer-1", right)
+	ctx := testsupport.Context(t)
+	in := saveInput(wrong, ScopeShared, storeT0)
+	in.Aliases = []Alias{{Scope: ScopeShared, InspectID: h.InspectID, Platform: h.Platform}}
+	if err := r.store.Save(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+
+	// The holder resolves to the wrong key, so a scan of that key goes to it and is refused.
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(keyReq(wrong, "env-a", PriorityOnDemand, w))
+	if out, _ := awaitOutcome(t, ev); out.State != StateFailed || out.Code != CodeBadReport {
+		t.Fatalf("outcome = %+v, want the report refused", out)
+	}
+	if k, ok, err := r.store.ResolveAlias(ctx, "env-a", h.InspectID, h.Platform); err != nil || ok {
+		t.Fatalf("the alias still resolves to %v, %v, %v after the refusal", k, ok, err)
+	}
+
+	// The holder is a hint item again, and the next scan learns the right key.
+	w, ev = newWaiter("env-a")
+	r.svc.Submit(hintReq(h, "env-a", PriorityPeriodic, w))
+	if out, _ := awaitOutcome(t, ev); out.State != StateScanned || !slices.Equal(out.Keys, []Key{right}) {
+		t.Fatalf("outcome = %+v, want the right key stored", out)
+	}
+	if k, ok, err := r.store.ResolveAlias(ctx, "env-a", h.InspectID, h.Platform); err != nil || !ok || k != right {
+		t.Errorf("alias = %v, %v, %v; want it to name %v", k, ok, err, right)
+	}
+}

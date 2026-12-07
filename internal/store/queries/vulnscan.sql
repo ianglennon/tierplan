@@ -134,6 +134,11 @@ ON CONFLICT (scope, inspect_id, platform) DO UPDATE SET store_kind = excluded.st
 SELECT scope, inspect_id, platform, store_kind, digest, learned_at, last_seen_at
 FROM vuln_aliases WHERE scope = ? AND inspect_id = ? AND platform = ?;
 
+-- name: DeleteVulnAliasForDigest :exec
+-- Forgets one alias, but only while it still names the digest the caller found wrong: a report that contradicted
+-- it, so the holder is planned from its hint again and the next export teaches the right key.
+DELETE FROM vuln_aliases WHERE scope = ? AND inspect_id = ? AND platform = ? AND digest = ?;
+
 -- name: UpsertVulnFailure :exec
 -- The backoff of a holder whose key is not known yet, keyed by what its engine names the image.
 INSERT INTO vuln_failures (scope, inspect_id, platform, env_id, last_attempt_at, last_error, attempts,

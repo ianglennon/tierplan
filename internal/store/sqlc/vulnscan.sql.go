@@ -46,6 +46,29 @@ func (q *Queries) CountVulnResultsFromEnv(ctx context.Context, sourceEnvID strin
 	return count, err
 }
 
+const deleteVulnAliasForDigest = `-- name: DeleteVulnAliasForDigest :exec
+DELETE FROM vuln_aliases WHERE scope = ? AND inspect_id = ? AND platform = ? AND digest = ?
+`
+
+type DeleteVulnAliasForDigestParams struct {
+	Scope     string
+	InspectID string
+	Platform  string
+	Digest    string
+}
+
+// Forgets one alias, but only while it still names the digest the caller found wrong: a report that contradicted
+// it, so the holder is planned from its hint again and the next export teaches the right key.
+func (q *Queries) DeleteVulnAliasForDigest(ctx context.Context, arg DeleteVulnAliasForDigestParams) error {
+	_, err := q.db.ExecContext(ctx, deleteVulnAliasForDigest,
+		arg.Scope,
+		arg.InspectID,
+		arg.Platform,
+		arg.Digest,
+	)
+	return err
+}
+
 const deleteVulnAliasesUnseenBefore = `-- name: DeleteVulnAliasesUnseenBefore :execrows
 DELETE FROM vuln_aliases WHERE last_seen_at < ?
 `

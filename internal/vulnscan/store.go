@@ -333,6 +333,21 @@ func (s *Store) ResolveAlias(ctx context.Context, readerEnv, inspectID, platform
 	return Key{}, false, nil
 }
 
+// ForgetAlias deletes the alias readerEnv would have resolved inspectID and platform through, in its own scope and
+// the shared one, when it names digest. It is how a wrong alias heals (D-04): a report that contradicts it proves
+// the mapping wrong, and the holder is then planned from its hint again. An alias that names another digest is left.
+func (s *Store) ForgetAlias(ctx context.Context, readerEnv, inspectID, platform, digest string) error {
+	for _, scope := range readScopes(readerEnv) {
+		err := s.St.Q.DeleteVulnAliasForDigest(ctx, sqlc.DeleteVulnAliasForDigestParams{
+			Scope: string(scope), InspectID: inspectID, Platform: platform, Digest: digest,
+		})
+		if err != nil {
+			return fmt.Errorf("vulnscan: forget alias: %w", err)
+		}
+	}
+	return nil
+}
+
 // findingColumns is the number of values one stored finding binds: result_id and the nine report fields.
 const findingColumns = 10
 

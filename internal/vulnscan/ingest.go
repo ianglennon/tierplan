@@ -135,6 +135,7 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 		return i.refuse(ctx, job, rep, "the inventory that came with the report is not valid")
 	}
 	if reason := mismatch(job, reported); reason != "" {
+		i.forgetContradictedAlias(ctx, job)
 		return i.refuse(ctx, job, rep, reason)
 	}
 
@@ -196,6 +197,20 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 		return Ingested{}, err
 	}
 	return Ingested{Key: reported, ResultID: res.ID, Via: in.Via, Stored: true}, nil
+}
+
+// forgetContradictedAlias deletes the alias a refused full-scan job was keyed through. The key came from the alias
+// (or from a classic inspect ID, which has none), and the holder's own export contradicted it, so the alias is
+// wrong: left in place it would send the same holder to the same refusal at every pass, and every environment would
+// keep reading the wrong key. With it gone the holder is planned from its hint and learns the right one. A failure
+// to delete is logged: the refusal stands either way.
+func (i *Ingester) forgetContradictedAlias(ctx context.Context, job Job) {
+	if job.Mode == ModeRematch || job.Expected == nil || job.Holder.InspectID == "" || job.Holder.Platform == "" {
+		return
+	}
+	if err := i.Store.ForgetAlias(ctx, job.EnvID, job.Holder.InspectID, job.Holder.Platform, job.Expected.Digest); err != nil {
+		i.log().Warn("could not forget an alias a report contradicted", "env", job.EnvID, "agent", job.AgentID, "err", err)
+	}
 }
 
 // storeKindOf is the informational store kind of an alias: "classic" or "containerd", and "" for anything else,

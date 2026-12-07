@@ -601,6 +601,53 @@ func TestIngestRematchRefusesARevokedSource(t *testing.T) {
 	}
 }
 
+// TestIngestMismatchForgetsTheAlias: a report that contradicts the alias a job was keyed through proves the alias
+// wrong, so it is deleted and the holder is planned from its hint again; an alias that names another digest stays
+// (review WR-04).
+func TestIngestMismatchForgetsTheAlias(t *testing.T) {
+	ing, s := newTestIngester(t)
+	ctx := testsupport.Context(t)
+	right, wrong, third := storeKey(1), storeKey(2), storeKey(3)
+	const holder = "x1"
+	for _, c := range []struct {
+		scope Scope
+		key   Key
+	}{{ScopeShared, wrong}, {"env-a", third}, {"env-b", wrong}} {
+		in := saveInput(c.key, c.scope, storeT0)
+		in.Aliases = []Alias{{Scope: c.scope, InspectID: holder, Platform: c.key.Platform}}
+		if err := s.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The job was keyed through the shared alias; the agent's export is another image.
+	job := ingestJob(&wrong, holder)
+	job.Scope = ScopeShared
+	res, err := ing.Ingest(ctx, job, ingestOutcome(ingestReport(right, testFinding("CVE-1")), nil))
+	if err != nil || res.Stored || res.Code != CodeBadReport {
+		t.Fatalf("Ingest = %+v, %v; want a refusal", res, err)
+	}
+	want := []string{
+		"env-a|" + holder + "|linux/amd64|" + third.Digest, // names another digest: kept
+		"env-b|" + holder + "|linux/amd64|" + wrong.Digest, // not a scope env-a reads: kept
+	}
+	if got := aliasRows(t, s); !reflect.DeepEqual(got, want) {
+		t.Errorf("aliases = %v, want %v", got, want)
+	}
+	if k, ok, err := s.ResolveAlias(ctx, "env-c", holder, "linux/amd64"); err != nil || ok {
+		t.Errorf("another environment still resolves the holder to %v, %v, %v", k, ok, err)
+	}
+
+	// A job keyed through the environment's own alias is refused the same way, and forgets that alias.
+	again := ingestJob(&third, holder)
+	if _, err := ing.Ingest(ctx, again, ingestOutcome(ingestReport(right, testFinding("CVE-1")), nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := aliasRows(t, s); len(got) != 1 || got[0] != want[1] {
+		t.Errorf("aliases after the env-a job = %v, want only env-b's", got)
+	}
+}
+
 func TestIngestEmpty(t *testing.T) {
 	for _, analysable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("analysable %v", analysable), func(t *testing.T) {
