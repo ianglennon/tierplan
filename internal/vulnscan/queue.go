@@ -14,7 +14,7 @@ var (
 	// ErrNoTarget is returned by Add for a request whose target names no content.
 	ErrNoTarget = errors.New("vulnscan: the request names no content")
 	// ErrBadRequest is returned by Add for a request with no scope, a priority out
-	// of range or a mode the queue does not know.
+	// of range, a mode the queue does not know or a re-match that names no key.
 	ErrBadRequest = errors.New("vulnscan: malformed queue request")
 )
 
@@ -310,6 +310,11 @@ func (q *Queue) Add(req Request) (ItemID, error) {
 		if err := req.Target.Key.Valid(); err != nil {
 			return ItemID{}, err
 		}
+	}
+	if req.Mode == ModeRematch && req.Target.Key == nil {
+		// A re-match is of a stored result, which has a key: with none the item would run as a full scan that
+		// Ingest then refuses as a bad report from an honest agent.
+		return ItemID{}, ErrBadRequest
 	}
 	id := ItemID{Content: content, Scope: req.Scope}
 

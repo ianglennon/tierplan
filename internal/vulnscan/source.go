@@ -159,6 +159,30 @@ func (c *PolicyCache) Defaults() Defaults {
 	return c.defaults
 }
 
+// ReadersOf are the environments a scan or re-match of the result may be queued for (D-03, T-32-32), and so the
+// only ones its stored inventory may be sent for: for a shared result those that scan and share their results, for
+// an environment's own result that environment if it scans. It is the one place that rule lives. A nil cache has
+// no readers.
+func (c *PolicyCache) ReadersOf(ref ResultRef) []string {
+	if c == nil {
+		return nil
+	}
+	if ref.Scope != ScopeShared {
+		env := string(ref.Scope)
+		if c.Effective(env).Enabled {
+			return []string{env}
+		}
+		return nil
+	}
+	var out []string
+	for _, env := range c.EnabledEnvs() {
+		if c.Effective(env).ShareResults {
+			out = append(out, env)
+		}
+	}
+	return out
+}
+
 // EnabledEnvs is the sorted IDs of the environments whose effective policy is on.
 func (c *PolicyCache) EnabledEnvs() []string {
 	c.mu.RLock()

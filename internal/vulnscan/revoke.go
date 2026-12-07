@@ -162,7 +162,7 @@ func (r *Revoker) Reconcile(ctx context.Context) int {
 func (r *Revoker) requests(refs []ResultRef) []Request {
 	var out []Request
 	for _, ref := range refs {
-		for _, env := range r.readers(ref) {
+		for _, env := range r.Policy.ReadersOf(ref) {
 			k := ref.Key
 			out = append(out, Request{
 				Target: Target{Key: &k}, Scope: ref.Scope, EnvID: env, Priority: PriorityOnDemand, Mode: ModeScan,
@@ -197,28 +197,6 @@ func (r *Revoker) revoked(ctx context.Context, envID string, ids []string) {
 			r.Service.Submit(req)
 		}
 	}
-}
-
-// readers are the environments a scan of the result's key may be queued for (D-03, T-32-32): for a shared result
-// those that scan and share their results, for an environment's own result that environment if it scans.
-func (r *Revoker) readers(ref ResultRef) []string {
-	if r.Policy == nil {
-		return nil
-	}
-	if ref.Scope != ScopeShared {
-		env := string(ref.Scope)
-		if r.Policy.Effective(env).Enabled {
-			return []string{env}
-		}
-		return nil
-	}
-	var out []string
-	for _, env := range r.Policy.EnabledEnvs() {
-		if r.Policy.Effective(env).ShareResults {
-			out = append(out, env)
-		}
-	}
-	return out
 }
 
 // record writes the audit row of one revoked agent.

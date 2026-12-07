@@ -276,7 +276,7 @@ func (r *Rematch) start(ctx context.Context, s rematchSlot, now time.Time) {
 	if !ok || res.Status != StatusScanned || res.SourceRevoked || !res.DBBuiltAt.Before(s.build) || res.LastRematchAt.After(now.Add(-rematchGap)) {
 		return
 	}
-	envs := r.readers(s.ref)
+	envs := r.Policy.ReadersOf(s.ref)
 	if len(envs) == 0 {
 		if err := r.Store.SetStaleDB(ctx, s.ref, true); err != nil && ctx.Err() == nil {
 			r.log().Warn("could not mark a result as waiting for a current DB", "err", err)
@@ -291,29 +291,6 @@ func (r *Rematch) start(ctx context.Context, s rematchSlot, now time.Time) {
 			Waiter: Waiter{EnvID: env, Notify: r.rematchNotify(ctx, s.ref, env)},
 		})
 	}
-}
-
-// readers are the environments a re-match of the result may be submitted for (D-03, T-32-32): for a shared
-// result those that scan and share their results, for an environment's own result that environment if it scans.
-// An inventory never goes to an environment that may not read the result.
-func (r *Rematch) readers(ref ResultRef) []string {
-	if r.Policy == nil {
-		return nil
-	}
-	if ref.Scope != ScopeShared {
-		env := string(ref.Scope)
-		if r.Policy.Effective(env).Enabled {
-			return []string{env}
-		}
-		return nil
-	}
-	var out []string
-	for _, env := range r.Policy.EnabledEnvs() {
-		if r.Policy.Effective(env).ShareResults {
-			out = append(out, env)
-		}
-	}
-	return out
 }
 
 // rematchNotify is the waiter of a re-match request. A re-match no holder can do (rematch_unsupported: the

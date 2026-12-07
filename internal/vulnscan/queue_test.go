@@ -4,6 +4,7 @@
 package vulnscan
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -69,6 +70,21 @@ func TestQueueAddRefusesABadRequest(t *testing.T) {
 	q := NewQueue(DefaultCaps())
 	if _, err := q.Add(Request{Target: Target{Key: &k}, Scope: ScopeShared, Priority: PriorityPeriodic}); err != nil {
 		t.Errorf("a request with no mode was refused: %v", err)
+	}
+}
+
+// TestQueueAddRefusesAKeylessRematch: a re-match of content with no known key could only run as a full scan under a
+// re-match job, which Ingest would refuse (review IN-02).
+func TestQueueAddRefusesAKeylessRematch(t *testing.T) {
+	t.Parallel()
+	q := NewQueue(DefaultCaps())
+	_, err := q.Add(Request{Target: Target{Hint: "hint-1"}, Scope: ScopeShared, Priority: PriorityRematch, Mode: ModeRematch})
+	if !errors.Is(err, ErrBadRequest) || q.Len() != 0 {
+		t.Errorf("Add = %v, Len %d; want ErrBadRequest and nothing queued", err, q.Len())
+	}
+	k := keyN(t, 1)
+	if _, err := q.Add(Request{Target: Target{Key: &k}, Scope: ScopeShared, Priority: PriorityRematch, Mode: ModeRematch}); err != nil {
+		t.Errorf("a re-match with a key was refused: %v", err)
 	}
 }
 

@@ -254,3 +254,35 @@ func TestPolicyCacheConcurrent(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// TestPolicyCacheReadersOf is the D-03 rule for which environments may be sent a result's inventory, in the one place
+// it lives (review IN-02).
+func TestPolicyCacheReadersOf(t *testing.T) {
+	t.Parallel()
+	f := newCacheFixture(t, "env-a", "env-b", "env-c", "env-d")
+	f.setEnv("env-a", Overrides{Enabled: ptr(true)})
+	f.setEnv("env-b", Overrides{Enabled: ptr(true), ShareResults: ptr(false)})
+	f.setEnv("env-c", Overrides{Enabled: ptr(false)})
+	f.setEnv("env-d", Overrides{Enabled: ptr(true)})
+	f.load()
+	k := storeKey(1)
+
+	for _, c := range []struct {
+		name  string
+		scope Scope
+		want  []string
+	}{
+		{"shared goes to the environments that scan and share", ScopeShared, []string{"env-a", "env-d"}},
+		{"an environment's own result goes to it when it scans", "env-b", []string{"env-b"}},
+		{"and to nobody when it does not scan", "env-c", nil},
+		{"an environment the cache does not know follows the defaults", "env-x", nil},
+	} {
+		if got := f.cache.ReadersOf(ResultRef{Key: k, Scope: c.scope}); !slices.Equal(got, c.want) {
+			t.Errorf("%s: ReadersOf = %v, want %v", c.name, got, c.want)
+		}
+	}
+	var none *PolicyCache
+	if got := none.ReadersOf(ResultRef{Key: k, Scope: ScopeShared}); got != nil {
+		t.Errorf("a nil cache has readers %v", got)
+	}
+}
