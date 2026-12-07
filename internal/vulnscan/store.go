@@ -612,6 +612,20 @@ func (s *Store) FailureFor(ctx context.Context, scope Scope, inspectID, platform
 // transaction, and returns their (key, scope) refs so the caller can queue those keys for a full scan on
 // another holder. The results stay readable until replaced.
 func (s *Store) MarkSourceRevoked(ctx context.Context, agentIDs []string) ([]ResultRef, error) {
+	byAgent, err := s.MarkSourceRevokedByAgent(ctx, agentIDs)
+	if err != nil {
+		return nil, err
+	}
+	var refs []ResultRef
+	for _, r := range byAgent {
+		refs = append(refs, r...)
+	}
+	return refs, nil
+}
+
+// MarkSourceRevokedByAgent is MarkSourceRevoked with the refs kept apart: element i holds the results agentIDs[i]
+// produced, so the caller can audit each agent on its own (D-03). Nothing is marked for no agents.
+func (s *Store) MarkSourceRevokedByAgent(ctx context.Context, agentIDs []string) ([][]ResultRef, error) {
 	if len(agentIDs) == 0 {
 		return nil, nil
 	}
@@ -621,20 +635,20 @@ func (s *Store) MarkSourceRevoked(ctx context.Context, agentIDs []string) ([]Res
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.St.Q.WithTx(tx)
-	var refs []ResultRef
-	for _, id := range agentIDs {
+	out := make([][]ResultRef, len(agentIDs))
+	for i, id := range agentIDs {
 		rows, err := q.MarkVulnResultsSourceRevoked(ctx, id)
 		if err != nil {
 			return nil, fmt.Errorf("vulnscan: mark revoked: %w", err)
 		}
 		for _, r := range rows {
-			refs = append(refs, ResultRef{Key: Key{Digest: r.Digest, Platform: r.Platform}, Scope: Scope(r.Scope)})
+			out[i] = append(out[i], ResultRef{Key: Key{Digest: r.Digest, Platform: r.Platform}, Scope: Scope(r.Scope)})
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("vulnscan: commit: %w", err)
 	}
-	return refs, nil
+	return out, nil
 }
 
 // TouchSeen stamps last_seen_at on the named results, aliases and backoff rows in one transaction: a pass of
