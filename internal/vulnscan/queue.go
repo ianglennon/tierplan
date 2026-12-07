@@ -5,11 +5,18 @@ package vulnscan
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 )
 
-// ErrNoTarget is returned by Add for a request whose target names no content.
-var ErrNoTarget = errors.New("vulnscan: the request names no content")
+var (
+	// ErrNoTarget is returned by Add for a request whose target names no content.
+	ErrNoTarget = errors.New("vulnscan: the request names no content")
+	// ErrBadRequest is returned by Add for a request with no scope, a priority out
+	// of range or a mode the queue does not know.
+	ErrBadRequest = errors.New("vulnscan: malformed queue request")
+)
 
 // ItemID identifies one queue item: the content and the scope its result will have.
 type ItemID struct {
@@ -99,16 +106,21 @@ type Decision struct {
 	OfferDB []string
 }
 
-// Item is one piece of queued work. The copy Next passes to the planner is safe to read.
+// Item is one piece of queued work. Next passes the planner a copy, so reading its
+// fields races with nothing; the queue's own item is never exposed.
 type Item struct {
 	ID       ItemID
 	Target   Target
 	Scope    Scope
 	Priority Priority
 	Mode     Mode
-	Force    bool
+	// Force asks for a full scan whatever the stored result says.
+	Force bool
+	// Attempts counts the tries that ended with the agent gone (D-14).
 	Attempts int
-	Exclude  map[string]bool
+	// Exclude holds the agents that lost this item mid-scan: the planner does not
+	// pick them again, and the queue refuses an assignment to one.
+	Exclude map[string]bool
 
 	waiters []Waiter
 	seq     uint64
@@ -161,13 +173,55 @@ type ItemView struct {
 	Scope    Scope
 	Priority Priority
 	Mode     Mode
-	// State is "queued" or "scanning".
+	// State is ViewQueued or ViewScanning.
 	State string
 	// AgentID is the agent a scanning item runs on, empty while queued.
 	AgentID string
 }
 
-// Queue is the in-memory scan queue. Nothing in it is persisted.
+// States of an ItemView.
+const (
+	ViewQueued   = "queued"
+	ViewScanning = "scanning"
+)
+
+func clampCap(n int) int { return min(max(n, MinCap), MaxCap) }
+
+func clampCaps(c Caps) Caps {
+	return Caps{Env: clampCap(c.Env), Global: clampCap(c.Global), RematchGlobal: clampCap(c.RematchGlobal)}
+}
+
+// clone is a copy of the item that shares nothing with it.
+func (it *Item) clone() *Item {
+	cp := *it
+	cp.Exclude = maps.Clone(it.Exclude)
+	cp.waiters = slices.Clone(it.waiters)
+	if it.running != nil {
+		a := *it.running
+		cp.running = &a
+	}
+	return &cp
+}
+
+// WaiterCount is how many waiters the item has.
+func (it *Item) WaiterCount() int { return len(it.waiters) }
+
+// Envs lists the environments that have a waiter on the item, sorted.
+func (it *Item) Envs() []string {
+	var envs []string
+	for _, w := range it.waiters {
+		if !slices.Contains(envs, w.EnvID) {
+			envs = append(envs, w.EnvID)
+		}
+	}
+	slices.Sort(envs)
+	return envs
+}
+
+// Queue is the in-memory scan queue: single flight per (content, scope), served by
+// priority and then arrival, under per-agent, per-environment and global caps. It
+// holds no database handle and persists nothing, so a restart leaves nothing queued
+// or scanning (D-14). All its methods are safe for concurrent use.
 type Queue struct {
 	mu    sync.Mutex
 	items map[ItemID]*Item
@@ -176,38 +230,54 @@ type Queue struct {
 	caps  Caps
 }
 
-// NewQueue returns an empty queue with the given caps.
+// NewQueue returns an empty queue with the given caps, each clamped to MinCap..MaxCap.
 func NewQueue(caps Caps) *Queue {
-	return &Queue{items: map[ItemID]*Item{}, caps: caps}
+	return &Queue{items: map[ItemID]*Item{}, caps: clampCaps(caps)}
 }
 
-// SetCaps replaces the caps. Items already running are not touched.
-func (q *Queue) SetCaps(caps Caps) {}
+// SetCaps replaces the caps, each clamped to MinCap..MaxCap. Items already running
+// are not touched: a lowered cap only holds back the next assignments.
+func (q *Queue) SetCaps(caps Caps) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.caps = clampCaps(caps)
+}
 
 // Caps returns the caps in force.
-func (q *Queue) Caps() Caps { return Caps{} }
+func (q *Queue) Caps() Caps {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.caps
+}
 
 // Len is how many items the queue holds, waiting or running.
-func (q *Queue) Len() int { return 0 }
-
-// Remove takes one waiter off an item.
-func (q *Queue) Remove(id ItemID, waiterID uint64) bool { return false }
-
-// Requeue puts a running item back in the queue.
-func (q *Queue) Requeue(id ItemID, agent string, count bool) (int, bool) { return 0, false }
-
-// CancelEnv removes every waiter of one environment.
-func (q *Queue) CancelEnv(envID string) []Waiter { return nil }
-
-// Snapshot lists the items that concern one environment.
-func (q *Queue) Snapshot(envID string) []ItemView { return nil }
+func (q *Queue) Len() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items)
+}
 
 // Add queues a request, or attaches its waiter to the item already queued for the
-// same content and scope. It returns the item's ID.
+// same content and scope (single flight, D-13). Attaching to a waiting item may
+// raise its priority, never lower it, and a full scan or a force turns a rematch
+// item into one that scans; the item keeps the place it first got within its
+// priority. Attaching to a running item only adds the waiter. A zero Waiter.ID is
+// given the next number; a caller that will Remove its waiter sets its own.
 func (q *Queue) Add(req Request) (ItemID, error) {
 	content := req.Target.Content()
-	if content == "" {
+	switch {
+	case content == "":
 		return ItemID{}, ErrNoTarget
+	case req.Scope == "":
+		return ItemID{}, ErrBadRequest
+	case req.Priority < PriorityRematch || req.Priority > PriorityGate:
+		return ItemID{}, ErrBadRequest
+	}
+	if req.Mode == "" {
+		req.Mode = ModeScan
+	}
+	if req.Mode != ModeScan && req.Mode != ModeRematch {
+		return ItemID{}, ErrBadRequest
 	}
 	if req.Target.Key != nil {
 		if err := req.Target.Key.Valid(); err != nil {
@@ -215,13 +285,21 @@ func (q *Queue) Add(req Request) (ItemID, error) {
 		}
 	}
 	id := ItemID{Content: content, Scope: req.Scope}
+
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	it, ok := q.items[id]
-	if !ok {
+	switch {
+	case !ok:
 		q.seq++
 		it = &Item{ID: id, Target: req.Target, Scope: req.Scope, Priority: req.Priority, Mode: req.Mode, Force: req.Force, Exclude: map[string]bool{}, seq: q.seq}
 		q.items[id] = it
+	case it.running == nil:
+		it.Priority = max(it.Priority, req.Priority)
+		if req.Mode == ModeScan {
+			it.Mode = ModeScan
+		}
+		it.Force = it.Force || req.Force
 	}
 	w := req.Waiter
 	if w.EnvID == "" {
@@ -235,40 +313,175 @@ func (q *Queue) Add(req Request) (ItemID, error) {
 	return id, nil
 }
 
-// Next offers the queued items to try and starts the first one it places. The tracer
-// version serves the one item with no caps.
-func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
-	q.mu.Lock()
-	var pick *Item
-	for _, it := range q.items {
-		if it.running == nil {
-			pick = it
-			break
-		}
-	}
-	if pick == nil {
-		q.mu.Unlock()
-		return Step{}, false
-	}
-	cp := *pick
-	q.mu.Unlock()
-
-	d := try(&cp, Load{})
-	if d.Assign == nil {
-		return Step{}, false
-	}
+// Remove takes one waiter off an item. It returns true when that left a waiting item
+// with no waiter and so dropped it. A running item stays until Done whatever happens
+// to its waiters: the scan finishes and its result is stored (D-20).
+func (q *Queue) Remove(id ItemID, waiterID uint64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	it, ok := q.items[cp.ID]
-	if !ok || it.running != nil {
-		return Step{}, false
+	it, ok := q.items[id]
+	if !ok {
+		return false
 	}
-	a := *d.Assign
-	it.running = &a
-	return Step{ID: it.ID, Assignment: a, Waiters: append([]Waiter(nil), it.waiters...)}, true
+	i := slices.IndexFunc(it.waiters, func(w Waiter) bool { return w.ID == waiterID })
+	if i < 0 {
+		return false
+	}
+	it.waiters = slices.Delete(it.waiters, i, i+1)
+	if it.running == nil && len(it.waiters) == 0 {
+		delete(q.items, id)
+		return true
+	}
+	return false
 }
 
-// Done ends a running item and returns its waiters, for the caller to tell.
+// CancelEnv removes every waiter that acts for the environment, from waiting and
+// running items alike, and returns them for the caller to tell. A waiting item left
+// with no waiter is dropped; a running one stays until Done.
+func (q *Queue) CancelEnv(envID string) []Waiter {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var removed []Waiter
+	for _, it := range q.orderedLocked(func(*Item) bool { return true }) {
+		kept := it.waiters[:0:0]
+		for _, w := range it.waiters {
+			if w.EnvID == envID {
+				removed = append(removed, w)
+				continue
+			}
+			kept = append(kept, w)
+		}
+		if len(kept) == len(it.waiters) {
+			continue
+		}
+		it.waiters = kept
+		if it.running == nil && len(kept) == 0 {
+			delete(q.items, it.ID)
+		}
+	}
+	return removed
+}
+
+// orderedLocked returns the items the predicate accepts, by priority (highest first)
+// and then arrival. The caller holds q.mu.
+func (q *Queue) orderedLocked(keep func(*Item) bool) []*Item {
+	var out []*Item
+	for _, it := range q.items {
+		if keep(it) {
+			out = append(out, it)
+		}
+	}
+	slices.SortFunc(out, func(a, b *Item) int {
+		if a.Priority != b.Priority {
+			return int(b.Priority) - int(a.Priority)
+		}
+		switch {
+		case a.seq < b.seq:
+			return -1
+		case a.seq > b.seq:
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+// loadLocked counts what is running. The caller holds q.mu. It is recomputed from the
+// running items each time, so it cannot drift from them.
+func (q *Queue) loadLocked() Load {
+	l := Load{PerAgent: map[string]int{}, PerEnv: map[string]int{}, RematchPerAgent: map[string]int{}}
+	for _, it := range q.items {
+		a := it.running
+		if a == nil {
+			continue
+		}
+		l.PerAgent[a.AgentID]++
+		l.PerEnv[a.EnvID]++
+		l.Global++
+		if it.Mode == ModeRematch {
+			l.Rematch++
+			l.RematchPerAgent[a.AgentID]++
+		}
+	}
+	return l
+}
+
+// fitsLocked reports whether placing the item on the assignment keeps every cap (D-13,
+// D-10): the agent's own concurrency (zero reads as one), the environment, the global
+// cap and, for a rematch, the rematch cap and one rematch per agent. An agent in the
+// item's Exclude set is refused. The caller holds q.mu.
+func (q *Queue) fitsLocked(it *Item, a Assignment, l Load) bool {
+	if a.AgentID == "" || it.Exclude[a.AgentID] {
+		return false
+	}
+	agentCap := min(max(a.AgentCap, 1), MaxCap)
+	if l.PerAgent[a.AgentID] >= agentCap || l.PerEnv[a.EnvID] >= q.caps.Env || l.Global >= q.caps.Global {
+		return false
+	}
+	if it.Mode == ModeRematch && (l.Rematch >= q.caps.RematchGlobal || l.RematchPerAgent[a.AgentID] >= 1) {
+		return false
+	}
+	return true
+}
+
+// Next offers the waiting items to try in order (priority, then arrival) and acts on
+// the first decision that takes effect: a Drop ends the item, an Assign starts it. A
+// Wait, an OfferDB, an assignment that would break a cap and an item that changed
+// while try ran all leave the item queued and move on, so an item that cannot be
+// placed now never blocks the ones behind it. try runs without the queue's lock, on a
+// copy of the item and of the load, and may call back into the queue; what it decided
+// is checked again before it is applied. Next returns false when nothing was done.
+func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
+	q.mu.Lock()
+	var ids []ItemID
+	for _, it := range q.orderedLocked(func(it *Item) bool { return it.running == nil }) {
+		ids = append(ids, it.ID)
+	}
+	q.mu.Unlock()
+
+	for _, id := range ids {
+		q.mu.Lock()
+		it, ok := q.items[id]
+		if !ok || it.running != nil {
+			q.mu.Unlock()
+			continue
+		}
+		cp, load := it.clone(), q.loadLocked()
+		q.mu.Unlock()
+
+		d := try(cp, load)
+		if d.Drop == "" && d.Assign == nil {
+			continue
+		}
+
+		q.mu.Lock()
+		it, ok = q.items[id]
+		if !ok || it.running != nil {
+			q.mu.Unlock()
+			continue
+		}
+		if d.Drop != "" {
+			delete(q.items, id)
+			st := Step{ID: id, Dropped: d.Drop, Waiters: slices.Clone(it.waiters)}
+			q.mu.Unlock()
+			return st, true
+		}
+		a := *d.Assign
+		if !q.fitsLocked(it, a, q.loadLocked()) {
+			q.mu.Unlock()
+			continue
+		}
+		it.running = &a
+		st := Step{ID: id, Assignment: a, Waiters: slices.Clone(it.waiters)}
+		q.mu.Unlock()
+		return st, true
+	}
+	return Step{}, false
+}
+
+// Done ends a running item, frees its slot and returns its waiters, those that
+// joined while it ran included, for the caller to tell. It returns false for an item
+// that is not running.
 func (q *Queue) Done(id ItemID) ([]Waiter, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -278,4 +491,54 @@ func (q *Queue) Done(id ItemID) ([]Waiter, bool) {
 	}
 	delete(q.items, id)
 	return it.waiters, true
+}
+
+// Requeue puts a running item back in the queue and frees its slot, keeping every
+// waiter and its place in line. count true adds one to Attempts (the agent went
+// away); false leaves it (the agent was busy, the image was gone, or a hint group
+// continues). A non-empty agent goes into the item's Exclude set; an empty one
+// excludes nobody. It returns the item's Attempts and true. It returns false for an
+// item that is not running, and for one whose waiters all left while it ran, which is
+// dropped rather than put back: nobody is waiting for it any more.
+func (q *Queue) Requeue(id ItemID, agent string, count bool) (int, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	it, ok := q.items[id]
+	if !ok || it.running == nil {
+		return 0, false
+	}
+	it.running = nil
+	if count {
+		it.Attempts++
+	}
+	if agent != "" {
+		it.Exclude[agent] = true
+	}
+	if len(it.waiters) == 0 {
+		delete(q.items, id)
+		return it.Attempts, false
+	}
+	return it.Attempts, true
+}
+
+// Snapshot lists the items that concern one environment, in service order: those with
+// a waiter that acts for it and those running in it. A running item reads as scanning.
+func (q *Queue) Snapshot(envID string) []ItemView {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	concerns := func(it *Item) bool {
+		if it.running != nil && it.running.EnvID == envID {
+			return true
+		}
+		return slices.ContainsFunc(it.waiters, func(w Waiter) bool { return w.EnvID == envID })
+	}
+	var out []ItemView
+	for _, it := range q.orderedLocked(concerns) {
+		v := ItemView{Target: it.Target, Scope: it.Scope, Priority: it.Priority, Mode: it.Mode, State: ViewQueued}
+		if it.running != nil {
+			v.State, v.AgentID = ViewScanning, it.running.AgentID
+		}
+		out = append(out, v)
+	}
+	return out
 }

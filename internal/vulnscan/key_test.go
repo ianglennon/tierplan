@@ -165,7 +165,7 @@ func TestTargetContent(t *testing.T) {
 
 func TestPriorityOrderAndNames(t *testing.T) {
 	t.Parallel()
-	if !(PriorityRematch < PriorityPeriodic && PriorityPeriodic < PriorityOnDemand && PriorityOnDemand < PriorityGate) {
+	if PriorityRematch >= PriorityPeriodic || PriorityPeriodic >= PriorityOnDemand || PriorityOnDemand >= PriorityGate {
 		t.Error("priorities are not ordered rematch < periodic < on_demand < gate")
 	}
 	for p, want := range map[Priority]string{PriorityRematch: "rematch", PriorityPeriodic: "periodic", PriorityOnDemand: "on_demand", PriorityGate: "gate"} {

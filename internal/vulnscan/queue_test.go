@@ -5,6 +5,7 @@ package vulnscan
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -358,9 +359,10 @@ func TestQueueLoad(t *testing.T) {
 	if _, ok := q.Next(plan(map[ItemID]Assignment{a: {AgentID: "A", EnvID: "X", AgentCap: 2}})); !ok {
 		t.Fatal("the first item did not start")
 	}
+	add(t, q, 2, addOpt{env: "Y"})
 	var got Load
 	q.Next(func(it *Item, l Load) Decision {
-		got = l
+		got = Load{Global: l.Global, Rematch: l.Rematch, PerAgent: maps.Clone(l.PerAgent), PerEnv: maps.Clone(l.PerEnv), RematchPerAgent: maps.Clone(l.RematchPerAgent)}
 		// The planner may scribble on its copy of the load.
 		l.PerAgent["A"] = 99
 		return Decision{Wait: true}
