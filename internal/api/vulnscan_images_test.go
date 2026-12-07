@@ -289,7 +289,7 @@ func (f *scanImagesFix) realImages(t *testing.T) (*vulnscan.Store, *listHolders)
 		t.Fatal(err)
 	}
 	svc := vulnscan.NewService(vulnscan.ServiceConfig{Store: store, Policy: cache, Holders: holders})
-	f.setImages(t, &vulnscan.Viewer{Service: svc, Store: store, Policy: cache})
+	f.setImages(t, &vulnscan.Viewer{Service: svc, Store: store})
 	return store, holders
 }
 

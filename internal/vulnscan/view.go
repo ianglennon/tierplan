@@ -88,8 +88,6 @@ type ImageState struct {
 type Viewer struct {
 	Service *Service
 	Store   *Store
-	// Policy gives an environment's share_results. Nil reads as sharing on.
-	Policy *PolicyCache
 }
 
 // imageGroup is the holders of one image of the environment: one content key, or one inspect ID and platform
@@ -196,13 +194,12 @@ func (v *Viewer) build(ctx context.Context, envID string, only *Key) ([]built, e
 	}
 
 	live := v.Service.Live(envID)
-	share := v.shares(envID)
 	out := make([]built, 0, len(order))
 	for _, g := range order {
 		if only != nil && (g.key == nil || *g.key != *only) {
 			continue
 		}
-		b, err := v.entry(ctx, envID, g, live, share)
+		b, err := v.entry(ctx, envID, g, live)
 		if err != nil {
 			return nil, err
 		}
@@ -233,39 +230,16 @@ func tokenOf(k *Key) string {
 	return k.Token()
 }
 
-// shares says whether envID reads the shared results (D-03): its share_results setting, on by default.
-func (v *Viewer) shares(envID string) bool {
-	if v.Policy == nil {
-		return true
-	}
-	return v.Policy.Effective(envID).ShareResults
-}
-
-// scopes are the scopes envID reads: its own, then shared when it shares.
-func scopesOf(envID string, share bool) []Scope {
-	scopes := readScopes(envID)
-	if !share {
-		scopes = slices.DeleteFunc(scopes, Scope.IsShared)
-	}
-	return scopes
-}
-
-// readResult reads the result envID may read for k: with sharing on its own scope, then the shared one (a
-// scanned result before a failed header); with sharing off its own scope only (Pitfall 10).
-func (v *Viewer) readResult(ctx context.Context, k Key, envID string, share bool) (Result, bool, error) {
-	if share {
-		return v.Store.ReadResult(ctx, k, envID)
-	}
-	scope, err := EnvScope(envID)
-	if err != nil {
-		return Result{}, false, nil
-	}
-	return v.Store.ResultFor(ctx, k, scope)
+// readResult reads the result envID may read for k (D-03): its own scope, then the shared one (a scanned result
+// before a failed header). An environment with share_results off still reads the shared results of others, as the
+// scan paths do: it is only its own results that others do not read.
+func (v *Viewer) readResult(ctx context.Context, k Key, envID string) (Result, bool, error) {
+	return v.Store.ReadResult(ctx, k, envID)
 }
 
 // entry computes the state of one group (D-22): a live queue entry first, then the stored result, then, for an
 // image with no key, the failure row, then a live unscannable reason, otherwise not scanned.
-func (v *Viewer) entry(ctx context.Context, envID string, g *imageGroup, live []ItemView, share bool) (built, error) {
+func (v *Viewer) entry(ctx context.Context, envID string, g *imageGroup, live []ItemView) (built, error) {
 	b := built{ImageState: ImageState{Key: g.key, Platform: g.platform, State: ImageNotScanned}}
 	st := &b.ImageState
 	nodes := map[string]bool{}
@@ -294,7 +268,7 @@ func (v *Viewer) entry(ctx context.Context, envID string, g *imageGroup, live []
 	have := false
 	if g.key != nil {
 		var err error
-		if res, have, err = v.readResult(ctx, *g.key, envID, share); err != nil {
+		if res, have, err = v.readResult(ctx, *g.key, envID); err != nil {
 			return built{}, err
 		}
 	}
@@ -338,7 +312,7 @@ func (v *Viewer) entry(ctx context.Context, envID string, g *imageGroup, live []
 		return b, nil
 	}
 	if g.key == nil {
-		for _, scope := range scopesOf(envID, share) {
+		for _, scope := range readScopes(envID) {
 			f, ok, err := v.Store.FailureFor(ctx, scope, g.inspect, g.platform)
 			if err != nil {
 				return built{}, err

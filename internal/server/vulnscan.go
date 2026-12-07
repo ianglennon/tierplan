@@ -118,7 +118,7 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 		onDemand: &vulnscan.OnDemand{
 			Service: service, Store: st, Holders: in.Holders, Policy: in.Policy, Jobs: in.Jobs, Audit: sink, Log: in.Log,
 		},
-		viewer: &vulnscan.Viewer{Service: service, Store: st, Policy: in.Policy},
+		viewer: &vulnscan.Viewer{Service: service, Store: st},
 		periodic: &vulnscan.Periodic{
 			Service: service, Store: st, Policy: in.Policy, Holders: in.Holders, Clock: in.Clock, Log: in.Log,
 			Envs: func(ctx context.Context) ([]string, error) { return environmentIDs(ctx, in.Store, true) },

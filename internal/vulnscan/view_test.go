@@ -14,7 +14,7 @@ import (
 )
 
 // viewer is a Viewer over the rig's service, store and policy cache.
-func (r *rig) viewer() *Viewer { return &Viewer{Service: r.svc, Store: r.store, Policy: r.cache} }
+func (r *rig) viewer() *Viewer { return &Viewer{Service: r.svc, Store: r.store} }
 
 func TestViewScanned(t *testing.T) {
 	r := newRig(t, "env-a")
@@ -231,11 +231,15 @@ func TestViewTwoEnvs(t *testing.T) {
 		}
 	}
 
-	// env-b stops sharing: it reads only its own scope, and the shared result is not its result.
+	// env-b stops sharing (AP-02, D-03): that only keeps its own results from others. It still reads the shared
+	// result, as the periodic and on-demand paths do, so the read model agrees with them.
 	off := false
 	r.setPolicy("env-b", Overrides{ShareResults: &off})
-	if s := viewOf(t, v, "env-b", k); s.State != ImageNotScanned || s.HasResult || s.Counts != (Counts{}) {
-		t.Errorf("env-b not sharing, no scoped result: %+v, want not_scanned", s)
+	if s := viewOf(t, v, "env-b", k); s.State != ImageScanned || s.Scope != ScopeShared || !s.HasResult || s.Counts.High != 1 {
+		t.Errorf("env-b not sharing, no scoped result: %+v, want the shared result", s)
+	}
+	if _, fs, ok, err := v.Detail(ctx, "env-b", k); err != nil || !ok || len(fs) != 1 {
+		t.Errorf("env-b Detail with sharing off = %d findings, ok %v, err %v, want the shared result's one finding", len(fs), ok, err)
 	}
 	if s := viewOf(t, v, "env-a", k); s.State != ImageScanned || s.Scope != ScopeShared {
 		t.Errorf("env-a after env-b stopped sharing: %+v, want the shared result still", s)
