@@ -650,3 +650,43 @@ func TestVulnScanEnvPolicyValidation(t *testing.T) {
 		t.Errorf("Changed calls = %d, want the one save that went through", f.changed)
 	}
 }
+
+// IN-02: the 409 of a stale save names who saved last only to a caller who may change the policy. A Viewer, who can reach
+// the route, learns that it changed and not by whom.
+func TestVulnScanEnvPolicyStaleSaveNamesTheAuthorOnlyToAnEditor(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	if code, _ := f.put(t, "admin", `{"version":0,"schedule":"0 * * * *","schedulePreset":"hourly"}`); code != http.StatusOK {
+		t.Fatalf("the first save = %d, want 200", code)
+	}
+	// The stale save repeats the stored values, so it changes no field and a Viewer is not refused for a field.
+	stale := func(who string) (code int, changedBy, detail string) {
+		c := f.cookies[who]
+		rec := f.call(t, authReq{method: http.MethodPut, path: f.path(), cookie: c[0], csrf: c[1], body: `{"version":0,"schedule":"0 * * * *","schedulePreset":"hourly"}`})
+		var p struct {
+			Detail string `json:"detail"`
+			Errors []struct {
+				Location string `json:"location"`
+				Message  string `json:"message"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+		for _, e := range p.Errors {
+			if e.Location == "changedBy" {
+				changedBy = e.Message
+			}
+		}
+		return rec.Code, changedBy, p.Detail
+	}
+	if code, by, detail := stale("envadmin"); code != http.StatusConflict || by == "" || !strings.Contains(detail, by) {
+		t.Errorf("an Env Admin's stale save = %d changedBy %q detail %q, want 409 naming the author", code, by, detail)
+	}
+	for _, who := range []string{"viewer", "operator"} {
+		code, by, detail := stale(who)
+		if code != http.StatusConflict || by != "" || !strings.Contains(detail, "someone else") {
+			t.Errorf("a %s's stale save = %d changedBy %q detail %q, want 409 that names no one", who, code, by, detail)
+		}
+	}
+}

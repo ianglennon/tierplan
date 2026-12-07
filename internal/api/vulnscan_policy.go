@@ -491,7 +491,11 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 	changed, err := d.Policy.SetEnv(ctx, q, envID, want, in.Body.Version, p.ID, d.now())
 	switch {
 	case errors.Is(err, vulnscan.ErrVersionChanged):
-		return VulnScanEnvPolicyBody{}, settingsChanged(lastVulnScanEnvAuthor(ctx, d, q, envID))
+		who := ""
+		if mayEditVulnScanEnvPolicy(ctx, d, p, envID) {
+			who = lastVulnScanEnvAuthor(ctx, d, q, envID)
+		}
+		return VulnScanEnvPolicyBody{}, settingsChanged(who)
 	case err != nil:
 		if prob := vulnScanPolicyProblem(err); prob != nil {
 			return VulnScanEnvPolicyBody{}, prob
@@ -517,6 +521,18 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "read the environment policy", err)
 	}
 	return body, nil
+}
+
+// mayEditVulnScanEnvPolicy reports whether the caller holds a permission to change some field of the environment's
+// scan policy (vulns.toggle or vulns.schedule). The route is open to a Viewer, so that the 409 of a stale save does
+// not tell the lowest role which colleague saved last; the policy's GET never shows who either.
+func mayEditVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal, envID string) bool {
+	for _, perm := range []rbac.Perm{rbac.PermVulnsToggle, rbac.PermVulnsSchedule} {
+		if dec := d.Checker.Check(ctx, p, rbac.Requirement{Perm: perm, Scope: rbac.ScopeEnvironment}, envID); dec.Err == nil && dec.Allowed {
+			return true
+		}
+	}
+	return false
 }
 
 // lastVulnScanEnvAuthor is the display name of whoever saved the environment's overrides last, empty when nobody did or
