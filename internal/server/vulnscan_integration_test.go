@@ -7,17 +7,25 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/registry/registrytest"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/tunnel/tunneltest"
+	"github.com/ianglennon/tierplan/internal/vulndb"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
+	"github.com/ianglennon/tierplan/proto/dbwire/dbwiretest"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
@@ -286,14 +294,35 @@ func (r *idRig) attach(vs *vulnScan) {
 	vs.periodic.Ended = func(ids []string) { r.ended <- ids }
 }
 
+// restart is a restart of the server's scan service: a new service, scheduler, re-match loop and read model over the same
+// store, hub and policy. Whatever the old one held in memory is gone.
+func (r *idRig) restart() {
+	in := vulnScanInputs{
+		Store: r.st, Hub: r.srv.Hub, Holders: r.holders, Jobs: r.jobs, Audit: r.aud, Policy: r.cache,
+		Log: slog.New(slog.DiscardHandler),
+	}
+	if r.vdb != nil {
+		in.Mirror = r.vdb.built
+	}
+	r.vs = buildVulnScan(in)
+	r.attach(r.vs)
+}
+
 // dial enrols an agent into env that answers scan and DB streams from the world.
 func (r *idRig) dial(t *testing.T, env tunneltest.Environment, name string, facts *wire.Facts) *fakeNode {
 	t.Helper()
-	c := r.srv.Dial(t, tunneltest.Agent{Token: env.Token, Facts: facts, Scan: scanFacts(r.schema)})
+	return r.connect(t, env.ID, name, tunneltest.Agent{Token: env.Token, Facts: facts})
+}
+
+// connect dials the agent a, which says it scans, and answers its scan and DB streams from the world.
+func (r *idRig) connect(t *testing.T, envID, name string, a tunneltest.Agent) *fakeNode {
+	t.Helper()
+	a.Scan = scanFacts(r.schema)
+	c := r.srv.Dial(t, a)
 	if c.Welcome == nil {
 		t.Fatalf("the agent of %s was refused: %+v (err %v)", name, c.Refuse, c.Err)
 	}
-	n := &fakeNode{name: name, envID: env.ID, agentID: c.Identity.AgentID, conn: c}
+	n := &fakeNode{name: name, envID: envID, agentID: c.Identity.AgentID, conn: c}
 	c.AnswerScanAndDB(t, func(req scanwire.ScanRequest) []any { return r.world.answer(n, req) }, nil, tunneltest.DBPeer{})
 	if _, err := r.srv.Hub.AwaitSession(testsupport.Context(t), n.agentID, func(s *tunnel.Session) bool { return s != nil }); err != nil {
 		t.Fatalf("waiting for the session of %s: %v", name, err)
@@ -725,6 +754,399 @@ func TestScanIdentity(t *testing.T) {
 		s := rig.only(t, env.ID)
 		if s.State != vulnscan.ImageScanned || s.Nodes != 5 || s.Counts != (vulnscan.Counts{High: 1}) {
 			t.Errorf("the image reads %+v, want scanned on 5 nodes", s)
+		}
+	})
+}
+
+// submit asks the scan service for a full scan of k for env, as an on-demand scan would, and tells out of its outcome.
+func (r *idRig) submit(envID string, k vulnscan.Key, out chan<- vulnscan.Outcome) {
+	r.vs.service.Submit(vulnscan.Request{
+		Target: vulnscan.Target{Key: &k}, Scope: vulnscan.ScopeShared, EnvID: envID, Priority: vulnscan.PriorityOnDemand, Mode: vulnscan.ModeScan,
+		Waiter: vulnscan.Waiter{EnvID: envID, Notify: func(e vulnscan.Event) {
+			if e.Kind == vulnscan.EventOutcome {
+				out <- e.Outcome
+			}
+		}},
+	})
+}
+
+// awaitDBCurrent waits until the hub's view of the node's DB is the one the mirror offered.
+func (r *idRig) awaitDBCurrent(t *testing.T, n *fakeNode) {
+	t.Helper()
+	s, err := r.srv.Hub.AwaitSession(testsupport.Context(t), n.agentID, func(s *tunnel.Session) bool { return s != nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := s.AwaitDB(testsupport.Context(t), func(a tunnel.AgentDB) bool { return a.State == tunnel.DBStateCurrent }); err != nil {
+		t.Fatalf("the DB view of %s never became current (last %+v): %v", n.name, a, err)
+	}
+}
+
+// refusals are the details of the audit rows that say a report was refused, oldest first.
+func (r *idRig) refusals(t *testing.T) []map[string]string {
+	t.Helper()
+	rows, err := r.st.Read.Query(`SELECT details FROM audit_log WHERE action = ? ORDER BY seq`, audit.ActionVulnReportRefused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []map[string]string
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		d := map[string]string{}
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			t.Fatalf("the details of a refusal are not a JSON object of strings: %v: %s", err, raw)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// seedResult stores a scanned result of c as n produced it, with an inventory and matched against a DB built at dbBuilt.
+func (r *idRig) seedResult(t *testing.T, c *worldContent, n *fakeNode, dbBuilt time.Time) {
+	t.Helper()
+	inv := []byte("inventory-of-" + c.digest)
+	sum := sha256.Sum256(inv)
+	err := r.vs.store.Save(testsupport.Context(t), vulnscan.SaveInput{
+		Key: c.key(), Scope: vulnscan.ScopeShared, Via: vulnscan.ViaScan, DBSchema: r.schema, DBBuiltAt: dbBuilt, ScannedAt: idT0.Add(-48 * time.Hour),
+		Source: vulnscan.Source{EnvID: n.envID, AgentID: n.agentID, NodeID: n.name, ScannerName: "trivy", ScannerVersion: "0.76.2"},
+		Report: r.world.report(c, "registry.example/app:1"), Inventory: inv, InventorySHA: hex.EncodeToString(sum[:]),
+	})
+	if err != nil {
+		t.Fatalf("seed the result of %v: %v", c.key(), err)
+	}
+}
+
+// SC4 (D-09, D-10, D-10a): a promoted DB gives the stored results of several environments a re-evaluation of their
+// inventories, spread over the window in the round-robin order of the environments, with no export and no full scan.
+func TestRematch(t *testing.T) {
+	blob := dbwiretest.FixtureBlob(t)
+	rig := newIDRig(t)
+	rig.schema = blob.Schema
+	rig.world.dbBuilt = blob.UpdatedAt
+	rig.reg.SetTag("aquasecurity/trivy-db", strconv.Itoa(blob.Schema), registrytest.Artifact(vulndb.ArtifactMediaType, blob.Bytes))
+	envA, envB := rig.srv.NewEnvironment(t, "Production"), rig.srv.NewEnvironment(t, "Staging")
+	rig.setEnvScan(t, envA.ID, true)
+	rig.setEnvScan(t, envB.ID, true)
+	rig.vs.wire(vulnScanWiring{Mirror: rig.vdb.mirror})
+
+	nodeA, nodeB := rig.dial(t, envA, "a-1", swarmNodeFacts("a-1")), rig.dial(t, envB, "b-1", nil)
+	var contents []*worldContent
+	for i, n := range []*fakeNode{nodeA, nodeB, nodeA, nodeB} {
+		c := rig.world.content(100+i, idPlatform, idFinding(fmt.Sprintf("CVE-OLD-%d", i), "HIGH"))
+		rig.hold(n, c, c.digest, dockerx.StoreKindClassic, idLayers)
+		// Each environment produced two results, matched against a DB older than the one that is about to be promoted.
+		rig.seedResult(t, c, n, blob.UpdatedAt.Add(-6*time.Hour))
+		// With the newer DB the agent finds one more.
+		c.setFindings(idFinding(fmt.Sprintf("CVE-OLD-%d", i), "HIGH"), idFinding(fmt.Sprintf("CVE-NEW-%d", i), "HIGH"))
+		contents = append(contents, c)
+	}
+	for _, env := range []string{envA.ID, envB.ID} {
+		for _, s := range rig.view(t, env) {
+			if s.State != vulnscan.ImageScanned || s.Counts != (vulnscan.Counts{High: 1}) || s.Via != vulnscan.ImageViaFull {
+				t.Fatalf("before the promotion an image reads %+v, want the stored scan with one finding", s)
+			}
+		}
+	}
+	rig.startService(t)
+
+	// The promotion offers the agents the DB, and wakes the re-match loop, which is not running yet: it learns of the
+	// promotion when it starts, after both agents have the new DB.
+	ended := make(chan []vulndb.Outcome, 4)
+	rig.vdb.sched.Ended = func(o []vulndb.Outcome) { ended <- o }
+	if running, err := rig.vdb.sched.RefreshNow(testsupport.Context(t)); err != nil || running {
+		t.Fatalf("RefreshNow = %v, %v, want a round started", running, err)
+	}
+	if o := testsupport.Await(t, "the refresh round to end", ended); len(o) != 1 || o[0].State != vulndb.OutcomePromoted {
+		t.Fatalf("the round's outcomes = %+v, want the fixture promoted", o)
+	}
+	rig.awaitDBCurrent(t, nodeA)
+	rig.awaitDBCurrent(t, nodeB)
+	if n := len(rig.world.requests()); n != 0 {
+		t.Fatalf("%d requests reached the agents before any re-match was due, want none", n)
+	}
+
+	clk := newStepClock(idT0)
+	rm := rig.vs.rematch
+	rm.Clock, rm.Rand = clk, func(int64) int64 { return 0 }
+	idle := make(chan struct{}, 8)
+	rm.Ended = func() { idle <- struct{}{} }
+	rig.runLoop(t, "re-match loop", rm.Run)
+
+	// The results of the two environments are taken in turn, each at its slot of the hour.
+	order := []string{envA.ID, envB.ID}
+	slices.Sort(order)
+	want := []string{order[0], order[1], order[0], order[1]}
+	for i, env := range want {
+		if i > 0 {
+			clk.Tick(t, vulnscan.DefaultRematchWindow/4)
+		}
+		got := testsupport.Await(t, fmt.Sprintf("re-match request %d", i), rig.world.arrived)
+		if got.req.Mode != scanwire.ModeRematch || got.req.Image != "" {
+			t.Fatalf("request %d = %+v, want a re-match with no image to export", i, got.req)
+		}
+		if got.node.envID != env {
+			t.Errorf("request %d reached environment %s, want %s: the environments take turns", i, got.node.envID, env)
+		}
+		if n := len(rig.world.requests()); n != i+1 {
+			t.Errorf("%d requests have arrived after slot %d, want %d: none before its slot", n, i, i+1)
+		}
+	}
+	testsupport.Await(t, "the re-match loop to go idle", idle)
+
+	// Every request was a re-match of a different key, carried the stored inventory, and nothing was exported.
+	seen := map[string]bool{}
+	for _, r := range rig.world.requests() {
+		if r.req.Mode != scanwire.ModeRematch {
+			t.Errorf("the agents saw a request that is not a re-match: %+v", r.req)
+		}
+		seen[r.req.ConfigDigest] = true
+	}
+	if len(seen) != len(contents) {
+		t.Errorf("the re-matches were for %d keys, want %d", len(seen), len(contents))
+	}
+	if chunks := nodeA.conn.ScanInventoryChunks.Load() + nodeB.conn.ScanInventoryChunks.Load(); chunks != int32(len(contents)) {
+		t.Errorf("the agents received %d inventory chunks, want one for each re-match", chunks)
+	}
+	for _, env := range []string{envA.ID, envB.ID} {
+		for _, s := range rig.view(t, env) {
+			if s.State != vulnscan.ImageScanned || s.Via != vulnscan.ImageViaRematch || s.Counts != (vulnscan.Counts{High: 2}) || !s.DBBuiltAt.Equal(blob.UpdatedAt) {
+				t.Errorf("after the re-match an image reads %+v, want via rematch on the new DB build with the new finding", s)
+			}
+		}
+	}
+	_, findings, ok, err := rig.vs.viewer.Detail(testsupport.Context(t), envA.ID, contents[0].key())
+	if err != nil || !ok {
+		t.Fatalf("Detail = %v, %v", ok, err)
+	}
+	var ids []string
+	for _, f := range findings {
+		ids = append(ids, f.ID)
+	}
+	slices.Sort(ids)
+	if wantIDs := []string{"CVE-NEW-0", "CVE-OLD-0"}; !slices.Equal(ids, wantIDs) {
+		t.Errorf("the findings are %v, want the new CVE beside the old one: %v", ids, wantIDs)
+	}
+}
+
+// SC5 (D-14, D-15, D-02): a restart leaves nothing scanning, an agent that drops mid-scan has its item retried or ended
+// agent_gone, and a report for content that was not asked for, or past its cap, is refused and audited.
+func TestScanRestart(t *testing.T) {
+	// restart: with a scan held open on the agent the service is stopped and built again over the same store.
+	t.Run("restart", func(t *testing.T) {
+		rig := newIDRig(t)
+		env := rig.srv.NewEnvironment(t, "Production")
+		rig.setEnvScan(t, env.ID, true)
+		c := rig.world.content(200, idPlatform, idFinding("CVE-2026-0200", "HIGH"))
+		rig.hold(rig.dial(t, env, "node-1", nil), c, c.digest, dockerx.StoreKindClassic, idLayers)
+		held := make(chan struct{})
+		var first atomic.Bool
+		rig.world.setScript(func(*fakeNode, scanwire.ScanRequest) ([]any, bool) {
+			if first.CompareAndSwap(false, true) {
+				return []any{tunneltest.Wait(held)}, true
+			}
+			return nil, false
+		})
+		stop := rig.startService(t)
+		outcomes := make(chan vulnscan.Outcome, 2)
+		rig.submit(env.ID, c.key(), outcomes)
+		testsupport.Await(t, "the scan to reach the agent", rig.world.arrived)
+		if s := rig.only(t, env.ID); s.State != vulnscan.ImageScanning {
+			t.Fatalf("with the scan open the image reads %q, want scanning", s.State)
+		}
+
+		stop()
+		if o := testsupport.Await(t, "the waiter of the stopped scan to be told", outcomes); o.State != vulnscan.StateCancelled {
+			t.Errorf("the scan that was open ended %+v, want cancelled", o)
+		}
+		rig.restart()
+		close(held)
+		s := rig.only(t, env.ID)
+		if s.State != vulnscan.ImageNotScanned {
+			t.Fatalf("after the restart the image reads %q, want not_scanned: nothing reads scanning", s.State)
+		}
+		if n := rig.count(t, `SELECT count(*) FROM vuln_results`); n != 0 {
+			t.Fatalf("%d results are stored after the stopped scan, want none", n)
+		}
+
+		// The next pass scans it.
+		rig.startService(t)
+		rig.startPeriodic(t)
+		rig.pass(t, 1)
+		if s := rig.only(t, env.ID); s.State != vulnscan.ImageScanned || s.Counts != (vulnscan.Counts{High: 1}) {
+			t.Errorf("after the next pass the image reads %+v, want scanned", s)
+		}
+		if reqs := rig.world.requests(); len(reqs) != 2 {
+			t.Errorf("%d requests reached the agent (%v), want the held one and the one of the next pass", len(reqs), requestsAt(reqs))
+		}
+	})
+
+	// drop: the connection of the agent that was asked is closed mid-scan.
+	t.Run("drop", func(t *testing.T) {
+		t.Run("another holder", func(t *testing.T) {
+			rig := newIDRig(t)
+			env := rig.srv.NewEnvironment(t, "Production")
+			rig.setEnvScan(t, env.ID, true)
+			c := rig.world.content(210, idPlatform, idFinding("CVE-2026-0210", "HIGH"))
+			one, two := rig.dial(t, env, "node-1", swarmNodeFacts("node-1")), rig.dial(t, env, "node-2", swarmNodeFacts("node-2"))
+			rig.hold(one, c, c.digest, dockerx.StoreKindClassic, idLayers)
+			rig.hold(two, c, c.digest, dockerx.StoreKindClassic, idLayers)
+			var first atomic.Bool
+			rig.world.setScript(func(n *fakeNode, _ scanwire.ScanRequest) ([]any, bool) {
+				if first.CompareAndSwap(false, true) {
+					n.drop()
+					return nil, true
+				}
+				return nil, false
+			})
+			rig.startService(t)
+			outcomes := make(chan vulnscan.Outcome, 2)
+			rig.submit(env.ID, c.key(), outcomes)
+
+			o := testsupport.Await(t, "the item to end", outcomes)
+			if o.State != vulnscan.StateScanned || !o.Stored {
+				t.Fatalf("the item ended %+v, want a stored scan on the other holder", o)
+			}
+			reqs := rig.world.requests()
+			if len(reqs) != 2 || reqs[0].node == reqs[1].node {
+				t.Fatalf("requests = %v, want the dropped holder and then the other", requestsAt(reqs))
+			}
+			s := rig.only(t, env.ID)
+			if s.State != vulnscan.ImageScanned || s.Source.AgentID != reqs[1].node.agentID {
+				t.Errorf("the image reads %+v, want scanned by %s", s, reqs[1].node.agentID)
+			}
+		})
+
+		t.Run("every holder drops", func(t *testing.T) {
+			rig := newIDRig(t)
+			env := rig.srv.NewEnvironment(t, "Production")
+			rig.setEnvScan(t, env.ID, true)
+			c := rig.world.content(211, idPlatform, idFinding("CVE-2026-0211", "HIGH"))
+			one, two := rig.dial(t, env, "node-1", swarmNodeFacts("node-1")), rig.dial(t, env, "node-2", swarmNodeFacts("node-2"))
+			rig.hold(one, c, c.digest, dockerx.StoreKindClassic, idLayers)
+			rig.hold(two, c, c.digest, dockerx.StoreKindClassic, idLayers)
+			rig.world.setScript(func(n *fakeNode, _ scanwire.ScanRequest) ([]any, bool) {
+				n.drop()
+				return nil, true
+			})
+			rig.startService(t)
+			outcomes := make(chan vulnscan.Outcome, 2)
+			rig.submit(env.ID, c.key(), outcomes)
+
+			o := testsupport.Await(t, "the item to end", outcomes)
+			if o.State != vulnscan.StateFailed || o.Code != vulnscan.CodeAgentGone || o.Stored {
+				t.Fatalf("the item ended %+v, want failed agent_gone", o)
+			}
+			if reqs := rig.world.requests(); len(reqs) != 2 || reqs[0].node == reqs[1].node {
+				t.Fatalf("requests = %v, want one try on each holder", requestsAt(reqs))
+			}
+			res, ok, err := rig.vs.store.ResultFor(testsupport.Context(t), c.key(), vulnscan.ScopeShared)
+			if err != nil || !ok || res.Status != vulnscan.StatusFailed || res.LastError != vulnscan.CodeAgentGone || res.Attempts != 2 || res.NextAttemptAt.IsZero() {
+				t.Fatalf("header = %+v, %v, %v; want failed, agent_gone, two attempts and a next attempt", res, ok, err)
+			}
+			if s := rig.only(t, env.ID); s.State != vulnscan.ImageFailed || s.Code != vulnscan.CodeAgentGone || s.NextRetry.IsZero() {
+				t.Errorf("the image reads %+v, want failed agent_gone with a next try", s)
+			}
+		})
+
+		t.Run("no other holder", func(t *testing.T) {
+			rig := newIDRig(t)
+			env := rig.srv.NewEnvironment(t, "Production")
+			rig.setEnvScan(t, env.ID, true)
+			c := rig.world.content(212, idPlatform, idFinding("CVE-2026-0212", "HIGH"))
+			rig.hold(rig.dial(t, env, "node-1", nil), c, c.digest, dockerx.StoreKindClassic, idLayers)
+			rig.world.setScript(func(n *fakeNode, _ scanwire.ScanRequest) ([]any, bool) {
+				n.drop()
+				return nil, true
+			})
+			rig.startService(t)
+			outcomes := make(chan vulnscan.Outcome, 2)
+			rig.submit(env.ID, c.key(), outcomes)
+
+			o := testsupport.Await(t, "the item to end", outcomes)
+			t.Logf("a lone holder that drops ends the item as %+v", o)
+			if o.State == vulnscan.StateScanned || o.Stored {
+				t.Fatalf("the item ended %+v, want nothing stored", o)
+			}
+			if s := rig.only(t, env.ID); s.State == vulnscan.ImageScanning || s.State == vulnscan.ImageScanned {
+				t.Errorf("the image reads %q after its only holder dropped", s.State)
+			}
+		})
+	})
+
+	// refused: a report for content that was not asked for, and one whose inventory passes its cap, are refused.
+	t.Run("refused", func(t *testing.T) {
+		rig := newIDRig(t)
+		env := rig.srv.NewEnvironment(t, "Production")
+		rig.setEnvScan(t, env.ID, true)
+		asked := rig.world.content(220, idPlatform, idFinding("CVE-2026-0220", "HIGH"))
+		other := rig.world.content(221, idPlatform, idFinding("CVE-2026-0221", "LOW"))
+		big := rig.world.content(222, idPlatform, idFinding("CVE-2026-0222", "HIGH"))
+		frame := rig.world.content(223, idPlatform, idFinding("CVE-2026-0223", "HIGH"))
+		n := rig.dial(t, env, "node-1", nil)
+		for _, c := range []*worldContent{asked, other, big, frame} {
+			rig.hold(n, c, c.digest, dockerx.StoreKindClassic, idLayers)
+		}
+		rig.world.setScript(func(_ *fakeNode, req scanwire.ScanRequest) ([]any, bool) {
+			switch req.Image {
+			case asked.digest:
+				// An agent that answers with the report of other content.
+				return rig.world.frames(req, other, true), true
+			case big.digest:
+				// An agent that announces an inventory past the cap.
+				res := scanwire.ScanResult{T: scanwire.TypeScanResult, JobID: req.JobID, Report: rig.world.report(big, req.Image), InventorySize: scanwire.MaxInventoryBytes + 1}
+				return []any{res}, true
+			case frame.digest:
+				// An agent that sends a result frame whose length passes the cap.
+				over := uint32(scanwire.MaxResultFrameBytes + 1)
+				return []any{tunneltest.RawFrame{byte(over >> 24), byte(over >> 16), byte(over >> 8), byte(over)}}, true
+			}
+			return nil, false
+		})
+		rig.startService(t)
+
+		outcomes := make(chan vulnscan.Outcome, 2)
+		rig.submit(env.ID, asked.key(), outcomes)
+		if o := testsupport.Await(t, "the item of another digest's report to end", outcomes); o.State != vulnscan.StateFailed || o.Code != vulnscan.CodeBadReport || o.Stored {
+			t.Fatalf("the report of other content ended %+v, want a refusal (bad_report) and nothing stored", o)
+		}
+		rig.submit(env.ID, big.key(), outcomes)
+		if o := testsupport.Await(t, "the item of the oversized inventory to end", outcomes); o.State != vulnscan.StateFailed || o.Code != vulnscan.CodeBadReport || o.Stored {
+			t.Fatalf("the oversized inventory ended %+v, want a refusal (bad_report) and nothing stored", o)
+		}
+
+		refused := rig.refusals(t)
+		if len(refused) != 2 {
+			t.Fatalf("%d vuln.report_refused rows, want one for each refusal: %v", len(refused), refused)
+		}
+		if d := refused[0]; d["expected_digest"] != asked.digest || d["reported_digest"] != other.digest || d["agent"] != n.agentID {
+			t.Errorf("the first refusal says %v, want expected %s and reported %s from %s", d, asked.digest, other.digest, n.agentID)
+		}
+		if d := refused[1]; d["expected_digest"] != big.digest || d["reported_digest"] != big.digest {
+			t.Errorf("the second refusal says %v, want the oversized inventory of %s", d, big.digest)
+		}
+
+		// A result frame past the cap never reaches the ingester: the stream is cut and the item ends without a result.
+		rig.submit(env.ID, frame.key(), outcomes)
+		if o := testsupport.Await(t, "the item of the oversized frame to end", outcomes); o.State == vulnscan.StateScanned || o.Stored {
+			t.Fatalf("the oversized frame ended %+v, want nothing stored", o)
+		}
+		if got := len(rig.refusals(t)); got != 2 {
+			t.Errorf("%d refusals are audited after the oversized frame, want the same 2", got)
+		}
+		for _, table := range []string{"vuln_findings", "vuln_inventories", "vuln_aliases"} {
+			if n := rig.count(t, `SELECT count(*) FROM `+table); n != 0 {
+				t.Errorf("%s holds %d rows after refused reports, want none", table, n)
+			}
+		}
+		if n := rig.count(t, `SELECT count(*) FROM vuln_results WHERE status = 'scanned'`); n != 0 {
+			t.Errorf("%d scanned results are stored after refused reports, want none", n)
 		}
 	})
 }
