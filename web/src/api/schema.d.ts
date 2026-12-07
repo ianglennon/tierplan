@@ -4396,6 +4396,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/scan/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an environment's scan policy
+         * @description The overrides this environment sets itself (enabled, schedule with its preset, shareResults and the four limits; null follows the instance default), the policy that applies (effective) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.
+         */
+        get: operations["getVulnScanEnvPolicy"];
+        /**
+         * Change an environment's scan policy
+         * @description Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field.
+         */
+        put: operations["setVulnScanEnvPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/environments": {
         parameters: {
             query?: never;
@@ -18890,6 +18914,119 @@ export interface components {
              */
             version: number;
         };
+        VulnScanEffective: {
+            /**
+             * Format: int64
+             * @description How many seconds one scan may take; 0 means no lowering
+             */
+            budgetSeconds: number;
+            /** @description Whether scheduled scanning is on for the environment. A person can still scan one image by hand */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description The largest image a scan accepts, in bytes; 0 means no lowering
+             */
+            maxImageBytes: number;
+            /**
+             * Format: int64
+             * @description The most memory a scan may use, in bytes; 0 means no lowering of the agent's ceiling
+             */
+            memoryBytes: number;
+            /**
+             * Format: int64
+             * @description The most CPU a scan may use, in billionths of a CPU; 0 means no lowering
+             */
+            nanoCpus: number;
+            /** @description The five-field cron expression, read in the server's time zone */
+            schedule: string;
+            /**
+             * @description The preset the schedule came from; custom for one written by hand
+             * @enum {string}
+             */
+            schedulePreset: "hourly" | "every_6h" | "daily" | "weekly" | "custom";
+            /** @description Whether this environment's results may be shared with other environments. On unless set off */
+            shareResults: boolean;
+        };
+        VulnScanEnvPolicyBody: {
+            /**
+             * Format: int64
+             * @description The environment's own time budget of a scan in seconds. Null follows the instance default
+             */
+            budgetSeconds: number | null;
+            /** @description The policy that applies: each override, or the instance default where it is null */
+            effective: components["schemas"]["VulnScanEffective"];
+            /** @description The environment's own on or off. Null follows the instance default */
+            enabled: boolean | null;
+            /** @description The environment ID */
+            envId: string;
+            /**
+             * Format: int64
+             * @description The environment's own largest image in bytes. Null follows the instance default
+             */
+            maxImageBytes: number | null;
+            /**
+             * Format: int64
+             * @description The environment's own memory limit in bytes. Null follows the instance default
+             */
+            memoryBytes: number | null;
+            /**
+             * Format: int64
+             * @description The environment's own CPU limit in billionths of a CPU. Null follows the instance default
+             */
+            nanoCpus: number | null;
+            /** @description The environment's own cron expression. Null follows the instance default */
+            schedule: string | null;
+            /**
+             * @description The preset the environment's own schedule came from. Null while the schedule is null
+             * @enum {string|null}
+             */
+            schedulePreset: "hourly" | "every_6h" | "daily" | "weekly" | "custom" | null;
+            /** @description The environment's own choice whether its results are shared with other environments. Null means shared */
+            shareResults: boolean | null;
+            /**
+             * Format: int64
+             * @description How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed
+             */
+            version: number;
+        };
+        VulnScanEnvPolicyRequest: {
+            /**
+             * Format: int64
+             * @description How many seconds one scan may take. Needs vulns.schedule on the environment. Null follows the instance default
+             */
+            budgetSeconds?: number | null;
+            /** @description Whether scheduled scanning is on. Needs vulns.toggle on the environment. Null follows the instance default */
+            enabled?: boolean | null;
+            /**
+             * Format: int64
+             * @description The largest image a scan accepts, in bytes. Needs vulns.schedule on the environment. Null follows the instance default
+             */
+            maxImageBytes?: number | null;
+            /**
+             * Format: int64
+             * @description The most memory a scan may use, in bytes. Needs vulns.schedule on the environment. Null follows the instance default
+             */
+            memoryBytes?: number | null;
+            /**
+             * Format: int64
+             * @description The most CPU a scan may use, in billionths of a CPU. Needs vulns.schedule on the environment. Null follows the instance default
+             */
+            nanoCpus?: number | null;
+            /** @description A five-field cron expression that fires no more often than every hour. Needs vulns.schedule on the environment. Null follows the instance default */
+            schedule?: string | null;
+            /**
+             * @description The preset the schedule came from. Needs a schedule; custom when null with a schedule. Needs vulns.schedule on the environment
+             * @enum {string|null}
+             */
+            schedulePreset?: "hourly" | "every_6h" | "daily" | "weekly" | "custom" | null;
+            /** @description Whether this environment's results may be shared with other environments. Needs vulns.share, which is the instance admin's. Null means shared */
+            shareResults?: boolean | null;
+            /**
+             * Format: int64
+             * @description The version read with the policy; a save against another version is 409 settings_changed
+             */
+            version: number;
+        };
         WarningBody: {
             /**
              * Format: int64
@@ -28364,6 +28501,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EnvVulnDBBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getVulnScanEnvPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanEnvPolicyBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    setVulnScanEnvPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnScanEnvPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanEnvPolicyBody"];
                 };
             };
             /** @description Error */

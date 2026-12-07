@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/schedule"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
@@ -101,6 +102,7 @@ func vulnScanPolicyProblem(err error) error {
 
 // registerVulnScanPolicy registers the policy routes.
 func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
+	registerVulnScanEnvPolicy(r, d)
 	httpx.Register(r, huma.Operation{
 		OperationID: "getVulnScanDefaults", Method: http.MethodGet, Path: "/api/settings/vulns/scan",
 		Summary: "Read the instance-wide scan defaults",
@@ -218,6 +220,302 @@ func changedVulnScanDefaults(old, now vulnscan.Defaults) map[string]string {
 // person is gone.
 func lastVulnScanDefaultsAuthor(ctx context.Context, d VulnScanDeps, q *sqlc.Queries) string {
 	row, err := q.GetVulnScanDefaults(ctx)
+	if err != nil || row.UpdatedBy == "" {
+		return ""
+	}
+	return userDisplayName(ctx, d.Store, map[string]string{}, row.UpdatedBy)
+}
+
+// VulnScanEffective is the policy an environment follows now: each of its overrides, or the instance default where the
+// override is null.
+type VulnScanEffective struct {
+	Enabled        bool   `json:"enabled" doc:"Whether scheduled scanning is on for the environment. A person can still scan one image by hand"`
+	Schedule       string `json:"schedule" doc:"The five-field cron expression, read in the server's time zone"`
+	SchedulePreset string `json:"schedulePreset" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from; custom for one written by hand"`
+	ShareResults   bool   `json:"shareResults" doc:"Whether this environment's results may be shared with other environments. On unless set off"`
+	MemoryBytes    int64  `json:"memoryBytes" minimum:"0" doc:"The most memory a scan may use, in bytes; 0 means no lowering of the agent's ceiling"`
+	NanoCPUs       int64  `json:"nanoCpus" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU; 0 means no lowering"`
+	MaxImageBytes  int64  `json:"maxImageBytes" minimum:"0" doc:"The largest image a scan accepts, in bytes; 0 means no lowering"`
+	BudgetSeconds  int64  `json:"budgetSeconds" minimum:"0" doc:"How many seconds one scan may take; 0 means no lowering"`
+}
+
+// VulnScanEnvPolicyBody is the scan policy of an environment: the overrides it sets itself (null follows the instance
+// default), the policy that applies and the version a save must send back.
+type VulnScanEnvPolicyBody struct {
+	EnvID          string            `json:"envId" doc:"The environment ID"`
+	Enabled        *bool             `json:"enabled" nullable:"true" doc:"The environment's own on or off. Null follows the instance default"`
+	Schedule       *string           `json:"schedule" nullable:"true" doc:"The environment's own cron expression. Null follows the instance default"`
+	SchedulePreset *string           `json:"schedulePreset" nullable:"true" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the environment's own schedule came from. Null while the schedule is null"`
+	ShareResults   *bool             `json:"shareResults" nullable:"true" doc:"The environment's own choice whether its results are shared with other environments. Null means shared"`
+	MemoryBytes    *int64            `json:"memoryBytes" nullable:"true" doc:"The environment's own memory limit in bytes. Null follows the instance default"`
+	NanoCPUs       *int64            `json:"nanoCpus" nullable:"true" doc:"The environment's own CPU limit in billionths of a CPU. Null follows the instance default"`
+	MaxImageBytes  *int64            `json:"maxImageBytes" nullable:"true" doc:"The environment's own largest image in bytes. Null follows the instance default"`
+	BudgetSeconds  *int64            `json:"budgetSeconds" nullable:"true" doc:"The environment's own time budget of a scan in seconds. Null follows the instance default"`
+	Version        int64             `json:"version" minimum:"0" doc:"How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed"`
+	Effective      VulnScanEffective `json:"effective" doc:"The policy that applies: each override, or the instance default where it is null"`
+}
+
+// VulnScanEnvPolicyOutput wraps VulnScanEnvPolicyBody for huma.
+type VulnScanEnvPolicyOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnScanEnvPolicyBody
+}
+
+// VulnScanEnvPolicyRequest is the body of PUT /api/env/{envId}/vulns/scan/policy: the version read and the
+// environment's own value for each field, or null (or left out) to follow the instance default.
+type VulnScanEnvPolicyRequest struct {
+	Enabled        *bool   `json:"enabled,omitempty" nullable:"true" doc:"Whether scheduled scanning is on. Needs vulns.toggle on the environment. Null follows the instance default"`
+	Schedule       *string `json:"schedule,omitempty" nullable:"true" maxLength:"100" doc:"A five-field cron expression that fires no more often than every hour. Needs vulns.schedule on the environment. Null follows the instance default"`
+	SchedulePreset *string `json:"schedulePreset,omitempty" nullable:"true" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from. Needs a schedule; custom when null with a schedule. Needs vulns.schedule on the environment"`
+	ShareResults   *bool   `json:"shareResults,omitempty" nullable:"true" doc:"Whether this environment's results may be shared with other environments. Needs vulns.share, which is the instance admin's. Null means shared"`
+	MemoryBytes    *int64  `json:"memoryBytes,omitempty" nullable:"true" minimum:"0" doc:"The most memory a scan may use, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
+	NanoCPUs       *int64  `json:"nanoCpus,omitempty" nullable:"true" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU. Needs vulns.schedule on the environment. Null follows the instance default"`
+	MaxImageBytes  *int64  `json:"maxImageBytes,omitempty" nullable:"true" minimum:"0" doc:"The largest image a scan accepts, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
+	BudgetSeconds  *int64  `json:"budgetSeconds,omitempty" nullable:"true" minimum:"0" doc:"How many seconds one scan may take. Needs vulns.schedule on the environment. Null follows the instance default"`
+	Version        int64   `json:"version" minimum:"0" doc:"The version read with the policy; a save against another version is 409 settings_changed"`
+}
+
+// overrides is the request as the policy store takes it.
+func (r VulnScanEnvPolicyRequest) overrides() vulnscan.Overrides {
+	return vulnscan.Overrides{
+		Enabled: r.Enabled, Schedule: r.Schedule, Preset: r.SchedulePreset, ShareResults: r.ShareResults,
+		MemoryBytes: r.MemoryBytes, NanoCPUs: r.NanoCPUs, MaxImageBytes: r.MaxImageBytes, BudgetSeconds: r.BudgetSeconds,
+	}
+}
+
+// VulnScanEnvPolicyInput is the path and body of the environment policy save.
+type VulnScanEnvPolicyInput struct {
+	EnvironmentPathInput
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	Body      VulnScanEnvPolicyRequest
+}
+
+func vulnScanEnvPolicyBody(envID string, def vulnscan.Defaults, o vulnscan.Overrides, version int64) VulnScanEnvPolicyBody {
+	eff := vulnscan.Effective(def, o)
+	b := VulnScanEnvPolicyBody{
+		EnvID: envID, Enabled: o.Enabled, Schedule: o.Schedule, ShareResults: o.ShareResults,
+		MemoryBytes: o.MemoryBytes, NanoCPUs: o.NanoCPUs, MaxImageBytes: o.MaxImageBytes, BudgetSeconds: o.BudgetSeconds,
+		Version: version,
+		Effective: VulnScanEffective{
+			Enabled: eff.Enabled, Schedule: eff.Schedule, SchedulePreset: presetName(eff.Preset), ShareResults: eff.ShareResults,
+			MemoryBytes: eff.Limits.MemoryBytes, NanoCPUs: eff.Limits.NanoCPUs, MaxImageBytes: eff.Limits.MaxImageBytes, BudgetSeconds: eff.Limits.BudgetSeconds,
+		},
+	}
+	if p := scanPreset(o); p != nil {
+		b.SchedulePreset = p
+	}
+	return b
+}
+
+// scanPreset is the preset an override set stores: the one it names, custom for a schedule that names none, and nil
+// while it has no schedule (a preset without one is ignored, so the two always describe one schedule).
+func scanPreset(o vulnscan.Overrides) *string {
+	if o.Schedule == nil {
+		return nil
+	}
+	if o.Preset != nil {
+		return o.Preset
+	}
+	custom := schedule.PresetCustom
+	return &custom
+}
+
+// scanEnvField is one field of an environment's overrides: its name in the API, its key in the audit row, the permission
+// changing it needs and its stored value as text ("default" while it follows the instance default).
+type scanEnvField struct {
+	name, key string
+	perm      rbac.Perm
+	scope     rbac.Scope
+	value     func(vulnscan.Overrides) string
+}
+
+const scanFollowsDefault = "default"
+
+func scanText[T any](v *T, text func(T) string) string {
+	if v == nil {
+		return scanFollowsDefault
+	}
+	return text(*v)
+}
+
+func scanBool(v *bool) string { return scanText(v, strconv.FormatBool) }
+
+func scanInt(v *int64) string {
+	return scanText(v, func(n int64) string { return strconv.FormatInt(n, 10) })
+}
+
+// scanEnvFields lists the fields in the order the audit row and the refusal name them. The limits and the schedule are
+// one permission, the schedule's (D-23); sharing is a global one (D-03b).
+var scanEnvFields = []scanEnvField{
+	{"enabled", "enabled", rbac.PermVulnsToggle, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return scanBool(o.Enabled) }},
+	{"schedule", "schedule", rbac.PermVulnsSchedule, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string {
+		return scanText(o.Schedule, func(s string) string { return s })
+	}},
+	{"schedulePreset", "schedule_preset", rbac.PermVulnsSchedule, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string {
+		return scanText(scanPreset(o), func(s string) string { return s })
+	}},
+	{"shareResults", "share_results", rbac.PermVulnsShare, rbac.ScopeGlobal, func(o vulnscan.Overrides) string { return scanBool(o.ShareResults) }},
+	{"memoryBytes", "memory_bytes", rbac.PermVulnsSchedule, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return scanInt(o.MemoryBytes) }},
+	{"nanoCpus", "nano_cpus", rbac.PermVulnsSchedule, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return scanInt(o.NanoCPUs) }},
+	{"maxImageBytes", "max_image_bytes", rbac.PermVulnsSchedule, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return scanInt(o.MaxImageBytes) }},
+	{"budgetSeconds", "budget_seconds", rbac.PermVulnsSchedule, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return scanInt(o.BudgetSeconds) }},
+}
+
+// changedScanEnvFields is the fields whose stored value differs between two sets of overrides.
+func changedScanEnvFields(old, now vulnscan.Overrides) []scanEnvField {
+	var out []scanEnvField
+	for _, f := range scanEnvFields {
+		if f.value(old) != f.value(now) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// changedVulnScanEnv is the audit details of a change of an environment's overrides: <field>_from and <field>_to for each
+// field that changed, and shared_results_kept when sharing was turned off, because results already shared stay shared
+// until each key's next scan (D-03).
+func changedVulnScanEnv(fields []scanEnvField, old, now vulnscan.Overrides) map[string]string {
+	out := map[string]string{}
+	for _, f := range fields {
+		out[f.key+"_from"], out[f.key+"_to"] = f.value(old), f.value(now)
+	}
+	if _, ok := out["share_results_to"]; ok && now.ShareResults != nil && !*now.ShareResults {
+		out["shared_results_kept"] = "true"
+	}
+	return out
+}
+
+func vulnScanEnvForbidden(fields []string) error {
+	return httpx.Problem(http.StatusForbidden, "forbidden", "You do not have permission to change "+strings.Join(fields, ", ")+" of this environment's scan policy.")
+}
+
+// registerVulnScanEnvPolicy registers the environment policy routes.
+func registerVulnScanEnvPolicy(r *httpx.Router, d VulnScanDeps) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "getVulnScanEnvPolicy", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/scan/policy",
+		Summary: "Read an environment's scan policy",
+		Description: "The overrides this environment sets itself (enabled, schedule with its preset, shareResults and the four limits; null follows the instance default), " +
+			"the policy that applies (effective) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
+		Tags: []string{"environments"},
+	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, _ *EnvironmentPathInput) (*VulnScanEnvPolicyOutput, error) {
+			env := httpx.EnvFrom(ctx)
+			if env == nil || d.Policy == nil {
+				return nil, vulnScanUnavailable()
+			}
+			body, err := readVulnScanEnvPolicy(ctx, d, env.ID)
+			if err != nil {
+				return nil, vulnScanFailure(d, "read the environment policy", err)
+			}
+			return &VulnScanEnvPolicyOutput{CacheControl: "no-store", Body: body}, nil
+		})
+	httpx.Register(r, huma.Operation{
+		OperationID: "setVulnScanEnvPolicy", Method: http.MethodPut, Path: "/api/env/{envId}/vulns/scan/policy",
+		Summary: "Change an environment's scan policy",
+		Description: "Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. " +
+			"Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), " +
+			"schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. " +
+			"The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). " +
+			"version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. " +
+			"A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. " +
+			"Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field.",
+		Tags: []string{"environments"},
+	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *VulnScanEnvPolicyInput) (*VulnScanEnvPolicyOutput, error) {
+			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+			if p == nil {
+				return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+			}
+			if env == nil || d.Policy == nil || d.Store == nil || d.Audit == nil || d.Checker == nil {
+				return nil, vulnScanUnavailable()
+			}
+			body, err := setVulnScanEnvPolicy(ctx, d, p, env.ID, in)
+			if err != nil {
+				return nil, err
+			}
+			return &VulnScanEnvPolicyOutput{CacheControl: "no-store", Body: body}, nil
+		})
+}
+
+// readVulnScanEnvPolicy reads an environment's overrides, the defaults under them and the version.
+func readVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, envID string) (VulnScanEnvPolicyBody, error) {
+	def, _, err := d.Policy.Defaults(ctx)
+	if err != nil {
+		return VulnScanEnvPolicyBody{}, err
+	}
+	o, version, err := d.Policy.Env(ctx, envID)
+	if err != nil {
+		return VulnScanEnvPolicyBody{}, err
+	}
+	return vulnScanEnvPolicyBody(envID, def, o, version), nil
+}
+
+// setVulnScanEnvPolicy saves the overrides of an environment. The stored overrides are read in the transaction that
+// writes, the fields that differ are diffed against them and each needs its permission before anything is written, then
+// the new overrides are written and the audit row recorded. A save that changes nothing writes nothing.
+func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal, envID string, in *VulnScanEnvPolicyInput) (VulnScanEnvPolicyBody, error) {
+	want := in.Body.overrides()
+	tx, err := d.Store.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "begin", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	q := d.Store.Q.WithTx(tx)
+	old, _, err := d.Policy.EnvOn(ctx, q, envID)
+	if err != nil {
+		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "read the environment policy", err)
+	}
+	fields := changedScanEnvFields(old, want)
+	var refused []string
+	for _, f := range fields {
+		dec := d.Checker.Check(ctx, p, rbac.Requirement{Perm: f.perm, Scope: f.scope}, envID)
+		if dec.Err != nil {
+			return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "check "+string(f.perm), dec.Err)
+		}
+		if !dec.Allowed {
+			refused = append(refused, f.name)
+		}
+	}
+	if len(refused) > 0 {
+		return VulnScanEnvPolicyBody{}, vulnScanEnvForbidden(refused)
+	}
+	changed, err := d.Policy.SetEnv(ctx, q, envID, want, in.Body.Version, p.ID, d.now())
+	switch {
+	case errors.Is(err, vulnscan.ErrVersionChanged):
+		return VulnScanEnvPolicyBody{}, settingsChanged(lastVulnScanEnvAuthor(ctx, d, q, envID))
+	case err != nil:
+		if prob := vulnScanPolicyProblem(err); prob != nil {
+			return VulnScanEnvPolicyBody{}, prob
+		}
+		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "save the environment policy", err)
+	}
+	if changed {
+		if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
+			Actor: p.AuditActor(), Action: audit.ActionVulnScanPolicyChanged, TargetType: auditTargetEnvironment, TargetID: envID, EnvID: envID,
+			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: changedVulnScanEnv(fields, old, want),
+		}); err != nil {
+			return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "audit", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "commit", err)
+	}
+	if changed {
+		d.changed(ctx)
+	}
+	body, err := readVulnScanEnvPolicy(ctx, d, envID)
+	if err != nil {
+		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "read the environment policy", err)
+	}
+	return body, nil
+}
+
+// lastVulnScanEnvAuthor is the display name of whoever saved the environment's overrides last, empty when nobody did or
+// that person is gone.
+func lastVulnScanEnvAuthor(ctx context.Context, d VulnScanDeps, q *sqlc.Queries, envID string) string {
+	row, err := q.GetVulnScanEnvPolicy(ctx, envID)
 	if err != nil || row.UpdatedBy == "" {
 		return ""
 	}
