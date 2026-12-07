@@ -134,6 +134,8 @@ func TestPeriodicDailySlot(t *testing.T) {
 	other := f.addClassic("env-a", "agent-a", unused)
 	f.setUsed("env-a", "agent-a", other.InspectID, false)
 	f.scanOn("env-a")
+	// A result of the environment's own: it is not a first run, so nothing is scanned before the slot.
+	f.seedResult(storeKey(9), nil)
 	f.run()
 
 	// 03:00: the first look works out the slot and starts nothing.
@@ -431,6 +433,8 @@ func TestPeriodicMaxTwo(t *testing.T) {
 		agents[env] = agent
 		f.addUsed(env, agent, storeKey(i+1))
 		holds[agent] = f.hub.holdAgent(agent)
+		// A result of the environment's own: it is not a first run, so its pass waits for its slot.
+		f.seedResult(storeKey(100+i), func(in *SaveInput) { in.Source.EnvID = env })
 	}
 	f.scanOn(envs...)
 	f.run()
