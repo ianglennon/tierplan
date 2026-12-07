@@ -288,7 +288,7 @@ func (r *Rematch) start(ctx context.Context, s rematchSlot, now time.Time) {
 		r.add(1)
 		r.Service.Submit(Request{
 			Target: Target{Key: &k}, Scope: s.ref.Scope, EnvID: env, Priority: PriorityRematch, Mode: ModeRematch,
-			Waiter: Waiter{EnvID: env, Notify: r.rematchNotify(s.ref, env)},
+			Waiter: Waiter{EnvID: env, Notify: r.rematchNotify(ctx, s.ref, env)},
 		})
 	}
 }
@@ -318,11 +318,17 @@ func (r *Rematch) readers(ref ResultRef) []string {
 
 // rematchNotify is the waiter of a re-match request. A re-match no holder can do (rematch_unsupported: the
 // agents predate it, or the inventory is gone) becomes a full scan at periodic priority in the same scope,
-// inside the same paced stream (D-08).
-func (r *Rematch) rematchNotify(ref ResultRef, env string) func(Event) {
+// inside the same paced stream (D-08). A re-match that was tried and failed, or that ended against an older DB
+// than the result's, uses up the key's one re-match of the day like a successful one (D-10).
+func (r *Rematch) rematchNotify(ctx context.Context, ref ResultRef, env string) func(Event) {
 	return func(e Event) {
 		if e.Kind != EventOutcome {
 			return
+		}
+		if e.Outcome.State == StateFailed || e.Outcome.State == StateSkipped && e.Outcome.Code == CodeStaleDB {
+			if err := r.Store.SetRematched(ctx, ref, r.clock().Now()); err != nil && ctx.Err() == nil {
+				r.log().Warn("could not pace a re-match that produced no result", "err", err)
+			}
 		}
 		if e.Outcome.Code == ReasonRematchUnsupported {
 			k := ref.Key

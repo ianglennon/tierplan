@@ -172,6 +172,72 @@ func TestRematchSkipsARevokedResult(t *testing.T) {
 	}
 }
 
+// TestRematchFailureIsPaced: a re-match that fails uses up the key's one re-match of the day, so the next promotion
+// does not list it again (D-10; review WR-02). A key with no holder did no work and is listed again.
+func TestRematchFailureIsPaced(t *testing.T) {
+	f := newRematchFix(t, "env-a")
+	failing, orphan := storeKey(1), storeKey(2)
+	f.addClassic("env-a", "agent-a", failing)
+	f.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+	f.seed(failing, ScopeShared, "env-a")
+	f.seed(orphan, ScopeShared, "env-a") // nobody holds it
+	f.hub.script("agent-a", answer(errOutcome(scanwire.ErrTimeout), nil))
+	f.run()
+	ctx := testsupport.Context(t)
+
+	f.rm.OnPromote(2)
+	f.fire(DefaultRematchWindow)
+	f.awaitEnded()
+	if n := len(f.rematches()); n != 1 {
+		t.Fatalf("the hub saw %d re-matches, want the failing key's one", n)
+	}
+	due, err := f.store.DueRematch(ctx, ingestDBBuilt, f.clk.Now().Add(-rematchGap), rematchBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || due[0].Key != orphan {
+		t.Errorf("due after the failed re-match = %v, want only the key nobody held", keysOfResults(due))
+	}
+	res, _, err := f.store.ResultFor(ctx, failing, ScopeShared)
+	if err != nil || !res.LastRematchAt.Equal(f.clk.Now()) || res.Via != ViaScan || res.StaleDB {
+		t.Errorf("failed key = rematched at %v via %q stale %v, %v; want the clock moved and nothing else", res.LastRematchAt, res.Via, res.StaleDB, err)
+	}
+}
+
+// TestRematchAgainstAnOlderDBIsPaced: a re-match that ends stale_db after the agent ran it is paced too.
+func TestRematchAgainstAnOlderDBIsPaced(t *testing.T) {
+	f := newRematchFix(t, "env-a")
+	k := storeKey(1)
+	f.addClassic("env-a", "agent-a", k)
+	f.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+	f.seed(k, ScopeShared, "env-a", func(in *SaveInput) { in.DBBuiltAt = ingestDBBuilt.Add(-time.Hour) })
+	older := ingestReport(k, testFinding("CVE-OLD"))
+	older.DB.UpdatedAt = ingestDBBuilt.Add(-2 * time.Hour) // the agent's DB is older than the stored result's
+	f.hub.script("agent-a", answer(ingestOutcome(older, nil), nil))
+	f.run()
+
+	f.rm.OnPromote(2)
+	f.fire(DefaultRematchWindow)
+	f.awaitEnded()
+
+	ctx := testsupport.Context(t)
+	res, _, err := f.store.ResultFor(ctx, k, ScopeShared)
+	if err != nil || !res.StaleDB || !res.LastRematchAt.Equal(f.clk.Now()) {
+		t.Fatalf("result = stale %v rematched %v, %v; want it marked stale_db and paced", res.StaleDB, res.LastRematchAt, err)
+	}
+	if due, err := f.store.DueRematch(ctx, ingestDBBuilt, f.clk.Now().Add(-rematchGap), rematchBatch); err != nil || len(due) != 0 {
+		t.Errorf("due = %v, %v; want none within the day", keysOfResults(due), err)
+	}
+}
+
+func keysOfResults(rs []Result) []Key {
+	var out []Key
+	for _, r := range rs {
+		out = append(out, r.Key)
+	}
+	return out
+}
+
 // setProto sets the scan protocol version an agent reports; 1 is an agent that predates the re-match.
 func (f *rematchFix) setProto(agent string, v int) {
 	f.hub.mu.Lock()

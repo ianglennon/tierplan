@@ -714,6 +714,18 @@ func (s *Store) SetStaleDB(ctx context.Context, ref ResultRef, stale bool) error
 	return nil
 }
 
+// SetRematched moves the 24 hour pacing clock of a result without changing anything else (D-10): a re-match that
+// was tried and produced no newer result still counts as this key's one re-match of the day.
+func (s *Store) SetRematched(ctx context.Context, ref ResultRef, at time.Time) error {
+	err := s.St.Q.SetVulnResultRematched(ctx, sqlc.SetVulnResultRematchedParams{
+		LastRematchAt: nanos(at), Digest: ref.Key.Digest, Platform: ref.Key.Platform, Scope: string(ref.Scope),
+	})
+	if err != nil {
+		return fmt.Errorf("vulnscan: set rematched: %w", err)
+	}
+	return nil
+}
+
 // CountFromEnv counts the scanned results whose source is the environment, in any scope.
 func (s *Store) CountFromEnv(ctx context.Context, envID string) (int, error) {
 	n, err := s.St.RQ.CountVulnResultsFromEnv(ctx, envID)
