@@ -6,6 +6,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -296,6 +297,31 @@ func TestVulnScanOnDemandRefusals(t *testing.T) {
 	// The empty edge: an environment that holds no image starts no job.
 	if n := len(f.hub.List(func(jobs.Job) bool { return true })); n != 0 {
 		t.Errorf("hub holds %d jobs after the refusals, want none", n)
+	}
+}
+
+// AP-06: a start that the service refuses began no scan, so it gives the slot back and the next valid start within the
+// 10 seconds is not 429. The clock does not move between the starts.
+func TestVulnScanOnDemandRefusalKeepsTheSlot(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	for _, err := range []error{vulnscan.ErrScanningOff, vulnscan.ErrNothingToScan, vulnscan.ErrBadScope, jobs.ErrTooMany, errors.New("audit write failed")} {
+		f.starter.mu.Lock()
+		f.starter.err = err
+		f.starter.mu.Unlock()
+		if code, _, got := f.start(t, "operator", f.envA, `{"all":true}`); code == http.StatusAccepted || (code == http.StatusTooManyRequests && refusalType(got) == "too_many_requests") {
+			t.Fatalf("start refused with %v = %d %s, want its own refusal", err, code, got)
+		}
+	}
+	f.starter.mu.Lock()
+	f.starter.err = nil
+	f.starter.mu.Unlock()
+	if code, _, got := f.start(t, "operator", f.envA, `{"all":true}`); code != http.StatusAccepted {
+		t.Fatalf("the valid start after the refusals = %d %s, want 202: a refused start used up the slot", code, got)
+	}
+	// A start that went through still uses it.
+	if code, _, got := f.start(t, "operator", f.envA, `{"all":true}`); code != http.StatusTooManyRequests || refusalType(got) != "too_many_requests" {
+		t.Errorf("the start right after a good one = %d %s, want 429 too_many_requests", code, got)
 	}
 }
 

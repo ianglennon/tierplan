@@ -178,7 +178,7 @@ func registerVulnScanJobs(r *httpx.Router, d VulnScanDeps) {
 			"The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all; none, or more than one, is 422 " + problemInvalidScope + ". " +
 			"With force every image is scanned in full; without it an image whose stored result is current is left alone, and one that only needs a newer vulnerability DB is re-evaluated. " +
 			"Scanning that is off for the environment is 409 " + problemScanningOff + "; a scope that matches no image the environment holds is 422 " + problemNothingToScan + ". " +
-			"One start per person per environment every 10 seconds: another is 429 " + problemTooManyRequests + " and starts nothing; a person who already has the most scan jobs running is 429 " + problemTooManyScans + ". " +
+			"One start per person per environment every 10 seconds: another is 429 " + problemTooManyRequests + " and starts nothing. A start that is refused (409, 422, or the 429 below) starts nothing and does not use the slot. A person who already has the most scan jobs running is 429 " + problemTooManyScans + ". " +
 			"Writes one vuln.scan_started audit row. Needs vulns.scan (Operator) on the environment.",
 		Tags: []string{"images"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermVulnsScan, Scope: rbac.ScopeEnvironment},
@@ -230,7 +230,8 @@ func startVulnScan(ctx context.Context, d VulnScanDeps, limiter *intervalLimiter
 		return nil, httpx.Problem(http.StatusUnprocessableEntity, problemInvalidScope,
 			"Name exactly one thing to scan: an image (with an optional platform), a stack, or all images of the environment.")
 	}
-	if !limiter.allow(string(p.Type)+":"+p.ID+"/"+env.ID, d.now()) {
+	slot := string(p.Type) + ":" + p.ID + "/" + env.ID
+	if !limiter.allow(slot, d.now()) {
 		return nil, httpx.Problem(http.StatusTooManyRequests, problemTooManyRequests, vulnScanTooSoonDetail)
 	}
 	// The audit row keeps the request's values (the caller's address) but not its cancellation: a browser that closes must
@@ -240,6 +241,9 @@ func startVulnScan(ctx context.Context, d VulnScanDeps, limiter *intervalLimiter
 		Owner: pullOwner(p), Actor: p.AuditActor(), IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent,
 	})
 	if err != nil {
+		// A start that began no scan (scanning off, nothing to scan, a scope the service refuses, too many running,
+		// an audit failure) gives the person's slot back, as the body checks before the limiter do.
+		limiter.forget(slot)
 		if problem := vulnScanStartProblem(err); problem != nil {
 			return nil, problem
 		}
