@@ -6,6 +6,7 @@ package vulnscan
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -481,5 +482,339 @@ func TestServiceOrder(t *testing.T) {
 		if out, _ := awaitOutcome(t, ev); out.State != StateScanned {
 			t.Errorf("outcome = %+v, want scanned", out)
 		}
+	}
+}
+
+func TestInFlightDuringScan(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	h := r.addClassic("env-a", "agent-a", k)
+	release := r.hub.holdAgent("agent-a")
+	r.start()
+	set := r.svc.InFlight()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+	testsupport.Await(t, "the scan to start", r.hub.started)
+	if !set.Exporting("env-a", h.NodeID, h.InspectID) {
+		t.Error("the image is not exporting while the hub holds its scan open")
+	}
+	if set.Exporting("env-a", "another-node", h.InspectID) {
+		t.Error("the same image on another node reads as exporting")
+	}
+	close(release)
+	if out, _ := awaitOutcome(t, ev); out.State != StateScanned {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if set.Exporting("env-a", h.NodeID, h.InspectID) {
+		t.Error("the image still reads as exporting after the scan returned")
+	}
+}
+
+func TestInFlightRematchNeverEnters(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	h := r.addClassic("env-a", "agent-a", k)
+	ctx := testsupport.Context(t)
+	in := saveInput(k, ScopeShared, storeT0, testFinding("CVE-2024-0001"))
+	in.Inventory = []byte("inventory")
+	if err := r.store.Save(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	// The agent's DB is older than the mirror's by a build, but the mirror knows no newer one.
+	r.svc.Mirror = func(int) (time.Time, bool) { return time.Time{}, false }
+	release := r.hub.holdAgent("agent-a")
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityRematch, Mode: ModeRematch, Waiter: w})
+	c := testsupport.Await(t, "the rematch to start", r.hub.started)
+	if c.Call.Request.Mode != scanwire.ModeRematch || c.Call.Request.Image != "" {
+		t.Fatalf("request = %+v, want a rematch with no image", c.Call.Request)
+	}
+	if r.svc.InFlight().Exporting("env-a", h.NodeID, h.InspectID) {
+		t.Error("a rematch exports nothing, yet the image reads as exporting")
+	}
+	close(release)
+	awaitOutcome(t, ev)
+}
+
+func TestImageGoneBenign(t *testing.T) {
+	t.Run("another holder takes it without an attempt", func(t *testing.T) {
+		k := storeKey(1)
+		r := twoAgents(t, k)
+		r.hub.script("agent-a", answer(errOutcome(scanwire.ErrImageGone), nil))
+		r.start()
+		w, ev := newWaiter("env-a")
+		r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+		out, _ := awaitOutcome(t, ev)
+		if out.State != StateScanned || !out.Stored {
+			t.Fatalf("outcome = %+v, want a stored scan from the other holder", out)
+		}
+		if got := agentsOf(r.hub.requests()); !slices.Equal(got, []string{"agent-a", "agent-b"}) {
+			t.Errorf("agents asked = %v, want agent-a and then agent-b", got)
+		}
+		if res, ok, _ := r.store.ResultFor(testsupport.Context(t), k, ScopeShared); !ok || res.Attempts != 0 || res.LastError != "" {
+			t.Errorf("header = %+v, want no attempt and no error recorded", res)
+		}
+	})
+
+	t.Run("with no other holder it ends skipped and stores nothing", func(t *testing.T) {
+		k := storeKey(1)
+		r := newRig(t, "env-a")
+		r.addClassic("env-a", "agent-a", k)
+		r.hub.script("agent-a", answer(errOutcome(scanwire.ErrImageGone), nil))
+		r.start()
+		w, ev := newWaiter("env-a")
+		r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+		out, _ := awaitOutcome(t, ev)
+		if out.State != StateSkipped || out.Detail != "image removed" || out.Stored {
+			t.Fatalf("outcome = %+v, want skipped with the message %q", out, "image removed")
+		}
+		if res, ok, _ := r.store.ResultFor(testsupport.Context(t), k, ScopeShared); ok {
+			t.Errorf("an image that was removed left a header: %+v", res)
+		}
+		if n := len(r.hub.requests()); n != 1 {
+			t.Errorf("%d requests, want 1", n)
+		}
+	})
+}
+
+func TestServiceCancelEnv(t *testing.T) {
+	k1, k2 := storeKey(1), storeKey(2)
+	r := newRig(t, "env-a", "env-b")
+	r.addClassic("env-a", "agent-a", k1)
+	r.addClassic("env-a", "agent-a", k2)
+	release := r.hub.holdAgent("agent-a")
+	r.start()
+
+	// The running item has a waiter from each environment; the queued one only from env-a.
+	runA, evRunA := newWaiter("env-a")
+	runB, evRunB := newWaiter("env-b")
+	r.svc.Submit(keyReq(k1, "env-a", PriorityPeriodic, runA))
+	testsupport.Await(t, "the first scan to start", r.hub.started)
+	r.svc.Submit(keyReq(k1, "env-b", PriorityPeriodic, runB))
+	queued, evQueued := newWaiter("env-a")
+	r.svc.Submit(keyReq(k2, "env-a", PriorityPeriodic, queued))
+
+	if n := r.svc.CancelEnv("env-a"); n != 2 {
+		t.Fatalf("CancelEnv removed %d waiters, want 2 (env-a's waiter on the running item and the one on the queued item)", n)
+	}
+	if out, _ := awaitOutcome(t, evQueued); out.State != StateCancelled {
+		t.Errorf("the queued item's waiter got %+v, want cancelled", out)
+	}
+	if out, _ := awaitOutcome(t, evRunA); out.State != StateCancelled {
+		t.Errorf("the running item's env-a waiter got %+v, want cancelled", out)
+	}
+	if live := r.svc.Live("env-a"); len(live) != 1 || live[0].State != ViewScanning {
+		t.Errorf("Live(env-a) = %+v, want only the scan that is running", live)
+	}
+
+	// The scan that was running finishes and is stored; the other environment's waiter hears of it.
+	close(release)
+	out, _ := awaitOutcome(t, evRunB)
+	if out.State != StateScanned || !out.Stored {
+		t.Fatalf("env-b's waiter got %+v, want the stored scan", out)
+	}
+	ctx := testsupport.Context(t)
+	if _, ok, _ := r.store.ResultFor(ctx, k1, ScopeShared); !ok {
+		t.Error("the running scan was not stored")
+	}
+	if _, ok, _ := r.store.ResultFor(ctx, k2, ScopeShared); ok {
+		t.Error("a cancelled item was scanned")
+	}
+	if n := len(r.hub.requests()); n != 1 {
+		t.Errorf("%d scans, want only the one that was running", n)
+	}
+}
+
+// keysOf returns the digests of keys, sorted.
+func keysOf(keys []Key) []string {
+	var out []string
+	for _, k := range keys {
+		out = append(out, k.Digest)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestServiceHintGroupSameInspectID(t *testing.T) {
+	k := storeKey(1)
+	r := newRig(t, "env-a")
+	const inspect = "sha256:00000000000000000000000000000000000000000000000000000000000000a1"
+	var holders []Holder
+	for _, agent := range []string{"agent-a", "agent-b", "agent-c", "agent-d"} {
+		holders = append(holders, r.addHint("env-a", agent, inspect, "layer-1", k))
+	}
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(hintReq(holders[0], "env-a", PriorityPeriodic, w))
+	out, _ := awaitOutcome(t, ev)
+	if out.State != StateScanned || !out.Stored || !slices.Equal(out.Keys, []Key{k}) || out.Key == nil || *out.Key != k {
+		t.Fatalf("outcome = %+v, want one stored key %v", out, k)
+	}
+	if n := len(r.hub.requests()); n != 1 {
+		t.Fatalf("%d requests for four holders of one inspect ID, want exactly 1", n)
+	}
+	ctx := testsupport.Context(t)
+	for _, h := range holders {
+		got, ok, err := r.svc.ResolveHolder(ctx, "env-a", h)
+		if err != nil || !ok || got != k {
+			t.Errorf("holder on %s resolves to %v, %v, %v; want %v through the one alias", h.AgentID, got, ok, err, k)
+		}
+	}
+	if live := r.svc.Live("env-a"); len(live) != 0 {
+		t.Errorf("Live = %+v, want nothing left", live)
+	}
+}
+
+func TestServiceHintGroupSameLayersDifferentConfig(t *testing.T) {
+	kA, kB := storeKey(10), storeKey(11)
+	const inspectA = "sha256:00000000000000000000000000000000000000000000000000000000000000a1"
+	const inspectB = "sha256:00000000000000000000000000000000000000000000000000000000000000b2"
+	r := newRig(t, "env-a")
+	hA := r.addHint("env-a", "agent-a", inspectA, "same-layers", kA)
+	hB := r.addHint("env-a", "agent-b", inspectB, "same-layers", kB)
+	if hA.Hint != hB.Hint {
+		t.Fatal("the two holders must share a hint")
+	}
+	// When the second request starts, the first one's result must already be ingested: its alias is stored.
+	var first atomic.Pointer[hubCall]
+	r.hub.onCall = func(c hubCall) {
+		if first.CompareAndSwap(nil, &c) {
+			return
+		}
+		prev := first.Load().Call.Request.Image
+		if _, ok, err := r.store.ResolveAlias(context.Background(), "env-a", prev, "linux/amd64"); err != nil || !ok {
+			t.Errorf("the second export started before the first one's result was ingested (alias of %s: %v, %v)", prev, ok, err)
+		}
+	}
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(hintReq(hA, "env-a", PriorityPeriodic, w))
+	out, _ := awaitOutcome(t, ev)
+	if out.State != StateScanned || !out.Stored || !slices.Equal(keysOf(out.Keys), keysOf([]Key{kA, kB})) {
+		t.Fatalf("outcome = %+v, want both keys %v", out, keysOf([]Key{kA, kB}))
+	}
+	if out.Key == nil || *out.Key != out.Keys[len(out.Keys)-1] {
+		t.Errorf("Key = %v, want the last key stored, %v", out.Key, out.Keys[len(out.Keys)-1])
+	}
+	if n := len(r.hub.requests()); n != 2 {
+		t.Errorf("%d requests, want one for each inspect ID", n)
+	}
+	if p := r.hub.peakActive(); p != 1 {
+		t.Errorf("%d exports at once for one item, want 1", p)
+	}
+	ctx := testsupport.Context(t)
+	for inspect, want := range map[string]Key{inspectA: kA, inspectB: kB} {
+		if got, ok, err := r.store.ResolveAlias(ctx, "env-a", inspect, "linux/amd64"); err != nil || !ok || got != want {
+			t.Errorf("alias of %s = %v, %v, %v; want %v", inspect, got, ok, err, want)
+		}
+		if res, ok, _ := r.store.ResultFor(ctx, want, ScopeShared); !ok || res.Status != StatusScanned {
+			t.Errorf("no stored result for %v", want)
+		}
+	}
+}
+
+func TestServiceHintGroupUnknownStoreKind(t *testing.T) {
+	c := storeKey(20) // the inspect ID of the holder is in fact this config digest
+	mk := func(r *rig) Holder {
+		h := Holder{
+			EnvID: "env-a", AgentID: "agent-u", NodeID: "agent-u", Role: "worker", Connected: true, StoreKind: StoreKindUnknown,
+			InspectID: c.Digest, Platform: c.Platform, Hint: HintOf(c.Platform, []string{"layer-u"}),
+		}
+		r.holders.set("env-a", append(r.holdersOf("env-a"), h)...)
+		r.addAgent("agent-u", 1)
+		r.hub.mu.Lock()
+		r.hub.images[c.Digest] = c
+		r.hub.mu.Unlock()
+		return h
+	}
+
+	t.Run("with no alias it is not classic and gets its own export", func(t *testing.T) {
+		r := newRig(t, "env-a")
+		h := mk(r)
+		if _, ok, err := r.svc.ResolveHolder(testsupport.Context(t), "env-a", h); err != nil || ok {
+			t.Fatalf("ResolveHolder = %v, %v; want unknown", ok, err)
+		}
+		r.start()
+		w, ev := newWaiter("env-a")
+		r.svc.Submit(hintReq(h, "env-a", PriorityPeriodic, w))
+		out, _ := awaitOutcome(t, ev)
+		if out.State != StateScanned || !slices.Equal(out.Keys, []Key{c}) {
+			t.Fatalf("outcome = %+v, want the key %v from its own export", out, c)
+		}
+		if calls := r.hub.requests(); len(calls) != 1 || calls[0].Call.Request.Image != c.Digest {
+			t.Errorf("requests = %+v, want one for the holder's inspect ID", calls)
+		}
+	})
+
+	t.Run("an alias from a classic holder of the same ID resolves it with no request", func(t *testing.T) {
+		r := newRig(t, "env-a")
+		classic := r.addClassic("env-a", "agent-c", c)
+		h := mk(r)
+		r.start()
+		w1, ev1 := newWaiter("env-a")
+		r.svc.Submit(keyReq(c, "env-a", PriorityPeriodic, w1))
+		if out, _ := awaitOutcome(t, ev1); out.State != StateScanned {
+			t.Fatalf("outcome = %+v", out)
+		}
+		if got := agentsOf(r.hub.requests()); len(got) != 1 || got[0] == "agent-u" {
+			t.Fatalf("agents asked = %v; the classic holder should have been the one", got)
+		}
+		_ = classic
+
+		got, ok, err := r.svc.ResolveHolder(testsupport.Context(t), "env-a", h)
+		if err != nil || !ok || got != c {
+			t.Fatalf("ResolveHolder = %v, %v, %v; want %v through the alias", got, ok, err, c)
+		}
+		w2, ev2 := newWaiter("env-a")
+		r.svc.Submit(hintReq(h, "env-a", PriorityPeriodic, w2))
+		out, _ := awaitOutcome(t, ev2)
+		if out.Stored || out.State == StateFailed || out.State == StateUnscannable {
+			t.Errorf("outcome = %+v, want the holder settled without a scan or a failure", out)
+		}
+		if n := len(r.hub.requests()); n != 1 {
+			t.Errorf("%d requests, want the one only: the alias resolves the holder", n)
+		}
+	})
+}
+
+func TestServiceHintGroupFailure(t *testing.T) {
+	kA, kB := storeKey(30), storeKey(31)
+	const inspectA = "sha256:00000000000000000000000000000000000000000000000000000000000000a1"
+	const inspectB = "sha256:00000000000000000000000000000000000000000000000000000000000000b2"
+	r := newRig(t, "env-a")
+	hA := r.addHint("env-a", "agent-a", inspectA, "same-layers", kA)
+	r.addHint("env-a", "agent-b", inspectB, "same-layers", kB)
+	// Whichever holder is exported first fails.
+	r.hub.script("agent-a", answer(errOutcome(scanwire.ErrTooLarge), nil))
+	r.hub.script("agent-b", answer(errOutcome(scanwire.ErrTooLarge), nil))
+	r.start()
+
+	w, ev := newWaiter("env-a")
+	r.svc.Submit(hintReq(hA, "env-a", PriorityPeriodic, w))
+	out, _ := awaitOutcome(t, ev)
+	if out.State != StateFailed || out.Code != scanwire.ErrTooLarge || out.Stored {
+		t.Fatalf("outcome = %+v, want failed too_large", out)
+	}
+	calls := r.hub.requests()
+	if len(calls) != 1 {
+		t.Fatalf("%d requests, want 1: the other inspect ID is planned by the next pass, not retried now", len(calls))
+	}
+	failed := calls[0].Call.Request.Image
+	other := inspectA
+	if failed == inspectA {
+		other = inspectB
+	}
+	ctx := testsupport.Context(t)
+	f, ok, err := r.store.FailureFor(ctx, ScopeShared, failed, "linux/amd64")
+	if err != nil || !ok || f.Code != scanwire.ErrTooLarge {
+		t.Errorf("failure row of the exported ID = %+v, %v, %v; want too_large", f, ok, err)
+	}
+	if f, ok, _ := r.store.FailureFor(ctx, ScopeShared, other, "linux/amd64"); ok {
+		t.Errorf("the group's other inspect ID was marked failed: %+v", f)
 	}
 }

@@ -199,6 +199,9 @@ func (s *Service) CancelEnv(envID string) int {
 	return len(removed)
 }
 
+// InFlight is the set of images under export, for the janitor (D-21).
+func (s *Service) InFlight() *InFlight { return NewInFlight() }
+
 // Live lists the items queued or scanning that concern an environment, from memory (D-14).
 func (s *Service) Live(envID string) []ItemView { return s.queue.Snapshot(envID) }
 

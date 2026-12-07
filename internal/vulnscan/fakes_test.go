@@ -334,6 +334,12 @@ func (r *rig) addAgent(agent string, concurrency int) {
 	r.hub.views[agent] = idleView(concurrency)
 }
 
+// holdersOf returns the holders now listed for env.
+func (r *rig) holdersOf(env string) []Holder {
+	hs, _ := r.holders.Holders(context.Background(), env)
+	return hs
+}
+
 // setDB sets the build of the DB an agent holds.
 func (r *rig) setDB(agent string, built time.Time) {
 	r.hub.mu.Lock()
