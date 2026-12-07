@@ -29794,6 +29794,47 @@
         ],
         "type": "object"
       },
+      "VulnCVSSBody": {
+        "additionalProperties": false,
+        "properties": {
+          "v2Score": {
+            "description": "The CVSS v2 base score, 0 when the source gave none",
+            "format": "double",
+            "type": "number"
+          },
+          "v2Vector": {
+            "description": "The CVSS v2 vector, empty when the source gave none",
+            "type": "string"
+          },
+          "v3Score": {
+            "description": "The CVSS v3 base score, 0 when the source gave none",
+            "format": "double",
+            "type": "number"
+          },
+          "v3Vector": {
+            "description": "The CVSS v3 vector, empty when the source gave none",
+            "type": "string"
+          },
+          "v40Score": {
+            "description": "The CVSS v4.0 base score, 0 when the source gave none",
+            "format": "double",
+            "type": "number"
+          },
+          "v40Vector": {
+            "description": "The CVSS v4.0 vector, empty when the source gave none",
+            "type": "string"
+          }
+        },
+        "required": [
+          "v2Score",
+          "v3Score",
+          "v40Score",
+          "v2Vector",
+          "v3Vector",
+          "v40Vector"
+        ],
+        "type": "object"
+      },
       "VulnCountsBody": {
         "additionalProperties": false,
         "properties": {
@@ -30023,6 +30064,61 @@
         ],
         "type": "object"
       },
+      "VulnFindingBody": {
+        "additionalProperties": false,
+        "properties": {
+          "cvss": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/VulnCVSSBody"
+            },
+            "description": "The scores by source (nvd, redhat, ghsa, and so on). Absent for a finding with no scores, which is not a zero score",
+            "type": "object"
+          },
+          "dataSource": {
+            "description": "The advisory database the finding came from. Empty when the scanner gave none",
+            "type": "string"
+          },
+          "fixed": {
+            "description": "The version that fixes it. Empty when none is known",
+            "type": "string"
+          },
+          "installed": {
+            "description": "The version found in the image",
+            "type": "string"
+          },
+          "pkg": {
+            "description": "The package the vulnerability is in",
+            "type": "string"
+          },
+          "pkgType": {
+            "description": "What kind of package it is, for example os",
+            "type": "string"
+          },
+          "severity": {
+            "description": "The severity, as the scanner gave it",
+            "type": "string"
+          },
+          "status": {
+            "description": "The scanner's status of the finding, for example fixed or affected. Empty when it gave none",
+            "type": "string"
+          },
+          "vulnId": {
+            "description": "The advisory ID, for example CVE-2024-12345",
+            "type": "string"
+          }
+        },
+        "required": [
+          "vulnId",
+          "pkg",
+          "pkgType",
+          "installed",
+          "fixed",
+          "status",
+          "severity",
+          "dataSource"
+        ],
+        "type": "object"
+      },
       "VulnImageBody": {
         "additionalProperties": false,
         "properties": {
@@ -30154,6 +30250,30 @@
           "hasResult",
           "dbSchema",
           "via"
+        ],
+        "type": "object"
+      },
+      "VulnImageDetailBody": {
+        "additionalProperties": false,
+        "properties": {
+          "findings": {
+            "description": "The findings of the stored result, critical first, then by vulnerability ID, then by package. Empty when the image has no result",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "image": {
+            "$ref": "#/components/schemas/VulnImageBody",
+            "description": "The image's entry, the same as in the list"
+          }
+        },
+        "required": [
+          "image",
+          "findings"
         ],
         "type": "object"
       },
@@ -47085,6 +47205,68 @@
           }
         },
         "summary": "List the environment's images with their scan state",
+        "tags": [
+          "images"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/images/{key}": {
+      "get": {
+        "description": "The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.",
+        "operationId": "getVulnImage",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example \u003chex\u003e_linux_arm64_v8)",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "description": "The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example \u003chex\u003e_linux_arm64_v8)",
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnImageDetailBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read the raw findings of one image of the environment",
         "tags": [
           "images"
         ]

@@ -4416,6 +4416,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/images/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the raw findings of one image of the environment
+         * @description The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.
+         */
+        get: operations["getVulnImage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/scan/policy": {
         parameters: {
             query?: never;
@@ -18799,6 +18819,29 @@ export interface components {
             /** @description A container's state (running, exited ...). For a service: running when any task runs, stopped when it is scaled to zero, starting otherwise; empty when the cluster read does not have it */
             state: string;
         };
+        VulnCVSSBody: {
+            /**
+             * Format: double
+             * @description The CVSS v2 base score, 0 when the source gave none
+             */
+            v2Score: number;
+            /** @description The CVSS v2 vector, empty when the source gave none */
+            v2Vector: string;
+            /**
+             * Format: double
+             * @description The CVSS v3 base score, 0 when the source gave none
+             */
+            v3Score: number;
+            /** @description The CVSS v3 vector, empty when the source gave none */
+            v3Vector: string;
+            /**
+             * Format: double
+             * @description The CVSS v4.0 base score, 0 when the source gave none
+             */
+            v40Score: number;
+            /** @description The CVSS v4.0 vector, empty when the source gave none */
+            v40Vector: string;
+        };
         VulnCountsBody: {
             /**
              * Format: int64
@@ -18910,6 +18953,28 @@ export interface components {
             /** @description The repositories the mirror reads, in the order it tries them: the upstream setting when set, else the built-in list */
             upstreams: string[] | null;
         };
+        VulnFindingBody: {
+            /** @description The scores by source (nvd, redhat, ghsa, and so on). Absent for a finding with no scores, which is not a zero score */
+            cvss?: {
+                [key: string]: components["schemas"]["VulnCVSSBody"];
+            };
+            /** @description The advisory database the finding came from. Empty when the scanner gave none */
+            dataSource: string;
+            /** @description The version that fixes it. Empty when none is known */
+            fixed: string;
+            /** @description The version found in the image */
+            installed: string;
+            /** @description The package the vulnerability is in */
+            pkg: string;
+            /** @description What kind of package it is, for example os */
+            pkgType: string;
+            /** @description The severity, as the scanner gave it */
+            severity: string;
+            /** @description The scanner's status of the finding, for example fixed or affected. Empty when it gave none */
+            status: string;
+            /** @description The advisory ID, for example CVE-2024-12345 */
+            vulnId: string;
+        };
         VulnImageBody: {
             /** @description The failure code of a failed image. Empty otherwise */
             code: string;
@@ -18968,6 +19033,12 @@ export interface components {
              * @enum {string}
              */
             via: "full" | "rematch" | "";
+        };
+        VulnImageDetailBody: {
+            /** @description The findings of the stored result, critical first, then by vulnerability ID, then by package. Empty when the image has no result */
+            findings: components["schemas"]["VulnFindingBody"][] | null;
+            /** @description The image's entry, the same as in the list */
+            image: components["schemas"]["VulnImageBody"];
         };
         VulnImageListBody: {
             /** @description Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key */
@@ -28660,6 +28731,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnImageListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getVulnImage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example <hex>_linux_arm64_v8) */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnImageDetailBody"];
                 };
             };
             /** @description Error */

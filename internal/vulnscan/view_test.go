@@ -314,3 +314,60 @@ func TestViewQueued(t *testing.T) {
 		t.Errorf("env-b = %+v, want env-a's queued item not to show on it", s)
 	}
 }
+
+func TestViewDetail(t *testing.T) {
+	r := newRig(t, "env-a", "env-b")
+	ctx := testsupport.Context(t)
+	v := r.viewer()
+	held, bare, elsewhere := storeKey(1), storeKey(2), storeKey(3)
+	r.addNamed("env-a", "agent-a", held, "app:1")
+	r.addNamed("env-a", "agent-a2", bare, "bare:1")
+	r.addNamed("env-b", "agent-b", elsewhere, "other:1")
+
+	finding := func(id, pkg, severity string) scanwire.Finding {
+		f := testFinding(id)
+		f.Pkg, f.Severity = pkg, severity
+		return f
+	}
+	in := saveInput(held, ScopeShared, storeT0,
+		finding("CVE-2024-0003", "libc", "LOW"), finding("CVE-2024-0009", "zlib", "critical"), finding("CVE-2024-0002", "b-pkg", "HIGH"),
+		finding("CVE-2024-0002", "a-pkg", "HIGH"), finding("CVE-2024-0001", "libx", "HIGH"), finding("CVE-2024-0004", "liby", "MEDIUM"),
+		finding("CVE-2024-0005", "libz", "UNKNOWN"))
+	if err := r.store.Save(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.Save(ctx, saveInput(elsewhere, ScopeShared, storeT0, testFinding("CVE-2024-0100"))); err != nil {
+		t.Fatal(err)
+	}
+
+	s, fs, ok, err := v.Detail(ctx, "env-a", held)
+	if err != nil || !ok || s.State != ImageScanned || s.Key == nil || *s.Key != held {
+		t.Fatalf("Detail = %+v, %v, %v; want the scanned entry of %v", s, ok, err, held)
+	}
+	var got []string
+	for _, f := range fs {
+		got = append(got, f.Severity+" "+f.ID+" "+f.Pkg)
+	}
+	want := []string{
+		"critical CVE-2024-0009 zlib", "HIGH CVE-2024-0001 libx", "HIGH CVE-2024-0002 a-pkg", "HIGH CVE-2024-0002 b-pkg",
+		"MEDIUM CVE-2024-0004 liby", "LOW CVE-2024-0003 libc", "UNKNOWN CVE-2024-0005 libz",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("findings = %q, want severity (critical first), then ID, then package: %q", got, want)
+	}
+	if fs[1].CVSS["nvd"].V3Score != 7.5 {
+		t.Errorf("CVSS = %+v, want the stored map", fs[1].CVSS)
+	}
+
+	// A held key with no result has the state and no findings, not nil.
+	s, fs, ok, err = v.Detail(ctx, "env-a", bare)
+	if err != nil || !ok || s.State != ImageNotScanned || fs == nil || len(fs) != 0 {
+		t.Errorf("Detail of an unscanned key = %+v, %#v, %v, %v; want not_scanned and an empty non-nil list", s, fs, ok, err)
+	}
+	// A key that only another environment holds, and a key nobody holds, are the same: not held.
+	for name, k := range map[string]Key{"held by env-b": elsewhere, "held by nobody": storeKey(99)} {
+		if s, fs, ok, err := v.Detail(ctx, "env-a", k); err != nil || ok || len(fs) != 0 || s.Key != nil {
+			t.Errorf("Detail of a key %s = %+v, %v, %v, %v; want not held and nothing else", name, s, fs, ok, err)
+		}
+	}
+}

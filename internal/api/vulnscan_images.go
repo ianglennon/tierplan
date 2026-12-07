@@ -81,6 +81,47 @@ type VulnImageListOutput struct {
 	Body         VulnImageListBody
 }
 
+// VulnCVSSBody is one source's scores and vectors for a finding.
+type VulnCVSSBody struct {
+	V2Score   float64 `json:"v2Score" doc:"The CVSS v2 base score, 0 when the source gave none"`
+	V3Score   float64 `json:"v3Score" doc:"The CVSS v3 base score, 0 when the source gave none"`
+	V40Score  float64 `json:"v40Score" doc:"The CVSS v4.0 base score, 0 when the source gave none"`
+	V2Vector  string  `json:"v2Vector" doc:"The CVSS v2 vector, empty when the source gave none"`
+	V3Vector  string  `json:"v3Vector" doc:"The CVSS v3 vector, empty when the source gave none"`
+	V40Vector string  `json:"v40Vector" doc:"The CVSS v4.0 vector, empty when the source gave none"`
+}
+
+// VulnFindingBody is one vulnerability in one package of an image.
+type VulnFindingBody struct {
+	VulnID     string                  `json:"vulnId" doc:"The advisory ID, for example CVE-2024-12345"`
+	Pkg        string                  `json:"pkg" doc:"The package the vulnerability is in"`
+	PkgType    string                  `json:"pkgType" doc:"What kind of package it is, for example os"`
+	Installed  string                  `json:"installed" doc:"The version found in the image"`
+	Fixed      string                  `json:"fixed" doc:"The version that fixes it. Empty when none is known"`
+	Status     string                  `json:"status" doc:"The scanner's status of the finding, for example fixed or affected. Empty when it gave none"`
+	Severity   string                  `json:"severity" doc:"The severity, as the scanner gave it"`
+	CVSS       map[string]VulnCVSSBody `json:"cvss,omitempty" doc:"The scores by source (nvd, redhat, ghsa, and so on). Absent for a finding with no scores, which is not a zero score"`
+	DataSource string                  `json:"dataSource" doc:"The advisory database the finding came from. Empty when the scanner gave none"`
+}
+
+// VulnImageDetailBody is the answer of the key route: the image's entry and its raw findings.
+type VulnImageDetailBody struct {
+	Image    VulnImageBody     `json:"image" doc:"The image's entry, the same as in the list"`
+	Findings []VulnFindingBody `json:"findings" doc:"The findings of the stored result, critical first, then by vulnerability ID, then by package. Empty when the image has no result"`
+}
+
+// VulnImageDetailOutput wraps VulnImageDetailBody for huma.
+type VulnImageDetailOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnImageDetailBody
+}
+
+// VulnImageInput is the path of the key route.
+type VulnImageInput struct {
+	EnvironmentPathInput
+	Key string `path:"key" maxLength:"200" doc:"The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example <hex>_linux_arm64_v8)"`
+}
+
 // VulnImageReader reads the scan state of an environment's images; *vulnscan.Viewer is one.
 type VulnImageReader interface {
 	// View lists the images the environment holds now.
@@ -153,6 +194,33 @@ func vulnImageBody(s vulnscan.ImageState, names *sourceNamer) VulnImageBody {
 	return b
 }
 
+func vulnFindingBodies(fs []scanwire.Finding) []VulnFindingBody {
+	out := make([]VulnFindingBody, 0, len(fs))
+	for _, f := range fs {
+		b := VulnFindingBody{
+			VulnID: f.ID, Pkg: f.Pkg, PkgType: f.PkgType, Installed: f.Installed, Fixed: f.Fixed, Status: f.Status,
+			Severity: f.Severity, DataSource: f.DataSource,
+		}
+		if len(f.CVSS) > 0 {
+			b.CVSS = make(map[string]VulnCVSSBody, len(f.CVSS))
+			for src, c := range f.CVSS {
+				b.CVSS[src] = VulnCVSSBody{
+					V2Score: c.V2Score, V3Score: c.V3Score, V40Score: c.V40Score,
+					V2Vector: c.V2Vector, V3Vector: c.V3Vector, V40Vector: c.V40Vector,
+				}
+			}
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// The problem types of the key route.
+const (
+	problemVulnImageNotFound = "vuln_image_not_found"
+	problemVulnImageBadKey   = "invalid_vuln_image_key"
+)
+
 func vulnImagesUnavailable() error {
 	return httpx.Problem(http.StatusServiceUnavailable, "vulnscan_unavailable", "Vulnerability scanning is not running on this server.")
 }
@@ -187,5 +255,37 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 				body.Images = append(body.Images, vulnImageBody(s, names))
 			}
 			return &VulnImageListOutput{CacheControl: "no-store", Body: body}, nil
+		})
+	httpx.Register(r, huma.Operation{
+		OperationID: "getVulnImage", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/images/{key}",
+		Summary: "Read the raw findings of one image of the environment",
+		Description: "The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. " +
+			"The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, " +
+			"the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.",
+		Tags: []string{"images"},
+	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *VulnImageInput) (*VulnImageDetailOutput, error) {
+			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+			if p == nil {
+				return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+			}
+			if env == nil || d.Images == nil || d.Checker == nil || d.Envs == nil {
+				return nil, vulnImagesUnavailable()
+			}
+			k, err := vulnscan.ParseToken(in.Key)
+			if err != nil {
+				return nil, httpx.Problem(http.StatusUnprocessableEntity, problemVulnImageBadKey,
+					"That is not an image key. Use the key the list of images gives: the digest's 64 hex digits, then the platform parts, joined with underscores.")
+			}
+			state, findings, held, err := d.Images.Detail(ctx, env.ID, k)
+			if err != nil {
+				return nil, vulnScanFailure(d, "read the image", err)
+			}
+			if !held {
+				return nil, httpx.Problem(http.StatusNotFound, problemVulnImageNotFound, "This environment does not hold that image.")
+			}
+			return &VulnImageDetailOutput{CacheControl: "no-store", Body: VulnImageDetailBody{
+				Image: vulnImageBody(state, newSourceNamer(ctx, d, p)), Findings: vulnFindingBodies(findings),
+			}}, nil
 		})
 }
