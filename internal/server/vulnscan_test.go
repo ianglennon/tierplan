@@ -480,3 +480,28 @@ func TestVulnScanCapsFollowDefaults(t *testing.T) {
 		t.Fatalf("the caps after the change are %+v, want %+v", got, want)
 	}
 }
+
+// AP-04: the reload after a committed save does not follow the request. A request that was cancelled after the commit
+// (the client went away) still brings the cache and the queue caps to the saved policy.
+func TestVulnScanChangedSurvivesACancelledRequest(t *testing.T) {
+	rig := newScanRig(t, nil)
+	ctx := testsupport.Context(t)
+	d, version, err := rig.policy.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.EnvCap = 1
+	if _, err := rig.policy.SetDefaults(ctx, rig.st.Q, d, version, "tester", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	rig.vs.changed(gone)
+	if got := rig.vs.service.Caps().Env; got != 1 {
+		t.Fatalf("the env cap after a change on a cancelled request is %d, want the saved 1", got)
+	}
+	if got := rig.vs.policy.Defaults().EnvCap; got != 1 {
+		t.Fatalf("the cached defaults hold env cap %d, want the saved 1", got)
+	}
+}

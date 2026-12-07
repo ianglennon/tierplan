@@ -193,10 +193,18 @@ func (v *vulnScan) start(bg context.Context, goFn func(func())) {
 	goFn(func() { vulnscan.RunGC(bg, v.gc) })
 }
 
+// policyReloadTimeout bounds the policy cache reload after a committed save (AP-04).
+const policyReloadTimeout = 30 * time.Second
+
 // changed is the hook the API runs after a committed policy write: it reloads the policy cache, which tells onChange of
 // each environment whose policy changed, and then applies the queue caps of the defaults (D-19, D-24). A failed reload
-// keeps the policy as it was and is logged.
+// keeps the policy as it was and is logged. The write is already committed when this runs, so the reload does not
+// follow the request: a client that goes away or a request deadline must not leave the cache on the old policy while
+// the database holds the new one. It runs on a context that keeps the request's values but not its cancellation, with
+// a deadline of its own.
 func (v *vulnScan) changed(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), policyReloadTimeout)
+	defer cancel()
 	if err := v.policy.Load(ctx); err != nil {
 		v.log.Warn("vulnscan: reload the scan policy after a change", "err", err)
 		return
