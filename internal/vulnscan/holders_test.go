@@ -449,7 +449,11 @@ func TestHoldersCacheSizeCountsAnEntryOnce(t *testing.T) {
 		t.Errorf("cache size = %d for %d entries, want 1 and 1", src.size, len(src.cache["e1"]))
 	}
 	// The count matches the entries when they are dropped, too.
-	src.Snaps.(*fakeSnaps).aggs["e1"] = envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:other")}}
+	snaps, ok := src.Snaps.(*fakeSnaps)
+	if !ok {
+		t.Fatalf("the snapshotter is a %T", src.Snaps)
+	}
+	snaps.aggs["e1"] = envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:other")}}
 	if _, err := src.Holders(t.Context(), "e1"); err != nil {
 		t.Fatal(err)
 	}
