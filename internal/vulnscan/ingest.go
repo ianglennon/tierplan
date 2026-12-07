@@ -192,7 +192,9 @@ func (i *Ingester) Ingest(ctx context.Context, job Job, out tunnel.ScanOutcome) 
 		// A re-match keeps the inventory it was given and learns no alias (D-09, D-04a).
 		in.Via, in.KeepInventory = ViaRematch, true
 	} else {
-		// An inventory over the cap is dropped and the result kept, so the next DB re-scans in full (D-07, D-11).
+		// An inventory over the cap is dropped and the result kept, so the next DB re-scans in full (D-07, D-11). The
+		// tunnel and the agent already refuse or drop one that big, so the bound is defence in depth: Save would
+		// reject the whole result for it.
 		if n := len(out.Inventory); n > 0 && n <= scanwire.MaxInventoryBytes {
 			in.Inventory, in.InventorySHA = out.Inventory, out.InventorySHA256
 		}
