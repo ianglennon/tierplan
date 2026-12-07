@@ -245,7 +245,7 @@ type PolicyFacts struct {
 
 const (
 	// ScanProtoVersion is the version of ScanFacts, ScanFacts.V.
-	ScanProtoVersion = 1
+	ScanProtoVersion = 2
 	// ScanProtoRematch is the ScanFacts.V from which an agent speaks the rematch
 	// mode and the inventory frames of scanwire. An agent reporting ScanFacts.V
 	// below it is never sent a rematch (D-08).
