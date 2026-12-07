@@ -4,11 +4,14 @@
 package vulnscan
 
 import (
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -148,5 +151,331 @@ func TestOnDemandImage(t *testing.T) {
 	d := row.Details
 	if d["job"] != job.ID || d["items"] != "1" || d["scope"] != "image" || d["image"] != k.Digest || d["force"] != "false" {
 		t.Errorf("audit details = %v", d)
+	}
+}
+
+// labels are the labels of a job's items, in order.
+func labels(job jobs.Job) []string {
+	var out []string
+	for _, it := range job.Items {
+		out = append(out, it.Label)
+	}
+	return out
+}
+
+// requestsOf are the requests the hub saw, by mode.
+func (f *odFix) requestsOf(mode string) []hubCall {
+	var out []hubCall
+	for _, c := range f.hub.requests() {
+		if c.Call.Request.Mode == mode || (mode == "" && c.Call.Request.Mode != scanwire.ModeRematch) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestOnDemandItemsPerKey(t *testing.T) {
+	f := newODFix(t, "env-a")
+	amd := func(n int) Key { return storeKey(n) }
+	arm := func(n int) Key { k := storeKey(n); k.Platform = "linux/arm64"; return k }
+
+	// The same image on three nodes and a standalone host is one item; a multi-arch image held as amd64 and arm64
+	// is two. They are added out of order, so the order of the job is the sort's, not the arrival's.
+	for _, a := range []string{"node-1", "node-2", "node-3", "standalone"} {
+		f.addClassic("env-a", a, amd(1))
+		f.name("env-a", a, []string{"zeta:1"}, nil)
+	}
+	f.addClassic("env-a", "multi-arm", arm(2))
+	f.name("env-a", "multi-arm", []string{"multi:1"}, nil)
+	f.addClassic("env-a", "multi-amd", amd(3))
+	f.name("env-a", "multi-amd", []string{"multi:1"}, nil)
+	f.addClassic("env-a", "first", amd(4))
+	f.name("env-a", "first", []string{"alpha:1"}, nil)
+
+	job := f.finished("env-a", ScanScope{All: true}, false)
+	want := []string{"alpha:1 (linux/amd64)", "multi:1 (linux/amd64)", "multi:1 (linux/arm64)", "zeta:1 (linux/amd64)"}
+	if got := labels(job); !slices.Equal(got, want) {
+		t.Fatalf("items = %v, want %v", got, want)
+	}
+	if job.State != jobs.JobDone {
+		t.Errorf("job = %s, want done: %+v", job.State, job.Items)
+	}
+	if n := len(f.hub.requests()); n != 4 {
+		t.Errorf("%d scans, want one for each distinct key", n)
+	}
+	rows := f.log.list()
+	if len(rows) != 1 || rows[0].Details["items"] != "4" || rows[0].Details["scope"] != "environment" {
+		t.Errorf("audit = %+v, want one row for 4 items of the whole environment", rows)
+	}
+}
+
+func TestOnDemandStack(t *testing.T) {
+	f := newODFix(t, "env-a")
+	f.addClassic("env-a", "agent-a", storeKey(1))
+	f.name("env-a", "agent-a", []string{"shop-web:1"}, []string{"shop"})
+	f.addClassic("env-a", "agent-b", storeKey(2))
+	f.name("env-a", "agent-b", []string{"blog-web:1"}, []string{"blog"})
+	f.addClassic("env-a", "agent-c", storeKey(3))
+	f.name("env-a", "agent-c", []string{"loose:1"}, nil)
+
+	job := f.finished("env-a", ScanScope{Stack: "shop"}, false)
+	if got := labels(job); !slices.Equal(got, []string{"shop-web:1 (linux/amd64)"}) {
+		t.Fatalf("items = %v, want only the shop stack's image", got)
+	}
+	calls := f.hub.requests()
+	if len(calls) != 1 || calls[0].Call.Request.Image != storeKey(1).Digest {
+		t.Errorf("scans = %+v, want one of the shop image", calls)
+	}
+	if got := f.log.list()[0].Details["stack"]; got != "shop" {
+		t.Errorf("audit stack = %q", got)
+	}
+
+	if _, err := f.start("env-a", ScanScope{Stack: "nothing"}, false); !errors.Is(err, ErrNothingToScan) {
+		t.Errorf("a stack that holds nothing: %v, want ErrNothingToScan", err)
+	}
+}
+
+func TestOnDemandReference(t *testing.T) {
+	f := newODFix(t, "env-a")
+	digest := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	f.addClassic("env-a", "agent-a", storeKey(1))
+	f.name("env-a", "agent-a", []string{"docker.io/library/nginx:1.27", "docker.io/library/nginx@" + digest}, nil)
+	f.addClassic("env-a", "agent-b", storeKey(2))
+	f.name("env-a", "agent-b", []string{"ghcr.io/acme/web:2"}, nil)
+
+	for _, ref := range []string{"nginx:1.27", "docker.io/library/nginx:1.27", "library/nginx:1.27", "nginx@" + digest, "nginx:1.27@" + digest} {
+		job := f.finished("env-a", ScanScope{Image: ref}, false)
+		if got := labels(job); !slices.Equal(got, []string{"docker.io/library/nginx:1.27 (linux/amd64)"}) {
+			t.Errorf("%q: items = %v, want the nginx image", ref, got)
+		}
+	}
+	if job := f.finished("env-a", ScanScope{Image: "ghcr.io/acme/web:2", Platform: "linux/amd64"}, false); len(job.Items) != 1 {
+		t.Errorf("a name with its platform: %d items, want 1", len(job.Items))
+	}
+	for _, scope := range []ScanScope{
+		{Image: "nginx:1.26"},
+		{Image: "nginx"},
+		{Image: "ghcr.io/acme/web:2", Platform: "linux/arm64"},
+		{Image: storeKey(9).Digest},
+	} {
+		if _, err := f.start("env-a", scope, false); !errors.Is(err, ErrNothingToScan) {
+			t.Errorf("%+v: %v, want ErrNothingToScan", scope, err)
+		}
+	}
+	// By image ID.
+	if job := f.finished("env-a", ScanScope{Image: storeKey(2).Digest}, false); !slices.Equal(labels(job), []string{"ghcr.io/acme/web:2 (linux/amd64)"}) {
+		t.Errorf("by ID: items = %v", labels(job))
+	}
+}
+
+func TestOnDemandUpToDate(t *testing.T) {
+	f := newODFix(t, "env-a")
+	k := storeKey(1)
+	f.addClassic("env-a", "agent-a", k)
+
+	first := f.finished("env-a", ScanScope{Image: k.Digest}, false)
+	if first.State != jobs.JobDone || first.Items[0].Code != "" {
+		t.Fatalf("first scan = %s %+v, want a done scan", first.State, first.Items)
+	}
+	second := f.finished("env-a", ScanScope{Image: k.Digest}, false)
+	it := second.Items[0]
+	if second.State != jobs.JobDone || it.State != jobs.ItemDone || it.Code != "up_to_date" || it.Result["high"] != "1" {
+		t.Fatalf("second scan = %s %+v, want done as up_to_date with the stored counts", second.State, it)
+	}
+	if n := len(f.hub.requests()); n != 1 {
+		t.Errorf("%d requests, want the current result to need none", n)
+	}
+
+	// Force scans in full whatever is stored (D-03a).
+	forced := f.finished("env-a", ScanScope{Image: k.Digest}, true)
+	if forced.Items[0].Code != "" || forced.Items[0].State != jobs.ItemDone || len(f.hub.requests()) != 2 {
+		t.Errorf("forced = %+v with %d requests, want a full scan", forced.Items[0], len(f.hub.requests()))
+	}
+	if forced.Meta["force"] != "true" || f.log.list()[2].Details["force"] != "true" {
+		t.Errorf("force is not carried in the meta (%v) and the audit row", forced.Meta)
+	}
+
+	// A new scanner version asks for a full scan of the key.
+	f.hub.mu.Lock()
+	v := f.hub.views["agent-a"]
+	v.Facts.ScannerVersion = "0.78.0"
+	f.hub.views["agent-a"] = v
+	f.hub.mu.Unlock()
+	f.finished("env-a", ScanScope{Image: k.Digest}, false)
+	if n := len(f.hub.requests()); n != 3 {
+		t.Errorf("%d requests, want a new scanner version to scan again", n)
+	}
+}
+
+func TestOnDemandRematch(t *testing.T) {
+	f := newODFix(t, "env-a")
+	k := storeKey(1)
+	f.addClassic("env-a", "agent-a", k)
+	in := saveInput(k, ScopeShared, storeT0.Add(-30*time.Hour), testFinding("CVE-OLD"))
+	in.Source.EnvID = "env-a"
+	in.DBBuiltAt = ingestDBBuilt.Add(-6 * time.Hour)
+	in.Inventory = []byte("inventory-of-" + k.Digest)
+	if err := f.store.Save(testsupport.Context(t), in); err != nil {
+		t.Fatal(err)
+	}
+
+	job := f.finished("env-a", ScanScope{Image: k.Digest}, false)
+	if job.State != jobs.JobDone || job.Items[0].State != jobs.ItemDone {
+		t.Fatalf("job = %s %+v", job.State, job.Items)
+	}
+	calls := f.hub.requests()
+	if len(calls) != 1 || calls[0].Call.Request.Mode != scanwire.ModeRematch || string(calls[0].Call.Inventory) != "inventory-of-"+k.Digest {
+		t.Fatalf("requests = %+v, want one re-match carrying the stored inventory", calls)
+	}
+
+	// With force the same stored result is scanned in full.
+	in.DBBuiltAt = ingestDBBuilt.Add(-6 * time.Hour)
+	if err := f.store.Save(testsupport.Context(t), in); err != nil {
+		t.Fatal(err)
+	}
+	f.finished("env-a", ScanScope{Image: k.Digest}, true)
+	calls = f.hub.requests()
+	if len(calls) != 2 || calls[1].Call.Request.Mode == scanwire.ModeRematch || calls[1].Call.Request.Image != k.Digest {
+		t.Fatalf("requests = %+v, want a full scan of the image second", calls)
+	}
+
+	// An older DB and no inventory is a full scan.
+	k2 := storeKey(2)
+	f.addClassic("env-a", "agent-b", k2)
+	in2 := saveInput(k2, ScopeShared, storeT0.Add(-30*time.Hour), testFinding("CVE-OLD"))
+	in2.DBBuiltAt = ingestDBBuilt.Add(-6 * time.Hour)
+	if err := f.store.Save(testsupport.Context(t), in2); err != nil {
+		t.Fatal(err)
+	}
+	f.finished("env-a", ScanScope{Image: k2.Digest}, false)
+	calls = f.hub.requests()
+	if len(calls) != 3 || calls[2].Call.Request.Mode == scanwire.ModeRematch {
+		t.Fatalf("requests = %+v, want a full scan when there is no inventory", calls)
+	}
+
+	// An agent that predates the re-match does a full scan too.
+	k3 := storeKey(3)
+	f.addClassic("env-a", "agent-c", k3)
+	f.hub.mu.Lock()
+	v := f.hub.views["agent-c"]
+	v.Facts.V = 1
+	f.hub.views["agent-c"] = v
+	f.hub.mu.Unlock()
+	in3 := saveInput(k3, ScopeShared, storeT0.Add(-30*time.Hour), testFinding("CVE-OLD"))
+	in3.DBBuiltAt = ingestDBBuilt.Add(-6 * time.Hour)
+	in3.Inventory = []byte("inventory")
+	if err := f.store.Save(testsupport.Context(t), in3); err != nil {
+		t.Fatal(err)
+	}
+	f.finished("env-a", ScanScope{Image: k3.Digest}, false)
+	calls = f.hub.requests()
+	if len(calls) != 4 || calls[3].Call.Request.Mode == scanwire.ModeRematch {
+		t.Fatalf("requests = %+v, want a full scan for an agent that cannot re-match", calls)
+	}
+}
+
+func TestOnDemandRefusals(t *testing.T) {
+	f := newODFix(t, "env-a", "env-off", "env-empty")
+	f.setPolicy("env-off", Overrides{Enabled: ptr(false)})
+	f.addClassic("env-off", "agent-off", storeKey(1))
+	f.addClassic("env-a", "agent-a", storeKey(2))
+
+	if _, err := f.start("env-off", ScanScope{All: true}, false); !errors.Is(err, ErrScanningOff) {
+		t.Errorf("scanning off: %v, want ErrScanningOff", err)
+	}
+	// An environment with no images starts no job (empty edge).
+	if _, err := f.start("env-empty", ScanScope{All: true}, false); !errors.Is(err, ErrNothingToScan) {
+		t.Errorf("an empty environment: %v, want ErrNothingToScan", err)
+	}
+	if _, err := f.start("env-a", ScanScope{Image: "other:1"}, false); !errors.Is(err, ErrNothingToScan) {
+		t.Errorf("a scope that matches nothing: %v, want ErrNothingToScan", err)
+	}
+	if got := f.jh.List(func(jobs.Job) bool { return true }); len(got) != 0 {
+		t.Errorf("%d jobs after the refusals, want none", len(got))
+	}
+	if got := f.log.list(); len(got) != 0 {
+		t.Errorf("%d audit rows after the refusals, want none", len(got))
+	}
+	for _, scope := range []ScanScope{{}, {Image: "a:1", Stack: "s"}, {All: true, Stack: "s"}, {Platform: "linux/amd64", All: true}, {Image: "Not A Ref"}} {
+		if _, err := f.start("env-a", scope, false); !errors.Is(err, ErrBadScope) {
+			t.Errorf("%+v: %v, want ErrBadScope", scope, err)
+		}
+	}
+}
+
+func TestOnDemandTooMany(t *testing.T) {
+	f := newODFix(t, "env-a")
+	f.od.Jobs = jobs.New(jobs.Options{MaxRunningPerUser: 1})
+	t.Cleanup(f.od.Jobs.Close)
+	f.addClassic("env-a", "agent-a", storeKey(1))
+	release := f.hub.holdAgent("agent-a")
+	first, err := f.start("env-a", ScanScope{All: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testsupport.Await(t, "the scan to start", f.hub.started)
+	if _, err := f.start("env-a", ScanScope{All: true}, false); !errors.Is(err, jobs.ErrTooMany) {
+		t.Errorf("a second job of the owner: %v, want jobs.ErrTooMany", err)
+	}
+	if n := len(f.log.list()); n != 1 {
+		t.Errorf("%d audit rows, want only the job that started", n)
+	}
+	close(release)
+	if job, err := f.od.Jobs.Wait(testsupport.Context(t), first.ID); err != nil || job.State != jobs.JobDone {
+		t.Errorf("first job = %v, %v", job.State, err)
+	}
+}
+
+func TestOnDemandUnauditedStartScansNothing(t *testing.T) {
+	f := newODFix(t, "env-a")
+	f.od.Audit = &fakeAudit{err: errBoom}
+	f.addClassic("env-a", "agent-a", storeKey(1))
+	if _, err := f.start("env-a", ScanScope{All: true}, false); !errors.Is(err, errBoom) {
+		t.Fatalf("Start = %v, want the audit error", err)
+	}
+	jobList := f.jh.List(func(jobs.Job) bool { return true })
+	if len(jobList) != 1 {
+		t.Fatalf("%d jobs, want the one that was started and cancelled", len(jobList))
+	}
+	if job := f.wait(jobList[0].ID); job.State != jobs.JobCancelled {
+		t.Errorf("job = %s, want cancelled", job.State)
+	}
+	if n := len(f.hub.requests()); n != 0 {
+		t.Errorf("%d scans of an unaudited start, want none", n)
+	}
+	if n := len(f.svc.Live("env-a")); n != 0 {
+		t.Errorf("%d items queued by an unaudited start", n)
+	}
+}
+
+func TestOnDemandHintTwoKeys(t *testing.T) {
+	f := newODFix(t, "env-a")
+	kA, kB := storeKey(10), storeKey(11)
+	const inspectA = "sha256:00000000000000000000000000000000000000000000000000000000000000a1"
+	const inspectB = "sha256:00000000000000000000000000000000000000000000000000000000000000b2"
+	hA := f.addHint("env-a", "agent-a", inspectA, "same-layers", kA)
+	hB := f.addHint("env-a", "agent-b", inspectB, "same-layers", kB)
+	if hA.Hint != hB.Hint {
+		t.Fatal("the two holders must share a hint")
+	}
+	f.name("env-a", "agent-a", []string{"app:1"}, nil)
+	f.name("env-a", "agent-b", []string{"app:1-arm"}, nil)
+
+	job := f.finished("env-a", ScanScope{All: true}, false)
+	if len(job.Items) != 1 || job.State != jobs.JobDone {
+		t.Fatalf("job = %s with %d items, want one item done", job.State, len(job.Items))
+	}
+	it := job.Items[0]
+	if it.State != jobs.ItemDone || it.Result["keys"] != "2" || it.Result["high"] != "2" {
+		t.Errorf("item = %+v, want done with 2 keys and the summed counts", it)
+	}
+	if n := len(f.hub.requests()); n != 2 {
+		t.Errorf("%d requests, want one export for each inspect ID", n)
+	}
+	// Each key's own result reads back.
+	for _, k := range []Key{kA, kB} {
+		if res, ok, err := f.store.ReadResult(testsupport.Context(t), k, "env-a"); err != nil || !ok || res.Counts.High != 1 {
+			t.Errorf("result of %v = %+v, %v, %v", k, res.Counts, ok, err)
+		}
 	}
 }

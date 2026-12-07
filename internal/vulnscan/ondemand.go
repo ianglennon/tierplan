@@ -159,18 +159,28 @@ func holderMatcher(s ScanScope) (func(Holder) bool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: not an image ID or reference", ErrBadScope)
 	}
-	want := reference.TagNameOnly(named).String()
+	want := canonicalRef(named)
 	return func(h Holder) bool {
 		if !onPlatform(h) {
 			return false
 		}
 		for _, name := range h.Names {
-			if got, err := reference.ParseNormalizedNamed(name); err == nil && reference.TagNameOnly(got).String() == want {
+			if got, err := reference.ParseNormalizedNamed(name); err == nil && canonicalRef(got) == want {
 				return true
 			}
 		}
 		return false
 	}, nil
+}
+
+// canonicalRef is the form two references are compared in: the full name with its domain, and the digest alone
+// when there is one (the digest says which image it is, so a tag beside it is dropped), else the tag, which is
+// latest when there is none.
+func canonicalRef(n reference.Named) string {
+	if d, ok := n.(reference.Digested); ok {
+		return reference.TrimNamed(n).String() + "@" + d.Digest().String()
+	}
+	return reference.TagNameOnly(n).String()
 }
 
 // group is the holders in the scope that hold one content: a known key, or the hint of content whose key is not
