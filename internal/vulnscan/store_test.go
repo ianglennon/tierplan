@@ -425,3 +425,367 @@ func BenchmarkStoreSave50k(b *testing.B) {
 		}
 	}
 }
+
+func TestStoreAttempts(t *testing.T) {
+	s, clk := newTestStore(t)
+	ctx := testsupport.Context(t)
+
+	// A known key with a scanned result keeps its findings and status; only the backoff changes.
+	k := storeKey(20)
+	if err := s.Save(ctx, saveInput(k, ScopeShared, storeT0, testFinding("CVE-1"))); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Hour)
+	next := clk.Now().Add(24 * time.Hour)
+	err := s.RecordAttempt(ctx, Attempt{
+		Key: k, Scope: ScopeShared, EnvID: "env-z", Code: "timeout", At: clk.Now(), Next: next, Attempts: 2,
+		ScannerVersion: "0.61.0", Limits: "mem=1g",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok, err := s.ResultFor(ctx, k, ScopeShared)
+	if err != nil || !ok {
+		t.Fatalf("ResultFor: ok %v err %v", ok, err)
+	}
+	if r.Status != StatusScanned || r.Source.EnvID != "env-a" || r.Source.AgentID != "agent-a" {
+		t.Errorf("an attempt changed the scanned result's status or source: %+v", r)
+	}
+	if r.LastError != "timeout" || r.Attempts != 2 || !r.NextAttemptAt.Equal(next) || !r.LastAttemptAt.Equal(clk.Now()) ||
+		r.BackoffScannerVersion != "0.61.0" || r.BackoffLimits != "mem=1g" {
+		t.Errorf("backoff columns not recorded: %+v", r)
+	}
+	if fs, _ := s.Findings(ctx, r.ID); len(fs) != 1 {
+		t.Errorf("an attempt removed the findings: %+v", fs)
+	}
+
+	// A key with no row gets a failed header, or an unscannable one.
+	k2 := storeKey(21)
+	if err := s.RecordAttempt(ctx, Attempt{Key: k2, Scope: "env-a", EnvID: "env-a", Code: "resource_limit", At: clk.Now(), Attempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	k3 := storeKey(22)
+	if err := s.RecordAttempt(ctx, Attempt{Key: k3, Scope: "env-a", EnvID: "env-a", Code: "db_schema", At: clk.Now(), Unscannable: true}); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[Key]Status{k2: StatusFailed, k3: StatusUnscannable} {
+		r, ok, err := s.ResultFor(ctx, k, "env-a")
+		if err != nil || !ok || r.Status != want || r.Source.EnvID != "env-a" || !r.FirstSeenAt.Equal(clk.Now()) {
+			t.Errorf("header for %v = %+v ok %v err %v; want %s", k, r, ok, err, want)
+		}
+	}
+	// A failed header does not count as a result from its environment, and has no findings.
+	if n, err := s.CountFromEnv(ctx, "env-a"); err != nil || n != 1 {
+		t.Errorf("CountFromEnv = %d, %v; want the one scanned result", n, err)
+	}
+
+	// A later full scan clears the backoff of a failed header.
+	if err := s.Save(ctx, saveInput(k2, "env-a", clk.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := s.ResultFor(ctx, k2, "env-a"); r.Status != StatusScanned || r.LastError != "" || r.Attempts != 0 || !r.NextAttemptAt.IsZero() {
+		t.Errorf("a scan did not clear the backoff: %+v", r)
+	}
+
+	// A not-yet-keyed holder's failure is upserted and read back; a later one replaces it.
+	f := Failure{
+		Scope: ScopeShared, InspectID: "sha256:abc", Platform: "linux/amd64", EnvID: "env-a", Code: "too_large",
+		At: clk.Now(), Next: next, Attempts: 1, ScannerVersion: "0.60.0", Limits: "mem=1g",
+	}
+	if err := s.RecordFailure(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.FailureFor(ctx, f.Scope, f.InspectID, f.Platform)
+	f.LastSeenAt = clk.Now()
+	if err != nil || !ok || got != f {
+		t.Fatalf("FailureFor = %+v ok %v err %v; want %+v", got, ok, err, f)
+	}
+	f.Attempts, f.Code = 2, "timeout"
+	if err := s.RecordFailure(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := s.FailureFor(ctx, f.Scope, f.InspectID, f.Platform); got.Attempts != 2 || got.Code != "timeout" {
+		t.Errorf("a second failure did not replace the first: %+v", got)
+	}
+	// Scopes are separate: the same inspect ID in another scope has no row.
+	if _, ok, _ := s.FailureFor(ctx, "env-b", f.InspectID, f.Platform); ok {
+		t.Error("a failure in the shared scope was read from env-b's")
+	}
+}
+
+func TestStoreReadFallsThroughAFailedHeader(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(3)
+	if err := s.RecordAttempt(ctx, Attempt{Key: k, Scope: "env-a", EnvID: "env-a", Code: "timeout", At: storeT0, Attempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	r, ok, err := s.ReadResult(ctx, k, "env-a")
+	if err != nil || !ok || r.Status != StatusFailed {
+		t.Fatalf("with only a failed header: %+v ok %v err %v", r, ok, err)
+	}
+	if err := s.Save(ctx, saveInput(k, ScopeShared, storeT0)); err != nil {
+		t.Fatal(err)
+	}
+	r, _, _ = s.ReadResult(ctx, k, "env-a")
+	if r.Scope != ScopeShared || r.Status != StatusScanned {
+		t.Errorf("a failed own-scope header hid the shared result: %+v", r)
+	}
+}
+
+func TestStoreRevoked(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	a1, a2 := storeKey(30), storeKey(31)
+	other := storeKey(32)
+	for _, in := range []SaveInput{
+		saveInput(a1, ScopeShared, storeT0),
+		saveInput(a2, "env-a", storeT0),
+		saveInput(other, ScopeShared, storeT0),
+	} {
+		if in.Key == other {
+			in.Source.AgentID = "agent-b"
+		}
+		if err := s.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A failed header has no source agent and is never matched, even by an empty agent ID.
+	if err := s.RecordAttempt(ctx, Attempt{Key: storeKey(33), Scope: ScopeShared, Code: "timeout", At: storeT0}); err != nil {
+		t.Fatal(err)
+	}
+
+	refs, err := s.MarkSourceRevoked(ctx, []string{"agent-a", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[ResultRef]bool{{Key: a1, Scope: ScopeShared}: true, {Key: a2, Scope: "env-a"}: true}
+	if len(refs) != len(want) {
+		t.Fatalf("refs = %+v, want %v", refs, want)
+	}
+	for _, r := range refs {
+		if !want[r] {
+			t.Errorf("unexpected ref %+v", r)
+		}
+	}
+	revoked := func(k Key, scope Scope) bool {
+		r, ok, err := s.ResultFor(ctx, k, scope)
+		if err != nil || !ok {
+			t.Fatalf("ResultFor(%v): ok %v err %v", k, ok, err)
+		}
+		return r.SourceRevoked
+	}
+	if !revoked(a1, ScopeShared) || !revoked(a2, "env-a") {
+		t.Error("agent-a's results are not marked")
+	}
+	if revoked(other, ScopeShared) || revoked(storeKey(33), ScopeShared) {
+		t.Error("a result of another agent, or a failed header, was marked")
+	}
+	// The mark stays readable, and the next full scan clears it.
+	if _, ok, _ := s.ReadResult(ctx, a1, ""); !ok {
+		t.Error("a revoked result is not readable")
+	}
+	if err := s.Save(ctx, saveInput(a1, ScopeShared, storeT0.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if revoked(a1, ScopeShared) {
+		t.Error("a new scan left the revoked mark")
+	}
+	if refs, err := s.MarkSourceRevoked(ctx, nil); err != nil || refs != nil {
+		t.Errorf("no agents: refs %v err %v", refs, err)
+	}
+}
+
+func TestStoreDueRematch(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	build := storeT0                      // the mirror's build
+	oldBuild := build.Add(-6 * time.Hour) // what the stored results were matched against
+	cut := storeT0.Add(-24 * time.Hour)   // re-matched since this instant is too recent
+
+	put := func(n int, env string, built time.Time, via Via, scannedAt time.Time) Key {
+		t.Helper()
+		k := storeKey(n)
+		in := saveInput(k, ScopeShared, scannedAt)
+		in.Source.EnvID = env
+		in.DBBuiltAt = built
+		in.Via = via
+		if err := s.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	// Inserted out of order on purpose: the answer is ordered by source environment, then digest.
+	c := put(3, "env-b", oldBuild, ViaScan, storeT0.Add(-30*time.Hour))
+	a2 := put(2, "env-a", oldBuild, ViaScan, storeT0.Add(-30*time.Hour))
+	b1 := put(1, "env-b", oldBuild, ViaRematch, storeT0.Add(-48*time.Hour)) // re-matched 48 h ago: due again
+	a1 := put(4, "env-a", oldBuild, ViaRematch, storeT0.Add(-1*time.Hour))  // re-matched 1 h ago: not due
+	put(5, "env-a", build, ViaScan, storeT0)                                // built on the current DB: not due
+	if err := s.RecordAttempt(ctx, Attempt{Key: storeKey(6), Scope: ScopeShared, EnvID: "env-a", Code: "timeout", At: storeT0}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.DueRematch(ctx, build, cut, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []Key
+	for _, r := range got {
+		keys = append(keys, r.Key)
+	}
+	want := []Key{a2, b1, c} // env-a (a2), then env-b by digest (b1 < c)
+	if len(keys) != len(want) {
+		t.Fatalf("due = %v, want %v (a1 %v is too recent)", keys, want, a1)
+	}
+	for i := range want {
+		if keys[i] != want[i] {
+			t.Errorf("due[%d] = %v, want %v", i, keys[i], want[i])
+		}
+	}
+	if got, _ := s.DueRematch(ctx, build, cut, 2); len(got) != 2 {
+		t.Errorf("limit 2 returned %d", len(got))
+	}
+}
+
+func TestStoreStaleDB(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	k := storeKey(40)
+	if err := s.Save(ctx, saveInput(k, ScopeShared, storeT0)); err != nil {
+		t.Fatal(err)
+	}
+	ref := ResultRef{Key: k, Scope: ScopeShared}
+	if err := s.SetStaleDB(ctx, ref, true); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := s.ResultFor(ctx, k, ScopeShared); !r.StaleDB {
+		t.Error("stale_db not set")
+	}
+	if err := s.SetStaleDB(ctx, ref, false); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := s.ResultFor(ctx, k, ScopeShared); r.StaleDB {
+		t.Error("stale_db not cleared")
+	}
+	// A result written by a scan clears the mark.
+	if err := s.SetStaleDB(ctx, ref, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(ctx, saveInput(k, ScopeShared, storeT0.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := s.ResultFor(ctx, k, ScopeShared); r.StaleDB {
+		t.Error("a new result kept the stale_db mark")
+	}
+}
+
+func TestStoreGC(t *testing.T) {
+	s, clk := newTestStore(t)
+	ctx := testsupport.Context(t)
+	old, kept, touched := storeKey(50), storeKey(51), storeKey(52)
+
+	// Three results seen at T0 with findings and inventories; an alias and a failure each for old and kept.
+	for i, k := range []Key{old, kept, touched} {
+		in := saveInput(k, ScopeShared, storeT0, testFinding("CVE-1"), testFinding("CVE-2"))
+		in.Inventory = []byte("inv")
+		in.Aliases = []Alias{{Scope: ScopeShared, InspectID: fmt.Sprintf("inspect-%d", i), Platform: k.Platform}}
+		if err := s.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail := func(id string) {
+		t.Helper()
+		if err := s.RecordFailure(ctx, Failure{Scope: ScopeShared, InspectID: id, Platform: "linux/amd64", Code: "timeout", At: clk.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail("failing-old")
+
+	clk.Advance(20 * 24 * time.Hour)
+	// A pass 20 days on sees `kept` and `touched` (and one alias and the failure of a second holder).
+	fail("failing-kept")
+	if err := s.TouchSeen(ctx,
+		[]ResultRef{{Key: kept, Scope: ScopeShared}, {Key: touched, Scope: ScopeShared}},
+		[]AliasRef{{Scope: ScopeShared, InspectID: "inspect-1", Platform: "linux/amd64"}, {Scope: ScopeShared, InspectID: "inspect-2", Platform: "linux/amd64"}},
+		nil, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// A known-key failed header that nobody holds ages out the same way as a result.
+	if err := s.RecordAttempt(ctx, Attempt{Key: storeKey(53), Scope: "env-a", Code: "timeout", At: storeT0, Attempts: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// Re-stamp it as seen at T0 (the attempt above stamped the store's clock, which is now 20 days on).
+	if _, err := s.St.Write.ExecContext(ctx, `UPDATE vuln_results SET last_seen_at = ? WHERE scope = 'env-a'`, nanos(storeT0)); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.Advance(15 * 24 * time.Hour) // 35 days after T0, 15 after the pass
+	counts, err := s.GC(ctx, clk.Now().Add(-30*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := GCCounts{Results: 2, Findings: 2, Inventories: 1, Aliases: 1, Failures: 1}
+	if counts != want {
+		t.Errorf("GC counts = %+v, want %+v", counts, want)
+	}
+	if _, ok, _ := s.ResultFor(ctx, old, ScopeShared); ok {
+		t.Error("the unseen result is still there")
+	}
+	if _, ok, _ := s.ResultFor(ctx, storeKey(53), "env-a"); ok {
+		t.Error("the unseen failed header is still there")
+	}
+	for _, k := range []Key{kept, touched} {
+		r, ok, _ := s.ResultFor(ctx, k, ScopeShared)
+		if !ok {
+			t.Fatalf("the seen result %v was deleted", k)
+		}
+		if fs, _ := s.Findings(ctx, r.ID); len(fs) != 2 {
+			t.Errorf("a kept result lost findings: %+v", fs)
+		}
+		if _, _, ok, _ := s.Inventory(ctx, r.ID); !ok {
+			t.Error("a kept result lost its inventory")
+		}
+	}
+	// Cascade: no orphan findings or inventories are left behind.
+	var orphans int
+	if err := s.St.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM vuln_findings WHERE result_id NOT IN (SELECT id FROM vuln_results))
+		+ (SELECT COUNT(*) FROM vuln_inventories WHERE result_id NOT IN (SELECT id FROM vuln_results))`).Scan(&orphans); err != nil || orphans != 0 {
+		t.Errorf("orphans = %d, err %v", orphans, err)
+	}
+	if _, ok, _ := s.ResolveAlias(ctx, "", "inspect-0", "linux/amd64"); ok {
+		t.Error("the unseen alias is still there")
+	}
+	if _, ok, _ := s.ResolveAlias(ctx, "", "inspect-1", "linux/amd64"); !ok {
+		t.Error("a seen alias was deleted")
+	}
+	if _, ok, _ := s.FailureFor(ctx, ScopeShared, "failing-old", "linux/amd64"); ok {
+		t.Error("the unseen failure is still there")
+	}
+	if _, ok, _ := s.FailureFor(ctx, ScopeShared, "failing-kept", "linux/amd64"); !ok {
+		t.Error("a seen failure was deleted")
+	}
+	// GC is idempotent.
+	if counts, err := s.GC(ctx, clk.Now().Add(-30*24*time.Hour)); err != nil || counts != (GCCounts{}) {
+		t.Errorf("a second GC = %+v, %v", counts, err)
+	}
+}
+
+func TestStoreCountFromEnv(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := testsupport.Context(t)
+	for i, env := range []string{"env-a", "env-a", "env-b"} {
+		in := saveInput(storeKey(60+i), ScopeShared, storeT0)
+		in.Source.EnvID = env
+		if i == 1 {
+			in.Scope = "env-a" // a non-sharing environment's own result counts too
+		}
+		if err := s.Save(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for env, want := range map[string]int{"env-a": 2, "env-b": 1, "env-c": 0} {
+		if n, err := s.CountFromEnv(ctx, env); err != nil || n != want {
+			t.Errorf("CountFromEnv(%s) = %d, %v; want %d", env, n, err, want)
+		}
+	}
+}

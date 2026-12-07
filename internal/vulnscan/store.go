@@ -500,3 +500,249 @@ func (s *Store) Save(ctx context.Context, in SaveInput) error {
 	}
 	return nil
 }
+
+// Attempt is an attempt on a known key that produced no result (D-15).
+type Attempt struct {
+	Key   Key
+	Scope Scope
+	// EnvID is the environment of the holder that tried; a key with no header yet records it as the source.
+	EnvID string
+	// Code is the failure code the attempt ended with.
+	Code string
+	At   time.Time
+	// Next is the earliest time the next attempt is allowed; the zero time means at the next pass.
+	Next     time.Time
+	Attempts int
+	// ScannerVersion and Limits are what the backoff is recorded under: a change of either resets it.
+	ScannerVersion string
+	Limits         string
+	// Unscannable makes a new header unscannable (it is not tried again until something changes) instead
+	// of failed.
+	Unscannable bool
+}
+
+// RecordAttempt records an attempt on a known key that produced no result (D-15). A key with no header gets
+// a failed (or unscannable) one; a key with a scanned result keeps its findings, source and status and only
+// the backoff columns change.
+func (s *Store) RecordAttempt(ctx context.Context, a Attempt) error {
+	if err := a.Key.Valid(); err != nil {
+		return err
+	}
+	if a.Scope == "" {
+		return fmt.Errorf("%w: an attempt needs a scope", ErrBadSave)
+	}
+	status := StatusFailed
+	if a.Unscannable {
+		status = StatusUnscannable
+	}
+	seen := nanos(s.now())
+	err := s.St.Q.RecordVulnResultAttempt(ctx, sqlc.RecordVulnResultAttemptParams{
+		Digest: a.Key.Digest, Platform: a.Key.Platform, Scope: string(a.Scope), Status: string(status),
+		SourceEnvID: a.EnvID, LastAttemptAt: nanos(a.At), LastError: a.Code, Attempts: int64(a.Attempts),
+		NextAttemptAt: nanos(a.Next), BackoffScannerVersion: a.ScannerVersion, BackoffLimits: a.Limits,
+		FirstSeenAt: seen, LastSeenAt: seen,
+	})
+	if err != nil {
+		return fmt.Errorf("vulnscan: record attempt: %w", err)
+	}
+	return nil
+}
+
+// Failure is the D-15 backoff of a holder whose content key is not known yet. It is keyed by what the
+// holder's own engine names the image, in a scope: the content key does not exist before the first export,
+// and the pre-send grouping value is never stored as one (D-04).
+type Failure struct {
+	Scope     Scope
+	InspectID string
+	Platform  string
+	EnvID     string
+	Code      string
+	At        time.Time
+	Next      time.Time
+	Attempts  int
+	// ScannerVersion and Limits are what the backoff is recorded under.
+	ScannerVersion string
+	Limits         string
+	// LastSeenAt is set when read; a write stamps the store's clock.
+	LastSeenAt time.Time
+}
+
+// RecordFailure upserts the backoff of a not-yet-keyed holder.
+func (s *Store) RecordFailure(ctx context.Context, f Failure) error {
+	if f.Scope == "" || f.InspectID == "" || f.Platform == "" {
+		return fmt.Errorf("%w: a failure needs a scope, an inspect ID and a platform", ErrBadSave)
+	}
+	err := s.St.Q.UpsertVulnFailure(ctx, sqlc.UpsertVulnFailureParams{
+		Scope: string(f.Scope), InspectID: f.InspectID, Platform: f.Platform, EnvID: f.EnvID,
+		LastAttemptAt: nanos(f.At), LastError: f.Code, Attempts: int64(f.Attempts), NextAttemptAt: nanos(f.Next),
+		ScannerVersion: f.ScannerVersion, Limits: f.Limits, LastSeenAt: nanos(s.now()),
+	})
+	if err != nil {
+		return fmt.Errorf("vulnscan: record failure: %w", err)
+	}
+	return nil
+}
+
+// FailureFor reads the backoff of a not-yet-keyed holder, in exactly this scope; ok is false when there is none.
+func (s *Store) FailureFor(ctx context.Context, scope Scope, inspectID, platform string) (Failure, bool, error) {
+	r, err := s.St.RQ.GetVulnFailure(ctx, sqlc.GetVulnFailureParams{Scope: string(scope), InspectID: inspectID, Platform: platform})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Failure{}, false, nil
+	}
+	if err != nil {
+		return Failure{}, false, fmt.Errorf("vulnscan: read failure: %w", err)
+	}
+	return Failure{
+		Scope: Scope(r.Scope), InspectID: r.InspectID, Platform: r.Platform, EnvID: r.EnvID, Code: r.LastError,
+		At: instant(r.LastAttemptAt), Next: instant(r.NextAttemptAt), Attempts: int(r.Attempts),
+		ScannerVersion: r.ScannerVersion, Limits: r.Limits, LastSeenAt: instant(r.LastSeenAt),
+	}, true, nil
+}
+
+// MarkSourceRevoked marks every result the given agents produced as source_revoked (D-03), in one
+// transaction, and returns their (key, scope) refs so the caller can queue those keys for a full scan on
+// another holder. The results stay readable until replaced.
+func (s *Store) MarkSourceRevoked(ctx context.Context, agentIDs []string) ([]ResultRef, error) {
+	if len(agentIDs) == 0 {
+		return nil, nil
+	}
+	tx, err := s.St.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("vulnscan: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	q := s.St.Q.WithTx(tx)
+	var refs []ResultRef
+	for _, id := range agentIDs {
+		rows, err := q.MarkVulnResultsSourceRevoked(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("vulnscan: mark revoked: %w", err)
+		}
+		for _, r := range rows {
+			refs = append(refs, ResultRef{Key: Key{Digest: r.Digest, Platform: r.Platform}, Scope: Scope(r.Scope)})
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("vulnscan: commit: %w", err)
+	}
+	return refs, nil
+}
+
+// TouchSeen stamps last_seen_at on the named results, aliases and backoff rows in one transaction: a pass of
+// an environment that holds the content saw it, which keeps it from the 30-day GC (D-25). A name with no row
+// is skipped.
+func (s *Store) TouchSeen(ctx context.Context, results []ResultRef, aliases []AliasRef, failures []FailureRef, at time.Time) error {
+	if len(results)+len(aliases)+len(failures) == 0 {
+		return nil
+	}
+	tx, err := s.St.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("vulnscan: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	q := s.St.Q.WithTx(tx)
+	seen := nanos(at)
+	for _, r := range results {
+		if err := q.TouchVulnResultSeen(ctx, sqlc.TouchVulnResultSeenParams{LastSeenAt: seen, Digest: r.Key.Digest, Platform: r.Key.Platform, Scope: string(r.Scope)}); err != nil {
+			return fmt.Errorf("vulnscan: touch result: %w", err)
+		}
+	}
+	for _, a := range aliases {
+		if err := q.TouchVulnAliasSeen(ctx, sqlc.TouchVulnAliasSeenParams{LastSeenAt: seen, Scope: string(a.Scope), InspectID: a.InspectID, Platform: a.Platform}); err != nil {
+			return fmt.Errorf("vulnscan: touch alias: %w", err)
+		}
+	}
+	for _, f := range failures {
+		if err := q.TouchVulnFailureSeen(ctx, sqlc.TouchVulnFailureSeenParams{LastSeenAt: seen, Scope: string(f.Scope), InspectID: f.InspectID, Platform: f.Platform}); err != nil {
+			return fmt.Errorf("vulnscan: touch failure: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("vulnscan: commit: %w", err)
+	}
+	return nil
+}
+
+// DueRematch returns up to limit scanned results matched against a DB built before builtBefore and not
+// re-matched since rematchedBefore (D-10: pass the mirror's build and now minus 24 hours), ordered by source
+// environment then digest so the rematch scheduler can spread them by environment.
+func (s *Store) DueRematch(ctx context.Context, builtBefore, rematchedBefore time.Time, limit int) ([]Result, error) {
+	rows, err := s.St.RQ.ListVulnResultsDueRematch(ctx, sqlc.ListVulnResultsDueRematchParams{
+		DbBuiltAt: nanos(builtBefore), LastRematchAt: nanos(rematchedBefore), Limit: int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("vulnscan: list due re-matches: %w", err)
+	}
+	out := make([]Result, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, resultOf(r))
+	}
+	return out, nil
+}
+
+// SetStaleDB marks or unmarks a result as waiting for a holder with a current DB (D-10a).
+func (s *Store) SetStaleDB(ctx context.Context, ref ResultRef, stale bool) error {
+	err := s.St.Q.SetVulnResultStaleDB(ctx, sqlc.SetVulnResultStaleDBParams{
+		StaleDb: b2i(stale), Digest: ref.Key.Digest, Platform: ref.Key.Platform, Scope: string(ref.Scope),
+	})
+	if err != nil {
+		return fmt.Errorf("vulnscan: set stale DB: %w", err)
+	}
+	return nil
+}
+
+// CountFromEnv counts the scanned results whose source is the environment, in any scope.
+func (s *Store) CountFromEnv(ctx context.Context, envID string) (int, error) {
+	n, err := s.St.RQ.CountVulnResultsFromEnv(ctx, envID)
+	if err != nil {
+		return 0, fmt.Errorf("vulnscan: count results: %w", err)
+	}
+	return int(n), nil
+}
+
+// GCCounts is what one GC removed.
+type GCCounts struct {
+	Results     int
+	Findings    int
+	Inventories int
+	Aliases     int
+	Failures    int
+}
+
+// GC deletes, in one transaction, every result, alias and backoff row whose last_seen_at is before the cut
+// (D-25: 30 days without a holder), with the findings and inventory of each deleted result, and returns the
+// counts. Failed and unscannable headers age out the same way.
+func (s *Store) GC(ctx context.Context, before time.Time) (GCCounts, error) {
+	tx, err := s.St.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return GCCounts{}, fmt.Errorf("vulnscan: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	q := s.St.Q.WithTx(tx)
+	cut := nanos(before)
+	// The findings and inventories go with their result (ON DELETE CASCADE), so they are counted first.
+	findings, err := q.CountVulnFindingsUnseenBefore(ctx, cut)
+	if err != nil {
+		return GCCounts{}, fmt.Errorf("vulnscan: gc: %w", err)
+	}
+	inventories, err := q.CountVulnInventoriesUnseenBefore(ctx, cut)
+	if err != nil {
+		return GCCounts{}, fmt.Errorf("vulnscan: gc: %w", err)
+	}
+	results, err := q.DeleteVulnResultsUnseenBefore(ctx, cut)
+	if err != nil {
+		return GCCounts{}, fmt.Errorf("vulnscan: gc: %w", err)
+	}
+	aliases, err := q.DeleteVulnAliasesUnseenBefore(ctx, cut)
+	if err != nil {
+		return GCCounts{}, fmt.Errorf("vulnscan: gc: %w", err)
+	}
+	failures, err := q.DeleteVulnFailuresUnseenBefore(ctx, cut)
+	if err != nil {
+		return GCCounts{}, fmt.Errorf("vulnscan: gc: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return GCCounts{}, fmt.Errorf("vulnscan: commit: %w", err)
+	}
+	return GCCounts{Results: int(results), Findings: int(findings), Inventories: int(inventories), Aliases: int(aliases), Failures: int(failures)}, nil
+}
