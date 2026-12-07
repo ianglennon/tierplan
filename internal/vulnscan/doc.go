@@ -12,6 +12,10 @@
 // ID an engine gives an image. Queued and scanning exist only in memory, so a restart
 // cannot leave a stored row stuck in either state.
 //
-// This file set is built up by plan: identity types (key.go) and the queue
-// (queue.go) first; the planner, ingest, store and schedules follow.
+// Where things are: key.go (the content key and hint), queue.go (the in-memory queue and its caps), planner.go
+// (late-bound holder choice), holders.go (live holders), service.go (the dispatcher that runs an item through the
+// hub), ingest.go (the trust boundary of a report) and store.go (results, findings, inventories, aliases and
+// backoff), backoff.go, policy.go and source.go (the scan policy and its cache), periodic.go (scheduled passes),
+// ondemand.go (on-demand scans), rematch.go (re-evaluation after a DB promotion), revoke.go (revoked agents), gc.go
+// (retention), inflight.go (images under export, for the janitor) and view.go (the read model).
 package vulnscan
