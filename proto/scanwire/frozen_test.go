@@ -256,6 +256,29 @@ func fixedInventoryEnd() ScanInventoryEnd {
 	return ScanInventoryEnd{T: TypeScanInventoryEnd, JobID: "job-1", Size: 1200, SHA256: strings.Repeat("ab", 32)}
 }
 
+// inventoryFrames returns the chunk frames and the end frame for n fixed bytes
+// cut into pieces of the given sizes, which must add up to n. Seq starts at 0.
+func inventoryFrames(n int, sizes ...int) []any {
+	data := fixedInventoryBytes(n)
+	var out []any
+	off := 0
+	for seq, size := range sizes {
+		out = append(out, ScanInventoryChunk{
+			T: TypeScanInventoryChunk, JobID: "job-1", Seq: seq, Data: data[off : off+size],
+		})
+		off += size
+	}
+	if off != n {
+		panic("inventoryFrames: the pieces do not add up to the whole")
+	}
+	return append(out, ScanInventoryEnd{T: TypeScanInventoryEnd, JobID: "job-1", Size: int64(n), SHA256: fixedSHA256(data)})
+}
+
+// rematchInventorySizes cut the rematch request's inventory: the first chunk is
+// exactly MaxInventoryChunkToAgent raw bytes, the cap, so the transcript freezes
+// that a chunk at the cap still reads back under MaxRequestFrameBytes.
+var rematchInventorySizes = []int{MaxInventoryChunkToAgent, 100, 21}
+
 func fixedInventoryHeader() InventoryHeader {
 	return InventoryHeader{V: InventoryHeaderVersion, Size: 1200, SHA256: strings.Repeat("ab", 32)}
 }
@@ -344,6 +367,32 @@ func transcriptCases() []struct {
 			[]any{fixedOff(), fixedOffResult()},
 			[]string{TypeScanOff, TypeScanOffResult},
 		},
+		{
+			// The agent's answer to an ordinary scan that carries an inventory: the
+			// result announces its size, then the chunks and the end follow.
+			"success_inventory",
+			append([]any{fixedAccepted(), fixedProgress(StateScanning), fixedResultReportInventory()}, inventoryFrames(1200, 800, 400)...),
+			[]string{
+				TypeScanAccepted, TypeScanProgress, TypeScanResult,
+				TypeScanInventoryChunk, TypeScanInventoryChunk, TypeScanInventoryEnd,
+			},
+		},
+		{
+			// Server to agent: the request, the chunks by ascending Seq, the end.
+			"rematch_request",
+			append([]any{fixedRequestRematch()}, inventoryFrames(MaxInventoryChunkToAgent+121, rematchInventorySizes...)...),
+			[]string{
+				TypeScanRequest,
+				TypeScanInventoryChunk, TypeScanInventoryChunk, TypeScanInventoryChunk,
+				TypeScanInventoryEnd,
+			},
+		},
+		{
+			// A rematch has no export and no inventory back: accepted, scanning, result.
+			"rematch_success",
+			[]any{fixedAccepted(), fixedProgress(StateScanning), fixedResultReport()},
+			[]string{TypeScanAccepted, TypeScanProgress, TypeScanResult},
+		},
 	}
 	for _, code := range codeList {
 		if loneResult[code] {
@@ -352,6 +401,21 @@ func transcriptCases() []struct {
 		}
 		out = append(out, tc{
 			"err_" + code,
+			[]any{fixedAccepted(), resultForCode(code)},
+			[]string{TypeScanAccepted, TypeScanResult},
+		})
+	}
+	// A rematch has no export, so image_gone and too_large cannot answer one.
+	for _, code := range codeList {
+		if code == ErrImageGone || code == ErrTooLarge {
+			continue
+		}
+		if loneResult[code] {
+			out = append(out, tc{"rematch_err_" + code, []any{resultForCode(code)}, []string{TypeScanResult}})
+			continue
+		}
+		out = append(out, tc{
+			"rematch_err_" + code,
 			[]any{fixedAccepted(), resultForCode(code)},
 			[]string{TypeScanAccepted, TypeScanResult},
 		})
@@ -416,6 +480,99 @@ func TestFrozenScanTranscriptsReadBack(t *testing.T) {
 	}
 }
 
+// TestFrozenRematchRequestReadsBackUnderTheRequestCap reads the rematch request
+// transcript the way the agent does, with MaxRequestFrameBytes, and checks the
+// server-to-agent order and the chunk cap (D-08a).
+func TestFrozenRematchRequestReadsBackUnderTheRequestCap(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "transcript_rematch_request.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bytes.NewReader(b)
+	first, err := ReadFrame(r, MaxRequestFrameBytes)
+	if err != nil {
+		t.Fatalf("read the request frame: %v", err)
+	}
+	var req ScanRequest
+	if err := json.Unmarshal(first, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.T != TypeScanRequest || req.Mode != ModeRematch || req.Image != "" || req.ConfigDigest == "" || req.InventorySize <= 0 {
+		t.Fatalf("the first frame is not a rematch request: %+v", req)
+	}
+	var inventory []byte
+	var end *ScanInventoryEnd
+	for seq := 0; ; seq++ {
+		body, err := ReadFrame(r, MaxRequestFrameBytes)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read frame %d under MaxRequestFrameBytes: %v", seq+1, err)
+		}
+		if end != nil {
+			t.Fatal("a frame follows the end frame")
+		}
+		typ, err := Peek(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch typ {
+		case TypeScanInventoryChunk:
+			var c ScanInventoryChunk
+			if err := json.Unmarshal(body, &c); err != nil {
+				t.Fatal(err)
+			}
+			if c.Seq != seq {
+				t.Fatalf("chunk Seq %d, want %d: the chunks run by ascending Seq from 0", c.Seq, seq)
+			}
+			if len(c.Data) > MaxInventoryChunkToAgent {
+				t.Fatalf("chunk %d carries %d raw bytes, the cap toward the agent is %d", seq, len(c.Data), MaxInventoryChunkToAgent)
+			}
+			inventory = append(inventory, c.Data...)
+		case TypeScanInventoryEnd:
+			end = new(ScanInventoryEnd)
+			if err := json.Unmarshal(body, end); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatalf("frame %d is %q, want a chunk or the end", seq+1, typ)
+		}
+	}
+	if end == nil {
+		t.Fatal("the transcript has no end frame")
+	}
+	if int64(len(inventory)) != req.InventorySize || end.Size != req.InventorySize {
+		t.Fatalf("inventory %d bytes, end size %d, request size %d: all three must agree", len(inventory), end.Size, req.InventorySize)
+	}
+	if got := fixedSHA256(inventory); got != end.SHA256 {
+		t.Fatalf("end sha256 %s, the chunks hash to %s", end.SHA256, got)
+	}
+}
+
+// TestFrozenRematchErrTranscriptsAreExactlyTheRematchCodes ties the rematch_err
+// files to ValidCode: one per accepted code except image_gone and too_large.
+func TestFrozenRematchErrTranscriptsAreExactlyTheRematchCodes(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("testdata", "transcript_rematch_err_*.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onDisk, want []string
+	for _, f := range files {
+		onDisk = append(onDisk, strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "transcript_rematch_err_"), ".bin"))
+	}
+	for _, c := range codeList {
+		if ValidCode(c) && c != ErrImageGone && c != ErrTooLarge {
+			want = append(want, c)
+		}
+	}
+	sort.Strings(onDisk)
+	sort.Strings(want)
+	if !reflect.DeepEqual(onDisk, want) {
+		t.Fatalf("rematch_err files %v, want %v", onDisk, want)
+	}
+}
+
 func TestFrozenScanFramesIgnoreUnknownFields(t *testing.T) {
 	for _, c := range goldenCases() {
 		t.Run(c.name, func(t *testing.T) {
@@ -439,6 +596,10 @@ func TestFrozenScanNamesDoNotChange(t *testing.T) {
 		{TypeScanResult, "scan_result"},
 		{TypeScanOff, "scan_off"},
 		{TypeScanOffResult, "scan_off_result"},
+		{TypeScanInventoryChunk, "scan_inventory_chunk"},
+		{TypeScanInventoryEnd, "scan_inventory_end"},
+		{ModeRematch, "rematch"},
+		{InventoryPrefix, "tierplan-scanner-inventory: "},
 		{StateQueued, "queued"},
 		{StateExporting, "exporting"},
 		{StateScanning, "scanning"},
@@ -474,11 +635,15 @@ func TestFrozenScanNamesDoNotChange(t *testing.T) {
 		}
 	}
 	for name, c := range map[string][2]int{
-		"MaxRequestFrameBytes": {MaxRequestFrameBytes, 64 << 10},
-		"MaxResultFrameBytes":  {MaxResultFrameBytes, 32 << 20},
-		"MaxFindings":          {MaxFindings, 50000},
-		"ProtoVersion":         {ProtoVersion, 1},
-		"ReportVersion":        {ReportVersion, 1},
+		"MaxRequestFrameBytes":       {MaxRequestFrameBytes, 64 << 10},
+		"MaxResultFrameBytes":        {MaxResultFrameBytes, 32 << 20},
+		"MaxFindings":                {MaxFindings, 50000},
+		"ProtoVersion":               {ProtoVersion, 1},
+		"ReportVersion":              {ReportVersion, 1},
+		"MaxInventoryBytes":          {MaxInventoryBytes, 8 << 20},
+		"MaxInventoryChunkToAgent":   {MaxInventoryChunkToAgent, 32 << 10},
+		"MaxInventoryChunkFromAgent": {MaxInventoryChunkFromAgent, 1 << 20},
+		"InventoryHeaderVersion":     {InventoryHeaderVersion, 1},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s changed: %d, want %d", name, c[0], c[1])
