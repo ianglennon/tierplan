@@ -429,15 +429,15 @@ func TestImageIdentity(t *testing.T) {
 	}
 }
 
-// An engine that names an ARM image arm with variant v7 gives linux/arm/v7, not linux/arm/v7/v7:
-// OCIArch already carries the variant of an arm name.
-func TestImageIdentityPlatformDoesNotRepeatTheVariant(t *testing.T) {
+// The platform is the image config's own, as the export names it: an arm image with variant v7
+// is linux/arm/v7, and one with no variant is linux/arm, not an invented arm/v7 (WR-05).
+func TestImageIdentityPlatformIsTheConfigsOwn(t *testing.T) {
 	fake := dockertest.NewFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{
 		{ID: imgA, OS: "linux", Architecture: "arm", Variant: "v7"},
-		{ID: imgB, OS: "linux", Architecture: "x86_64"},
+		{ID: imgB, OS: "linux", Architecture: "arm"},
 	}})
 	c := newClient(t, fake)
-	for id, want := range map[string]string{imgA: "linux/arm/v7", imgB: "linux/amd64"} {
+	for id, want := range map[string]string{imgA: "linux/arm/v7", imgB: "linux/arm"} {
 		got, err := c.ImageIdentity(context.Background(), id)
 		if err != nil {
 			t.Fatalf("ImageIdentity(%s): %v", id, err)
