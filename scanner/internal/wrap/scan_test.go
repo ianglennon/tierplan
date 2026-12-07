@@ -358,6 +358,90 @@ func TestScanTwoStep(t *testing.T) {
 	}
 }
 
+// withMaxInventory lowers the inventory cap for the test.
+func withMaxInventory(t *testing.T, n int64) {
+	t.Helper()
+	old := maxInventory
+	maxInventory = n
+	t.Cleanup(func() { maxInventory = old })
+}
+
+func TestScanInventoryAtCap(t *testing.T) {
+	want, ok := scantest.ReportFor(scantest.FixtureIdentity())
+	if !ok {
+		t.Fatal("no canned report for the fixture")
+	}
+	run := func(t *testing.T) result {
+		t.Helper()
+		te := newTestEnv(t)
+		placeDB(t, te)
+		r := scan(t, te, defaultOptions(), scantest.FixtureTar())
+		if r.code != 0 || r.trailer.Error != "" {
+			t.Fatalf("exit %d, trailer %+v, stderr:\n%s", r.code, r.trailer, r.stderr)
+		}
+		return r
+	}
+
+	// What the inventory gzips to, under the real cap.
+	h, _, _ := splitStdout(t, run(t).stdout)
+	if h == nil {
+		t.Fatal("a small inventory got no header under the real cap")
+	}
+	size := h.Size
+
+	// Exactly at the cap it is sent, with its report after it.
+	withMaxInventory(t, size)
+	at := run(t)
+	hAt, gz, report := splitStdout(t, at.stdout)
+	if hAt == nil || hAt.Size != size || int64(len(gz)) != size || !bytes.Equal(report, want) {
+		t.Fatalf("at the cap: header %+v, %d inventory bytes, report ok %v; want a header of %d and the report", hAt, len(gz), bytes.Equal(report, want), size)
+	}
+
+	// One byte over, neither the header nor the bytes: the report alone.
+	withMaxInventory(t, size-1)
+	over := run(t)
+	if hOver, _, _ := splitStdout(t, over.stdout); hOver != nil || !bytes.Equal(over.stdout, want) {
+		t.Fatalf("over the cap: stdout has a header (%v) or is not the report alone (%d bytes, want %d)", hOver, len(over.stdout), len(want))
+	}
+	if !strings.Contains(over.stderr, "is not sent") {
+		t.Fatalf("the dropped inventory was not mentioned on stderr:\n%s", over.stderr)
+	}
+}
+
+func TestScanInventoryStepFails(t *testing.T) {
+	te := newTestEnv(t)
+	placeDB(t, te)
+	te.TrivyEnv = []string{helperEnv + "=" + modeFail, failEnv + "=image"}
+
+	r := scan(t, te, defaultOptions(), scantest.FixtureTar())
+
+	if r.code == 0 || r.trailer.Error != scanwire.ErrScannerError || r.trailer.Exit != 7 {
+		t.Fatalf("exit %d, trailer %+v, want scanner_error with Trivy's exit 7", r.code, r.trailer)
+	}
+	if len(r.stdout) != 0 {
+		t.Fatalf("a failed inventory step still wrote %d bytes to stdout", len(r.stdout))
+	}
+	noJobs(t, te)
+}
+
+func TestScanSBOMStepFails(t *testing.T) {
+	te := newTestEnv(t)
+	placeDB(t, te)
+	te.TrivyEnv = []string{helperEnv + "=" + modeFail, failEnv + "=sbom"}
+
+	r := scan(t, te, defaultOptions(), scantest.FixtureTar())
+
+	if r.code == 0 || r.trailer.Error != scanwire.ErrScannerError || r.trailer.Exit != 7 {
+		t.Fatalf("exit %d, trailer %+v, want scanner_error with Trivy's exit 7", r.code, r.trailer)
+	}
+	// The inventory was already sent; the report never follows it.
+	h, gz, report := splitStdout(t, r.stdout)
+	if h == nil || int64(len(gz)) != h.Size || len(report) != 0 {
+		t.Fatalf("stdout: header %+v, %d inventory bytes, %d report bytes; want the inventory and no report", h, len(gz), len(report))
+	}
+	noJobs(t, te)
+}
+
 func TestScanRefusesABadJobName(t *testing.T) {
 	for _, name := range []string{"../x", "", strings.Repeat("a", 65), "A", "a/b", ".."} {
 		te := newTestEnv(t)

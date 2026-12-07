@@ -6,6 +6,7 @@ package wrap
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,8 @@ const (
 	modeHang    = "hang"    // start a grandchild in the process group, say "ready", block
 	modeSleeper = "sleeper" // the grandchild: block
 	modeOOM     = "oom"     // raise oom_kill in memory.events, then kill itself with SIGKILL
+	modeFail    = "fail"    // exit 7 in the step failEnv names ("image" or "sbom"), answer like the fake in the other
+	failEnv     = "WRAP_TEST_FAIL_STEP"
 	pidFileEnv  = "WRAP_TEST_PIDFILE"
 	eventsEnv   = "WRAP_TEST_EVENTS"
 	helperReady = "ready\n"
@@ -56,6 +59,12 @@ func maybeRunHelper() {
 	case modeSleeper:
 		<-time.After(time.Hour)
 		os.Exit(0)
+	case modeFail:
+		if len(os.Args) > 1 && os.Args[1] == os.Getenv(failEnv) {
+			fmt.Fprintln(os.Stderr, "the failing step")
+			os.Exit(7)
+		}
+		os.Exit(scantest.Run(os.Stdin, os.Args[1:], os.Stdout, os.Stderr))
 	case modeShared:
 		os.Exit(runSharedHelper())
 	case modeOOM:
