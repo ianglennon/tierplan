@@ -55,6 +55,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/internal/vault"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/internal/webui"
 	"github.com/ianglennon/tierplan/web"
 )
@@ -1188,6 +1189,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		vdbOpts.ScanningInUse = scanCache.InUse
 	}
 	vdb := buildVulnDB(ctx, st, info.Path, registryEgress, resolver, tunnelHub, vdbOpts, log)
+	// The scan service (phase 32): its loops and the hooks that join it to the mirror, the agents, the janitor and the
+	// policy are set below, once those exist, and started with the other background work.
+	vulnScanSvc := buildVulnScan(vulnScanInputs{
+		Store: st, Hub: tunnelHub, Jobs: jobHub, Audit: aud, Policy: scanCache, Mirror: vdb.built, Clock: vdbOpts.Clock, Log: log,
+		Holders: &vulnscan.HolderSource{Snaps: aggregator, Inputs: envSvc, Identity: vulnscan.NewIdentityReader(aggregator), Log: log},
+	})
 	// Git over HTTPS dials through the same policy. go-git keeps its protocols in a package variable, so the
 	// transport is installed once, here, before any route can run a git call (Phase 9, T-09-01).
 	gitx.InstallTransport(registryEgress)
@@ -1348,6 +1355,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Policy: updatePolicies, Service: updateService, Loc: time.Local, Log: log,
 	}
 	updateService.StaleAfter = updateSched.StaleAfter
+	// Every hook of the scan service is set before its loops start (D-03, D-10, D-18, D-21).
+	vulnScanSvc.wire(vulnScanWiring{
+		Mirror: vdb.mirror, Agents: agentSvc, Janitor: janitorDeps.Runner, Busy: busyFor(updateService.Checker, jobHub),
+	})
 	updateService.NextCheck = updateSched.Next
 	// A workload reads updating while an image update of it runs, and busy while another operation holds the environment's lock.
 	updateService.Locks, updateService.UpdateRuns = stackLocks, &updates.RunStore{Q: st.Q, W: st.Write}
@@ -1512,15 +1523,11 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Audit:         api.AuditDeps{Store: st, RetentionDays: cfg.AuditRetentionDays, Checker: checker, Refusals: refusals, Log: log},
 		VulnDB:        vdb.apiDeps(st, aud, tunnelHub, log),
 		VulnDBBell:    vdb.bellDeps(tunnelHub, scanSrc),
-		VulnScan: api.VulnScanDeps{
+		VulnScan: vulnScanSvc.apiDeps(api.VulnScanDeps{
 			Store: st, Policy: vsPolicy, Checker: checker, Audit: aud, Envs: envSvc, Log: log,
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
-			Changed: func(ctx context.Context) {
-				if err := scanCache.Load(ctx); err != nil {
-					log.Warn("vulnscan: reload the scan policy after a change", "err", err)
-				}
-			},
-		},
+			Changed: vulnScanSvc.changed,
+		}),
 		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
@@ -1692,6 +1699,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	srv.background.Go(func() { addressSpaces.Run(bg) })
 	// The vulnerability DB is mirrored every interval of its settings while scanning is in use, and on request (D-13).
 	srv.background.Go(func() { vdb.sched.Run(bg) })
+	// The scan service plans and runs the queued scans, the scheduler submits each environment's daily pass, the re-match
+	// loop follows each promoted DB and the sweep drops what no node has held for 30 days; all end with bg (D-14, D-25).
+	vulnScanSvc.start(bg, srv.background.Go)
 	// Every environment's janitor runs at its slot, daily at 03:00 server time by default (JAN-01).
 	if !bo.noJanitorSched {
 		srv.background.Go(func() { janitorSched.Run(bg) })

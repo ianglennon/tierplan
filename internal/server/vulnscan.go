@@ -7,8 +7,17 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
+	"github.com/ianglennon/tierplan/internal/agents"
+	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/janitor"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
+	"github.com/ianglennon/tierplan/internal/tunnel"
+	"github.com/ianglennon/tierplan/internal/vulndb"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
@@ -46,4 +55,168 @@ func environmentIDs(ctx context.Context, st *store.Store, enabledOnly bool) ([]s
 		ids = append(ids, row.ID)
 	}
 	return ids, nil
+}
+
+// vulnScanInputs are what the scan engine is built from.
+type vulnScanInputs struct {
+	Store   *store.Store
+	Hub     *tunnel.Hub
+	Holders vulnscan.HolderLister
+	Jobs    *jobs.Hub
+	// Audit receives the scan service's audit rows. Nil records none.
+	Audit  *audit.Writer
+	Policy *vulnscan.PolicyCache
+	// Mirror gives the build time of the DB of a schema the mirror holds.
+	Mirror func(schema int) (time.Time, bool)
+	// Clock is the clock of every loop and of the result stamps. Nil means the wall clock.
+	Clock stackops.Clock
+	Log   *slog.Logger
+}
+
+// vulnScan is the scan service (phase 32) with the loops and hooks the server runs around it.
+type vulnScan struct {
+	store    *vulnscan.Store
+	service  *vulnscan.Service
+	onDemand *vulnscan.OnDemand
+	viewer   *vulnscan.Viewer
+	periodic *vulnscan.Periodic
+	rematch  *vulnscan.Rematch
+	revoker  *vulnscan.Revoker
+	gc       vulnscan.GCDeps
+
+	hub    *tunnel.Hub
+	jobs   *jobs.Hub
+	policy *vulnscan.PolicyCache
+	log    *slog.Logger
+}
+
+// buildVulnScan builds the scan service, its on-demand starter, its read model, the periodic scheduler, the rematch
+// loop, the revoke follower and the settings of the result sweep. Nothing runs until start, and the cross-package
+// hooks are set by wire.
+func buildVulnScan(in vulnScanInputs) *vulnScan {
+	log := in.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	var now func() time.Time
+	if in.Clock != nil {
+		now = in.Clock.Now
+	}
+	// A nil *audit.Writer must not become a non-nil sink.
+	var sink vulnscan.AuditSink
+	if in.Audit != nil {
+		sink = in.Audit
+	}
+	st := vulnscan.NewStore(in.Store, now)
+	ingest := &vulnscan.Ingester{Store: st, Audit: sink, Now: now, Log: in.Log}
+	service := vulnscan.NewService(vulnscan.ServiceConfig{
+		Store: st, Policy: in.Policy, Holders: in.Holders, Hub: in.Hub, Ingest: ingest, Mirror: in.Mirror, Clock: in.Clock, Log: in.Log,
+	})
+	return &vulnScan{
+		store:   st,
+		service: service,
+		onDemand: &vulnscan.OnDemand{
+			Service: service, Store: st, Holders: in.Holders, Policy: in.Policy, Jobs: in.Jobs, Audit: sink, Log: in.Log,
+		},
+		viewer: &vulnscan.Viewer{Service: service, Store: st, Policy: in.Policy},
+		periodic: &vulnscan.Periodic{
+			Service: service, Store: st, Policy: in.Policy, Holders: in.Holders, Clock: in.Clock, Log: in.Log,
+			Envs: func(ctx context.Context) ([]string, error) { return environmentIDs(ctx, in.Store, true) },
+		},
+		rematch: &vulnscan.Rematch{Service: service, Store: st, Policy: in.Policy, Clock: in.Clock, Log: in.Log},
+		revoker: &vulnscan.Revoker{Store: st, Service: service, Policy: in.Policy, Audit: sink, Log: in.Log},
+		gc:      vulnscan.GCDeps{Store: st, Clock: in.Clock, Log: in.Log},
+		hub:     in.Hub, jobs: in.Jobs, policy: in.Policy, log: log,
+	}
+}
+
+// vulnScanWiring are the other parts of the server the scan service is hooked into.
+type vulnScanWiring struct {
+	// Mirror is the DB mirror whose promotions wake the re-match loop. Nil hooks nothing.
+	Mirror *vulndb.Mirror
+	// Agents gets the revoke hook. Nil hooks nothing.
+	Agents *agents.Service
+	// Janitor learns which images the scan service is exporting. Nil hooks nothing.
+	Janitor *janitor.Runner
+	// Busy says whether a janitor run or an update check of the environment is going on (D-18).
+	Busy func(envID string) bool
+}
+
+// wire sets every hook that joins the scan service to the rest of the server, before any loop starts.
+func (v *vulnScan) wire(w vulnScanWiring) {
+	if w.Mirror != nil {
+		// The hub's offer of the DB comes first and the re-match after it, and the first is never replaced (Pitfall 8).
+		first := w.Mirror.OnPromote
+		if first == nil {
+			first = v.hub.DBPromoted
+		}
+		w.Mirror.OnPromote = chainPromote(first, v.rematch.OnPromote)
+	}
+	if w.Agents != nil {
+		// A revoked agent's results are marked and their keys queued again (D-03).
+		w.Agents.WithRevokeHook(v.revoker.OnRevoked)
+	}
+	if w.Janitor != nil {
+		// The janitor leaves an image alone while the scan service is exporting it (D-21).
+		w.Janitor.Exporting = v.service.InFlight()
+	}
+	v.periodic.Busy = w.Busy
+}
+
+// chainPromote calls each hook with the schema, in the order given. A nil hook is skipped.
+func chainPromote(hooks ...func(schema int)) func(schema int) {
+	return func(schema int) {
+		for _, h := range hooks {
+			if h != nil {
+				h(schema)
+			}
+		}
+	}
+}
+
+// start runs the scan service, the periodic scheduler, the re-match loop and the result sweep on go until bg ends
+// (D-14, D-25). Each ends when bg does, so the server's shutdown waits for all of them.
+func (v *vulnScan) start(bg context.Context, goFn func(func())) {
+	goFn(func() { v.service.Run(bg) })
+	goFn(func() { v.periodic.Run(bg) })
+	goFn(func() { v.rematch.Run(bg) })
+	goFn(func() { vulnscan.RunGC(bg, v.gc) })
+}
+
+// changed is the hook the API runs after a committed policy write: it reloads the policy cache, which in turn tells
+// onChange of each environment whose policy changed (D-19, D-24). A failed reload keeps the policy as it was and is
+// logged.
+func (v *vulnScan) changed(ctx context.Context) {
+	if err := v.policy.Load(ctx); err != nil {
+		v.log.Warn("vulnscan: reload the scan policy after a change", "err", err)
+	}
+}
+
+// apiDeps completes the dependencies of the scan routes with the read model, the starter and the jobs hub.
+func (v *vulnScan) apiDeps(base api.VulnScanDeps) api.VulnScanDeps {
+	base.Images = v.viewer
+	base.OnDemand = v.onDemand
+	base.Jobs = v.jobs
+	return base
+}
+
+// activeChecker says whether an update check of an environment is going on; *updates.Checker is one.
+type activeChecker interface {
+	Active(envID string) bool
+}
+
+// busyFor is the scheduler's Busy (D-18): true while any update check of the environment is in progress, scheduled or
+// asked for, or a janitor run of it is running in the jobs hub, scheduled or asked for.
+func busyFor(checker activeChecker, hub *jobs.Hub) func(envID string) bool {
+	return func(envID string) bool {
+		if checker != nil && checker.Active(envID) {
+			return true
+		}
+		if hub == nil {
+			return false
+		}
+		return len(hub.List(func(j jobs.Job) bool {
+			return j.Kind == janitor.JobKind && j.EnvID == envID && !j.Finished()
+		})) > 0
+	}
 }
