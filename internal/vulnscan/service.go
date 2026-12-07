@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -100,6 +101,14 @@ type Service struct {
 	kick  chan struct{}
 	wid   atomic.Uint64
 	wg    sync.WaitGroup
+
+	// mu guards what the dispatcher and the workers share about the items in flight. None of it is persisted
+	// (D-14): it is dropped when its item ends, and pruned when the queue no longer holds the item.
+	mu sync.Mutex
+	// busy holds, for each item, the agents that answered busy since the last tick (D-13).
+	busy map[ItemID]map[string]bool
+	// offers holds, for each rematch item, when each agent was offered a DB (D-10a).
+	offers map[ItemID]map[string]time.Time
 }
 
 // NewService returns a Service over cfg. Its queue starts with the caps the policy's defaults give.
@@ -121,7 +130,10 @@ func NewService(cfg ServiceConfig) *Service {
 		d := cfg.Policy.Defaults()
 		caps = Caps{Env: d.EnvCap, Global: d.GlobalCap, RematchGlobal: d.RematchConcurrency}
 	}
-	return &Service{ServiceConfig: cfg, queue: NewQueue(caps), kick: make(chan struct{}, 1)}
+	return &Service{
+		ServiceConfig: cfg, queue: NewQueue(caps), kick: make(chan struct{}, 1),
+		busy: map[ItemID]map[string]bool{}, offers: map[ItemID]map[string]time.Time{},
+	}
 }
 
 // waiterIDBase keeps the IDs the service gives apart from the small ones a caller picks for itself.
@@ -209,6 +221,7 @@ func (s *Service) Run(ctx context.Context) {
 		case <-s.kick:
 			s.dispatch(ctx)
 		case <-tick:
+			s.clearBusy()
 			s.dispatch(ctx)
 			tick = s.Clock.After(s.Tick)
 		}
@@ -219,6 +232,8 @@ func (s *Service) Run(ctx context.Context) {
 type pass struct {
 	holders map[string][]Holder
 	failed  map[string]bool
+	// dropped holds the holders an item was planned from when the planner dropped it, for the failure rows.
+	dropped map[ItemID][]Holder
 }
 
 func (s *Service) holdersOf(ctx context.Context, p *pass, envID string) []Holder {
@@ -227,7 +242,9 @@ func (s *Service) holdersOf(ctx context.Context, p *pass, envID string) []Holder
 	}
 	hs, err := s.Holders.Holders(ctx, envID)
 	if err != nil {
-		s.Log.Warn("could not list the holders of an environment for a scan", "environment_id", envID, "err", err)
+		if ctx.Err() == nil {
+			s.Log.Warn("could not list the holders of an environment for a scan", "environment_id", envID, "err", err)
+		}
 		p.failed[envID] = true
 		hs = nil
 	}
@@ -237,14 +254,15 @@ func (s *Service) holdersOf(ctx context.Context, p *pass, envID string) []Holder
 
 // dispatch places every waiting item that can be placed now, and ends the ones the planner drops.
 func (s *Service) dispatch(ctx context.Context) {
-	p := &pass{holders: map[string][]Holder{}, failed: map[string]bool{}}
+	s.prune()
+	p := &pass{holders: map[string][]Holder{}, failed: map[string]bool{}, dropped: map[ItemID][]Holder{}}
 	for ctx.Err() == nil {
 		step, ok := s.queue.Next(s.planner(ctx, p))
 		if !ok {
 			return
 		}
 		if step.Dropped != "" {
-			s.drop(ctx, step)
+			s.drop(ctx, p, step)
 			continue
 		}
 		h := s.holderOf(p, step.Assignment)
@@ -307,7 +325,9 @@ func (s *Service) matching(ctx context.Context, p *pass, it *Item) (match []Hold
 		for _, h := range hs {
 			k, known, err := s.ResolveHolder(ctx, env, h)
 			if err != nil {
-				s.Log.Warn("could not resolve the key of a holder", "environment_id", env, "err", err)
+				if ctx.Err() == nil {
+					s.Log.Warn("could not resolve the key of a holder", "environment_id", env, "err", err)
+				}
 				failed = true
 				continue
 			}
@@ -343,16 +363,166 @@ func (s *Service) planner(ctx context.Context, p *pass) func(*Item, Load) Decisi
 			// An environment could not be read: that says nothing about the content.
 			return Decision{Wait: true}
 		}
-		return Plan(PlanInput{
-			Item: it, Holders: holders, Facts: s.factsOf, Load: load, Caps: s.queue.Caps(), Mirror: s.Mirror,
+		usable := holders
+		if skip := s.busyAgents(it.ID); len(skip) > 0 {
+			usable = slices.DeleteFunc(slices.Clone(holders), func(h Holder) bool { return skip[h.AgentID] })
+			if len(usable) == 0 {
+				// Every holder answered busy since the last tick: wait for it, it is not unscannable.
+				return Decision{Wait: true}
+			}
+		}
+		d := Plan(PlanInput{
+			Item: it, Holders: usable, Facts: s.factsOf, Load: load, Caps: s.queue.Caps(), Mirror: s.Mirror,
 			ScanOn: func(envID string) bool { return s.policy(envID).Enabled },
 		})
+		switch {
+		case d.Drop != "":
+			p.dropped[it.ID] = holders
+		case d.Wait && len(d.OfferDB) > 0:
+			d = s.offerDB(it, d)
+			if d.Drop != "" {
+				p.dropped[it.ID] = holders
+			}
+		}
+		return d
 	}
 }
 
-// drop ends an item the planner dropped.
-func (s *Service) drop(_ context.Context, step Step) {
-	notify(step.Waiters, Event{Kind: EventOutcome, Outcome: Outcome{State: StateUnscannable, Code: step.Dropped}})
+// offerDB acts on a rematch that waits for a DB (D-10a): it offers the DB once to each agent the planner names,
+// keeps the item, and gives up with stale_db when every one of them was offered tunnel.DBInstallWait ago and
+// none is current.
+func (s *Service) offerDB(it *Item, d Decision) Decision {
+	now := s.Clock.Now()
+	var fresh []string
+	expired := true
+	s.mu.Lock()
+	m := s.offers[it.ID]
+	if m == nil {
+		m = map[string]time.Time{}
+		s.offers[it.ID] = m
+	}
+	for _, agent := range d.OfferDB {
+		at, offered := m[agent]
+		if !offered {
+			m[agent] = now
+			fresh = append(fresh, agent)
+		}
+		if !offered || now.Sub(at) < tunnel.DBInstallWait {
+			expired = false
+		}
+	}
+	s.mu.Unlock()
+	for _, agent := range fresh {
+		s.Hub.OfferDB(agent)
+	}
+	if expired {
+		return Decision{Drop: ReasonStaleDB}
+	}
+	return Decision{Wait: true}
+}
+
+func (s *Service) busyAgents(id ItemID) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.busy[id])
+}
+
+func (s *Service) markBusy(id ItemID, agent string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.busy[id] == nil {
+		s.busy[id] = map[string]bool{}
+	}
+	s.busy[id][agent] = true
+}
+
+// clearBusy forgets the agents that answered busy: they are tried again from this tick on (D-13).
+func (s *Service) clearBusy() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.busy)
+}
+
+// forget drops what the service keeps about an item that ended.
+func (s *Service) forget(id ItemID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.busy, id)
+	delete(s.offers, id)
+}
+
+// prune drops what the service keeps about items the queue no longer holds: a cancel takes an item away
+// without telling the service.
+func (s *Service) prune() {
+	s.mu.Lock()
+	var ids []ItemID
+	for id := range s.busy {
+		ids = append(ids, id)
+	}
+	for id := range s.offers {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		if !s.queue.Has(id) {
+			s.forget(id)
+		}
+	}
+}
+
+// drop ends an item the planner dropped (D-12): its reason is recorded on the key's header, or on the failure row
+// of each holder whose key is not known, and its waiters are told. A re-match is not a failure of the result: it
+// records nothing, except that one that waited out the DB install marks the stored result stale (D-10a).
+func (s *Service) drop(ctx context.Context, p *pass, step Step) {
+	it, reason := step.Item, step.Dropped
+	defer s.forget(step.ID)
+	out := Outcome{State: StateUnscannable, Code: reason}
+	if it.Mode == ModeRematch {
+		out.State = StateSkipped
+		if reason == ReasonStaleDB && it.Target.Key != nil {
+			if err := s.Store.SetStaleDB(ctx, ResultRef{Key: *it.Target.Key, Scope: it.Scope}, true); err != nil {
+				s.Log.Warn("could not mark a result as waiting for a current DB", "err", err)
+			}
+		}
+	} else {
+		s.recordDrop(ctx, p, it, reason)
+	}
+	notify(step.Waiters, Event{Kind: EventOutcome, Outcome: out})
+}
+
+// recordDrop records an unscannable item: on the header of its key, or, for content whose key is not known, on
+// the failure row of each distinct holder it was planned from.
+func (s *Service) recordDrop(ctx context.Context, p *pass, it *Item, reason string) {
+	now := s.Clock.Now()
+	if it.Target.Key != nil {
+		env := ""
+		if envs := it.Envs(); len(envs) > 0 {
+			env = envs[0]
+		}
+		err := s.Store.RecordAttempt(ctx, Attempt{
+			Key: *it.Target.Key, Scope: it.Scope, EnvID: env, Code: reason, At: now, Next: NextAttempt(reason, 0, now),
+			Limits: LimitsString(s.policy(env).Limits), Unscannable: true,
+		})
+		if err != nil {
+			s.Log.Warn("could not record an unscannable item", "err", err)
+		}
+		return
+	}
+	seen := map[[2]string]bool{}
+	for _, h := range p.dropped[it.ID] {
+		ref := [2]string{h.InspectID, h.Platform}
+		if h.InspectID == "" || h.Platform == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		err := s.Store.RecordFailure(ctx, Failure{
+			Scope: it.Scope, InspectID: h.InspectID, Platform: h.Platform, EnvID: h.EnvID, Code: reason,
+			At: now, Next: NextAttempt(reason, 0, now), Limits: LimitsString(s.policy(h.EnvID).Limits),
+		})
+		if err != nil {
+			s.Log.Warn("could not record an unscannable holder", "err", err)
+		}
+	}
 }
 
 // LimitsString is the form of an environment's limits that a failure is recorded under, so that a change of
@@ -364,8 +534,11 @@ func LimitsString(l Limits) string {
 // verdict is how one run of an item ended: put it back, or end it with an outcome.
 type verdict struct {
 	requeue bool
-	agent   string
-	count   bool
+	// agent is excluded from the item when it is put back; count adds one attempt (D-14).
+	agent string
+	count bool
+	// busy is the agent that answered busy: it is skipped for the item until the next tick (D-13).
+	busy    string
 	outcome Outcome
 }
 
@@ -376,21 +549,97 @@ func (s *Service) work(ctx context.Context, step Step, h Holder) {
 	notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ProgressAssigned}})
 	v := s.execute(ctx, step, h)
 	if v.requeue {
-		s.queue.Requeue(step.ID, v.agent, v.count)
+		if v.busy != "" {
+			s.markBusy(step.ID, v.busy)
+		}
+		if _, ok := s.queue.Requeue(step.ID, v.agent, v.count); !ok {
+			s.forget(step.ID)
+			return
+		}
+		notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ViewQueued}})
 		return
 	}
+	s.forget(step.ID)
 	ws, _ := s.queue.Done(step.ID)
 	notify(ws, Event{Kind: EventOutcome, Outcome: v.outcome})
+}
+
+// recordable reports whether a failed item's code is written to the backoff: a benign outcome is no failure,
+// and a store error or an invalid request says nothing about the content.
+func recordable(code string) bool {
+	return ClassOf(code) != ClassBenign && code != CodeStoreError && code != CodeInvalidRequest
+}
+
+// recordFailure writes the backoff of an item that failed (D-15): on the header of its key when the key was
+// known, else on the failure row of the holder that exported. attempts is the number of tries that ended with
+// the agent gone; a content-bound failure counts the ones in a row instead, so that the wait doubles.
+func (s *Service) recordFailure(ctx context.Context, it *Item, a Assignment, h Holder, code string, attempts int, scannerVersion, limits string) {
+	now := s.Clock.Now()
+	content := ClassOf(code) == ClassContent
+	if a.Expected != nil {
+		n := attempts
+		if content {
+			n = 1
+			if prev, ok, err := s.Store.ResultFor(ctx, *a.Expected, it.Scope); err == nil && ok && ClassOf(prev.LastError) == ClassContent {
+				n = prev.Attempts + 1
+			}
+		}
+		err := s.Store.RecordAttempt(ctx, Attempt{
+			Key: *a.Expected, Scope: it.Scope, EnvID: a.EnvID, Code: code, At: now, Next: NextAttempt(code, n, now),
+			Attempts: n, ScannerVersion: scannerVersion, Limits: limits,
+		})
+		if err != nil {
+			s.Log.Warn("could not record a failed scan", "err", err)
+		}
+		return
+	}
+	if h.InspectID == "" || h.Platform == "" {
+		return
+	}
+	n := attempts
+	if content {
+		n = 1
+		if prev, ok, err := s.Store.FailureFor(ctx, it.Scope, h.InspectID, h.Platform); err == nil && ok && ClassOf(prev.Code) == ClassContent {
+			n = prev.Attempts + 1
+		}
+	}
+	err := s.Store.RecordFailure(ctx, Failure{
+		Scope: it.Scope, InspectID: h.InspectID, Platform: h.Platform, EnvID: a.EnvID, Code: code, At: now,
+		Next: NextAttempt(code, n, now), Attempts: n, ScannerVersion: scannerVersion, Limits: limits,
+	})
+	if err != nil {
+		s.Log.Warn("could not record a failed scan", "err", err)
+	}
 }
 
 // execute sends the item to its agent and ingests what comes back.
 func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	it, a := step.Item, step.Assignment
 	pol := s.policy(a.EnvID)
+	limits := LimitsString(pol.Limits)
+	scannerVersion := ""
+
+	fail := func(code, detail string, attempts int) verdict {
+		if recordable(code) {
+			s.recordFailure(ctx, it, a, h, code, attempts, scannerVersion, limits)
+		}
+		return verdict{outcome: Outcome{State: StateFailed, Code: code, Detail: detail}}
+	}
+	// gone is an agent that went away under the item: another holder gets it, until MaxAttempts tries are spent
+	// (D-14). A scan is a read, so retrying it is safe.
+	gone := func(detail string) verdict {
+		if n := it.Attempts + 1; n >= MaxAttempts {
+			return fail(CodeAgentGone, detail, n)
+		}
+		return verdict{requeue: true, agent: a.AgentID, count: true}
+	}
+	busy := verdict{requeue: true, busy: a.AgentID}
+
 	view, ok := s.Hub.ScanView(a.AgentID)
 	if !ok {
-		return verdict{outcome: Outcome{State: StateFailed, Code: CodeAgentGone}}
+		return gone("the agent has no live session")
 	}
+	scannerVersion = view.Facts.ScannerVersion
 
 	req := scanwire.ScanRequest{JobID: s.NewJobID(), BudgetSeconds: int(pol.Limits.BudgetSeconds)}
 	if l := pol.Limits; l.MemoryBytes != 0 || l.NanoCPUs != 0 || l.MaxImageBytes != 0 {
@@ -401,13 +650,12 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 	case it.Mode == ModeRematch && it.Target.Key != nil:
 		res, found, err := s.Store.ResultFor(ctx, *it.Target.Key, it.Scope)
 		if err != nil {
-			return verdict{outcome: Outcome{State: StateFailed, Code: CodeStoreError, Detail: err.Error()}}
+			return fail(CodeStoreError, err.Error(), 0)
 		}
 		var inv []byte
 		if found {
-			inv, _, _, err = s.Store.Inventory(ctx, res.ID)
-			if err != nil {
-				return verdict{outcome: Outcome{State: StateFailed, Code: CodeStoreError, Detail: err.Error()}}
+			if inv, _, _, err = s.Store.Inventory(ctx, res.ID); err != nil {
+				return fail(CodeStoreError, err.Error(), 0)
 			}
 		}
 		if len(inv) == 0 {
@@ -423,20 +671,61 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: p.State, QueuePosition: p.QueuePosition, Bytes: p.Bytes}})
 	}
 
-	out, err := s.Hub.RunScan(ctx, a.AgentID, call)
-	if err != nil {
-		if ctx.Err() != nil {
-			return verdict{outcome: Outcome{State: StateCancelled}}
-		}
-		return verdict{outcome: Outcome{State: StateFailed, Code: CodeAgentGone, Detail: err.Error()}}
+	// The hard deadline is on the injected clock: the budget and two minutes, and no longer (D-14, T-32-26).
+	// The timer is armed before the request is sent, so a test that sees the request knows it is armed.
+	budget := time.Duration(call.Request.BudgetSeconds) * time.Second
+	if budget <= 0 {
+		budget = scanwire.DefaultBudgetSeconds * time.Second
 	}
-	if code := out.Result.Error; code != "" {
-		return verdict{outcome: Outcome{State: StateFailed, Code: code, Detail: out.Result.Detail}}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	deadline := s.Clock.After(budget + deadlineSlack)
+	var timedOut atomic.Bool
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-deadline:
+			timedOut.Store(true)
+			cancel()
+		case <-stop:
+		case <-runCtx.Done():
+		}
+	}()
+
+	out, err := s.Hub.RunScan(runCtx, a.AgentID, call)
+	switch {
+	case timedOut.Load():
+		return gone("the scan passed its deadline")
+	case ctx.Err() != nil:
+		// The server is stopping: nothing is recorded, nothing was wrong with the content.
+		return verdict{outcome: Outcome{State: StateCancelled}}
+	case errors.Is(err, tunnel.ErrBusy):
+		return busy
+	case errors.Is(err, tunnel.ErrScanUnsupported):
+		return verdict{requeue: true, agent: a.AgentID}
+	case errors.Is(err, tunnel.ErrInvalidScanRequest):
+		return fail(CodeInvalidRequest, err.Error(), 0)
+	case err != nil:
+		// ErrAgentGone, ErrScanIncomplete and any other end of the stream without a result.
+		return gone(err.Error())
+	}
+	switch code := out.Result.Error; code {
+	case "":
+	case scanwire.ErrBusy:
+		return busy
+	case scanwire.ErrStopped:
+		if !s.policy(a.EnvID).Enabled {
+			return verdict{outcome: Outcome{State: StateCancelled, Code: code, Detail: "scanning is off for the environment"}}
+		}
+		return gone("the agent stopped the scan")
+	default:
+		return fail(code, out.Result.Detail, 0)
 	}
 
 	job := Job{
 		EnvID: a.EnvID, AgentID: a.AgentID, NodeID: a.NodeID, Scope: it.Scope, Mode: it.Mode, Expected: a.Expected,
-		RequestPlatform: a.Platform, Holder: h, ScannerDigest: view.Facts.ScannerDigest, Limits: LimitsString(pol.Limits),
+		RequestPlatform: a.Platform, Holder: h, ScannerDigest: view.Facts.ScannerDigest, Limits: limits,
 	}
 	res, err := s.Ingest.Ingest(ctx, job, out)
 	switch {
@@ -444,9 +733,16 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		if ctx.Err() != nil {
 			return verdict{outcome: Outcome{State: StateCancelled}}
 		}
-		return verdict{outcome: Outcome{State: StateFailed, Code: CodeStoreError, Detail: err.Error()}}
+		return fail(CodeStoreError, err.Error(), 0)
+	case res.Code == CodeStaleDB:
+		if it.Target.Key != nil {
+			if err := s.Store.SetStaleDB(ctx, ResultRef{Key: *it.Target.Key, Scope: it.Scope}, true); err != nil {
+				s.Log.Warn("could not mark a result as waiting for a current DB", "err", err)
+			}
+		}
+		return verdict{outcome: Outcome{State: StateSkipped, Code: res.Code, Detail: res.Detail}}
 	case res.Code != "":
-		return verdict{outcome: Outcome{State: StateFailed, Code: res.Code, Detail: res.Detail}}
+		return fail(res.Code, res.Detail, 0)
 	}
 	keys := []Key{res.Key}
 	return verdict{outcome: Outcome{State: StateScanned, Stored: true, Key: &keys[0], Keys: slices.Clone(keys)}}

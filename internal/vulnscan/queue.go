@@ -150,8 +150,8 @@ type Step struct {
 	Assignment Assignment
 	Dropped    string
 	Waiters    []Waiter
-	// Item is a copy of the item as it was when it started (Attempts, Target, Mode and
-	// Exclude included). It is nil for a dropped item.
+	// Item is a copy of the item as it was when it started or was dropped (Attempts,
+	// Target, Mode, Exclude and waiters included).
 	Item *Item
 }
 
@@ -479,7 +479,7 @@ func (q *Queue) Next(try func(*Item, Load) Decision) (Step, bool) {
 		}
 		if d.Drop != "" {
 			delete(q.items, id)
-			st := Step{ID: id, Dropped: d.Drop, Waiters: slices.Clone(it.waiters)}
+			st := Step{ID: id, Dropped: d.Drop, Waiters: slices.Clone(it.waiters), Item: it.clone()}
 			q.mu.Unlock()
 			return st, true
 		}

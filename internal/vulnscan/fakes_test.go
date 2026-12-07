@@ -180,16 +180,22 @@ type fakeHolders struct {
 	byEnv map[string][]Holder
 	errs  map[string]error
 	reads map[string]int
+	// readCh is told the environment of every read, so a test can wait for a dispatch pass to have planned.
+	readCh chan string
 }
 
 func newFakeHolders() *fakeHolders {
-	return &fakeHolders{byEnv: map[string][]Holder{}, errs: map[string]error{}, reads: map[string]int{}}
+	return &fakeHolders{byEnv: map[string][]Holder{}, errs: map[string]error{}, reads: map[string]int{}, readCh: make(chan string, 256)}
 }
 
 func (f *fakeHolders) Holders(_ context.Context, envID string) ([]Holder, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads[envID]++
+	select {
+	case f.readCh <- envID:
+	default:
+	}
 	if err := f.errs[envID]; err != nil {
 		return nil, err
 	}

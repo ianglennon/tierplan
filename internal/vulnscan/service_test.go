@@ -453,11 +453,19 @@ func TestServiceOrder(t *testing.T) {
 	wb, evb := newWaiter("env-a")
 	r.svc.Submit(keyReq(blocker, "env-a", PriorityPeriodic, wb))
 	testsupport.Await(t, "the blocker to start", r.hub.started)
+	for len(r.holders.readCh) > 0 {
+		<-r.holders.readCh
+	}
 
+	// The dispatcher plans one pass at a time. A pass that began before the on-demand item was queued has
+	// not seen it, so the agent is freed only once a pass that began after it has: its read of the holders
+	// is the sign.
 	wl, evl := newWaiter("env-a")
 	wh, evh := newWaiter("env-a")
 	r.svc.Submit(keyReq(low, "env-a", PriorityPeriodic, wl))
+	testsupport.Await(t, "a pass to plan the periodic item", r.holders.readCh)
 	r.svc.Submit(keyReq(high, "env-a", PriorityOnDemand, wh))
+	testsupport.Await(t, "a pass to plan both items", r.holders.readCh)
 	r.hub.mu.Lock()
 	delete(r.hub.holds, "agent-a")
 	r.hub.mu.Unlock()
