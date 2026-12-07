@@ -4,7 +4,10 @@
 package wrap
 
 import (
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,9 +121,21 @@ func statfs(path string) (uint64, error) {
 	return st.Bavail * uint64(st.Bsize), nil //nolint:gosec // G115: Bsize is a positive block size
 }
 
-// trivyArgs is the exact Trivy command line (D-14a): offline, vulnerabilities
-// only, JSON, with Trivy's own timeout set to the budget and no config or ignore
-// file read from anywhere.
+// inventoryFile and inventoryGz are the job directory's inventory, as Trivy writes
+// it and as the wrapper compresses it.
+const (
+	inventoryFile = "inventory.cdx.json"
+	inventoryGz   = "inventory.cdx.json.gz"
+)
+
+// maxInventory is the most gzip bytes of inventory a full scan puts on stdout
+// (D-07). It is a variable only so a test can lower it.
+var maxInventory int64 = scanwire.MaxInventoryBytes
+
+// inventoryArgs is the first of the two Trivy runs of a full scan (D-09, D-14a):
+// the image becomes a CycloneDX inventory in the job directory. The flags are the
+// ones of sbomArgs, offline, vulnerabilities only, with Trivy's own timeout set to
+// the budget and no config or ignore file read from anywhere.
 //
 // The scan cache is in memory (--cache-backend memory), so jobs that run at once
 // (TIERPLAN_AGENT_SCAN_CONCURRENCY above 1) share nothing they write. With the
@@ -131,20 +146,36 @@ func statfs(path string) (uint64, error) {
 // --cache-dir still names where the DBs are: Trivy opens the vulnerability DB
 // read-only (pkg/db/db.go, bbolt ReadOnly, a shared lock), so every job reads the
 // one copy at the same time.
-func trivyArgs(jobDir, cache string, budget time.Duration) []string {
-	return []string{
-		"image", "--input", filepath.Join(jobDir, "in.tar"),
+func inventoryArgs(jobDir, cache string, budget time.Duration) []string {
+	return stepArgs([]string{"image", "--input", filepath.Join(jobDir, "in.tar")},
+		cache, "cyclonedx", []string{"--output", filepath.Join(jobDir, inventoryFile)}, budget)
+}
+
+// sbomArgs is the second run of a full scan and the only one of a rematch: the
+// inventory in the job directory is matched against the DB and Trivy's JSON report
+// goes to stdout. The report has no image config, layers or platform (D-09a).
+func sbomArgs(jobDir, cache string, budget time.Duration) []string {
+	return stepArgs([]string{"sbom", filepath.Join(jobDir, inventoryFile)}, cache, "json", nil, budget)
+}
+
+// stepArgs puts the flags both runs share after head.
+func stepArgs(head []string, cache, format string, output []string, budget time.Duration) []string {
+	args := append([]string(nil), head...)
+	args = append(args,
 		"--cache-dir", cache,
 		"--cache-backend", "memory",
 		"--skip-db-update", "--skip-java-db-update", "--offline-scan",
 		"--scanners", "vuln",
-		"--format", "json", "--quiet",
+		"--format", format)
+	args = append(args, output...)
+	return append(args,
+		"--quiet",
 		"--disable-telemetry", "--skip-version-check",
 		"--list-all-pkgs=false",
 		"--timeout", budget.String(),
 		"-c", "",
 		"--ignorefile", "",
-	}
+	)
 }
 
 // lineWriter remembers whether the last byte written ended a line, so the
@@ -194,56 +225,150 @@ func (l *lineWriter) message(format string, args ...any) {
 	_, _ = l.Write(out)
 }
 
-// Scan runs one scan: the image arrives on stdin, Trivy's JSON report leaves on
-// stdout, diagnostics and the Start and Trailer lines go to stderr. It returns 0
-// when Trivy produced a report and 1 otherwise. The job directory is removed on
-// every path, and the Trailer is always the last line written.
+// job is the state of one wrapper run that owns a job directory: the trailer it
+// fills in, the directory lock and the budget clock. Scan and Rematch share it so
+// both end the same way: the directory removed, the trailer the last line.
+type job struct {
+	env   Env
+	errw  *lineWriter
+	began time.Time
+	tr    scanwire.Trailer
+	dir   string
+	// lock is the job directory's lock, held from the claim until the directory
+	// is gone, so no sweep removes it while the job runs.
+	lock    *os.File
+	cleared bool
+	before  int64
+	// budgetStart is when the first Trivy run began; both runs share one budget.
+	budgetStart time.Time
+}
+
+func newJob(env Env, errw *lineWriter, name string) *job {
+	return &job{
+		env: env, errw: errw, began: env.Now(), before: -1,
+		tr:  scanwire.Trailer{V: scanwire.ProtoVersion, Exit: -1, OOMKillDelta: -1, PeakMemoryBytes: -1, PeakAnonBytes: -1, ContainerPeakBytes: -1},
+		dir: filepath.Join(env.Root, jobsDir, name),
+	}
+}
+
+// finish is the deferred end of every run. It removes the directory only under
+// the job's own lock: a claim that failed leaves whatever is there to the next
+// sweep. It depends on nothing the job's context carries.
+func (j *job) finish() {
+	if j.lock != nil {
+		if err := os.RemoveAll(j.dir); err != nil {
+			j.errw.message("remove the job directory: %v", err)
+		}
+		_ = j.lock.Close()
+	}
+	j.tr.DurationMs = j.env.Now().Sub(j.began).Milliseconds()
+	j.errw.line(scanwire.TrailerPrefix, j.tr)
+}
+
+func (j *job) fail(g *gateError) int {
+	j.tr.Error = g.code
+	j.errw.message("%s", g.msg)
+	return 1
+}
+
+// noSpace clears the scan cache once, as D-13 says of a full disk; the DB stays.
+func (j *job) noSpace(g *gateError) int {
+	if !j.cleared {
+		if err := clearCache(j.env.Root); err == nil {
+			j.cleared = true
+			j.errw.message("cleared the Trivy scan cache")
+		}
+	}
+	return j.fail(g)
+}
+
+// open prepares the volume, claims the job directory and writes the Start line.
+func (j *job) open() *gateError {
+	if err := EnsureLayout(j.env.Root, j.env.JavaDB); err != nil {
+		return &gateError{scanwire.ErrScannerError, fmt.Sprintf("prepare the volume: %v", err)}
+	}
+	var err error
+	if j.lock, err = claimJob(j.dir, lockExclusive); err != nil {
+		return &gateError{scanwire.ErrScannerError, fmt.Sprintf("claim the job directory: %v", err)}
+	}
+	if err := os.Mkdir(filepath.Join(j.dir, "tmp"), 0o755); err != nil && !os.IsExist(err) { //nolint:gosec // G301: the job directory is on the scanner's own volume
+		return &gateError{scanwire.ErrScannerError, fmt.Sprintf("create the job directory: %v", err)}
+	}
+	j.before = oomKill(j.env.Cgroup)
+	j.errw.line(scanwire.StartPrefix, scanwire.Start{V: scanwire.ProtoVersion, OOMKill: j.before})
+
+	// Clear the cache first when it is over its cap, so the space check that
+	// follows sees what that freed.
+	if over, err := capCache(j.env.Root); err != nil {
+		j.errw.message("check the Trivy scan cache: %v", err)
+	} else if over {
+		j.errw.message("cleared the Trivy scan cache, it was over its cap")
+	}
+	return nil
+}
+
+// step runs one Trivy step under what is left of the budget and folds how it ended
+// into the trailer. It returns false with the exit status of the whole job when
+// the step failed or was stopped.
+func (j *job) step(ctx context.Context, opts Options, args func(budget time.Duration) []string, stdout io.Writer) (int, bool) {
+	if j.budgetStart.IsZero() {
+		j.budgetStart = j.env.Now()
+	} else if left := opts.Budget - j.env.Now().Sub(j.budgetStart); left > 0 {
+		opts.Budget = left
+	} else {
+		return j.fail(&gateError{scanwire.ErrTimeout, "Trivy ran past its budget and was stopped"}), false
+	}
+
+	res, err := runTrivy(ctx, j.env, opts, args(opts.Budget), j.dir, j.tr.FreeBytes, stdout, j.errw)
+	j.tr.Exit, j.tr.Signal = res.exit, res.signal
+	if res.cleared {
+		j.cleared = true
+		j.errw.message("cleared the Trivy scan cache")
+	}
+	j.tr.PeakMemoryBytes, j.tr.PeakAnonBytes = max(j.tr.PeakMemoryBytes, res.peakMemory), max(j.tr.PeakAnonBytes, res.peakAnon)
+	j.tr.FreeBytes = res.free
+	if err != nil {
+		return j.fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("run trivy: %v", err)}), false
+	}
+	if after := oomKill(j.env.Cgroup); j.before >= 0 && after >= 0 {
+		j.tr.OOMKillDelta = int(after - j.before)
+	}
+	j.tr.ContainerPeakBytes = lifetimePeak(j.env.Cgroup)
+
+	switch {
+	case res.code == scanwire.ErrNoSpace:
+		return j.noSpace(&gateError{res.code, "the volume ran below its free-space reserve while Trivy ran, Trivy was stopped"}), false
+	case res.code != "":
+		return j.fail(&gateError{res.code, "Trivy ran past its budget and was stopped"}), false
+	case ctx.Err() != nil:
+		return j.fail(&gateError{scanwire.ErrScannerError, "the scan was interrupted"}), false
+	case res.signal != "":
+		// Killed by something else, most likely the kernel's OOM killer: the
+		// agent classifies it with the oom_kill delta.
+		return 1, false
+	case res.exit != 0:
+		return j.fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("trivy exited with status %d", res.exit)}), false
+	}
+	return 0, true
+}
+
+// Scan runs one scan: the image arrives on stdin, then two Trivy runs follow (D-09).
+// The first writes the image's inventory, which goes to stdout as an
+// InventoryPrefix line, exactly Size gzip bytes and then the second run's JSON
+// report (D-07); an inventory over MaxInventoryBytes is left out, header and
+// bytes, and the report follows alone. Diagnostics and the Start and Trailer lines
+// go to stderr. It returns 0 when Trivy produced a report and 1 otherwise. The job
+// directory is removed on every path, and the Trailer is always the last line
+// written.
 func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	errw := &lineWriter{w: stderr}
-	began := env.Now()
-	tr := scanwire.Trailer{V: scanwire.ProtoVersion, Exit: -1, OOMKillDelta: -1, PeakMemoryBytes: -1, PeakAnonBytes: -1, ContainerPeakBytes: -1}
+	j := newJob(env, errw, opts.Job)
+	defer j.finish()
 
 	if !jobName.MatchString(opts.Job) {
 		errw.message("the job name %q is not allowed", opts.Job)
-		tr.Error = scanwire.ErrScannerError
-		tr.DurationMs = env.Now().Sub(began).Milliseconds()
-		errw.line(scanwire.TrailerPrefix, tr)
+		j.tr.Error = scanwire.ErrScannerError
 		return 1
-	}
-	jobDir := filepath.Join(env.Root, jobsDir, opts.Job)
-	// lock is the job directory's lock, held from the claim until the directory
-	// is gone, so no sweep removes it while the job runs.
-	var lock *os.File
-
-	// The deferred cleanup depends on nothing the job's context carries. It
-	// removes the directory only under the job's own lock: a claim that failed
-	// leaves whatever is there to the next sweep.
-	defer func() {
-		if lock != nil {
-			if err := os.RemoveAll(jobDir); err != nil {
-				errw.message("remove the job directory: %v", err)
-			}
-			_ = lock.Close()
-		}
-		tr.DurationMs = env.Now().Sub(began).Milliseconds()
-		errw.line(scanwire.TrailerPrefix, tr)
-	}()
-
-	fail := func(g *gateError) int {
-		tr.Error = g.code
-		errw.message("%s", g.msg)
-		return 1
-	}
-	// noSpace clears the scan cache once, as D-13 says of a full disk; the DB stays.
-	cleared := false
-	noSpace := func(g *gateError) int {
-		if !cleared {
-			if err := clearCache(env.Root); err == nil {
-				cleared = true
-				errw.message("cleared the Trivy scan cache")
-			}
-		}
-		return fail(g)
 	}
 	// refuse ends a job that was turned away before its stream was read: the
 	// agent's copy is drained so it ends cleanly instead of on a broken pipe, for
@@ -251,88 +376,125 @@ func Scan(ctx context.Context, opts Options, env Env, stdin io.Reader, stdout, s
 	refuse := func(g *gateError) int {
 		drain(env, stdin, opts.MaxBytes)
 		if g.code == scanwire.ErrNoSpace {
-			return noSpace(g)
+			return j.noSpace(g)
 		}
-		return fail(g)
+		return j.fail(g)
 	}
 
-	if err := EnsureLayout(env.Root, env.JavaDB); err != nil {
-		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("prepare the volume: %v", err)})
-	}
-	var err error
-	if lock, err = claimJob(jobDir, lockExclusive); err != nil {
-		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("claim the job directory: %v", err)})
-	}
-	if err := os.Mkdir(filepath.Join(jobDir, "tmp"), 0o755); err != nil && !os.IsExist(err) { //nolint:gosec // G301: the job directory is on the scanner's own volume
-		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("create the job directory: %v", err)})
-	}
-
-	before := oomKill(env.Cgroup)
-	errw.line(scanwire.StartPrefix, scanwire.Start{V: scanwire.ProtoVersion, OOMKill: before})
-
-	// Clear the cache first when it is over its cap, so the space check below
-	// sees what that freed.
-	if over, err := capCache(env.Root); err != nil {
-		errw.message("check the Trivy scan cache: %v", err)
-	} else if over {
-		errw.message("cleared the Trivy scan cache, it was over its cap")
+	if g := j.open(); g != nil {
+		return j.fail(g)
 	}
 
 	free, err := env.free()
 	if err != nil {
-		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("read the free space: %v", err)})
+		return j.fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("read the free space: %v", err)})
 	}
-	tr.FreeBytes = free
+	j.tr.FreeBytes = free
 	if free < opts.needsSpace() {
 		return refuse(&gateError{scanwire.ErrNoSpace, fmt.Sprintf("the volume has %d bytes free, the job needs %d", free, opts.needsSpace())})
 	}
 	db, gerr := checkDB(env.Root, opts.DBSchema)
 	if db.schema != 0 {
-		tr.DBSchema, tr.DBUpdatedAt = db.schema, db.updatedAt.UTC().Format(time.RFC3339)
+		j.tr.DBSchema, j.tr.DBUpdatedAt = db.schema, db.updatedAt.UTC().Format(time.RFC3339)
 	}
 	if gerr != nil {
 		return refuse(gerr)
 	}
 
-	n, gerr := receive(env, opts, filepath.Join(jobDir, "in.tar"), stdin, &tr.FreeBytes)
-	tr.Bytes = n
+	n, gerr := receive(env, opts, filepath.Join(j.dir, "in.tar"), stdin, &j.tr.FreeBytes)
+	j.tr.Bytes = n
 	if gerr != nil {
 		if gerr.code == scanwire.ErrNoSpace {
-			return noSpace(gerr)
+			return j.noSpace(gerr)
 		}
-		return fail(gerr)
+		return j.fail(gerr)
 	}
 
-	res, err := runTrivy(ctx, env, opts, jobDir, tr.FreeBytes, stdout, errw)
-	tr.Exit, tr.Signal = res.exit, res.signal
-	if res.cleared {
-		cleared = true
-		errw.message("cleared the Trivy scan cache")
+	cache := filepath.Join(env.Root, cacheDir)
+	if code, ok := j.step(ctx, opts, func(b time.Duration) []string { return inventoryArgs(j.dir, cache, b) }, io.Discard); !ok {
+		return code
 	}
-	tr.PeakMemoryBytes, tr.PeakAnonBytes, tr.FreeBytes = res.peakMemory, res.peakAnon, res.free
-	if err != nil {
-		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("run trivy: %v", err)})
+	if g := j.sendInventory(stdout); g != nil {
+		if g.code == scanwire.ErrNoSpace {
+			return j.noSpace(g)
+		}
+		return j.fail(g)
 	}
-	if after := oomKill(env.Cgroup); before >= 0 && after >= 0 {
-		tr.OOMKillDelta = int(after - before)
-	}
-	tr.ContainerPeakBytes = lifetimePeak(env.Cgroup)
-
-	switch {
-	case res.code == scanwire.ErrNoSpace:
-		return noSpace(&gateError{res.code, "the volume ran below its free-space reserve while Trivy ran, Trivy was stopped"})
-	case res.code != "":
-		return fail(&gateError{res.code, "Trivy ran past its budget and was stopped"})
-	case ctx.Err() != nil:
-		return fail(&gateError{scanwire.ErrScannerError, "the scan was interrupted"})
-	case res.signal != "":
-		// Killed by something else, most likely the kernel's OOM killer: the
-		// agent classifies it with the oom_kill delta.
-		return 1
-	case res.exit != 0:
-		return fail(&gateError{scanwire.ErrScannerError, fmt.Sprintf("trivy exited with status %d", res.exit)})
+	if code, ok := j.step(ctx, opts, func(b time.Duration) []string { return sbomArgs(j.dir, cache, b) }, stdout); !ok {
+		return code
 	}
 	return 0
+}
+
+// sendInventory compresses the inventory Trivy wrote and puts it on stdout, ahead
+// of the report: the InventoryHeader line, then its gzip bytes. Over maxInventory
+// it writes neither and says so; the report is still wanted (D-07).
+func (j *job) sendInventory(stdout io.Writer) *gateError {
+	size, sum, gerr := gzipFile(filepath.Join(j.dir, inventoryFile), filepath.Join(j.dir, inventoryGz))
+	if gerr != nil {
+		return gerr
+	}
+	if size > maxInventory {
+		j.errw.message("the inventory is %d bytes compressed, over the %d allowed, so it is not sent", size, maxInventory)
+		return nil
+	}
+	f, err := os.Open(filepath.Join(j.dir, inventoryGz)) //nolint:gosec // G304: a fixed name under the job directory
+	if err != nil {
+		return &gateError{scanwire.ErrScannerError, fmt.Sprintf("open the compressed inventory: %v", err)}
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := stdout.Write(scanwire.FormatInventoryHeader(scanwire.InventoryHeader{V: scanwire.InventoryHeaderVersion, Size: size, SHA256: sum})); err != nil {
+		return &gateError{scanwire.ErrScannerError, fmt.Sprintf("write the inventory header: %v", err)}
+	}
+	if _, err := io.CopyN(stdout, f, size); err != nil {
+		return &gateError{scanwire.ErrScannerError, fmt.Sprintf("write the inventory: %v", err)}
+	}
+	return nil
+}
+
+// gzipFile compresses src into the new file dst and returns the compressed size
+// and its lower-case hex SHA-256. A missing src means Trivy wrote no inventory.
+func gzipFile(src, dst string) (int64, string, *gateError) {
+	in, err := os.Open(src) //nolint:gosec // G304: a fixed name under the job directory
+	if err != nil {
+		return 0, "", &gateError{scanwire.ErrScannerError, fmt.Sprintf("Trivy wrote no inventory: %v", err)}
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: a fixed name under the job directory
+	if err != nil {
+		return 0, "", &gateError{scanwire.ErrScannerError, fmt.Sprintf("create the compressed inventory: %v", err)}
+	}
+	defer func() { _ = out.Close() }()
+
+	h := sha256.New()
+	cw := &countWriter{w: io.MultiWriter(out, h)}
+	zw := gzip.NewWriter(cw)
+	_, err = io.Copy(zw, in)
+	if cerr := zw.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = out.Close()
+	}
+	if err != nil {
+		if isNoSpace(err) {
+			return 0, "", &gateError{scanwire.ErrNoSpace, "the volume is full"}
+		}
+		return 0, "", &gateError{scanwire.ErrScannerError, fmt.Sprintf("compress the inventory: %v", err)}
+	}
+	return cw.n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// countWriter counts the bytes written through it.
+type countWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // refuseDrain is the longest a refused job reads its input before it writes the
@@ -375,11 +537,12 @@ type trivyResult struct {
 	cleared              bool
 }
 
-// runTrivy runs Trivy in its own process group in the job directory, with the
-// watchdog beside it, and reports how it ended.
-func runTrivy(ctx context.Context, env Env, opts Options, jobDir string, free int64, stdout, stderr io.Writer) (trivyResult, error) {
+// runTrivy runs Trivy with args in its own process group in the job directory,
+// with the watchdog beside it, and reports how it ended. opts.Budget is what the
+// watchdog allows this run.
+func runTrivy(ctx context.Context, env Env, opts Options, args []string, jobDir string, free int64, stdout, stderr io.Writer) (trivyResult, error) {
 	res := trivyResult{exit: -1, peakMemory: -1, peakAnon: -1, free: free}
-	cmd := exec.CommandContext(ctx, env.Trivy, trivyArgs(jobDir, filepath.Join(env.Root, cacheDir), opts.Budget)...) //nolint:gosec // G204: the binary is the image's own Trivy and the arguments are the fixed set
+	cmd := exec.CommandContext(ctx, env.Trivy, args...) //nolint:gosec // G204: the binary is the image's own Trivy and the arguments are the fixed sets
 	cmd.Dir = jobDir
 	cmd.Env = trivyEnv(env, jobDir)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -43,16 +43,21 @@ func runSharedHelper() int {
 		return 4
 	}
 	cacheDir := argValue(args, "--cache-dir")
-	if _, err := os.Stdout.WriteString(helperReady); err != nil {
-		return 3
+	// Only the first step of a full scan (the image's inventory) waits: it says
+	// "ready" on stderr, as stdout of that step is discarded, and blocks on the
+	// gate. The sbom step that follows answers at once.
+	if args[0] != "sbom" {
+		if _, err := os.Stderr.WriteString(helperReady); err != nil {
+			return 3
+		}
+		// Opening a FIFO for reading blocks until the test opens its write end.
+		gate, err := os.Open(os.Getenv(gateEnv)) //nolint:gosec // G703: a path the parent test passed in the environment
+		if err != nil {
+			return 3
+		}
+		_, _ = io.Copy(io.Discard, gate)
+		_ = gate.Close()
 	}
-	// Opening a FIFO for reading blocks until the test opens its write end.
-	gate, err := os.Open(os.Getenv(gateEnv)) //nolint:gosec // G703: a path the parent test passed in the environment
-	if err != nil {
-		return 3
-	}
-	_, _ = io.Copy(io.Discard, gate)
-	_ = gate.Close()
 
 	// What this job reads must have survived the other jobs: the DB through the
 	// cache directory's link, and its own scratch.
@@ -65,6 +70,13 @@ func runSharedHelper() int {
 	if _, err := os.Stat(os.Getenv("TMPDIR")); err != nil { //nolint:gosec // G703: the job's TMPDIR the wrapper set
 		fmt.Fprintf(os.Stderr, "shared helper: the job's TMPDIR is gone: %v\n", err)
 		return 6
+	}
+	if args[0] == "sbom" {
+		// The inventory the first step wrote must still be there.
+		if _, err := os.Stat(args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "shared helper: the job's inventory is gone: %v\n", err)
+			return 7
+		}
 	}
 	return scantest.Run(nil, args, os.Stdout, os.Stderr)
 }
@@ -112,16 +124,16 @@ func TestConcurrentJobsDoNotBreakEachOthersCache(t *testing.T) {
 
 	envA := te.Env
 	envA.TrivyEnv = []string{helperEnv + "=" + modeShared, gateEnv + "=" + gate}
-	outA := newReadyWriter()
+	var outA bytes.Buffer
+	errA := newReadyWriter()
 	doneA := make(chan result, 1)
 	ctx := testsupport.Context(t)
 	go func() {
-		var errb bytes.Buffer
-		code := Scan(ctx, defaultOptions(), envA, bytes.NewReader(tarball), outA, &errb)
-		doneA <- parse(t, code, nil, errb.String())
+		code := Scan(ctx, defaultOptions(), envA, bytes.NewReader(tarball), &outA, errA)
+		doneA <- parse(t, code, outA.Bytes(), errA.String())
 	}()
 	select {
-	case <-outA.ready:
+	case <-errA.ready:
 	case r := <-doneA:
 		t.Fatalf("job A ended before its Trivy was ready: exit %d, trailer %+v\n%s", r.code, r.trailer, r.stderr)
 	case <-ctx.Done():
@@ -161,11 +173,8 @@ func TestConcurrentJobsDoNotBreakEachOthersCache(t *testing.T) {
 	if rA.code != 0 || rA.trailer.Error != "" {
 		t.Fatalf("job A: exit %d, trailer %+v\n%s", rA.code, rA.trailer, rA.stderr)
 	}
-	outA.mu.Lock()
-	gotA := bytes.Clone(outA.buf.Bytes())
-	outA.mu.Unlock()
-	if !bytes.HasSuffix(gotA, want) {
-		t.Fatalf("job A's stdout does not end with the canned report (%d bytes)", len(gotA))
+	if !bytes.HasSuffix(rA.stdout, want) {
+		t.Fatalf("job A's stdout does not end with the canned report (%d bytes)", len(rA.stdout))
 	}
 	noJobs(t, te)
 }

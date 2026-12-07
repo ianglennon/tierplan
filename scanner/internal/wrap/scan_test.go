@@ -5,6 +5,9 @@ package wrap
 
 import (
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -216,8 +219,8 @@ func TestScanReturnsTheReportForTheFixture(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("exit %d, stderr:\n%s", r.code, r.stderr)
 	}
-	if !bytes.Equal(r.stdout, want) {
-		t.Fatalf("stdout is not the canned report (%d bytes, want %d)", len(r.stdout), len(want))
+	if _, _, report := splitStdout(t, r.stdout); !bytes.Equal(report, want) {
+		t.Fatalf("stdout does not end with the canned report (%d bytes, want %d)", len(report), len(want))
 	}
 	if r.trailer.Bytes != int64(len(tarball)) || r.trailer.Error != "" || r.trailer.Exit != 0 {
 		t.Fatalf("trailer = %+v, want Bytes %d, no error, exit 0", r.trailer, len(tarball))
@@ -228,15 +231,16 @@ func TestScanReturnsTheReportForTheFixture(t *testing.T) {
 	noJobs(t, te)
 }
 
-func TestTrivyArgsAreExactlyThePinnedFlags(t *testing.T) {
-	got := trivyArgs("/data/jobs/j", "/data/cache", 10*time.Minute)
+func TestInventoryArgsAreExactlyThePinnedFlags(t *testing.T) {
+	got := inventoryArgs("/data/jobs/j", "/data/cache", 10*time.Minute)
 	want := []string{
 		"image", "--input", "/data/jobs/j/in.tar",
 		"--cache-dir", "/data/cache",
 		"--cache-backend", "memory",
 		"--skip-db-update", "--skip-java-db-update", "--offline-scan",
 		"--scanners", "vuln",
-		"--format", "json", "--quiet",
+		"--format", "cyclonedx", "--output", "/data/jobs/j/inventory.cdx.json",
+		"--quiet",
 		"--disable-telemetry", "--skip-version-check",
 		"--list-all-pkgs=false",
 		"--timeout", "10m0s",
@@ -244,7 +248,113 @@ func TestTrivyArgsAreExactlyThePinnedFlags(t *testing.T) {
 		"--ignorefile", "",
 	}
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") || len(got) != len(want) {
-		t.Fatalf("trivyArgs =\n%q\nwant\n%q", got, want)
+		t.Fatalf("inventoryArgs =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestSBOMArgsAreExactlyThePinnedFlags(t *testing.T) {
+	got := sbomArgs("/data/jobs/j", "/data/cache", 90*time.Second)
+	want := []string{
+		"sbom", "/data/jobs/j/inventory.cdx.json",
+		"--cache-dir", "/data/cache",
+		"--cache-backend", "memory",
+		"--skip-db-update", "--skip-java-db-update", "--offline-scan",
+		"--scanners", "vuln",
+		"--format", "json",
+		"--quiet",
+		"--disable-telemetry", "--skip-version-check",
+		"--list-all-pkgs=false",
+		"--timeout", "1m30s",
+		"-c", "",
+		"--ignorefile", "",
+	}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") || len(got) != len(want) {
+		t.Fatalf("sbomArgs =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// splitStdout cuts a full scan's stdout into the inventory section and the report:
+// the header line, exactly Size bytes, then the rest. A stdout that carries no
+// header comes back whole as the report, with a nil header.
+func splitStdout(t *testing.T, out []byte) (*scanwire.InventoryHeader, []byte, []byte) {
+	t.Helper()
+	if !bytes.HasPrefix(out, []byte(scanwire.InventoryPrefix)) {
+		return nil, nil, out
+	}
+	nl := bytes.IndexByte(out, '\n')
+	if nl < 0 {
+		t.Fatalf("the inventory header has no end of line: %q", out)
+	}
+	h, err := scanwire.ParseInventoryHeader(out[:nl+1])
+	if err != nil {
+		t.Fatalf("inventory header: %v", err)
+	}
+	rest := out[nl+1:]
+	if int64(len(rest)) < h.Size {
+		t.Fatalf("stdout holds %d bytes after the header, the header says %d", len(rest), h.Size)
+	}
+	return &h, rest[:h.Size], rest[h.Size:]
+}
+
+func gunzip(t *testing.T, b []byte) []byte {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestScanTwoStep(t *testing.T) {
+	te := newTestEnv(t)
+	placeDB(t, te)
+	// The fake Trivy logs each call it answers, so the two steps can be told apart.
+	log := filepath.Join(t.TempDir(), "calls")
+	te.TrivyEnv = append(te.TrivyEnv, "TIERPLAN_FAKE_SCANNER_LOG="+log)
+
+	r := scan(t, te, defaultOptions(), scantest.FixtureTar())
+
+	if r.code != 0 || r.trailer.Error != "" || r.trailer.Exit != 0 {
+		t.Fatalf("exit %d, trailer %+v, stderr:\n%s", r.code, r.trailer, r.stderr)
+	}
+	// The inventory header comes first, then exactly Size bytes, then the report.
+	h, gz, report := splitStdout(t, r.stdout)
+	if h == nil {
+		t.Fatalf("stdout has no inventory header: %.80q", r.stdout)
+	}
+	if sum := sha256.Sum256(gz); hex.EncodeToString(sum[:]) != h.SHA256 {
+		t.Fatalf("the inventory bytes do not match the header's sha256")
+	}
+	if got := gunzip(t, gz); !bytes.Equal(got, scantest.FixtureInventory()) {
+		t.Fatalf("the inventory is not the canned one (%d bytes, want %d)", len(got), len(scantest.FixtureInventory()))
+	}
+	want, ok := scantest.ReportFor(scantest.FixtureIdentity())
+	if !ok {
+		t.Fatal("no canned report for the fixture")
+	}
+	if !bytes.Equal(report, want) {
+		t.Fatalf("what follows the inventory is not the canned report (%d bytes, want %d)", len(report), len(want))
+	}
+	noJobs(t, te)
+
+	calls, err := os.ReadFile(log) //nolint:gosec // G304: a path the test built
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("the fake Trivy was called %d times, want 2:\n%s", len(lines), calls)
+	}
+	inv := filepath.Join(te.Root, "jobs", "job-1", "inventory.cdx.json")
+	if !strings.HasPrefix(lines[0], "image ") || !strings.Contains(lines[0], "--format cyclonedx --output "+inv) {
+		t.Fatalf("first call %q, want the cyclonedx step", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "sbom "+inv+" ") || !strings.Contains(lines[1], "--format json") {
+		t.Fatalf("second call %q, want the sbom step on %s", lines[1], inv)
 	}
 }
 

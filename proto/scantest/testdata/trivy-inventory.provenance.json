@@ -1,0 +1,11 @@
+{
+  "File": "trivy-inventory.cdx.json",
+  "Sha256": "0d90404d2b5f6ab97c38e1788bd412d72c443769dfe4fb7aa820ab5a821a7f54",
+  "GeneratedAt": "2026-12-07",
+  "TrivyVersion": "0.76.2",
+  "TrivyImage": "ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb",
+  "Input": "the fixture image (proto/scantest FixtureTar, written by scripts/trivydb-trim fixture-tar) and the fixture DB in trivy-db/ and java-db/",
+  "Command": "docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 -e HOME=/tmp/c/home -e TMPDIR=/tmp/c/tmp -v SCRATCH:/tmp/c -v DB:/tmp/c/db:ro -v JAVADB:/tmp/c/java-db:ro TRIVY_IMAGE image --input /tmp/c/in.tar --cache-dir /tmp/c --cache-backend memory --skip-db-update --skip-java-db-update --offline-scan --scanners vuln --format cyclonedx --output /tmp/c/inventory.cdx.json --quiet --disable-telemetry --skip-version-check --list-all-pkgs=false --timeout 10m0s -c \"\" --ignorefile \"\"",
+  "Note": "The same flags as inventoryArgs in scanner/internal/wrap. The run used the upstream Trivy image the fixture DB script pins, which is the Trivy 0.76.2 the scanner image carries. The file is written once and never edited; the fake Trivy answers the cyclonedx step with these bytes and the sbom step with the canned report in trivy-report.json when its input equals them. The real sbom step's JSON differs from the canned image report (it has no image config, D-09a), so the canned report stands for what the agent receives and the agent takes ConfigDigest and Platform from the export's manifest.json.",
+  "RegenerateWhenStale": "when the pinned Trivy's CycloneDX output version changes or the fixture image changes; run the command above and update Sha256"
+}

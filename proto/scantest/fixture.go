@@ -119,6 +119,22 @@ func tarOf(entries []entry) []byte {
 	return buf.Bytes()
 }
 
+// FixtureInventory returns the canned CycloneDX inventory the fake Trivy writes
+// for the fixture image: the bytes of testdata/trivy-inventory.cdx.json. The
+// caller owns the slice.
+func FixtureInventory() []byte {
+	return append([]byte(nil), trivyInventory...)
+}
+
+// ReportForInventory returns the canned Trivy report the fake's sbom step writes
+// for an inventory and whether there is one. Only the canned inventory has one.
+func ReportForInventory(inventory []byte) ([]byte, bool) {
+	if !bytes.Equal(inventory, trivyInventory) {
+		return nil, false
+	}
+	return append([]byte(nil), trivyReport...), true
+}
+
 func sum(b []byte) []byte {
 	h := sha256.Sum256(b)
 	return h[:]
