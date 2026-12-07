@@ -318,8 +318,10 @@ func (od *OnDemand) Start(ctx context.Context, req StartRequest) (jobs.Job, erro
 		return jobs.Job{}, err
 	}
 	if err := od.audit(ctx, req, job.ID, len(items)); err != nil {
-		ready <- false
+		// Cancel before releasing the run: a run that returned first would end the job with its items unfinished,
+		// which reads as failed, and the cancel would then find it finished.
 		_ = od.Jobs.Cancel(job.ID)
+		ready <- false
 		return jobs.Job{}, fmt.Errorf("vulnscan: audit the scan start: %w", err)
 	}
 	ready <- true
