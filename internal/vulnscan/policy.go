@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/schedule"
@@ -144,6 +146,34 @@ func validPreset(name string) bool {
 	return false
 }
 
+// timedCron is the expression the daily and weekly presets write: minute, hour, any day of the month and month, and
+// then any day of the week (daily) or one day from 0 to 6 (weekly). The janitor's form and the web form read the same.
+var timedCron = regexp.MustCompile(`^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-6])$`)
+
+// presetNames reports whether cron is an expression the preset writes, so the preset, which is a label for the
+// schedule, is never false: "daily" over "0 */7 * * *" is refused. custom names any expression.
+func presetNames(preset, cron string) bool {
+	switch preset {
+	case schedule.PresetHourly:
+		return cron == "0 * * * *"
+	case schedule.PresetEvery6h:
+		return cron == "0 */6 * * *"
+	case schedule.PresetDaily, schedule.PresetWeekly:
+		m := timedCron.FindStringSubmatch(cron)
+		if m == nil {
+			return false
+		}
+		if minute, _ := strconv.Atoi(m[1]); minute > 59 {
+			return false
+		}
+		if hour, _ := strconv.Atoi(m[2]); hour > 23 {
+			return false
+		}
+		return (preset == schedule.PresetDaily) == (m[3] == "*")
+	}
+	return true
+}
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalidPolicy, fmt.Sprintf(format, args...))
 }
@@ -183,6 +213,9 @@ func Validate(o Overrides) error {
 		}
 		if o.Schedule == nil {
 			return fmt.Errorf("%w: a preset needs the schedule it names", ErrInvalidSchedule)
+		}
+		if !presetNames(*o.Preset, *o.Schedule) {
+			return fmt.Errorf("%w: the schedule %q is not one the %s preset writes", ErrInvalidSchedule, *o.Schedule, *o.Preset)
 		}
 	}
 	l := Limits{}

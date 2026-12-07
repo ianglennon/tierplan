@@ -116,6 +116,12 @@ func TestPolicyValidate(t *testing.T) {
 		{"unknown preset", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("0 4 * * *"), Preset: ptr("fortnightly")})},
 		{"negative memory", ErrInvalidPolicy, Validate(Overrides{MemoryBytes: ptr(int64(-1))})},
 		{"negative budget", ErrInvalidPolicy, Validate(Overrides{BudgetSeconds: ptr(int64(-1))})},
+		{"daily over a 7 hour schedule", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("0 */7 * * *"), Preset: ptr(schedule.PresetDaily)})},
+		{"hourly over a daily schedule", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("30 3 * * *"), Preset: ptr(schedule.PresetHourly)})},
+		{"every_6h over an hourly schedule", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("0 * * * *"), Preset: ptr(schedule.PresetEvery6h)})},
+		{"weekly over a daily schedule", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("30 3 * * *"), Preset: ptr(schedule.PresetWeekly)})},
+		{"daily over a weekly schedule", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("30 3 * * 1"), Preset: ptr(schedule.PresetDaily)})},
+		{"daily at hour 24", ErrInvalidSchedule, Validate(Overrides{Schedule: ptr("0 24 * * *"), Preset: ptr(schedule.PresetDaily)})},
 		{"budget past a day", ErrInvalidPolicy, Validate(Overrides{BudgetSeconds: ptr(int64(MaxBudgetSeconds + 1))})},
 		{"budget that overflows a duration", ErrInvalidPolicy, Validate(Overrides{BudgetSeconds: ptr(int64(math.MaxInt64))})},
 	}
@@ -129,6 +135,14 @@ func TestPolicyValidate(t *testing.T) {
 	}
 	if err := Validate(Overrides{}); err != nil {
 		t.Errorf("empty overrides: %v", err)
+	}
+	for preset, cron := range map[string]string{
+		schedule.PresetHourly: "0 * * * *", schedule.PresetEvery6h: "0 */6 * * *", schedule.PresetDaily: "30 3 * * *",
+		schedule.PresetWeekly: "0 4 * * 0", schedule.PresetCustom: "0 */7 * * *",
+	} {
+		if err := Validate(Overrides{Schedule: ptr(cron), Preset: ptr(preset)}); err != nil {
+			t.Errorf("preset %s over %q: %v", preset, cron, err)
+		}
 	}
 	if err := Validate(Overrides{BudgetSeconds: ptr(int64(MaxBudgetSeconds))}); err != nil {
 		t.Errorf("a budget of exactly a day: %v", err)
