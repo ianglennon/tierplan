@@ -308,6 +308,15 @@ func (s *Store) Inventory(ctx context.Context, resultID int64) (gz []byte, sha s
 	return r.Gz, r.Sha256, true, nil
 }
 
+// HasInventory reports whether a result has a stored inventory, without reading it.
+func (s *Store) HasInventory(ctx context.Context, resultID int64) (bool, error) {
+	has, err := s.St.RQ.HasVulnInventory(ctx, resultID)
+	if err != nil {
+		return false, fmt.Errorf("vulnscan: check inventory: %w", err)
+	}
+	return has, nil
+}
+
 // ResolveAlias returns the key an inspect ID and platform resolve to for readerEnv (D-04a): its own scope's
 // alias first, then the shared one. Another environment's alias is never returned.
 func (s *Store) ResolveAlias(ctx context.Context, readerEnv, inspectID, platform string) (Key, bool, error) {

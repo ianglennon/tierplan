@@ -109,6 +109,10 @@ DELETE FROM vuln_inventories WHERE result_id = ?;
 -- name: GetVulnInventory :one
 SELECT result_id, gz, size, sha256, created_at FROM vuln_inventories WHERE result_id = ?;
 
+-- name: HasVulnInventory :one
+-- Whether a result has a stored inventory, without reading the blob (the re-match scheduler asks for each due result).
+SELECT EXISTS(SELECT 1 FROM vuln_inventories WHERE result_id = ?);
+
 -- name: UpsertVulnAlias :exec
 -- What a holder's engine calls an image, resolved by one ingested report. learned_at is kept by a later write.
 INSERT INTO vuln_aliases (scope, inspect_id, platform, store_kind, digest, learned_at, last_seen_at)

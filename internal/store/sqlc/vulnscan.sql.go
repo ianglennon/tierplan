@@ -366,6 +366,18 @@ func (q *Queries) GetVulnScanEnvPolicy(ctx context.Context, envID string) (VulnS
 	return i, err
 }
 
+const hasVulnInventory = `-- name: HasVulnInventory :one
+SELECT EXISTS(SELECT 1 FROM vuln_inventories WHERE result_id = ?)
+`
+
+// Whether a result has a stored inventory, without reading the blob (the re-match scheduler asks for each due result).
+func (q *Queries) HasVulnInventory(ctx context.Context, resultID int64) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasVulnInventory, resultID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertVulnScanEnvPolicy = `-- name: InsertVulnScanEnvPolicy :execrows
 INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
     nano_cpus, max_image_bytes, budget_seconds, version, updated_by, updated_at)
