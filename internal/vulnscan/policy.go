@@ -62,7 +62,8 @@ type Limits struct {
 
 // Policy is how an environment is scanned.
 type Policy struct {
-	// Enabled says whether scanning is on for the environment. A person can still scan one image by hand.
+	// Enabled says whether scanning is on for the environment. While it is off the agents run no
+	// scanner, so an on-demand scan is refused too (ErrScanningOff).
 	Enabled bool
 	// Schedule is a cron expression; Preset names it for the UI ("daily", "custom").
 	Schedule, Preset string
