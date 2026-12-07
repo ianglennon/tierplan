@@ -33,6 +33,7 @@ const (
 	modeOOM     = "oom"     // raise oom_kill in memory.events, then kill itself with SIGKILL
 	modeFail    = "fail"    // exit 7 in the step failEnv names ("image" or "sbom"), answer like the fake in the other
 	failEnv     = "WRAP_TEST_FAIL_STEP"
+	modeJobDir  = "jobdir" // exit 8 if its working directory holds in.tar or lacks the inventory, else answer like the fake
 	pidFileEnv  = "WRAP_TEST_PIDFILE"
 	eventsEnv   = "WRAP_TEST_EVENTS"
 	helperReady = "ready\n"
@@ -59,6 +60,16 @@ func maybeRunHelper() {
 	case modeSleeper:
 		<-time.After(time.Hour)
 		os.Exit(0)
+	case modeJobDir:
+		if _, err := os.Stat("in.tar"); err == nil {
+			fmt.Fprintln(os.Stderr, "the job directory holds an image")
+			os.Exit(8)
+		}
+		if _, err := os.Stat("inventory.cdx.json"); err != nil {
+			fmt.Fprintf(os.Stderr, "the job directory holds no inventory: %v\n", err)
+			os.Exit(8)
+		}
+		os.Exit(scantest.Run(os.Stdin, os.Args[1:], os.Stdout, os.Stderr))
 	case modeFail:
 		if len(os.Args) > 1 && os.Args[1] == os.Getenv(failEnv) {
 			fmt.Fprintln(os.Stderr, "the failing step")
