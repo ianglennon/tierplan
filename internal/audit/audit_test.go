@@ -699,3 +699,107 @@ func TestEvidenceOnlyForItsPair(t *testing.T) {
 		t.Fatalf("verify = %+v", got)
 	}
 }
+
+// A reason of 500 four-byte runes (2,000 bytes) is kept whole in the ignore rows (D-22).
+func TestIgnoreReasonDetailStoredWhole(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	reason := strings.Repeat("\U0001F600", 500)
+	if len(reason) != audit.MaxIgnoreReasonDetail {
+		t.Fatalf("fixture is %d bytes, want %d", len(reason), audit.MaxIgnoreReasonDetail)
+	}
+	for action, keys := range map[string][]string{
+		audit.ActionVulnIgnoreCreated: {"reason"},
+		audit.ActionVulnIgnoreRemoved: {"reason"},
+		audit.ActionVulnIgnoreChanged: {"reason_from", "reason_to"},
+	} {
+		e := ent(action)
+		e.Details = map[string]string{"ignore_id": "i1"}
+		for _, k := range keys {
+			e.Details[k] = reason
+		}
+		if err := f.w.Record(ctx, e); err != nil {
+			t.Fatalf("%s: Record: %v", action, err)
+		}
+	}
+	rows, _, err := audit.Query(ctx, f.s, audit.Filter{AnyEnv: true}, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("%d rows, want 3", len(rows))
+	}
+	for _, r := range rows {
+		for k, v := range r.Details {
+			if k == "ignore_id" {
+				continue
+			}
+			if v != reason {
+				t.Errorf("%s %s is %d bytes, want the whole %d", r.Action, k, len(v), len(reason))
+			}
+		}
+	}
+	if got := f.verify(t); got.Broken != nil || got.Entries != 3 {
+		t.Fatalf("verify = %+v", got)
+	}
+}
+
+// The reason allowance is for the ignore rows' reason keys alone: every other pair and Entry.Reason keep 512 bytes, and
+// a value over the allowance is cut on a rune boundary, never refused.
+func TestIgnoreReasonDetailOnlyForItsKeys(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	big := strings.Repeat("\U0001F600", 500)
+
+	record := func(action string, details map[string]string, reason string) {
+		t.Helper()
+		e := ent(action)
+		e.Details = details
+		e.Reason = reason
+		if err := f.w.Record(ctx, e); err != nil {
+			t.Fatalf("%s: Record: %v", action, err)
+		}
+	}
+	record(audit.ActionVulnIgnoreCreated, map[string]string{"repository": big}, big)
+	record(audit.ActionVulnIgnoreExpired, map[string]string{"reason": big}, "")
+	record(audit.ActionVulnScanStarted, map[string]string{"reason": big}, "")
+	over := "a" + big // 2,001 bytes
+	record(audit.ActionVulnIgnoreCreated, map[string]string{"reason": over}, "")
+
+	rows, _, err := audit.Query(ctx, f.s, audit.Filter{AnyEnv: true}, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("%d rows, want 4", len(rows))
+	}
+	var sawOver bool
+	for _, r := range rows {
+		if len(r.Reason) > 512 || !utf8.ValidString(r.Reason) {
+			t.Errorf("%s Entry.Reason is %d bytes (valid %v), want valid UTF-8 within 512", r.Action, len(r.Reason), utf8.ValidString(r.Reason))
+		}
+		for k, v := range r.Details {
+			if !utf8.ValidString(v) {
+				t.Errorf("%s %s is not valid UTF-8", r.Action, k)
+			}
+			if r.Action == audit.ActionVulnIgnoreCreated && k == "reason" {
+				if len(v) > audit.MaxIgnoreReasonDetail {
+					t.Errorf("the ignore reason is %d bytes, want at most %d", len(v), audit.MaxIgnoreReasonDetail)
+				}
+				if v == over[:len(v)] && len(v) > 512 {
+					sawOver = true
+				}
+				continue
+			}
+			if len(v) > 512 {
+				t.Errorf("%s %s is %d bytes, want it cut to 512", r.Action, k, len(v))
+			}
+		}
+	}
+	if !sawOver {
+		t.Error("the 2,001-byte reason was not kept up to the allowance")
+	}
+	if got := f.verify(t); got.Broken != nil || got.Entries != 4 {
+		t.Fatalf("verify = %+v", got)
+	}
+}

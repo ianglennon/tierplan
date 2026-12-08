@@ -78,6 +78,10 @@ This page is generated from the permission registry in `internal/rbac/permission
 | `volumes.create` | environment | no | no | yes | yes | no | Create volumes |
 | `volumes.delete` | environment | no | extra | yes | yes | yes | Delete volumes |
 | `volumes.read` | environment | yes | yes | yes | yes | no | View volumes |
+| `vulns.ignore` | environment | no | no | yes | yes | no | Ignore vulnerabilities in the environment and mute their alerts |
+| `vulns.ignore_all` | global | no | no | no | yes | no | Ignore vulnerabilities in every environment |
+| `vulns.override` | environment | no | extra | yes | yes | yes | Deploy or update an image past a vulnerability block |
+| `vulns.policy` | environment | no | no | yes | yes | no | Change the environment's vulnerability notification and block thresholds |
 | `vulns.scan` | environment | no | yes | yes | yes | no | Start a vulnerability scan of an image, a stack or the environment |
 | `vulns.schedule` | environment | no | no | yes | yes | no | Change the environment's scan schedule and scan limits |
 | `vulns.share` | global | no | no | no | yes | no | Choose whether an environment's scan results are shared with other environments |

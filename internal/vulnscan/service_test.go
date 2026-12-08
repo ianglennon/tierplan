@@ -7,6 +7,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1300,4 +1301,66 @@ func TestServiceRematchRefusesACorruptInventory(t *testing.T) {
 	if n := len(r.hub.requests()); n != 0 {
 		t.Errorf("the hub saw %d requests, want the corrupt inventory sent nowhere", n)
 	}
+}
+
+// TestServiceOnStoredAfterIngest: a scan whose report is stored calls OnStored once with the key and scope (D-16); a
+// refused report and a re-match against an older DB, which store nothing, do not.
+func TestServiceOnStoredAfterIngest(t *testing.T) {
+	type stored struct {
+		k     Key
+		scope Scope
+	}
+	run := func(t *testing.T, setup func(r *rig, k Key) Request, script func(r *rig, k Key)) (string, []stored) {
+		t.Helper()
+		k := storeKey(1)
+		r := newRig(t, "env-a")
+		r.addClassic("env-a", "agent-a", k)
+		r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+		req := setup(r, k)
+		script(r, k)
+		var mu sync.Mutex
+		var got []stored
+		r.svc.OnStored = func(k Key, scope Scope) {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, stored{k, scope})
+		}
+		r.start()
+		w, ev := newWaiter("env-a")
+		req.Waiter = w
+		r.svc.Submit(req)
+		out, _ := awaitOutcome(t, ev)
+		r.stop()
+		mu.Lock()
+		defer mu.Unlock()
+		return out.State, slices.Clone(got)
+	}
+
+	t.Run("a stored scan", func(t *testing.T) {
+		state, got := run(t,
+			func(r *rig, k Key) Request { return keyReq(k, "env-a", PriorityOnDemand, Waiter{}) },
+			func(r *rig, k Key) { r.hub.script("agent-a", answer(okOutcome(k), nil)) })
+		if state != StateScanned || !slices.Equal(got, []stored{{storeKey(1), ScopeShared}}) {
+			t.Fatalf("state %v, OnStored calls %+v; want one call with the key and the shared scope", state, got)
+		}
+	})
+	t.Run("a refused report", func(t *testing.T) {
+		state, got := run(t,
+			func(r *rig, k Key) Request { return keyReq(k, "env-a", PriorityOnDemand, Waiter{}) },
+			func(r *rig, k Key) { r.hub.script("agent-a", answer(okOutcome(storeKey(2)), nil)) })
+		if state != StateFailed || len(got) != 0 {
+			t.Fatalf("state %v, OnStored calls %+v; want a refusal and no call", state, got)
+		}
+	})
+	t.Run("a stale-DB re-match", func(t *testing.T) {
+		state, got := run(t,
+			func(r *rig, k Key) Request {
+				seedRematchable(t, r, k, func(in *SaveInput) { in.DBBuiltAt = ingestDBBuilt.Add(time.Hour) })
+				return Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityRematch, Mode: ModeRematch}
+			},
+			func(r *rig, k Key) { r.hub.script("agent-a", answer(okOutcome(k), nil)) })
+		if state != StateSkipped || len(got) != 0 {
+			t.Fatalf("state %v, OnStored calls %+v; want the re-match skipped and no call", state, got)
+		}
+	})
 }

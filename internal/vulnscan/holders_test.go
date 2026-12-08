@@ -6,6 +6,7 @@ package vulnscan
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,11 +19,13 @@ import (
 // fakeSnaps answers Snapshot with a fixed aggregate per environment.
 type fakeSnaps struct {
 	aggs map[string]envs.Aggregate
-	err  error
+	// health is the health Snapshot returns per environment; the zero value when unset.
+	health map[string]envs.Health
+	err    error
 }
 
 func (f *fakeSnaps) Snapshot(_ context.Context, envID string) (envs.Aggregate, envs.Health, error) {
-	return f.aggs[envID], envs.Health{}, f.err
+	return f.aggs[envID], f.health[envID], f.err
 }
 
 // fakeInputs answers Input with a fixed rollup input per environment.
@@ -459,5 +462,96 @@ func TestHoldersCacheSizeCountsAnEntryOnce(t *testing.T) {
 	}
 	if src.size != 0 || len(src.cache) != 0 {
 		t.Errorf("after the image went: cache size = %d, environments cached %d, want 0 and 0", src.size, len(src.cache))
+	}
+}
+
+func namedContainer(id, name, nodeID, imageID, state string, labels map[string]string) envs.ContainerRow {
+	return envs.ContainerRow{ContainerRow: dockerx.ContainerRow{ID: id, Name: name, State: state, ImageID: imageID, Labels: labels}, Node: nodeID, NodeID: nodeID}
+}
+
+func TestHoldersContainers(t *testing.T) {
+	agg := envs.Aggregate{
+		Images: []envs.ImageRow{imageRow("A", "sha256:i1"), imageRow("A", "sha256:i2")},
+		Containers: []envs.ContainerRow{
+			namedContainer("c2", "zeta", "A", "sha256:i1", "exited", nil),
+			namedContainer("c1", "web.1", "A", "sha256:i1", "running", map[string]string{"com.docker.swarm.service.name": "web_app"}),
+			namedContainer("c3", "ghost", "A", "sha256:i1", "dead", nil),
+			namedContainer("c4", "gone", "A", "sha256:i2", "dead", nil),
+		},
+	}
+	ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1"), "sha256:i2": amd64("sha256:i2")}}
+	got, err := oneNodeSource(agg, envs.KindAgent, []envs.AgentView{{ID: "A", Connected: true}}, ids).Holders(t.Context(), "e1")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("Holders = %+v, %v", got, err)
+	}
+	want := []HolderContainer{{ID: "c1", Name: "web.1", Service: "web_app", NodeID: "A"}, {ID: "c2", Name: "zeta", Service: "", NodeID: "A"}}
+	if len(got[0].Containers) != 2 || got[0].Containers[0] != want[0] || got[0].Containers[1] != want[1] {
+		t.Errorf("A/i1 containers = %+v, want %+v", got[0].Containers, want)
+	}
+	if got[1].Containers == nil || len(got[1].Containers) != 0 {
+		t.Errorf("A/i2 containers = %#v, want an empty non-nil slice", got[1].Containers)
+	}
+}
+
+func TestHoldersCompleteOnlyWhenEveryNodeReported(t *testing.T) {
+	oneImage := envs.Aggregate{Images: []envs.ImageRow{imageRow("A", "sha256:i1")}}
+	for _, c := range []struct {
+		name   string
+		agg    envs.Aggregate
+		health envs.Health
+		snapEr error
+		want   bool
+	}{
+		{"online and every node reported", oneImage, envs.Health{State: envs.StateOnline}, nil, true},
+		{"degraded", oneImage, envs.Health{State: envs.StateDegraded}, nil, false},
+		{"a node not reporting", envs.Aggregate{Images: oneImage.Images, NotReporting: []string{"b"}}, envs.Health{State: envs.StateOnline}, nil, false},
+		{"an unreachable node", envs.Aggregate{Images: oneImage.Images, Unreachable: []envs.NodeRef{{ID: "B", Name: "b"}}}, envs.Health{State: envs.StateOnline}, nil, false},
+		{"no images and online", envs.Aggregate{}, envs.Health{State: envs.StateOnline}, nil, true},
+		{"no images and degraded", envs.Aggregate{}, envs.Health{State: envs.StateDegraded}, nil, false},
+		{"a snapshot error", envs.Aggregate{}, envs.Health{State: envs.StateOnline}, envs.ErrNotFound, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := &HolderSource{
+				Snaps:    &fakeSnaps{aggs: map[string]envs.Aggregate{"e1": c.agg}, health: map[string]envs.Health{"e1": c.health}, err: c.snapEr},
+				Inputs:   &fakeInputs{ins: map[string]envs.RollupInput{"e1": {EnvID: "e1", Kind: envs.KindAgent, Agents: []envs.AgentView{{ID: "A", Connected: true}}}}},
+				Identity: &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1")}},
+			}
+			hs, complete, err := src.HoldersComplete(t.Context(), "e1")
+			if c.snapEr != nil {
+				if !errors.Is(err, c.snapEr) || complete {
+					t.Fatalf("HoldersComplete = %v, %v, %v; want the error and false", hs, complete, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if complete != c.want {
+				t.Errorf("complete = %v, want %v", complete, c.want)
+			}
+			if len(c.agg.Images) == 0 && len(hs) != 0 {
+				t.Errorf("holders = %+v, want none", hs)
+			}
+		})
+	}
+}
+
+func TestHoldersIsHoldersCompleteWithoutTheFlag(t *testing.T) {
+	agg := envs.Aggregate{
+		Images:     []envs.ImageRow{imageRow("A", "sha256:i1"), imageRow("A", "sha256:i2")},
+		Containers: []envs.ContainerRow{namedContainer("c1", "web", "A", "sha256:i1", "running", nil)},
+	}
+	ids := &fakeIdentity{ids: map[string]dockerx.ImageIdentity{"sha256:i1": amd64("sha256:i1"), "sha256:i2": amd64("sha256:i2")}}
+	src := oneNodeSource(agg, envs.KindAgent, []envs.AgentView{{ID: "A", Connected: true}}, ids)
+	a, err := src.Holders(t.Context(), "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := src.HoldersComplete(t.Context(), "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("Holders = %+v, HoldersComplete = %+v; want the same", a, b)
 	}
 }

@@ -17,8 +17,10 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The scan result read routes (Phase 32, D-22, D-01): GET /api/env/{envId}/vulns/images and its key route.
@@ -32,8 +34,12 @@ func (f *fakeImages) View(_ context.Context, envID string) ([]vulnscan.ImageStat
 	return f.views[envID], nil
 }
 
-func (f *fakeImages) Detail(context.Context, string, vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, bool, error) {
-	return vulnscan.ImageState{}, nil, false, nil
+func (f *fakeImages) Rollups(context.Context, string) (vulnscan.EnvRollups, error) {
+	return vulnscan.EnvRollups{}, nil
+}
+
+func (f *fakeImages) DetailVerdicts(context.Context, string, vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, []vulns.Verdict, bool, error) {
+	return vulnscan.ImageState{}, nil, nil, false, nil
 }
 
 // vulnImagesBody is the answer of the list route.
@@ -71,6 +77,9 @@ type scanImagesFix struct {
 	*vulnScanFix
 	envA, envB string
 	cookies    map[string][2]string
+	// policy and ignores are the reader's, set by realImages.
+	policy  *vulnscan.PolicyCache
+	ignores vulnscan.IgnoreStore
 }
 
 // newScanImagesFix attaches the read routes over images, which may be nil for the fixture's own real reader to be set
@@ -289,7 +298,8 @@ func (f *scanImagesFix) realImages(t *testing.T) (*vulnscan.Store, *listHolders)
 		t.Fatal(err)
 	}
 	svc := vulnscan.NewService(vulnscan.ServiceConfig{Store: store, Policy: cache, Holders: holders})
-	f.setImages(t, &vulnscan.Viewer{Service: svc, Store: store})
+	f.policy, f.ignores = cache, vulnscan.IgnoreStore{Q: f.st.Q, W: f.st.Write}
+	f.setImages(t, &vulnscan.Viewer{Service: svc, Store: store, Policy: cache, Ignores: f.ignores, Now: func() time.Time { return scanImagesAt }})
 	return store, holders
 }
 
@@ -451,5 +461,379 @@ func TestVulnImageBadKey(t *testing.T) {
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("key %q = %d %s, want 422", key, rec.Code, rec.Body)
 		}
+	}
+}
+
+// verdictFinding is one finding of the detail route with its verdict fields.
+type verdictFinding struct {
+	VulnID    string `json:"vulnId"`
+	Pkg       string `json:"pkg"`
+	Effective struct {
+		Score   float64 `json:"score"`
+		Version string  `json:"version"`
+		Source  string  `json:"source"`
+		Kind    string  `json:"kind"`
+	} `json:"effective"`
+	Band    string `json:"band"`
+	Fixable bool   `json:"fixable"`
+	Notify  bool   `json:"notify"`
+	Block   bool   `json:"block"`
+	Ignored bool   `json:"ignored"`
+	Ignore  *struct {
+		ID        string  `json:"id"`
+		Scope     string  `json:"scope"`
+		Category  string  `json:"category"`
+		Reason    string  `json:"reason"`
+		ExpiresAt *string `json:"expiresAt"`
+	} `json:"ignore"`
+}
+
+// verdictBody is the verdict of one image.
+type verdictBody struct {
+	NotifyMin  float64 `json:"notifyMin"`
+	BlockMin   float64 `json:"blockMin"`
+	Critical   int     `json:"critical"`
+	High       int     `json:"high"`
+	Medium     int     `json:"medium"`
+	Low        int     `json:"low"`
+	Unscored   int     `json:"unscored"`
+	Estimated  int     `json:"estimated"`
+	Ignored    int     `json:"ignored"`
+	Fixable    int     `json:"fixable"`
+	NoFix      int     `json:"noFix"`
+	Notify     int     `json:"notify"`
+	Block      int     `json:"block"`
+	WorstScore float64 `json:"worstScore"`
+}
+
+// verdictDetail is the detail route's answer with its verdicts.
+type verdictDetail struct {
+	Image struct {
+		Verdict      *verdictBody `json:"verdict"`
+		Repositories []string     `json:"repositories"`
+	} `json:"image"`
+	Findings []verdictFinding `json:"findings"`
+}
+
+// detail reads the detail route as who and decodes it.
+func (f *scanImagesFix) detail(t *testing.T, who, envID, key, query string) verdictDetail {
+	t.Helper()
+	c := f.cookies[who]
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + envID + "/vulns/images/" + key + query, cookie: c[0]})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d %s", rec.Code, rec.Body)
+	}
+	var got verdictDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	return got
+}
+
+// nvdFinding is a finding with an NVD v3 score.
+func nvdFinding(id, pkg, fixed string, score float64) scanwire.Finding {
+	return scanwire.Finding{
+		ID: id, Pkg: pkg, PkgType: "os", Installed: "1.0", Fixed: fixed, Severity: "CRITICAL",
+		CVSS: map[string]scanwire.CVSS{"nvd": {V3Score: score, V3Vector: "CVSS:3.1/AV:N"}},
+	}
+}
+
+func TestVulnImageFindingEffective(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8),
+		scanwire.Finding{ID: "CVE-2024-0002", Pkg: "zlib", PkgType: "os", Installed: "1.0", Severity: "UNKNOWN"})
+
+	got := f.detail(t, "viewer", f.envA, k.Token(), "")
+	if len(got.Findings) != 2 {
+		t.Fatalf("findings = %+v, want two", got.Findings)
+	}
+	c, u := got.Findings[0], got.Findings[1]
+	if c.VulnID != "CVE-2024-0001" || c.Effective.Score != 9.8 || c.Effective.Version != "3.x" || c.Effective.Source != "nvd" || c.Effective.Kind != "scored" ||
+		c.Band != "critical" || !c.Fixable || !c.Notify || !c.Block || c.Ignored || c.Ignore != nil {
+		t.Errorf("scored finding = %+v, want 9.8 nvd 3.x critical, fixable, notify and block", c)
+	}
+	if u.VulnID != "CVE-2024-0002" || u.Effective.Score != 0 || u.Effective.Version != "" || u.Effective.Source != "" || u.Effective.Kind != "unscored" ||
+		u.Band != "" || u.Fixable || u.Notify || u.Block {
+		t.Errorf("unscored finding = %+v, want no score, band, notify or block", u)
+	}
+	v := got.Image.Verdict
+	if v == nil || v.NotifyMin != 7 || v.BlockMin != 9 || v.Critical != 1 || v.Unscored != 1 || v.WorstScore != 9.8 || v.Notify != 1 || v.Block != 1 {
+		t.Errorf("verdict = %+v, want notifyMin 7, blockMin 9, critical 1, unscored 1, worst 9.8", v)
+	}
+}
+
+// ignoreFinding stores an ignore on the fixture's real ignore store.
+func (f *scanImagesFix) ignoreFinding(t *testing.T, in vulnscan.IgnoreInput) vulnscan.IgnoreRecord {
+	t.Helper()
+	ctx := testsupport.Context(t)
+	tx, err := f.st.Write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.ignores.Create(ctx, f.st.Q.WithTx(tx), in, "admin", scanImagesAt)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("Create(%+v) = %v", in, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// setThresholds gives an environment its own thresholds, in tenths, and reloads the policy the reader follows.
+func (f *scanImagesFix) setThresholds(t *testing.T, envID string, notify, block int) {
+	t.Helper()
+	ctx := testsupport.Context(t)
+	tx, err := f.st.Write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write}
+	if _, err := ps.SetEnv(ctx, f.st.Q.WithTx(tx), envID, vulnscan.Overrides{NotifyMin: &notify, BlockMin: &block}, 0, "admin", scanImagesAt); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.policy.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVulnImageShowIgnored(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8),
+		scanwire.Finding{ID: "CVE-2024-0002", Pkg: "zlib", PkgType: "os", Installed: "1.0", Severity: "UNKNOWN"})
+	rec := f.ignoreFinding(t, vulnscan.IgnoreInput{VulnID: "CVE-2024-0001", EnvID: f.envA, Category: "not_affected", Reason: "not reachable"})
+
+	got := f.detail(t, "viewer", f.envA, k.Token(), "")
+	if len(got.Findings) != 1 || got.Findings[0].VulnID != "CVE-2024-0002" {
+		t.Fatalf("findings = %+v, want only the unscored one", got.Findings)
+	}
+	if v := got.Image.Verdict; v == nil || v.Critical != 0 || v.Ignored != 1 || v.Notify != 0 || v.Block != 0 || v.Unscored != 1 {
+		t.Errorf("verdict = %+v, want critical 0, ignored 1 and unscored 1", v)
+	}
+
+	shown := f.detail(t, "viewer", f.envA, k.Token(), "?showIgnored=true")
+	if len(shown.Findings) != 2 {
+		t.Fatalf("findings = %+v, want both", shown.Findings)
+	}
+	i := shown.Findings[0]
+	if i.VulnID != "CVE-2024-0001" || !i.Ignored || i.Notify || i.Block || i.Ignore == nil {
+		t.Fatalf("ignored finding = %+v, want ignored, with no notify or block, and its ignore", i)
+	}
+	if ig := i.Ignore; ig.ID != rec.ID || ig.Scope != "environment" || ig.Category != "not_affected" || ig.Reason != "not reachable" || ig.ExpiresAt != nil {
+		t.Errorf("ignore = %+v, want the stored environment ignore that never expires", ig)
+	}
+	if shown.Findings[1].Ignored || shown.Findings[1].Ignore != nil {
+		t.Errorf("other finding = %+v, want it not ignored", shown.Findings[1])
+	}
+	if v := shown.Image.Verdict; v == nil || v.Ignored != 1 || v.Critical != 0 {
+		t.Errorf("verdict with showIgnored = %+v, want the same counts", v)
+	}
+}
+
+func TestVulnImageListVerdict(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	scanned, bare := imageKey(1), imageKey(2)
+	holders.set(f.envA, localHolder(f.envA, scanned), localHolder(f.envA, bare))
+	saveResult(t, store, scanned, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "", 9.8))
+
+	c := f.cookies["viewer"]
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + f.envA + "/vulns/images", cookie: c[0]})
+	var got struct {
+		Images []struct {
+			Key          string       `json:"key"`
+			State        string       `json:"state"`
+			Verdict      *verdictBody `json:"verdict"`
+			Repositories []string     `json:"repositories"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || len(got.Images) != 2 {
+		t.Fatalf("list = %d %s %v, want two images", rec.Code, rec.Body, err)
+	}
+	for _, i := range got.Images {
+		if len(i.Repositories) != 1 || !strings.HasPrefix(i.Repositories[0], "registry.example/") {
+			t.Errorf("image %s repositories = %v, want one registry.example repository", i.Key, i.Repositories)
+		}
+		switch i.Key {
+		case scanned.Token():
+			if i.State != "scanned" || i.Verdict == nil || i.Verdict.Critical != 1 || i.Verdict.NoFix != 1 || i.Verdict.WorstScore != 9.8 {
+				t.Errorf("scanned image = %+v %+v, want a verdict of one critical finding with no fix", i, i.Verdict)
+			}
+		case bare.Token():
+			if i.State == "scanned" || i.Verdict != nil {
+				t.Errorf("image with no result = %+v %+v, want no verdict", i, i.Verdict)
+			}
+		default:
+			t.Errorf("unexpected image %s", i.Key)
+		}
+	}
+	if strings.Contains(rec.Body.String(), `"verdict":null`) {
+		t.Errorf("body = %s, want the verdict left out, not null", rec.Body)
+	}
+}
+
+func TestVulnImageVerdictUsesOnlyItsEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	holders.set(f.envB, localHolder(f.envB, k))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8))
+
+	listOf := func(env string) string {
+		t.Helper()
+		c := f.cookies["admin"]
+		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + env + "/vulns/images", cookie: c[0]})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list %s = %d %s", env, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	listA, detailA := listOf(f.envA), f.detail(t, "admin", f.envA, k.Token(), "?showIgnored=true")
+
+	// Environment B ignores the finding and raises its thresholds above it: A sees none of it.
+	f.ignoreFinding(t, vulnscan.IgnoreInput{VulnID: "CVE-2024-0001", EnvID: f.envB, Category: "not_affected", Reason: "ours"})
+	f.setThresholds(t, f.envB, 100, 100)
+	if after := listOf(f.envA); after != listA {
+		t.Errorf("env A's list changed with env B's rules:\nbefore %s\nafter  %s", listA, after)
+	}
+	afterA := f.detail(t, "admin", f.envA, k.Token(), "?showIgnored=true")
+	if afterA.Findings[0].Ignored || !afterA.Findings[0].Notify || afterA.Image.Verdict.Notify != 1 || afterA.Image.Verdict.NotifyMin != 7 {
+		t.Errorf("env A's detail = %+v, want the default rules and no ignore", afterA)
+	}
+	if before, after := string(mustJSON(t, detailA)), string(mustJSON(t, afterA)); before != after {
+		t.Errorf("env A's detail changed:\nbefore %s\nafter  %s", before, after)
+	}
+	// B itself follows its own rules.
+	b := f.detail(t, "admin", f.envB, k.Token(), "?showIgnored=true")
+	if !b.Findings[0].Ignored || b.Image.Verdict.NotifyMin != 10 || b.Image.Verdict.Ignored != 1 {
+		t.Errorf("env B's detail = %+v, want its own ignore and thresholds", b)
+	}
+}
+
+func TestVulnImageOrderKept(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	low := scanwire.Finding{ID: "CVE-2024-0003", Pkg: "zlib", PkgType: "os", Installed: "1.0", Severity: "LOW"}
+	high := scanwire.Finding{ID: "CVE-2024-0002", Pkg: "curl", PkgType: "os", Installed: "1.0", Severity: "HIGH"}
+	crit2 := nvdFinding("CVE-2024-0009", "a", "", 9.1)
+	crit1 := nvdFinding("CVE-2024-0001", "b", "", 9.8)
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA, low, crit2, high, crit1)
+	f.ignoreFinding(t, vulnscan.IgnoreInput{VulnID: "CVE-2024-0002", EnvID: f.envA, Category: "not_affected", Reason: "x"})
+
+	ids := func(query string) []string {
+		var out []string
+		for _, fi := range f.detail(t, "viewer", f.envA, k.Token(), query).Findings {
+			out = append(out, fi.VulnID)
+		}
+		return out
+	}
+	if got, want := ids(""), []string{"CVE-2024-0001", "CVE-2024-0009", "CVE-2024-0003"}; !slices.Equal(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+	if got, want := ids("?showIgnored=true"), []string{"CVE-2024-0001", "CVE-2024-0009", "CVE-2024-0002", "CVE-2024-0003"}; !slices.Equal(got, want) {
+		t.Errorf("order with showIgnored = %v, want %v", got, want)
+	}
+}
+
+// summaryRollup is one roll-up of the summary route.
+type summaryRollup struct {
+	Name      string      `json:"name"`
+	ID        string      `json:"id"`
+	NodeID    string      `json:"nodeId"`
+	Verdict   verdictBody `json:"verdict"`
+	Images    int         `json:"images"`
+	Unscanned int         `json:"unscanned"`
+}
+
+func TestVulnImageSummaryRoute(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	scanned, bare := imageKey(1), imageKey(2)
+	h := localHolder(f.envA, scanned)
+	h.Stacks = []string{"shop"}
+	h.Containers = []vulnscan.HolderContainer{
+		{ID: "c1", Name: "web.1", Service: "web", NodeID: "node-a"}, {ID: "c2", Name: "web.2", Service: "web", NodeID: "node-b"},
+	}
+	b := localHolder(f.envA, bare)
+	b.Stacks = []string{"shop"}
+	b.Containers = []vulnscan.HolderContainer{{ID: "c3", Name: "cache", NodeID: "node-a"}}
+	holders.set(f.envA, h, b)
+	saveResult(t, store, scanned, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8), nvdFinding("CVE-2024-0002", "zlib", "", 7.5))
+
+	get := func(who, env string) (int, string, struct {
+		NotifyMin  float64         `json:"notifyMin"`
+		BlockMin   float64         `json:"blockMin"`
+		Stacks     []summaryRollup `json:"stacks"`
+		Services   []summaryRollup `json:"services"`
+		Containers []summaryRollup `json:"containers"`
+	}) {
+		t.Helper()
+		var got struct {
+			NotifyMin  float64         `json:"notifyMin"`
+			BlockMin   float64         `json:"blockMin"`
+			Stacks     []summaryRollup `json:"stacks"`
+			Services   []summaryRollup `json:"services"`
+			Containers []summaryRollup `json:"containers"`
+		}
+		c := f.cookies[who]
+		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + env + "/vulns/summary", cookie: c[0]})
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode %s: %v", rec.Body, err)
+			}
+		}
+		return rec.Code, rec.Body.String(), got
+	}
+	code, body, got := get("viewer", f.envA)
+	if code != http.StatusOK {
+		t.Fatalf("summary = %d %s", code, body)
+	}
+	if got.NotifyMin != 7 || got.BlockMin != 9 || len(got.Stacks) != 1 || len(got.Services) != 1 || len(got.Containers) != 3 {
+		t.Fatalf("summary = %s, want thresholds, one stack, one service and three containers", body)
+	}
+	shop, web := got.Stacks[0], got.Services[0]
+	if shop.Name != "shop" || shop.Images != 2 || shop.Unscanned != 1 || shop.Verdict.Critical != 1 || shop.Verdict.High != 1 || shop.Verdict.WorstScore != 9.8 || shop.Verdict.NotifyMin != 7 {
+		t.Errorf("stack = %+v, want two images, one unscanned, a critical and a high, worst 9.8", shop)
+	}
+	if web.Name != "web" || web.Images != 1 || web.Unscanned != 0 || web.Verdict.Notify != 2 || web.Verdict.Block != 1 || web.Verdict.Fixable != 1 || web.Verdict.NoFix != 1 {
+		t.Errorf("service = %+v, want its one image counted once for two containers", web)
+	}
+	if c := got.Containers[0]; c.Name != "cache" || c.ID != "c3" || c.NodeID != "node-a" || c.Unscanned != 1 || c.Verdict.Critical != 0 {
+		t.Errorf("first container = %+v, want cache, unscanned", c)
+	}
+
+	// An environment the caller has no grant on, or that does not exist, is not found.
+	for _, tc := range []struct{ who, env string }{{"stranger", f.envA}, {"viewer", f.envB}, {"admin", "no-such-env"}} {
+		code, body, _ := get(tc.who, tc.env)
+		if code != http.StatusNotFound || !strings.Contains(body, "environment_not_found") {
+			t.Errorf("%s on %s = %d %s, want 404 environment_not_found", tc.who, tc.env, code, body)
+		}
+	}
+	// An environment that holds nothing has three empty lists, not null.
+	_, empty, _ := get("admin", f.envB)
+	if !strings.Contains(empty, `"stacks":[]`) || !strings.Contains(empty, `"services":[]`) || !strings.Contains(empty, `"containers":[]`) {
+		t.Errorf("empty summary = %s, want three empty lists", empty)
 	}
 }

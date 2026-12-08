@@ -474,6 +474,39 @@ const (
 	ActionVulnResultSourceRevoked = "vuln.result_source_revoked"
 )
 
+// The findings policy actions (Phase 33, D-18, D-15). As with the scan service actions, no detail key holds a secret
+// word: Record refuses any key containing password, token, secret, key, cookie, session or csrf. Every constant has
+// exactly one dot so the audit page finds its label.
+const (
+	// A findings threshold changed. For an environment: TargetType "environment", EnvID set. For the instance defaults:
+	// TargetType "vulnscan", TargetID "vulnscan", no environment. The entry carries notify_min_from, notify_min_to,
+	// block_min_from and block_min_to, only the ones that changed, as CVSS text with one decimal ("7.0").
+	ActionVulnThresholdsChanged = "vuln.thresholds_changed"
+	// An ignore was created. TargetType "vuln_ignore", TargetID the ignore ID, EnvID set for an environment ignore and
+	// empty for an all-environment one. The entry carries ignore_id, scope ("environment" or "all"), vuln_id, pkg,
+	// repository, category, reason and expires_at (RFC 3339 UTC or "never").
+	ActionVulnIgnoreCreated = "vuln.ignore_created"
+	// An ignore was changed. Same target as the creation. The entry carries ignore_id, scope, vuln_id, pkg and
+	// repository, and category_from and category_to, reason_from and reason_to, expires_at_from and expires_at_to for
+	// the fields that changed.
+	ActionVulnIgnoreChanged = "vuln.ignore_changed"
+	// An ignore was removed. Same target and keys as the creation.
+	ActionVulnIgnoreRemoved = "vuln.ignore_removed"
+	// An ignore reached its expiry. Written by SystemVulnScan, with the same target as the creation. The entry carries
+	// ignore_id, scope, vuln_id, pkg, repository and expired_at.
+	ActionVulnIgnoreExpired = "vuln.ignore_expired"
+	// A repository's findings alerts were muted. TargetType "environment", EnvID set. The entry carries repository.
+	ActionVulnAlertsMuted = "vuln.alerts_muted"
+	// A repository's findings alerts were unmuted. Same target and key as the mute.
+	ActionVulnAlertsUnmuted = "vuln.alerts_unmuted"
+)
+
+// Names reserved for Phase 35 (D-21). Nothing in Phase 33 writes them: the audited override is GATE-04.
+const (
+	ActionVulnOverrideUsed  = "vuln.override_used"
+	ActionVulnBlockRecorded = "vuln.block_recorded"
+)
+
 // ActionAuthLinkRefused is an anonymous visitor's refused use of an invite or
 // reset link: an unusable link or the per-address limit. It never carries the
 // link.
@@ -509,10 +542,24 @@ const (
 // MaxEvidenceValue is the most bytes of one evidence detail the writer stores. Evidence is the
 // one kind of detail that is kept whole: the full secret-masked inspect document of a network
 // removed as orphaned, which D-12 requires in the log before the network is removed so that it
-// can be recreated. Every other detail value is cut at 512 bytes. The allowance is one (action,
-// key) pair, named in evidenceKeys, written once per delete attempt by an Env Admin, so the audit
-// viewer's 50-entry page stays bounded.
+// can be recreated. Every other detail value is cut at 512 bytes, except the ignore reason keys
+// (MaxIgnoreReasonDetail). The allowance is one (action, key) pair, named in evidenceKeys, written
+// once per delete attempt by an Env Admin, so the audit viewer's 50-entry page stays bounded.
 const MaxEvidenceValue = 64 << 10
+
+// MaxIgnoreReasonDetail is the most bytes of an ignore reason the writer keeps in a vuln.ignore_*
+// row (D-22): 500 runes times utf8.UTFMax, the most a reason within the ignore store's 500-rune
+// bound can take, so such a reason is stored whole. A longer value is cut on a rune boundary and
+// never refused, so the audit write of an ignore cannot fail on it. Only the (action, key) pairs
+// of ignoreReasonKeys get this limit; every other detail keeps 512 bytes.
+const MaxIgnoreReasonDetail = 2000
+
+// ignoreReasonKeys names the detail keys of each ignore action that hold the free-text reason.
+var ignoreReasonKeys = map[string]map[string]bool{
+	ActionVulnIgnoreCreated: {"reason": true},
+	ActionVulnIgnoreRemoved: {"reason": true},
+	ActionVulnIgnoreChanged: {"reason_from": true, "reason_to": true},
+}
 
 // evidenceKeys names the only (action, detail key) pairs whose value is evidence (D-12): stored
 // byte for byte up to MaxEvidenceValue, refused with ErrEvidenceTooLarge above it, and refused
@@ -647,7 +694,11 @@ func (w *Writer) prepare(e Entry) (record, error) {
 			details[clean(k, maxDetailKey)] = val
 			continue
 		}
-		details[clean(k, maxDetailKey)] = clean(val, maxDetailValue)
+		limit := maxDetailValue
+		if ignoreReasonKeys[e.Action][k] {
+			limit = MaxIgnoreReasonDetail
+		}
+		details[clean(k, maxDetailKey)] = clean(val, limit)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {

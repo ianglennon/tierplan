@@ -6,6 +6,8 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/schedule"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
@@ -32,26 +35,59 @@ const targetVulnScan = "vulnscan"
 // answer of GET and the body of PUT /api/settings/vulns/scan: the defaults are what every environment follows, so
 // none of the fields can be left out.
 type VulnScanDefaultsBody struct {
-	Enabled            bool   `json:"enabled" doc:"Whether scheduled scanning is on for an environment that does not set this itself. A person can still scan one image by hand"`
-	Schedule           string `json:"schedule" minLength:"1" maxLength:"100" doc:"A five-field cron expression that fires no more often than every hour, read in the server's time zone"`
-	SchedulePreset     string `json:"schedulePreset" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from, shown on the page; custom for one written by hand"`
-	MemoryBytes        int64  `json:"memoryBytes" minimum:"0" doc:"The most memory a scan may use, in bytes. It only lowers the agent's own ceiling; 0 means no lowering"`
-	NanoCPUs           int64  `json:"nanoCpus" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU. It only lowers the agent's own ceiling; 0 means no lowering"`
-	MaxImageBytes      int64  `json:"maxImageBytes" minimum:"0" doc:"The largest image a scan accepts, in bytes. It only lowers the agent's own ceiling; 0 means no lowering"`
-	BudgetSeconds      int64  `json:"budgetSeconds" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering"`
-	EnvCap             int    `json:"envCap" minimum:"1" maximum:"16" doc:"How many scans run at once in one environment, 1 to 16"`
-	GlobalCap          int    `json:"globalCap" minimum:"1" maximum:"16" doc:"How many scans run at once in all environments together, 1 to 16"`
-	RematchConcurrency int    `json:"rematchConcurrency" minimum:"1" maximum:"8" doc:"How many re-matches against a newer vulnerability DB run at once, 1 to 8"`
-	Version            int64  `json:"version" minimum:"1" doc:"How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed"`
+	Enabled            bool    `json:"enabled" doc:"Whether scheduled scanning is on for an environment that does not set this itself. A person can still scan one image by hand"`
+	Schedule           string  `json:"schedule" minLength:"1" maxLength:"100" doc:"A five-field cron expression that fires no more often than every hour, read in the server's time zone"`
+	SchedulePreset     string  `json:"schedulePreset" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from, shown on the page; custom for one written by hand"`
+	MemoryBytes        int64   `json:"memoryBytes" minimum:"0" doc:"The most memory a scan may use, in bytes. It only lowers the agent's own ceiling; 0 means no lowering"`
+	NanoCPUs           int64   `json:"nanoCpus" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU. It only lowers the agent's own ceiling; 0 means no lowering"`
+	MaxImageBytes      int64   `json:"maxImageBytes" minimum:"0" doc:"The largest image a scan accepts, in bytes. It only lowers the agent's own ceiling; 0 means no lowering"`
+	BudgetSeconds      int64   `json:"budgetSeconds" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering"`
+	EnvCap             int     `json:"envCap" minimum:"1" maximum:"16" doc:"How many scans run at once in one environment, 1 to 16"`
+	GlobalCap          int     `json:"globalCap" minimum:"1" maximum:"16" doc:"How many scans run at once in all environments together, 1 to 16"`
+	RematchConcurrency int     `json:"rematchConcurrency" minimum:"1" maximum:"8" doc:"How many re-matches against a newer vulnerability DB run at once, 1 to 8"`
+	NotifyMin          float64 `json:"notifyMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding raises the bell, 0.1 to 10.0 with one decimal. A finding counts at this score and above. An environment follows it until it sets its own"`
+	BlockMin           float64 `json:"blockMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding blocks a deploy, 0.1 to 10.0 with one decimal. A finding counts at this score and above. It does not depend on notifyMin"`
+	Version            int64   `json:"version" minimum:"1" doc:"How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed"`
 }
 
-// defaults is the body as the policy store takes it.
-func (b VulnScanDefaultsBody) defaults() vulnscan.Defaults {
+// thresholdTolerance is how far a threshold in a body may be from a multiple of 0.1 and still be that multiple: it
+// absorbs the float noise of a client that computed the score (7.000000001 is 70 tenths), and refuses 7.05.
+const thresholdTolerance = 1e-6
+
+// thresholdTenths converts a threshold from a body to tenths of a CVSS point. It refuses a value that is not within
+// thresholdTolerance of a multiple of 0.1 from 0.1 to 10.0.
+func thresholdTenths(v float64) (int, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	t := math.Round(v * 10)
+	if math.Abs(v-t/10) > thresholdTolerance || !vulns.ValidThreshold(int(t)) {
+		return 0, false
+	}
+	return int(t), true
+}
+
+// thresholdProblem is the 422 of a threshold that is not a score from 0.1 to 10.0 with one decimal.
+func thresholdProblem() error {
+	return httpx.Problem(http.StatusUnprocessableEntity, problemPolicyOutOfRange, "A threshold is a CVSS score from 0.1 to 10.0 with one decimal.")
+}
+
+// thresholdText is a threshold in tenths as the score it is, "7.0", the form the audit rows keep.
+func thresholdText(tenths int) string { return fmt.Sprintf("%d.%d", tenths/10, tenths%10) }
+
+// defaults is the body as the policy store takes it, or the 422 of a threshold it cannot take.
+func (b VulnScanDefaultsBody) defaults() (vulnscan.Defaults, error) {
+	notify, okN := thresholdTenths(b.NotifyMin)
+	block, okB := thresholdTenths(b.BlockMin)
+	if !okN || !okB {
+		return vulnscan.Defaults{}, thresholdProblem()
+	}
 	return vulnscan.Defaults{
 		Enabled: b.Enabled, Schedule: b.Schedule, Preset: b.SchedulePreset,
 		Limits: vulnscan.Limits{MemoryBytes: b.MemoryBytes, NanoCPUs: b.NanoCPUs, MaxImageBytes: b.MaxImageBytes, BudgetSeconds: b.BudgetSeconds},
 		EnvCap: b.EnvCap, GlobalCap: b.GlobalCap, RematchConcurrency: b.RematchConcurrency,
-	}
+		Thresholds: vulns.Thresholds{NotifyMin: notify, BlockMin: block},
+	}, nil
 }
 
 func vulnScanDefaultsBody(d vulnscan.Defaults, version int64) VulnScanDefaultsBody {
@@ -59,6 +95,7 @@ func vulnScanDefaultsBody(d vulnscan.Defaults, version int64) VulnScanDefaultsBo
 		Enabled: d.Enabled, Schedule: d.Schedule, SchedulePreset: presetName(d.Preset),
 		MemoryBytes: d.Limits.MemoryBytes, NanoCPUs: d.Limits.NanoCPUs, MaxImageBytes: d.Limits.MaxImageBytes, BudgetSeconds: d.Limits.BudgetSeconds,
 		EnvCap: d.EnvCap, GlobalCap: d.GlobalCap, RematchConcurrency: d.RematchConcurrency, Version: version,
+		NotifyMin: float64(d.Thresholds.NotifyMin) / 10, BlockMin: float64(d.Thresholds.BlockMin) / 10,
 	}
 }
 
@@ -114,7 +151,7 @@ func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 		OperationID: "getVulnScanDefaults", Method: http.MethodGet, Path: "/api/settings/vulns/scan",
 		Summary: "Read the instance-wide scan defaults",
 		Description: "The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), " +
-			"the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once) and the version a save must send back. Needs settings.read, which is the instance admin's.",
+			"the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once), the notify and block thresholds (notifyMin and blockMin, CVSS scores) and the version a save must send back. Needs settings.read, which is the instance admin's.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal},
 		func(ctx context.Context, _ *struct{}) (*VulnScanDefaultsOutput, error) {
@@ -134,7 +171,9 @@ func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 			"The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). " +
 			"version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. " +
 			"A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. " +
-			"Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field.",
+			"notifyMin and blockMin are CVSS scores from 0.1 to 10.0 with one decimal (422 policy_out_of_range); a finding counts at its score and above, and the two do not depend on each other. " +
+			"Both are required since this release, like every other field of this full replace: a client built before them that leaves them out gets 422, which is a breaking change of the 0.x API, because a default threshold silently reset by an old client would be worse. " +
+			"Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed with the old and new score; a save that changes both writes both.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal},
 		func(ctx context.Context, in *VulnScanDefaultsInput) (*VulnScanDefaultsOutput, error) {
@@ -156,7 +195,10 @@ func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 // setVulnScanDefaults saves the defaults. The old ones are read, the new ones written and the audit row recorded in one
 // transaction; a save that changes nothing writes nothing and tells the service nothing.
 func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal, in *VulnScanDefaultsInput) (VulnScanDefaultsBody, error) {
-	want := in.Body.defaults()
+	want, err := in.Body.defaults()
+	if err != nil {
+		return VulnScanDefaultsBody{}, err
+	}
 	tx, err := d.Store.Write.BeginTx(ctx, nil)
 	if err != nil {
 		return VulnScanDefaultsBody{}, vulnScanFailure(d, "begin", err)
@@ -178,11 +220,23 @@ func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal,
 		return VulnScanDefaultsBody{}, vulnScanFailure(d, "save the defaults", err)
 	}
 	if changed {
-		if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
-			Actor: p.AuditActor(), Action: audit.ActionVulnScanDefaultsChanged, TargetType: targetVulnScan, TargetID: targetVulnScan,
-			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: changedVulnScanDefaults(old, want),
-		}); err != nil {
-			return VulnScanDefaultsBody{}, vulnScanFailure(d, "audit", err)
+		// A save that changed only thresholds writes no scan_defaults_changed row, and one that changed both writes both.
+		for _, row := range []struct {
+			action  string
+			details map[string]string
+		}{
+			{audit.ActionVulnScanDefaultsChanged, changedVulnScanDefaults(old, want)},
+			{audit.ActionVulnThresholdsChanged, changedVulnThresholds(old, want)},
+		} {
+			if len(row.details) == 0 {
+				continue
+			}
+			if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
+				Actor: p.AuditActor(), Action: row.action, TargetType: targetVulnScan, TargetID: targetVulnScan,
+				Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: row.details,
+			}); err != nil {
+				return VulnScanDefaultsBody{}, vulnScanFailure(d, "audit", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -223,6 +277,19 @@ func changedVulnScanDefaults(old, now vulnscan.Defaults) map[string]string {
 	return out
 }
 
+// changedVulnThresholds is the audit details of a change of the default thresholds: notify_min_from and notify_min_to,
+// block_min_from and block_min_to, for the thresholds that differ.
+func changedVulnThresholds(old, now vulnscan.Defaults) map[string]string {
+	out := map[string]string{}
+	if old.Thresholds.NotifyMin != now.Thresholds.NotifyMin {
+		out["notify_min_from"], out["notify_min_to"] = thresholdText(old.Thresholds.NotifyMin), thresholdText(now.Thresholds.NotifyMin)
+	}
+	if old.Thresholds.BlockMin != now.Thresholds.BlockMin {
+		out["block_min_from"], out["block_min_to"] = thresholdText(old.Thresholds.BlockMin), thresholdText(now.Thresholds.BlockMin)
+	}
+	return out
+}
+
 // lastVulnScanDefaultsAuthor is the display name of whoever saved the defaults last, empty when nobody did or that
 // person is gone.
 func lastVulnScanDefaultsAuthor(ctx context.Context, d VulnScanDeps, q *sqlc.Queries) string {
@@ -236,14 +303,18 @@ func lastVulnScanDefaultsAuthor(ctx context.Context, d VulnScanDeps, q *sqlc.Que
 // VulnScanEffective is the policy an environment follows now: each of its overrides, or the instance default where the
 // override is null.
 type VulnScanEffective struct {
-	Enabled        bool   `json:"enabled" doc:"Whether scheduled scanning is on for the environment. A person can still scan one image by hand"`
-	Schedule       string `json:"schedule" doc:"The five-field cron expression, read in the server's time zone"`
-	SchedulePreset string `json:"schedulePreset" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from; custom for one written by hand"`
-	ShareResults   bool   `json:"shareResults" doc:"Whether this environment's results may be shared with other environments. On unless set off"`
-	MemoryBytes    int64  `json:"memoryBytes" minimum:"0" doc:"The most memory a scan may use, in bytes; 0 means no lowering of the agent's ceiling"`
-	NanoCPUs       int64  `json:"nanoCpus" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU; 0 means no lowering"`
-	MaxImageBytes  int64  `json:"maxImageBytes" minimum:"0" doc:"The largest image a scan accepts, in bytes; 0 means no lowering"`
-	BudgetSeconds  int64  `json:"budgetSeconds" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400; 0 means no lowering"`
+	Enabled         bool    `json:"enabled" doc:"Whether scheduled scanning is on for the environment. A person can still scan one image by hand"`
+	Schedule        string  `json:"schedule" doc:"The five-field cron expression, read in the server's time zone"`
+	SchedulePreset  string  `json:"schedulePreset" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from; custom for one written by hand"`
+	ShareResults    bool    `json:"shareResults" doc:"Whether this environment's results may be shared with other environments. On unless set off"`
+	MemoryBytes     int64   `json:"memoryBytes" minimum:"0" doc:"The most memory a scan may use, in bytes; 0 means no lowering of the agent's ceiling"`
+	NanoCPUs        int64   `json:"nanoCpus" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU; 0 means no lowering"`
+	MaxImageBytes   int64   `json:"maxImageBytes" minimum:"0" doc:"The largest image a scan accepts, in bytes; 0 means no lowering"`
+	BudgetSeconds   int64   `json:"budgetSeconds" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400; 0 means no lowering"`
+	NotifyMin       float64 `json:"notifyMin" doc:"The CVSS score from which a finding raises the bell in this environment, from the environment's own value or the instance default"`
+	BlockMin        float64 `json:"blockMin" doc:"The CVSS score from which a finding blocks a deploy in this environment, from the environment's own value or the instance default"`
+	NotifyMinOrigin string  `json:"notifyMinOrigin" enum:"global,environment" doc:"Where notifyMin comes from: the instance default (global) or this environment's own value (environment)"`
+	BlockMinOrigin  string  `json:"blockMinOrigin" enum:"global,environment" doc:"Where blockMin comes from: the instance default (global) or this environment's own value (environment)"`
 }
 
 // VulnScanEnvPolicyBody is the scan policy of an environment: the overrides it sets itself (null follows the instance
@@ -258,6 +329,8 @@ type VulnScanEnvPolicyBody struct {
 	NanoCPUs       *int64            `json:"nanoCpus" nullable:"true" doc:"The environment's own CPU limit in billionths of a CPU. Null follows the instance default"`
 	MaxImageBytes  *int64            `json:"maxImageBytes" nullable:"true" doc:"The environment's own largest image in bytes. Null follows the instance default"`
 	BudgetSeconds  *int64            `json:"budgetSeconds" nullable:"true" doc:"The environment's own time budget of a scan in seconds. Null follows the instance default"`
+	NotifyMin      *float64          `json:"notifyMin" nullable:"true" doc:"The environment's own notify threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default"`
+	BlockMin       *float64          `json:"blockMin" nullable:"true" doc:"The environment's own block threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default"`
 	Version        int64             `json:"version" minimum:"0" doc:"How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed"`
 	Effective      VulnScanEffective `json:"effective" doc:"The policy that applies: each override, or the instance default where it is null"`
 }
@@ -271,23 +344,48 @@ type VulnScanEnvPolicyOutput struct {
 // VulnScanEnvPolicyRequest is the body of PUT /api/env/{envId}/vulns/scan/policy: the version read and the
 // environment's own value for each field, or null (or left out) to follow the instance default.
 type VulnScanEnvPolicyRequest struct {
-	Enabled        *bool   `json:"enabled,omitempty" nullable:"true" doc:"Whether scheduled scanning is on. Needs vulns.toggle on the environment. Null follows the instance default"`
-	Schedule       *string `json:"schedule,omitempty" nullable:"true" maxLength:"100" doc:"A five-field cron expression that fires no more often than every hour. Needs vulns.schedule on the environment. Null follows the instance default"`
-	SchedulePreset *string `json:"schedulePreset,omitempty" nullable:"true" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from. Needs a schedule; custom when null with a schedule. Needs vulns.schedule on the environment"`
-	ShareResults   *bool   `json:"shareResults,omitempty" nullable:"true" doc:"Whether this environment's results may be shared with other environments. Needs vulns.share, which is the instance admin's. Null means shared"`
-	MemoryBytes    *int64  `json:"memoryBytes,omitempty" nullable:"true" minimum:"0" doc:"The most memory a scan may use, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
-	NanoCPUs       *int64  `json:"nanoCpus,omitempty" nullable:"true" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU. Needs vulns.schedule on the environment. Null follows the instance default"`
-	MaxImageBytes  *int64  `json:"maxImageBytes,omitempty" nullable:"true" minimum:"0" doc:"The largest image a scan accepts, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
-	BudgetSeconds  *int64  `json:"budgetSeconds,omitempty" nullable:"true" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default"`
-	Version        int64   `json:"version" minimum:"0" doc:"The version read with the policy; a save against another version is 409 settings_changed"`
+	Enabled        *bool    `json:"enabled,omitempty" nullable:"true" doc:"Whether scheduled scanning is on. Needs vulns.toggle on the environment. Null follows the instance default"`
+	Schedule       *string  `json:"schedule,omitempty" nullable:"true" maxLength:"100" doc:"A five-field cron expression that fires no more often than every hour. Needs vulns.schedule on the environment. Null follows the instance default"`
+	SchedulePreset *string  `json:"schedulePreset,omitempty" nullable:"true" enum:"hourly,every_6h,daily,weekly,custom" doc:"The preset the schedule came from. Needs a schedule; custom when null with a schedule. Needs vulns.schedule on the environment"`
+	ShareResults   *bool    `json:"shareResults,omitempty" nullable:"true" doc:"Whether this environment's results may be shared with other environments. Needs vulns.share, which is the instance admin's. Null means shared"`
+	MemoryBytes    *int64   `json:"memoryBytes,omitempty" nullable:"true" minimum:"0" doc:"The most memory a scan may use, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
+	NanoCPUs       *int64   `json:"nanoCpus,omitempty" nullable:"true" minimum:"0" doc:"The most CPU a scan may use, in billionths of a CPU. Needs vulns.schedule on the environment. Null follows the instance default"`
+	MaxImageBytes  *int64   `json:"maxImageBytes,omitempty" nullable:"true" minimum:"0" doc:"The largest image a scan accepts, in bytes. Needs vulns.schedule on the environment. Null follows the instance default"`
+	BudgetSeconds  *int64   `json:"budgetSeconds,omitempty" nullable:"true" minimum:"0" maximum:"86400" doc:"How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default"`
+	NotifyMin      *float64 `json:"notifyMin,omitempty" nullable:"true" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding raises the bell in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default"`
+	BlockMin       *float64 `json:"blockMin,omitempty" nullable:"true" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding blocks a deploy in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default"`
+	Version        int64    `json:"version" minimum:"0" doc:"The version read with the policy; a save against another version is 409 settings_changed"`
 }
 
-// overrides is the request as the policy store takes it.
-func (r VulnScanEnvPolicyRequest) overrides() vulnscan.Overrides {
-	return vulnscan.Overrides{
+// overrides is the request as the policy store takes it, or the 422 of a threshold it cannot take.
+func (r VulnScanEnvPolicyRequest) overrides() (vulnscan.Overrides, error) {
+	o := vulnscan.Overrides{
 		Enabled: r.Enabled, Schedule: r.Schedule, Preset: r.SchedulePreset, ShareResults: r.ShareResults,
 		MemoryBytes: r.MemoryBytes, NanoCPUs: r.NanoCPUs, MaxImageBytes: r.MaxImageBytes, BudgetSeconds: r.BudgetSeconds,
 	}
+	for _, t := range []struct {
+		in  *float64
+		out **int
+	}{{r.NotifyMin, &o.NotifyMin}, {r.BlockMin, &o.BlockMin}} {
+		if t.in == nil {
+			continue
+		}
+		tenths, ok := thresholdTenths(*t.in)
+		if !ok {
+			return vulnscan.Overrides{}, thresholdProblem()
+		}
+		*t.out = &tenths
+	}
+	return o, nil
+}
+
+// thresholdScore is a stored threshold in tenths as the score the API shows, nil while it follows the default.
+func thresholdScore(tenths *int) *float64 {
+	if tenths == nil {
+		return nil
+	}
+	v := float64(*tenths) / 10
+	return &v
 }
 
 // VulnScanEnvPolicyInput is the path and body of the environment policy save.
@@ -303,10 +401,13 @@ func vulnScanEnvPolicyBody(envID string, def vulnscan.Defaults, o vulnscan.Overr
 	b := VulnScanEnvPolicyBody{
 		EnvID: envID, Enabled: o.Enabled, Schedule: o.Schedule, ShareResults: o.ShareResults,
 		MemoryBytes: o.MemoryBytes, NanoCPUs: o.NanoCPUs, MaxImageBytes: o.MaxImageBytes, BudgetSeconds: o.BudgetSeconds,
+		NotifyMin: thresholdScore(o.NotifyMin), BlockMin: thresholdScore(o.BlockMin),
 		Version: version,
 		Effective: VulnScanEffective{
 			Enabled: eff.Enabled, Schedule: eff.Schedule, SchedulePreset: presetName(eff.Preset), ShareResults: eff.ShareResults,
 			MemoryBytes: eff.Limits.MemoryBytes, NanoCPUs: eff.Limits.NanoCPUs, MaxImageBytes: eff.Limits.MaxImageBytes, BudgetSeconds: eff.Limits.BudgetSeconds,
+			NotifyMin: float64(eff.Thresholds.NotifyMin) / 10, BlockMin: float64(eff.Thresholds.BlockMin) / 10,
+			NotifyMinOrigin: eff.NotifyOrigin, BlockMinOrigin: eff.BlockOrigin,
 		},
 	}
 	if p := scanPreset(o); p != nil {
@@ -369,15 +470,31 @@ var scanEnvFields = []scanEnvField{
 	{"budgetSeconds", "budget_seconds", rbac.PermVulnsSchedule, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return scanInt(o.BudgetSeconds) }},
 }
 
-// changedScanEnvFields is the fields whose stored value differs between two sets of overrides.
-func changedScanEnvFields(old, now vulnscan.Overrides) []scanEnvField {
+// thresholdEnvFields are the two threshold overrides, checked and audited after the scan fields (D-17, D-08). Both need
+// vulns.policy on the environment, which is its own permission because a threshold decides what blocks a deploy.
+var thresholdEnvFields = []scanEnvField{
+	{"notifyMin", "notify_min", rbac.PermVulnsPolicy, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return thresholdOverrideText(o.NotifyMin) }},
+	{"blockMin", "block_min", rbac.PermVulnsPolicy, rbac.ScopeEnvironment, func(o vulnscan.Overrides) string { return thresholdOverrideText(o.BlockMin) }},
+}
+
+func thresholdOverrideText(tenths *int) string {
+	return scanText(tenths, thresholdText)
+}
+
+// changedEnvFields is the fields of the table whose stored value differs between two sets of overrides.
+func changedEnvFields(table []scanEnvField, old, now vulnscan.Overrides) []scanEnvField {
 	var out []scanEnvField
-	for _, f := range scanEnvFields {
+	for _, f := range table {
 		if f.value(old) != f.value(now) {
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+// changedScanEnvFields is the fields whose stored value differs between two sets of overrides.
+func changedScanEnvFields(old, now vulnscan.Overrides) []scanEnvField {
+	return changedEnvFields(scanEnvFields, old, now)
 }
 
 // changedVulnScanEnv is the audit details of a change of an environment's overrides: <field>_from and <field>_to for each
@@ -403,8 +520,8 @@ func registerVulnScanEnvPolicy(r *httpx.Router, d VulnScanDeps) {
 	httpx.Register(r, huma.Operation{
 		OperationID: "getVulnScanEnvPolicy", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/scan/policy",
 		Summary: "Read an environment's scan policy",
-		Description: "The overrides this environment sets itself (enabled, schedule with its preset, shareResults and the four limits; null follows the instance default), " +
-			"the policy that applies (effective) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
+		Description: "The overrides this environment sets itself (enabled, schedule with its preset, shareResults, the four limits and the notifyMin and blockMin thresholds; null follows the instance default), " +
+			"the policy that applies (effective, with notifyMinOrigin and blockMinOrigin saying whether each threshold is the instance default, global, or this environment's own) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
 		func(ctx context.Context, _ *EnvironmentPathInput) (*VulnScanEnvPolicyOutput, error) {
@@ -423,11 +540,13 @@ func registerVulnScanEnvPolicy(r *httpx.Router, d VulnScanDeps) {
 		Summary: "Change an environment's scan policy",
 		Description: "Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. " +
 			"Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), " +
-			"schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. " +
+			"schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), notifyMin and blockMin need vulns.policy on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. " +
+			"A refusal names the fields in the order of this list, the scan fields first and then notifyMin and blockMin. " +
+			"A threshold is a CVSS score from 0.1 to 10.0 with one decimal (422 policy_out_of_range); null or left out follows the instance default again. " +
 			"The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). " +
 			"version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. " +
 			"A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. " +
-			"Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field.",
+			"Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed; a save that changes both writes both.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
 		func(ctx context.Context, in *VulnScanEnvPolicyInput) (*VulnScanEnvPolicyOutput, error) {
@@ -463,7 +582,10 @@ func readVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, envID string) (V
 // writes, the fields that differ are diffed against them and each needs its permission before anything is written, then
 // the new overrides are written and the audit row recorded. A save that changes nothing writes nothing.
 func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal, envID string, in *VulnScanEnvPolicyInput) (VulnScanEnvPolicyBody, error) {
-	want := in.Body.overrides()
+	want, err := in.Body.overrides()
+	if err != nil {
+		return VulnScanEnvPolicyBody{}, err
+	}
 	tx, err := d.Store.Write.BeginTx(ctx, nil)
 	if err != nil {
 		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "begin", err)
@@ -474,9 +596,10 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 	if err != nil {
 		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "read the environment policy", err)
 	}
-	fields := changedScanEnvFields(old, want)
+	// The scan fields come first, then the thresholds, in the order a refusal and the audit rows name them.
+	fields, thresholds := changedScanEnvFields(old, want), changedEnvFields(thresholdEnvFields, old, want)
 	var refused []string
-	for _, f := range fields {
+	for _, f := range append(append([]scanEnvField{}, fields...), thresholds...) {
 		dec := d.Checker.Check(ctx, p, rbac.Requirement{Perm: f.perm, Scope: f.scope}, envID)
 		if dec.Err != nil {
 			return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "check "+string(f.perm), dec.Err)
@@ -503,11 +626,23 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "save the environment policy", err)
 	}
 	if changed {
-		if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
-			Actor: p.AuditActor(), Action: audit.ActionVulnScanPolicyChanged, TargetType: auditTargetEnvironment, TargetID: envID, EnvID: envID,
-			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: changedVulnScanEnv(fields, old, want),
-		}); err != nil {
-			return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "audit", err)
+		// One row for the scan fields and one for the thresholds, each only when it has changes (D-18).
+		for _, row := range []struct {
+			action string
+			fields []scanEnvField
+		}{
+			{audit.ActionVulnScanPolicyChanged, fields},
+			{audit.ActionVulnThresholdsChanged, thresholds},
+		} {
+			if len(row.fields) == 0 {
+				continue
+			}
+			if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
+				Actor: p.AuditActor(), Action: row.action, TargetType: auditTargetEnvironment, TargetID: envID, EnvID: envID,
+				Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Details: changedVulnScanEnv(row.fields, old, want),
+			}); err != nil {
+				return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "audit", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -524,10 +659,10 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 }
 
 // mayEditVulnScanEnvPolicy reports whether the caller holds a permission to change some field of the environment's
-// scan policy (vulns.toggle or vulns.schedule). The route is open to a Viewer, so that the 409 of a stale save does
+// scan policy (vulns.toggle, vulns.schedule or vulns.policy). The route is open to a Viewer, so that the 409 of a stale save does
 // not tell the lowest role which colleague saved last; the policy's GET never shows who either.
 func mayEditVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal, envID string) bool {
-	for _, perm := range []rbac.Perm{rbac.PermVulnsToggle, rbac.PermVulnsSchedule} {
+	for _, perm := range []rbac.Perm{rbac.PermVulnsToggle, rbac.PermVulnsSchedule, rbac.PermVulnsPolicy} {
 		if dec := d.Checker.Check(ctx, p, rbac.Requirement{Perm: perm, Scope: rbac.ScopeEnvironment}, envID); dec.Err == nil && dec.Allowed {
 			return true
 		}

@@ -328,6 +328,33 @@
         "body_other": "{{count}} managers' agents no longer allow privileged services. The virtual IP keeps running, but TierPlan can't change or repair it until every manager's agent allows them again."
       }
     },
+    "vulnfindings": {
+      "new": {
+        "title": "New vulnerabilities in {{repository}}",
+        "titleCollapsed": "New vulnerabilities in {{count}} repositories",
+        "noName": "an image with no name",
+        "body_one": "{{count}} new finding at or above the notify level in {{env}}, worst {{score}}.",
+        "body_other": "{{count}} new findings at or above the notify level in {{env}}, worst {{score}}.",
+        "noFix": "{{count}} with no fix yet.",
+        "ids": "Includes {{ids}}."
+      },
+      "baseline": {
+        "title": "First vulnerability scan of {{env}}",
+        "body_one": "{{counts}} across {{count}} image.",
+        "body_other": "{{counts}} across {{count}} images."
+      },
+      "band": {
+        "critical": "{{count}} critical",
+        "high": "{{count}} high",
+        "medium": "{{count}} medium",
+        "low": "{{count}} low"
+      },
+      "list": {
+        "pair": "{{first}} and {{second}}",
+        "last": "{{rest}} and {{last}}"
+      },
+      "link": "Open the environment"
+    },
     "vulndb": {
       "error": {
         "generic": "TierPlan couldn't tell why",

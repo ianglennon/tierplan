@@ -1,0 +1,3796 @@
+[
+ {
+  "id": "CVE-2026-124709",
+  "pkg": "libcrypto3",
+  "pkgType": "alpine",
+  "installed": "3.5.9-r0",
+  "severity": "HIGH",
+  "fixed": "3.5.9-r2",
+  "status": "fixed",
+  "dataSource": "alpine",
+  "cvss": {
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-4738",
+  "pkg": "zlib",
+  "pkgType": "alpine",
+  "installed": "1.3.2-r1",
+  "severity": "MEDIUM",
+  "fixed": "1.4-r0",
+  "status": "fixed",
+  "dataSource": "alpine",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 9.4,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H/E:A/S:P/AU:Y/R:U/V:C/RE:L/U:Amber"
+   },
+   "julia": {
+    "v40Score": 9.4,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H/E:A/S:P/AU:Y/R:U/V:C/RE:L/U:Amber"
+   }
+  }
+ },
+ {
+  "id": "CVE-2011-3374",
+  "pkg": "apt",
+  "pkgType": "debian",
+  "installed": "2.6.2",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4.3,
+    "v3Score": 3.7,
+    "v2Vector": "AV:N/AC:M/Au:N/C:N/I:P/A:N",
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0841856-B18BAF",
+  "pkg": "bash",
+  "pkgType": "debian",
+  "installed": "5.2.15-2+b13",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-13595",
+  "pkg": "bsdutils",
+  "pkgType": "debian",
+  "installed": "1:2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "nvd": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-27456",
+  "pkg": "bsdutils",
+  "pkgType": "debian",
+  "installed": "1:2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2022-0563",
+  "pkg": "bsdutils",
+  "pkgType": "debian",
+  "installed": "1:2.38.1-5+deb12u3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "nvd": {
+    "v2Score": 1.9,
+    "v3Score": 5.5,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:N/A:N",
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-91094",
+  "pkg": "dpkg",
+  "pkgType": "debian",
+  "installed": "1.21.23",
+  "severity": "UNKNOWN",
+  "status": "fix_deferred",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2025-30258",
+  "pkg": "gpgv",
+  "pkgType": "debian",
+  "installed": "2.2.40-1.1+deb12u2",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "nvd": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 2.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:C/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-68972",
+  "pkg": "gpgv",
+  "pkgType": "debian",
+  "installed": "2.2.40-1.1+deb12u2",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "nvd": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:C/C:N/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-57062",
+  "pkg": "gpgv",
+  "pkgType": "debian",
+  "installed": "2.2.40-1.1+deb12u2",
+  "severity": "LOW",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 2.9,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+   },
+   "redhat": {
+    "v3Score": 2.9,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-41992",
+  "pkg": "gzip",
+  "pkgType": "debian",
+  "installed": "1.12-1",
+  "severity": "HIGH",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.5,
+    "v40Score": 6.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"
+   },
+   "nvd": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 3.6,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-41991",
+  "pkg": "gzip",
+  "pkgType": "debian",
+  "installed": "1.12-1",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.7,
+    "v40Score": 2,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:H/A:N",
+    "v40Vector": "CVSS:4.0/AV:L/AC:H/AT:P/PR:N/UI:P/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+   },
+   "nvd": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 6,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:R/S:U/C:N/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-13595",
+  "pkg": "libblkid1",
+  "pkgType": "debian",
+  "installed": "2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "nvd": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-27456",
+  "pkg": "libblkid1",
+  "pkgType": "debian",
+  "installed": "2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2022-0563",
+  "pkg": "libblkid1",
+  "pkgType": "debian",
+  "installed": "2.38.1-5+deb12u3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "nvd": {
+    "v2Score": 1.9,
+    "v3Score": 5.5,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:N/A:N",
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2010-4756",
+  "pkg": "libc-bin",
+  "pkgType": "debian",
+  "installed": "2.36-9+deb12u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4,
+    "v2Vector": "AV:N/AC:L/Au:S/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2010-4756",
+  "pkg": "libc6",
+  "pkgType": "debian",
+  "installed": "2.36-9+deb12u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4,
+    "v2Vector": "AV:N/AC:L/Au:S/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2011-3389",
+  "pkg": "libgnutls30",
+  "pkgType": "debian",
+  "installed": "3.7.9-2+deb12u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:P/I:N/A:N"
+   },
+   "redhat": {
+    "v2Score": 4.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:P/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-88648",
+  "pkg": "libgnutls30",
+  "pkgType": "debian",
+  "installed": "3.7.9-2+deb12u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-13595",
+  "pkg": "libmount1",
+  "pkgType": "debian",
+  "installed": "2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "nvd": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-27456",
+  "pkg": "libmount1",
+  "pkgType": "debian",
+  "installed": "2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2022-0563",
+  "pkg": "libmount1",
+  "pkgType": "debian",
+  "installed": "2.38.1-5+deb12u3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "nvd": {
+    "v2Score": 1.9,
+    "v3Score": 5.5,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:N/A:N",
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-6020",
+  "pkg": "libpam-runtime",
+  "pkgType": "debian",
+  "installed": "1.5.2-6+deb12u2",
+  "severity": "HIGH",
+  "fixed": "1.5.2-6+deb12u3",
+  "status": "fixed",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-13595",
+  "pkg": "libsmartcols1",
+  "pkgType": "debian",
+  "installed": "2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "nvd": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:L/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2013-4392",
+  "pkg": "libsystemd0",
+  "pkgType": "debian",
+  "installed": "252.39-1~deb12u2",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   },
+   "redhat": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-69720",
+  "pkg": "libtinfo6",
+  "pkgType": "debian",
+  "installed": "6.4-4",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   },
+   "nvd": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2013-4392",
+  "pkg": "libudev1",
+  "pkgType": "debian",
+  "installed": "252.39-1~deb12u2",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   },
+   "redhat": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-18477",
+  "pkg": "tar",
+  "pkgType": "debian",
+  "installed": "1.34+dfsg-1.2+deb12u1",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.4,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:R/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.4,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:R/S:U/C:N/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2005-2541",
+  "pkg": "tar",
+  "pkgType": "debian",
+  "installed": "1.34+dfsg-1.2+deb12u1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 10,
+    "v2Vector": "AV:N/AC:L/Au:N/C:C/I:C/A:C"
+   },
+   "redhat": {
+    "v3Score": 7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0290435-0B57B5",
+  "pkg": "tar",
+  "pkgType": "debian",
+  "installed": "1.34+dfsg-1.2+deb12u1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2025-1153",
+  "pkg": "binutils",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 3.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-66864",
+  "pkg": "binutils-common",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 3.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-69647",
+  "pkg": "binutils-common",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 6.2,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 3.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-66862",
+  "pkg": "binutils-x86-64-linux-gnu",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 3.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-3441",
+  "pkg": "binutils-x86-64-linux-gnu",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 7.1,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.1,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-8458",
+  "pkg": "curl",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 8.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-15079",
+  "pkg": "curl",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 8.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-95619",
+  "pkg": "gcc-14-x86-64-linux-gnu",
+  "pkgType": "debian",
+  "installed": "14.2.0-19",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 7.7,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2012-0039",
+  "pkg": "gir1.2-glib-2.0",
+  "pkgType": "debian",
+  "installed": "2.84.4-3~deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2012-0039",
+  "pkg": "gir1.2-glib-2.0-dev",
+  "pkgType": "debian",
+  "installed": "2.84.4-3~deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2012-0039",
+  "pkg": "girepository-tools",
+  "pkgType": "debian",
+  "installed": "2.84.4-3~deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-105437",
+  "pkg": "git",
+  "pkgType": "debian",
+  "installed": "1:2.47.3-0+deb13u1",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2008-3134",
+  "pkg": "imagemagick",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 1.9,
+    "v2Vector": "AV:L/AC:M/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2023-34152",
+  "pkg": "imagemagick",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 9.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "nvd": {
+    "v3Score": 9.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 9.4,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0000000-701ECC",
+  "pkg": "imagemagick-7-common",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2008-3134",
+  "pkg": "imagemagick-7.q16",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 1.9,
+    "v2Vector": "AV:L/AC:M/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-60753",
+  "pkg": "libarchive13t64",
+  "pkgType": "debian",
+  "installed": "3.7.4-4+deb13u1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-1176",
+  "pkg": "libbinutils",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:L"
+   },
+   "redhat": {
+    "v3Score": 5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-66863",
+  "pkg": "libbinutils",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 3.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2010-4756",
+  "pkg": "libc6-dev",
+  "pkgType": "debian",
+  "installed": "2.41-12+deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4,
+    "v2Vector": "AV:N/AC:L/Au:S/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2019-1010025",
+  "pkg": "libc6-dev",
+  "pkgType": "debian",
+  "installed": "2.41-12+deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v3Score": 5.3,
+    "v2Vector": "AV:N/AC:L/Au:N/C:P/I:N/A:N",
+    "v3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 2.9,
+    "v3Vector": "CVSS:3.0/AV:L/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-69644",
+  "pkg": "libctf-nobfd0",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 2.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-90803",
+  "pkg": "libctf-nobfd0",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 6.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:H/I:L/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.6,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-91779",
+  "pkg": "libctf0",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-12064",
+  "pkg": "libcurl3t64-gnutls",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-14017",
+  "pkg": "libcurl3t64-gnutls",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 6.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-9079",
+  "pkg": "libcurl4-openssl-dev",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 9.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-10536",
+  "pkg": "libcurl4t64",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 9.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-15224",
+  "pkg": "libcurl4t64",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 3.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0000000-FE6BBE",
+  "pkg": "libde265-0",
+  "pkgType": "debian",
+  "installed": "1.0.15-1+deb13u2",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2025-1376",
+  "pkg": "libdw1t64",
+  "pkgType": "debian",
+  "installed": "0.192-4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 2.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-124317",
+  "pkg": "libexpat1-dev",
+  "pkgType": "debian",
+  "installed": "2.9.0-1~deb13u1",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-81893",
+  "pkg": "libgdk-pixbuf2.0-bin",
+  "pkgType": "debian",
+  "installed": "2.42.12+dfsg-4+deb13u1",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2012-0039",
+  "pkg": "libglib2.0-0t64",
+  "pkgType": "debian",
+  "installed": "2.84.4-3~deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2012-0039",
+  "pkg": "libglib2.0-dev-bin",
+  "pkgType": "debian",
+  "installed": "2.84.4-3~deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-67693",
+  "pkg": "libgnutls-dane0t64",
+  "pkgType": "debian",
+  "installed": "3.8.9-3+deb13u4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-127231",
+  "pkg": "libgnutls-openssl27t64",
+  "pkgType": "debian",
+  "installed": "3.8.9-3+deb13u4",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-127040",
+  "pkg": "libgnutls28-dev",
+  "pkgType": "debian",
+  "installed": "3.8.9-3+deb13u4",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-127039",
+  "pkg": "libgnutls30t64",
+  "pkgType": "debian",
+  "installed": "3.8.9-3+deb13u4",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2011-3389",
+  "pkg": "libgnutls30t64",
+  "pkgType": "debian",
+  "installed": "3.8.9-3+deb13u4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:P/I:N/A:N"
+   },
+   "redhat": {
+    "v2Score": 4.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:P/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-95210",
+  "pkg": "libgnutls30t64",
+  "pkgType": "debian",
+  "installed": "3.8.9-3+deb13u4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2025-69651",
+  "pkg": "libgprofng0",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 2.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-6846",
+  "pkg": "libgprofng0",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-78409",
+  "pkg": "liblastlog2-2",
+  "pkgType": "debian",
+  "installed": "2.41.5-0+deb13u1",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0000000-29BA55",
+  "pkg": "libmagickcore-7-arch-config",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2017-7275",
+  "pkg": "libmagickcore-7-headers",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4.3,
+    "v3Score": 5.5,
+    "v2Vector": "AV:N/AC:M/Au:N/C:N/I:N/A:P",
+    "v3Vector": "CVSS:3.0/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 3.3,
+    "v3Vector": "CVSS:3.0/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0000000-29BA55",
+  "pkg": "libmagickcore-7.q16-10",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2008-3134",
+  "pkg": "libmagickcore-7.q16-10-extra",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 1.9,
+    "v2Vector": "AV:L/AC:M/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0000000-29BA55",
+  "pkg": "libmagickcore-7.q16-dev",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-123273",
+  "pkg": "libmagickcore-dev",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2005-0406",
+  "pkg": "libmagickwand-7-headers",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 2.1,
+    "v3Score": 5.5,
+    "v2Vector": "AV:L/AC:L/Au:N/C:P/I:N/A:N",
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0000000-29BA55",
+  "pkg": "libmagickwand-7-headers",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2008-3134",
+  "pkg": "libmagickwand-7.q16-10",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 1.9,
+    "v2Vector": "AV:L/AC:M/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0000000-29BA55",
+  "pkg": "libmagickwand-7.q16-dev",
+  "pkgType": "debian",
+  "installed": "8:7.1.1.43+dfsg1-1+deb13u14",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2025-64181",
+  "pkg": "libopenexr-3-1-30",
+  "pkgType": "debian",
+  "installed": "3.2.12-1~deb13u2",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v40Score": 2,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N/E:P"
+   },
+   "nvd": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 4,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2023-39328",
+  "pkg": "libopenjp2-7",
+  "pkgType": "debian",
+  "installed": "2.5.3-2.1~deb13u2",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "TEMP-1153269-522F63",
+  "pkg": "libopenjp2-7-dev",
+  "pkgType": "debian",
+  "installed": "2.5.3-2.1~deb13u2",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-18938",
+  "pkg": "libp11-kit-dev",
+  "pkgType": "debian",
+  "installed": "0.25.5-3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 6.2,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-115791",
+  "pkg": "libpython3.13-minimal",
+  "pkgType": "debian",
+  "installed": "3.13.5-2+deb13u5",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 5.3,
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:A/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-115791",
+  "pkg": "libpython3.13-stdlib",
+  "pkgType": "debian",
+  "installed": "3.13.5-2+deb13u5",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 5.3,
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:A/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-11413",
+  "pkg": "libsframe1",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 4.4,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-6846",
+  "pkg": "libsframe1",
+  "pkgType": "debian",
+  "installed": "2.44-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-119379",
+  "pkg": "libsqlite3-0",
+  "pkgType": "debian",
+  "installed": "3.46.1-7+deb13u2",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 8.5,
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-70873",
+  "pkg": "libsqlite3-0",
+  "pkgType": "debian",
+  "installed": "3.46.1-7+deb13u2",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 3.3,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-84785",
+  "pkg": "libssl-dev",
+  "pkgType": "debian",
+  "installed": "3.5.9-1~deb13u1",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2025-8177",
+  "pkg": "libtiff-dev",
+  "pkgType": "debian",
+  "installed": "4.7.0-3+deb13u3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.8,
+    "v40Score": 4.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:N/PR:L/UI:N/VC:L/VI:L/VA:L/SC:N/SI:N/SA:N"
+   },
+   "nvd": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2013-4392",
+  "pkg": "libudev1",
+  "pkgType": "debian",
+  "installed": "257.13-1~deb13u1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   },
+   "redhat": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2009-3546",
+  "pkg": "libwmf-0.2-7",
+  "pkgType": "debian",
+  "installed": "0.2.13-1.1+b3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 9.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:C/I:C/A:C"
+   },
+   "redhat": {
+    "v2Score": 4.4,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2009-3546",
+  "pkg": "libwmf-dev",
+  "pkgType": "debian",
+  "installed": "0.2.13-1.1+b3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 9.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:C/I:C/A:C"
+   },
+   "redhat": {
+    "v2Score": 4.4,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:P"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0601525-BEBB65",
+  "pkg": "libwmf-dev",
+  "pkgType": "debian",
+  "installed": "0.2.13-1.1+b3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2009-3546",
+  "pkg": "libwmflite-0.2-7",
+  "pkgType": "debian",
+  "installed": "0.2.13-1.1+b3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 9.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:C/I:C/A:C"
+   },
+   "redhat": {
+    "v2Score": 4.4,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-94285",
+  "pkg": "libx11-data",
+  "pkgType": "debian",
+  "installed": "2:1.8.12-1",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 5.1,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2024-58015",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 7.1,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:H/UI:N/S:U/C:H/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-52994",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-63819",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-98376",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2007-3719",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 2.1,
+    "v2Vector": "AV:L/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2022-25265",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4.4,
+    "v3Score": 7.8,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:P",
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-98289",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-139098",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139184",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139268",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139342",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139414",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139507",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139584",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139683",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-139755",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-99995",
+  "pkg": "linux-libc-dev",
+  "pkgType": "debian",
+  "installed": "6.12.118-1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2007-5686",
+  "pkg": "login.defs",
+  "pkgType": "debian",
+  "installed": "1:4.17.4-2",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4.9,
+    "v2Vector": "AV:L/AC:L/Au:N/C:C/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2007-2768",
+  "pkg": "openssh-client",
+  "pkgType": "debian",
+  "installed": "1:10.0p1-7+deb13u4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4.3,
+    "v2Vector": "AV:N/AC:M/Au:N/C:P/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-73281",
+  "pkg": "openssh-client",
+  "pkgType": "debian",
+  "installed": "1:10.0p1-7+deb13u4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 3.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:N/I:L/A:N"
+   },
+   "redhat": {
+    "v3Score": 3.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:C/C:N/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-84785",
+  "pkg": "openssl",
+  "pkgType": "debian",
+  "installed": "3.5.9-1~deb13u1",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2011-4116",
+  "pkg": "perl",
+  "pkgType": "debian",
+  "installed": "5.40.1-6+deb13u1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 1.5,
+    "v3Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:S/C:N/I:P/A:N",
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:L/A:N"
+   },
+   "redhat": {
+    "v2Score": 1.9,
+    "v2Vector": "AV:L/AC:M/Au:N/C:N/I:P/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-115791",
+  "pkg": "python3.13",
+  "pkgType": "debian",
+  "installed": "3.13.5-2+deb13u5",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 5.3,
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:A/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-19552",
+  "pkg": "python3.13",
+  "pkgType": "debian",
+  "installed": "3.13.5-2+deb13u5",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-115791",
+  "pkg": "python3.13-minimal",
+  "pkgType": "debian",
+  "installed": "3.13.5-2+deb13u5",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 5.3,
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:P/PR:L/UI:A/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-115557",
+  "pkg": "python3.13-minimal",
+  "pkgType": "debian",
+  "installed": "3.13.5-2+deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 9.4,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H"
+   },
+   "redhat": {
+    "v3Score": 6.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-39822",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.1",
+  "severity": "HIGH",
+  "fixed": "1.25.12, 1.26.5, 1.27.0-rc.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-22871",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.1",
+  "severity": "MEDIUM",
+  "fixed": "1.23.8, 1.24.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 9.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+   },
+   "ghsa": {
+    "v3Score": 9.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.4,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-22873",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.1",
+  "severity": "MEDIUM",
+  "fixed": "1.23.9, 1.24.3",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 3.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:L/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-61725",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.1",
+  "severity": "MEDIUM",
+  "fixed": "1.24.8, 1.25.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-78660",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.1",
+  "severity": "MEDIUM",
+  "fixed": "1.26.9, 1.27.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-4738",
+  "pkg": "zlib",
+  "pkgType": "alpine",
+  "installed": "1.3.2-r1",
+  "severity": "MEDIUM",
+  "fixed": "1.4-r0",
+  "status": "fixed",
+  "dataSource": "alpine",
+  "cvss": {
+   "bitnami": {
+    "v40Score": 9.4,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H/E:A/S:P/AU:Y/R:U/V:C/RE:L/U:Amber"
+   },
+   "julia": {
+    "v40Score": 9.4,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H/E:A/S:P/AU:Y/R:U/V:C/RE:L/U:Amber"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-118773",
+  "pkg": "glob",
+  "pkgType": "node-pkg",
+  "installed": "13.0.6",
+  "severity": "MEDIUM",
+  "fixed": "14.0.2, 13.0.7",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-101912",
+  "pkg": "ip-address",
+  "pkgType": "node-pkg",
+  "installed": "10.5.0",
+  "severity": "MEDIUM",
+  "fixed": "10.7.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-118764",
+  "pkg": "minimatch",
+  "pkgType": "node-pkg",
+  "installed": "10.2.5",
+  "severity": "MEDIUM",
+  "fixed": "11.0.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.9,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-119348",
+  "pkg": "next",
+  "pkgType": "node-pkg",
+  "installed": "16.4.1",
+  "severity": "MEDIUM",
+  "fixed": "16.4.5, 15.5.29",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:H/AT:P/PR:N/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 4.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-119351",
+  "pkg": "next",
+  "pkgType": "node-pkg",
+  "installed": "16.4.1",
+  "severity": "MEDIUM",
+  "fixed": "16.4.5",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 3.7,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-11226",
+  "pkg": "ch.qos.logback:logback-core",
+  "pkgType": "jar",
+  "installed": "1.4.11",
+  "severity": "MEDIUM",
+  "fixed": "1.5.19, 1.3.16",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 5.9,
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:P/PR:H/UI:P/VC:H/VI:L/VA:L/SC:H/SI:L/SA:L"
+   },
+   "redhat": {
+    "v3Score": 6.4,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:C/C:H/I:L/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-1225",
+  "pkg": "ch.qos.logback:logback-core",
+  "pkgType": "jar",
+  "installed": "1.4.11",
+  "severity": "LOW",
+  "fixed": "1.5.25",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 1.8,
+    "v40Vector": "CVSS:4.0/AV:L/AC:H/AT:P/PR:H/UI:N/VC:L/VI:L/VA:L/SC:L/SI:L/SA:L"
+   },
+   "redhat": {
+    "v3Score": 5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:H/UI:N/S:C/C:L/I:L/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-18401",
+  "pkg": "com.fasterxml.jackson.core:jackson-core",
+  "pkgType": "jar",
+  "installed": "2.15.2",
+  "severity": "MEDIUM",
+  "fixed": "2.21.1, 2.18.6",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.9,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-54512",
+  "pkg": "com.fasterxml.jackson.core:jackson-databind",
+  "pkgType": "jar",
+  "installed": "2.15.2",
+  "severity": "HIGH",
+  "fixed": "2.18.8, 3.1.4, 2.21.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 8.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 8.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-102554",
+  "pkg": "com.google.guava:guava",
+  "pkgType": "jar",
+  "installed": "30.1.1-jre",
+  "severity": "HIGH",
+  "fixed": "33.7.2",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 5.9,
+    "v40Score": 8.2,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H",
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-59901",
+  "pkg": "io.netty:netty-codec",
+  "pkgType": "jar",
+  "installed": "4.1.97.Final",
+  "severity": "HIGH",
+  "fixed": "4.1.136.Final",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 8.7,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+   },
+   "nvd": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-56746",
+  "pkg": "io.netty:netty-codec-http",
+  "pkgType": "jar",
+  "installed": "4.1.97.Final",
+  "severity": "MEDIUM",
+  "fixed": "4.2.16.Final, 4.1.136.Final",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2024-47561",
+  "pkg": "org.apache.avro:avro",
+  "pkgType": "jar",
+  "installed": "1.11.1",
+  "severity": "CRITICAL",
+  "fixed": "1.11.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 9.8,
+    "v40Score": 9.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+   },
+   "julia": {
+    "v3Score": 7.3,
+    "v40Score": 9.2,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:L",
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 8.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-8932",
+  "pkg": "curl",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2010-4756",
+  "pkg": "libc-bin",
+  "pkgType": "debian",
+  "installed": "2.41-12+deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4,
+    "v2Vector": "AV:N/AC:L/Au:S/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2019-1010022",
+  "pkg": "libc6",
+  "pkgType": "debian",
+  "installed": "2.41-12+deb13u5",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 7.5,
+    "v3Score": 9.8,
+    "v2Vector": "AV:N/AC:L/Au:N/C:P/I:P/A:P",
+    "v3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-8458",
+  "pkg": "libcurl4t64",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 8.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-15079",
+  "pkg": "libcurl4t64",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 8.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-87864",
+  "pkg": "libcurl4t64",
+  "pkgType": "debian",
+  "installed": "8.14.1-2+deb13u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 3.7,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:L/UI:R/S:U/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-124317",
+  "pkg": "libexpat1",
+  "pkgType": "debian",
+  "installed": "2.9.0-1~deb13u1",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-67693",
+  "pkg": "libgnutls30t64",
+  "pkgType": "debian",
+  "installed": "3.8.9-3+deb13u4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "TEMP-0000000-81967A",
+  "pkg": "libheif1",
+  "pkgType": "debian",
+  "installed": "1.23.6-2~deb13u1",
+  "severity": "UNKNOWN",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-15059",
+  "pkg": "libsystemd0",
+  "pkgType": "debian",
+  "installed": "257.13-1~deb13u1",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2013-4392",
+  "pkg": "libudev1",
+  "pkgType": "debian",
+  "installed": "257.13-1~deb13u1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   },
+   "redhat": {
+    "v2Score": 3.3,
+    "v2Vector": "AV:L/AC:M/Au:N/C:P/I:P/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-86138",
+  "pkg": "libxml2",
+  "pkgType": "debian",
+  "installed": "2.12.7+dfsg+really2.9.14-2.1+deb13u3",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "nvd": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.9,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-10911",
+  "pkg": "libxslt1.1",
+  "pkgType": "debian",
+  "installed": "1.1.35-1.2+deb13u3",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.5,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "TEMP-0628843-DBAD28",
+  "pkg": "login.defs",
+  "pkgType": "debian",
+  "installed": "1:4.17.4-2",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "TEMP-0290435-0B57B5",
+  "pkg": "tar",
+  "pkgType": "debian",
+  "installed": "1.35+dfsg-3.1",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-27456",
+  "pkg": "bsdutils",
+  "pkgType": "debian",
+  "installed": "1:2.38.1-5+deb12u3",
+  "severity": "MEDIUM",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-80489",
+  "pkg": "libc-bin",
+  "pkgType": "debian",
+  "installed": "2.36-9+deb12u14",
+  "severity": "MEDIUM",
+  "status": "fix_deferred",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2010-4756",
+  "pkg": "libc6",
+  "pkgType": "debian",
+  "installed": "2.36-9+deb12u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 4,
+    "v2Vector": "AV:N/AC:L/Au:S/C:N/I:N/A:P"
+   },
+   "redhat": {
+    "v2Score": 5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:N/A:P"
+   }
+  }
+ },
+ {
+  "id": "CVE-2019-1010024",
+  "pkg": "libc6",
+  "pkgType": "debian",
+  "installed": "2.36-9+deb12u14",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v2Score": 5,
+    "v3Score": 5.3,
+    "v2Vector": "AV:N/AC:L/Au:N/C:P/I:N/A:N",
+    "v3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-88647",
+  "pkg": "libgnutls30",
+  "pkgType": "debian",
+  "installed": "3.7.9-2+deb12u7",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "TEMP-0517018-A83CE6",
+  "pkg": "sysvinit-utils",
+  "pkgType": "debian",
+  "installed": "3.06-4",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian"
+ },
+ {
+  "id": "CVE-2026-33750",
+  "pkg": "brace-expansion",
+  "pkgType": "node-pkg",
+  "installed": "2.0.2",
+  "severity": "MEDIUM",
+  "fixed": "5.0.5, 3.0.2, 2.0.3, 1.1.13",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   },
+   "nvd": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-101911",
+  "pkg": "ip-address",
+  "pkgType": "node-pkg",
+  "installed": "10.1.0",
+  "severity": "MEDIUM",
+  "fixed": "10.7.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-111997",
+  "pkg": "ip-address",
+  "pkgType": "node-pkg",
+  "installed": "10.1.0",
+  "severity": "MEDIUM",
+  "fixed": "10.7.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-33671",
+  "pkg": "picomatch",
+  "pkgType": "node-pkg",
+  "installed": "4.0.3",
+  "severity": "HIGH",
+  "fixed": "4.0.4, 3.0.2, 2.3.2",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-5278",
+  "pkg": "coreutils",
+  "pkgType": "debian",
+  "installed": "9.7-3",
+  "severity": "LOW",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 4.4,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-76642",
+  "pkg": "mount",
+  "pkgType": "debian",
+  "installed": "2.41.5-0+deb13u1",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-69720",
+  "pkg": "ncurses-bin",
+  "pkgType": "debian",
+  "installed": "6.5+20250216-2",
+  "severity": "HIGH",
+  "status": "affected",
+  "dataSource": "debian",
+  "cvss": {
+   "julia": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   },
+   "nvd": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.8,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-94448",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.27.1",
+  "severity": "MEDIUM",
+  "fixed": "1.26.9, 1.27.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 6.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+   },
+   "redhat": {
+    "v3Score": 6.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-78663",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.27.1",
+  "severity": "MEDIUM",
+  "fixed": "1.26.9, 1.27.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 9.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-111768",
+  "pkg": "@modelcontextprotocol/sdk",
+  "pkgType": "node-pkg",
+  "installed": "1.31.0",
+  "severity": "HIGH",
+  "fixed": "1.32.0",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-126359",
+  "pkg": "hono",
+  "pkgType": "node-pkg",
+  "installed": "4.13.12",
+  "severity": "LOW",
+  "fixed": "4.13.16",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 3.4,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 4.7,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-111997",
+  "pkg": "ip-address",
+  "pkgType": "node-pkg",
+  "installed": "10.7.2",
+  "severity": "MEDIUM",
+  "fixed": "10.7.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-112942",
+  "pkg": "vite",
+  "pkgType": "node-pkg",
+  "installed": "8.3.2",
+  "severity": "HIGH",
+  "fixed": "8.3.3, 8.2.4, 8.1.6, 7.3.7, 6.4.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 7.5,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:A/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 8.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-112946",
+  "pkg": "vite",
+  "pkgType": "node-pkg",
+  "installed": "8.3.2",
+  "severity": "MEDIUM",
+  "fixed": "8.3.3, 8.2.4, 8.1.6, 7.3.7, 6.4.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 3.7,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-95839",
+  "pkg": "github.com/containerd/containerd/v2",
+  "pkgType": "gobinary",
+  "installed": "v2.4.1",
+  "severity": "HIGH",
+  "fixed": "2.2.10, 2.3.7, 2.4.2",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 7.1,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-56866",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.27.1",
+  "severity": "MEDIUM",
+  "fixed": "1.26.9, 1.27.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2022-0391",
+  "pkg": "libpython3.7-minimal",
+  "pkgType": "debian",
+  "installed": "3.7.3-2+deb10u7",
+  "severity": "HIGH",
+  "status": "will_not_fix",
+  "dataSource": "debian",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "nvd": {
+    "v2Score": 5,
+    "v3Score": 7.5,
+    "v2Vector": "AV:N/AC:L/Au:N/C:N/I:P/A:N",
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2023-4813",
+  "pkg": "nscd",
+  "pkgType": "debian",
+  "installed": "2.28-10+deb10u4",
+  "severity": "MEDIUM",
+  "status": "will_not_fix",
+  "dataSource": "debian",
+  "cvss": {
+   "nvd": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-48068",
+  "pkg": "@grpc/grpc-js",
+  "pkgType": "node-pkg",
+  "installed": "1.8.22",
+  "severity": "HIGH",
+  "fixed": "1.9.16, 1.10.12, 1.11.4, 1.12.7, 1.13.5, 1.14.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-44492",
+  "pkg": "axios",
+  "pkgType": "node-pkg",
+  "installed": "0.21.4",
+  "severity": "HIGH",
+  "fixed": "1.16.0, 0.32.0",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 8.6,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 8.6,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-42043",
+  "pkg": "axios",
+  "pkgType": "node-pkg",
+  "installed": "0.30.2",
+  "severity": "HIGH",
+  "fixed": "1.15.1, 0.31.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.2,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:L/I:L/A:N"
+   },
+   "nvd": {
+    "v3Score": 10,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N"
+   },
+   "redhat": {
+    "v3Score": 7.2,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-42034",
+  "pkg": "axios",
+  "pkgType": "node-pkg",
+  "installed": "0.30.2",
+  "severity": "MEDIUM",
+  "fixed": "1.15.1, 0.31.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-102278",
+  "pkg": "brace-expansion",
+  "pkgType": "node-pkg",
+  "installed": "2.0.1",
+  "severity": "HIGH",
+  "fixed": "5.0.11, 3.0.8, 2.1.6, 1.1.20",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-87776",
+  "pkg": "compression",
+  "pkgType": "node-pkg",
+  "installed": "1.8.1",
+  "severity": "HIGH",
+  "fixed": "1.8.2",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-12143",
+  "pkg": "form-data",
+  "pkgType": "node-pkg",
+  "installed": "4.0.4",
+  "severity": "HIGH",
+  "fixed": "2.5.6, 3.0.5, 4.0.6",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v40Score": 8.7,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:H/VA:N/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-118773",
+  "pkg": "glob",
+  "pkgType": "node-pkg",
+  "installed": "10.3.12",
+  "severity": "MEDIUM",
+  "fixed": "14.0.2, 13.0.7",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-101911",
+  "pkg": "ip-address",
+  "pkgType": "node-pkg",
+  "installed": "10.0.1",
+  "severity": "MEDIUM",
+  "fixed": "10.7.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-111997",
+  "pkg": "ip-address",
+  "pkgType": "node-pkg",
+  "installed": "10.0.1",
+  "severity": "MEDIUM",
+  "fixed": "10.7.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-101912",
+  "pkg": "ip-address",
+  "pkgType": "node-pkg",
+  "installed": "9.0.5",
+  "severity": "MEDIUM",
+  "fixed": "10.7.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 6.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-77413",
+  "pkg": "jsonata",
+  "pkgType": "node-pkg",
+  "installed": "2.1.0",
+  "severity": "CRITICAL",
+  "fixed": "1.8.8, 2.2.0",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 9.3,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+   },
+   "redhat": {
+    "v3Score": 9.8,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-45357",
+  "pkg": "liquidjs",
+  "pkgType": "node-pkg",
+  "installed": "10.22.0",
+  "severity": "HIGH",
+  "fixed": "10.26.0",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-55575",
+  "pkg": "liquidjs",
+  "pkgType": "node-pkg",
+  "installed": "10.22.0",
+  "severity": "HIGH",
+  "fixed": "10.27.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 8.2,
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N"
+   }
+  }
+ },
+ {
+  "id": "GHSA-rgwj-5xj2-c3m3",
+  "pkg": "mysql2",
+  "pkgType": "node-pkg",
+  "installed": "3.9.9",
+  "severity": "MEDIUM",
+  "fixed": "3.23.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "GHSA-8c8m-p3m8-cjg8",
+  "pkg": "nodemailer",
+  "pkgType": "node-pkg",
+  "installed": "6.9.16",
+  "severity": "MEDIUM",
+  "fixed": "10.1.4",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-44289",
+  "pkg": "protobufjs",
+  "pkgType": "node-pkg",
+  "installed": "7.2.6",
+  "severity": "HIGH",
+  "fixed": "7.5.6, 8.0.2",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-15284",
+  "pkg": "qs",
+  "pkgType": "node-pkg",
+  "installed": "6.13.0",
+  "severity": "MEDIUM",
+  "fixed": "6.14.1",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 3.7,
+    "v40Score": 6.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L",
+    "v40Vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:L"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-23745",
+  "pkg": "tar",
+  "pkgType": "node-pkg",
+  "installed": "6.2.1",
+  "severity": "HIGH",
+  "fixed": "7.5.3",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v40Score": 8.2,
+    "v40Vector": "CVSS:4.0/AV:L/AC:L/AT:N/PR:N/UI:A/VC:H/VI:L/VA:N/SC:H/SI:L/SA:N"
+   },
+   "nvd": {
+    "v3Score": 6.1,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N"
+   },
+   "redhat": {
+    "v3Score": 8.2,
+    "v3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:C/C:H/I:H/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-73566",
+  "pkg": "tar",
+  "pkgType": "node-pkg",
+  "installed": "6.2.1",
+  "severity": "HIGH",
+  "fixed": "7.5.21",
+  "status": "fixed",
+  "dataSource": "ghsa",
+  "cvss": {
+   "ghsa": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2024-34156",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.20.5",
+  "severity": "HIGH",
+  "fixed": "1.22.7, 1.23.1",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-56858",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.20.5",
+  "severity": "HIGH",
+  "fixed": "1.25.13, 1.26.6, 1.27.0-rc.3",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 6.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+   },
+   "redhat": {
+    "v3Score": 8.1,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2024-24791",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.20.5",
+  "severity": "MEDIUM",
+  "fixed": "1.21.12, 1.22.5",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-58185",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.20.5",
+  "severity": "MEDIUM",
+  "fixed": "1.24.8, 1.25.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-39825",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.20.5",
+  "severity": "MEDIUM",
+  "fixed": "1.25.10, 1.26.3",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 6.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-97032",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.20.5",
+  "severity": "MEDIUM",
+  "fixed": "1.26.9, 1.27.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 5.9,
+    "v3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-61726",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.4",
+  "severity": "HIGH",
+  "fixed": "1.24.12, 1.25.6",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-56859",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.4",
+  "severity": "HIGH",
+  "fixed": "1.25.13, 1.26.6, 1.27.0-rc.3",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   },
+   "redhat": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2025-58188",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.4",
+  "severity": "MEDIUM",
+  "fixed": "1.24.8, 1.25.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 7.5,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+   }
+  }
+ },
+ {
+  "id": "CVE-2026-42505",
+  "pkg": "stdlib",
+  "pkgType": "gobinary",
+  "installed": "v1.24.4",
+  "severity": "MEDIUM",
+  "fixed": "1.25.12, 1.26.5, 1.27.0-rc.2",
+  "status": "fixed",
+  "dataSource": "govulndb",
+  "cvss": {
+   "bitnami": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   },
+   "redhat": {
+    "v3Score": 5.3,
+    "v3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
+   }
+  }
+ }
+]

@@ -256,6 +256,9 @@ type RouterDeps struct {
 	VulnScan api.VulnScanDeps
 	// VulnDBBell reads the vulnerability DB facts of the environment bell's vuln_db_behind item (D-20). Nil lists none.
 	VulnDBBell *api.VulnDBBellDeps
+	// VulnFindingsBell reads the findings ledger for the bell's vuln_findings_new and vuln_findings_baseline items (D-16d).
+	// Nil lists none.
+	VulnFindingsBell *api.VulnFindingsBellDeps
 	// Ingress serves the domain and reservation routes under /api/env/{envId}/ingress/. The zero value registers every
 	// route answering 503 ingress_unavailable.
 	Ingress api.IngressDeps
@@ -315,7 +318,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	if d.IngressDeploy.Service != nil {
 		vipFacts = d.IngressDeploy.Service
 	}
-	api.RegisterEnvWarnings(r, api.EnvWarningsDeps{Envs: d.Environments.Envs, Checker: d.Environments.Checker, Clusters: d.Services.Clusters, Repo: &stackops.Repo{Store: d.Stacks.Store, Vault: d.Stacks.Vault}, Agents: d.Agents, Updates: d.Updates.Updates, VIP: vipFacts, VulnDB: d.VulnDBBell, Log: d.Environments.Log})
+	api.RegisterEnvWarnings(r, api.EnvWarningsDeps{Envs: d.Environments.Envs, Checker: d.Environments.Checker, Clusters: d.Services.Clusters, Repo: &stackops.Repo{Store: d.Stacks.Store, Vault: d.Stacks.Vault}, Agents: d.Agents, Updates: d.Updates.Updates, VIP: vipFacts, VulnDB: d.VulnDBBell, VulnFindings: d.VulnFindingsBell, Log: d.Environments.Log})
 	api.RegisterDashboard(r, d.Dashboard)
 	api.RegisterFleet(r, d.Fleet)
 	api.RegisterContainers(r, d.Containers)
@@ -1194,7 +1197,14 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	vulnScanSvc := buildVulnScan(vulnScanInputs{
 		Store: st, Hub: tunnelHub, Jobs: jobHub, Audit: aud, Policy: scanCache, Mirror: vdb.built, Clock: vdbOpts.Clock, Log: log,
 		Holders: &vulnscan.HolderSource{Snaps: aggregator, Inputs: envSvc, Identity: vulnscan.NewIdentityReader(aggregator), Log: log},
+		Events:  aggregator.EventRows,
 	})
+	// The holder watch follows each monitored environment's merged event feed and kicks the findings reconciler when what
+	// the environment holds changes, so an image that left and came back is raised again (D-16). It is announced the
+	// environments here, as the drift check is above and before envSvc.StartAll: an environment that is already
+	// monitored is not announced.
+	monitor.Watch(vulnScanSvc.holderWatch.EnvStarted, vulnScanSvc.holderWatch.EnvStopped)
+	envSvc.WatchAgentEnvironments(vulnScanSvc.holderWatch.EnvStarted, vulnScanSvc.holderWatch.EnvStopped)
 	// Git over HTTPS dials through the same policy. go-git keeps its protocols in a package variable, so the
 	// transport is installed once, here, before any route can run a git call (Phase 9, T-09-01).
 	gitx.InstallTransport(registryEgress)
@@ -1487,42 +1497,43 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			AnonAudit: anonAudit,
 			Log:       log,
 		},
-		LocalHost:     api.LocalHostDeps{DockerHost: cfg.DockerHost, Log: log, Envs: envSvc},
-		Environments:  api.EnvironmentsDeps{Envs: envSvc, Agents: agentSvc, Instance: inst, TLSPin: tlsPin, TLSTrust: agentTrust, Checker: checker, Updater: updater, Changed: vulnScanSvc.changed, Log: log},
-		UnknownAgents: api.UnknownAgentsDeps{Unknown: agentSvc.Unknown(), Store: st, Log: log},
-		Agents:        api.AgentsDeps{Agents: agentSvc, Local: envSvc, Live: tunnelHub, Cluster: clusters, Instance: inst, TLSPin: tlsPin, TLSTrust: agentTrust, Updater: updater, Log: log},
-		Dashboard:     api.DashboardDeps{Aggregator: aggregator, Clusters: clusters, Checker: checker, SelfContainerID: selfID, Store: st, AddressSpaces: addressSpaces, Updates: updateService, Log: log},
-		Fleet:         api.FleetDeps{Envs: envSvc, Aggregator: aggregator, Clusters: clusters, Updates: updateService, AddressSpaces: addressSpaces, Checker: checker, Store: st, Log: log},
-		Networks:      api.NetworksDeps{Aggregator: aggregator, Clusters: clusters, AddressSpaces: addressSpaces, Audit: aud, SelfContainerID: selfID, Log: log},
-		AddressSpace:  addressSpaceDeps,
-		Janitor:       janitorDeps,
-		Services:      api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Log: log},
-		Updates:       api.UpdatesDeps{Updates: updateService, Checker: checker, Store: st, Audit: aud, Policies: updatePolicies, Scheduler: updateSched, Applier: updateApplier, Stacks: stacksDeps, Log: log},
-		RestartLoop:   api.RestartLoopDeps{Store: st, Clusters: clusters, Aggregator: aggregator, Audit: aud, Log: log},
-		Secrets:       api.SecretsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
-		Configs:       api.ConfigsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
-		Nodes:         api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Log: log},
-		Volumes:       api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
-		Images:        api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Log: log},
-		Pulls:         api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
-		Stacks:        stacksDeps,
-		Ingress:       api.IngressDeps{Store: ingressStore, DNSProviders: acmeDNS.Providers, Audit: aud, Checker: checker, CertSweep: certMgr.SweepNow, Log: log},
-		IngressCerts:  api.IngressCertDeps{Manager: certMgr, Store: certStore, Domains: ingressStore, Audit: aud, Checker: checker, Log: log},
-		Registries:    api.RegistriesDeps{Store: registryStore, Envs: envSvc, Aggregator: aggregator, Audit: aud, Checker: checker, Egress: registryEgress, Clients: registryClients, Version: buildinfo.Get().Version, Log: log},
-		Git:           gitDeps,
-		GitHooks:      api.GitHookDeps{Repo: stackops.Repo{Store: st, Vault: vlt}, Sync: gitDeps.Sync, Access: accessSvc, Audit: aud, Log: log},
-		Tags:          api.TagsDeps{Resolver: resolver, Tags: registry.NewTagService(registryClients, registryEgress, buildinfo.Get().Version, log), Checker: checker, Aggregator: aggregator, Envs: envSvc, Audit: aud, Log: log},
-		Containers:    api.ContainersDeps{Aggregator: aggregator, Audit: aud, Checker: checker, SelfContainerID: selfID, Clusters: clusters, Store: st, Updates: updateService, Log: log},
-		Events:        api.EventsDeps{Aggregator: aggregator, Log: log},
-		Logs:          api.LogsDeps{Aggregator: aggregator, Audit: aud, Checker: checker, Log: log},
-		ServiceLogs:   api.ServiceLogsDeps{Clusters: clusters, Audit: aud, Checker: checker, Log: log},
-		Stats:         api.StatsDeps{Aggregator: aggregator, Clusters: clusters, Hub: statsHub, Log: log},
-		Shells:        api.ShellsDeps{Aggregator: aggregator, Registry: shellRegistry, Audit: aud, Checker: checker, Instance: inst, ExtraOrigins: selfRt.ExtraOrigins, SelfContainerID: selfID, Store: st, Log: log},
-		EnvStream:     api.EnvStreamDeps{Broker: broker, Checker: checker, Log: log},
-		Recent:        api.RecentDeps{Store: st, Envs: envSvc, Checker: checker, Refusals: refusals, Log: log},
-		Audit:         api.AuditDeps{Store: st, RetentionDays: cfg.AuditRetentionDays, Checker: checker, Refusals: refusals, Log: log},
-		VulnDB:        vdb.apiDeps(st, aud, tunnelHub, log),
-		VulnDBBell:    vdb.bellDeps(tunnelHub, scanSrc),
+		LocalHost:        api.LocalHostDeps{DockerHost: cfg.DockerHost, Log: log, Envs: envSvc},
+		Environments:     api.EnvironmentsDeps{Envs: envSvc, Agents: agentSvc, Instance: inst, TLSPin: tlsPin, TLSTrust: agentTrust, Checker: checker, Updater: updater, Changed: vulnScanSvc.changed, Log: log},
+		UnknownAgents:    api.UnknownAgentsDeps{Unknown: agentSvc.Unknown(), Store: st, Log: log},
+		Agents:           api.AgentsDeps{Agents: agentSvc, Local: envSvc, Live: tunnelHub, Cluster: clusters, Instance: inst, TLSPin: tlsPin, TLSTrust: agentTrust, Updater: updater, Log: log},
+		Dashboard:        api.DashboardDeps{Aggregator: aggregator, Clusters: clusters, Checker: checker, SelfContainerID: selfID, Store: st, AddressSpaces: addressSpaces, Updates: updateService, Log: log},
+		Fleet:            api.FleetDeps{Envs: envSvc, Aggregator: aggregator, Clusters: clusters, Updates: updateService, AddressSpaces: addressSpaces, Checker: checker, Store: st, Log: log},
+		Networks:         api.NetworksDeps{Aggregator: aggregator, Clusters: clusters, AddressSpaces: addressSpaces, Audit: aud, SelfContainerID: selfID, Log: log},
+		AddressSpace:     addressSpaceDeps,
+		Janitor:          janitorDeps,
+		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Log: log},
+		Updates:          api.UpdatesDeps{Updates: updateService, Checker: checker, Store: st, Audit: aud, Policies: updatePolicies, Scheduler: updateSched, Applier: updateApplier, Stacks: stacksDeps, Log: log},
+		RestartLoop:      api.RestartLoopDeps{Store: st, Clusters: clusters, Aggregator: aggregator, Audit: aud, Log: log},
+		Secrets:          api.SecretsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
+		Configs:          api.ConfigsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
+		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Log: log},
+		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
+		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Log: log},
+		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
+		Stacks:           stacksDeps,
+		Ingress:          api.IngressDeps{Store: ingressStore, DNSProviders: acmeDNS.Providers, Audit: aud, Checker: checker, CertSweep: certMgr.SweepNow, Log: log},
+		IngressCerts:     api.IngressCertDeps{Manager: certMgr, Store: certStore, Domains: ingressStore, Audit: aud, Checker: checker, Log: log},
+		Registries:       api.RegistriesDeps{Store: registryStore, Envs: envSvc, Aggregator: aggregator, Audit: aud, Checker: checker, Egress: registryEgress, Clients: registryClients, Version: buildinfo.Get().Version, Log: log},
+		Git:              gitDeps,
+		GitHooks:         api.GitHookDeps{Repo: stackops.Repo{Store: st, Vault: vlt}, Sync: gitDeps.Sync, Access: accessSvc, Audit: aud, Log: log},
+		Tags:             api.TagsDeps{Resolver: resolver, Tags: registry.NewTagService(registryClients, registryEgress, buildinfo.Get().Version, log), Checker: checker, Aggregator: aggregator, Envs: envSvc, Audit: aud, Log: log},
+		Containers:       api.ContainersDeps{Aggregator: aggregator, Audit: aud, Checker: checker, SelfContainerID: selfID, Clusters: clusters, Store: st, Updates: updateService, Log: log},
+		Events:           api.EventsDeps{Aggregator: aggregator, Log: log},
+		Logs:             api.LogsDeps{Aggregator: aggregator, Audit: aud, Checker: checker, Log: log},
+		ServiceLogs:      api.ServiceLogsDeps{Clusters: clusters, Audit: aud, Checker: checker, Log: log},
+		Stats:            api.StatsDeps{Aggregator: aggregator, Clusters: clusters, Hub: statsHub, Log: log},
+		Shells:           api.ShellsDeps{Aggregator: aggregator, Registry: shellRegistry, Audit: aud, Checker: checker, Instance: inst, ExtraOrigins: selfRt.ExtraOrigins, SelfContainerID: selfID, Store: st, Log: log},
+		EnvStream:        api.EnvStreamDeps{Broker: broker, Checker: checker, Log: log},
+		Recent:           api.RecentDeps{Store: st, Envs: envSvc, Checker: checker, Refusals: refusals, Log: log},
+		Audit:            api.AuditDeps{Store: st, RetentionDays: cfg.AuditRetentionDays, Checker: checker, Refusals: refusals, Log: log},
+		VulnDB:           vdb.apiDeps(st, aud, tunnelHub, log),
+		VulnDBBell:       vdb.bellDeps(tunnelHub, scanSrc),
+		VulnFindingsBell: vulnScanSvc.findingsBellDeps(),
 		VulnScan: vulnScanSvc.apiDeps(api.VulnScanDeps{
 			Store: st, Policy: vsPolicy, Checker: checker, Audit: aud, Envs: envSvc, Log: log,
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).

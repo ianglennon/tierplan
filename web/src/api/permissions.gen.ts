@@ -15,6 +15,7 @@ export const GLOBAL_PERMISSIONS = [
   "settings.write",
   "teams.manage",
   "users.manage",
+  "vulns.ignore_all",
   "vulns.share",
 ] as const;
 
@@ -65,6 +66,9 @@ export const ENVIRONMENT_PERMISSIONS = [
   "volumes.create",
   "volumes.delete",
   "volumes.read",
+  "vulns.ignore",
+  "vulns.override",
+  "vulns.policy",
   "vulns.scan",
   "vulns.schedule",
   "vulns.toggle",
@@ -76,6 +80,7 @@ export const EXTRA_PERMISSIONS = [
   "janitor.policy",
   "secrets.reveal",
   "volumes.delete",
+  "vulns.override",
 ] as const;
 
 // Permissions the access screens mark as dangerous.
@@ -89,6 +94,7 @@ export const DANGEROUS_PERMISSIONS = [
   "registries.instance",
   "secrets.reveal",
   "volumes.delete",
+  "vulns.override",
 ] as const;
 
 export type PermissionName =
@@ -159,6 +165,10 @@ export const PERMISSION_REQUIREMENTS: Record<PermissionName, PermissionRequireme
   "volumes.create": { kind: "role", role: "admin" },
   "volumes.delete": { kind: "extra", role: "operator" },
   "volumes.read": { kind: "role", role: "viewer" },
+  "vulns.ignore": { kind: "role", role: "admin" },
+  "vulns.ignore_all": { kind: "instance" },
+  "vulns.override": { kind: "extra", role: "operator" },
+  "vulns.policy": { kind: "role", role: "admin" },
   "vulns.scan": { kind: "role", role: "operator" },
   "vulns.schedule": { kind: "role", role: "admin" },
   "vulns.share": { kind: "instance" },

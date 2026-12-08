@@ -1,0 +1,1304 @@
+[
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "4.0",
+    "tenths": 94
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 37
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 29
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 43
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 33
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 33
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 44
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 70
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 59
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 62
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 33
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 71
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 65
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 77
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 98
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 33
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 68
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 98
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 98
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 31
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 43
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 70
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 65
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 50
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 62
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "4.0",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "4.0",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 33
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 93
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 93
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 93
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 51
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 71
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 21
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 49
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 43
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 35
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 33
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "4.0",
+    "tenths": 53
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "4.0",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 68
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 91
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 38
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "4.0",
+    "tenths": 94
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 69
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 59
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 18
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 69
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 81
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 59
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 65
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 98
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 98
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 65
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 37
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 40
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "unscored",
+    "source": "",
+    "version": "",
+    "tenths": 0
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 33
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 55
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "scored",
+    "source": "julia",
+    "version": "3.x",
+    "tenths": 47
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 59
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "2.0",
+    "tenths": 40
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "estimated",
+    "source": "",
+    "version": "",
+    "tenths": 1
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 44
+  },
+  {
+    "kind": "scored",
+    "source": "redhat",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 78
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 61
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 91
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 34
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 71
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 59
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 86
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 100
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 63
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 93
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "4.0",
+    "tenths": 82
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 59
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 65
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 37
+  },
+  {
+    "kind": "scored",
+    "source": "nvd",
+    "version": "3.x",
+    "tenths": 61
+  },
+  {
+    "kind": "scored",
+    "source": "ghsa",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 61
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 53
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 75
+  },
+  {
+    "kind": "scored",
+    "source": "bitnami",
+    "version": "3.x",
+    "tenths": 53
+  }
+]

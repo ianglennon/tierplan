@@ -45,6 +45,9 @@ type EnvWarningsDeps struct {
 	// VulnDB reads the vulnerability DB facts of the environments for the vuln_db_behind item (Phase 31, D-20). Nil lists
 	// none.
 	VulnDB *VulnDBBellDeps
+	// VulnFindings reads the findings ledger's facts for the vuln_findings_new and vuln_findings_baseline items (Phase 33,
+	// D-16). Nil lists none.
+	VulnFindings *VulnFindingsBellDeps
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// Log receives server-side failures. Nil means slog.Default().
@@ -68,6 +71,32 @@ type VulnDBBellDeps struct {
 	MirrorBuilt func(schema int) (time.Time, bool)
 }
 
+// VulnFindingsBellDeps are the reads of the findings items of the bell (Phase 33, D-16). A nil function reads as nothing.
+type VulnFindingsBellDeps struct {
+	// ScanOn says whether the environment's scan setting is on.
+	ScanOn func(envID string) bool
+	// Facts reads the findings facts of every environment: the active identities that crossed since the given time, the
+	// mutes and the baseline. In production it is the reconciler's read-time view, so the current ignores and the notify
+	// threshold apply at each call.
+	Facts func(ctx context.Context, since time.Time) (map[string]envs.VulnFindingFacts, error)
+}
+
+// VulnFindingsWarningBody is the extra facts of a findings bell item (D-16d). It carries a repository, counts, a score and
+// vulnerability IDs and nothing else: never an ignore's reason, a credential or an environment value.
+type VulnFindingsWarningBody struct {
+	Repository      string   `json:"repository,omitempty" doc:"For vuln_findings_new: the repository, at most 255 characters; absent on an item that stands for more than five repositories and for an image with no name"`
+	RepositoryCount int      `json:"repositoryCount,omitempty" doc:"For vuln_findings_new: how many repositories the item stands for; more than five collapse into one item"`
+	NewCount        int      `json:"newCount,omitempty" doc:"For vuln_findings_new: how many findings crossed the notify threshold in the last 7 days"`
+	NoFixCount      int      `json:"noFixCount,omitempty" doc:"For vuln_findings_new: how many of those have no fix yet"`
+	WorstScore      float64  `json:"worstScore,omitempty" doc:"For vuln_findings_new: the highest effective score of the findings"`
+	VulnIDs         []string `json:"vulnIds,omitempty" doc:"For vuln_findings_new: at most three vulnerability IDs, highest score first"`
+	Critical        int      `json:"critical,omitempty" doc:"For vuln_findings_baseline: findings of the first scan in the critical band"`
+	High            int      `json:"high,omitempty" doc:"For vuln_findings_baseline: findings of the first scan in the high band"`
+	Medium          int      `json:"medium,omitempty" doc:"For vuln_findings_baseline: findings of the first scan in the medium band"`
+	Low             int      `json:"low,omitempty" doc:"For vuln_findings_baseline: findings of the first scan in the low band"`
+	Images          int      `json:"images,omitempty" doc:"For vuln_findings_baseline: how many images the first scan covered"`
+}
+
 // VIPWarningBody is the extra facts of a virtual IP bell item. None is a key, a token or a secret, and the web draws every one
 // as text.
 type VIPWarningBody struct {
@@ -82,7 +111,7 @@ type VIPWarningBody struct {
 
 // EnvWarningBody is one environment problem in the header bell.
 type EnvWarningBody struct {
-	ID            string `json:"id" enum:"env_offline,cert_not_renewing,manual_update_needed,clock_skew,pending_long,cluster_changed,fold_offered,restart_loop,restart_loop_container,git_sync_error,git_autodeploy_skipped,git_autodeploy_reverted,git_autodeploy_paused,update_rolled_back,update_rollback_failed,vip_no_holder,vip_multiple_holders,vip_holder_unheard,vip_moved,vip_foreign_router,vip_clock_skew,vip_privileged_lost,vuln_db_behind" doc:"Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node). vuln_db_behind is for callers who can read the environment while its scan setting is on: a scanning agent's vulnerability DB was built 72 hours or more before the mirror's newer build (a warning; an error from 168 hours), or an agent has none while the mirror has one to give. One item per environment, naming the worst agent: node, agentId, dbBuiltAt, dbState, dbError and count (how many agents are behind)"`
+	ID            string `json:"id" enum:"env_offline,cert_not_renewing,manual_update_needed,clock_skew,pending_long,cluster_changed,fold_offered,restart_loop,restart_loop_container,git_sync_error,git_autodeploy_skipped,git_autodeploy_reverted,git_autodeploy_paused,update_rolled_back,update_rollback_failed,vip_no_holder,vip_multiple_holders,vip_holder_unheard,vip_moved,vip_foreign_router,vip_clock_skew,vip_privileged_lost,vuln_db_behind,vuln_findings_new,vuln_findings_baseline" doc:"Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node). vuln_db_behind is for callers who can read the environment while its scan setting is on: a scanning agent's vulnerability DB was built 72 hours or more before the mirror's newer build (a warning; an error from 168 hours), or an agent has none while the mirror has one to give. One item per environment, naming the worst agent: node, agentId, dbBuiltAt, dbState, dbError and count (how many agents are behind)"`
 	Severity      string `json:"severity" enum:"error,warning" doc:"error: an environment is out of reach or a certificate has expired. warning: something needs attention"`
 	EnvID         string `json:"envId,omitempty" doc:"The environment the problem is about. Absent for manual_update_needed when it spans more than one environment"`
 	EnvName       string `json:"envName,omitempty" doc:"That environment's name, at most 64 characters. For fold_offered, the swarm environment"`
@@ -121,7 +150,8 @@ type EnvWarningBody struct {
 	DBState   string `json:"dbState,omitempty" enum:",absent" doc:"For vuln_db_behind: absent when the worst agent holds no DB; empty when it holds one"`
 	DBError   string `json:"dbError,omitempty" enum:",fetch_failed,digest_mismatch,truncated,bad_layout,size_out_of_band,wrong_schema,older_build,bad_db_file,signature_invalid,no_space,busy,insecure_session,invalid_offer,scanner_unavailable,disabled_by_host,stopped,install_failed,protocol" doc:"For vuln_db_behind: the code of the worst agent's last failed DB sync; empty when it has none"`
 
-	VIP *VIPWarningBody `json:"vip,omitempty" doc:"For the vip_ items: the facts of the virtual IP the item is about"`
+	VIP  *VIPWarningBody          `json:"vip,omitempty" doc:"For the vip_ items: the facts of the virtual IP the item is about"`
+	Vuln *VulnFindingsWarningBody `json:"vuln,omitempty" doc:"For the vuln_findings_ items: the repository, counts, worst score and vulnerability IDs"`
 }
 
 // EnvWarningsBody lists the environment warnings that apply now.
@@ -144,6 +174,14 @@ func envWarningBody(w envs.EnvWarning) EnvWarningBody {
 			Sender: w.VIP.Sender, WindowSeconds: w.VIP.WindowSeconds,
 		}
 	}
+	var vuln *VulnFindingsWarningBody
+	if v := w.Vuln; v != nil {
+		vuln = &VulnFindingsWarningBody{
+			Repository: v.Repository, RepositoryCount: v.Repositories, NewCount: v.New, NoFixCount: v.NoFix,
+			WorstScore: float64(v.WorstTenths) / 10, VulnIDs: v.VulnIDs,
+			Critical: v.Baseline.Critical, High: v.Baseline.High, Medium: v.Baseline.Medium, Low: v.Baseline.Low, Images: v.Baseline.Images,
+		}
+	}
 	return EnvWarningBody{
 		ID: w.ID, Severity: w.Severity, EnvID: w.EnvID, EnvName: w.EnvName, Node: w.Node, AgentID: w.AgentID, Reason: w.Reason,
 		Since: rfc3339(w.Since), ExpiresAt: rfc3339(w.ExpiresAt), Days: w.Days, Count: w.Count,
@@ -152,7 +190,7 @@ func envWarningBody(w envs.EnvWarning) EnvWarningBody {
 		Container: w.Container, ContainerID: w.ContainerID, NodeID: w.NodeID, LastExitCode: w.LastExitCode,
 		StackID: w.StackID, StackName: w.StackName, ReasonCode: w.ReasonCode, ReasonDetail: w.ReasonDetail,
 		Commit: w.Commit, Example: w.Example, Revision: w.Revision, Owner: w.Owner, Digest: w.Digest, VIP: vip,
-		DBBuiltAt: rfc3339(w.DBBuiltAt), DBState: w.DBState, DBError: w.DBError,
+		DBBuiltAt: rfc3339(w.DBBuiltAt), DBState: w.DBState, DBError: w.DBError, Vuln: vuln,
 	}
 }
 
@@ -191,6 +229,9 @@ func RegisterEnvWarnings(r *httpx.Router, d EnvWarningsDeps) {
 			"The virtual IP's conditions are told as well, only to callers who hold ingress.manage on the environment and only while the virtual IP is on: nobody has held it for more than 10 seconds (vip_no_holder, an error), more than one node holds it (vip_multiple_holders), its only holder has not been heard from for more than two minutes (vip_holder_unheard), it moved in the last hour (vip_moved), another router uses its router ID (vip_foreign_router), a node's clock is out of step (vip_clock_skew, one item per node) and a manager stopped allowing privileged services (vip_privileged_lost); each carries a vip object with its facts. " +
 			"Only environments the caller holds environments.read for are considered, " +
 			"so the list never reveals what the caller cannot open, and the counts are over that set. A revoked environment says nothing here. " +
+			"Findings of the vulnerability scan are told to callers who hold images.read on an environment whose scan setting is on: " +
+			"new findings that crossed the notify threshold in the last 7 days (vuln_findings_new, one item per repository that is not muted, collapsed into one item above five repositories; with count and a vuln object) " +
+			"and the findings of an environment's first scan for 7 days after it (vuln_findings_baseline). An ignore's reason is never part of an item. " +
 			"Errors come first, then the newest. Names are at most 64 characters.",
 		Tags: []string{"environments"},
 	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*EnvWarningsOutput, error) {
@@ -267,6 +308,7 @@ func RegisterEnvWarnings(r *httpx.Router, d EnvWarningsDeps) {
 		warnings = append(warnings, updateRollbackWarnings(ctx, d, perEnv, visible)...)
 		warnings = append(warnings, vipWarnings(ctx, d, perEnv, visible, states, at)...)
 		warnings = append(warnings, vulnDBBehindWarnings(d, visible, at)...)
+		warnings = append(warnings, vulnFindingsWarnings(ctx, d, perEnv, visible, at)...)
 		envs.SortWarnings(warnings)
 		items := make([]EnvWarningBody, 0, len(warnings))
 		for _, w := range warnings {
@@ -326,6 +368,29 @@ func vulnDBBehindWarnings(d EnvWarningsDeps, visible []envs.Environment, at time
 			})
 		}
 		out = append(out, envs.VulnDBBehindWarnings(e.ID, e.Name, true, facts, v.MirrorBuilt, at)...)
+	}
+	return out
+}
+
+// vulnFindingsWarnings are the vuln_findings_new and vuln_findings_baseline items of the environments the caller may read the
+// images of while their scan setting is on (D-16, D-17). The facts are read once and derived per request, so a mute or an ignore
+// leaves the bell at the next call. Facts that cannot be read are logged and give no item; they never fail the bell.
+func vulnFindingsWarnings(ctx context.Context, d EnvWarningsDeps, perEnv map[string][]rbac.Perm, visible []envs.Environment, at time.Time) []envs.EnvWarning {
+	v := d.VulnFindings
+	if v == nil || v.ScanOn == nil || v.Facts == nil {
+		return nil
+	}
+	facts, err := v.Facts(ctx, at.Add(-envs.VulnFindingsWindow))
+	if err != nil {
+		d.Log.Warn("environment warnings: the findings facts were not read", "error", err)
+		return nil
+	}
+	var out []envs.EnvWarning
+	for _, e := range visible {
+		if !canIn(perEnv, e.ID, rbac.PermImagesRead) || !v.ScanOn(e.ID) {
+			continue
+		}
+		out = append(out, envs.VulnFindingsWarnings(e.ID, e.Name, facts[e.ID], at)...)
 	}
 	return out
 }

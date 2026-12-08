@@ -448,7 +448,14 @@
         "scan_defaults_changed": "Default scan settings changed",
         "scan_started": "Vulnerability scan started",
         "report_refused": "Scan report refused",
-        "result_source_revoked": "Scan results of a revoked agent marked"
+        "result_source_revoked": "Scan results of a revoked agent marked",
+        "thresholds_changed": "Vulnerability thresholds changed",
+        "ignore_created": "Vulnerability ignored",
+        "ignore_changed": "Vulnerability ignore changed",
+        "ignore_removed": "Vulnerability ignore removed",
+        "ignore_expired": "Vulnerability ignore expired",
+        "alerts_muted": "Vulnerability alerts muted",
+        "alerts_unmuted": "Vulnerability alerts unmuted"
       }
     },
     "coalesced": {

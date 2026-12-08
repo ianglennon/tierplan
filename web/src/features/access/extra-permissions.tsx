@@ -14,6 +14,7 @@ const KEY_OF: Record<string, string> = {
   "secrets.reveal": "revealSecrets",
   "volumes.delete": "deleteVolumes",
   "janitor.policy": "janitorPolicy",
+  "vulns.override": "vulnsOverride",
 };
 
 // The order the dialog lists them in (UI-SPEC); anything the registry adds later

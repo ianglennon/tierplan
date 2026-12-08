@@ -14,6 +14,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
@@ -68,6 +69,37 @@ type VulnImageBody struct {
 	ScannedAt *time.Time      `json:"scannedAt,omitempty" doc:"When the result was produced. Absent with no result"`
 	Via       string          `json:"via" enum:"full,rematch," doc:"full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result"`
 	Source    *VulnSourceBody `json:"source,omitempty" doc:"Where the result came from. Absent with no result"`
+	// Verdict and Repositories are the policy's view of the image (D-19, D-10).
+	Verdict      *VulnVerdictBody `json:"verdict,omitempty" doc:"How the environment's thresholds and active ignores judge the image's findings: the thresholds, the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score. Ignored findings are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. Absent when the image has no scanned result"`
+	Repositories []string         `json:"repositories" doc:"The repositories of the image's names, sorted, in the form an ignore of a repository takes"`
+}
+
+// VulnVerdictBody is the verdict of one image, or the sum of the verdicts of the images a stack, service or container uses
+// (D-19). Every score is the stored tenths divided by ten, so 98 tenths is 9.8.
+type VulnVerdictBody struct {
+	NotifyMin  float64 `json:"notifyMin" doc:"The score at and above which a finding counts for the bell and the badges"`
+	BlockMin   float64 `json:"blockMin" doc:"The score at and above which a finding counts for the deploy gate"`
+	Critical   int     `json:"critical" minimum:"0" doc:"Findings that count and score 9.0 or more"`
+	High       int     `json:"high" minimum:"0" doc:"Findings that count and score from 7.0 to below 9.0"`
+	Medium     int     `json:"medium" minimum:"0" doc:"Findings that count and score from 4.0 to below 7.0"`
+	Low        int     `json:"low" minimum:"0" doc:"Findings that count and score from 0.1 to below 4.0"`
+	Unscored   int     `json:"unscored" minimum:"0" doc:"Findings that count and have no score and no usable severity. They are in no band and never in notify or block"`
+	Estimated  int     `json:"estimated" minimum:"0" doc:"Findings in a band whose score is the floor of the scanner's severity word, not a score from a source"`
+	Ignored    int     `json:"ignored" minimum:"0" doc:"Findings an active ignore applies to. They are in no other count"`
+	Fixable    int     `json:"fixable" minimum:"0" doc:"Findings that are not ignored, unscored ones included, and have a fixed version"`
+	NoFix      int     `json:"noFix" minimum:"0" doc:"Findings that are not ignored, unscored ones included, and have no fixed version"`
+	Notify     int     `json:"notify" minimum:"0" doc:"Findings that count and score at or above notifyMin"`
+	Block      int     `json:"block" minimum:"0" doc:"Findings that count and score at or above blockMin, fixed version or not"`
+	WorstScore float64 `json:"worstScore" doc:"The highest score among the findings that count, 0 when none does"`
+}
+
+// vulnVerdictBody maps a summary and the thresholds it was judged by.
+func vulnVerdictBody(t vulns.Thresholds, s vulns.Summary) VulnVerdictBody {
+	return VulnVerdictBody{
+		NotifyMin: float64(t.NotifyMin) / 10, BlockMin: float64(t.BlockMin) / 10,
+		Critical: s.Critical, High: s.High, Medium: s.Medium, Low: s.Low, Unscored: s.Unscored, Estimated: s.Estimated,
+		Ignored: s.Ignored, Fixable: s.Fixable, NoFix: s.NoFix, Notify: s.Notify, Block: s.Block, WorstScore: float64(s.WorstTenths) / 10,
+	}
 }
 
 // VulnImageListBody is the answer of the list route.
@@ -102,6 +134,30 @@ type VulnFindingBody struct {
 	Severity   string                  `json:"severity" doc:"The severity, as the scanner gave it"`
 	CVSS       map[string]VulnCVSSBody `json:"cvss,omitempty" doc:"The scores by source (nvd, redhat, ghsa, and so on). Absent for a finding with no scores, which is not a zero score"`
 	DataSource string                  `json:"dataSource" doc:"The advisory database the finding came from. Empty when the scanner gave none"`
+	Effective  VulnEffectiveBody       `json:"effective" doc:"The score the policy judges the finding by, the first of these that exists: NVD v3.x, NVD v4.0, the finding's own data source (dataSource) v3.x then v4.0, any other source's v3.x, any other source's v4.0 (those two with ghsa first, then by name), v2.0 (NVD first, then the others), the floor of the severity word marked as estimated, otherwise unscored"`
+	Band       string                  `json:"band" enum:"critical,high,medium,low," doc:"The band of the effective score: critical 9.0 and above, high 7.0, medium 4.0, low 0.1. Empty when the finding is unscored"`
+	Fixable    bool                    `json:"fixable" doc:"Whether the finding has a fixed version"`
+	Notify     bool                    `json:"notify" doc:"Whether the finding counts for the bell and the badges: not ignored and at or above the environment's notify threshold. Never true for an unscored finding"`
+	Block      bool                    `json:"block" doc:"Whether the finding counts for the deploy gate: not ignored and at or above the environment's block threshold. Never true for an unscored finding"`
+	Ignored    bool                    `json:"ignored" doc:"Whether an active ignore applies to the finding. Only true when showIgnored is set, as ignored findings are left out otherwise"`
+	Ignore     *VulnFindingIgnoreBody  `json:"ignore,omitempty" doc:"The ignore that applies, when ignored is true"`
+}
+
+// VulnEffectiveBody is the effective score of one finding (D-03).
+type VulnEffectiveBody struct {
+	Score   float64 `json:"score" doc:"The score, one decimal. 0 for an unscored finding"`
+	Version string  `json:"version" enum:"3.x,4.0,2.0," doc:"The CVSS version of the score. Empty for an estimated or unscored finding"`
+	Source  string  `json:"source" doc:"The source of the score, for example nvd. Empty for an estimated or unscored finding"`
+	Kind    string  `json:"kind" enum:"scored,estimated,unscored" doc:"scored is a CVSS score of a source, estimated the floor of the scanner's severity word, unscored neither"`
+}
+
+// VulnFindingIgnoreBody is the ignore that applies to a finding.
+type VulnFindingIgnoreBody struct {
+	ID        string     `json:"id" doc:"The ignore's ID"`
+	Scope     string     `json:"scope" enum:"environment,all" doc:"environment for an ignore of this environment only, all for one of every environment"`
+	Category  string     `json:"category" doc:"Why the vulnerability is ignored, as the person chose it"`
+	Reason    string     `json:"reason" doc:"The reason the person gave"`
+	ExpiresAt *time.Time `json:"expiresAt" nullable:"true" doc:"When the ignore stops applying. Null when it never expires"`
 }
 
 // VulnImageDetailBody is the answer of the key route: the image's entry and its raw findings.
@@ -119,15 +175,19 @@ type VulnImageDetailOutput struct {
 // VulnImageInput is the path of the key route.
 type VulnImageInput struct {
 	EnvironmentPathInput
-	Key string `path:"key" maxLength:"200" doc:"The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example <hex>_linux_arm64_v8)"`
+	Key         string `path:"key" maxLength:"200" doc:"The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example <hex>_linux_arm64_v8)"`
+	ShowIgnored bool   `query:"showIgnored" doc:"List the findings an active ignore applies to as well, each with ignored true and its ignore. By default they are left out of the findings, and in either case they are in no count but ignored"`
 }
 
 // VulnImageReader reads the scan state of an environment's images; *vulnscan.Viewer is one.
 type VulnImageReader interface {
 	// View lists the images the environment holds now.
 	View(ctx context.Context, envID string) ([]vulnscan.ImageState, error)
-	// Detail answers one key's state and findings, and false when the environment does not hold the key now.
-	Detail(ctx context.Context, envID string, k vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, bool, error)
+	// DetailVerdicts answers one key's state, findings and a verdict per finding in the findings' order, and false when
+	// the environment does not hold the key now.
+	DetailVerdicts(ctx context.Context, envID string, k vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, []vulns.Verdict, bool, error)
+	// Rollups sums the verdicts of the images each stack, swarm service and container of the environment uses.
+	Rollups(ctx context.Context, envID string) (vulnscan.EnvRollups, error)
 }
 
 var _ VulnImageReader = (*vulnscan.Viewer)(nil)
@@ -184,6 +244,11 @@ func vulnImageBody(s vulnscan.ImageState, names *sourceNamer) VulnImageBody {
 		State: s.State, Code: s.Code, Reason: s.Reason, NextRetry: instantPtr(s.NextRetry),
 		Counts:    VulnCountsBody{Critical: s.Counts.Critical, High: s.Counts.High, Medium: s.Counts.Medium, Low: s.Counts.Low, Unknown: s.Counts.Unknown},
 		HasResult: s.HasResult, DBSchema: s.DBSchema, DBBuiltAt: instantPtr(s.DBBuiltAt), ScannedAt: instantPtr(s.ScannedAt), Via: s.Via,
+		Repositories: nonNil(s.Repositories),
+	}
+	if s.Verdict != nil {
+		v := vulnVerdictBody(s.Verdict.Thresholds, s.Verdict.Summary)
+		b.Verdict = &v
 	}
 	if s.Key != nil {
 		b.Key = s.Key.Token()
@@ -194,12 +259,30 @@ func vulnImageBody(s vulnscan.ImageState, names *sourceNamer) VulnImageBody {
 	return b
 }
 
-func vulnFindingBodies(fs []scanwire.Finding) []VulnFindingBody {
+// vulnFindingBodies maps the findings with their verdicts, which are in the same order. A finding an active ignore applies
+// to is left out unless showIgnored is set (D-12).
+func vulnFindingBodies(fs []scanwire.Finding, vs []vulns.Verdict, showIgnored bool) []VulnFindingBody {
 	out := make([]VulnFindingBody, 0, len(fs))
-	for _, f := range fs {
+	for i, f := range fs {
+		var v vulns.Verdict
+		if i < len(vs) {
+			v = vs[i]
+		}
+		if v.Ignore != nil && !showIgnored {
+			continue
+		}
 		b := VulnFindingBody{
 			VulnID: f.ID, Pkg: f.Pkg, PkgType: f.PkgType, Installed: f.Installed, Fixed: f.Fixed, Status: f.Status,
 			Severity: f.Severity, DataSource: f.DataSource,
+			Effective: VulnEffectiveBody{Score: v.Score.Value(), Version: v.Score.Version, Source: v.Score.Source, Kind: string(v.Score.Kind)},
+			Band:      string(v.Band), Fixable: v.Fixable, Notify: v.Notify, Block: v.Block,
+		}
+		if v.Score.Kind == "" {
+			b.Effective.Kind = string(vulns.KindUnscored)
+		}
+		if ig := v.Ignore; ig != nil {
+			b.Ignored = true
+			b.Ignore = &VulnFindingIgnoreBody{ID: ig.ID, Scope: ig.Scope(), Category: ig.Category, Reason: ig.Reason, ExpiresAt: instantPtr(ig.ExpiresAt)}
 		}
 		if len(f.CVSS) > 0 {
 			b.CVSS = make(map[string]VulnCVSSBody, len(f.CVSS))
@@ -211,6 +294,41 @@ func vulnFindingBodies(fs []scanwire.Finding) []VulnFindingBody {
 			}
 		}
 		out = append(out, b)
+	}
+	return out
+}
+
+// VulnRollupBody is the verdicts of the images one stack, swarm service or container uses (D-19).
+type VulnRollupBody struct {
+	Name      string          `json:"name" doc:"The stack or service name, or the container's name"`
+	ID        string          `json:"id" doc:"The container's ID. Empty for a stack or a service"`
+	NodeID    string          `json:"nodeId" doc:"The node the container runs on. Empty for a stack or a service"`
+	Verdict   VulnVerdictBody `json:"verdict" doc:"The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image with no usable result is in unscanned and adds nothing here"`
+	Images    int             `json:"images" minimum:"0" doc:"How many distinct images the group uses"`
+	Unscanned int             `json:"unscanned" minimum:"0" doc:"How many of them have no usable result: never scanned, or a result whose source was revoked"`
+}
+
+// VulnSummaryBody is the answer of the summary route.
+type VulnSummaryBody struct {
+	NotifyMin  float64          `json:"notifyMin" doc:"The environment's notify threshold, as a score"`
+	BlockMin   float64          `json:"blockMin" doc:"The environment's block threshold, as a score"`
+	Stacks     []VulnRollupBody `json:"stacks" doc:"One roll-up for each stack that uses an image of the environment, ordered by name"`
+	Services   []VulnRollupBody `json:"services" doc:"One roll-up for each swarm service whose containers use an image, ordered by name"`
+	Containers []VulnRollupBody `json:"containers" doc:"One roll-up for each live container, ordered by name and then ID"`
+}
+
+// VulnSummaryOutput wraps VulnSummaryBody for huma.
+type VulnSummaryOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnSummaryBody
+}
+
+func vulnRollupBodies(rs []vulnscan.Rollup, t vulns.Thresholds) []VulnRollupBody {
+	out := make([]VulnRollupBody, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, VulnRollupBody{
+			Name: r.Name, ID: r.ID, NodeID: r.NodeID, Verdict: vulnVerdictBody(t, r.Summary), Images: r.Images, Unscanned: r.Unscanned,
+		})
 	}
 	return out
 }
@@ -234,6 +352,7 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 			"(not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. " +
 			"The list is the environment's own images joined with the results it may read: its own, then the shared ones (an environment that does not share its own results still reads the shared ones of others). Nothing about another environment's images is read. " +
 			"The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. " +
+			"Each scanned image carries its verdict (the thresholds and the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score) and its repositories; an image with no scanned result has no verdict. " +
 			"An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.",
 		Tags: []string{"images"},
 	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
@@ -260,6 +379,8 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 		OperationID: "getVulnImage", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/images/{key}",
 		Summary: "Read the raw findings of one image of the environment",
 		Description: "The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. " +
+			"Each finding carries its effective score ({score, version, source, kind}), its band, whether it is fixable and whether it counts for notify and for block under the environment's thresholds, and the image carries its verdict. " +
+			"Findings an active ignore applies to are left out, and out of every count, unless showIgnored is true: then they are listed with ignored true and the ignore's ID, scope, category, reason and expiry. " +
 			"The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, " +
 			"the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.",
 		Tags: []string{"images"},
@@ -277,7 +398,7 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 				return nil, httpx.Problem(http.StatusUnprocessableEntity, problemVulnImageBadKey,
 					"That is not an image key. Use the key the list of images gives: the digest's 64 hex digits, then the platform parts, joined with underscores.")
 			}
-			state, findings, held, err := d.Images.Detail(ctx, env.ID, k)
+			state, findings, verdicts, held, err := d.Images.DetailVerdicts(ctx, env.ID, k)
 			if err != nil {
 				return nil, vulnScanFailure(d, "read the image", err)
 			}
@@ -285,7 +406,34 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 				return nil, httpx.Problem(http.StatusNotFound, problemVulnImageNotFound, "This environment does not hold that image.")
 			}
 			return &VulnImageDetailOutput{CacheControl: "no-store", Body: VulnImageDetailBody{
-				Image: vulnImageBody(state, newSourceNamer(ctx, d, p)), Findings: vulnFindingBodies(findings),
+				Image: vulnImageBody(state, newSourceNamer(ctx, d, p)), Findings: vulnFindingBodies(findings, verdicts, in.ShowIgnored),
+			}}, nil
+		})
+	httpx.Register(r, huma.Operation{
+		OperationID: "getVulnSummary", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/summary",
+		Summary: "Sum the environment's findings by stack, service and container",
+		Description: "The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. " +
+			"A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. " +
+			"Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. " +
+			"Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.",
+		Tags: []string{"images"},
+	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, _ *EnvironmentPathInput) (*VulnSummaryOutput, error) {
+			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+			if p == nil {
+				return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+			}
+			if env == nil || d.Images == nil || d.Checker == nil || d.Envs == nil {
+				return nil, vulnImagesUnavailable()
+			}
+			roll, err := d.Images.Rollups(ctx, env.ID)
+			if err != nil {
+				return nil, vulnScanFailure(d, "sum the findings", err)
+			}
+			t := roll.Thresholds
+			return &VulnSummaryOutput{CacheControl: "no-store", Body: VulnSummaryBody{
+				NotifyMin: float64(t.NotifyMin) / 10, BlockMin: float64(t.BlockMin) / 10,
+				Stacks: vulnRollupBodies(roll.Stacks, t), Services: vulnRollupBodies(roll.Services, t), Containers: vulnRollupBodies(roll.Containers, t),
 			}}, nil
 		})
 }

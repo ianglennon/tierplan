@@ -477,3 +477,173 @@ func assertIngressTablesWork(t *testing.T, s *store.Store) {
 		}
 	}
 }
+
+// upTo51 is the embedded migrations as far as 00051, the last before the findings policy (Phase 33).
+func upTo51(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := fstest.MapFS{}
+	for _, f := range []string{
+		"00036_baseline.sql", "00037_tls_certs.sql", "00038_acme.sql", "00039_acme_issuing_account.sql", "00040_acme_dns.sql",
+		"00041_acme_dns_zone_name.sql", "00042_acme_dns_account_id.sql", "00043_https_state.sql", "00044_ingress.sql",
+		"00045_ingress_certs.sql", "00046_ingress_nodes.sql", "00047_ingress_deploy.sql", "00048_ingress_vip.sql",
+		"00049_ingress_self.sql", "00050_vuln_db.sql", "00051_vuln_scan.sql",
+	} {
+		data, err := os.ReadFile("migrations/" + f) //nolint:gosec // a test reads the embedded migration files by their fixed names
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[f] = &fstest.MapFile{Data: data}
+	}
+	return m
+}
+
+// migrateFrom51 opens a store, migrates it to 00051, runs setup on it, and migrates it on to the embedded latest.
+func migrateFrom51(t *testing.T, setup func(exec func(q string, args ...any))) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.3.0", DataDir: dir, Migrations: upTo51(t)}); err != nil {
+		t.Fatal(err)
+	}
+	setup(func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir})
+	if err != nil {
+		t.Fatalf("migrate from 00051: %v", err)
+	}
+	if res.From != 51 || res.To < 52 {
+		t.Fatalf("migrated from %d to %d, want from 51 to at least 52", res.From, res.To)
+	}
+	return s
+}
+
+const insertTestEnv = `INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at, env_type) VALUES (?, 'agent', ?, '', 1, 1, 1, 'standalone')`
+
+// An install upgraded from 00051 keeps its defaults row and reads the default thresholds; an environment's
+// overrides read NULL, which follows the defaults; the four new tables exist (Phase 33 D-06, D-07).
+func TestVulnFindingsPolicyArrivesOnA00051Database(t *testing.T) {
+	s := migrateFrom51(t, func(exec func(string, ...any)) {
+		exec(`UPDATE vuln_scan_defaults SET env_cap = 3 WHERE id = 1`)
+		exec(insertTestEnv, "env-a", "A")
+		exec(`INSERT INTO vuln_scan_env_policy (env_id, enabled) VALUES ('env-a', 1)`)
+	})
+	var envCap, notify, block int
+	if err := s.Read.QueryRow(`SELECT env_cap, notify_min, block_min FROM vuln_scan_defaults WHERE id = 1`).Scan(&envCap, &notify, &block); err != nil {
+		t.Fatal(err)
+	}
+	if envCap != 3 || notify != 70 || block != 90 {
+		t.Errorf("the defaults read env_cap %d, notify_min %d, block_min %d; want 3, 70, 90", envCap, notify, block)
+	}
+	var envNotify, envBlock sql.NullInt64
+	if err := s.Read.QueryRow(`SELECT notify_min, block_min FROM vuln_scan_env_policy WHERE env_id = 'env-a'`).Scan(&envNotify, &envBlock); err != nil {
+		t.Fatal(err)
+	}
+	if envNotify.Valid || envBlock.Valid {
+		t.Errorf("the environment row reads notify_min %v and block_min %v, want NULL for both", envNotify, envBlock)
+	}
+	for _, name := range []string{"vuln_ignores", "vuln_notified", "vuln_alert_env", "vuln_alert_mutes"} {
+		if !hasTable(t, s, name) {
+			t.Errorf("table %s is missing after the upgrade", name)
+		}
+	}
+}
+
+// Migration 00052 marks the environments that were already scanning (their effective setting is on and they hold a
+// scanned result of their own) and no others (Phase 33 D-16a).
+func TestVulnFindingsPolicyUpgradeMarkers(t *testing.T) {
+	const result = `INSERT INTO vuln_results (digest, platform, scope, status, source_env_id, first_seen_at, last_seen_at) VALUES (?, 'linux/amd64', 'shared', ?, ?, 1, 1)`
+	s := migrateFrom51(t, func(exec func(string, ...any)) {
+		exec(`UPDATE vuln_scan_defaults SET enabled = 1 WHERE id = 1`)
+		for _, e := range []string{"env-a", "env-b", "env-c", "env-d"} {
+			exec(insertTestEnv, e, e)
+		}
+		exec(`INSERT INTO vuln_scan_env_policy (env_id, enabled) VALUES ('env-b', NULL)`)
+		exec(`INSERT INTO vuln_scan_env_policy (env_id, enabled) VALUES ('env-c', 0)`)
+		exec(result, "sha256:a", "scanned", "env-a")
+		exec(result, "sha256:b", "scanned", "env-b")
+		exec(result, "sha256:c", "scanned", "env-c")
+		exec(result, "sha256:d", "failed", "env-d")
+	})
+	rows, err := s.Read.Query(`SELECT env_id, upgrade, baselined_at FROM vuln_alert_env ORDER BY env_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	got := map[string][2]int{}
+	for rows.Next() {
+		var env string
+		var upgrade, baselined int
+		if err := rows.Scan(&env, &upgrade, &baselined); err != nil {
+			t.Fatal(err)
+		}
+		got[env] = [2]int{upgrade, baselined}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]int{"env-a": {1, 0}, "env-b": {1, 0}}
+	if len(got) != len(want) || got["env-a"] != want["env-a"] || got["env-b"] != want["env-b"] {
+		t.Errorf("the upgrade markers are %v, want only env-a and env-b with upgrade 1 and baselined_at 0", got)
+	}
+}
+
+// Deleting an environment deletes its ignores, ledger, marker and mutes, and keeps the all-environment ignores
+// (Phase 33 D-14, T-33-04).
+func TestVulnFindingsPolicyCascadesWithTheEnvironment(t *testing.T) {
+	s := migrateFrom51(t, func(exec func(string, ...any)) {})
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(insertTestEnv, "env-a", "A")
+	exec(`INSERT INTO vuln_ignores (id, vuln_id, env_id, category) VALUES ('ign-env', 'CVE-1', 'env-a', 'mitigated')`)
+	exec(`INSERT INTO vuln_ignores (id, vuln_id, category) VALUES ('ign-all', 'CVE-2', 'not_affected')`)
+	exec(`INSERT INTO vuln_notified (env_id, repository, vuln_id, pkg) VALUES ('env-a', 'r', 'CVE-1', 'p')`)
+	exec(`INSERT INTO vuln_alert_env (env_id) VALUES ('env-a')`)
+	exec(`INSERT INTO vuln_alert_mutes (env_id, repository) VALUES ('env-a', 'r')`)
+
+	exec(`DELETE FROM environments WHERE id = 'env-a'`)
+
+	count := func(q string) int {
+		t.Helper()
+		var n int
+		if err := s.Read.QueryRow(q).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return n
+	}
+	if n := count(`SELECT count(*) FROM vuln_ignores`); n != 1 {
+		t.Errorf("%d ignores remain, want only the all-environment one", n)
+	}
+	if n := count(`SELECT count(*) FROM vuln_ignores WHERE id = 'ign-all' AND env_id IS NULL`); n != 1 {
+		t.Error("the all-environment ignore was removed with the environment")
+	}
+	for _, table := range []string{"vuln_notified", "vuln_alert_env", "vuln_alert_mutes"} {
+		if n := count(`SELECT count(*) FROM ` + table); n != 0 {
+			t.Errorf("%s keeps %d rows of a deleted environment", table, n)
+		}
+	}
+}
+
+// An ignore's category is one of the three the policy names.
+func TestVulnIgnoreCategoryIsChecked(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(context.Background(), s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Write.Exec(`INSERT INTO vuln_ignores (id, vuln_id, category) VALUES ('x', 'CVE-1', 'fixed')`); err == nil {
+		t.Error("an ignore with category 'fixed' was accepted")
+	}
+	if _, err := s.Write.Exec(`INSERT INTO vuln_ignores (id, vuln_id, category) VALUES ('y', 'CVE-1', 'accepted_risk')`); err != nil {
+		t.Errorf("an ignore with category accepted_risk was refused: %v", err)
+	}
+}

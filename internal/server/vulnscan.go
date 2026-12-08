@@ -12,6 +12,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -68,6 +69,9 @@ type vulnScanInputs struct {
 	Policy *vulnscan.PolicyCache
 	// Mirror gives the build time of the DB of a schema the mirror holds.
 	Mirror func(schema int) (time.Time, bool)
+	// Events opens the merged event feed of an environment, as envs.Aggregator.EventRows does; the holder watch follows
+	// each monitored environment's feed with it (D-16). Nil follows nothing.
+	Events func(ctx context.Context, envID string) (backlog []dockerx.EventRow, ch <-chan dockerx.EventRow, cancel func())
 	// Clock is the clock of every loop and of the result stamps. Nil means the wall clock.
 	Clock stackops.Clock
 	Log   *slog.Logger
@@ -84,6 +88,14 @@ type vulnScan struct {
 	revoker  *vulnscan.Revoker
 	gc       vulnscan.GCDeps
 
+	// The findings ledger (phase 33): the ignores and the alert store the routes write, the reconciler that keeps the
+	// ledger and the bell's facts current, the watch that kicks it when an image's holders change, and the daily sweep.
+	ignores     *vulnscan.IgnoreStore
+	alerts      *vulnscan.AlertStore
+	reconciler  *vulnscan.Reconciler
+	holderWatch *vulnscan.HolderWatch
+	sweep       vulnscan.AlertSweepDeps
+
 	hub    *tunnel.Hub
 	jobs   *jobs.Hub
 	policy *vulnscan.PolicyCache
@@ -91,8 +103,9 @@ type vulnScan struct {
 }
 
 // buildVulnScan builds the scan service, its on-demand starter, its read model, the periodic scheduler, the rematch
-// loop, the revoke follower and the settings of the result sweep. Nothing runs until start, and the cross-package
-// hooks are set by wire.
+// loop, the revoke follower, the settings of the result sweep and the findings ledger's parts: the ignore and alert
+// stores, the reconciler, the holder watch and the settings of the daily sweep. Nothing runs until start, and the
+// cross-package hooks are set by wire.
 func buildVulnScan(in vulnScanInputs) *vulnScan {
 	log := in.Log
 	if log == nil {
@@ -107,7 +120,14 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 	if in.Audit != nil {
 		sink = in.Audit
 	}
+	// A nil *audit.Writer must not become a non-nil sink here either.
+	var txSink vulnscan.AuditTxSink
+	if in.Audit != nil {
+		txSink = in.Audit
+	}
 	st := vulnscan.NewStore(in.Store, now)
+	ignores := &vulnscan.IgnoreStore{Q: in.Store.Q, W: in.Store.Write}
+	alerts := &vulnscan.AlertStore{Q: in.Store.Q, W: in.Store.Write}
 	ingest := &vulnscan.Ingester{Store: st, Audit: sink, Now: now, Mirror: in.Mirror, Log: in.Log}
 	service := vulnscan.NewService(vulnscan.ServiceConfig{
 		Store: st, Policy: in.Policy, Holders: in.Holders, Hub: in.Hub, Ingest: ingest, Mirror: in.Mirror, Clock: in.Clock, Log: in.Log,
@@ -118,7 +138,7 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 		onDemand: &vulnscan.OnDemand{
 			Service: service, Store: st, Holders: in.Holders, Policy: in.Policy, Jobs: in.Jobs, Audit: sink, Log: in.Log,
 		},
-		viewer: &vulnscan.Viewer{Service: service, Store: st},
+		viewer: &vulnscan.Viewer{Service: service, Store: st, Policy: in.Policy, Ignores: ignores, Now: now},
 		periodic: &vulnscan.Periodic{
 			Service: service, Store: st, Policy: in.Policy, Holders: in.Holders, Clock: in.Clock, Log: in.Log,
 			Envs: func(ctx context.Context) ([]string, error) { return environmentIDs(ctx, in.Store, true) },
@@ -127,6 +147,19 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 		revoker: &vulnscan.Revoker{Store: st, Service: service, Policy: in.Policy, Audit: sink, Clock: in.Clock, Log: in.Log},
 		gc:      vulnscan.GCDeps{Store: st, Clock: in.Clock, Log: in.Log},
 		hub:     in.Hub, jobs: in.Jobs, policy: in.Policy, log: log,
+		ignores: ignores, alerts: alerts,
+	}
+	// The ledger reconciler's first pass is the scheduler's, so an upgraded install whose holder set is incomplete at
+	// start gets the pass its baseline waits for (D-16a); the scheduler is built above for that.
+	v.reconciler = &vulnscan.Reconciler{
+		Viewer: v.viewer, Store: alerts, Policy: in.Policy, Clock: in.Clock, Log: log, FirstPass: v.periodic.Enabled,
+	}
+	// A hook never blocks the scan service or the scheduler: each only records work for the reconciler (T-33-36).
+	service.OnStored = v.onStored
+	v.periodic.PassDone = v.reconciler.PassDone
+	v.holderWatch = &vulnscan.HolderWatch{Subscribe: in.Events, Kick: v.reconciler.Kick, Clock: in.Clock, Log: log}
+	v.sweep = vulnscan.AlertSweepDeps{
+		Ignores: ignores, Alerts: alerts, Reconciler: v.reconciler, Policy: in.Policy, Audit: txSink, Clock: in.Clock, Log: log,
 	}
 	// The cache tells the service of every policy change, and the caps of the defaults are in force from the start;
 	// both are in place before any loop runs.
@@ -191,6 +224,22 @@ func (v *vulnScan) start(bg context.Context, goFn func(func())) {
 	// at intervals (D-03).
 	goFn(func() { v.revoker.Run(bg) })
 	goFn(func() { vulnscan.RunGC(bg, v.gc) })
+	// The findings ledger: the reconciler starts with a reconcile of every scanning environment, the holder watch kicks it
+	// when what an environment holds changes, and the sweep audits expired ignores and prunes once a day (D-16).
+	goFn(func() { v.reconciler.Run(bg) })
+	goFn(func() { v.holderWatch.Run(bg) })
+	goFn(func() { vulnscan.RunAlertSweep(bg, v.sweep) })
+}
+
+// onStored is the scan service's OnStored: a result that was stored changes what the environment's images show, so the
+// ledger of its environment is reconciled, and one stored in the shared scope serves every scanning environment (D-16).
+// It only records work and never blocks.
+func (v *vulnScan) onStored(_ vulnscan.Key, scope vulnscan.Scope) {
+	if scope.IsShared() {
+		v.reconciler.KickAll()
+		return
+	}
+	v.reconciler.Kick(string(scope))
 }
 
 // policyReloadTimeout bounds the policy cache reload after a committed save (AP-04).
@@ -226,6 +275,8 @@ func (v *vulnScan) onChange(c vulnscan.Change) {
 		v.hub.ReconcileScanEnv(c.EnvID)
 		v.periodic.Enabled(c.EnvID)
 	}
+	// Any change of the effective policy (the thresholds, scanning on or off) changes what the bell holds (D-16).
+	v.reconciler.Kick(c.EnvID)
 }
 
 // applyCaps hands the queue the caps of the instance defaults (D-13, D-10): how many scans run at once in one environment
@@ -240,7 +291,30 @@ func (v *vulnScan) apiDeps(base api.VulnScanDeps) api.VulnScanDeps {
 	base.Images = v.viewer
 	base.OnDemand = v.onDemand
 	base.Jobs = v.jobs
+	base.Ignores = v.ignores
+	base.Alerts = v.alerts
+	base.AlertsChanged = v.alertsChanged
 	return base
+}
+
+// alertsChanged is the hook the API runs after a committed change of an ignore: the environment it concerns is
+// reconciled, and every scanning environment for an ignore of all environments, which the API names with "" (D-16).
+func (v *vulnScan) alertsChanged(envID string) {
+	if envID == "" {
+		v.reconciler.KickAll()
+		return
+	}
+	v.reconciler.Kick(envID)
+}
+
+// findingsBellDeps are the reads of the environment bell's findings items (D-16d): whether an environment's scan setting
+// is on, from the policy cache, and the ledger's facts with each environment's current ignores, thresholds and mutes
+// applied at the read, so an ignore leaves the bell at once and not after the coalesce (SC4).
+func (v *vulnScan) findingsBellDeps() *api.VulnFindingsBellDeps {
+	return &api.VulnFindingsBellDeps{
+		ScanOn: func(envID string) bool { return v.policy.Effective(envID).Enabled },
+		Facts:  v.reconciler.BellFacts,
+	}
 }
 
 // activeChecker says whether an update check of an environment is going on; *updates.Checker is one.

@@ -5,6 +5,7 @@ package vulnscan
 
 import (
 	"cmp"
+	"context"
 	"hash/fnv"
 	"slices"
 	"time"
@@ -54,6 +55,28 @@ type Holder struct {
 	Stacks []string
 	// Names are the image's RepoTags and RepoDigests, for the on-demand image scope.
 	Names []string
+	// Containers are the containers that are not dead on the node and were created from the image, sorted by name
+	// and then ID. It is never nil, so a holder used by no live container lists none (D-19).
+	Containers []HolderContainer
+}
+
+// HolderContainer is one live container that uses a holder's image (D-19): what the badge roll-ups by container and
+// by service need, without a second snapshot.
+type HolderContainer struct {
+	ID   string
+	Name string
+	// Service is the swarm service name, empty for a standalone container.
+	Service string
+	NodeID  string
+}
+
+// CompleteHolderLister is a HolderLister that also says whether the holders it lists are a complete view of the
+// environment; *HolderSource is one.
+type CompleteHolderLister interface {
+	HolderLister
+	// HoldersComplete returns the holders and whether an image they do not hold is not held anywhere in the
+	// environment. The flag gates ledger deactivation only, never the baseline close (D-16a).
+	HoldersComplete(ctx context.Context, envID string) ([]Holder, bool, error)
 }
 
 // AgentFacts is what the planner needs to know about one agent: its scan facts as it

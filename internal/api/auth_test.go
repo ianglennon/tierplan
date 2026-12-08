@@ -325,6 +325,8 @@ type authFixture struct {
 	envWarningsVIP api.VIPFactsReader
 	// envWarningsVulnDB reads the vulnerability DB facts of the same route (Phase 31); nil lists none.
 	envWarningsVulnDB *api.VulnDBBellDeps
+	// envWarningsVulnFindings reads the findings facts of the same route (Phase 33); nil lists none.
+	envWarningsVulnFindings *api.VulnFindingsBellDeps
 	// inviteTTL is TIERPLAN_INVITE_TTL as the access service sees it; zero is the 72 hour
 	// default. inviteLimiter throttles the public invite routes per address and
 	// inviteAudit records their refusals; nil means a generous limiter and the writer
@@ -559,7 +561,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	}
 	if f.envSvc != nil {
 		api.RegisterEnvWarnings(r, api.EnvWarningsDeps{
-			Envs: f.envSvc, Checker: checker, Clusters: f.clusters, Repo: &stackops.Repo{Store: f.st, Vault: f.v}, Updates: updateSvc, Now: f.envWarningsNow, VIP: f.envWarningsVIP, VulnDB: f.envWarningsVulnDB, Log: log,
+			Envs: f.envSvc, Checker: checker, Clusters: f.clusters, Repo: &stackops.Repo{Store: f.st, Vault: f.v}, Updates: updateSvc, Now: f.envWarningsNow, VIP: f.envWarningsVIP, VulnDB: f.envWarningsVulnDB, VulnFindings: f.envWarningsVulnFindings, Log: log,
 			Agents: api.AgentsDeps{
 				Agents: agentSvc, Live: f.liveAgents, Instance: f.inst, TLSPin: func() string { return f.tlsPin },
 				Updater: f.updater, ServerVersion: f.serverVersion,

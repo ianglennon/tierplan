@@ -85,6 +85,9 @@ type EnvWarning struct {
 	Standby bool
 	// VIP holds the facts of a virtual IP item (vip_*) that the fields above have no place for. Nil for every other item.
 	VIP *VIPWarningFacts
+	// Vuln holds the facts of a findings item (vuln_findings_*, Phase 33, D-16): the repository, the counts, the worst score
+	// and the top vulnerability IDs. Nil for every other item.
+	Vuln *VulnFindingsWarning
 }
 
 // AgentState is what the warnings need to know of one agent.
@@ -262,6 +265,9 @@ func SortWarnings(out []EnvWarning) {
 		}
 		if a.StackID != b.StackID {
 			return a.StackID < b.StackID
+		}
+		if a.Vuln != nil && b.Vuln != nil && a.Vuln.Repository != b.Vuln.Repository {
+			return a.Vuln.Repository < b.Vuln.Repository
 		}
 		return a.ID < b.ID
 	})

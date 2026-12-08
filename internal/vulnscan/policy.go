@@ -14,6 +14,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/schedule"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/vulns"
 )
 
 // When and how an environment is scanned (D-17, D-17a). The policy has two levels, like the update checks'
@@ -73,7 +74,17 @@ type Policy struct {
 	// is per environment only and on unless set off.
 	ShareResults bool
 	Limits       Limits
+	// Thresholds are the notify and block scores in tenths, each the environment's own or the default's
+	// (D-05, D-07); NotifyOrigin and BlockOrigin say which (OriginGlobal or OriginEnvironment).
+	Thresholds                vulns.Thresholds
+	NotifyOrigin, BlockOrigin string
 }
+
+// Where a threshold of an effective policy came from (D-07).
+const (
+	OriginGlobal      = "global"
+	OriginEnvironment = "environment"
+)
 
 // Defaults are the instance defaults: a Policy's fields except ShareResults, which has no instance level,
 // and the queue caps, which have no environment level.
@@ -84,6 +95,9 @@ type Defaults struct {
 	// EnvCap and GlobalCap are the scans that may run at once in one environment and everywhere (1 to 16);
 	// RematchConcurrency is how many re-matches run at once (1 to 8) (D-10).
 	EnvCap, GlobalCap, RematchConcurrency int
+	// Thresholds are the instance notify and block scores in tenths (D-05, D-06). They are independent: a
+	// notify threshold above the block threshold is allowed.
+	Thresholds vulns.Thresholds
 }
 
 // DefaultPolicy is the instance defaults of a fresh database: scanning off, daily at 03:30, no limits
@@ -93,6 +107,7 @@ func DefaultPolicy() Defaults {
 	return Defaults{
 		Schedule: DefaultSchedule, Preset: DefaultSchedulePreset,
 		EnvCap: DefaultEnvCap, GlobalCap: DefaultGlobalCap, RematchConcurrency: DefaultRematchConcurrency,
+		Thresholds: vulns.DefaultThresholds(),
 	}
 }
 
@@ -103,13 +118,16 @@ type Overrides struct {
 	// ShareResults has no instance default: nil means on (D-03).
 	ShareResults                                        *bool
 	MemoryBytes, NanoCPUs, MaxImageBytes, BudgetSeconds *int64
+	// NotifyMin and BlockMin are the environment's own thresholds in tenths; nil follows the default (D-07).
+	NotifyMin, BlockMin *int
 }
 
 // Effective is the policy of an environment: each field of its overrides, or the default where the
 // override is nil. A schedule override brings its preset with it ("custom" when it names none); a preset
 // without a schedule is ignored, so the two always describe one schedule.
 func Effective(d Defaults, env Overrides) Policy {
-	p := Policy{Enabled: d.Enabled, Schedule: d.Schedule, Preset: d.Preset, ShareResults: true, Limits: d.Limits}
+	p := Policy{Enabled: d.Enabled, Schedule: d.Schedule, Preset: d.Preset, ShareResults: true, Limits: d.Limits,
+		Thresholds: d.Thresholds, NotifyOrigin: OriginGlobal, BlockOrigin: OriginGlobal}
 	if env.Enabled != nil {
 		p.Enabled = *env.Enabled
 	}
@@ -134,6 +152,12 @@ func Effective(d Defaults, env Overrides) Policy {
 	}
 	if env.BudgetSeconds != nil {
 		p.Limits.BudgetSeconds = *env.BudgetSeconds
+	}
+	if env.NotifyMin != nil {
+		p.Thresholds.NotifyMin, p.NotifyOrigin = *env.NotifyMin, OriginEnvironment
+	}
+	if env.BlockMin != nil {
+		p.Thresholds.BlockMin, p.BlockOrigin = *env.BlockMin, OriginEnvironment
 	}
 	return p
 }
@@ -198,6 +222,16 @@ func validLimits(l Limits) error {
 	return nil
 }
 
+func validThresholds(notify, block int) error {
+	if !vulns.ValidThreshold(notify) {
+		return invalid("the notify threshold must be from 0.1 to 10.0")
+	}
+	if !vulns.ValidThreshold(block) {
+		return invalid("the block threshold must be from 0.1 to 10.0")
+	}
+	return nil
+}
+
 // Validate checks the values an environment would save: the schedule through schedule.ParseSchedule with
 // the one hour floor (ErrInvalidSchedule, ErrTooFrequent), a preset that names a schedule, and limits that
 // are not negative, with a time budget of at most MaxBudgetSeconds. A nil field is not checked: it follows the default.
@@ -231,6 +265,12 @@ func Validate(o Overrides) error {
 	if o.BudgetSeconds != nil {
 		l.BudgetSeconds = *o.BudgetSeconds
 	}
+	if o.NotifyMin != nil && !vulns.ValidThreshold(*o.NotifyMin) {
+		return invalid("the notify threshold must be from 0.1 to 10.0")
+	}
+	if o.BlockMin != nil && !vulns.ValidThreshold(*o.BlockMin) {
+		return invalid("the block threshold must be from 0.1 to 10.0")
+	}
 	return validLimits(l)
 }
 
@@ -252,7 +292,7 @@ func ValidateDefaults(d Defaults) error {
 	if d.RematchConcurrency < 1 || d.RematchConcurrency > MaxRematchConcurrency {
 		return invalid("the re-match concurrency must be from 1 to %d", MaxRematchConcurrency)
 	}
-	return nil
+	return validThresholds(d.Thresholds.NotifyMin, d.Thresholds.BlockMin)
 }
 
 // PolicyStore keeps the scan policy in SQLite at two levels: the instance defaults and each environment's
@@ -282,6 +322,7 @@ func readDefaults(ctx context.Context, q *sqlc.Queries) (Defaults, int64, error)
 		Enabled: row.Enabled != 0, Schedule: row.Schedule, Preset: row.SchedulePreset,
 		Limits: Limits{MemoryBytes: row.MemoryBytes, NanoCPUs: row.NanoCpus, MaxImageBytes: row.MaxImageBytes, BudgetSeconds: row.BudgetSeconds},
 		EnvCap: int(row.EnvCap), GlobalCap: int(row.GlobalCap), RematchConcurrency: int(row.RematchConcurrency),
+		Thresholds: vulns.Thresholds{NotifyMin: int(row.NotifyMin), BlockMin: int(row.BlockMin)},
 	}, row.Version, nil
 }
 
@@ -313,6 +354,7 @@ func fromRow(row sqlc.VulnScanEnvPolicy) Overrides {
 		ShareResults: boolPtr(row.ShareResults),
 		MemoryBytes:  intPtr(row.MemoryBytes), NanoCPUs: intPtr(row.NanoCpus),
 		MaxImageBytes: intPtr(row.MaxImageBytes), BudgetSeconds: intPtr(row.BudgetSeconds),
+		NotifyMin: smallPtr(row.NotifyMin), BlockMin: smallPtr(row.BlockMin),
 	}
 }
 
@@ -368,13 +410,14 @@ func (p PolicyStore) SetEnv(ctx context.Context, q *sqlc.Queries, envID string, 
 		n, err = q.InsertVulnScanEnvPolicy(ctx, sqlc.InsertVulnScanEnvPolicyParams{
 			EnvID: envID, Enabled: want.enabled, Schedule: want.schedule, SchedulePreset: want.preset,
 			ShareResults: want.share, MemoryBytes: want.memory, NanoCpus: want.cpus, MaxImageBytes: want.image,
-			BudgetSeconds: want.budget, UpdatedBy: by, UpdatedAt: at,
+			BudgetSeconds: want.budget, NotifyMin: want.notify, BlockMin: want.block, UpdatedBy: by, UpdatedAt: at,
 		})
 	} else {
 		n, err = q.UpdateVulnScanEnvPolicy(ctx, sqlc.UpdateVulnScanEnvPolicyParams{
 			Enabled: want.enabled, Schedule: want.schedule, SchedulePreset: want.preset,
 			ShareResults: want.share, MemoryBytes: want.memory, NanoCpus: want.cpus, MaxImageBytes: want.image,
-			BudgetSeconds: want.budget, UpdatedBy: by, UpdatedAt: at, EnvID: envID, Version: version,
+			BudgetSeconds: want.budget, NotifyMin: want.notify, BlockMin: want.block,
+			UpdatedBy: by, UpdatedAt: at, EnvID: envID, Version: version,
 		})
 	}
 	if err != nil {
@@ -409,6 +452,7 @@ func (p PolicyStore) SetDefaults(ctx context.Context, q *sqlc.Queries, d Default
 		MemoryBytes: d.Limits.MemoryBytes, NanoCpus: d.Limits.NanoCPUs, MaxImageBytes: d.Limits.MaxImageBytes,
 		BudgetSeconds: d.Limits.BudgetSeconds,
 		EnvCap:        int64(d.EnvCap), GlobalCap: int64(d.GlobalCap), RematchConcurrency: int64(d.RematchConcurrency),
+		NotifyMin: int64(d.Thresholds.NotifyMin), BlockMin: int64(d.Thresholds.BlockMin),
 		UpdatedBy: by, UpdatedAt: now.UTC().UnixNano(), Version: version,
 	})
 	if err != nil {
@@ -422,14 +466,15 @@ func (p PolicyStore) SetDefaults(ctx context.Context, q *sqlc.Queries, d Default
 
 // envRow is Overrides as the columns store them, comparable so that "nothing changed" is one ==.
 type envRow struct {
-	enabled, share, memory, cpus, image, budget sql.NullInt64
-	schedule, preset                            sql.NullString
+	enabled, share, memory, cpus, image, budget, notify, block sql.NullInt64
+	schedule, preset                                           sql.NullString
 }
 
 func toRow(o Overrides) envRow {
 	r := envRow{
 		enabled: nullBool(o.Enabled), share: nullBool(o.ShareResults),
 		memory: nullInt(o.MemoryBytes), cpus: nullInt(o.NanoCPUs), image: nullInt(o.MaxImageBytes), budget: nullInt(o.BudgetSeconds),
+		notify: nullSmall(o.NotifyMin), block: nullSmall(o.BlockMin),
 	}
 	if o.Schedule != nil {
 		r.schedule = sql.NullString{String: *o.Schedule, Valid: true}
@@ -448,6 +493,21 @@ func nullBool(b *bool) sql.NullInt64 {
 		return sql.NullInt64{}
 	}
 	return sql.NullInt64{Int64: b2i(*b), Valid: true}
+}
+
+func nullSmall(n *int) sql.NullInt64 {
+	if n == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(*n), Valid: true}
+}
+
+func smallPtr(n sql.NullInt64) *int {
+	if !n.Valid {
+		return nil
+	}
+	v := int(n.Int64)
+	return &v
 }
 
 func nullInt(n *int64) sql.NullInt64 {

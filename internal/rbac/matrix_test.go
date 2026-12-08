@@ -73,6 +73,10 @@ func TestRequirementOfEveryRegisteredPermission(t *testing.T) {
 		rbac.PermVulnsToggle:           {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
 		rbac.PermVulnsSchedule:         {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
 		rbac.PermVulnsShare:            {Kind: rbac.NeedInstance},
+		rbac.PermVulnsPolicy:           {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
+		rbac.PermVulnsIgnore:           {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
+		rbac.PermVulnsIgnoreAll:        {Kind: rbac.NeedInstance},
+		rbac.PermVulnsOverride:         {Kind: rbac.NeedExtra, Role: rbac.RoleOperator},
 	}
 	all := rbac.All()
 	if len(all) != len(want) {
@@ -135,15 +139,22 @@ func TestVulnsPermissionsByRole(t *testing.T) {
 	if scan.Viewer || !scan.Operator || !scan.Admin || scan.Scope != "environment" {
 		t.Errorf("vulns.scan = %+v, want Operator and Admin, not Viewer", scan)
 	}
-	for _, name := range []string{"vulns.toggle", "vulns.schedule"} {
+	for _, name := range []string{"vulns.toggle", "vulns.schedule", "vulns.policy", "vulns.ignore"} {
 		r := byName[name]
 		if r.Viewer || r.Operator || !r.Admin || r.Scope != "environment" {
 			t.Errorf("%s = %+v, want environment Admin only", name, r)
 		}
 	}
-	share := byName["vulns.share"]
-	if share.Viewer || share.Operator || share.Admin || share.Scope != "global" {
-		t.Errorf("vulns.share = %+v, want instance admin only", share)
+	for _, name := range []string{"vulns.share", "vulns.ignore_all"} {
+		r := byName[name]
+		if r.Viewer || r.Operator || r.Admin || r.Scope != "global" {
+			t.Errorf("%s = %+v, want instance admin only", name, r)
+		}
+	}
+	// The audited override (Phase 35's gate) is no Viewer's, an Admin's, and an Operator's only as an extra.
+	ov := byName["vulns.override"]
+	if ov.Viewer || ov.Operator || !ov.Admin || !ov.Extra || !ov.Dangerous || ov.Scope != "environment" {
+		t.Errorf("vulns.override = %+v, want Admin, and an Operator only as an extra", ov)
 	}
 	// A role holding no vulns.* permission still reads results through images.read.
 	if read := byName["images.read"]; !read.Viewer {

@@ -105,6 +105,10 @@ func TestRegistryPinsEveryPermissionsScopeMinRoleAndExtra(t *testing.T) {
 		"vulns.toggle":           e(rbac.RoleAdmin),
 		"vulns.schedule":         e(rbac.RoleAdmin),
 		"vulns.share":            g(false),
+		"vulns.policy":           e(rbac.RoleAdmin),
+		"vulns.ignore":           e(rbac.RoleAdmin),
+		"vulns.ignore_all":       g(false),
+		"vulns.override":         x,
 	}
 	for name, w := range want {
 		p, ok := m[name]
@@ -173,7 +177,7 @@ func TestExactlyTheDangerousPermissionsAreFlagged(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := []string{"backup.manage", "containers.exec", "environments.delete", "environments.token", "git.instance", "janitor.policy", "registries.instance", "secrets.reveal", "volumes.delete"}
+	want := []string{"backup.manage", "containers.exec", "environments.delete", "environments.token", "git.instance", "janitor.policy", "registries.instance", "secrets.reveal", "volumes.delete", "vulns.override"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("dangerous = %v, want %v", got, want)
 	}
@@ -530,7 +534,7 @@ func TestAnInstanceAdminsAccessIsAdminWithEveryExtraAndOneSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantExtras := []rbac.Perm{"containers.exec", "janitor.policy", "secrets.reveal", "volumes.delete"}
+	wantExtras := []rbac.Perm{"containers.exec", "janitor.policy", "secrets.reveal", "volumes.delete", "vulns.override"}
 	if ea.Role != rbac.RoleAdmin || !slices.Equal(ea.Extras, wantExtras) ||
 		len(ea.Sources) != 1 || ea.Sources[0].Kind != rbac.SourceInstanceAdmin {
 		t.Fatalf("access = %+v", ea)

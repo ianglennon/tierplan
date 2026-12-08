@@ -179,6 +179,15 @@ var Tables = map[string]Class{
 	"vuln_aliases":         Excluded, // rebuilt by scanning (Phase 32 D-19)
 	"vuln_failures":        Excluded, // rebuilt by scanning (Phase 32 D-19)
 
+	// The findings policy (Phase 33). The ignores (D-14), the ledger of findings the bell has raised, the bell's
+	// per-environment baseline state and its mutes (D-16c) travel in a backup: the scan results are rebuilt by
+	// scanning after a restore, and without the ledger the restore would raise every finding on them again. They
+	// belong to their environment (or, for an all-environment ignore, to none) and hold no secret.
+	"vuln_ignores":     Included,
+	"vuln_notified":    Included,
+	"vuln_alert_env":   Included,
+	"vuln_alert_mutes": Included,
+
 	// Networks and address pools (Phase 10): when TierPlan first saw each network and last saw it in use
 	// (the orphan check's 24-hour grace clock, which the Phase 11 janitor reads too). It belongs to its
 	// environment and holds no secret.

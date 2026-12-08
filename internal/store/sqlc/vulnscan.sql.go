@@ -320,7 +320,7 @@ const getVulnScanDefaults = `-- name: GetVulnScanDefaults :one
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT enabled, schedule, schedule_preset, memory_bytes, nano_cpus, max_image_bytes, budget_seconds,
-       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at
+       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_defaults WHERE id = 1
 `
 
@@ -338,6 +338,8 @@ type GetVulnScanDefaultsRow struct {
 	Version            int64
 	UpdatedBy          string
 	UpdatedAt          int64
+	NotifyMin          int64
+	BlockMin           int64
 }
 
 // The instance defaults of the scan service: the one row the migration seeds.
@@ -358,13 +360,15 @@ func (q *Queries) GetVulnScanDefaults(ctx context.Context) (GetVulnScanDefaultsR
 		&i.Version,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+		&i.NotifyMin,
+		&i.BlockMin,
 	)
 	return i, err
 }
 
 const getVulnScanEnvPolicy = `-- name: GetVulnScanEnvPolicy :one
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_env_policy WHERE env_id = ?
 `
 
@@ -385,6 +389,8 @@ func (q *Queries) GetVulnScanEnvPolicy(ctx context.Context, envID string) (VulnS
 		&i.Version,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+		&i.NotifyMin,
+		&i.BlockMin,
 	)
 	return i, err
 }
@@ -403,8 +409,8 @@ func (q *Queries) HasVulnInventory(ctx context.Context, resultID int64) (bool, e
 
 const insertVulnScanEnvPolicy = `-- name: InsertVulnScanEnvPolicy :execrows
 INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
-    nano_cpus, max_image_bytes, budget_seconds, version, updated_by, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    nano_cpus, max_image_bytes, budget_seconds, notify_min, block_min, version, updated_by, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 ON CONFLICT (env_id) DO NOTHING
 `
 
@@ -418,6 +424,8 @@ type InsertVulnScanEnvPolicyParams struct {
 	NanoCpus       sql.NullInt64
 	MaxImageBytes  sql.NullInt64
 	BudgetSeconds  sql.NullInt64
+	NotifyMin      sql.NullInt64
+	BlockMin       sql.NullInt64
 	UpdatedBy      string
 	UpdatedAt      int64
 }
@@ -435,6 +443,8 @@ func (q *Queries) InsertVulnScanEnvPolicy(ctx context.Context, arg InsertVulnSca
 		arg.NanoCpus,
 		arg.MaxImageBytes,
 		arg.BudgetSeconds,
+		arg.NotifyMin,
+		arg.BlockMin,
 		arg.UpdatedBy,
 		arg.UpdatedAt,
 	)
@@ -573,7 +583,7 @@ func (q *Queries) ListVulnResultsDueRematch(ctx context.Context, arg ListVulnRes
 
 const listVulnScanEnvPolicies = `-- name: ListVulnScanEnvPolicies :many
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_env_policy ORDER BY env_id
 `
 
@@ -599,6 +609,8 @@ func (q *Queries) ListVulnScanEnvPolicies(ctx context.Context) ([]VulnScanEnvPol
 			&i.Version,
 			&i.UpdatedBy,
 			&i.UpdatedAt,
+			&i.NotifyMin,
+			&i.BlockMin,
 		); err != nil {
 			return nil, err
 		}
@@ -792,7 +804,7 @@ func (q *Queries) SetVulnResultStaleDB(ctx context.Context, arg SetVulnResultSta
 const setVulnScanDefaults = `-- name: SetVulnScanDefaults :execrows
 UPDATE vuln_scan_defaults
 SET enabled = ?, schedule = ?, schedule_preset = ?, memory_bytes = ?, nano_cpus = ?, max_image_bytes = ?,
-    budget_seconds = ?, env_cap = ?, global_cap = ?, rematch_concurrency = ?,
+    budget_seconds = ?, env_cap = ?, global_cap = ?, rematch_concurrency = ?, notify_min = ?, block_min = ?,
     version = version + 1, updated_by = ?, updated_at = ?
 WHERE id = 1 AND version = ?
 `
@@ -808,6 +820,8 @@ type SetVulnScanDefaultsParams struct {
 	EnvCap             int64
 	GlobalCap          int64
 	RematchConcurrency int64
+	NotifyMin          int64
+	BlockMin           int64
 	UpdatedBy          string
 	UpdatedAt          int64
 	Version            int64
@@ -827,6 +841,8 @@ func (q *Queries) SetVulnScanDefaults(ctx context.Context, arg SetVulnScanDefaul
 		arg.EnvCap,
 		arg.GlobalCap,
 		arg.RematchConcurrency,
+		arg.NotifyMin,
+		arg.BlockMin,
 		arg.UpdatedBy,
 		arg.UpdatedAt,
 		arg.Version,
@@ -903,7 +919,7 @@ func (q *Queries) TouchVulnResultSeen(ctx context.Context, arg TouchVulnResultSe
 const updateVulnScanEnvPolicy = `-- name: UpdateVulnScanEnvPolicy :execrows
 UPDATE vuln_scan_env_policy
 SET enabled = ?, schedule = ?, schedule_preset = ?, share_results = ?, memory_bytes = ?, nano_cpus = ?,
-    max_image_bytes = ?, budget_seconds = ?, version = version + 1, updated_by = ?, updated_at = ?
+    max_image_bytes = ?, budget_seconds = ?, notify_min = ?, block_min = ?, version = version + 1, updated_by = ?, updated_at = ?
 WHERE env_id = ? AND version = ?
 `
 
@@ -916,6 +932,8 @@ type UpdateVulnScanEnvPolicyParams struct {
 	NanoCpus       sql.NullInt64
 	MaxImageBytes  sql.NullInt64
 	BudgetSeconds  sql.NullInt64
+	NotifyMin      sql.NullInt64
+	BlockMin       sql.NullInt64
 	UpdatedBy      string
 	UpdatedAt      int64
 	EnvID          string
@@ -934,6 +952,8 @@ func (q *Queries) UpdateVulnScanEnvPolicy(ctx context.Context, arg UpdateVulnSca
 		arg.NanoCpus,
 		arg.MaxImageBytes,
 		arg.BudgetSeconds,
+		arg.NotifyMin,
+		arg.BlockMin,
 		arg.UpdatedBy,
 		arg.UpdatedAt,
 		arg.EnvID,

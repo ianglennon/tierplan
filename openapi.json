@@ -4510,7 +4510,9 @@
               "vip_foreign_router",
               "vip_clock_skew",
               "vip_privileged_lost",
-              "vuln_db_behind"
+              "vuln_db_behind",
+              "vuln_findings_new",
+              "vuln_findings_baseline"
             ],
             "type": "string"
           },
@@ -4592,6 +4594,10 @@
           "vip": {
             "$ref": "#/components/schemas/VIPWarningBody",
             "description": "For the vip_ items: the facts of the virtual IP the item is about"
+          },
+          "vuln": {
+            "$ref": "#/components/schemas/VulnFindingsWarningBody",
+            "description": "For the vuln_findings_ items: the repository, counts, worst score and vulnerability IDs"
           },
           "windowMinutes": {
             "description": "For restart_loop and restart_loop_container: the window the count is over, in minutes",
@@ -29794,6 +29800,72 @@
         ],
         "type": "object"
       },
+      "VulnAlertMuteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mutedAt": {
+            "description": "When the repository was muted",
+            "format": "date-time",
+            "type": "string"
+          },
+          "mutedBy": {
+            "description": "Display name of who muted the repository. Empty when that person is gone",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The muted repository without tag or digest, for example docker.io/library/nginx. Empty for images with no name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "mutedBy",
+          "mutedAt"
+        ],
+        "type": "object"
+      },
+      "VulnAlertMuteListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mutes": {
+            "description": "The muted repositories of the environment, by repository",
+            "items": {
+              "$ref": "#/components/schemas/VulnAlertMuteBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mutes"
+        ],
+        "type": "object"
+      },
+      "VulnAlertMuteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "description": "False when the repository was in that state already, so nothing was written",
+            "type": "boolean"
+          },
+          "muted": {
+            "description": "Whether the repository's finding alerts are muted now",
+            "type": "boolean"
+          },
+          "repository": {
+            "description": "The repository, normalised. Empty for images with no name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "muted",
+          "changed"
+        ],
+        "type": "object"
+      },
       "VulnCVSSBody": {
         "additionalProperties": false,
         "properties": {
@@ -30064,9 +30136,64 @@
         ],
         "type": "object"
       },
+      "VulnEffectiveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "scored is a CVSS score of a source, estimated the floor of the scanner's severity word, unscored neither",
+            "enum": [
+              "scored",
+              "estimated",
+              "unscored"
+            ],
+            "type": "string"
+          },
+          "score": {
+            "description": "The score, one decimal. 0 for an unscored finding",
+            "format": "double",
+            "type": "number"
+          },
+          "source": {
+            "description": "The source of the score, for example nvd. Empty for an estimated or unscored finding",
+            "type": "string"
+          },
+          "version": {
+            "description": "The CVSS version of the score. Empty for an estimated or unscored finding",
+            "enum": [
+              "3.x",
+              "4.0",
+              "2.0",
+              ""
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "score",
+          "version",
+          "source",
+          "kind"
+        ],
+        "type": "object"
+      },
       "VulnFindingBody": {
         "additionalProperties": false,
         "properties": {
+          "band": {
+            "description": "The band of the effective score: critical 9.0 and above, high 7.0, medium 4.0, low 0.1. Empty when the finding is unscored",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              ""
+            ],
+            "type": "string"
+          },
+          "block": {
+            "description": "Whether the finding counts for the deploy gate: not ignored and at or above the environment's block threshold. Never true for an unscored finding",
+            "type": "boolean"
+          },
           "cvss": {
             "additionalProperties": {
               "$ref": "#/components/schemas/VulnCVSSBody"
@@ -30078,13 +30205,33 @@
             "description": "The advisory database the finding came from. Empty when the scanner gave none",
             "type": "string"
           },
+          "effective": {
+            "$ref": "#/components/schemas/VulnEffectiveBody",
+            "description": "The score the policy judges the finding by, the first of these that exists: NVD v3.x, NVD v4.0, the finding's own data source (dataSource) v3.x then v4.0, any other source's v3.x, any other source's v4.0 (those two with ghsa first, then by name), v2.0 (NVD first, then the others), the floor of the severity word marked as estimated, otherwise unscored"
+          },
+          "fixable": {
+            "description": "Whether the finding has a fixed version",
+            "type": "boolean"
+          },
           "fixed": {
             "description": "The version that fixes it. Empty when none is known",
             "type": "string"
           },
+          "ignore": {
+            "$ref": "#/components/schemas/VulnFindingIgnoreBody",
+            "description": "The ignore that applies, when ignored is true"
+          },
+          "ignored": {
+            "description": "Whether an active ignore applies to the finding. Only true when showIgnored is set, as ignored findings are left out otherwise",
+            "type": "boolean"
+          },
           "installed": {
             "description": "The version found in the image",
             "type": "string"
+          },
+          "notify": {
+            "description": "Whether the finding counts for the bell and the badges: not ignored and at or above the environment's notify threshold. Never true for an unscored finding",
+            "type": "boolean"
           },
           "pkg": {
             "description": "The package the vulnerability is in",
@@ -30115,7 +30262,320 @@
           "fixed",
           "status",
           "severity",
-          "dataSource"
+          "dataSource",
+          "effective",
+          "band",
+          "fixable",
+          "notify",
+          "block",
+          "ignored"
+        ],
+        "type": "object"
+      },
+      "VulnFindingIgnoreBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Why the vulnerability is ignored, as the person chose it",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "When the ignore stops applying. Null when it never expires",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The ignore's ID",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The reason the person gave",
+            "type": "string"
+          },
+          "scope": {
+            "description": "environment for an ignore of this environment only, all for one of every environment",
+            "enum": [
+              "environment",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "category",
+          "reason",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "VulnFindingsWarningBody": {
+        "additionalProperties": false,
+        "properties": {
+          "critical": {
+            "description": "For vuln_findings_baseline: findings of the first scan in the critical band",
+            "format": "int64",
+            "type": "integer"
+          },
+          "high": {
+            "description": "For vuln_findings_baseline: findings of the first scan in the high band",
+            "format": "int64",
+            "type": "integer"
+          },
+          "images": {
+            "description": "For vuln_findings_baseline: how many images the first scan covered",
+            "format": "int64",
+            "type": "integer"
+          },
+          "low": {
+            "description": "For vuln_findings_baseline: findings of the first scan in the low band",
+            "format": "int64",
+            "type": "integer"
+          },
+          "medium": {
+            "description": "For vuln_findings_baseline: findings of the first scan in the medium band",
+            "format": "int64",
+            "type": "integer"
+          },
+          "newCount": {
+            "description": "For vuln_findings_new: how many findings crossed the notify threshold in the last 7 days",
+            "format": "int64",
+            "type": "integer"
+          },
+          "noFixCount": {
+            "description": "For vuln_findings_new: how many of those have no fix yet",
+            "format": "int64",
+            "type": "integer"
+          },
+          "repository": {
+            "description": "For vuln_findings_new: the repository, at most 255 characters; absent on an item that stands for more than five repositories and for an image with no name",
+            "type": "string"
+          },
+          "repositoryCount": {
+            "description": "For vuln_findings_new: how many repositories the item stands for; more than five collapse into one item",
+            "format": "int64",
+            "type": "integer"
+          },
+          "vulnIds": {
+            "description": "For vuln_findings_new: at most three vulnerability IDs, highest score first",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "worstScore": {
+            "description": "For vuln_findings_new: the highest effective score of the findings",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "VulnIgnoreBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Why the finding is ignored",
+            "enum": [
+              "not_affected",
+              "accepted_risk",
+              "mitigated"
+            ],
+            "type": "string"
+          },
+          "createdAt": {
+            "description": "When the ignore was created",
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdBy": {
+            "description": "Display name of who created the ignore. Empty when that person is gone",
+            "type": "string"
+          },
+          "envId": {
+            "description": "The environment the ignore belongs to. Null for an ignore of every environment, which names no environment",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expired": {
+            "description": "Whether the ignore has expired: it no longer hides anything",
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "description": "When the ignore stops applying, RFC 3339. Null never expires",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The ignore's ID",
+            "type": "string"
+          },
+          "pkg": {
+            "description": "The package the ignore is limited to. Empty means any package",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The reason, 1 to 500 characters",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The image repository the ignore is limited to, without tag or digest, for example docker.io/library/nginx. Empty means every image",
+            "type": "string"
+          },
+          "scope": {
+            "description": "environment for an ignore of one environment, all for an ignore of every environment",
+            "enum": [
+              "environment",
+              "all"
+            ],
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "When the ignore was last changed",
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedBy": {
+            "description": "Display name of who changed the ignore last. Empty when that person is gone",
+            "type": "string"
+          },
+          "vulnId": {
+            "description": "The advisory ID, upper-cased, for example CVE-2026-0001",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "vulnId",
+          "pkg",
+          "repository",
+          "envId",
+          "scope",
+          "category",
+          "reason",
+          "expiresAt",
+          "expired",
+          "createdBy",
+          "updatedBy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "type": "object"
+      },
+      "VulnIgnoreChange": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Why the finding is ignored",
+            "enum": [
+              "not_affected",
+              "accepted_risk",
+              "mitigated"
+            ],
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "When the ignore stops applying, RFC 3339, after now and at most 2 years ahead. Null never expires",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "1 to 500 characters, on one line (no control characters such as line breaks or tabs); kept whole in the audit log",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "reason",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "VulnIgnoreCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Why the finding is ignored",
+            "enum": [
+              "not_affected",
+              "accepted_risk",
+              "mitigated"
+            ],
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "When the ignore stops applying, RFC 3339, after now and at most 2 years ahead. Null or left out never expires",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pkg": {
+            "description": "Limit the ignore to this package. Empty means any package",
+            "maxLength": 256,
+            "type": "string"
+          },
+          "reason": {
+            "description": "1 to 500 characters, on one line (no control characters such as line breaks or tabs); kept whole in the audit log",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "repository": {
+            "description": "Limit the ignore to this image repository (a tag or digest is dropped, nginx is docker.io/library/nginx). Empty means every image",
+            "maxLength": 512,
+            "type": "string"
+          },
+          "vulnId": {
+            "description": "The advisory ID, for example CVE-2026-0001. Stored upper-cased",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "vulnId",
+          "pkg",
+          "repository",
+          "category",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "VulnIgnoreListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ignores": {
+            "description": "The ignores, active and expired, by vulnerability ID, package, repository, the environment's own before those of every environment, then creation time and ID",
+            "items": {
+              "$ref": "#/components/schemas/VulnIgnoreBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ignores"
         ],
         "type": "object"
       },
@@ -30188,6 +30648,16 @@
             "description": "Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise",
             "type": "string"
           },
+          "repositories": {
+            "description": "The repositories of the image's names, sorted, in the form an ignore of a repository takes",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "scannedAt": {
             "description": "When the result was produced. Absent with no result",
             "format": "date-time",
@@ -30225,6 +30695,10 @@
             "description": "Whether a container that is not dead uses the image",
             "type": "boolean"
           },
+          "verdict": {
+            "$ref": "#/components/schemas/VulnVerdictBody",
+            "description": "How the environment's thresholds and active ignores judge the image's findings: the thresholds, the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score. Ignored findings are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. Absent when the image has no scanned result"
+          },
           "via": {
             "description": "full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result",
             "enum": [
@@ -30249,7 +30723,8 @@
           "counts",
           "hasResult",
           "dbSchema",
-          "via"
+          "via",
+          "repositories"
         ],
         "type": "object"
       },
@@ -30296,6 +30771,48 @@
         ],
         "type": "object"
       },
+      "VulnRollupBody": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The container's ID. Empty for a stack or a service",
+            "type": "string"
+          },
+          "images": {
+            "description": "How many distinct images the group uses",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "The stack or service name, or the container's name",
+            "type": "string"
+          },
+          "nodeId": {
+            "description": "The node the container runs on. Empty for a stack or a service",
+            "type": "string"
+          },
+          "unscanned": {
+            "description": "How many of them have no usable result: never scanned, or a result whose source was revoked",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VulnVerdictBody",
+            "description": "The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image with no usable result is in unscanned and adds nothing here"
+          }
+        },
+        "required": [
+          "name",
+          "id",
+          "nodeId",
+          "verdict",
+          "images",
+          "unscanned"
+        ],
+        "type": "object"
+      },
       "VulnScanCancelBody": {
         "additionalProperties": false,
         "properties": {
@@ -30312,6 +30829,13 @@
       "VulnScanDefaultsBody": {
         "additionalProperties": false,
         "properties": {
+          "blockMin": {
+            "description": "The CVSS score from which a finding blocks a deploy, 0.1 to 10.0 with one decimal. A finding counts at this score and above. It does not depend on notifyMin",
+            "format": "double",
+            "maximum": 10,
+            "minimum": 0.1,
+            "type": "number"
+          },
           "budgetSeconds": {
             "description": "How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering",
             "format": "int64",
@@ -30355,6 +30879,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "notifyMin": {
+            "description": "The CVSS score from which a finding raises the bell, 0.1 to 10.0 with one decimal. A finding counts at this score and above. An environment follows it until it sets its own",
+            "format": "double",
+            "maximum": 10,
+            "minimum": 0.1,
+            "type": "number"
+          },
           "rematchConcurrency": {
             "description": "How many re-matches against a newer vulnerability DB run at once, 1 to 8",
             "format": "int64",
@@ -30397,6 +30928,8 @@
           "envCap",
           "globalCap",
           "rematchConcurrency",
+          "notifyMin",
+          "blockMin",
           "version"
         ],
         "type": "object"
@@ -30404,6 +30937,19 @@
       "VulnScanEffective": {
         "additionalProperties": false,
         "properties": {
+          "blockMin": {
+            "description": "The CVSS score from which a finding blocks a deploy in this environment, from the environment's own value or the instance default",
+            "format": "double",
+            "type": "number"
+          },
+          "blockMinOrigin": {
+            "description": "Where blockMin comes from: the instance default (global) or this environment's own value (environment)",
+            "enum": [
+              "global",
+              "environment"
+            ],
+            "type": "string"
+          },
           "budgetSeconds": {
             "description": "How many seconds one scan may take, 0 to 86400; 0 means no lowering",
             "format": "int64",
@@ -30433,6 +30979,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "notifyMin": {
+            "description": "The CVSS score from which a finding raises the bell in this environment, from the environment's own value or the instance default",
+            "format": "double",
+            "type": "number"
+          },
+          "notifyMinOrigin": {
+            "description": "Where notifyMin comes from: the instance default (global) or this environment's own value (environment)",
+            "enum": [
+              "global",
+              "environment"
+            ],
+            "type": "string"
+          },
           "schedule": {
             "description": "The five-field cron expression, read in the server's time zone",
             "type": "string"
@@ -30461,13 +31020,25 @@
           "memoryBytes",
           "nanoCpus",
           "maxImageBytes",
-          "budgetSeconds"
+          "budgetSeconds",
+          "notifyMin",
+          "blockMin",
+          "notifyMinOrigin",
+          "blockMinOrigin"
         ],
         "type": "object"
       },
       "VulnScanEnvPolicyBody": {
         "additionalProperties": false,
         "properties": {
+          "blockMin": {
+            "description": "The environment's own block threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "budgetSeconds": {
             "description": "The environment's own time budget of a scan in seconds. Null follows the instance default",
             "format": "int64",
@@ -30512,6 +31083,14 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "notifyMin": {
+            "description": "The environment's own notify threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default",
+            "format": "double",
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -30560,6 +31139,8 @@
           "nanoCpus",
           "maxImageBytes",
           "budgetSeconds",
+          "notifyMin",
+          "blockMin",
           "version",
           "effective"
         ],
@@ -30568,6 +31149,16 @@
       "VulnScanEnvPolicyRequest": {
         "additionalProperties": false,
         "properties": {
+          "blockMin": {
+            "description": "The CVSS score from which a finding blocks a deploy in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default",
+            "format": "double",
+            "maximum": 10,
+            "minimum": 0.1,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "budgetSeconds": {
             "description": "How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default",
             "format": "int64",
@@ -30609,6 +31200,16 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "notifyMin": {
+            "description": "The CVSS score from which a finding raises the bell in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default",
+            "format": "double",
+            "maximum": 10,
+            "minimum": 0.1,
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -30900,6 +31501,162 @@
           "scannerName",
           "scannerVersion",
           "scannerDigest"
+        ],
+        "type": "object"
+      },
+      "VulnSummaryBody": {
+        "additionalProperties": false,
+        "properties": {
+          "blockMin": {
+            "description": "The environment's block threshold, as a score",
+            "format": "double",
+            "type": "number"
+          },
+          "containers": {
+            "description": "One roll-up for each live container, ordered by name and then ID",
+            "items": {
+              "$ref": "#/components/schemas/VulnRollupBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "notifyMin": {
+            "description": "The environment's notify threshold, as a score",
+            "format": "double",
+            "type": "number"
+          },
+          "services": {
+            "description": "One roll-up for each swarm service whose containers use an image, ordered by name",
+            "items": {
+              "$ref": "#/components/schemas/VulnRollupBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "stacks": {
+            "description": "One roll-up for each stack that uses an image of the environment, ordered by name",
+            "items": {
+              "$ref": "#/components/schemas/VulnRollupBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "notifyMin",
+          "blockMin",
+          "stacks",
+          "services",
+          "containers"
+        ],
+        "type": "object"
+      },
+      "VulnVerdictBody": {
+        "additionalProperties": false,
+        "properties": {
+          "block": {
+            "description": "Findings that count and score at or above blockMin, fixed version or not",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blockMin": {
+            "description": "The score at and above which a finding counts for the deploy gate",
+            "format": "double",
+            "type": "number"
+          },
+          "critical": {
+            "description": "Findings that count and score 9.0 or more",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estimated": {
+            "description": "Findings in a band whose score is the floor of the scanner's severity word, not a score from a source",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fixable": {
+            "description": "Findings that are not ignored, unscored ones included, and have a fixed version",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high": {
+            "description": "Findings that count and score from 7.0 to below 9.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ignored": {
+            "description": "Findings an active ignore applies to. They are in no other count",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "low": {
+            "description": "Findings that count and score from 0.1 to below 4.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medium": {
+            "description": "Findings that count and score from 4.0 to below 7.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noFix": {
+            "description": "Findings that are not ignored, unscored ones included, and have no fixed version",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notify": {
+            "description": "Findings that count and score at or above notifyMin",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notifyMin": {
+            "description": "The score at and above which a finding counts for the bell and the badges",
+            "format": "double",
+            "type": "number"
+          },
+          "unscored": {
+            "description": "Findings that count and have no score and no usable severity. They are in no band and never in notify or block",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "worstScore": {
+            "description": "The highest score among the findings that count, 0 when none does",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "notifyMin",
+          "blockMin",
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "unscored",
+          "estimated",
+          "ignored",
+          "fixable",
+          "noFix",
+          "notify",
+          "block",
+          "worstScore"
         ],
         "type": "object"
       },
@@ -47331,6 +48088,179 @@
         ]
       }
     },
+    "/api/env/{envId}/vulns/alerts/mutes": {
+      "get": {
+        "description": "The repositories of this environment whose new findings are left out of the bell, by repository, each with who muted it and when. A muted repository changes nothing else: its findings are still scanned and shown. Needs images.read (Viewer) on the environment.",
+        "operationId": "listVulnAlertMutes",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnAlertMuteListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the repositories whose finding alerts are muted",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/alerts/mutes/{repository}": {
+      "delete": {
+        "description": "Lets the repository's new findings into the bell again from the next read of the bell. The repository is one URL-escaped path segment ('/' sent as %2F); '-' names images with no name. Unmuting a repository that is not muted changes and records nothing and answers 200 with changed false. 422 invalid_repository for a segment that is not a repository. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.alerts_unmuted in the same transaction.",
+        "operationId": "unmuteVulnAlerts",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+            "in": "path",
+            "name": "repository",
+            "required": true,
+            "schema": {
+              "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnAlertMuteResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Unmute the finding alerts of a repository",
+        "tags": [
+          "environments"
+        ]
+      },
+      "put": {
+        "description": "Leaves the repository's new findings out of the bell of this environment from the next read of the bell, for everyone who can read the environment. The repository is one URL-escaped path segment ('/' sent as %2F); '-' names images with no name. Muting a repository that is muted already changes and records nothing and answers 200 with changed false. 422 invalid_repository for a segment that is not a repository. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.alerts_muted in the same transaction.",
+        "operationId": "muteVulnAlerts",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+            "in": "path",
+            "name": "repository",
+            "required": true,
+            "schema": {
+              "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnAlertMuteResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Mute the finding alerts of a repository",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
     "/api/env/{envId}/vulns/db": {
       "get": {
         "description": "For each live agent, by node ID and then agent ID: whether it holds a DB, its schema, when that DB was built and how old it is, and the sync state (current, queued, syncing with bytes of total, failed with the code, retrying with the time of the next attempt). The environment's builtAt is the oldest build among its agents; it and every age are absent when no agent holds a DB. Needs environments.read (Viewer) on the environment.",
@@ -47382,9 +48312,235 @@
         ]
       }
     },
+    "/api/env/{envId}/vulns/ignores": {
+      "get": {
+        "description": "The environment's own ignores and the ignores of every environment, active and expired, in the order of vulnerability ID, package, repository, the environment's own before those of every environment, creation time and ID. Each carries its scope (environment or all) and expired. An ignore of every environment has a null envId and names no environment. Needs images.read (Viewer) on the environment.",
+        "operationId": "listVulnIgnores",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List an environment's ignores",
+        "tags": [
+          "environments"
+        ]
+      },
+      "post": {
+        "description": "Hides one vulnerability (vulnId, optionally one package and one image repository) in this environment for a stated reason (category and reason, 1 to 500 characters on one line), optionally until expiresAt (RFC 3339, after now and at most 2 years ahead). 409 ignore_exists when an identical ignore is active, 422 invalid_ignore for a field that is not valid, 422 invalid_ignore_expiry for an expiry outside the window. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_created in the same transaction.",
+        "operationId": "createVulnIgnore",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnIgnoreCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Ignore a vulnerability in an environment",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/ignores/{id}": {
+      "delete": {
+        "description": "Removes one of this environment's own ignores, so what it hid is shown again. An ignore of every environment, or of another environment, is 404 ignore_not_found here. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_removed in the same transaction.",
+        "operationId": "deleteVulnIgnore",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove an environment's ignore",
+        "tags": [
+          "environments"
+        ]
+      },
+      "patch": {
+        "description": "Replaces the category, the reason and the expiry of one of this environment's own ignores; its scope never changes (remove it and create another to move it). The same bounds as a creation apply (422 invalid_ignore, 422 invalid_ignore_expiry). An ignore of every environment, or of another environment, is 404 ignore_not_found here. A change that alters nothing answers 200 and writes nothing. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_changed with the old and new value of each changed field.",
+        "operationId": "changeVulnIgnore",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnIgnoreChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change an environment's ignore",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
     "/api/env/{envId}/vulns/images": {
       "get": {
-        "description": "Every image the environment holds now, one entry for each content key (or for each image ID and platform whose key is not known yet), with its state (not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. The list is the environment's own images joined with the results it may read: its own, then the shared ones (an environment that does not share its own results still reads the shared ones of others). Nothing about another environment's images is read. The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.",
+        "description": "Every image the environment holds now, one entry for each content key (or for each image ID and platform whose key is not known yet), with its state (not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. The list is the environment's own images joined with the results it may read: its own, then the shared ones (an environment that does not share its own results still reads the shared ones of others). Nothing about another environment's images is read. The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. Each scanned image carries its verdict (the thresholds and the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score) and its repositories; an image with no scanned result has no verdict. An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.",
         "operationId": "listVulnImages",
         "parameters": [
           {
@@ -47435,7 +48591,7 @@
     },
     "/api/env/{envId}/vulns/images/{key}": {
       "get": {
-        "description": "The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.",
+        "description": "The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. Each finding carries its effective score ({score, version, source, kind}), its band, whether it is fixable and whether it counts for notify and for block under the environment's thresholds, and the image carries its verdict. Findings an active ignore applies to are left out, and out of every count, unless showIgnored is true: then they are listed with ignored true and the ignore's ID, scope, category, reason and expiry. The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.",
         "operationId": "getVulnImage",
         "parameters": [
           {
@@ -47457,6 +48613,16 @@
               "description": "The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example \u003chex\u003e_linux_arm64_v8)",
               "maxLength": 200,
               "type": "string"
+            }
+          },
+          {
+            "description": "List the findings an active ignore applies to as well, each with ignored true and its ignore. By default they are left out of the findings, and in either case they are in no count but ignored",
+            "explode": false,
+            "in": "query",
+            "name": "showIgnored",
+            "schema": {
+              "description": "List the findings an active ignore applies to as well, each with ignored true and its ignore. By default they are left out of the findings, and in either case they are in no count but ignored",
+              "type": "boolean"
             }
           }
         ],
@@ -47680,7 +48846,7 @@
     },
     "/api/env/{envId}/vulns/scan/policy": {
       "get": {
-        "description": "The overrides this environment sets itself (enabled, schedule with its preset, shareResults and the four limits; null follows the instance default), the policy that applies (effective) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
+        "description": "The overrides this environment sets itself (enabled, schedule with its preset, shareResults, the four limits and the notifyMin and blockMin thresholds; null follows the instance default), the policy that applies (effective, with notifyMinOrigin and blockMinOrigin saying whether each threshold is the instance default, global, or this environment's own) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
         "operationId": "getVulnScanEnvPolicy",
         "parameters": [
           {
@@ -47729,7 +48895,7 @@
         ]
       },
       "put": {
-        "description": "Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field.",
+        "description": "Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), notifyMin and blockMin need vulns.policy on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. A refusal names the fields in the order of this list, the scan fields first and then notifyMin and blockMin. A threshold is a CVSS score from 0.1 to 10.0 with one decimal (422 policy_out_of_range); null or left out follows the instance default again. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed; a save that changes both writes both.",
         "operationId": "setVulnScanEnvPolicy",
         "parameters": [
           {
@@ -47785,6 +48951,57 @@
         "summary": "Change an environment's scan policy",
         "tags": [
           "environments"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/summary": {
+      "get": {
+        "description": "The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.",
+        "operationId": "getVulnSummary",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnSummaryBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Sum the environment's findings by stack, service and container",
+        "tags": [
+          "images"
         ]
       }
     },
@@ -47915,7 +49132,7 @@
     },
     "/api/environments/warnings": {
       "get": {
-        "description": "Derived from live state, never stored, so an item is there exactly while its cause is and cannot be dismissed: an environment that is offline (env_offline, with since and reason), a certificate that is not renewing or has expired (cert_not_renewing), agents that need an update by hand (manual_update_needed, one item with a count), a clock that is out of step (clock_skew), an environment still waiting for its first agent after 7 days (pending_long), a swarm that was re-initialised (cluster_changed) and a local host that can be folded into a swarm environment it manages (fold_offered, only for callers who hold environments.manage) and a swarm service whose tasks keep failing (restart_loop, one item per service that is not muted, only for callers who hold services.read on that environment; with service, serviceId, count, windowMinutes, latestError and since) and a standalone container that keeps dying (restart_loop_container, one item per container that is not muted, only for callers who hold containers.read on that environment; with container, containerId, nodeId, count, windowMinutes, lastExitCode and since) and a git stack whose sync check is in error (git_sync_error, one item per stack, only for callers who hold git.manage on that environment; with stackId, stackName, reasonCode, reasonDetail and since; it goes when the stack is in sync again) and the automatic deploys of git stacks: a commit that was held back (git_autodeploy_skipped, with commit and reasonDetail; it goes when a deploy ends the wait), a deploy that put changes made outside the stack back (git_autodeploy_reverted, with count, example and revision; it goes with the next deploy of the stack) and an automation that is paused (git_autodeploy_paused, with reasonCode owner or rollback, revision and owner; it goes when it is resumed or turned off). These three go to the user the automation runs for and to callers who hold git.manage on the environment, and to no one else. An image update that failed is told too: one that was put back (update_rolled_back, with service or container, digest, reason and since) and one whose rollback failed as well, so the workload may be partly updated (update_rollback_failed, an error). They go while the tag still points at the digest that failed, which a newer digest or a good update ends, and are told only to callers who hold services.read (a service) or containers.read (a container) on the environment. More than five put-back updates of one environment are told as one item with count. The virtual IP's conditions are told as well, only to callers who hold ingress.manage on the environment and only while the virtual IP is on: nobody has held it for more than 10 seconds (vip_no_holder, an error), more than one node holds it (vip_multiple_holders), its only holder has not been heard from for more than two minutes (vip_holder_unheard), it moved in the last hour (vip_moved), another router uses its router ID (vip_foreign_router), a node's clock is out of step (vip_clock_skew, one item per node) and a manager stopped allowing privileged services (vip_privileged_lost); each carries a vip object with its facts. Only environments the caller holds environments.read for are considered, so the list never reveals what the caller cannot open, and the counts are over that set. A revoked environment says nothing here. Errors come first, then the newest. Names are at most 64 characters.",
+        "description": "Derived from live state, never stored, so an item is there exactly while its cause is and cannot be dismissed: an environment that is offline (env_offline, with since and reason), a certificate that is not renewing or has expired (cert_not_renewing), agents that need an update by hand (manual_update_needed, one item with a count), a clock that is out of step (clock_skew), an environment still waiting for its first agent after 7 days (pending_long), a swarm that was re-initialised (cluster_changed) and a local host that can be folded into a swarm environment it manages (fold_offered, only for callers who hold environments.manage) and a swarm service whose tasks keep failing (restart_loop, one item per service that is not muted, only for callers who hold services.read on that environment; with service, serviceId, count, windowMinutes, latestError and since) and a standalone container that keeps dying (restart_loop_container, one item per container that is not muted, only for callers who hold containers.read on that environment; with container, containerId, nodeId, count, windowMinutes, lastExitCode and since) and a git stack whose sync check is in error (git_sync_error, one item per stack, only for callers who hold git.manage on that environment; with stackId, stackName, reasonCode, reasonDetail and since; it goes when the stack is in sync again) and the automatic deploys of git stacks: a commit that was held back (git_autodeploy_skipped, with commit and reasonDetail; it goes when a deploy ends the wait), a deploy that put changes made outside the stack back (git_autodeploy_reverted, with count, example and revision; it goes with the next deploy of the stack) and an automation that is paused (git_autodeploy_paused, with reasonCode owner or rollback, revision and owner; it goes when it is resumed or turned off). These three go to the user the automation runs for and to callers who hold git.manage on the environment, and to no one else. An image update that failed is told too: one that was put back (update_rolled_back, with service or container, digest, reason and since) and one whose rollback failed as well, so the workload may be partly updated (update_rollback_failed, an error). They go while the tag still points at the digest that failed, which a newer digest or a good update ends, and are told only to callers who hold services.read (a service) or containers.read (a container) on the environment. More than five put-back updates of one environment are told as one item with count. The virtual IP's conditions are told as well, only to callers who hold ingress.manage on the environment and only while the virtual IP is on: nobody has held it for more than 10 seconds (vip_no_holder, an error), more than one node holds it (vip_multiple_holders), its only holder has not been heard from for more than two minutes (vip_holder_unheard), it moved in the last hour (vip_moved), another router uses its router ID (vip_foreign_router), a node's clock is out of step (vip_clock_skew, one item per node) and a manager stopped allowing privileged services (vip_privileged_lost); each carries a vip object with its facts. Only environments the caller holds environments.read for are considered, so the list never reveals what the caller cannot open, and the counts are over that set. A revoked environment says nothing here. Findings of the vulnerability scan are told to callers who hold images.read on an environment whose scan setting is on: new findings that crossed the notify threshold in the last 7 days (vuln_findings_new, one item per repository that is not muted, collapsed into one item above five repositories; with count and a vuln object) and the findings of an environment's first scan for 7 days after it (vuln_findings_baseline). An ignore's reason is never part of an item. Errors come first, then the newest. Names are at most 64 characters.",
         "operationId": "listEnvironmentWarnings",
         "responses": {
           "200": {
@@ -52057,7 +53274,7 @@
     },
     "/api/settings/vulns/scan": {
       "get": {
-        "description": "The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once) and the version a save must send back. Needs settings.read, which is the instance admin's.",
+        "description": "The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once), the notify and block thresholds (notifyMin and blockMin, CVSS scores) and the version a save must send back. Needs settings.read, which is the instance admin's.",
         "operationId": "getVulnScanDefaults",
         "responses": {
           "200": {
@@ -52094,7 +53311,7 @@
         ]
       },
       "put": {
-        "description": "Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field.",
+        "description": "Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. notifyMin and blockMin are CVSS scores from 0.1 to 10.0 with one decimal (422 policy_out_of_range); a finding counts at its score and above, and the two do not depend on each other. Both are required since this release, like every other field of this full replace: a client built before them that leaves them out gets 422, which is a breaking change of the 0.x API, because a default threshold silently reset by an old client would be worse. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed with the old and new score; a save that changes both writes both.",
         "operationId": "setVulnScanDefaults",
         "requestBody": {
           "content": {
@@ -54220,6 +55437,188 @@
         "summary": "Get the running TierPlan version and source link",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/vulns/ignores": {
+      "get": {
+        "description": "The ignores that apply to every environment, active and expired, in the order of vulnerability ID, package, repository, creation time and ID. Needs vulns.ignore_all, which is the instance admin's. A person without it reads these ignores, together with an environment's own, through the list of an environment they can read.",
+        "operationId": "listAllVulnIgnores",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the ignores of every environment",
+        "tags": [
+          "settings"
+        ]
+      },
+      "post": {
+        "description": "As creating an ignore in an environment, for every environment at once (scope all, envId null). 409 ignore_exists, 422 invalid_ignore, 422 invalid_ignore_expiry. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_created with scope all.",
+        "operationId": "createAllVulnIgnore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnIgnoreCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Ignore a vulnerability in every environment",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/vulns/ignores/{id}": {
+      "delete": {
+        "description": "Removes an ignore of every environment. An environment's own ignore is 404 ignore_not_found here. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_removed.",
+        "operationId": "deleteAllVulnIgnore",
+        "parameters": [
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove an ignore of every environment",
+        "tags": [
+          "settings"
+        ]
+      },
+      "patch": {
+        "description": "Replaces the category, the reason and the expiry of an ignore of every environment; its scope never changes. An environment's own ignore is 404 ignore_not_found here. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_changed.",
+        "operationId": "changeAllVulnIgnore",
+        "parameters": [
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnIgnoreChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change an ignore of every environment",
+        "tags": [
+          "settings"
         ]
       }
     },
