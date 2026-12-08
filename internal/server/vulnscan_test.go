@@ -633,12 +633,14 @@ func ledgerKey(n int) vulnscan.Key {
 	return vulnscan.Key{Digest: "sha256:" + strings.Repeat("0", 63) + strconv.Itoa(n), Platform: "linux/amd64"}
 }
 
-// scanHolder is a connected holder of the image k on a classic store, listed under the names.
+// scanHolder is a connected holder of the image k on a classic store, listed under the names and used by a running
+// container, so its findings count toward the bell (D-24).
 func scanHolder(envID string, k vulnscan.Key, names ...string) vulnscan.Holder {
 	agent := "agent-" + k.Digest[len(k.Digest)-4:]
 	return vulnscan.Holder{
 		EnvID: envID, AgentID: agent, NodeID: agent, Role: "worker", Connected: true, StoreKind: dockerx.StoreKindClassic,
 		InspectID: k.Digest, Platform: k.Platform, Hint: vulnscan.HintOf(k.Platform, []string{"layer-" + k.Digest}), Names: names,
+		Used: true,
 	}
 }
 

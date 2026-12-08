@@ -98,11 +98,16 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 		repos := identityRepos(img)
 		for _, k := range repos {
 			ev.Held[k] = true
-			if !img.Usable {
+			// An unused image counts toward nothing, so its findings are known not to count whether or not it has a
+			// result: only a used image with no usable result leaves its repositories unevidenced.
+			if img.Used && !img.Usable {
 				unevidenced[k] = true
 			}
 		}
-		if !img.Usable {
+		// Only an image a container uses counts (D-24). The periodic pass scans used images only (32 D-18), so the
+		// baseline covers only those; an image that just sits on a node would otherwise raise its old findings as new
+		// the first time an on-demand scan reaches it. It raises when a container starts using it.
+		if !img.Used || !img.Usable {
 			continue
 		}
 		eval, fs, err := r.Viewer.Evaluate(ctx, img, rules)

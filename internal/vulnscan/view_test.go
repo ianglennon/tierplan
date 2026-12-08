@@ -64,6 +64,7 @@ func (r *rig) addNamed(env, agent string, k Key, names ...string) Holder {
 	r.t.Helper()
 	h := classicHolder(env, agent, k)
 	h.Names = names
+	h.Used = true // a running container uses it, so its findings count toward the bell (D-24)
 	r.holders.set(env, append(r.holdersOf(env), h)...)
 	r.addAgent(agent, 1)
 	return h

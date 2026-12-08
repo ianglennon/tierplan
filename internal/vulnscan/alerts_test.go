@@ -349,6 +349,70 @@ func TestAlertFixedThenBackRaisesAgain(t *testing.T) {
 	}
 }
 
+// setUsed marks every holder of env used or not, as containers starting on or leaving its images do.
+func (f *reconFix) setUsed(env string, used bool) {
+	f.t.Helper()
+	hs := f.holdersOf(env)
+	for i := range hs {
+		hs[i].Used = used
+	}
+	f.holders.set(env, hs...)
+}
+
+// An image no container uses counts toward nothing (D-24): its findings raise when a container starts using it, and an
+// identity it alone still carries goes inactive when its last container goes.
+func TestAlertUnusedImageCountsOnlyWhenUsed(t *testing.T) {
+	f := newReconFix(t, "e1")
+	f.closeBaseline("e1")
+	f.holdScanned("e1", storeKey(1), []string{"nginx:1.27"}, findCrit98)
+	f.setUsed("e1", false)
+
+	f.reconcile("e1", false)
+	if rows := f.ledger("e1"); len(rows) != 0 {
+		t.Fatalf("an unused image left the ledger %+v, want it empty", rows)
+	}
+	if nw := f.bell("e1").New; len(nw) != 0 {
+		t.Fatalf("bell New = %+v for an unused image, want nothing", nw)
+	}
+
+	f.setUsed("e1", true)
+	f.clk.Advance(time.Hour)
+	used := f.clk.Now()
+	f.reconcile("e1", false)
+	if row := f.onlyRow("e1"); !row.Active || row.Baseline || !row.LastCrossedAt.Equal(used) {
+		t.Fatalf("once used the row = %+v, want it active and crossed at %v", row, used)
+	}
+
+	f.setUsed("e1", false)
+	f.clk.Advance(time.Hour)
+	f.reconcile("e1", false)
+	if row := f.onlyRow("e1"); row.Active {
+		t.Fatalf("with its last container gone the row = %+v, want it inactive", row)
+	}
+}
+
+// An unused image with no result left behind by a roll-out is evidence enough: it counts toward nothing, so it does not
+// keep the identities of its repository active.
+func TestAlertUnusedUnscannedImageDoesNotHoldIdentities(t *testing.T) {
+	f := newReconFix(t, "e1")
+	f.closeBaseline("e1")
+	f.holdScanned("e1", storeKey(1), []string{"nginx:1.27"}, findCrit98)
+	f.reconcile("e1", false)
+	if row := f.onlyRow("e1"); !row.Active {
+		t.Fatalf("row = %+v, want it active", row)
+	}
+
+	f.holders.set("e1")
+	h := f.addNamed("e1", "agent-new", storeKey(2), "nginx:1.28")
+	h.Used = false
+	f.holders.set("e1", h)
+	f.clk.Advance(time.Hour)
+	f.reconcile("e1", false)
+	if row := f.onlyRow("e1"); row.Active {
+		t.Fatalf("with only an unused, unscanned nginx left the row = %+v, want it inactive", row)
+	}
+}
+
 func TestAlertIgnoreAndThresholdFollow(t *testing.T) {
 	f := newReconFix(t, "e1")
 	f.closeBaseline("e1")
