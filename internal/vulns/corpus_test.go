@@ -63,7 +63,7 @@ func loadCorpus(t *testing.T) ([]scanwire.Finding, []expectedScore) {
 	var findings []scanwire.Finding
 	var want []expectedScore
 	for path, into := range map[string]any{"testdata/sc1-findings.json": &findings, "testdata/sc1-expected.json": &want} {
-		raw, err := os.ReadFile(path)
+		raw, err := os.ReadFile(path) //nolint:gosec // G304: a fixed testdata path of this package
 		if err != nil {
 			t.Fatal(err)
 		}
