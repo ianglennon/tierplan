@@ -9,12 +9,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/tunnel"
@@ -297,4 +300,240 @@ func TestScanRestoreKeepsFindingsPolicy(t *testing.T) {
 	if n := countRows(t, restored, `SELECT count(*) FROM vuln_alert_mutes WHERE env_id = 'env-a' AND repository = 'docker.io/library/nginx' AND muted_by = 'u1' AND muted_at = 40`); n != 1 {
 		t.Errorf("the mute came back %d times, want once", n)
 	}
+}
+
+// alertRestoreT0 is the time of the reconcilers' clocks in the restore tests: both servers read the same one, so a
+// crossing's time is the same instant before the backup and after the restore.
+var alertRestoreT0 = time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)
+
+// alertRestoreFirst is the install of the restore tests: one scanning environment whose baseline closed long ago, and the
+// findings reconciler on a clock the test owns. The reconciler is not started: a test calls ReconcileEnv itself.
+func alertRestoreFirst(t *testing.T) (*idRig, tunneltest.Environment) {
+	t.Helper()
+	rig := newIDRig(t)
+	env := rig.srv.NewEnvironment(t, "Production")
+	rig.setEnvScan(t, env.ID, true)
+	rig.vs.reconciler.Clock = newStepClock(alertRestoreT0)
+	ctx := testsupport.Context(t)
+	if _, err := rig.vs.alerts.EnsureMarker(ctx, env.ID, alertRestoreT0.Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.vs.alerts.CloseBaseline(ctx, env.ID, alertRestoreT0.Add(-47*time.Hour), envs.VulnBaselineCounts{}); err != nil {
+		t.Fatal(err)
+	}
+	return rig, env
+}
+
+// alertRestoreHold says that the node holds the content c under the image name, as rig.hold does for one fixed name.
+func alertRestoreHold(rig *idRig, n *fakeNode, c *worldContent, name string) {
+	n.hold(c.digest, c)
+	h := vulnscan.Holder{
+		EnvID: n.envID, AgentID: n.agentID, NodeID: n.name, Role: "worker", Connected: true, StoreKind: dockerx.StoreKindClassic,
+		InspectID: c.digest, Platform: c.platform, Hint: vulnscan.HintOf(c.platform, idLayers), Used: true, Names: []string{name},
+	}
+	rig.mu.Lock()
+	rig.byEnv[n.envID] = append(rig.byEnv[n.envID], h)
+	hs := slices.Clone(rig.byEnv[n.envID])
+	rig.mu.Unlock()
+	rig.holders.set(n.envID, hs...)
+}
+
+// alertRestoreSecond is the restored install: the backup of first restored into a new data directory, the scan service
+// over it, and the node holding the same contents again with no result yet. It reads the same clock as the first.
+func alertRestoreSecond(t *testing.T, first *idRig, env tunneltest.Environment, node *fakeNode, hold func(second *idRig, n *fakeNode)) *idRig {
+	t.Helper()
+	// The rig's mirror credential is sealed with a key of its own, not the one the backup is made under.
+	if _, err := first.st.Write.Exec(`DELETE FROM registry_credentials`); err != nil {
+		t.Fatal(err)
+	}
+	restored := restoreCopy(t, first.st, first.srv.Vault)
+	second := newRestoredRig(t, restored)
+	second.vs.reconciler.Clock = newStepClock(alertRestoreT0)
+	id := node.conn.Identity
+	n := second.connect(t, env.ID, "node-1", tunneltest.Agent{Identity: &id})
+	hold(second, n)
+	second.startService(t)
+	second.startPeriodic(t)
+	return second
+}
+
+// alertRestoreLedger is the ledger of the environment, ordered, through the reconciler's own store.
+func alertRestoreLedger(t *testing.T, rig *idRig, envID string) []vulnscan.LedgerRow {
+	t.Helper()
+	rows, err := rig.vs.alerts.Ledger(testsupport.Context(t), envID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(rows, func(a, b vulnscan.LedgerRow) int {
+		return strings.Compare(a.Repository+"\x00"+a.VulnID+"\x00"+a.Pkg, b.Repository+"\x00"+b.VulnID+"\x00"+b.Pkg)
+	})
+	return rows
+}
+
+// alertRestoreBell is what the bell reads for the environment on the install's clock, over its 7 days.
+func alertRestoreBell(t *testing.T, rig *idRig, envID string) envs.VulnFindingFacts {
+	t.Helper()
+	facts, err := rig.vs.findingsBellDeps().Facts(testsupport.Context(t), alertRestoreT0.Add(-7*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return facts[envID]
+}
+
+// alertRestoreSame fails unless the ledger is exactly want: the same identities, active, with the same times, the same
+// score and the same fix flag, and none of them from a baseline.
+func alertRestoreSame(t *testing.T, when string, got, want []vulnscan.LedgerRow) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("the ledger holds %d identities %s (%+v), want the %d it held before the backup (%+v)", len(got), when, got, len(want), want)
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.Identity != w.Identity || !g.Active || g.Baseline != w.Baseline || !g.FirstCrossedAt.Equal(w.FirstCrossedAt) ||
+			!g.LastCrossedAt.Equal(w.LastCrossedAt) || g.Tenths != w.Tenths || g.Fixable != w.Fixable {
+			t.Errorf("the identity %+v reads %+v %s, want it active and as it was before the backup, %+v", w.Identity, g, when, w)
+		}
+	}
+}
+
+// D-16c and SC3: a restore keeps the ledger and the baseline, the results come back by scanning, and none of that raises
+// anything: every identity that was active stays active with the time it crossed at, and the bell reads the same.
+func TestScanRestoreRaisesNothing(t *testing.T) {
+	t.Run("rescan raises nothing", func(t *testing.T) {
+		first, env := alertRestoreFirst(t)
+		ctx := testsupport.Steps(t)
+		c := first.world.content(300, idPlatform, idFinding("CVE-2026-0300", "HIGH"))
+		node := first.dial(t, env, "node-1", nil)
+		alertRestoreHold(first, node, c, "registry.example/app:1")
+		first.startService(t)
+		first.startPeriodic(t)
+		first.pass(t, 1)
+		if err := first.vs.reconciler.ReconcileEnv(ctx(), env.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		before := alertRestoreLedger(t, first, env.ID)
+		if len(before) != 1 || !before[0].Active || before[0].Baseline || !before[0].LastCrossedAt.Equal(alertRestoreT0) {
+			t.Fatalf("the ledger before the backup is %+v, want one active identity that crossed at %v", before, alertRestoreT0)
+		}
+		marker, ok, err := first.vs.alerts.Marker(ctx(), env.ID)
+		if err != nil || !ok || marker.BaselinedAt.IsZero() {
+			t.Fatalf("the marker before the backup is %+v (%v, %v), want a baseline that closed", marker, ok, err)
+		}
+		bellBefore := alertRestoreBell(t, first, env.ID)
+		if len(bellBefore.New) != 1 {
+			t.Fatalf("the bell before the backup reads %+v, want the one crossing", bellBefore)
+		}
+
+		second := alertRestoreSecond(t, first, env, node, func(s *idRig, n *fakeNode) {
+			again := s.world.content(300, idPlatform, idFinding("CVE-2026-0300", "HIGH"))
+			alertRestoreHold(s, n, again, "registry.example/app:1")
+		})
+		for _, table := range scanResultTables {
+			if n := countRows(t, second.st, `SELECT count(*) FROM `+table); n != 0 {
+				t.Fatalf("%s holds %d rows after the restore, want none: the rescans have not run", table, n)
+			}
+		}
+
+		// Before the rescans: the image is held and has no result, so nothing is known about it, and what was told stays.
+		if err := second.vs.reconciler.ReconcileEnv(ctx(), env.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		alertRestoreSame(t, "after the restore, before any rescan", alertRestoreLedger(t, second, env.ID), before)
+
+		// After the rescans.
+		second.pass(t, 1)
+		if s := second.only(t, env.ID); s.State != "scanned" {
+			t.Fatalf("the image reads %+v after the rescan, want scanned", s)
+		}
+		if err := second.vs.reconciler.ReconcileEnv(ctx(), env.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		alertRestoreSame(t, "after the rescan", alertRestoreLedger(t, second, env.ID), before)
+		after, ok, err := second.vs.alerts.Marker(ctx(), env.ID)
+		if err != nil || !ok || !after.BaselinedAt.Equal(marker.BaselinedAt) {
+			t.Errorf("the marker after the restore is %+v (%v, %v), want the baseline closed at %v, not a new one", after, ok, err, marker.BaselinedAt)
+		}
+		if got := alertRestoreBell(t, second, env.ID); !slices.Equal(got.New, bellBefore.New) || !got.BaselinedAt.Equal(bellBefore.BaselinedAt) {
+			t.Errorf("the bell after the restore reads %+v, want what it read before the backup, %+v", got, bellBefore)
+		}
+	})
+
+	// D-14 and D-16b: the ignores and mutes of a backup keep applying to the rebuilt results.
+	t.Run("ignores and mutes", func(t *testing.T) {
+		first, env := alertRestoreFirst(t)
+		ctx := testsupport.Steps(t)
+		const mutedRepo = "registry.example/muted"
+		node := first.dial(t, env, "node-1", nil)
+		contents := func(s *idRig) []*worldContent {
+			return []*worldContent{
+				s.world.content(301, idPlatform, idFinding("CVE-2026-0301", "HIGH")),
+				s.world.content(302, idPlatform, idFinding("CVE-2026-0302", "HIGH")),
+				s.world.content(303, idPlatform, idFinding("CVE-2026-0303", "HIGH")),
+			}
+		}
+		names := []string{"registry.example/app:1", "registry.example/ignored:1", "registry.example/muted:1"}
+		hold := func(s *idRig, n *fakeNode) {
+			for i, c := range contents(s) {
+				alertRestoreHold(s, n, c, names[i])
+			}
+		}
+		hold(first, node)
+
+		// The policy of the install: an ignore of the second finding in this environment and a mute of the third repository.
+		tx, err := first.st.Write.BeginTx(ctx(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := first.st.Q.WithTx(tx)
+		if _, err := first.vs.ignores.Create(ctx(), q, vulnscan.IgnoreInput{
+			VulnID: "CVE-2026-0302", EnvID: env.ID, Category: "accepted_risk", Reason: "not reachable",
+		}, "tester", alertRestoreT0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := first.vs.alerts.Mute(ctx(), q, env.ID, mutedRepo, "tester", alertRestoreT0); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+
+		first.startService(t)
+		first.startPeriodic(t)
+		first.pass(t, 1)
+		if err := first.vs.reconciler.ReconcileEnv(ctx(), env.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		before := alertRestoreLedger(t, first, env.ID)
+		var ids []string
+		for _, r := range before {
+			ids = append(ids, r.VulnID)
+		}
+		if want := []string{"CVE-2026-0301", "CVE-2026-0303"}; !slices.Equal(ids, want) {
+			t.Fatalf("the ledger before the backup holds %v, want %v: the ignored finding writes no identity", ids, want)
+		}
+		if m := alertRestoreBell(t, first, env.ID).Muted; !m[mutedRepo] {
+			t.Fatalf("the bell before the backup mutes %v, want %q", m, mutedRepo)
+		}
+
+		second := alertRestoreSecond(t, first, env, node, hold)
+		second.pass(t, 1)
+		if err := second.vs.reconciler.ReconcileEnv(ctx(), env.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		alertRestoreSame(t, "after the restore and the rescan", alertRestoreLedger(t, second, env.ID), before)
+		for _, r := range alertRestoreLedger(t, second, env.ID) {
+			if r.VulnID == "CVE-2026-0302" {
+				t.Errorf("the ignored finding has an identity after the restore: %+v", r)
+			}
+		}
+		bell := alertRestoreBell(t, second, env.ID)
+		if !bell.Muted[mutedRepo] {
+			t.Errorf("the bell after the restore mutes %v, want %q", bell.Muted, mutedRepo)
+		}
+		for _, n := range bell.New {
+			if n.VulnID == "CVE-2026-0302" {
+				t.Errorf("the bell after the restore tells of the ignored finding: %+v", n)
+			}
+		}
+	})
 }
