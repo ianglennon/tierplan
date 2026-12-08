@@ -72,17 +72,19 @@ func (f *authFixture) scanAudits(t *testing.T, action string) []scanAudit {
 
 // scanDefaultsResp is the answer of GET and PUT /api/settings/vulns/scan.
 type scanDefaultsResp struct {
-	Enabled            bool   `json:"enabled"`
-	Schedule           string `json:"schedule"`
-	SchedulePreset     string `json:"schedulePreset"`
-	MemoryBytes        int64  `json:"memoryBytes"`
-	NanoCPUs           int64  `json:"nanoCpus"`
-	MaxImageBytes      int64  `json:"maxImageBytes"`
-	BudgetSeconds      int64  `json:"budgetSeconds"`
-	EnvCap             int    `json:"envCap"`
-	GlobalCap          int    `json:"globalCap"`
-	RematchConcurrency int    `json:"rematchConcurrency"`
-	Version            int64  `json:"version"`
+	Enabled            bool    `json:"enabled"`
+	Schedule           string  `json:"schedule"`
+	SchedulePreset     string  `json:"schedulePreset"`
+	MemoryBytes        int64   `json:"memoryBytes"`
+	NanoCPUs           int64   `json:"nanoCpus"`
+	MaxImageBytes      int64   `json:"maxImageBytes"`
+	BudgetSeconds      int64   `json:"budgetSeconds"`
+	EnvCap             int     `json:"envCap"`
+	GlobalCap          int     `json:"globalCap"`
+	RematchConcurrency int     `json:"rematchConcurrency"`
+	NotifyMin          float64 `json:"notifyMin"`
+	BlockMin           float64 `json:"blockMin"`
+	Version            int64   `json:"version"`
 }
 
 // scanDefaultsBody is the seeded defaults with the fields of over replaced, as a save body at version.
@@ -90,6 +92,7 @@ func scanDefaultsBody(version int64, over map[string]any) string {
 	body := map[string]any{
 		"enabled": false, "schedule": "30 3 * * *", "schedulePreset": "daily", "memoryBytes": 0, "nanoCpus": 0,
 		"maxImageBytes": 0, "budgetSeconds": 0, "envCap": 2, "globalCap": 4, "rematchConcurrency": 2, "version": version,
+		"notifyMin": 7.0, "blockMin": 9.0,
 	}
 	for k, v := range over {
 		body[k] = v
@@ -127,7 +130,7 @@ func TestVulnScanDefaults(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		want := scanDefaultsResp{Schedule: "30 3 * * *", SchedulePreset: "daily", EnvCap: 2, GlobalCap: 4, RematchConcurrency: 2, Version: 1}
+		want := scanDefaultsResp{Schedule: "30 3 * * *", SchedulePreset: "daily", EnvCap: 2, GlobalCap: 4, RematchConcurrency: 2, NotifyMin: 7, BlockMin: 9, Version: 1}
 		if got != want {
 			t.Fatalf("defaults = %+v, want %+v", got, want)
 		}
@@ -689,4 +692,178 @@ func TestVulnScanEnvPolicyStaleSaveNamesTheAuthorOnlyToAnEditor(t *testing.T) {
 			t.Errorf("a %s's stale save = %d changedBy %q detail %q, want 409 that names no one", who, code, by, detail)
 		}
 	}
+}
+
+// storedDefaultThresholds is the default thresholds in tenths as the database holds them.
+func (v *vulnScanFix) storedDefaultThresholds(t *testing.T) (notify, block int) {
+	t.Helper()
+	if err := v.st.Read.QueryRow(`SELECT notify_min, block_min FROM vuln_scan_defaults`).Scan(&notify, &block); err != nil {
+		t.Fatal(err)
+	}
+	return notify, block
+}
+
+func TestVulnScanDefaultsThresholds(t *testing.T) {
+	t.Parallel()
+	t.Run("the seeded thresholds are High and Critical", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, _ := v.signIn(t, "admin", false)
+		if got := v.getDefaults(t, cookie); got.NotifyMin != 7 || got.BlockMin != 9 {
+			t.Fatalf("thresholds = %v and %v, want 7 and 9", got.NotifyMin, got.BlockMin)
+		}
+	})
+
+	t.Run("a save stores tenths and answers the score", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"notifyMin": 4}))
+		if code != http.StatusOK || got.NotifyMin != 4 || got.BlockMin != 9 || got.Version != 2 {
+			t.Fatalf("put = %d %+v, want 200 with notifyMin 4 at version 2", code, got)
+		}
+		if n, b := v.storedDefaultThresholds(t); n != 40 || b != 90 {
+			t.Errorf("stored = %d and %d tenths, want 40 and 90", n, b)
+		}
+	})
+
+	t.Run("0.1 and 10 are accepted", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"notifyMin": 0.1, "blockMin": 10}))
+		if code != http.StatusOK || got.NotifyMin != 0.1 || got.BlockMin != 10 {
+			t.Fatalf("put = %d %+v, want 200 with 0.1 and 10", code, got)
+		}
+		if n, b := v.storedDefaultThresholds(t); n != 1 || b != 100 {
+			t.Errorf("stored = %d and %d tenths, want 1 and 100", n, b)
+		}
+	})
+
+	t.Run("a score within 1e-6 of a tenth is that tenth", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"notifyMin": 7.000000001, "blockMin": 8.9999999}))
+		if code != http.StatusOK || got.NotifyMin != 7 || got.BlockMin != 9 {
+			t.Fatalf("put = %d %+v, want 200 with 7 and 9", code, got)
+		}
+		if n, b := v.storedDefaultThresholds(t); n != 70 || b != 90 {
+			t.Errorf("stored = %d and %d tenths, want 70 and 90", n, b)
+		}
+	})
+
+	t.Run("a score out of range or off the tenths is 422 and stores nothing", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		for name, over := range map[string]map[string]any{
+			"notifyMin 0":     {"notifyMin": 0},
+			"notifyMin 10.1":  {"notifyMin": 10.1},
+			"blockMin -1":     {"blockMin": -1},
+			"blockMin 0":      {"blockMin": 0},
+			"blockMin 10.1":   {"blockMin": 10.1},
+			"notifyMin 7.05":  {"notifyMin": 7.05},
+			"blockMin 8.95":   {"blockMin": 8.95},
+			"notifyMin 0.049": {"notifyMin": 0.049},
+		} {
+			if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, over)); code != http.StatusUnprocessableEntity {
+				t.Errorf("%s: %d, want 422", name, code)
+			}
+		}
+		rec := v.call(t, authReq{method: http.MethodPut, path: "/api/settings/vulns/scan", cookie: cookie, csrf: csrf, body: scanDefaultsBody(1, map[string]any{"notifyMin": 7.05})})
+		if !strings.Contains(rec.Body.String(), "policy_out_of_range") {
+			t.Errorf("7.05 answered %s, want the policy_out_of_range problem", rec.Body)
+		}
+		if got := v.getDefaults(t, cookie); got.Version != 1 || v.changed != 0 {
+			t.Errorf("defaults = %+v, Changed calls = %d, want the seed untouched", got, v.changed)
+		}
+	})
+
+	t.Run("leaving a threshold out is 422 and stores nothing", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		for _, key := range []string{"notifyMin", "blockMin"} {
+			var body map[string]any
+			if err := json.Unmarshal([]byte(scanDefaultsBody(1, map[string]any{"enabled": true})), &body); err != nil {
+				t.Fatal(err)
+			}
+			delete(body, key)
+			b, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code, _ := v.putDefaults(t, cookie, csrf, string(b)); code != http.StatusUnprocessableEntity {
+				t.Errorf("a body without %s = %d, want 422", key, code)
+			}
+		}
+		if got := v.getDefaults(t, cookie); got.Version != 1 || got.Enabled || v.changed != 0 {
+			t.Errorf("defaults = %+v, Changed calls = %d, want the seed untouched", got, v.changed)
+		}
+	})
+}
+
+func TestVulnScanDefaultsThresholdsAudit(t *testing.T) {
+	t.Parallel()
+	t.Run("a change of notifyMin alone writes only the thresholds row", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"notifyMin": 4})); code != http.StatusOK {
+			t.Fatalf("put = %d", code)
+		}
+		rows := v.scanAudits(t, "vuln.thresholds_changed")
+		if len(rows) != 1 {
+			t.Fatalf("thresholds rows = %+v, want one", rows)
+		}
+		r := rows[0]
+		if r.TargetType != "vulnscan" || r.TargetID != "vulnscan" || r.EnvID != "" || r.Result != "success" {
+			t.Errorf("row = %+v, want an instance level success row", r)
+		}
+		if len(r.Details) != 2 || r.Details["notify_min_from"] != "7.0" || r.Details["notify_min_to"] != "4.0" {
+			t.Errorf("details = %v, want exactly notify_min_from 7.0 and notify_min_to 4.0", r.Details)
+		}
+		if n := len(v.scanAudits(t, "vuln.scan_defaults_changed")); n != 0 {
+			t.Errorf("scan_defaults_changed rows = %d, want none for a threshold only save", n)
+		}
+	})
+
+	t.Run("a change of the schedule and blockMin writes both rows", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{
+			"schedule": "0 * * * *", "schedulePreset": "hourly", "blockMin": 9.5,
+		}))
+		if code != http.StatusOK {
+			t.Fatalf("put = %d", code)
+		}
+		scan := v.scanAudits(t, "vuln.scan_defaults_changed")
+		thr := v.scanAudits(t, "vuln.thresholds_changed")
+		if len(scan) != 1 || len(thr) != 1 {
+			t.Fatalf("scan rows = %+v, threshold rows = %+v, want one of each", scan, thr)
+		}
+		if scan[0].Details["schedule_to"] != "0 * * * *" {
+			t.Errorf("scan details = %v, want the schedule change", scan[0].Details)
+		}
+		if _, ok := scan[0].Details["block_min_to"]; ok {
+			t.Errorf("scan details = %v, want no threshold keys", scan[0].Details)
+		}
+		if len(thr[0].Details) != 2 || thr[0].Details["block_min_from"] != "9.0" || thr[0].Details["block_min_to"] != "9.5" {
+			t.Errorf("threshold details = %v, want exactly block_min_from 9.0 and block_min_to 9.5", thr[0].Details)
+		}
+	})
+
+	t.Run("a save that changes no threshold writes no thresholds row", func(t *testing.T) {
+		t.Parallel()
+		v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+		cookie, csrf := v.signIn(t, "admin", false)
+		if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"enabled": true})); code != http.StatusOK {
+			t.Fatalf("put = %d", code)
+		}
+		if n := len(v.scanAudits(t, "vuln.thresholds_changed")); n != 0 {
+			t.Errorf("thresholds rows = %d, want none", n)
+		}
+	})
 }

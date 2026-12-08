@@ -6023,12 +6023,12 @@ export interface paths {
         };
         /**
          * Read the instance-wide scan defaults
-         * @description The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once) and the version a save must send back. Needs settings.read, which is the instance admin's.
+         * @description The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once), the notify and block thresholds (notifyMin and blockMin, CVSS scores) and the version a save must send back. Needs settings.read, which is the instance admin's.
          */
         get: operations["getVulnScanDefaults"];
         /**
          * Change the instance-wide scan defaults
-         * @description Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field.
+         * @description Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. notifyMin and blockMin are CVSS scores from 0.1 to 10.0 with one decimal (422 policy_out_of_range); a finding counts at its score and above, and the two do not depend on each other. Both are required since this release, like every other field of this full replace: a client built before them that leaves them out gets 422, which is a breaking change of the 0.x API, because a default threshold silently reset by an old client would be worse. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed with the old and new score; a save that changes both writes both.
          */
         put: operations["setVulnScanDefaults"];
         post?: never;
@@ -19110,6 +19110,11 @@ export interface components {
         };
         VulnScanDefaultsBody: {
             /**
+             * Format: double
+             * @description The CVSS score from which a finding blocks a deploy, 0.1 to 10.0 with one decimal. A finding counts at this score and above. It does not depend on notifyMin
+             */
+            blockMin: number;
+            /**
              * Format: int64
              * @description How many seconds one scan may take, 0 to 86400 (24 hours). It only lowers the agent's own ceiling; 0 means no lowering
              */
@@ -19141,6 +19146,11 @@ export interface components {
              * @description The most CPU a scan may use, in billionths of a CPU. It only lowers the agent's own ceiling; 0 means no lowering
              */
             nanoCpus: number;
+            /**
+             * Format: double
+             * @description The CVSS score from which a finding raises the bell, 0.1 to 10.0 with one decimal. A finding counts at this score and above. An environment follows it until it sets its own
+             */
+            notifyMin: number;
             /**
              * Format: int64
              * @description How many re-matches against a newer vulnerability DB run at once, 1 to 8
