@@ -2781,11 +2781,11 @@ describe("HealthBell vulnerability findings items", () => {
     expect(bellText()).not.toContain("do-not-show");
   });
 
-  it("vuln_findings_new: a collapsed item names the image count", async () => {
+  it("vuln_findings_new: a collapsed item names the repository count", async () => {
     envItems = [findingsNew({}, { repository: undefined, repositoryCount: 6 })];
     renderWarnings();
     await openBell("Warnings, 1 item");
-    expect(await screen.findByText("New vulnerabilities in 6 images")).toBeTruthy();
+    expect(await screen.findByText("New vulnerabilities in 6 repositories")).toBeTruthy();
   });
 
   it("vuln_findings_new: an empty repository reads an image with no name", async () => {

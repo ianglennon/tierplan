@@ -331,7 +331,7 @@
     "vulnfindings": {
       "new": {
         "title": "New vulnerabilities in {{repository}}",
-        "titleCollapsed": "New vulnerabilities in {{count}} images",
+        "titleCollapsed": "New vulnerabilities in {{count}} repositories",
         "noName": "an image with no name",
         "body_one": "{{count}} new finding at or above the notify level in {{env}}, worst {{score}}.",
         "body_other": "{{count}} new findings at or above the notify level in {{env}}, worst {{score}}.",
