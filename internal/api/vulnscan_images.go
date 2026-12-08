@@ -134,7 +134,7 @@ type VulnFindingBody struct {
 	Severity   string                  `json:"severity" doc:"The severity, as the scanner gave it"`
 	CVSS       map[string]VulnCVSSBody `json:"cvss,omitempty" doc:"The scores by source (nvd, redhat, ghsa, and so on). Absent for a finding with no scores, which is not a zero score"`
 	DataSource string                  `json:"dataSource" doc:"The advisory database the finding came from. Empty when the scanner gave none"`
-	Effective  VulnEffectiveBody       `json:"effective" doc:"The score the policy judges the finding by: the first source in the order nvd, ghsa, redhat, then any other by name, the highest CVSS version it gives (4.0, 3.x, 2.0), or the floor of the severity word when no source gave a score"`
+	Effective  VulnEffectiveBody       `json:"effective" doc:"The score the policy judges the finding by, the first of these that exists: NVD v3.x, NVD v4.0, the finding's own data source (dataSource) v3.x then v4.0, any other source's v3.x, any other source's v4.0 (those two with ghsa first, then by name), v2.0 (NVD first, then the others), the floor of the severity word marked as estimated, otherwise unscored"`
 	Band       string                  `json:"band" enum:"critical,high,medium,low," doc:"The band of the effective score: critical 9.0 and above, high 7.0, medium 4.0, low 0.1. Empty when the finding is unscored"`
 	Fixable    bool                    `json:"fixable" doc:"Whether the finding has a fixed version"`
 	Notify     bool                    `json:"notify" doc:"Whether the finding counts for the bell and the badges: not ignored and at or above the environment's notify threshold. Never true for an unscored finding"`

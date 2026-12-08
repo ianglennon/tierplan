@@ -19231,7 +19231,7 @@ export interface components {
             };
             /** @description The advisory database the finding came from. Empty when the scanner gave none */
             dataSource: string;
-            /** @description The score the policy judges the finding by: the first source in the order nvd, ghsa, redhat, then any other by name, the highest CVSS version it gives (4.0, 3.x, 2.0), or the floor of the severity word when no source gave a score */
+            /** @description The score the policy judges the finding by, the first of these that exists: NVD v3.x, NVD v4.0, the finding's own data source (dataSource) v3.x then v4.0, any other source's v3.x, any other source's v4.0 (those two with ghsa first, then by name), v2.0 (NVD first, then the others), the floor of the severity word marked as estimated, otherwise unscored */
             effective: components["schemas"]["VulnEffectiveBody"];
             /** @description Whether the finding has a fixed version */
             fixable: boolean;
