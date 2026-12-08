@@ -255,20 +255,25 @@ func allInstallText(in agents.Install) map[string]string {
 
 func TestInstallCommandAgentImageTagFollowsTheServer(t *testing.T) {
 	for server, want := range map[string]string{
-		"v0.2.0":             "ghcr.io/ianglennon/tierplan-agent:0.2.0",
-		"0.2.0":              "ghcr.io/ianglennon/tierplan-agent:0.2.0",
-		"v0.2.0-rc.1":        "ghcr.io/ianglennon/tierplan-agent:0.2.0-rc.1",
-		"v1.10.3":            "ghcr.io/ianglennon/tierplan-agent:1.10.3",
-		"v0.2.0+build.5":     "ghcr.io/ianglennon/tierplan-agent:0.2.0",
-		"dev (abc123)":       "ghcr.io/ianglennon/tierplan-agent:edge",
-		"edge":               "ghcr.io/ianglennon/tierplan-agent:edge",
-		"":                   "ghcr.io/ianglennon/tierplan-agent:edge",
-		"v0.2":               "ghcr.io/ianglennon/tierplan-agent:edge",
-		"v0.2.0; rm -rf /":   "ghcr.io/ianglennon/tierplan-agent:edge",
-		"v0.2.0-rc.1 --x":    "ghcr.io/ianglennon/tierplan-agent:edge",
-		"vv0.2.0":            "ghcr.io/ianglennon/tierplan-agent:edge",
-		"v0.2.0-$(id)":       "ghcr.io/ianglennon/tierplan-agent:edge",
-		"v0.2.0-rc.1\nextra": "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.2.0":         "ghcr.io/ianglennon/tierplan-agent:0.2.0",
+		"0.2.0":          "ghcr.io/ianglennon/tierplan-agent:0.2.0",
+		"v0.2.0-rc.1":    "ghcr.io/ianglennon/tierplan-agent:0.2.0-rc.1",
+		"v1.10.3":        "ghcr.io/ianglennon/tierplan-agent:1.10.3",
+		"v0.2.0+build.5": "ghcr.io/ianglennon/tierplan-agent:0.2.0",
+		// A goreleaser snapshot (the :edge images from main CI) has no tag of its own.
+		"v0.2.2-snapshot-e03d9e87b":    "ghcr.io/ianglennon/tierplan-agent:edge",
+		"0.2.2-snapshot-e03d9e87b":     "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.3.0-rc.1-snapshot-abc1234": "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.2.0-snapshotter.1":         "ghcr.io/ianglennon/tierplan-agent:0.2.0-snapshotter.1",
+		"dev (abc123)":                 "ghcr.io/ianglennon/tierplan-agent:edge",
+		"edge":                         "ghcr.io/ianglennon/tierplan-agent:edge",
+		"":                             "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.2":                         "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.2.0; rm -rf /":             "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.2.0-rc.1 --x":              "ghcr.io/ianglennon/tierplan-agent:edge",
+		"vv0.2.0":                      "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.2.0-$(id)":                 "ghcr.io/ianglennon/tierplan-agent:edge",
+		"v0.2.0-rc.1\nextra":           "ghcr.io/ianglennon/tierplan-agent:edge",
 	} {
 		if got := agents.AgentImage(server); got != want {
 			t.Errorf("AgentImage(%q) = %q, want %q", server, got, want)

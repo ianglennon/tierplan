@@ -116,11 +116,17 @@ func AgentImage(serverVersion string) string {
 	return ImageFor(ImageRepository, serverVersion)
 }
 
+// snapshotVersion matches the prerelease goreleaser gives a snapshot build (.goreleaser.yaml
+// snapshot.version_template, "X.Y.Z-snapshot-<commit>"): the version of every :edge image main
+// CI publishes. No image is ever tagged with it.
+var snapshotVersion = regexp.MustCompile(`-snapshot(?:[.-]|$)`)
+
 // ImageFor is repository with the tag a server of serverVersion installs: the exact X.Y.Z for a
-// release, edge otherwise. It is the one tag rule of every image TierPlan installs (the agent and
-// the ingress proxy), so a second image cannot drift from it.
+// release, edge otherwise. A snapshot build is not a release: it runs from :edge and installs
+// :edge, as main CI publishes no other tag for it. It is the one tag rule of every image TierPlan
+// installs (the agent and the ingress proxy), so a second image cannot drift from it.
 func ImageFor(repository, serverVersion string) string {
-	if m := releaseVersion.FindStringSubmatch(strings.TrimSpace(serverVersion)); m != nil {
+	if m := releaseVersion.FindStringSubmatch(strings.TrimSpace(serverVersion)); m != nil && !snapshotVersion.MatchString(m[1]) {
 		return repository + ":" + m[1]
 	}
 	return repository + ":edge"

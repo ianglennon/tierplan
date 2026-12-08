@@ -263,7 +263,8 @@ func TestUpdaterAReleaseServerUpdatesAnOlderConnectedStandaloneAgentOnceAndAudit
 }
 
 func TestUpdaterNoAutomaticUpdateFromADevEdgeOrUnversionedServer(t *testing.T) {
-	for _, v := range []string{"dev (abc1234)", "edge", "", "unknown"} {
+	// A goreleaser snapshot (the :edge image from main CI) parses as a version but is not a release.
+	for _, v := range []string{"dev (abc1234)", "edge", "", "unknown", "v0.2.2-snapshot-e03d9e87b"} {
 		r := newUpdRig(t, v)
 		r.connect(r.standalone("a1", "0.2.0", true))
 		if got := r.hub.sentTo(); len(got) != 0 {
@@ -596,13 +597,15 @@ func TestUpdaterUpdateAllWithAgentsButNoneConnectedIsAgentOffline(t *testing.T) 
 }
 
 func TestUpdaterAManualUpdateOnADevServerAsksForTheEdgeImage(t *testing.T) {
-	r := newUpdRig(t, "dev (abc1234)")
-	r.hub.set(r.env, r.standalone("a1", "dev (old)", true))
-	if _, err := r.upd.UpdateAll(r.ctx, audit.Actor{Type: audit.ActorUser, ID: "u-1", Name: "ada"}, r.env, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.hub.last(t).Msg.Image; got != ownRepo+":edge" {
-		t.Fatalf("image = %q, want the edge image", got)
+	for _, v := range []string{"dev (abc1234)", "v0.2.2-snapshot-e03d9e87b"} {
+		r := newUpdRig(t, v)
+		r.hub.set(r.env, r.standalone("a1", "dev (old)", true))
+		if _, err := r.upd.UpdateAll(r.ctx, audit.Actor{Type: audit.ActorUser, ID: "u-1", Name: "ada"}, r.env, "", ""); err != nil {
+			t.Fatalf("%q server: %v", v, err)
+		}
+		if got := r.hub.last(t).Msg.Image; got != ownRepo+":edge" {
+			t.Fatalf("%q server: image = %q, want the edge image", v, got)
+		}
 	}
 }
 

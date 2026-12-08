@@ -291,9 +291,10 @@ func (u *Updater) target() (image string, version [3]int, ok bool) {
 }
 
 // releaseServer is whether the server is a release build, the only kind that
-// updates agents by itself.
+// updates agents by itself. A snapshot build parses as a version but installs
+// :edge, so it is not one.
 func (u *Updater) releaseServer() bool {
-	_, ok := tunnel.ParseVersion(u.version)
+	_, _, ok := u.target()
 	return ok
 }
 
