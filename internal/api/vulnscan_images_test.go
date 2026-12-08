@@ -20,6 +20,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The scan result read routes (Phase 32, D-22, D-01): GET /api/env/{envId}/vulns/images and its key route.
@@ -559,5 +560,194 @@ func TestVulnImageFindingEffective(t *testing.T) {
 	v := got.Image.Verdict
 	if v == nil || v.NotifyMin != 7 || v.BlockMin != 9 || v.Critical != 1 || v.Unscored != 1 || v.WorstScore != 9.8 || v.Notify != 1 || v.Block != 1 {
 		t.Errorf("verdict = %+v, want notifyMin 7, blockMin 9, critical 1, unscored 1, worst 9.8", v)
+	}
+}
+
+// ignoreFinding stores an ignore on the fixture's real ignore store.
+func (f *scanImagesFix) ignoreFinding(t *testing.T, in vulnscan.IgnoreInput) vulnscan.IgnoreRecord {
+	t.Helper()
+	ctx := testsupport.Context(t)
+	tx, err := f.st.Write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.ignores.Create(ctx, f.st.Q.WithTx(tx), in, "admin", scanImagesAt)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("Create(%+v) = %v", in, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// setThresholds gives an environment its own thresholds, in tenths, and reloads the policy the reader follows.
+func (f *scanImagesFix) setThresholds(t *testing.T, envID string, notify, block int) {
+	t.Helper()
+	ctx := testsupport.Context(t)
+	tx, err := f.st.Write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write}
+	if _, err := ps.SetEnv(ctx, f.st.Q.WithTx(tx), envID, vulnscan.Overrides{NotifyMin: &notify, BlockMin: &block}, 0, "admin", scanImagesAt); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.policy.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVulnImageShowIgnored(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8),
+		scanwire.Finding{ID: "CVE-2024-0002", Pkg: "zlib", PkgType: "os", Installed: "1.0", Severity: "UNKNOWN"})
+	rec := f.ignoreFinding(t, vulnscan.IgnoreInput{VulnID: "CVE-2024-0001", EnvID: f.envA, Category: "not_affected", Reason: "not reachable"})
+
+	got := f.detail(t, "viewer", f.envA, k.Token(), "")
+	if len(got.Findings) != 1 || got.Findings[0].VulnID != "CVE-2024-0002" {
+		t.Fatalf("findings = %+v, want only the unscored one", got.Findings)
+	}
+	if v := got.Image.Verdict; v == nil || v.Critical != 0 || v.Ignored != 1 || v.Notify != 0 || v.Block != 0 || v.Unscored != 1 {
+		t.Errorf("verdict = %+v, want critical 0, ignored 1 and unscored 1", v)
+	}
+
+	shown := f.detail(t, "viewer", f.envA, k.Token(), "?showIgnored=true")
+	if len(shown.Findings) != 2 {
+		t.Fatalf("findings = %+v, want both", shown.Findings)
+	}
+	i := shown.Findings[0]
+	if i.VulnID != "CVE-2024-0001" || !i.Ignored || i.Notify || i.Block || i.Ignore == nil {
+		t.Fatalf("ignored finding = %+v, want ignored, with no notify or block, and its ignore", i)
+	}
+	if ig := i.Ignore; ig.ID != rec.ID || ig.Scope != "environment" || ig.Category != "not_affected" || ig.Reason != "not reachable" || ig.ExpiresAt != nil {
+		t.Errorf("ignore = %+v, want the stored environment ignore that never expires", ig)
+	}
+	if shown.Findings[1].Ignored || shown.Findings[1].Ignore != nil {
+		t.Errorf("other finding = %+v, want it not ignored", shown.Findings[1])
+	}
+	if v := shown.Image.Verdict; v == nil || v.Ignored != 1 || v.Critical != 0 {
+		t.Errorf("verdict with showIgnored = %+v, want the same counts", v)
+	}
+}
+
+func TestVulnImageListVerdict(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	scanned, bare := imageKey(1), imageKey(2)
+	holders.set(f.envA, localHolder(f.envA, scanned), localHolder(f.envA, bare))
+	saveResult(t, store, scanned, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "", 9.8))
+
+	c := f.cookies["viewer"]
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + f.envA + "/vulns/images", cookie: c[0]})
+	var got struct {
+		Images []struct {
+			Key          string       `json:"key"`
+			State        string       `json:"state"`
+			Verdict      *verdictBody `json:"verdict"`
+			Repositories []string     `json:"repositories"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || len(got.Images) != 2 {
+		t.Fatalf("list = %d %s %v, want two images", rec.Code, rec.Body, err)
+	}
+	for _, i := range got.Images {
+		if len(i.Repositories) != 1 || !strings.HasPrefix(i.Repositories[0], "registry.example/") {
+			t.Errorf("image %s repositories = %v, want one registry.example repository", i.Key, i.Repositories)
+		}
+		switch i.Key {
+		case scanned.Token():
+			if i.State != "scanned" || i.Verdict == nil || i.Verdict.Critical != 1 || i.Verdict.NoFix != 1 || i.Verdict.WorstScore != 9.8 {
+				t.Errorf("scanned image = %+v %+v, want a verdict of one critical finding with no fix", i, i.Verdict)
+			}
+		case bare.Token():
+			if i.State == "scanned" || i.Verdict != nil {
+				t.Errorf("image with no result = %+v %+v, want no verdict", i, i.Verdict)
+			}
+		default:
+			t.Errorf("unexpected image %s", i.Key)
+		}
+	}
+	if strings.Contains(rec.Body.String(), `"verdict":null`) {
+		t.Errorf("body = %s, want the verdict left out, not null", rec.Body)
+	}
+}
+
+func TestVulnImageVerdictUsesOnlyItsEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	holders.set(f.envB, localHolder(f.envB, k))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8))
+
+	listOf := func(env string) string {
+		t.Helper()
+		c := f.cookies["admin"]
+		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + env + "/vulns/images", cookie: c[0]})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list %s = %d %s", env, rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	listA, detailA := listOf(f.envA), f.detail(t, "admin", f.envA, k.Token(), "?showIgnored=true")
+
+	// Environment B ignores the finding and raises its thresholds above it: A sees none of it.
+	f.ignoreFinding(t, vulnscan.IgnoreInput{VulnID: "CVE-2024-0001", EnvID: f.envB, Category: "not_affected", Reason: "ours"})
+	f.setThresholds(t, f.envB, 100, 100)
+	if after := listOf(f.envA); after != listA {
+		t.Errorf("env A's list changed with env B's rules:\nbefore %s\nafter  %s", listA, after)
+	}
+	afterA := f.detail(t, "admin", f.envA, k.Token(), "?showIgnored=true")
+	if afterA.Findings[0].Ignored || !afterA.Findings[0].Notify || afterA.Image.Verdict.Notify != 1 || afterA.Image.Verdict.NotifyMin != 7 {
+		t.Errorf("env A's detail = %+v, want the default rules and no ignore", afterA)
+	}
+	if before, after := string(mustJSON(t, detailA)), string(mustJSON(t, afterA)); before != after {
+		t.Errorf("env A's detail changed:\nbefore %s\nafter  %s", before, after)
+	}
+	// B itself follows its own rules.
+	b := f.detail(t, "admin", f.envB, k.Token(), "?showIgnored=true")
+	if !b.Findings[0].Ignored || b.Image.Verdict.NotifyMin != 10 || b.Image.Verdict.Ignored != 1 {
+		t.Errorf("env B's detail = %+v, want its own ignore and thresholds", b)
+	}
+}
+
+func TestVulnImageOrderKept(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	low := scanwire.Finding{ID: "CVE-2024-0003", Pkg: "zlib", PkgType: "os", Installed: "1.0", Severity: "LOW"}
+	high := scanwire.Finding{ID: "CVE-2024-0002", Pkg: "curl", PkgType: "os", Installed: "1.0", Severity: "HIGH"}
+	crit2 := nvdFinding("CVE-2024-0009", "a", "", 9.1)
+	crit1 := nvdFinding("CVE-2024-0001", "b", "", 9.8)
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA, low, crit2, high, crit1)
+	f.ignoreFinding(t, vulnscan.IgnoreInput{VulnID: "CVE-2024-0002", EnvID: f.envA, Category: "not_affected", Reason: "x"})
+
+	ids := func(query string) []string {
+		var out []string
+		for _, fi := range f.detail(t, "viewer", f.envA, k.Token(), query).Findings {
+			out = append(out, fi.VulnID)
+		}
+		return out
+	}
+	if got, want := ids(""), []string{"CVE-2024-0001", "CVE-2024-0009", "CVE-2024-0003"}; !slices.Equal(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+	if got, want := ids("?showIgnored=true"), []string{"CVE-2024-0001", "CVE-2024-0009", "CVE-2024-0002", "CVE-2024-0003"}; !slices.Equal(got, want) {
+		t.Errorf("order with showIgnored = %v, want %v", got, want)
 	}
 }

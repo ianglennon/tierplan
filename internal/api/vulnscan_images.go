@@ -175,7 +175,8 @@ type VulnImageDetailOutput struct {
 // VulnImageInput is the path of the key route.
 type VulnImageInput struct {
 	EnvironmentPathInput
-	Key string `path:"key" maxLength:"200" doc:"The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example <hex>_linux_arm64_v8)"`
+	Key         string `path:"key" maxLength:"200" doc:"The image's content key, as the list gives it: the 64 hex digits of the config digest, then the platform parts, joined with underscores (for example <hex>_linux_arm64_v8)"`
+	ShowIgnored bool   `query:"showIgnored" doc:"List the findings an active ignore applies to as well, each with ignored true and its ignore. By default they are left out of the findings, and in either case they are in no count but ignored"`
 }
 
 // VulnImageReader reads the scan state of an environment's images; *vulnscan.Viewer is one.
@@ -314,6 +315,7 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 			"(not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. " +
 			"The list is the environment's own images joined with the results it may read: its own, then the shared ones (an environment that does not share its own results still reads the shared ones of others). Nothing about another environment's images is read. " +
 			"The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. " +
+			"Each scanned image carries its verdict (the thresholds and the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score) and its repositories; an image with no scanned result has no verdict. " +
 			"An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.",
 		Tags: []string{"images"},
 	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
@@ -340,6 +342,8 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 		OperationID: "getVulnImage", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/images/{key}",
 		Summary: "Read the raw findings of one image of the environment",
 		Description: "The image's entry, the same as in the list, and the findings of its stored result: critical first, then by vulnerability ID, then by package, each with its CVSS scores by source. " +
+			"Each finding carries its effective score ({score, version, source, kind}), its band, whether it is fixable and whether it counts for notify and for block under the environment's thresholds, and the image carries its verdict. " +
+			"Findings an active ignore applies to are left out, and out of every count, unless showIgnored is true: then they are listed with ignored true and the ignore's ID, scope, category, reason and expiry. " +
 			"The key is the one the list gives. It is answered only while this environment holds the image now: a key the environment does not hold is 404 vuln_image_not_found, " +
 			"the same answer whether or not another environment holds it. A key that is not a config digest and platform is 422 invalid_vuln_image_key. Needs images.read (Viewer) on the environment.",
 		Tags: []string{"images"},
@@ -365,7 +369,7 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 				return nil, httpx.Problem(http.StatusNotFound, problemVulnImageNotFound, "This environment does not hold that image.")
 			}
 			return &VulnImageDetailOutput{CacheControl: "no-store", Body: VulnImageDetailBody{
-				Image: vulnImageBody(state, newSourceNamer(ctx, d, p)), Findings: vulnFindingBodies(findings, verdicts, false),
+				Image: vulnImageBody(state, newSourceNamer(ctx, d, p)), Findings: vulnFindingBodies(findings, verdicts, in.ShowIgnored),
 			}}, nil
 		})
 }
