@@ -6,6 +6,7 @@ package vulnscan
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,5 +251,183 @@ func TestIgnoreStoreIdenticalActiveConflict(t *testing.T) {
 	s.mustCreate(t, again, clk.Now())
 	if count() != 6 {
 		t.Fatalf("%d rows after re-creating an expired ignore, want 6", count())
+	}
+}
+
+func (s IgnoreStore) update(t testing.TB, id string, c IgnoreChange, now time.Time) (before, after IgnoreRecord, changed bool, err error) {
+	t.Helper()
+	err = s.inTx(t, func(q *sqlc.Queries) (err error) {
+		before, after, changed, err = s.Update(context.Background(), q, id, c, "bob", now)
+		return err
+	})
+	return before, after, changed, err
+}
+
+func (s IgnoreStore) auditedAt(t testing.TB, id string) (n int64) {
+	t.Helper()
+	if err := s.W.QueryRow(`SELECT expiry_audited_at FROM vuln_ignores WHERE id = ?`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestIgnoreStoreUpdateKeepsScope(t *testing.T) {
+	t.Parallel()
+	s, clk := newIgnoreStore(t, "e1")
+	in := validIgnore()
+	in.EnvID, in.Pkg, in.Repository = "e1", "openssl", "nginx"
+	rec := s.mustCreate(t, in, clk.Now())
+
+	exp := clk.Now().Add(24 * time.Hour)
+	c := IgnoreChange{Reason: "accepted for now", Category: "accepted_risk", ExpiresAt: exp}
+	before, after, changed, err := s.update(t, rec.ID, c, clk.Now().Add(time.Minute))
+	if err != nil || !changed {
+		t.Fatalf("Update = changed %v, %v; want changed", changed, err)
+	}
+	if before.Reason != "not reachable" || after.Reason != "accepted for now" || after.Category != "accepted_risk" || !after.ExpiresAt.Equal(exp) {
+		t.Fatalf("Update before %+v after %+v; want the new reason, category and expiry", before, after)
+	}
+	if after.VulnID != rec.VulnID || after.Pkg != "openssl" || after.Repository != "docker.io/library/nginx" || after.EnvID != "e1" {
+		t.Fatalf("the scope changed: %+v", after)
+	}
+	if after.UpdatedBy != "bob" || after.CreatedBy != "alice" {
+		t.Fatalf("created/updated by = %q/%q, want alice/bob", after.CreatedBy, after.UpdatedBy)
+	}
+	if _, _, changed, err := s.update(t, rec.ID, c, clk.Now().Add(2*time.Minute)); err != nil || changed {
+		t.Fatalf("the same values again = changed %v, %v; want unchanged", changed, err)
+	}
+	if _, _, _, err := s.update(t, "missing", c, clk.Now()); !errors.Is(err, ErrIgnoreNotFound) {
+		t.Fatalf("an unknown ID = %v, want ErrIgnoreNotFound", err)
+	}
+}
+
+func TestIgnoreStoreUpdateResetsExpiryAudit(t *testing.T) {
+	t.Parallel()
+	s, clk := newIgnoreStore(t, "e1")
+	in := validIgnore()
+	in.ExpiresAt = clk.Now().Add(time.Hour)
+	rec := s.mustCreate(t, in, clk.Now())
+	clk.Advance(2 * time.Hour)
+	if err := s.inTx(t, func(q *sqlc.Queries) error {
+		return s.MarkExpiryAudited(context.Background(), q, rec.ID, clk.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s.auditedAt(t, rec.ID) == 0 {
+		t.Fatal("the expiry was not marked audited")
+	}
+	// A change of the reason alone, on the expired ignore, keeps the mark.
+	if _, _, changed, err := s.update(t, rec.ID, IgnoreChange{Reason: "new words", Category: "not_affected", ExpiresAt: in.ExpiresAt}, clk.Now()); err != nil || !changed {
+		t.Fatalf("a reason change = changed %v, %v", changed, err)
+	}
+	if s.auditedAt(t, rec.ID) == 0 {
+		t.Fatal("a reason-only change reset the audit mark")
+	}
+	// A new future expiry resets it.
+	if _, _, _, err := s.update(t, rec.ID, IgnoreChange{Reason: "new words", Category: "not_affected", ExpiresAt: clk.Now().Add(time.Hour)}, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.auditedAt(t, rec.ID); got != 0 {
+		t.Fatalf("expiry_audited_at = %d after a new expiry, want 0", got)
+	}
+}
+
+func TestIgnoreStoreDelete(t *testing.T) {
+	t.Parallel()
+	s, clk := newIgnoreStore(t)
+	rec := s.mustCreate(t, validIgnore(), clk.Now())
+	del := func() (IgnoreRecord, error) {
+		var got IgnoreRecord
+		err := s.inTx(t, func(q *sqlc.Queries) (err error) {
+			got, err = s.Delete(context.Background(), q, rec.ID)
+			return err
+		})
+		return got, err
+	}
+	got, err := del()
+	if err != nil || got.ID != rec.ID || got.Reason != "not reachable" {
+		t.Fatalf("Delete = %+v, %v; want the removed record", got, err)
+	}
+	if _, err := del(); !errors.Is(err, ErrIgnoreNotFound) {
+		t.Fatalf("a second Delete = %v, want ErrIgnoreNotFound", err)
+	}
+}
+
+func TestIgnoreStoreListOrder(t *testing.T) {
+	t.Parallel()
+	s, clk := newIgnoreStore(t, "e1", "e2")
+	ctx := testsupport.Context(t)
+	mk := func(vuln, pkg, env string, at time.Time) IgnoreRecord {
+		in := validIgnore()
+		in.VulnID, in.Pkg, in.EnvID = vuln, pkg, env
+		return s.mustCreate(t, in, at)
+	}
+	t1, t2 := clk.Now(), clk.Now().Add(time.Second)
+	// Inserted out of order.
+	d := mk("CVE-2026-0002", "", "e1", t1)
+	c := mk("CVE-2026-0001", "zlib", "e1", t1)
+	allA := mk("CVE-2026-0001", "openssl", "", t2)
+	envA := mk("CVE-2026-0001", "openssl", "e1", t1)
+	mk("CVE-2026-0001", "openssl", "e2", t1) // e2's, never in e1's list
+	// An expired one is listed too.
+	exp := validIgnore()
+	exp.VulnID, exp.EnvID, exp.ExpiresAt = "CVE-2026-0003", "e1", t1.Add(time.Hour)
+	e := s.mustCreate(t, exp, t1)
+	clk.Advance(2 * time.Hour)
+
+	got, err := s.ListForEnv(ctx, "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{envA.ID, allA.ID, c.ID, d.ID, e.ID}
+	var ids []string
+	for _, r := range got {
+		ids = append(ids, r.ID)
+	}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("ListForEnv(e1) = %v, want %v (env before all-environment, expired listed)", ids, want)
+	}
+	all, err := s.ListAllEnvironments(ctx)
+	if err != nil || len(all) != 1 || all[0].ID != allA.ID {
+		t.Fatalf("ListAllEnvironments = %+v, %v; want only the all-environment ignore", all, err)
+	}
+}
+
+func TestIgnoreExpiredUnauditedAndPrune(t *testing.T) {
+	t.Parallel()
+	s, clk := newIgnoreStore(t)
+	ctx := testsupport.Context(t)
+	T := clk.Now().Add(time.Hour)
+	mk := func(vuln string, exp time.Time) IgnoreRecord {
+		in := validIgnore()
+		in.VulnID, in.ExpiresAt = vuln, exp
+		return s.mustCreate(t, in, clk.Now())
+	}
+	atT := mk("CVE-2026-0001", T)
+	later := mk("CVE-2026-0002", T.Add(1))
+	never := mk("CVE-2026-0003", time.Time{})
+
+	got, err := s.ExpiredUnaudited(ctx, T)
+	if err != nil || len(got) != 1 || got[0].ID != atT.ID {
+		t.Fatalf("ExpiredUnaudited(T) = %+v, %v; want only the one expiring at T", got, err)
+	}
+	if err := s.inTx(t, func(q *sqlc.Queries) error { return s.MarkExpiryAudited(ctx, q, atT.ID, T) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ExpiredUnaudited(ctx, T); len(got) != 0 {
+		t.Fatalf("ExpiredUnaudited after marking = %+v, want none", got)
+	}
+	n, err := s.PruneExpired(ctx, T)
+	if err != nil || n != 1 {
+		t.Fatalf("PruneExpired(T) = %d, %v; want 1", n, err)
+	}
+	left, err := s.ListAllEnvironments(ctx)
+	if err != nil || len(left) != 2 {
+		t.Fatalf("after pruning %d ignores remain, want 2 (%v)", len(left), err)
+	}
+	for _, r := range left {
+		if r.ID != later.ID && r.ID != never.ID {
+			t.Fatalf("the wrong ignore remains: %+v", r)
+		}
 	}
 }

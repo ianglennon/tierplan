@@ -194,6 +194,148 @@ func (s IgnoreStore) ActiveForEnv(ctx context.Context, envID string, now time.Ti
 	return out, nil
 }
 
+// IgnoreChange is what a change replaces: the reason, the category and the expiry. The scope of an ignore
+// never changes (D-15): delete it and create another to move it.
+type IgnoreChange struct {
+	Reason, Category string
+	ExpiresAt        time.Time
+}
+
+// Get is one ignore, read on q, or ErrIgnoreNotFound.
+func (s IgnoreStore) Get(ctx context.Context, q *sqlc.Queries, id string) (IgnoreRecord, error) {
+	row, err := q.GetVulnIgnore(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IgnoreRecord{}, ErrIgnoreNotFound
+	}
+	if err != nil {
+		return IgnoreRecord{}, fmt.Errorf("read an ignore: %w", err)
+	}
+	return recordOf(row), nil
+}
+
+// Update replaces the reason, category and expiry of an ignore on the caller's transaction q and returns it
+// before and after. changed is false, and nothing is written, when the values are the ones it has. A new
+// expiry resets the audit mark of the old one, so the later expiry is audited again (D-13). The expiry
+// window is checked against now only when the expiry changes, so the reason of an expired ignore can still
+// be edited.
+func (s IgnoreStore) Update(ctx context.Context, q *sqlc.Queries, id string, c IgnoreChange, by string, now time.Time) (before, after IgnoreRecord, changed bool, err error) {
+	row, err := q.GetVulnIgnore(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IgnoreRecord{}, IgnoreRecord{}, false, ErrIgnoreNotFound
+	}
+	if err != nil {
+		return IgnoreRecord{}, IgnoreRecord{}, false, fmt.Errorf("read an ignore: %w", err)
+	}
+	before = recordOf(row)
+	reason, category, expiry := c.Reason, c.Category, c.ExpiresAt
+	check := expiry
+	if expiry.Equal(before.ExpiresAt) {
+		check = time.Time{} // an unchanged expiry is not measured against now again
+	}
+	if err := checkIgnoreChange(&reason, &category, &check, now); err != nil {
+		return IgnoreRecord{}, IgnoreRecord{}, false, err
+	}
+	if !expiry.IsZero() {
+		expiry = expiry.UTC()
+	}
+	expiryChanged := !expiry.Equal(before.ExpiresAt)
+	if reason == before.Reason && category == before.Category && !expiryChanged {
+		return before, before, false, nil
+	}
+	audited := row.ExpiryAuditedAt
+	if expiryChanged {
+		audited = 0
+	}
+	n, err := q.UpdateVulnIgnore(ctx, sqlc.UpdateVulnIgnoreParams{
+		Reason: reason, Category: category, ExpiresAt: nullNanos(expiry),
+		UpdatedBy: by, UpdatedAt: now.UTC().UnixNano(), ExpiryAuditedAt: audited, ID: id,
+	})
+	if err != nil {
+		return IgnoreRecord{}, IgnoreRecord{}, false, fmt.Errorf("change an ignore: %w", err)
+	}
+	if n == 0 {
+		return IgnoreRecord{}, IgnoreRecord{}, false, ErrIgnoreNotFound
+	}
+	after, err = s.Get(ctx, q, id)
+	if err != nil {
+		return IgnoreRecord{}, IgnoreRecord{}, false, err
+	}
+	return before, after, true, nil
+}
+
+// Delete removes an ignore on the caller's transaction q and returns what was removed.
+func (s IgnoreStore) Delete(ctx context.Context, q *sqlc.Queries, id string) (IgnoreRecord, error) {
+	rec, err := s.Get(ctx, q, id)
+	if err != nil {
+		return IgnoreRecord{}, err
+	}
+	n, err := q.DeleteVulnIgnore(ctx, id)
+	if err != nil {
+		return IgnoreRecord{}, fmt.Errorf("delete an ignore: %w", err)
+	}
+	if n == 0 {
+		return IgnoreRecord{}, ErrIgnoreNotFound
+	}
+	return rec, nil
+}
+
+// ListForEnv is the environment's own ignores and the all-environment ones, active and expired, by vuln ID,
+// package, repository, the environment's own before the all-environment ones, then creation time and ID.
+func (s IgnoreStore) ListForEnv(ctx context.Context, envID string) ([]IgnoreRecord, error) {
+	rows, err := s.Q.ListVulnIgnoresForEnv(ctx, nullString(envID))
+	if err != nil {
+		return nil, fmt.Errorf("list the ignores of an environment: %w", err)
+	}
+	return recordsOf(rows), nil
+}
+
+// ListAllEnvironments is the ignores that are for every environment, active and expired.
+func (s IgnoreStore) ListAllEnvironments(ctx context.Context) ([]IgnoreRecord, error) {
+	rows, err := s.Q.ListVulnIgnoresAllEnvironments(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the ignores of every environment: %w", err)
+	}
+	return recordsOf(rows), nil
+}
+
+// ExpiredUnaudited is the ignores that expired at or before now and whose expiry has not been audited (D-13).
+func (s IgnoreStore) ExpiredUnaudited(ctx context.Context, now time.Time) ([]IgnoreRecord, error) {
+	rows, err := s.Q.ListExpiredUnauditedVulnIgnores(ctx, sql.NullInt64{Int64: now.UTC().UnixNano(), Valid: true})
+	if err != nil {
+		return nil, fmt.Errorf("list the expired ignores: %w", err)
+	}
+	return recordsOf(rows), nil
+}
+
+// MarkExpiryAudited records on q that the expiry of an ignore was audited at at.
+func (s IgnoreStore) MarkExpiryAudited(ctx context.Context, q *sqlc.Queries, id string, at time.Time) error {
+	n, err := q.MarkVulnIgnoreExpiryAudited(ctx, sqlc.MarkVulnIgnoreExpiryAuditedParams{ExpiryAuditedAt: at.UTC().UnixNano(), ID: id})
+	if err != nil {
+		return fmt.Errorf("mark an ignore's expiry audited: %w", err)
+	}
+	if n == 0 {
+		return ErrIgnoreNotFound
+	}
+	return nil
+}
+
+// PruneExpired deletes the ignores that expired at or before the given instant and returns how many.
+func (s IgnoreStore) PruneExpired(ctx context.Context, before time.Time) (int64, error) {
+	n, err := s.Q.PruneExpiredVulnIgnores(ctx, sql.NullInt64{Int64: before.UTC().UnixNano(), Valid: true})
+	if err != nil {
+		return 0, fmt.Errorf("prune the expired ignores: %w", err)
+	}
+	return n, nil
+}
+
+func recordsOf(rows []sqlc.VulnIgnore) []IgnoreRecord {
+	out := make([]IgnoreRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, recordOf(r))
+	}
+	return out
+}
+
 func nullString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }
 
 // nullNanos is an expiry as UTC unix nanoseconds, NULL for none.
