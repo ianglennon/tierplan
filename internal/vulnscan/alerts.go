@@ -6,9 +6,12 @@ package vulnscan
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/vulns"
 )
 
 // The ledger reconciler (Phase 33, D-16, D-16a). It gathers what counts against each scanning environment's notify
@@ -35,6 +38,9 @@ type Reconciler struct {
 	// Reconciled, when set, is told the outcome of each reconcile the loop ran. A test waits on it instead of on a length of
 	// time.
 	Reconciled func(envID string, err error)
+
+	mu         sync.Mutex
+	firstAsked map[string]bool
 }
 
 func (r *Reconciler) clock() stackops.Clock {
@@ -71,6 +77,7 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 	ev := Evidence{Complete: held.Complete, Held: map[string]bool{}, Evidenced: map[string]bool{}}
 	unevidenced := map[string]bool{}
 	var counting []Counting
+	imagesCounting := 0
 	for _, img := range held.Images {
 		repos := identityRepos(img)
 		for _, k := range repos {
@@ -86,16 +93,21 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 		if err != nil {
 			return err
 		}
+		counts := false
 		for i, f := range fs {
 			v := eval.Verdicts[i]
 			if !v.Notify {
 				continue
 			}
+			counts = true
 			for _, k := range repos {
 				counting = append(counting, Counting{
 					Identity: Identity{Repository: k, VulnID: f.ID, Pkg: f.Pkg}, Tenths: v.Score.Tenths, Fixable: v.Fixable,
 				})
 			}
+		}
+		if counts {
+			imagesCounting++
 		}
 	}
 	for k := range ev.Held {
@@ -112,5 +124,60 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 		return err
 	}
 	baselining := marker.BaselinedAt.IsZero()
-	return r.Store.Apply(ctx, envID, PlanLedger(counting, ledger, ev, baselining, now))
+	if err := r.Store.Apply(ctx, envID, PlanLedger(counting, ledger, ev, baselining, now)); err != nil {
+		return err
+	}
+	if !baselining {
+		return nil
+	}
+
+	// The baseline (D-16a) ends with the environment's first ended pass. Held.Complete is never required for that: a node
+	// that stays unreachable must not keep the environment baselining, or every later crossing would be written baseline
+	// and never reach the bell (T-33-40). An upgrade marker has no first pass coming (32 D-19 starts none at boot), so it
+	// ends at the first reconcile that sees the whole environment.
+	if passComplete || (marker.Upgrade && held.Complete) {
+		_, err := r.Store.CloseBaseline(ctx, envID, now, baselineOf(counting, imagesCounting))
+		return err
+	}
+	if marker.Upgrade && !held.Complete && r.FirstPass != nil && r.askedFirstPass(envID) {
+		r.FirstPass(envID)
+	}
+	return nil
+}
+
+// askedFirstPass records that the environment's first pass is being asked for and reports whether this is the first time in
+// this process.
+func (r *Reconciler) askedFirstPass(envID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.firstAsked[envID] {
+		return false
+	}
+	if r.firstAsked == nil {
+		r.firstAsked = map[string]bool{}
+	}
+	r.firstAsked[envID] = true
+	return true
+}
+
+// baselineOf counts the identities that count, merged as PlanLedger merges them, by the band of their score.
+func baselineOf(counting []Counting, images int) envs.VulnBaselineCounts {
+	merged := map[Identity]int{}
+	for _, c := range counting {
+		merged[c.Identity] = max(merged[c.Identity], c.Tenths)
+	}
+	out := envs.VulnBaselineCounts{Images: images}
+	for _, tenths := range merged {
+		switch vulns.BandOf(tenths) {
+		case vulns.BandCritical:
+			out.Critical++
+		case vulns.BandHigh:
+			out.High++
+		case vulns.BandMedium:
+			out.Medium++
+		case vulns.BandLow:
+			out.Low++
+		}
+	}
+	return out
 }
