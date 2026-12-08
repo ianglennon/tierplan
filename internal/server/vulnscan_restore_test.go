@@ -5,6 +5,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -226,4 +227,74 @@ func TestScanRestoreRebuilds(t *testing.T) {
 			t.Errorf("vuln_scan_defaults holds %d rows after the restore, want its one row", n)
 		}
 	})
+}
+
+// A backup keeps the findings policy: the thresholds, every ignore, the record of what the bell has raised, the
+// bell's per-environment state and its mutes. Scan results are rebuilt by scanning, so without the ledger a
+// restore would raise every finding on them again (Phase 33 D-14, D-16c).
+func TestScanRestoreKeepsFindingsPolicy(t *testing.T) {
+	srv := tunneltest.Start(t, tunneltest.Options{})
+	st := srv.Store
+	ctx := testsupport.Context(t)
+	for _, q := range []string{
+		`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at, env_type) VALUES ('env-a', 'agent', 'A', '', 1, 1, 1, 'standalone')`,
+		`UPDATE vuln_scan_defaults SET notify_min = 40, block_min = 70 WHERE id = 1`,
+		`INSERT INTO vuln_scan_env_policy (env_id, notify_min) VALUES ('env-a', 90)`,
+		`INSERT INTO vuln_ignores (id, vuln_id, pkg, repository, env_id, category, reason, expires_at, created_by, created_at, updated_by, updated_at)
+			VALUES ('ign-env', 'CVE-2026-0001', 'openssl', 'docker.io/library/nginx', 'env-a', 'accepted_risk', 'waiting on the vendor', 5000, 'u1', 10, 'u1', 11)`,
+		`INSERT INTO vuln_ignores (id, vuln_id, category, reason, created_by, created_at, updated_by, updated_at)
+			VALUES ('ign-all', 'CVE-2026-0002', 'not_affected', 'not reachable', 'u1', 12, 'u1', 13)`,
+		`INSERT INTO vuln_notified (env_id, repository, vuln_id, pkg, first_crossed_at, last_crossed_at, baseline, active, score_tenths, fixable)
+			VALUES ('env-a', 'docker.io/library/nginx', 'CVE-2026-0001', 'openssl', 20, 21, 1, 1, 93, 1)`,
+		`INSERT INTO vuln_alert_env (env_id, created_at, baselined_at, scanning_off_since, upgrade, baseline_critical, baseline_high, baseline_medium, baseline_low, baseline_images)
+			VALUES ('env-a', 30, 31, 32, 1, 1, 2, 3, 4, 5)`,
+		`INSERT INTO vuln_alert_mutes (env_id, repository, muted_by, muted_at) VALUES ('env-a', 'docker.io/library/nginx', 'u1', 40)`,
+	} {
+		if _, err := st.Write.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	restored := restoreCopy(t, st, srv.Vault)
+
+	var notify, block int
+	if err := restored.Read.QueryRow(`SELECT notify_min, block_min FROM vuln_scan_defaults WHERE id = 1`).Scan(&notify, &block); err != nil || notify != 40 || block != 70 {
+		t.Errorf("the restored defaults hold notify %d and block %d (%v), want 40 and 70", notify, block, err)
+	}
+	var envNotify int
+	var envBlock sql.NullInt64
+	if err := restored.Read.QueryRow(`SELECT notify_min, block_min FROM vuln_scan_env_policy WHERE env_id = 'env-a'`).Scan(&envNotify, &envBlock); err != nil || envNotify != 90 || envBlock.Valid {
+		t.Errorf("the restored environment policy holds notify %d and block %v (%v), want 90 and NULL", envNotify, envBlock, err)
+	}
+	var vuln, pkg, repo, category, reason, by string
+	var envID sql.NullString
+	var expires sql.NullInt64
+	var created, updated int64
+	if err := restored.Read.QueryRow(`SELECT vuln_id, pkg, repository, env_id, category, reason, expires_at, created_by, created_at, updated_at FROM vuln_ignores WHERE id = 'ign-env'`).
+		Scan(&vuln, &pkg, &repo, &envID, &category, &reason, &expires, &by, &created, &updated); err != nil {
+		t.Fatalf("the environment ignore did not come back: %v", err)
+	}
+	if vuln != "CVE-2026-0001" || pkg != "openssl" || repo != "docker.io/library/nginx" || envID.String != "env-a" || category != "accepted_risk" ||
+		reason != "waiting on the vendor" || expires.Int64 != 5000 || by != "u1" || created != 10 || updated != 11 {
+		t.Errorf("the environment ignore came back changed: %v %v %v %v %v %v %v %v %v %v", vuln, pkg, repo, envID, category, reason, expires, by, created, updated)
+	}
+	if err := restored.Read.QueryRow(`SELECT env_id, expires_at FROM vuln_ignores WHERE id = 'ign-all'`).Scan(&envID, &expires); err != nil || envID.Valid || expires.Valid {
+		t.Errorf("the all-environment ignore came back with env %v and expiry %v (%v), want NULL and NULL", envID, expires, err)
+	}
+	var first, last, baseline, active, score, fixable int
+	if err := restored.Read.QueryRow(`SELECT first_crossed_at, last_crossed_at, baseline, active, score_tenths, fixable FROM vuln_notified
+		WHERE env_id = 'env-a' AND repository = 'docker.io/library/nginx' AND vuln_id = 'CVE-2026-0001' AND pkg = 'openssl'`).
+		Scan(&first, &last, &baseline, &active, &score, &fixable); err != nil || first != 20 || last != 21 || baseline != 1 || active != 1 || score != 93 || fixable != 1 {
+		t.Errorf("the ledger row came back as %d %d %d %d %d %d (%v)", first, last, baseline, active, score, fixable, err)
+	}
+	var marker [9]int
+	if err := restored.Read.QueryRow(`SELECT created_at, baselined_at, scanning_off_since, upgrade, baseline_critical, baseline_high, baseline_medium, baseline_low, baseline_images
+		FROM vuln_alert_env WHERE env_id = 'env-a'`).
+		Scan(&marker[0], &marker[1], &marker[2], &marker[3], &marker[4], &marker[5], &marker[6], &marker[7], &marker[8]); err != nil ||
+		marker != [9]int{30, 31, 32, 1, 1, 2, 3, 4, 5} {
+		t.Errorf("the alert state came back as %v (%v)", marker, err)
+	}
+	if n := countRows(t, restored, `SELECT count(*) FROM vuln_alert_mutes WHERE env_id = 'env-a' AND repository = 'docker.io/library/nginx' AND muted_by = 'u1' AND muted_at = 40`); n != 1 {
+		t.Errorf("the mute came back %d times, want once", n)
+	}
 }

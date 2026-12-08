@@ -320,7 +320,7 @@ const getVulnScanDefaults = `-- name: GetVulnScanDefaults :one
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT enabled, schedule, schedule_preset, memory_bytes, nano_cpus, max_image_bytes, budget_seconds,
-       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at
+       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_defaults WHERE id = 1
 `
 
@@ -338,6 +338,8 @@ type GetVulnScanDefaultsRow struct {
 	Version            int64
 	UpdatedBy          string
 	UpdatedAt          int64
+	NotifyMin          int64
+	BlockMin           int64
 }
 
 // The instance defaults of the scan service: the one row the migration seeds.
@@ -358,13 +360,15 @@ func (q *Queries) GetVulnScanDefaults(ctx context.Context) (GetVulnScanDefaultsR
 		&i.Version,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+		&i.NotifyMin,
+		&i.BlockMin,
 	)
 	return i, err
 }
 
 const getVulnScanEnvPolicy = `-- name: GetVulnScanEnvPolicy :one
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_env_policy WHERE env_id = ?
 `
 
@@ -385,6 +389,8 @@ func (q *Queries) GetVulnScanEnvPolicy(ctx context.Context, envID string) (VulnS
 		&i.Version,
 		&i.UpdatedBy,
 		&i.UpdatedAt,
+		&i.NotifyMin,
+		&i.BlockMin,
 	)
 	return i, err
 }
@@ -573,7 +579,7 @@ func (q *Queries) ListVulnResultsDueRematch(ctx context.Context, arg ListVulnRes
 
 const listVulnScanEnvPolicies = `-- name: ListVulnScanEnvPolicies :many
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_env_policy ORDER BY env_id
 `
 
@@ -599,6 +605,8 @@ func (q *Queries) ListVulnScanEnvPolicies(ctx context.Context) ([]VulnScanEnvPol
 			&i.Version,
 			&i.UpdatedBy,
 			&i.UpdatedAt,
+			&i.NotifyMin,
+			&i.BlockMin,
 		); err != nil {
 			return nil, err
 		}

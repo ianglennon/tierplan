@@ -4,7 +4,7 @@
 -- name: GetVulnScanDefaults :one
 -- The instance defaults of the scan service: the one row the migration seeds.
 SELECT enabled, schedule, schedule_preset, memory_bytes, nano_cpus, max_image_bytes, budget_seconds,
-       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at
+       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_defaults WHERE id = 1;
 
 -- name: SetVulnScanDefaults :execrows
@@ -19,12 +19,12 @@ WHERE id = 1 AND version = ?;
 -- name: GetVulnScanEnvPolicy :one
 -- One environment's overrides; no row means it follows every default.
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_env_policy WHERE env_id = ?;
 
 -- name: ListVulnScanEnvPolicies :many
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min
 FROM vuln_scan_env_policy ORDER BY env_id;
 
 -- name: InsertVulnScanEnvPolicy :execrows

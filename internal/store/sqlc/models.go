@@ -948,6 +948,26 @@ type UserShellPref struct {
 	UpdatedAt  int64
 }
 
+type VulnAlertEnv struct {
+	EnvID            string
+	CreatedAt        int64
+	BaselinedAt      int64
+	ScanningOffSince int64
+	Upgrade          int64
+	BaselineCritical int64
+	BaselineHigh     int64
+	BaselineMedium   int64
+	BaselineLow      int64
+	BaselineImages   int64
+}
+
+type VulnAlertMute struct {
+	EnvID      string
+	Repository string
+	MutedBy    string
+	MutedAt    int64
+}
+
 type VulnAlias struct {
 	Scope      string
 	InspectID  string
@@ -1006,12 +1026,41 @@ type VulnFinding struct {
 	DataSource string
 }
 
+type VulnIgnore struct {
+	ID              string
+	VulnID          string
+	Pkg             string
+	Repository      string
+	EnvID           sql.NullString
+	Category        string
+	Reason          string
+	ExpiresAt       sql.NullInt64
+	CreatedBy       string
+	CreatedAt       int64
+	UpdatedBy       string
+	UpdatedAt       int64
+	ExpiryAuditedAt int64
+}
+
 type VulnInventory struct {
 	ResultID  int64
 	Gz        []byte
 	Size      int64
 	Sha256    string
 	CreatedAt int64
+}
+
+type VulnNotified struct {
+	EnvID          string
+	Repository     string
+	VulnID         string
+	Pkg            string
+	FirstCrossedAt int64
+	LastCrossedAt  int64
+	Baseline       int64
+	Active         int64
+	ScoreTenths    int64
+	Fixable        int64
 }
 
 type VulnResult struct {
@@ -1068,6 +1117,8 @@ type VulnScanDefault struct {
 	Version            int64
 	UpdatedBy          string
 	UpdatedAt          int64
+	NotifyMin          int64
+	BlockMin           int64
 }
 
 type VulnScanEnvPolicy struct {
@@ -1083,4 +1134,6 @@ type VulnScanEnvPolicy struct {
 	Version        int64
 	UpdatedBy      string
 	UpdatedAt      int64
+	NotifyMin      sql.NullInt64
+	BlockMin       sql.NullInt64
 }
