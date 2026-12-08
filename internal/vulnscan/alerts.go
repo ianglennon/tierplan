@@ -6,6 +6,7 @@ package vulnscan
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -41,7 +42,16 @@ type Reconciler struct {
 
 	mu         sync.Mutex
 	firstAsked map[string]bool
+	// pending are the environments waiting for a reconcile, true when a pass of the environment has ended; all is set when
+	// every scanning environment is waiting.
+	pending map[string]bool
+	all     bool
+	wake    chan struct{}
 }
+
+// DefaultAlertCoalesce is how long the kicks of one environment are gathered into one reconcile: within the one-minute
+// bound of the bell, and long enough that a burst of scan results is one reconcile (T-33-27).
+const DefaultAlertCoalesce = 30 * time.Second
 
 func (r *Reconciler) clock() stackops.Clock {
 	if r.Clock == nil {
@@ -63,7 +73,9 @@ func identityRepos(img HeldImage) []string {
 // environment's first pass has ended. A snapshot, evaluation or store error returns before anything is written.
 func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplete bool) error {
 	if !r.Policy.Effective(envID).Enabled {
-		return nil
+		// An environment that has a marker records when scanning went off; nothing else is written, and the ledger is kept
+		// for when it comes back.
+		return r.Store.MarkScanningOff(ctx, envID, r.clock().Now())
 	}
 	held, err := r.Viewer.Held(ctx, envID)
 	if err != nil {
@@ -180,4 +192,119 @@ func baselineOf(counting []Counting, images int) envs.VulnBaselineCounts {
 		}
 	}
 	return out
+}
+
+// wakeCh is the channel Kick signals, created on first use.
+func (r *Reconciler) wakeCh() chan struct{} {
+	if r.wake == nil {
+		r.wake = make(chan struct{}, 1)
+	}
+	return r.wake
+}
+
+// record notes a pending reconcile and wakes the loop. It never blocks: a signal already waiting is enough.
+func (r *Reconciler) record(envID string, all, passComplete bool) {
+	r.mu.Lock()
+	if all {
+		r.all = true
+	} else {
+		if r.pending == nil {
+			r.pending = map[string]bool{}
+		}
+		r.pending[envID] = r.pending[envID] || passComplete
+	}
+	wake := r.wakeCh()
+	r.mu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+// Kick asks for a reconcile of the environment. It never blocks.
+func (r *Reconciler) Kick(envID string) { r.record(envID, false, false) }
+
+// KickAll asks for a reconcile of every environment that scans. It never blocks.
+func (r *Reconciler) KickAll() { r.record("", true, false) }
+
+// PassDone tells the reconciler that a pass of the environment ended, and whether it was a complete one (PassDone(envID,
+// true) is what closes a baseline). It never blocks.
+func (r *Reconciler) PassDone(envID string, complete bool) { r.record(envID, false, complete) }
+
+// take empties the pending set. An all-environments entry is expanded here, with the environments that scan at this
+// moment; the result is by environment ID.
+func (r *Reconciler) take() map[string]bool {
+	r.mu.Lock()
+	pending, all := r.pending, r.all
+	r.pending, r.all = nil, false
+	r.mu.Unlock()
+	if all {
+		if pending == nil {
+			pending = map[string]bool{}
+		}
+		for _, id := range r.Policy.EnabledEnvs() {
+			pending[id] = pending[id]
+		}
+	}
+	return pending
+}
+
+func (r *Reconciler) hasPending() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.all || len(r.pending) > 0
+}
+
+// Run reconciles until ctx ends. It starts with a KickAll, so that every scanning environment, an upgraded one first of
+// all, is reconciled one coalesce after start. Then each kick starts a window of Coalesce, and the environments kicked in
+// it are reconciled one at a time, in environment-ID order (T-33-27).
+func (r *Reconciler) Run(ctx context.Context) {
+	r.KickAll()
+	r.mu.Lock()
+	wake := r.wakeCh()
+	r.mu.Unlock()
+	coalesce := r.Coalesce
+	if coalesce <= 0 {
+		coalesce = DefaultAlertCoalesce
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		}
+		if !r.hasPending() { // a signal left over from kicks an earlier round took
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.clock().After(coalesce):
+		}
+		pending := r.take()
+		ids := make([]string, 0, len(pending))
+		for id := range pending {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			if ctx.Err() != nil {
+				return
+			}
+			err := r.ReconcileEnv(ctx, id, pending[id])
+			if err != nil && ctx.Err() == nil {
+				r.log().Error("the findings ledger could not be reconciled", "env", id, "error", err)
+			}
+			if r.Reconciled != nil {
+				r.Reconciled(id, err)
+			}
+		}
+	}
+}
+
+func (r *Reconciler) log() *slog.Logger {
+	if r.Log == nil {
+		return slog.Default()
+	}
+	return r.Log
 }

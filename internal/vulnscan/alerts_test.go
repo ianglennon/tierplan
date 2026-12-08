@@ -4,6 +4,7 @@
 package vulnscan
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -601,4 +602,169 @@ func TestBaselineCleanThenVulnerableRaises(t *testing.T) {
 	if nw := f.bell("e1").New; len(nw) != 1 {
 		t.Fatalf("bell New = %+v, want the one crossing", nw)
 	}
+}
+
+// reconcileReport is what the loop told the Reconciled seam.
+type reconcileReport struct {
+	env string
+	err error
+}
+
+// runLoop starts the loop and lets the opening KickAll's round finish: it advances the clock by Coalesce once the timer is
+// armed and waits for the reports of the environments that scan, so the test sees only the reconciles its own kicks cause.
+// It returns the channel the later reports arrive on.
+func (f *reconFix) runLoop(opening ...string) <-chan reconcileReport {
+	f.t.Helper()
+	reports := make(chan reconcileReport, 256)
+	f.rec.Reconciled = func(env string, err error) { reports <- reconcileReport{env, err} }
+	f.rec.Coalesce = DefaultAlertCoalesce
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.rec.Run(ctx)
+	}()
+	f.t.Cleanup(func() {
+		cancel()
+		testsupport.Await(f.t, "the reconciler to stop", done)
+	})
+	f.clk.Tick(f.t, DefaultAlertCoalesce)
+	for _, env := range opening {
+		if got := testsupport.Await(f.t, "the opening reconcile of "+env, reports); got.env != env || got.err != nil {
+			f.t.Fatalf("opening report = %+v, want %q reconciled without error", got, env)
+		}
+	}
+	return reports
+}
+
+// await takes the next report and fails unless it is for env.
+func awaitReport(t *testing.T, reports <-chan reconcileReport, env string) {
+	t.Helper()
+	if got := testsupport.Await(t, "the reconcile of "+env, reports); got.env != env || got.err != nil {
+		t.Fatalf("report = %+v, want %q reconciled without error", got, env)
+	}
+}
+
+func TestAlertScanningOffWritesNothing(t *testing.T) {
+	f := newReconFix(t, "e1", "e2")
+	f.closeBaseline("e1")
+	f.hold("e1", storeKey(1), "nginx:1.27", findCrit98)
+	f.reconcile("e1", false)
+	before := f.ledger("e1")
+
+	f.setPolicy("e1", Overrides{Enabled: ptr(false)})
+	f.setPolicy("e2", Overrides{Enabled: ptr(false)})
+	off := f.clk.Now().Add(time.Hour)
+	f.clk.Advance(time.Hour)
+	f.reconcile("e1", false)
+	f.clk.Advance(time.Hour)
+	f.reconcile("e1", false)
+	f.reconcile("e2", true)
+	if got := f.ledger("e1"); !slices.Equal(got, before) {
+		t.Fatalf("ledger = %+v with scanning off, want it as it was, %+v", got, before)
+	}
+	if m := f.marker("e1"); !m.ScanningOffSince.Equal(off) {
+		t.Fatalf("ScanningOffSince = %v, want the first time scanning was seen off, %v", m.ScanningOffSince, off)
+	}
+	if _, ok, err := f.as.Marker(testsupport.Context(t), "e2"); err != nil || ok {
+		t.Fatalf("Marker(e2) = ok %v, err %v, want none for an environment that never scanned", ok, err)
+	}
+	if rows := f.ledger("e2"); len(rows) != 0 {
+		t.Fatalf("ledger of e2 = %+v, want none", rows)
+	}
+
+	f.setPolicy("e1", Overrides{Enabled: ptr(true)})
+	f.reconcile("e1", false)
+	if m := f.marker("e1"); !m.ScanningOffSince.IsZero() {
+		t.Fatalf("ScanningOffSince = %v after scanning came back, want it cleared", m.ScanningOffSince)
+	}
+	if got := f.ledger("e1"); !slices.Equal(got, before) {
+		t.Fatalf("ledger = %+v after scanning came back, want it kept, %+v", got, before)
+	}
+}
+
+func TestReconcilerCoalescesKicks(t *testing.T) {
+	f := newReconFix(t, "e1", "e2")
+	reports := f.runLoop("e1", "e2")
+
+	f.rec.Kick("e1")
+	f.rec.Kick("e1")
+	f.rec.Kick("e2")
+	f.rec.Kick("e1")
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	awaitReport(t, reports, "e1")
+	awaitReport(t, reports, "e2")
+
+	// Nothing else was pending: the next round reports only what it is kicked for.
+	f.rec.Kick("e2")
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	awaitReport(t, reports, "e2")
+}
+
+func TestReconcilerPassDoneClosesBaseline(t *testing.T) {
+	f := newReconFix(t, "e1")
+	f.hold("e1", storeKey(1), "nginx:1.27", findCrit98)
+	reports := f.runLoop("e1")
+	if m := f.marker("e1"); !m.BaselinedAt.IsZero() {
+		t.Fatalf("marker = %+v after the opening reconcile, want it baselining", m)
+	}
+
+	f.rec.PassDone("e1", true)
+	f.rec.Kick("e1") // a kick in the same window keeps the pass end
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	awaitReport(t, reports, "e1")
+	if m, want := f.marker("e1"), (envs.VulnBaselineCounts{Critical: 1, Images: 1}); m.BaselinedAt.IsZero() || m.Baseline != want {
+		t.Fatalf("marker = %+v, want the baseline closed with %+v", m, want)
+	}
+}
+
+func TestReconcilerKickAll(t *testing.T) {
+	f := newReconFix(t, "e1", "e2", "e3")
+	f.setPolicy("e3", Overrides{Enabled: ptr(false)})
+	reports := f.runLoop("e1", "e2")
+
+	f.rec.KickAll()
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	awaitReport(t, reports, "e1")
+	awaitReport(t, reports, "e2")
+
+	// e3 was not reconciled by either round: its report is the next one only because it is kicked now.
+	f.rec.Kick("e3")
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	awaitReport(t, reports, "e3")
+}
+
+func TestReconcilerRunStartsWithKickAll(t *testing.T) {
+	f := newReconFix(t, "e1", "e2", "e3")
+	f.setPolicy("e3", Overrides{Enabled: ptr(false)})
+	f.insertUpgradeMarker("e1")
+	f.hold("e1", storeKey(1), "nginx:1.27", findCrit98)
+
+	// With no Kick at all, the first round reconciles every scanning environment.
+	reports := f.runLoop("e1", "e2")
+	if m := f.marker("e1"); m.BaselinedAt.IsZero() {
+		t.Fatalf("marker = %+v, want the upgrade baseline taken by the opening reconcile", m)
+	}
+	f.rec.Kick("e3")
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	awaitReport(t, reports, "e3")
+}
+
+func TestReconcilerNeverBlocks(t *testing.T) {
+	f := newReconFix(t, "e1", "e2")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 10_000; i++ {
+			switch i % 3 {
+			case 0:
+				f.rec.Kick("e1")
+			case 1:
+				f.rec.PassDone("e2", i%2 == 0)
+			default:
+				f.rec.KickAll()
+			}
+		}
+	}()
+	testsupport.Await(t, "10,000 kicks to return with the loop not running", done)
 }
