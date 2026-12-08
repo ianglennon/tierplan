@@ -10,11 +10,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/registry"
@@ -39,6 +42,73 @@ import (
 type holderList struct {
 	mu    sync.Mutex
 	byEnv map[string][]vulnscan.Holder
+	// incomplete names the environments whose holder set is not a complete view (a node did not answer).
+	incomplete map[string]bool
+}
+
+// HoldersComplete lists the holders and says the set is complete unless markIncomplete said otherwise: the rig's
+// environments are fully online (D-16a).
+func (h *holderList) HoldersComplete(ctx context.Context, envID string) ([]vulnscan.Holder, bool, error) {
+	hs, err := h.Holders(ctx, envID)
+	if err != nil {
+		return nil, false, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return hs, !h.incomplete[envID], nil
+}
+
+func (h *holderList) markIncomplete(envID string, v bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.incomplete == nil {
+		h.incomplete = map[string]bool{}
+	}
+	h.incomplete[envID] = v
+}
+
+// add lists one more holder of the environment.
+func (h *holderList) add(envID string, hs ...vulnscan.Holder) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.byEnv == nil {
+		h.byEnv = map[string][]vulnscan.Holder{}
+	}
+	h.byEnv[envID] = append(h.byEnv[envID], hs...)
+}
+
+// fakeFeed is the merged event feed of each environment as a test drives it: a subscription gets the rows send gives, and
+// each one is announced, so a test knows the holder watch is following before it sends.
+type fakeFeed struct {
+	mu         sync.Mutex
+	subs       map[string][]chan dockerx.EventRow
+	subscribed chan string
+}
+
+func newFakeFeed() *fakeFeed {
+	return &fakeFeed{subs: map[string][]chan dockerx.EventRow{}, subscribed: make(chan string, 16)}
+}
+
+// Subscribe has the signature of envs.Aggregator.EventRows.
+func (f *fakeFeed) Subscribe(_ context.Context, envID string) ([]dockerx.EventRow, <-chan dockerx.EventRow, func()) {
+	ch := make(chan dockerx.EventRow, 16)
+	f.mu.Lock()
+	f.subs[envID] = append(f.subs[envID], ch)
+	f.mu.Unlock()
+	select {
+	case f.subscribed <- envID:
+	default:
+	}
+	return nil, ch, func() {}
+}
+
+// send gives the row to every subscription of the environment.
+func (f *fakeFeed) send(envID string, row dockerx.EventRow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ch := range f.subs[envID] {
+		ch <- row
+	}
 }
 
 func (h *holderList) Holders(_ context.Context, envID string) ([]vulnscan.Holder, error) {
@@ -68,6 +138,7 @@ type scanRig struct {
 	aud     *audit.Writer
 	jobs    *jobs.Hub
 	holders *holderList
+	feed    *fakeFeed
 	reg     *registrytest.Registry
 }
 
@@ -85,7 +156,7 @@ func newScanRig(t *testing.T, clk stackops.Clock) *scanRig {
 	ctx := testsupport.Context(t)
 	log := slog.New(slog.DiscardHandler)
 	st := storetest.New(t)
-	rig := &scanRig{st: st, holders: &holderList{}}
+	rig := &scanRig{st: st, holders: &holderList{}, feed: newFakeFeed()}
 
 	rig.reg = registrytest.New(t, registrytest.Options{User: "mirror", Password: "s3cret"})
 	v, err := vault.New(make([]byte, 32), "test")
@@ -121,7 +192,7 @@ func newScanRig(t *testing.T, clk stackops.Clock) *scanRig {
 	t.Cleanup(rig.jobs.Close)
 	rig.vs = buildVulnScan(vulnScanInputs{
 		Store: st, Hub: rig.srv.Hub, Holders: rig.holders, Jobs: rig.jobs, Audit: rig.aud, Policy: rig.cache,
-		Mirror: rig.vdb.built, Clock: clk, Log: log,
+		Mirror: rig.vdb.built, Events: rig.feed.Subscribe, Clock: clk, Log: log,
 	})
 	return rig
 }
@@ -503,5 +574,174 @@ func TestVulnScanChangedSurvivesACancelledRequest(t *testing.T) {
 	}
 	if got := rig.vs.policy.Defaults().EnvCap; got != 1 {
 		t.Fatalf("the cached defaults hold env cap %d, want the saved 1", got)
+	}
+}
+
+// ledgerT0 is the time of the ledger tests' reconciler and scheduler clocks.
+var ledgerT0 = time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)
+
+// ledgerRig is the scan rig with one scanning environment and the findings reconciler on a clock of its own that the test
+// moves, so the coalesce timer fires when the test says and never by itself. The scan service's other loops are not
+// started: a test runs the ones it needs.
+type ledgerRig struct {
+	*scanRig
+	env     tunneltest.Environment
+	clk     *stepClock
+	reports chan ledgerReport
+}
+
+// ledgerReport is what the reconciler's Reconciled seam was told.
+type ledgerReport struct {
+	env string
+	err error
+}
+
+func newLedgerRig(t *testing.T) *ledgerRig {
+	t.Helper()
+	rig := newScanRig(t, nil)
+	l := &ledgerRig{scanRig: rig, clk: newStepClock(ledgerT0), reports: make(chan ledgerReport, 256)}
+	l.env = rig.srv.NewEnvironment(t, "Production")
+	rig.setEnvScan(t, l.env.ID, true)
+	rig.vs.reconciler.Clock = l.clk
+	rig.vs.reconciler.Reconciled = func(env string, err error) { l.reports <- ledgerReport{env, err} }
+	return l
+}
+
+// closeBaseline gives the environment a marker whose baseline closed long ago, as one that has scanned for a while has.
+func (l *ledgerRig) closeBaseline(t *testing.T) {
+	t.Helper()
+	ctx := testsupport.Context(t)
+	if _, err := l.vs.alerts.EnsureMarker(ctx, l.env.ID, ledgerT0.Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.vs.alerts.CloseBaseline(ctx, l.env.ID, ledgerT0.Add(-47*time.Hour), envs.VulnBaselineCounts{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// insertUpgradeMarker writes the marker migration 00052 writes for an environment that was already scanning.
+func (l *ledgerRig) insertUpgradeMarker(t *testing.T) {
+	t.Helper()
+	if _, err := l.st.Write.Exec(`INSERT INTO vuln_alert_env (env_id, upgrade) VALUES (?, 1)`, l.env.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ledgerKey is the key of the nth image of the ledger tests.
+func ledgerKey(n int) vulnscan.Key {
+	return vulnscan.Key{Digest: "sha256:" + strings.Repeat("0", 63) + strconv.Itoa(n), Platform: "linux/amd64"}
+}
+
+// scanHolder is a connected holder of the image k on a classic store, listed under the names.
+func scanHolder(envID string, k vulnscan.Key, names ...string) vulnscan.Holder {
+	agent := "agent-" + k.Digest[len(k.Digest)-4:]
+	return vulnscan.Holder{
+		EnvID: envID, AgentID: agent, NodeID: agent, Role: "worker", Connected: true, StoreKind: dockerx.StoreKindClassic,
+		InspectID: k.Digest, Platform: k.Platform, Hint: vulnscan.HintOf(k.Platform, []string{"layer-" + k.Digest}), Names: names,
+	}
+}
+
+// finding is a critical finding of the score.
+func finding(id string, score float64) scanwire.Finding {
+	return scanwire.Finding{
+		ID: id, Pkg: "openssl", PkgType: "os", Installed: "3.0.1", Severity: "CRITICAL",
+		CVSS: map[string]scanwire.CVSS{"nvd": {V3Score: score, V3Vector: "CVSS:3.1/AV:N"}},
+	}
+}
+
+// store saves a scanned result of k in the scope with the findings, as the scan service's ingest does.
+func (l *ledgerRig) store(t *testing.T, k vulnscan.Key, scope vulnscan.Scope, fs ...scanwire.Finding) {
+	t.Helper()
+	at := ledgerT0.Add(-time.Hour)
+	if err := l.vs.store.Save(testsupport.Context(t), vulnscan.SaveInput{
+		Key: k, Scope: scope, Via: vulnscan.ViaScan, ScannedAt: at, DBSchema: 2, DBBuiltAt: at.Add(-time.Hour),
+		Source: vulnscan.Source{EnvID: l.env.ID, AgentID: "agent-" + k.Digest[len(k.Digest)-4:], NodeID: "node-1", ScannerName: "trivy", ScannerVersion: "0.76.2"},
+		Report: &scanwire.Report{V: scanwire.ReportVersion, Analysable: true, OS: &scanwire.OSInfo{Family: "debian", Name: "12.5"}, Findings: fs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// hold makes the environment hold k under name and stores its scanned result in the shared scope.
+func (l *ledgerRig) hold(t *testing.T, k vulnscan.Key, name string, fs ...scanwire.Finding) {
+	t.Helper()
+	l.holders.add(l.env.ID, scanHolder(l.env.ID, k, name))
+	l.store(t, k, vulnscan.ScopeShared, fs...)
+}
+
+// runReconciler starts the reconciler and lets its opening KickAll round finish, so the test sees only the reconciles its
+// own events cause (D-16a).
+func (l *ledgerRig) runReconciler(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.vs.reconciler.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testsupport.Await(t, "the reconciler to stop", done)
+	})
+	l.coalesce(t)
+}
+
+// awaitReconcile takes the next report and fails unless it is of the environment, reconciled without error.
+func (l *ledgerRig) awaitReconcile(t *testing.T) {
+	t.Helper()
+	if got := testsupport.Await(t, "the reconcile of the environment", l.reports); got.env != l.env.ID || got.err != nil {
+		t.Fatalf("report = %+v, want %q reconciled without error", got, l.env.ID)
+	}
+}
+
+// coalesce lets the coalesce window of the kicks so far end and waits for the reconcile it starts.
+func (l *ledgerRig) coalesce(t *testing.T) {
+	t.Helper()
+	l.clk.Tick(t, vulnscan.DefaultAlertCoalesce)
+	l.awaitReconcile(t)
+}
+
+// bell is what the bell reads for the environment now, over its 7 days, through the reconciler's read-time view.
+func (l *ledgerRig) bell(t *testing.T) envs.VulnFindingFacts {
+	t.Helper()
+	facts, err := l.vs.findingsBellDeps().Facts(testsupport.Context(t), l.clk.Now().Add(-7*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return facts[l.env.ID]
+}
+
+// A scan whose result is stored reaches the ledger in the running server: the service's OnStored hook kicks the
+// reconciler, an environment's own result for its environment and a shared one for every scanning environment, and the
+// crossing is in the bell one coalesce later (D-16).
+func TestVulnScanStoredResultReachesTheLedger(t *testing.T) {
+	for _, scope := range []string{"environment", "shared"} {
+		t.Run(scope, func(t *testing.T) {
+			l := newLedgerRig(t)
+			l.closeBaseline(t)
+			l.runReconciler(t)
+			if nw := l.bell(t).New; len(nw) != 0 {
+				t.Fatalf("bell New = %+v before anything is held, want nothing", nw)
+			}
+
+			k := ledgerKey(1)
+			resultScope := vulnscan.ScopeShared
+			if scope == "environment" {
+				resultScope = vulnscan.Scope(l.env.ID)
+			}
+			l.holders.add(l.env.ID, scanHolder(l.env.ID, k, "nginx:1.27"))
+			l.store(t, k, resultScope, finding("CVE-2026-0001", 9.8))
+			// The hook the scan service calls after it stored the result.
+			l.vs.service.OnStored(k, resultScope)
+			if nw := l.bell(t).New; len(nw) != 0 {
+				t.Fatalf("bell New = %+v before the coalesce timer fired, want nothing", nw)
+			}
+			l.coalesce(t)
+
+			nw := l.bell(t).New
+			if len(nw) != 1 || nw[0].Repository != "docker.io/library/nginx" || !nw[0].LastCrossedAt.Equal(l.clk.Now()) {
+				t.Fatalf("bell New = %+v, want the nginx crossing raised at %v", nw, l.clk.Now())
+			}
+		})
 	}
 }
