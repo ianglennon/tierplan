@@ -319,6 +319,32 @@ func TestAlertSweepKicksAll(t *testing.T) {
 	}
 }
 
+// A server built without an audit writer must not crash the sweep: the expiry audit is skipped and the ignore stays unmarked,
+// so a sweep that has a writer audits it later.
+func TestAlertSweepWithoutAuditWriter(t *testing.T) {
+	t.Parallel()
+	f := newJobFix(t, "e1")
+	f.expiring(IgnoreInput{VulnID: "CVE-2026-0001", EnvID: "e1"}, f.clk.Now().Add(time.Hour))
+	f.clk.Advance(time.Hour)
+
+	d := f.deps()
+	d.Audit = nil
+	c, err := SweepAlerts(testsupport.Context(t), d)
+	if err != nil || c.Expired != 0 {
+		t.Fatalf("SweepAlerts with no audit writer = %+v, %v, want no error and nothing audited", c, err)
+	}
+	if n := len(f.expiryRows()); n != 0 {
+		t.Fatalf("%d audit rows with no audit writer, want none", n)
+	}
+	pending, err := f.ignores.ExpiredUnaudited(testsupport.Context(t), f.clk.Now())
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("ExpiredUnaudited = %d, %v, want the ignore still unmarked", len(pending), err)
+	}
+	if c := f.sweep(); c.Expired != 1 || len(f.expiryRows()) != 1 {
+		t.Fatalf("a sweep with a writer = %+v with %d rows, want it audited once", c, len(f.expiryRows()))
+	}
+}
+
 func TestAlertSweepAuditFailureRetries(t *testing.T) {
 	t.Parallel()
 	f := newJobFix(t, "e1")

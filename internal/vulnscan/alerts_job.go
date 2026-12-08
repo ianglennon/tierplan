@@ -45,7 +45,7 @@ type AlertSweepDeps struct {
 	Reconciler *Reconciler
 	// Policy says which environments scan.
 	Policy *PolicyCache
-	// Audit records an ignore's expiry.
+	// Audit records an ignore's expiry. Nil skips that step: the ignores stay unmarked for a later sweep that has a writer.
 	Audit AuditTxSink
 	// Clock is the time of the sweep and of its timer. Nil is the wall clock.
 	Clock stackops.Clock
@@ -131,16 +131,20 @@ func SweepAlerts(ctx context.Context, d AlertSweepDeps) (AlertSweepCounts, error
 	var counts AlertSweepCounts
 	var errs []error
 
-	expired, err := d.Ignores.ExpiredUnaudited(ctx, now)
-	if err != nil {
-		return counts, err
-	}
-	for _, rec := range expired {
-		if err := auditExpiry(ctx, d, rec, now); err != nil {
-			errs = append(errs, err)
-			continue
+	// Without an audit writer (buildVulnScan allows none) there is nowhere to record an expiry: skip the step and leave the
+	// ignores unmarked, so that a sweep with a writer audits them later.
+	if d.Audit != nil {
+		expired, err := d.Ignores.ExpiredUnaudited(ctx, now)
+		if err != nil {
+			return counts, err
 		}
-		counts.Expired++
+		for _, rec := range expired {
+			if err := auditExpiry(ctx, d, rec, now); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			counts.Expired++
+		}
 	}
 
 	pruned, err := d.Ignores.PruneExpired(ctx, now.Add(-d.PruneAfter))
