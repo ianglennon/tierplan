@@ -5,6 +5,7 @@ package vulnscan
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -399,8 +400,11 @@ func verdictFindings() []scanwire.Finding {
 // holdScanned makes env hold the image k under names and stores a scanned result of it with the findings.
 func (r *rig) holdScanned(env string, k Key, names []string, fs ...scanwire.Finding) {
 	r.t.Helper()
-	r.addNamed(env, "agent-"+env+"-"+k.Digest[7:15], k, names...)
-	if err := r.store.Save(testsupport.Context(r.t), saveInput(k, ScopeShared, storeT0, fs...)); err != nil {
+	agent := "agent-" + env + "-" + k.Digest[len(k.Digest)-4:]
+	r.addNamed(env, agent, k, names...)
+	in := saveInput(k, ScopeShared, storeT0, fs...)
+	in.Source.AgentID = agent
+	if err := r.store.Save(testsupport.Context(r.t), in); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -422,5 +426,211 @@ func TestViewVerdict(t *testing.T) {
 	}
 	if s := viewOf(t, v, "env-a", other); s.Verdict != nil {
 		t.Errorf("an image not scanned has verdict %+v, want none", s.Verdict)
+	}
+}
+
+func TestViewRepositories(t *testing.T) {
+	r := newRig(t, "env-a")
+	k, k2, k3 := storeKey(1), storeKey(2), storeKey(3)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	r.holdScanned("env-a", k, []string{"web:1", "web@" + digest, "ghcr.io/acme/app:2"}, verdictFindings()...)
+	r.addNamed("env-a", "agent-none", k2)
+	r.addNamed("env-a", "agent-weird", k3, "<none>:<none>")
+
+	v := r.viewer()
+	got := viewOf(t, v, "env-a", k)
+	if want := []string{"docker.io/library/web", "ghcr.io/acme/app"}; !slices.Equal(got.Repositories, want) {
+		t.Errorf("repositories = %v, want %v", got.Repositories, want)
+	}
+	for _, key := range []Key{k2, k3} {
+		if s := viewOf(t, v, "env-a", key); s.Repositories == nil || len(s.Repositories) != 0 {
+			t.Errorf("repositories of %v = %#v, want empty and not nil", key, s.Repositories)
+		}
+	}
+}
+
+func TestViewContainers(t *testing.T) {
+	r := newRig(t, "env-a")
+	k := storeKey(1)
+	h1 := r.addNamed("env-a", "agent-1", k, "web:1")
+	h2 := classicHolder("env-a", "agent-2", k)
+	h1.Containers = []HolderContainer{{ID: "c2", Name: "web-b", NodeID: "agent-1"}}
+	h2.Containers = []HolderContainer{{ID: "c1", Name: "web-a", Service: "web", NodeID: "agent-2"}}
+	r.holders.set("env-a", h1, h2)
+	r.addAgent("agent-2", 1)
+
+	got := viewOf(t, r.viewer(), "env-a", k)
+	want := []HolderContainer{{ID: "c1", Name: "web-a", Service: "web", NodeID: "agent-2"}, {ID: "c2", Name: "web-b", NodeID: "agent-1"}}
+	if !slices.Equal(got.Containers, want) {
+		t.Errorf("containers = %+v, want %+v", got.Containers, want)
+	}
+}
+
+// createIgnore stores an ignore the way the API would.
+func (r *rig) createIgnore(in IgnoreInput) {
+	r.t.Helper()
+	if in.Category == "" {
+		in.Category = "not_affected"
+	}
+	if in.Reason == "" {
+		in.Reason = "test"
+	}
+	store := IgnoreStore{Q: r.ps.Q, W: r.ps.W}
+	if _, err := store.Create(testsupport.Context(r.t), r.ps.Q, in, "tester", r.clk.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestViewIgnoreAppliesAtOnce(t *testing.T) {
+	r := newRig(t, "env-a")
+	k := storeKey(1)
+	r.holdScanned("env-a", k, []string{"web:1"}, verdictFindings()...)
+	v := r.viewer()
+	if s := viewOf(t, v, "env-a", k).Verdict.Summary; s.Critical != 1 || s.Ignored != 0 {
+		t.Fatalf("before the ignore: %+v", s)
+	}
+
+	expiry := storeT0.Add(time.Hour)
+	r.createIgnore(IgnoreInput{VulnID: "CVE-2026-0001", EnvID: "env-a", ExpiresAt: expiry})
+	s := viewOf(t, v, "env-a", k).Verdict.Summary
+	if s.Critical != 0 || s.Ignored != 1 || s.Block != 0 || s.Notify != 1 {
+		t.Errorf("after the ignore, with no rescan: %+v, want critical 0 and ignored 1", s)
+	}
+
+	r.clk.Advance(time.Hour - time.Nanosecond)
+	if s := viewOf(t, v, "env-a", k).Verdict.Summary; s.Ignored != 1 {
+		t.Errorf("just before its expiry the ignore applies: %+v", s)
+	}
+	r.clk.Advance(time.Nanosecond)
+	if s := viewOf(t, v, "env-a", k).Verdict.Summary; s.Critical != 1 || s.Ignored != 0 {
+		t.Errorf("at its expiry the finding counts again: %+v", s)
+	}
+}
+
+func TestViewVerdictFollowsThresholdChange(t *testing.T) {
+	r := newRig(t, "env-a")
+	ctx := testsupport.Context(t)
+	k := storeKey(1)
+	r.holdScanned("env-a", k, []string{"web:1"}, verdictFindings()...)
+	v := r.viewer()
+	if got := viewOf(t, v, "env-a", k).Verdict; got.Summary.Notify != 2 {
+		t.Fatalf("default notify = %d, want 2", got.Summary.Notify)
+	}
+
+	d, ver, err := r.ps.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Thresholds.NotifyMin = 30
+	if _, err := r.ps.SetDefaults(ctx, r.ps.Q, d, ver, "tester", storeT0); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.cache.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := viewOf(t, v, "env-a", k).Verdict
+	if got.Summary.Notify != 3 || got.Thresholds.NotifyMin != 30 {
+		t.Errorf("after NotifyMin 30: %+v, want notify 3 under 30", got)
+	}
+}
+
+func TestViewVerdictUsesOnlyItsEnvironmentsRules(t *testing.T) {
+	r := newRig(t, "env-1", "env-2")
+	k := storeKey(1)
+	r.holdScanned("env-1", k, []string{"web:1"}, verdictFindings()...)
+	r.addNamed("env-2", "agent-env-2", k, "web:1")
+	v := r.viewer()
+	before := viewOf(t, v, "env-1", k).Verdict
+
+	r.createIgnore(IgnoreInput{VulnID: "CVE-2026-0001", EnvID: "env-2"})
+	n := 10
+	r.setPolicy("env-2", Overrides{NotifyMin: &n, BlockMin: &n})
+	after := viewOf(t, v, "env-1", k).Verdict
+	if *after != *before {
+		t.Errorf("env-1's verdict changed from %+v to %+v by env-2's rules", before, after)
+	}
+	two := viewOf(t, v, "env-2", k).Verdict
+	if two.Summary.Ignored != 1 || two.Thresholds.NotifyMin != 10 {
+		t.Errorf("env-2's own rules did not apply: %+v", two)
+	}
+}
+
+func TestViewIgnoreByRepository(t *testing.T) {
+	r := newRig(t, "env-a")
+	k, k2 := storeKey(1), storeKey(2)
+	r.holdScanned("env-a", k, []string{"web:1"}, verdictFindings()...)
+	r.holdScanned("env-a", k2, []string{"ghcr.io/acme/app:2"}, verdictFindings()...)
+	r.createIgnore(IgnoreInput{VulnID: "CVE-2026-0001", Repository: "docker.io/library/web"})
+
+	v := r.viewer()
+	if s := viewOf(t, v, "env-a", k).Verdict.Summary; s.Ignored != 1 {
+		t.Errorf("the image held as web:1: %+v, want the finding ignored", s)
+	}
+	if s := viewOf(t, v, "env-a", k2).Verdict.Summary; s.Ignored != 0 || s.Critical != 1 {
+		t.Errorf("the other repository: %+v, want the finding counted", s)
+	}
+}
+
+func TestHeldEvidence(t *testing.T) {
+	r := newRig(t, "env-a")
+	ctx := testsupport.Context(t)
+	scanned, revoked, none := storeKey(1), storeKey(2), storeKey(3)
+	r.holdScanned("env-a", scanned, []string{"web:1"}, verdictFindings()...)
+	r.holdScanned("env-a", revoked, []string{"old:1"}, verdictFindings()...)
+	if _, err := r.store.MarkSourceRevoked(ctx, []string{"agent-env-a-" + revoked.Digest[len(revoked.Digest)-4:]}); err != nil {
+		t.Fatal(err)
+	}
+	r.addNamed("env-a", "agent-none", none, "new:1")
+
+	v := r.viewer()
+	got, err := v.Held(ctx, "env-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Complete || len(got.Images) != 3 {
+		t.Fatalf("Held = %+v, want three images and a complete set", got)
+	}
+	byKey := map[Key]HeldImage{}
+	for _, h := range got.Images {
+		byKey[*h.Key] = h
+	}
+	if h := byKey[scanned]; !h.Usable || h.ResultID == 0 || !slices.Equal(h.Repositories, []string{"docker.io/library/web"}) {
+		t.Errorf("scanned = %+v, want usable with a result and its repository", h)
+	}
+	if h := byKey[revoked]; h.Usable || h.ResultID == 0 || h.State != ImageSourceRevoked {
+		t.Errorf("revoked = %+v, want a result that is not usable", h)
+	}
+	if h := byKey[none]; h.Usable || h.ResultID != 0 {
+		t.Errorf("not scanned = %+v, want no result", h)
+	}
+
+	rules, err := v.Rules(ctx, "env-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, fs, err := v.Evaluate(ctx, byKey[scanned], rules)
+	if err != nil || len(fs) != 3 || ev.Summary.Notify != 2 {
+		t.Errorf("Evaluate = %+v, %d findings, %v", ev.Summary, len(fs), err)
+	}
+	if ev, fs, err := v.Evaluate(ctx, byKey[none], rules); err != nil || len(fs) != 0 || len(ev.Verdicts) != 0 {
+		t.Errorf("Evaluate of an image with no result = %+v, %d findings, %v", ev, len(fs), err)
+	}
+
+	r.holders.markIncomplete("env-a", true)
+	if got, err := v.Held(ctx, "env-a"); err != nil || got.Complete {
+		t.Errorf("Held with an incomplete holder set: complete %v, %v", got.Complete, err)
+	}
+}
+
+func TestHeldEmptyEnvironment(t *testing.T) {
+	r := newRig(t, "env-a")
+	ctx := testsupport.Context(t)
+	got, err := r.viewer().Held(ctx, "env-a")
+	if err != nil || len(got.Images) != 0 || got.Images == nil {
+		t.Errorf("Held of an empty environment = %+v, %v", got, err)
+	}
+	all, err := r.viewer().View(ctx, "env-a")
+	if err != nil || all == nil || len(all) != 0 {
+		t.Errorf("View of an empty environment = %#v, %v", all, err)
 	}
 }
