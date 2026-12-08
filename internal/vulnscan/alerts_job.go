@@ -142,5 +142,76 @@ func SweepAlerts(ctx context.Context, d AlertSweepDeps) (AlertSweepCounts, error
 		}
 		counts.Expired++
 	}
+
+	pruned, err := d.Ignores.PruneExpired(ctx, now.Add(-d.PruneAfter))
+	if err != nil {
+		errs = append(errs, err)
+	}
+	counts.Pruned = int(pruned)
+
+	if err := sweepScanningOff(ctx, d, now, &counts); err != nil {
+		errs = append(errs, err)
+	}
+
+	// An ignore that has expired changes a verdict at read time; the reconcile is what raises it (D-16).
+	if d.Reconciler != nil {
+		d.Reconciler.KickAll()
+	}
 	return counts, errors.Join(errs...)
+}
+
+// sweepScanningOff keeps the clock of scanning that is off (D-16a). The first sweep that sees an environment's scanning off
+// notes the time. Once it has been off for the retention its ledger and marker are deleted, so that turning scanning on
+// later baselines again instead of raising everything it finds as new.
+func sweepScanningOff(ctx context.Context, d AlertSweepDeps, now time.Time, counts *AlertSweepCounts) error {
+	if d.Alerts == nil || d.Policy == nil {
+		return nil
+	}
+	markers, err := d.Alerts.Markers(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, m := range markers {
+		if d.Policy.Effective(m.EnvID).Enabled {
+			continue
+		}
+		switch {
+		case m.ScanningOffSince.IsZero():
+			if err := d.Alerts.MarkScanningOff(ctx, m.EnvID, now); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			counts.OffMarked++
+		case now.Sub(m.ScanningOffSince) >= d.OffRetention:
+			if err := d.Alerts.DeleteEnvAlerts(ctx, m.EnvID); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			counts.LedgersDropped++
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// RunAlertSweep sweeps once and then every d.Every until ctx ends. A sweep that fails is logged, and the next one runs at its
+// time.
+func RunAlertSweep(ctx context.Context, d AlertSweepDeps) {
+	d = d.withDefaults()
+	for {
+		counts, err := SweepAlerts(ctx, d)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				d.Log.Error("the findings alerts could not be swept", "error", err)
+			}
+		case d.Swept != nil:
+			d.Swept(counts)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.Clock.After(d.Every):
+		}
+	}
 }
