@@ -30,6 +30,9 @@ and they are not an upgrade tool: see [upgrade.md](upgrade.md) for that.
 - **everything git**, in four tables: `git_credentials` (HTTPS tokens and SSH deploy keys, sealed), `git_repos` (address,
   credential choice, custom CA and the SSH host key a person trusted), `stack_git` (a git stack's repository, ref, folder,
   compose files, polling settings, auto-deploy setting and webhook, with the webhook's signing secret sealed), and the commit each revision of a git stack was made from;
+- the vulnerability scan policy: the instance defaults and each environment's overrides, including the notification and
+  block thresholds, every ignore with its reason and expiry, the record of which findings the bell has already raised (so a
+  restore does not raise them again) and the bell mutes;
 - the same for anything added in later releases. A test fails the build if a table is neither
   included nor deliberately left out, so a new feature cannot silently miss the backup.
 
@@ -43,6 +46,9 @@ and they are not an upgrade tool: see [upgrade.md](upgrade.md) for that.
   instance reads *unknown* until it is checked again, which happens on its next poll or when you press **Check now**.
 - **`image_dangling_seen`**, when the janitor first saw each image without a name. It is derived from what the engines
   show, so a restored instance starts every dangling image's grace period again, which can only delay a removal.
+- **scan results and findings** (`vuln_results`, `vuln_findings`, `vuln_inventories`, `vuln_aliases` and `vuln_failures`).
+  They are rebuilt by scanning after a restore, so every image reads *not scanned* until its environment is scanned again,
+  and the policy above decides what that raises.
 - **`vuln_db_state`** and the **`vulndb`** directory of `/data`, the server's mirror of the vulnerability database used by
   image scanning. They are derived from the registries, so a restored instance has no mirror until it downloads one again,
   which it does at its next check (made only while scanning is on) or when you refresh now. The
