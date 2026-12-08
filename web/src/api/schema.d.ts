@@ -4396,6 +4396,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/ignores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List an environment's ignores
+         * @description The environment's own ignores and the ignores of every environment, active and expired, in the order of vulnerability ID, package, repository, the environment's own before those of every environment, creation time and ID. Each carries its scope (environment or all) and expired. An ignore of every environment has a null envId and names no environment. Needs images.read (Viewer) on the environment.
+         */
+        get: operations["listVulnIgnores"];
+        put?: never;
+        /**
+         * Ignore a vulnerability in an environment
+         * @description Hides one vulnerability (vulnId, optionally one package and one image repository) in this environment for a stated reason (category and reason, 1 to 500 characters on one line), optionally until expiresAt (RFC 3339, after now and at most 2 years ahead). 409 ignore_exists when an identical ignore is active, 422 invalid_ignore for a field that is not valid, 422 invalid_ignore_expiry for an expiry outside the window. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_created in the same transaction.
+         */
+        post: operations["createVulnIgnore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/images": {
         parameters: {
             query?: never;
@@ -19035,6 +19059,75 @@ export interface components {
             /** @description The advisory ID, for example CVE-2024-12345 */
             vulnId: string;
         };
+        VulnIgnoreBody: {
+            /**
+             * @description Why the finding is ignored
+             * @enum {string}
+             */
+            category: "not_affected" | "accepted_risk" | "mitigated";
+            /**
+             * Format: date-time
+             * @description When the ignore was created
+             */
+            createdAt: string;
+            /** @description Display name of who created the ignore. Empty when that person is gone */
+            createdBy: string;
+            /** @description The environment the ignore belongs to. Null for an ignore of every environment, which names no environment */
+            envId: string | null;
+            /** @description Whether the ignore has expired: it no longer hides anything */
+            expired: boolean;
+            /**
+             * Format: date-time
+             * @description When the ignore stops applying, RFC 3339. Null never expires
+             */
+            expiresAt: string | null;
+            /** @description The ignore's ID */
+            id: string;
+            /** @description The package the ignore is limited to. Empty means any package */
+            pkg: string;
+            /** @description The reason, 1 to 500 characters */
+            reason: string;
+            /** @description The image repository the ignore is limited to, without tag or digest, for example docker.io/library/nginx. Empty means every image */
+            repository: string;
+            /**
+             * @description environment for an ignore of one environment, all for an ignore of every environment
+             * @enum {string}
+             */
+            scope: "environment" | "all";
+            /**
+             * Format: date-time
+             * @description When the ignore was last changed
+             */
+            updatedAt: string;
+            /** @description Display name of who changed the ignore last. Empty when that person is gone */
+            updatedBy: string;
+            /** @description The advisory ID, upper-cased, for example CVE-2026-0001 */
+            vulnId: string;
+        };
+        VulnIgnoreCreate: {
+            /**
+             * @description Why the finding is ignored
+             * @enum {string}
+             */
+            category: "not_affected" | "accepted_risk" | "mitigated";
+            /**
+             * Format: date-time
+             * @description When the ignore stops applying, RFC 3339, after now and at most 2 years ahead. Null or left out never expires
+             */
+            expiresAt?: string | null;
+            /** @description Limit the ignore to this package. Empty means any package */
+            pkg: string;
+            /** @description 1 to 500 characters, on one line (no control characters such as line breaks or tabs); kept whole in the audit log */
+            reason: string;
+            /** @description Limit the ignore to this image repository (a tag or digest is dropped, nginx is docker.io/library/nginx). Empty means every image */
+            repository: string;
+            /** @description The advisory ID, for example CVE-2026-0001. Stored upper-cased */
+            vulnId: string;
+        };
+        VulnIgnoreListBody: {
+            /** @description The ignores, active and expired, by vulnerability ID, package, repository, the environment's own before those of every environment, then creation time and ID */
+            ignores: components["schemas"]["VulnIgnoreBody"][] | null;
+        };
         VulnImageBody: {
             /** @description The failure code of a failed image. Empty otherwise */
             code: string;
@@ -28902,6 +28995,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EnvVulnDBBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listVulnIgnores: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnIgnoreListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createVulnIgnore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnIgnoreCreate"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnIgnoreBody"];
                 };
             };
             /** @description Error */

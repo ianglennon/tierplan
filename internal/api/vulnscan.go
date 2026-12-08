@@ -33,6 +33,11 @@ type VulnScanDeps struct {
 	Audit *audit.Writer
 	// Images reads the scan state of an environment's images; *vulnscan.Viewer is one. Nil makes the read routes 503.
 	Images VulnImageReader
+	// Ignores keeps the ignores of findings (D-14, D-15). Nil makes the ignore routes 503.
+	Ignores *vulnscan.IgnoreStore
+	// AlertsChanged is called after a committed change of an ignore, with the environment it concerns or "" for an
+	// ignore of every environment, so the bell ledger is reconciled (D-16). Nil means nothing is told.
+	AlertsChanged func(envID string)
 	// Envs names the environment a result was scanned in.
 	Envs *envs.Service
 	// OnDemand starts the scans a person asks for; *vulnscan.OnDemand is one. Nil makes the start route 503.
@@ -74,6 +79,13 @@ func (d VulnScanDeps) changed(ctx context.Context) {
 	}
 }
 
+// alertsChanged tells the ledger that the ignores of envID changed ("" for every environment).
+func (d VulnScanDeps) alertsChanged(envID string) {
+	if d.AlertsChanged != nil {
+		d.AlertsChanged(envID)
+	}
+}
+
 // RegisterVulnScan registers the scan service routes: the policy under /api/settings/vulns/scan and
 // /api/env/{envId}/vulns/scan/policy, the read routes under /api/env/{envId}/vulns/images, and the on-demand scan
 // routes under /api/env/{envId}/vulns/scan.
@@ -81,4 +93,5 @@ func RegisterVulnScan(r *httpx.Router, d VulnScanDeps) {
 	registerVulnScanPolicy(r, d)
 	registerVulnScanImages(r, d)
 	registerVulnScanJobs(r, d)
+	registerVulnIgnores(r, d)
 }
