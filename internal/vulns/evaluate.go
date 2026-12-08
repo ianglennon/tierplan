@@ -21,8 +21,9 @@ type Verdict struct {
 	Block bool
 }
 
-// Summary counts the verdicts of one set of findings. Ignored findings are in Ignored only (D-12); unscored findings are in
-// Unscored only (D-04); an estimated finding is in its band and also in Estimated.
+// Summary counts the verdicts of one set of findings. Ignored findings are in Ignored only (D-12); an unscored finding is in
+// Unscored and in no band, and, like every finding that is not ignored, in Fixable or NoFix (D-04, plan 33-07); an
+// estimated finding is in its band and also in Estimated.
 type Summary struct {
 	Critical, High, Medium, Low int
 	Unscored                    int

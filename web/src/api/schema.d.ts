@@ -4621,7 +4621,7 @@ export interface paths {
         };
         /**
          * Sum the environment's findings by stack, service and container
-         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only, and unscored ones in unscored only. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
+         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
          */
         get: operations["getVulnSummary"];
         put?: never;
@@ -19463,7 +19463,7 @@ export interface components {
             state: "not_scanned" | "queued" | "scanning" | "scanned" | "failed" | "unscannable" | "stale_db" | "source_revoked";
             /** @description Whether a container that is not dead uses the image */
             used: boolean;
-            /** @description How the environment's thresholds and active ignores judge the image's findings: the thresholds, the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score. Ignored findings are in ignored only and unscored ones in unscored only. Absent when the image has no scanned result */
+            /** @description How the environment's thresholds and active ignores judge the image's findings: the thresholds, the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score. Ignored findings are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. Absent when the image has no scanned result */
             verdict?: components["schemas"]["VulnVerdictBody"];
             /**
              * @description full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result
@@ -19866,7 +19866,7 @@ export interface components {
             estimated: number;
             /**
              * Format: int64
-             * @description Findings that count and have a fixed version
+             * @description Findings that are not ignored, unscored ones included, and have a fixed version
              */
             fixable: number;
             /**
@@ -19891,7 +19891,7 @@ export interface components {
             medium: number;
             /**
              * Format: int64
-             * @description Findings that count and have no fixed version
+             * @description Findings that are not ignored, unscored ones included, and have no fixed version
              */
             noFix: number;
             /**
