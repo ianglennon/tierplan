@@ -186,6 +186,8 @@ type VulnImageReader interface {
 	// DetailVerdicts answers one key's state, findings and a verdict per finding in the findings' order, and false when
 	// the environment does not hold the key now.
 	DetailVerdicts(ctx context.Context, envID string, k vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, []vulns.Verdict, bool, error)
+	// Rollups sums the verdicts of the images each stack, swarm service and container of the environment uses.
+	Rollups(ctx context.Context, envID string) (vulnscan.EnvRollups, error)
 }
 
 var _ VulnImageReader = (*vulnscan.Viewer)(nil)
@@ -296,6 +298,41 @@ func vulnFindingBodies(fs []scanwire.Finding, vs []vulns.Verdict, showIgnored bo
 	return out
 }
 
+// VulnRollupBody is the verdicts of the images one stack, swarm service or container uses (D-19).
+type VulnRollupBody struct {
+	Name      string          `json:"name" doc:"The stack or service name, or the container's name"`
+	ID        string          `json:"id" doc:"The container's ID. Empty for a stack or a service"`
+	NodeID    string          `json:"nodeId" doc:"The node the container runs on. Empty for a stack or a service"`
+	Verdict   VulnVerdictBody `json:"verdict" doc:"The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image with no usable result is in unscanned and adds nothing here"`
+	Images    int             `json:"images" minimum:"0" doc:"How many distinct images the group uses"`
+	Unscanned int             `json:"unscanned" minimum:"0" doc:"How many of them have no usable result: never scanned, or a result whose source was revoked"`
+}
+
+// VulnSummaryBody is the answer of the summary route.
+type VulnSummaryBody struct {
+	NotifyMin  float64          `json:"notifyMin" doc:"The environment's notify threshold, as a score"`
+	BlockMin   float64          `json:"blockMin" doc:"The environment's block threshold, as a score"`
+	Stacks     []VulnRollupBody `json:"stacks" doc:"One roll-up for each stack that uses an image of the environment, ordered by name"`
+	Services   []VulnRollupBody `json:"services" doc:"One roll-up for each swarm service whose containers use an image, ordered by name"`
+	Containers []VulnRollupBody `json:"containers" doc:"One roll-up for each live container, ordered by name and then ID"`
+}
+
+// VulnSummaryOutput wraps VulnSummaryBody for huma.
+type VulnSummaryOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnSummaryBody
+}
+
+func vulnRollupBodies(rs []vulnscan.Rollup, t vulns.Thresholds) []VulnRollupBody {
+	out := make([]VulnRollupBody, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, VulnRollupBody{
+			Name: r.Name, ID: r.ID, NodeID: r.NodeID, Verdict: vulnVerdictBody(t, r.Summary), Images: r.Images, Unscanned: r.Unscanned,
+		})
+	}
+	return out
+}
+
 // The problem types of the key route.
 const (
 	problemVulnImageNotFound = "vuln_image_not_found"
@@ -370,6 +407,33 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 			}
 			return &VulnImageDetailOutput{CacheControl: "no-store", Body: VulnImageDetailBody{
 				Image: vulnImageBody(state, newSourceNamer(ctx, d, p)), Findings: vulnFindingBodies(findings, verdicts, in.ShowIgnored),
+			}}, nil
+		})
+	httpx.Register(r, huma.Operation{
+		OperationID: "getVulnSummary", Method: http.MethodGet, Path: "/api/env/{envId}/vulns/summary",
+		Summary: "Sum the environment's findings by stack, service and container",
+		Description: "The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. " +
+			"A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. " +
+			"Findings an active ignore applies to are in ignored only, and unscored ones in unscored only. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. " +
+			"Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.",
+		Tags: []string{"images"},
+	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, _ *EnvironmentPathInput) (*VulnSummaryOutput, error) {
+			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+			if p == nil {
+				return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+			}
+			if env == nil || d.Images == nil || d.Checker == nil || d.Envs == nil {
+				return nil, vulnImagesUnavailable()
+			}
+			roll, err := d.Images.Rollups(ctx, env.ID)
+			if err != nil {
+				return nil, vulnScanFailure(d, "sum the findings", err)
+			}
+			t := roll.Thresholds
+			return &VulnSummaryOutput{CacheControl: "no-store", Body: VulnSummaryBody{
+				NotifyMin: float64(t.NotifyMin) / 10, BlockMin: float64(t.BlockMin) / 10,
+				Stacks: vulnRollupBodies(roll.Stacks, t), Services: vulnRollupBodies(roll.Services, t), Containers: vulnRollupBodies(roll.Containers, t),
 			}}, nil
 		})
 }

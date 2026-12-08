@@ -127,11 +127,16 @@ type built struct {
 // in the order of the first name, then the platform, then the key. An environment with no images gives an empty,
 // non-nil slice.
 func (v *Viewer) View(ctx context.Context, envID string) ([]ImageState, error) {
-	all, _, err := v.build(ctx, envID, nil, false)
+	rules, err := v.Rules(ctx, envID)
 	if err != nil {
 		return nil, err
 	}
-	rules, err := v.Rules(ctx, envID)
+	return v.viewUnder(ctx, envID, rules)
+}
+
+// viewUnder is View judged by rules, which the caller has read once.
+func (v *Viewer) viewUnder(ctx context.Context, envID string, rules Rules) ([]ImageState, error) {
+	all, _, err := v.build(ctx, envID, nil, false)
 	if err != nil {
 		return nil, err
 	}

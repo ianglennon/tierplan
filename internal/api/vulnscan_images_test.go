@@ -34,6 +34,10 @@ func (f *fakeImages) View(_ context.Context, envID string) ([]vulnscan.ImageStat
 	return f.views[envID], nil
 }
 
+func (f *fakeImages) Rollups(context.Context, string) (vulnscan.EnvRollups, error) {
+	return vulnscan.EnvRollups{}, nil
+}
+
 func (f *fakeImages) DetailVerdicts(context.Context, string, vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, []vulns.Verdict, bool, error) {
 	return vulnscan.ImageState{}, nil, nil, false, nil
 }
@@ -749,5 +753,87 @@ func TestVulnImageOrderKept(t *testing.T) {
 	}
 	if got, want := ids("?showIgnored=true"), []string{"CVE-2024-0001", "CVE-2024-0009", "CVE-2024-0002", "CVE-2024-0003"}; !slices.Equal(got, want) {
 		t.Errorf("order with showIgnored = %v, want %v", got, want)
+	}
+}
+
+// summaryRollup is one roll-up of the summary route.
+type summaryRollup struct {
+	Name      string      `json:"name"`
+	ID        string      `json:"id"`
+	NodeID    string      `json:"nodeId"`
+	Verdict   verdictBody `json:"verdict"`
+	Images    int         `json:"images"`
+	Unscanned int         `json:"unscanned"`
+}
+
+func TestVulnImageSummaryRoute(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	scanned, bare := imageKey(1), imageKey(2)
+	h := localHolder(f.envA, scanned)
+	h.Stacks = []string{"shop"}
+	h.Containers = []vulnscan.HolderContainer{
+		{ID: "c1", Name: "web.1", Service: "web", NodeID: "node-a"}, {ID: "c2", Name: "web.2", Service: "web", NodeID: "node-b"},
+	}
+	b := localHolder(f.envA, bare)
+	b.Stacks = []string{"shop"}
+	b.Containers = []vulnscan.HolderContainer{{ID: "c3", Name: "cache", NodeID: "node-a"}}
+	holders.set(f.envA, h, b)
+	saveResult(t, store, scanned, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8), nvdFinding("CVE-2024-0002", "zlib", "", 7.5))
+
+	get := func(who, env string) (int, string, struct {
+		NotifyMin  float64         `json:"notifyMin"`
+		BlockMin   float64         `json:"blockMin"`
+		Stacks     []summaryRollup `json:"stacks"`
+		Services   []summaryRollup `json:"services"`
+		Containers []summaryRollup `json:"containers"`
+	}) {
+		t.Helper()
+		var got struct {
+			NotifyMin  float64         `json:"notifyMin"`
+			BlockMin   float64         `json:"blockMin"`
+			Stacks     []summaryRollup `json:"stacks"`
+			Services   []summaryRollup `json:"services"`
+			Containers []summaryRollup `json:"containers"`
+		}
+		c := f.cookies[who]
+		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + env + "/vulns/summary", cookie: c[0]})
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode %s: %v", rec.Body, err)
+			}
+		}
+		return rec.Code, rec.Body.String(), got
+	}
+	code, body, got := get("viewer", f.envA)
+	if code != http.StatusOK {
+		t.Fatalf("summary = %d %s", code, body)
+	}
+	if got.NotifyMin != 7 || got.BlockMin != 9 || len(got.Stacks) != 1 || len(got.Services) != 1 || len(got.Containers) != 3 {
+		t.Fatalf("summary = %s, want thresholds, one stack, one service and three containers", body)
+	}
+	shop, web := got.Stacks[0], got.Services[0]
+	if shop.Name != "shop" || shop.Images != 2 || shop.Unscanned != 1 || shop.Verdict.Critical != 1 || shop.Verdict.High != 1 || shop.Verdict.WorstScore != 9.8 || shop.Verdict.NotifyMin != 7 {
+		t.Errorf("stack = %+v, want two images, one unscanned, a critical and a high, worst 9.8", shop)
+	}
+	if web.Name != "web" || web.Images != 1 || web.Unscanned != 0 || web.Verdict.Notify != 2 || web.Verdict.Block != 1 || web.Verdict.Fixable != 1 || web.Verdict.NoFix != 1 {
+		t.Errorf("service = %+v, want its one image counted once for two containers", web)
+	}
+	if c := got.Containers[0]; c.Name != "cache" || c.ID != "c3" || c.NodeID != "node-a" || c.Unscanned != 1 || c.Verdict.Critical != 0 {
+		t.Errorf("first container = %+v, want cache, unscanned", c)
+	}
+
+	// An environment the caller has no grant on, or that does not exist, is not found.
+	for _, tc := range []struct{ who, env string }{{"stranger", f.envA}, {"viewer", f.envB}, {"admin", "no-such-env"}} {
+		code, body, _ := get(tc.who, tc.env)
+		if code != http.StatusNotFound || !strings.Contains(body, "environment_not_found") {
+			t.Errorf("%s on %s = %d %s, want 404 environment_not_found", tc.who, tc.env, code, body)
+		}
+	}
+	// An environment that holds nothing has three empty lists, not null.
+	_, empty, _ := get("admin", f.envB)
+	if !strings.Contains(empty, `"stacks":[]`) || !strings.Contains(empty, `"services":[]`) || !strings.Contains(empty, `"containers":[]`) {
+		t.Errorf("empty summary = %s, want three empty lists", empty)
 	}
 }

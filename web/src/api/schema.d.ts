@@ -4568,6 +4568,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Sum the environment's findings by stack, service and container
+         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only, and unscored ones in unscored only. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
+         */
+        get: operations["getVulnSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/environments": {
         parameters: {
             query?: never;
@@ -19341,6 +19361,26 @@ export interface components {
             /** @description Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key */
             images: components["schemas"]["VulnImageBody"][] | null;
         };
+        VulnRollupBody: {
+            /** @description The container's ID. Empty for a stack or a service */
+            id: string;
+            /**
+             * Format: int64
+             * @description How many distinct images the group uses
+             */
+            images: number;
+            /** @description The stack or service name, or the container's name */
+            name: string;
+            /** @description The node the container runs on. Empty for a stack or a service */
+            nodeId: string;
+            /**
+             * Format: int64
+             * @description How many of them have no usable result: never scanned, or a result whose source was revoked
+             */
+            unscanned: number;
+            /** @description The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image with no usable result is in unscanned and adds nothing here */
+            verdict: components["schemas"]["VulnVerdictBody"];
+        };
         VulnScanCancelBody: {
             /** @description The scan that is being stopped: follow it at GET .../vulns/scan/jobs/{jobId} or its stream until it reads cancelled */
             jobId: string;
@@ -19664,6 +19704,24 @@ export interface components {
             scannerName: string;
             /** @description The scanner's version */
             scannerVersion: string;
+        };
+        VulnSummaryBody: {
+            /**
+             * Format: double
+             * @description The environment's block threshold, as a score
+             */
+            blockMin: number;
+            /** @description One roll-up for each live container, ordered by name and then ID */
+            containers: components["schemas"]["VulnRollupBody"][] | null;
+            /**
+             * Format: double
+             * @description The environment's notify threshold, as a score
+             */
+            notifyMin: number;
+            /** @description One roll-up for each swarm service whose containers use an image, ordered by name */
+            services: components["schemas"]["VulnRollupBody"][] | null;
+            /** @description One roll-up for each stack that uses an image of the environment, ordered by name */
+            stacks: components["schemas"]["VulnRollupBody"][] | null;
         };
         VulnVerdictBody: {
             /**
@@ -29600,6 +29658,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnScanEnvPolicyBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getVulnSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnSummaryBody"];
                 };
             };
             /** @description Error */
