@@ -471,12 +471,27 @@ function untilText(iso: string, nowMs: number): string {
 }
 
 // One bell item: a title that truncates with its whole text on hover, then its
-// description. Everything an agent supplied is a React string, never markup (D-39).
-function BellItem({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+// description. A title whose distinguishing part comes last, such as a repository,
+// wraps instead (wrap). Everything an agent supplied is a React string, never
+// markup (D-39).
+function BellItem({
+  id,
+  title,
+  wrap = false,
+  children,
+}: {
+  id: string;
+  title: string;
+  wrap?: boolean;
+  children: ReactNode;
+}) {
   return (
     <Item variant="outline" size="sm" role="listitem" data-warning={id}>
       <ItemContent className="min-w-0">
-        <ItemTitle className="block max-w-full truncate" title={title}>
+        <ItemTitle
+          className={wrap ? "block max-w-full wrap-anywhere" : "block max-w-full truncate"}
+          title={title}
+        >
           {title}
         </ItemTitle>
         {children}
@@ -996,7 +1011,7 @@ function VulnFindingsEntry({ w, close }: { w: EnvWarning; close: () => void }) {
   const t = useT();
   const copy = vulnFindingsCopy(w, t);
   return (
-    <BellItem id={w.id} title={copy.title}>
+    <BellItem id={w.id} title={copy.title} wrap>
       <ItemDescription className="line-clamp-none wrap-anywhere">{copy.body}</ItemDescription>
       {w.envId ? (
         <Link

@@ -2762,6 +2762,15 @@ describe("HealthBell vulnerability findings items", () => {
     expect(links[0]?.getAttribute("href")).toBe("/env/e1");
   });
 
+  it("vuln_findings_new: the title wraps, so the repository at its end is never cut off", async () => {
+    envItems = [findingsNew()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const title = await screen.findByText("New vulnerabilities in docker.io/library/nginx");
+    expect(title.className).toContain("wrap-anywhere");
+    expect(title.className).not.toContain("truncate");
+  });
+
   it("vuln_findings_new: one decimal on a whole score and nothing said of no fix when all are fixable", async () => {
     envItems = [findingsNew({}, { worstScore: 7, noFixCount: 0, newCount: 1 })];
     renderWarnings();
