@@ -474,6 +474,39 @@ const (
 	ActionVulnResultSourceRevoked = "vuln.result_source_revoked"
 )
 
+// The findings policy actions (Phase 33, D-18, D-15). As with the scan service actions, no detail key holds a secret
+// word: Record refuses any key containing password, token, secret, key, cookie, session or csrf. Every constant has
+// exactly one dot so the audit page finds its label.
+const (
+	// A findings threshold changed. For an environment: TargetType "environment", EnvID set. For the instance defaults:
+	// TargetType "vulnscan", TargetID "vulnscan", no environment. The entry carries notify_min_from, notify_min_to,
+	// block_min_from and block_min_to, only the ones that changed, as CVSS text with one decimal ("7.0").
+	ActionVulnThresholdsChanged = "vuln.thresholds_changed"
+	// An ignore was created. TargetType "vuln_ignore", TargetID the ignore ID, EnvID set for an environment ignore and
+	// empty for an all-environment one. The entry carries ignore_id, scope ("environment" or "all"), vuln_id, pkg,
+	// repository, category, reason and expires_at (RFC 3339 UTC or "never").
+	ActionVulnIgnoreCreated = "vuln.ignore_created"
+	// An ignore was changed. Same target as the creation. The entry carries ignore_id, scope, vuln_id, pkg and
+	// repository, and category_from and category_to, reason_from and reason_to, expires_at_from and expires_at_to for
+	// the fields that changed.
+	ActionVulnIgnoreChanged = "vuln.ignore_changed"
+	// An ignore was removed. Same target and keys as the creation.
+	ActionVulnIgnoreRemoved = "vuln.ignore_removed"
+	// An ignore reached its expiry. Written by SystemVulnScan, with the same target as the creation. The entry carries
+	// ignore_id, scope, vuln_id, pkg, repository and expired_at.
+	ActionVulnIgnoreExpired = "vuln.ignore_expired"
+	// A repository's findings alerts were muted. TargetType "environment", EnvID set. The entry carries repository.
+	ActionVulnAlertsMuted = "vuln.alerts_muted"
+	// A repository's findings alerts were unmuted. Same target and key as the mute.
+	ActionVulnAlertsUnmuted = "vuln.alerts_unmuted"
+)
+
+// Names reserved for Phase 35 (D-21). Nothing in Phase 33 writes them: the audited override is GATE-04.
+const (
+	ActionVulnOverrideUsed  = "vuln.override_used"
+	ActionVulnBlockRecorded = "vuln.block_recorded"
+)
+
 // ActionAuthLinkRefused is an anonymous visitor's refused use of an invite or
 // reset link: an unusable link or the per-address limit. It never carries the
 // link.

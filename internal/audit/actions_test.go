@@ -762,6 +762,68 @@ func TestEveryPhase32ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) 
 	}
 }
 
+// phase33DetailKeys pins the documented detail keys of the seven findings policy actions written in Phase 33 (D-18,
+// D-15, T-33-07). None holds a secret word, so the whole table is recorded through the real Writer.
+var phase33DetailKeys = map[string][]string{
+	audit.ActionVulnThresholdsChanged: {"notify_min_from", "notify_min_to", "block_min_from", "block_min_to"},
+	audit.ActionVulnIgnoreCreated: {"ignore_id", "scope", "vuln_id", "pkg", "repository", "category", "reason",
+		"expires_at"},
+	audit.ActionVulnIgnoreChanged: {"ignore_id", "scope", "vuln_id", "pkg", "repository", "category_from",
+		"category_to", "reason_from", "reason_to", "expires_at_from", "expires_at_to"},
+	audit.ActionVulnIgnoreRemoved: {"ignore_id", "scope", "vuln_id", "pkg", "repository", "category", "reason",
+		"expires_at"},
+	audit.ActionVulnIgnoreExpired: {"ignore_id", "scope", "vuln_id", "pkg", "repository", "expired_at"},
+	audit.ActionVulnAlertsMuted:   {"repository"},
+	audit.ActionVulnAlertsUnmuted: {"repository"},
+}
+
+func TestEveryPhase33ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
+	f := newFixture(t)
+	for action, keys := range phase33DetailKeys {
+		details := make(map[string]string, len(keys))
+		for _, k := range keys {
+			details[k] = "x"
+		}
+		e := ent(action)
+		e.Details = details
+		if action == audit.ActionVulnIgnoreExpired {
+			e.Actor = audit.SystemVulnScan
+		}
+		if err := f.w.Record(context.Background(), e); err != nil {
+			if errors.Is(err, audit.ErrSecretField) {
+				t.Errorf("%s: a documented detail key trips the secret-word filter: %v", action, err)
+			} else {
+				t.Errorf("%s: Record: %v", action, err)
+			}
+		}
+	}
+	if len(phase33DetailKeys) != 7 {
+		t.Fatalf("phase33DetailKeys pins %d actions, want the 7 findings policy actions", len(phase33DetailKeys))
+	}
+	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase33DetailKeys) {
+		t.Fatalf("verify = %+v", got)
+	}
+	for key, constant := range map[string]string{
+		"vuln.thresholds_changed": audit.ActionVulnThresholdsChanged,
+		"vuln.ignore_created":     audit.ActionVulnIgnoreCreated,
+		"vuln.ignore_changed":     audit.ActionVulnIgnoreChanged,
+		"vuln.ignore_removed":     audit.ActionVulnIgnoreRemoved,
+		"vuln.ignore_expired":     audit.ActionVulnIgnoreExpired,
+		"vuln.alerts_muted":       audit.ActionVulnAlertsMuted,
+		"vuln.alerts_unmuted":     audit.ActionVulnAlertsUnmuted,
+		// Reserved for Phase 35 (D-21): defined, never written in Phase 33.
+		"vuln.override_used":  audit.ActionVulnOverrideUsed,
+		"vuln.block_recorded": audit.ActionVulnBlockRecorded,
+	} {
+		if key != constant {
+			t.Errorf("constant = %q, want %q", constant, key)
+		}
+		if strings.Count(constant, ".") != 1 {
+			t.Errorf("%q must have exactly one dot so the audit page finds its label", constant)
+		}
+	}
+}
+
 // The four virtual IP actions can never hold the VRRP key under any name (A-14, D-03, T-26-07): a detail key that is or
 // contains key, secret, token or password is refused by Record and nothing is written, while the documented keys
 // (address, router_id, generation, node, holder, outcome) record. The key generation is a number under "generation".
