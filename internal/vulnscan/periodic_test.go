@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -604,4 +605,66 @@ func TestPeriodicWaitsForBusy(t *testing.T) {
 	if calls := f.hub.requests(); len(calls) != 1 || calls[0].Call.Request.Image != h.InspectID {
 		t.Fatalf("the hub saw %+v, want one scan of %q", calls, h.InspectID)
 	}
+}
+
+// TestPeriodicPassDoneReportsComplete: a pass tells PassDone how it ended, before Ended (D-16a). Items that all end and a
+// listing that succeeds with a node unreachable are complete; a failed listing is not.
+func TestPeriodicPassDoneReportsComplete(t *testing.T) {
+	type done struct {
+		env      string
+		complete bool
+	}
+	setup := func(t *testing.T, prep func(f *periodicFix)) (got []done, order []string) {
+		t.Helper()
+		f := newPeriodicFix(t, "env-a")
+		f.addUsed("env-a", "agent-a", storeKey(1))
+		f.scanOn("env-a")
+		f.seedResult(storeKey(9), nil)
+		prep(f)
+		var mu sync.Mutex
+		f.p.PassDone = func(env string, complete bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, done{env, complete})
+			order = append(order, "passdone")
+		}
+		inner := f.p.Ended
+		f.p.Ended = func(ids []string) {
+			mu.Lock()
+			order = append(order, "ended")
+			mu.Unlock()
+			inner(ids)
+		}
+		f.run()
+		f.runPass("env-a")
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got), slices.Clone(order)
+	}
+	check := func(t *testing.T, got []done, order []string, want bool) {
+		t.Helper()
+		if len(got) != 1 || got[0] != (done{"env-a", want}) {
+			t.Fatalf("PassDone calls = %+v, want one for env-a with complete %v", got, want)
+		}
+		if !slices.Equal(order, []string{"passdone", "ended"}) {
+			t.Fatalf("order = %v, want PassDone before Ended", order)
+		}
+	}
+
+	t.Run("every item ended", func(t *testing.T) {
+		got, order := setup(t, func(*periodicFix) {})
+		check(t, got, order, true)
+	})
+	t.Run("a node unreachable", func(t *testing.T) {
+		got, order := setup(t, func(f *periodicFix) { f.holders.markIncomplete("env-a", true) })
+		check(t, got, order, true)
+	})
+	t.Run("the listing failed", func(t *testing.T) {
+		got, order := setup(t, func(f *periodicFix) {
+			f.holders.mu.Lock()
+			f.holders.errs["env-a"] = errBoom
+			f.holders.mu.Unlock()
+		})
+		check(t, got, order, false)
+	})
 }

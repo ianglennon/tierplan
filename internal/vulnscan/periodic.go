@@ -69,6 +69,11 @@ type Periodic struct {
 	// Submitted, when set, is told of each request a pass put in the queue and the waiter ID it got. It is
 	// the seam a test waits on instead of sleeping.
 	Submitted func(req Request, waiterID uint64)
+	// PassDone, when set, is told when a pass of an environment ends, before Ended, with whether it was complete: the
+	// holders were listed and every item it queued reached an end (D-16a). A node that did not answer does not make a
+	// pass incomplete, since Holders still lists the others. A pass cut by ctx is not reported. It must not block: the
+	// ledger reconciler's PassDone only records the pass.
+	PassDone func(envID string, complete bool)
 
 	mu     sync.Mutex
 	states map[string]*envState
@@ -361,15 +366,19 @@ func (p *Periodic) startDue(ctx context.Context, due []dueEnv, now time.Time) (s
 		started = append(started, id)
 		p.running[id] = true
 		p.wg.Go(func() {
+			complete := false
 			defer func() {
 				p.mu.Lock()
 				delete(p.running, id)
 				p.mu.Unlock()
+				if p.PassDone != nil && ctx.Err() == nil {
+					p.PassDone(id, complete)
+				}
 				if p.Ended != nil {
 					p.Ended([]string{id})
 				}
 			}()
-			p.pass(ctx, id)
+			complete = p.pass(ctx, id)
 		})
 	}
 	return started
@@ -424,18 +433,19 @@ type content struct {
 }
 
 // pass is one environment's pass (D-18): it submits the content that is held, used and due, stamps what it
-// saw, and waits until every item it submitted has ended.
-func (p *Periodic) pass(ctx context.Context, envID string) {
+// saw, and waits until every item it submitted has ended. It reports whether the pass was complete: the holders were
+// listed and every item it queued reached an end before ctx did (D-16a).
+func (p *Periodic) pass(ctx context.Context, envID string) bool {
 	pol := p.Policy.Effective(envID)
 	if !pol.Enabled {
-		return
+		return false
 	}
 	holders, err := p.Holders.Holders(ctx, envID)
 	if err != nil {
 		if ctx.Err() == nil {
 			p.log().Warn("the scan pass could not list the holders of an environment", "environment", envID, "error", err)
 		}
-		return
+		return false
 	}
 	now := p.clock().Now()
 	scope := ScopeShared
@@ -541,10 +551,12 @@ func (p *Periodic) pass(ctx context.Context, envID string) {
 
 	select {
 	case <-items.done:
+		return true
 	case <-ctx.Done():
 		for _, s := range subs {
 			p.Service.Cancel(s.id, s.waiterID)
 		}
+		return false
 	}
 }
 

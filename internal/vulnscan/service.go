@@ -96,6 +96,10 @@ type ServiceConfig struct {
 	Log  *slog.Logger
 	// NewJobID makes the job ID of a request; nil means a UUIDv7.
 	NewJobID func() string
+	// OnStored, when set, is told after each result the ingester stored (a scan or a re-match), with its key and scope,
+	// outside every service lock (D-16). A refused report and a re-match that was not saved never call it. It must only
+	// record work for the ledger reconciler and never block: it runs on the scan worker.
+	OnStored func(k Key, scope Scope)
 }
 
 // Service is the scan service's engine (D-12, D-13): a dispatcher that plans each queued item late, onto a live
@@ -950,6 +954,9 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		return verdict{outcome: Outcome{State: StateSkipped, Code: ReasonRematchUnsupported, Detail: res.Detail}}
 	case res.Code != "":
 		return fail(res.Code, res.Detail, 0)
+	}
+	if res.Stored && s.OnStored != nil {
+		s.OnStored(res.Key, it.Scope)
 	}
 	var after []Request
 	if s.agentRevoked(a.AgentID) {
