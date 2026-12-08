@@ -4376,6 +4376,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/alerts/mutes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the repositories whose finding alerts are muted
+         * @description The repositories of this environment whose new findings are left out of the bell, by repository, each with who muted it and when. A muted repository changes nothing else: its findings are still scanned and shown. Needs images.read (Viewer) on the environment.
+         */
+        get: operations["listVulnAlertMutes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/env/{envId}/vulns/alerts/mutes/{repository}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Mute the finding alerts of a repository
+         * @description Leaves the repository's new findings out of the bell of this environment from the next read of the bell, for everyone who can read the environment. The repository is one URL-escaped path segment ('/' sent as %2F); '-' names images with no name. Muting a repository that is muted already changes and records nothing and answers 200 with changed false. 422 invalid_repository for a segment that is not a repository. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.alerts_muted in the same transaction.
+         */
+        put: operations["muteVulnAlerts"];
+        post?: never;
+        /**
+         * Unmute the finding alerts of a repository
+         * @description Lets the repository's new findings into the bell again from the next read of the bell. The repository is one URL-escaped path segment ('/' sent as %2F); '-' names images with no name. Unmuting a repository that is not muted changes and records nothing and answers 200 with changed false. 422 invalid_repository for a segment that is not a repository. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.alerts_unmuted in the same transaction.
+         */
+        delete: operations["unmuteVulnAlerts"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/db": {
         parameters: {
             query?: never;
@@ -18997,6 +19041,29 @@ export interface components {
             /** @description A container's state (running, exited ...). For a service: running when any task runs, stopped when it is scaled to zero, starting otherwise; empty when the cluster read does not have it */
             state: string;
         };
+        VulnAlertMuteBody: {
+            /**
+             * Format: date-time
+             * @description When the repository was muted
+             */
+            mutedAt: string;
+            /** @description Display name of who muted the repository. Empty when that person is gone */
+            mutedBy: string;
+            /** @description The muted repository without tag or digest, for example docker.io/library/nginx. Empty for images with no name */
+            repository: string;
+        };
+        VulnAlertMuteListBody: {
+            /** @description The muted repositories of the environment, by repository */
+            mutes: components["schemas"]["VulnAlertMuteBody"][] | null;
+        };
+        VulnAlertMuteResult: {
+            /** @description False when the repository was in that state already, so nothing was written */
+            changed: boolean;
+            /** @description Whether the repository's finding alerts are muted now */
+            muted: boolean;
+            /** @description The repository, normalised. Empty for images with no name */
+            repository: string;
+        };
         VulnCVSSBody: {
             /**
              * Format: double
@@ -29289,6 +29356,109 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VolumeInspectBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listVulnAlertMutes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnAlertMuteListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    muteVulnAlerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description One URL-escaped path segment: send '/' as %2F. '-' names images with no name. */
+                repository: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnAlertMuteResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    unmuteVulnAlerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description One URL-escaped path segment: send '/' as %2F. '-' names images with no name. */
+                repository: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnAlertMuteResult"];
                 };
             };
             /** @description Error */

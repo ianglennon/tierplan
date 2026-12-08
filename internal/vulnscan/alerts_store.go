@@ -324,6 +324,26 @@ func (s AlertStore) Mutes(ctx context.Context, envID string) (map[string]bool, e
 	return out, nil
 }
 
+// AlertMute is one muted repository: who muted it (a user ID) and when.
+type AlertMute struct {
+	Repository string
+	MutedBy    string
+	MutedAt    time.Time
+}
+
+// MuteRecords is the mutes of one environment with who set each and when, by repository.
+func (s AlertStore) MuteRecords(ctx context.Context, envID string) ([]AlertMute, error) {
+	rows, err := s.Q.ListVulnAlertMutesForEnv(ctx, envID)
+	if err != nil {
+		return nil, fmt.Errorf("vulnscan: read the mutes of an environment: %w", err)
+	}
+	out := make([]AlertMute, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, AlertMute{Repository: r.Repository, MutedBy: r.MutedBy, MutedAt: instant(r.MutedAt)})
+	}
+	return out, nil
+}
+
 // Mute mutes the repository's findings in the environment on the caller's transaction q, and reports whether anything
 // changed: a repository already muted keeps its first mute.
 func (s AlertStore) Mute(ctx context.Context, q *sqlc.Queries, envID, repository, by string, now time.Time) (bool, error) {

@@ -258,6 +258,10 @@ func TestAlertStoreMutes(t *testing.T) {
 	if err != nil || !mutes[repo] || len(mutes) != 1 {
 		t.Fatalf("Mutes(e1) = %v, %v, want nginx", mutes, err)
 	}
+	recs, err := s.MuteRecords(ctx, "e1")
+	if err != nil || len(recs) != 1 || recs[0].Repository != repo || recs[0].MutedBy != "alice" || !recs[0].MutedAt.Equal(alertT0) {
+		t.Fatalf("MuteRecords(e1) = %+v, %v, want nginx muted by alice at the first mute", recs, err)
+	}
 	facts, err := s.BellFacts(ctx, alertT0.Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatal(err)

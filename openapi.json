@@ -29800,6 +29800,72 @@
         ],
         "type": "object"
       },
+      "VulnAlertMuteBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mutedAt": {
+            "description": "When the repository was muted",
+            "format": "date-time",
+            "type": "string"
+          },
+          "mutedBy": {
+            "description": "Display name of who muted the repository. Empty when that person is gone",
+            "type": "string"
+          },
+          "repository": {
+            "description": "The muted repository without tag or digest, for example docker.io/library/nginx. Empty for images with no name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "mutedBy",
+          "mutedAt"
+        ],
+        "type": "object"
+      },
+      "VulnAlertMuteListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "mutes": {
+            "description": "The muted repositories of the environment, by repository",
+            "items": {
+              "$ref": "#/components/schemas/VulnAlertMuteBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "mutes"
+        ],
+        "type": "object"
+      },
+      "VulnAlertMuteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "description": "False when the repository was in that state already, so nothing was written",
+            "type": "boolean"
+          },
+          "muted": {
+            "description": "Whether the repository's finding alerts are muted now",
+            "type": "boolean"
+          },
+          "repository": {
+            "description": "The repository, normalised. Empty for images with no name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "muted",
+          "changed"
+        ],
+        "type": "object"
+      },
       "VulnCVSSBody": {
         "additionalProperties": false,
         "properties": {
@@ -48017,6 +48083,179 @@
           }
         },
         "summary": "One volume's raw inspect document",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/alerts/mutes": {
+      "get": {
+        "description": "The repositories of this environment whose new findings are left out of the bell, by repository, each with who muted it and when. A muted repository changes nothing else: its findings are still scanned and shown. Needs images.read (Viewer) on the environment.",
+        "operationId": "listVulnAlertMutes",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnAlertMuteListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the repositories whose finding alerts are muted",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
+    "/api/env/{envId}/vulns/alerts/mutes/{repository}": {
+      "delete": {
+        "description": "Lets the repository's new findings into the bell again from the next read of the bell. The repository is one URL-escaped path segment ('/' sent as %2F); '-' names images with no name. Unmuting a repository that is not muted changes and records nothing and answers 200 with changed false. 422 invalid_repository for a segment that is not a repository. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.alerts_unmuted in the same transaction.",
+        "operationId": "unmuteVulnAlerts",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+            "in": "path",
+            "name": "repository",
+            "required": true,
+            "schema": {
+              "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnAlertMuteResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Unmute the finding alerts of a repository",
+        "tags": [
+          "environments"
+        ]
+      },
+      "put": {
+        "description": "Leaves the repository's new findings out of the bell of this environment from the next read of the bell, for everyone who can read the environment. The repository is one URL-escaped path segment ('/' sent as %2F); '-' names images with no name. Muting a repository that is muted already changes and records nothing and answers 200 with changed false. 422 invalid_repository for a segment that is not a repository. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.alerts_muted in the same transaction.",
+        "operationId": "muteVulnAlerts",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+            "in": "path",
+            "name": "repository",
+            "required": true,
+            "schema": {
+              "description": "One URL-escaped path segment: send '/' as %2F. '-' names images with no name.",
+              "maxLength": 1024,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnAlertMuteResult"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Mute the finding alerts of a repository",
         "tags": [
           "environments"
         ]

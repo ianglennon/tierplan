@@ -84,4 +84,4 @@ ON CONFLICT (env_id, repository) DO NOTHING;
 DELETE FROM vuln_alert_mutes WHERE env_id = ? AND repository = ?;
 
 -- name: ListVulnAlertMutesForEnv :many
-SELECT env_id, repository FROM vuln_alert_mutes WHERE env_id = ? ORDER BY repository;
+SELECT env_id, repository, muted_by, muted_at FROM vuln_alert_mutes WHERE env_id = ? ORDER BY repository;

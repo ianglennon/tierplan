@@ -35,6 +35,8 @@ type VulnScanDeps struct {
 	Images VulnImageReader
 	// Ignores keeps the ignores of findings (D-14, D-15). Nil makes the ignore routes 503.
 	Ignores *vulnscan.IgnoreStore
+	// Alerts keeps the raise-once ledger's mutes, which the mute routes write (D-16b). Nil makes them 503.
+	Alerts *vulnscan.AlertStore
 	// AlertsChanged is called after a committed change of an ignore, with the environment it concerns or "" for an
 	// ignore of every environment, so the bell ledger is reconciled (D-16). Nil means nothing is told.
 	AlertsChanged func(envID string)
@@ -94,4 +96,5 @@ func RegisterVulnScan(r *httpx.Router, d VulnScanDeps) {
 	registerVulnScanImages(r, d)
 	registerVulnScanJobs(r, d)
 	registerVulnIgnores(r, d)
+	registerVulnAlertMutes(r, d)
 }

@@ -296,24 +296,24 @@ func (q *Queries) ListVulnAlertMutes(ctx context.Context) ([]ListVulnAlertMutesR
 }
 
 const listVulnAlertMutesForEnv = `-- name: ListVulnAlertMutesForEnv :many
-SELECT env_id, repository FROM vuln_alert_mutes WHERE env_id = ? ORDER BY repository
+SELECT env_id, repository, muted_by, muted_at FROM vuln_alert_mutes WHERE env_id = ? ORDER BY repository
 `
 
-type ListVulnAlertMutesForEnvRow struct {
-	EnvID      string
-	Repository string
-}
-
-func (q *Queries) ListVulnAlertMutesForEnv(ctx context.Context, envID string) ([]ListVulnAlertMutesForEnvRow, error) {
+func (q *Queries) ListVulnAlertMutesForEnv(ctx context.Context, envID string) ([]VulnAlertMute, error) {
 	rows, err := q.db.QueryContext(ctx, listVulnAlertMutesForEnv, envID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListVulnAlertMutesForEnvRow
+	var items []VulnAlertMute
 	for rows.Next() {
-		var i ListVulnAlertMutesForEnvRow
-		if err := rows.Scan(&i.EnvID, &i.Repository); err != nil {
+		var i VulnAlertMute
+		if err := rows.Scan(
+			&i.EnvID,
+			&i.Repository,
+			&i.MutedBy,
+			&i.MutedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
