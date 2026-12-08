@@ -42,6 +42,9 @@ type Reconciler struct {
 
 	mu         sync.Mutex
 	firstAsked map[string]bool
+	// sources is, for each environment, the distinct repository sets of the usable images that produced each counting
+	// identity at its last successful reconcile (D-10). The bell's read-time rule matches ignores against these sets.
+	sources map[string]map[Identity][][]string
 	// pending are the environments waiting for a reconcile, true when a pass of the environment has ended; all is set when
 	// every scanning environment is waiting.
 	pending map[string]bool
@@ -89,6 +92,7 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 	ev := Evidence{Complete: held.Complete, Held: map[string]bool{}, Evidenced: map[string]bool{}}
 	unevidenced := map[string]bool{}
 	var counting []Counting
+	sources := map[Identity][][]string{}
 	imagesCounting := 0
 	for _, img := range held.Images {
 		repos := identityRepos(img)
@@ -113,9 +117,11 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 			}
 			counts = true
 			for _, k := range repos {
-				counting = append(counting, Counting{
-					Identity: Identity{Repository: k, VulnID: f.ID, Pkg: f.Pkg}, Tenths: v.Score.Tenths, Fixable: v.Fixable,
-				})
+				id := Identity{Repository: k, VulnID: f.ID, Pkg: f.Pkg}
+				counting = append(counting, Counting{Identity: id, Tenths: v.Score.Tenths, Fixable: v.Fixable})
+				if !slices.ContainsFunc(sources[id], func(set []string) bool { return slices.Equal(set, img.Repositories) }) {
+					sources[id] = append(sources[id], img.Repositories)
+				}
 			}
 		}
 		if counts {
@@ -139,6 +145,7 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 	if err := r.Store.Apply(ctx, envID, PlanLedger(counting, ledger, ev, baselining, now)); err != nil {
 		return err
 	}
+	r.recordSources(envID, sources)
 	if !baselining {
 		return nil
 	}
@@ -155,6 +162,23 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 		r.FirstPass(envID)
 	}
 	return nil
+}
+
+// recordSources replaces the sources index of the environment whole.
+func (r *Reconciler) recordSources(envID string, sources map[Identity][][]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sources == nil {
+		r.sources = map[string]map[Identity][][]string{}
+	}
+	r.sources[envID] = sources
+}
+
+// sourcesOf are the recorded repository sets of one identity, nil when none were recorded.
+func (r *Reconciler) sourcesOf(envID string, id Identity) [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sources[envID][id]
 }
 
 // askedFirstPass records that the environment's first pass is being asked for and reports whether this is the first time in

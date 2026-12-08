@@ -49,13 +49,25 @@ func (r *Reconciler) BellFacts(ctx context.Context, since time.Time) (map[string
 	return facts, nil
 }
 
-// hidden reports whether an active ignore of the environment matches the identity. With no recorded sources the identity's
-// own repository stands in, and none for the unnamed image's "".
+// hidden reports whether the identity is hidden by an active ignore of the environment. An image held under two names
+// produces the identity of each name, and an ignore of one name must hide both (D-10, "matched by either"), so an identity
+// is hidden only when every recorded set of repositories of the images that produced it is matched by the ignores; one
+// unmatched image that also produces it keeps it. With no recorded sources (before the environment's first reconcile in this
+// process, or an identity the ledger keeps active by the Pitfall 2 guard) the identity's own repository stands in, and none
+// for the unnamed image's "".
 func (r *Reconciler) hidden(envID string, rules Rules, id envs.VulnFindingIdentity) bool {
-	var own []string
-	if id.Repository != "" {
-		own = []string{id.Repository}
+	sets := r.sourcesOf(envID, Identity{Repository: id.Repository, VulnID: id.VulnID, Pkg: id.Pkg})
+	if len(sets) == 0 {
+		var own []string
+		if id.Repository != "" {
+			own = []string{id.Repository}
+		}
+		sets = [][]string{own}
 	}
-	return rules.set.Match(id.VulnID, id.Pkg, own) != nil
+	for _, set := range sets {
+		if rules.set.Match(id.VulnID, id.Pkg, set) == nil {
+			return false
+		}
+	}
+	return true
 }
-
