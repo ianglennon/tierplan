@@ -4,6 +4,7 @@
 package vulnscan
 
 import (
+	"database/sql"
 	"errors"
 	"math"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/schedule"
 	"github.com/ianglennon/tierplan/internal/store/storetest"
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -41,7 +43,10 @@ func TestPolicyEffective(t *testing.T) {
 		t.Fatalf("the seeded defaults have version %d, want 1", version)
 	}
 	got := Effective(d, Overrides{})
-	want := Policy{Enabled: false, Schedule: "30 3 * * *", Preset: schedule.PresetDaily, ShareResults: true}
+	want := Policy{
+		Enabled: false, Schedule: "30 3 * * *", Preset: schedule.PresetDaily, ShareResults: true,
+		Thresholds: vulns.Thresholds{NotifyMin: 70, BlockMin: 90}, NotifyOrigin: OriginGlobal, BlockOrigin: OriginGlobal,
+	}
 	if got != want {
 		t.Fatalf("seeded effective policy = %+v, want %+v", got, want)
 	}
@@ -294,5 +299,190 @@ func TestPolicyStoreDefaults(t *testing.T) {
 	}
 	if _, v4, _ := ps.Defaults(ctx); v4 != v2 {
 		t.Fatalf("a refused save moved the version to %d", v4)
+	}
+}
+
+func TestPolicyStoreThresholdsRoundTrip(t *testing.T) {
+	t.Parallel()
+	ps, _ := newPolicyStore(t, "env-1")
+	ctx := testsupport.Context(t)
+	now := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+
+	changed, err := ps.SetEnv(ctx, ps.Q, "env-1", Overrides{NotifyMin: ptr(40)}, 0, "alice", now)
+	if err != nil || !changed {
+		t.Fatalf("save: changed %v, %v", changed, err)
+	}
+	eff, err := ps.Effective(ctx, "env-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff.Thresholds != (vulns.Thresholds{NotifyMin: 40, BlockMin: 90}) || eff.NotifyOrigin != OriginEnvironment || eff.BlockOrigin != OriginGlobal {
+		t.Fatalf("effective = %+v, want 40/90 environment/global", eff)
+	}
+	var notify, block sql.NullInt64
+	if err := ps.W.QueryRowContext(ctx, `SELECT notify_min, block_min FROM vuln_scan_env_policy WHERE env_id = 'env-1'`).Scan(&notify, &block); err != nil {
+		t.Fatal(err)
+	}
+	if !notify.Valid || notify.Int64 != 40 || block.Valid {
+		t.Fatalf("stored notify_min %+v block_min %+v, want 40 and NULL", notify, block)
+	}
+}
+
+func TestPolicyThresholdsValidate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		o    Overrides
+		ok   bool
+	}{
+		{"notify 0", Overrides{NotifyMin: ptr(0)}, false},
+		{"notify 101", Overrides{NotifyMin: ptr(101)}, false},
+		{"block 0", Overrides{BlockMin: ptr(0)}, false},
+		{"block 101", Overrides{BlockMin: ptr(101)}, false},
+		{"notify 1", Overrides{NotifyMin: ptr(1)}, true},
+		{"notify 100", Overrides{NotifyMin: ptr(100)}, true},
+		{"block 1", Overrides{BlockMin: ptr(1)}, true},
+		{"block 100", Overrides{BlockMin: ptr(100)}, true},
+	} {
+		err := Validate(tc.o)
+		if tc.ok && err != nil {
+			t.Errorf("%s: %v, want accepted", tc.name, err)
+		}
+		if !tc.ok && !errors.Is(err, ErrInvalidPolicy) {
+			t.Errorf("%s: %v, want ErrInvalidPolicy", tc.name, err)
+		}
+	}
+	mut := func(f func(d *Defaults)) error {
+		d := DefaultPolicy()
+		f(&d)
+		return ValidateDefaults(d)
+	}
+	for name, f := range map[string]func(d *Defaults){
+		"notify 0":   func(d *Defaults) { d.Thresholds.NotifyMin = 0 },
+		"notify 101": func(d *Defaults) { d.Thresholds.NotifyMin = 101 },
+		"block 0":    func(d *Defaults) { d.Thresholds.BlockMin = 0 },
+		"block 101":  func(d *Defaults) { d.Thresholds.BlockMin = 101 },
+	} {
+		if err := mut(f); !errors.Is(err, ErrInvalidPolicy) {
+			t.Errorf("defaults with %s: %v, want ErrInvalidPolicy", name, err)
+		}
+	}
+	// Independent: notify above block is accepted.
+	if err := mut(func(d *Defaults) { d.Thresholds = vulns.Thresholds{NotifyMin: 95, BlockMin: 90} }); err != nil {
+		t.Errorf("notify 95 with block 90: %v", err)
+	}
+	if err := Validate(Overrides{NotifyMin: ptr(95), BlockMin: ptr(90)}); err != nil {
+		t.Errorf("override notify 95 with block 90: %v", err)
+	}
+}
+
+func TestPolicyThresholdsEffectiveWithOrigin(t *testing.T) {
+	t.Parallel()
+	ps, _ := newPolicyStore(t, "env-null", "env-block")
+	ctx := testsupport.Context(t)
+	now := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+	global := func(p Policy, notify, block int) {
+		t.Helper()
+		if p.Thresholds != (vulns.Thresholds{NotifyMin: notify, BlockMin: block}) {
+			t.Fatalf("thresholds = %+v, want %d/%d", p.Thresholds, notify, block)
+		}
+	}
+
+	// No row at all.
+	p, err := ps.Effective(ctx, "env-none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	global(p, 70, 90)
+	if p.NotifyOrigin != OriginGlobal || p.BlockOrigin != OriginGlobal {
+		t.Fatalf("no row origins = %s/%s", p.NotifyOrigin, p.BlockOrigin)
+	}
+	// A row whose thresholds are both NULL.
+	if _, err := ps.SetEnv(ctx, ps.Q, "env-null", Overrides{Enabled: ptr(true)}, 0, "alice", now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = ps.Effective(ctx, "env-null"); err != nil {
+		t.Fatal(err)
+	}
+	global(p, 70, 90)
+	if p.NotifyOrigin != OriginGlobal || p.BlockOrigin != OriginGlobal {
+		t.Fatalf("NULL columns origins = %s/%s", p.NotifyOrigin, p.BlockOrigin)
+	}
+	// A block override only.
+	if _, err := ps.SetEnv(ctx, ps.Q, "env-block", Overrides{BlockMin: ptr(80)}, 0, "alice", now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = ps.Effective(ctx, "env-block"); err != nil {
+		t.Fatal(err)
+	}
+	global(p, 70, 80)
+	if p.NotifyOrigin != OriginGlobal || p.BlockOrigin != OriginEnvironment {
+		t.Fatalf("block override origins = %s/%s", p.NotifyOrigin, p.BlockOrigin)
+	}
+	// New defaults move only the fields that follow them.
+	d, v, err := ps.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Thresholds = vulns.Thresholds{NotifyMin: 50, BlockMin: 95}
+	if _, err := ps.SetDefaults(ctx, ps.Q, d, v, "alice", now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err = ps.Effective(ctx, "env-block"); err != nil {
+		t.Fatal(err)
+	}
+	global(p, 50, 80)
+	if p, err = ps.Effective(ctx, "env-null"); err != nil {
+		t.Fatal(err)
+	}
+	global(p, 50, 95)
+}
+
+func TestPolicyStoreThresholdsVersioned(t *testing.T) {
+	t.Parallel()
+	ps, _ := newPolicyStore(t, "env-1")
+	ctx := testsupport.Context(t)
+	now := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+
+	if _, err := ps.SetEnv(ctx, ps.Q, "env-1", Overrides{NotifyMin: ptr(40)}, 0, "alice", now); err != nil {
+		t.Fatal(err)
+	}
+	// A stale save writes nothing.
+	if _, err := ps.SetEnv(ctx, ps.Q, "env-1", Overrides{NotifyMin: ptr(20)}, 0, "bob", now); !errors.Is(err, ErrVersionChanged) {
+		t.Fatalf("stale env save: %v, want ErrVersionChanged", err)
+	}
+	cur, v, err := ps.Env(ctx, "env-1")
+	if err != nil || v != 1 || *cur.NotifyMin != 40 {
+		t.Fatalf("after the stale save: %+v, version %d, %v", cur, v, err)
+	}
+	// The stored values again change nothing.
+	if changed, err := ps.SetEnv(ctx, ps.Q, "env-1", cur, v, "carol", now); err != nil || changed {
+		t.Fatalf("identical save: changed %v, %v", changed, err)
+	}
+	// A refused value writes nothing.
+	if _, err := ps.SetEnv(ctx, ps.Q, "env-1", Overrides{NotifyMin: ptr(0)}, v, "carol", now); !errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("notify 0: %v", err)
+	}
+
+	d, dv, err := ps.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := ps.SetDefaults(ctx, ps.Q, d, dv, "alice", now); err != nil || changed {
+		t.Fatalf("identical defaults save: changed %v, %v", changed, err)
+	}
+	next := d
+	next.Thresholds.NotifyMin = 60
+	if _, err := ps.SetDefaults(ctx, ps.Q, next, dv-1, "bob", now); !errors.Is(err, ErrVersionChanged) {
+		t.Fatalf("stale defaults save: %v, want ErrVersionChanged", err)
+	}
+	if got, v2, _ := ps.Defaults(ctx); got != d || v2 != dv {
+		t.Fatalf("a stale save wrote %+v at version %d", got, v2)
+	}
+	if changed, err := ps.SetDefaults(ctx, ps.Q, next, dv, "alice", now); err != nil || !changed {
+		t.Fatalf("defaults save: changed %v, %v", changed, err)
+	}
+	if got, v2, _ := ps.Defaults(ctx); got != next || v2 != dv+1 {
+		t.Fatalf("after the save: %+v at version %d", got, v2)
 	}
 }

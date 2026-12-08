@@ -323,3 +323,28 @@ func TestPolicyCacheInUseFollowsTheEnvironmentSet(t *testing.T) {
 		t.Fatal("a new environment on the defaults did not make the cache InUse after the reload")
 	}
 }
+
+func TestPolicyCacheThresholds(t *testing.T) {
+	t.Parallel()
+	f := newCacheFixture(t, "env-a", "env-b")
+	f.setEnv("env-b", Overrides{NotifyMin: ptr(30)})
+	f.load()
+	f.take()
+
+	f.setDefaults(func(d *Defaults) { d.Thresholds.NotifyMin = 50 })
+	f.load()
+	got := f.take()
+	// env-b has its own notify threshold, so only env-a follows the change.
+	if len(got) != 1 || got[0].EnvID != "env-a" {
+		t.Fatalf("a default notify change reported %+v, want env-a only", got)
+	}
+	if got[0].Before.Thresholds == got[0].After.Thresholds || got[0].After.Thresholds.NotifyMin != 50 {
+		t.Fatalf("Before %+v After %+v", got[0].Before.Thresholds, got[0].After.Thresholds)
+	}
+	if p := f.cache.Effective("env-a"); p.Thresholds.NotifyMin != 50 || p.NotifyOrigin != OriginGlobal {
+		t.Fatalf("env-a effective = %+v", p)
+	}
+	if p := f.cache.Effective("env-b"); p.Thresholds.NotifyMin != 30 || p.NotifyOrigin != OriginEnvironment {
+		t.Fatalf("env-b effective = %+v", p)
+	}
+}
