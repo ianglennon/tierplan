@@ -177,12 +177,14 @@ type fakeHolders struct {
 	byEnv map[string][]Holder
 	errs  map[string]error
 	reads map[string]int
+	// incomplete names the environments whose HoldersComplete says the set is not complete.
+	incomplete map[string]bool
 	// readCh is told the environment of every read, so a test can wait for a dispatch pass to have planned.
 	readCh chan string
 }
 
 func newFakeHolders() *fakeHolders {
-	return &fakeHolders{byEnv: map[string][]Holder{}, errs: map[string]error{}, reads: map[string]int{}, readCh: make(chan string, 256)}
+	return &fakeHolders{byEnv: map[string][]Holder{}, errs: map[string]error{}, reads: map[string]int{}, incomplete: map[string]bool{}, readCh: make(chan string, 256)}
 }
 
 func (f *fakeHolders) Holders(_ context.Context, envID string) ([]Holder, error) {
@@ -197,6 +199,23 @@ func (f *fakeHolders) Holders(_ context.Context, envID string) ([]Holder, error)
 		return nil, err
 	}
 	return slices.Clone(f.byEnv[envID]), nil
+}
+
+// HoldersComplete answers like Holders and says the set is complete unless markIncomplete said otherwise.
+func (f *fakeHolders) HoldersComplete(ctx context.Context, envID string) ([]Holder, bool, error) {
+	hs, err := f.Holders(ctx, envID)
+	if err != nil {
+		return nil, false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return hs, !f.incomplete[envID], nil
+}
+
+func (f *fakeHolders) markIncomplete(envID string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.incomplete[envID] = v
 }
 
 func (f *fakeHolders) set(envID string, hs ...Holder) {

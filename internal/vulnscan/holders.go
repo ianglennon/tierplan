@@ -109,30 +109,48 @@ func (s *HolderSource) log() *slog.Logger {
 // nodeImage names one image on one node.
 type nodeImage struct{ node, image string }
 
+// swarmServiceLabel is the label that names the swarm service of a container.
+const swarmServiceLabel = "com.docker.swarm.service.name"
+
 // Holders returns one Holder per image on each node of the environment, in the order of
 // node and then image ID. An environment with no images gives none and no error; an
-// environment that cannot be read gives the snapshot's error.
+// environment that cannot be read gives the snapshot's error. It is HoldersComplete
+// without the flag.
 func (s *HolderSource) Holders(ctx context.Context, envID string) ([]Holder, error) {
-	agg, _, err := s.Snaps.Snapshot(ctx, envID)
+	hs, _, err := s.HoldersComplete(ctx, envID)
+	return hs, err
+}
+
+// HoldersComplete is Holders and also says whether the holder set is complete: true means
+// "an image this set does not hold is not held anywhere in the environment". It is true
+// only when the environment's health is online and no expected node is unreachable or not
+// reporting; a degraded environment, a missing node or a snapshot error is never complete.
+// The ledger relies on it to deactivate identities only (research Pitfall 2), never to decide
+// when a baseline closes, which is the first ended pass whatever this flag says (D-16a).
+func (s *HolderSource) HoldersComplete(ctx context.Context, envID string) ([]Holder, bool, error) {
+	agg, health, err := s.Snaps.Snapshot(ctx, envID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	complete := health.State == envs.StateOnline && len(agg.NotReporting) == 0 && len(agg.Unreachable) == 0
 	if len(agg.Images) == 0 {
-		return []Holder{}, nil
+		return []Holder{}, complete, nil
 	}
 	in, err := s.Inputs.Input(ctx, envID, s.now())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	used := map[nodeImage]bool{}
 	stackSets := map[nodeImage]map[string]bool{}
+	boxes := map[nodeImage][]HolderContainer{}
 	for _, c := range agg.Containers {
 		if strings.EqualFold(c.State, "dead") {
 			continue
 		}
 		k := nodeImage{c.NodeID, c.ImageID}
 		used[k] = true
+		boxes[k] = append(boxes[k], HolderContainer{ID: c.ID, Name: c.Name, Service: c.Labels[swarmServiceLabel], NodeID: c.NodeID})
 		name := c.Labels[stacks.LabelSwarmNamespace]
 		if name == "" {
 			name = c.Labels[stacks.LabelComposeProject]
@@ -147,7 +165,7 @@ func (s *HolderSource) Holders(ctx context.Context, envID string) ([]Holder, err
 
 	ids, err := s.identities(ctx, envID, agg.Images)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	out := make([]Holder, 0, len(agg.Images))
@@ -172,6 +190,7 @@ func (s *HolderSource) Holders(ctx context.Context, envID string) ([]Holder, err
 		k := nodeImage{img.NodeID, img.ID}
 		h.Used = used[k]
 		h.Stacks = sortedKeys(stackSets[k])
+		h.Containers = sortedContainers(boxes[k])
 		h.Names = namesOf(img)
 		if id, ok := ids[k]; ok {
 			h.Platform = id.Platform
@@ -182,7 +201,19 @@ func (s *HolderSource) Holders(ctx context.Context, envID string) ([]Holder, err
 	slices.SortStableFunc(out, func(a, b Holder) int {
 		return cmp.Or(cmp.Compare(a.NodeID, b.NodeID), cmp.Compare(a.InspectID, b.InspectID))
 	})
-	return out, nil
+	return out, complete, nil
+}
+
+// sortedContainers returns the containers by name and then ID, never nil.
+func sortedContainers(cs []HolderContainer) []HolderContainer {
+	out := slices.Clone(cs)
+	if out == nil {
+		out = []HolderContainer{}
+	}
+	slices.SortFunc(out, func(a, b HolderContainer) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
+	return out
 }
 
 // identities returns the identity of every image row that could be read, from the cache or

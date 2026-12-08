@@ -41,8 +41,9 @@ type HolderLister interface {
 }
 
 var (
-	_ ScanHub      = (*tunnel.Hub)(nil)
-	_ HolderLister = (*HolderSource)(nil)
+	_ ScanHub              = (*tunnel.Hub)(nil)
+	_ HolderLister         = (*HolderSource)(nil)
+	_ CompleteHolderLister = (*HolderSource)(nil)
 )
 
 // The service's timings and bounds (D-13, D-14).
