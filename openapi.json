@@ -30215,6 +30215,40 @@
         ],
         "type": "object"
       },
+      "VulnIgnoreChange": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Why the finding is ignored",
+            "enum": [
+              "not_affected",
+              "accepted_risk",
+              "mitigated"
+            ],
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "When the ignore stops applying, RFC 3339, after now and at most 2 years ahead. Null never expires",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "description": "1 to 500 characters, on one line (no control characters such as line breaks or tabs); kept whole in the audit log",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "reason",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "VulnIgnoreCreate": {
         "additionalProperties": false,
         "properties": {
@@ -47743,6 +47777,122 @@
         ]
       }
     },
+    "/api/env/{envId}/vulns/ignores/{id}": {
+      "delete": {
+        "description": "Removes one of this environment's own ignores, so what it hid is shown again. An ignore of every environment, or of another environment, is 404 ignore_not_found here. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_removed in the same transaction.",
+        "operationId": "deleteVulnIgnore",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove an environment's ignore",
+        "tags": [
+          "environments"
+        ]
+      },
+      "patch": {
+        "description": "Replaces the category, the reason and the expiry of one of this environment's own ignores; its scope never changes (remove it and create another to move it). The same bounds as a creation apply (422 invalid_ignore, 422 invalid_ignore_expiry). An ignore of every environment, or of another environment, is 404 ignore_not_found here. A change that alters nothing answers 200 and writes nothing. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_changed with the old and new value of each changed field.",
+        "operationId": "changeVulnIgnore",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnIgnoreChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change an environment's ignore",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
     "/api/env/{envId}/vulns/images": {
       "get": {
         "description": "Every image the environment holds now, one entry for each content key (or for each image ID and platform whose key is not known yet), with its state (not_scanned, queued, scanning, scanned, failed with its code and next retry, unscannable with its reason, stale_db or source_revoked), the findings by severity, the vulnerability DB build and schema, when it was scanned and how, and where the result came from. The list is the environment's own images joined with the results it may read: its own, then the shared ones (an environment that does not share its own results still reads the shared ones of others). Nothing about another environment's images is read. The source names its environment only to a caller who may read that environment (environments.read), and gives the agent and node IDs only then; any other caller sees another environment and no IDs. An image that only the server's own socket holds is unscannable with the reason local_socket_only. Needs images.read (Viewer) on the environment.",
@@ -54581,6 +54731,188 @@
         "summary": "Get the running TierPlan version and source link",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/vulns/ignores": {
+      "get": {
+        "description": "The ignores that apply to every environment, active and expired, in the order of vulnerability ID, package, repository, creation time and ID. Needs vulns.ignore_all, which is the instance admin's. A person without it reads these ignores, together with an environment's own, through the list of an environment they can read.",
+        "operationId": "listAllVulnIgnores",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the ignores of every environment",
+        "tags": [
+          "settings"
+        ]
+      },
+      "post": {
+        "description": "As creating an ignore in an environment, for every environment at once (scope all, envId null). 409 ignore_exists, 422 invalid_ignore, 422 invalid_ignore_expiry. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_created with scope all.",
+        "operationId": "createAllVulnIgnore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnIgnoreCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Ignore a vulnerability in every environment",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/vulns/ignores/{id}": {
+      "delete": {
+        "description": "Removes an ignore of every environment. An environment's own ignore is 404 ignore_not_found here. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_removed.",
+        "operationId": "deleteAllVulnIgnore",
+        "parameters": [
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove an ignore of every environment",
+        "tags": [
+          "settings"
+        ]
+      },
+      "patch": {
+        "description": "Replaces the category, the reason and the expiry of an ignore of every environment; its scope never changes. An environment's own ignore is 404 ignore_not_found here. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_changed.",
+        "operationId": "changeAllVulnIgnore",
+        "parameters": [
+          {
+            "description": "The ignore's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The ignore's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VulnIgnoreChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnIgnoreBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change an ignore of every environment",
+        "tags": [
+          "settings"
         ]
       }
     },

@@ -4420,6 +4420,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/ignores/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove an environment's ignore
+         * @description Removes one of this environment's own ignores, so what it hid is shown again. An ignore of every environment, or of another environment, is 404 ignore_not_found here. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_removed in the same transaction.
+         */
+        delete: operations["deleteVulnIgnore"];
+        options?: never;
+        head?: never;
+        /**
+         * Change an environment's ignore
+         * @description Replaces the category, the reason and the expiry of one of this environment's own ignores; its scope never changes (remove it and create another to move it). The same bounds as a creation apply (422 invalid_ignore, 422 invalid_ignore_expiry). An ignore of every environment, or of another environment, is 404 ignore_not_found here. A change that alters nothing answers 200 and writes nothing. Needs vulns.ignore (Env Admin) on the environment. Audited as vuln.ignore_changed with the old and new value of each changed field.
+         */
+        patch: operations["changeVulnIgnore"];
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/images": {
         parameters: {
             query?: never;
@@ -6702,6 +6726,54 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/vulns/ignores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the ignores of every environment
+         * @description The ignores that apply to every environment, active and expired, in the order of vulnerability ID, package, repository, creation time and ID. Needs vulns.ignore_all, which is the instance admin's. A person without it reads these ignores, together with an environment's own, through the list of an environment they can read.
+         */
+        get: operations["listAllVulnIgnores"];
+        put?: never;
+        /**
+         * Ignore a vulnerability in every environment
+         * @description As creating an ignore in an environment, for every environment at once (scope all, envId null). 409 ignore_exists, 422 invalid_ignore, 422 invalid_ignore_expiry. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_created with scope all.
+         */
+        post: operations["createAllVulnIgnore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vulns/ignores/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove an ignore of every environment
+         * @description Removes an ignore of every environment. An environment's own ignore is 404 ignore_not_found here. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_removed.
+         */
+        delete: operations["deleteAllVulnIgnore"];
+        options?: never;
+        head?: never;
+        /**
+         * Change an ignore of every environment
+         * @description Replaces the category, the reason and the expiry of an ignore of every environment; its scope never changes. An environment's own ignore is 404 ignore_not_found here. Needs vulns.ignore_all, which is the instance admin's. Audited as vuln.ignore_changed.
+         */
+        patch: operations["changeAllVulnIgnore"];
         trace?: never;
     };
     "/api/warnings": {
@@ -19104,6 +19176,20 @@ export interface components {
             /** @description The advisory ID, upper-cased, for example CVE-2026-0001 */
             vulnId: string;
         };
+        VulnIgnoreChange: {
+            /**
+             * @description Why the finding is ignored
+             * @enum {string}
+             */
+            category: "not_affected" | "accepted_risk" | "mitigated";
+            /**
+             * Format: date-time
+             * @description When the ignore stops applying, RFC 3339, after now and at most 2 years ahead. Null never expires
+             */
+            expiresAt: string | null;
+            /** @description 1 to 500 characters, on one line (no control characters such as line breaks or tabs); kept whole in the audit log */
+            reason: string;
+        };
         VulnIgnoreCreate: {
             /**
              * @description Why the finding is ignored
@@ -29078,6 +29164,77 @@ export interface operations {
             };
         };
     };
+    deleteVulnIgnore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The ignore's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    changeVulnIgnore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The ignore's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnIgnoreChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnIgnoreBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listVulnImages: {
         parameters: {
             query?: never;
@@ -33619,6 +33776,137 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listAllVulnIgnores: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnIgnoreListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createAllVulnIgnore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnIgnoreCreate"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnIgnoreBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteAllVulnIgnore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ignore's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    changeAllVulnIgnore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The ignore's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnIgnoreChange"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnIgnoreBody"];
                 };
             };
             /** @description Error */

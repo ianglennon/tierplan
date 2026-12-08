@@ -163,3 +163,207 @@ func TestVulnIgnoreCreateAndList(t *testing.T) {
 		t.Fatalf("viewer's list = %d %+v, want the ignore", code, list)
 	}
 }
+
+// create makes an ignore with the fields of over replaced at path as who and fails the test unless it is 201.
+func (f *ignoreFix) create(t *testing.T, who, path string, over map[string]any) ignoreResp {
+	t.Helper()
+	var got ignoreResp
+	if code := f.send(t, who, http.MethodPost, path, ignoreBody(over), &got); code != http.StatusCreated {
+		t.Fatalf("create as %s at %s = %d, want 201", who, path, code)
+	}
+	return got
+}
+
+// changeBody is a change body.
+func ignoreChangeBody(category, reason string, expiresAt any) string {
+	b, err := json.Marshal(map[string]any{"category": category, "reason": reason, "expiresAt": expiresAt})
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func TestVulnIgnoreChange(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	ig := f.create(t, "envadmin", f.envPath(f.envID), map[string]any{"repository": "nginx", "pkg": "openssl"})
+	f.alerts = nil
+	path := f.envPath(f.envID) + "/" + ig.ID
+
+	var got ignoreResp
+	code := f.send(t, "envadmin", http.MethodPatch, path, ignoreChangeBody("accepted_risk", "accepted by security", "2026-06-01T00:00:00Z"), &got)
+	if code != http.StatusOK {
+		t.Fatalf("change = %d, want 200", code)
+	}
+	if got.ID != ig.ID || got.Category != "accepted_risk" || got.Reason != "accepted by security" || got.ExpiresAt == nil || *got.ExpiresAt != "2026-06-01T00:00:00Z" ||
+		got.Scope != "environment" || got.EnvID == nil || *got.EnvID != f.envID || got.VulnID != ig.VulnID || got.Pkg != "openssl" || got.Repository != "docker.io/library/nginx" {
+		t.Fatalf("changed = %+v", got)
+	}
+	rows := f.scanAudits(t, "vuln.ignore_changed")
+	if len(rows) != 1 {
+		t.Fatalf("audit rows = %+v, want one", rows)
+	}
+	for k, want := range map[string]string{
+		"ignore_id": ig.ID, "scope": "environment", "vuln_id": ig.VulnID, "pkg": "openssl", "repository": "docker.io/library/nginx",
+		"category_from": "not_affected", "category_to": "accepted_risk", "reason_from": "not reachable", "reason_to": "accepted by security",
+		"expires_at_from": "never", "expires_at_to": "2026-06-01T00:00:00Z",
+	} {
+		if rows[0].Details[k] != want {
+			t.Errorf("details[%s] = %q, want %q (all: %v)", k, rows[0].Details[k], want, rows[0].Details)
+		}
+	}
+	if rows[0].EnvID != f.envID || rows[0].TargetID != ig.ID || rows[0].TargetType != "vuln_ignore" {
+		t.Errorf("row = %+v", rows[0])
+	}
+	if len(f.alerts) != 1 || f.alerts[0] != f.envID {
+		t.Errorf("AlertsChanged calls = %q, want the environment once", f.alerts)
+	}
+
+	// Only the reason changes: only the reason is named, and the same values again write and tell nothing.
+	if code := f.send(t, "envadmin", http.MethodPatch, path, ignoreChangeBody("accepted_risk", "reviewed again", "2026-06-01T00:00:00Z"), nil); code != http.StatusOK {
+		t.Fatalf("reason-only change = %d", code)
+	}
+	rows = f.scanAudits(t, "vuln.ignore_changed")
+	if len(rows) != 2 {
+		t.Fatalf("audit rows = %d, want 2", len(rows))
+	}
+	d := rows[1].Details
+	if d["reason_from"] != "accepted by security" || d["reason_to"] != "reviewed again" {
+		t.Errorf("details = %v", d)
+	}
+	for _, k := range []string{"category_from", "category_to", "expires_at_from", "expires_at_to"} {
+		if _, ok := d[k]; ok {
+			t.Errorf("details = %v, want no %s for a field that did not change", d, k)
+		}
+	}
+	calls := len(f.alerts)
+	if code := f.send(t, "envadmin", http.MethodPatch, path, ignoreChangeBody("accepted_risk", "reviewed again", "2026-06-01T00:00:00Z"), nil); code != http.StatusOK {
+		t.Fatalf("no-op change = %d", code)
+	}
+	if n := len(f.scanAudits(t, "vuln.ignore_changed")); n != 2 || len(f.alerts) != calls {
+		t.Errorf("a change of nothing wrote %d rows and %d calls, want 2 and %d", n, len(f.alerts), calls)
+	}
+}
+
+func TestVulnIgnoreRemove(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	ig := f.create(t, "envadmin", f.envPath(f.envID), map[string]any{"expiresAt": "2026-06-01T00:00:00Z"})
+	f.alerts = nil
+	path := f.envPath(f.envID) + "/" + ig.ID
+	if code := f.send(t, "envadmin", http.MethodDelete, path, "", nil); code != http.StatusNoContent {
+		t.Fatalf("delete = %d, want 204", code)
+	}
+	rows := f.scanAudits(t, "vuln.ignore_removed")
+	if len(rows) != 1 || rows[0].TargetID != ig.ID || rows[0].EnvID != f.envID || rows[0].Details["reason"] != "not reachable" ||
+		rows[0].Details["expires_at"] != "2026-06-01T00:00:00Z" || rows[0].Details["category"] != "not_affected" {
+		t.Fatalf("audit rows = %+v", rows)
+	}
+	if len(f.alerts) != 1 || f.alerts[0] != f.envID {
+		t.Errorf("AlertsChanged calls = %q, want the environment once", f.alerts)
+	}
+	if _, list := f.list(t, "viewer", f.envPath(f.envID)); len(list) != 0 {
+		t.Errorf("list = %+v, want it empty", list)
+	}
+	if code, typ := f.problem(t, "envadmin", http.MethodDelete, path, ""); code != http.StatusNotFound || typ != "ignore_not_found" {
+		t.Errorf("second delete = %d %s, want 404 ignore_not_found", code, typ)
+	}
+	if code, typ := f.problem(t, "envadmin", http.MethodPatch, path, ignoreChangeBody("mitigated", "x", nil)); code != http.StatusNotFound || typ != "ignore_not_found" {
+		t.Errorf("change of a removed ignore = %d %s, want 404 ignore_not_found", code, typ)
+	}
+}
+
+func TestVulnIgnoreEnvRoutesStayInTheirEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	other := f.create(t, "env2admin", f.envPath(f.env2), map[string]any{"vulnId": "CVE-2026-0002"})
+	all := f.create(t, "admin", "/api/vulns/ignores", map[string]any{"vulnId": "CVE-2026-0003"})
+	for name, id := range map[string]string{"another environment's": other.ID, "an all-environment": all.ID} {
+		path := f.envPath(f.envID) + "/" + id
+		if code, typ := f.problem(t, "admin", http.MethodPatch, path, ignoreChangeBody("mitigated", "changed", nil)); code != http.StatusNotFound || typ != "ignore_not_found" {
+			t.Errorf("PATCH of %s ignore = %d %s, want 404 ignore_not_found", name, code, typ)
+		}
+		if code, typ := f.problem(t, "admin", http.MethodDelete, path, ""); code != http.StatusNotFound || typ != "ignore_not_found" {
+			t.Errorf("DELETE of %s ignore = %d %s, want 404 ignore_not_found", name, code, typ)
+		}
+	}
+	if n := f.ignoreCount(t); n != 2 {
+		t.Errorf("ignores = %d, want both still there", n)
+	}
+	if n := len(f.scanAudits(t, "vuln.ignore_changed")) + len(f.scanAudits(t, "vuln.ignore_removed")); n != 0 {
+		t.Errorf("%d audit rows of changes, want none", n)
+	}
+	var s struct{ Reason string }
+	if err := f.st.Read.QueryRow(`SELECT reason FROM vuln_ignores WHERE id = ?`, other.ID).Scan(&s.Reason); err != nil || s.Reason != "not reachable" {
+		t.Errorf("another environment's reason = %q, %v, want it unchanged", s.Reason, err)
+	}
+}
+
+func TestVulnIgnoreAllNeedsIgnoreAll(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	// An Env Admin of every environment holds vulns.ignore in each, but not vulns.ignore_all.
+	if code := f.send(t, "alladmin", http.MethodPost, "/api/vulns/ignores", ignoreBody(nil), nil); code != http.StatusForbidden {
+		t.Errorf("POST /api/vulns/ignores as an env admin = %d, want 403", code)
+	}
+	if code, _ := f.list(t, "alladmin", "/api/vulns/ignores"); code != http.StatusForbidden {
+		t.Errorf("GET /api/vulns/ignores as an env admin = %d, want 403", code)
+	}
+	if f.ignoreCount(t) != 0 || len(f.alerts) != 0 {
+		t.Fatalf("a refused create stored %d ignores and told %q", f.ignoreCount(t), f.alerts)
+	}
+
+	all := f.create(t, "admin", "/api/vulns/ignores", map[string]any{"repository": "nginx"})
+	if all.Scope != "all" || all.EnvID != nil || all.Repository != "docker.io/library/nginx" {
+		t.Fatalf("created = %+v, want scope all and no environment", all)
+	}
+	if len(f.alerts) != 1 || f.alerts[0] != "" {
+		t.Errorf("AlertsChanged calls = %q, want one with \"\"", f.alerts)
+	}
+	rows := f.scanAudits(t, "vuln.ignore_created")
+	if len(rows) != 1 || rows[0].EnvID != "" || rows[0].Details["scope"] != "all" {
+		t.Errorf("audit rows = %+v, want one of scope all with no environment", rows)
+	}
+	if _, list := f.list(t, "admin", "/api/vulns/ignores"); len(list) != 1 || list[0].ID != all.ID {
+		t.Errorf("admin's all-environment list = %+v", list)
+	}
+	// A non-admin reads it through the environment's own list.
+	for _, who := range []string{"alladmin", "viewer"} {
+		code, list := f.list(t, who, f.envPath(f.envID))
+		if code != http.StatusOK || len(list) != 1 || list[0].ID != all.ID || list[0].Scope != "all" || list[0].EnvID != nil {
+			t.Errorf("%s's list of the environment = %d %+v, want the all-environment ignore", who, code, list)
+		}
+	}
+	// An environment's ignore is not reachable through the all-environment routes.
+	own := f.create(t, "envadmin", f.envPath(f.envID), map[string]any{"vulnId": "CVE-2026-0009"})
+	if code, typ := f.problem(t, "admin", http.MethodPatch, "/api/vulns/ignores/"+own.ID, ignoreChangeBody("mitigated", "x", nil)); code != http.StatusNotFound || typ != "ignore_not_found" {
+		t.Errorf("PATCH of an environment ignore = %d %s, want 404 ignore_not_found", code, typ)
+	}
+	if code, typ := f.problem(t, "admin", http.MethodDelete, "/api/vulns/ignores/"+own.ID, ""); code != http.StatusNotFound || typ != "ignore_not_found" {
+		t.Errorf("DELETE of an environment ignore = %d %s, want 404 ignore_not_found", code, typ)
+	}
+	// An all-environment ignore is changed and removed with vulns.ignore_all only.
+	for _, who := range []string{"alladmin", "envadmin"} {
+		if code := f.send(t, who, http.MethodPatch, "/api/vulns/ignores/"+all.ID, ignoreChangeBody("mitigated", "x", nil), nil); code != http.StatusForbidden {
+			t.Errorf("PATCH as %s = %d, want 403", who, code)
+		}
+		if code := f.send(t, who, http.MethodDelete, "/api/vulns/ignores/"+all.ID, "", nil); code != http.StatusForbidden {
+			t.Errorf("DELETE as %s = %d, want 403", who, code)
+		}
+	}
+	f.alerts = nil
+	var got ignoreResp
+	if code := f.send(t, "admin", http.MethodPatch, "/api/vulns/ignores/"+all.ID, ignoreChangeBody("mitigated", "compensating control", nil), &got); code != http.StatusOK ||
+		got.Category != "mitigated" || got.Scope != "all" || got.EnvID != nil {
+		t.Fatalf("admin's change = %d %+v", code, got)
+	}
+	if code := f.send(t, "admin", http.MethodDelete, "/api/vulns/ignores/"+all.ID, "", nil); code != http.StatusNoContent {
+		t.Fatalf("admin's delete = %d, want 204", code)
+	}
+	if len(f.alerts) != 2 || f.alerts[0] != "" || f.alerts[1] != "" {
+		t.Errorf("AlertsChanged calls = %q, want two with \"\"", f.alerts)
+	}
+	if n := len(f.scanAudits(t, "vuln.ignore_removed")); n != 1 {
+		t.Errorf("removal rows = %d, want 1", n)
+	}
+}
