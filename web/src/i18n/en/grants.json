@@ -37,6 +37,10 @@
       "janitorPolicy": {
         "label": "Change janitor policy",
         "description": "Change what the janitor cleans up and when."
+      },
+      "vulnsOverride": {
+        "label": "Override a vulnerability block",
+        "description": "Deploy or update an image even when its vulnerabilities are at or above the block level."
       }
     },
     "scope": {

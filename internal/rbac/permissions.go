@@ -88,6 +88,7 @@ const (
 	PermVulnsToggle           Perm = "vulns.toggle"
 	PermVulnsSchedule         Perm = "vulns.schedule"
 	PermVulnsShare            Perm = "vulns.share"
+	PermVulnsOverride         Perm = "vulns.override"
 )
 
 // Registry is a list of permissions. The Checker consults one, so a test can
@@ -162,6 +163,7 @@ var defaultRegistry = Registry{
 	{Name: PermVulnsToggle, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Turn vulnerability scanning on or off for the environment"},
 	{Name: PermVulnsSchedule, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Change the environment's scan schedule and scan limits"},
 	{Name: PermVulnsShare, Scope: ScopeGlobal, Description: "Choose whether an environment's scan results are shared with other environments"},
+	{Name: PermVulnsOverride, Scope: ScopeEnvironment, MinRole: RoleOperator, Extra: true, Dangerous: true, Description: "Deploy or update an image past a vulnerability block"},
 }
 
 // DefaultRegistry returns a copy of the registry production runs with.

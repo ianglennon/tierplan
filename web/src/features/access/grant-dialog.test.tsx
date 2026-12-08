@@ -138,6 +138,15 @@ describe("the role picker and the extra permissions", () => {
     fireEvent.click(checkbox(dialog, "Delete volumes"));
     expect(checkbox(dialog, "Container shell").getAttribute("aria-checked")).toBe("true");
     expect(checkbox(dialog, "Reveal secrets").getAttribute("aria-checked")).toBe("false");
+    expect(checkbox(dialog, "Override a vulnerability block").getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    expect(checkbox(dialog, "Override a vulnerability block").disabled).toBe(false);
+    fireEvent.click(checkbox(dialog, "Override a vulnerability block"));
+    expect(checkbox(dialog, "Override a vulnerability block").getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    fireEvent.click(checkbox(dialog, "Override a vulnerability block"));
 
     fireEvent.click(radio(dialog, "Viewer"));
     for (const name of [
@@ -145,6 +154,7 @@ describe("the role picker and the extra permissions", () => {
       "Reveal secrets",
       "Delete volumes",
       "Change janitor policy",
+      "Override a vulnerability block",
     ]) {
       const box = checkbox(dialog, name);
       expect(box.getAttribute("aria-checked")).toBe("false");
@@ -160,6 +170,7 @@ describe("the role picker and the extra permissions", () => {
       "Reveal secrets",
       "Delete volumes",
       "Change janitor policy",
+      "Override a vulnerability block",
     ]) {
       const box = checkbox(dialog, name);
       expect(box.getAttribute("aria-checked")).toBe("true");

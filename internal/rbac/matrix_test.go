@@ -73,6 +73,7 @@ func TestRequirementOfEveryRegisteredPermission(t *testing.T) {
 		rbac.PermVulnsToggle:           {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
 		rbac.PermVulnsSchedule:         {Kind: rbac.NeedRole, Role: rbac.RoleAdmin},
 		rbac.PermVulnsShare:            {Kind: rbac.NeedInstance},
+		rbac.PermVulnsOverride:         {Kind: rbac.NeedExtra, Role: rbac.RoleOperator},
 	}
 	all := rbac.All()
 	if len(all) != len(want) {
