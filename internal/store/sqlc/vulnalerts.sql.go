@@ -9,6 +9,48 @@ import (
 	"context"
 )
 
+const clearVulnAlertScanningOff = `-- name: ClearVulnAlertScanningOff :exec
+UPDATE vuln_alert_env SET scanning_off_since = 0 WHERE env_id = ?
+`
+
+func (q *Queries) ClearVulnAlertScanningOff(ctx context.Context, envID string) error {
+	_, err := q.db.ExecContext(ctx, clearVulnAlertScanningOff, envID)
+	return err
+}
+
+const closeVulnAlertBaseline = `-- name: CloseVulnAlertBaseline :execrows
+UPDATE vuln_alert_env
+SET baselined_at = ?, baseline_critical = ?, baseline_high = ?, baseline_medium = ?, baseline_low = ?, baseline_images = ?
+WHERE env_id = ? AND baselined_at = 0
+`
+
+type CloseVulnAlertBaselineParams struct {
+	BaselinedAt      int64
+	BaselineCritical int64
+	BaselineHigh     int64
+	BaselineMedium   int64
+	BaselineLow      int64
+	BaselineImages   int64
+	EnvID            string
+}
+
+// The baseline closes once: a second call matches nothing.
+func (q *Queries) CloseVulnAlertBaseline(ctx context.Context, arg CloseVulnAlertBaselineParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, closeVulnAlertBaseline,
+		arg.BaselinedAt,
+		arg.BaselineCritical,
+		arg.BaselineHigh,
+		arg.BaselineMedium,
+		arg.BaselineLow,
+		arg.BaselineImages,
+		arg.EnvID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deactivateVulnNotified = `-- name: DeactivateVulnNotified :exec
 UPDATE vuln_notified
 SET active = 0
@@ -30,6 +72,110 @@ func (q *Queries) DeactivateVulnNotified(ctx context.Context, arg DeactivateVuln
 		arg.Pkg,
 	)
 	return err
+}
+
+const deleteVulnAlertMarker = `-- name: DeleteVulnAlertMarker :exec
+DELETE FROM vuln_alert_env WHERE env_id = ?
+`
+
+func (q *Queries) DeleteVulnAlertMarker(ctx context.Context, envID string) error {
+	_, err := q.db.ExecContext(ctx, deleteVulnAlertMarker, envID)
+	return err
+}
+
+const deleteVulnAlertMute = `-- name: DeleteVulnAlertMute :execrows
+DELETE FROM vuln_alert_mutes WHERE env_id = ? AND repository = ?
+`
+
+type DeleteVulnAlertMuteParams struct {
+	EnvID      string
+	Repository string
+}
+
+func (q *Queries) DeleteVulnAlertMute(ctx context.Context, arg DeleteVulnAlertMuteParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteVulnAlertMute, arg.EnvID, arg.Repository)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteVulnNotifiedForEnv = `-- name: DeleteVulnNotifiedForEnv :exec
+DELETE FROM vuln_notified WHERE env_id = ?
+`
+
+func (q *Queries) DeleteVulnNotifiedForEnv(ctx context.Context, envID string) error {
+	_, err := q.db.ExecContext(ctx, deleteVulnNotifiedForEnv, envID)
+	return err
+}
+
+const getVulnAlertMarker = `-- name: GetVulnAlertMarker :one
+SELECT env_id, created_at, baselined_at, scanning_off_since, upgrade,
+       baseline_critical, baseline_high, baseline_medium, baseline_low, baseline_images
+FROM vuln_alert_env WHERE env_id = ?
+`
+
+func (q *Queries) GetVulnAlertMarker(ctx context.Context, envID string) (VulnAlertEnv, error) {
+	row := q.db.QueryRowContext(ctx, getVulnAlertMarker, envID)
+	var i VulnAlertEnv
+	err := row.Scan(
+		&i.EnvID,
+		&i.CreatedAt,
+		&i.BaselinedAt,
+		&i.ScanningOffSince,
+		&i.Upgrade,
+		&i.BaselineCritical,
+		&i.BaselineHigh,
+		&i.BaselineMedium,
+		&i.BaselineLow,
+		&i.BaselineImages,
+	)
+	return i, err
+}
+
+const insertVulnAlertMarker = `-- name: InsertVulnAlertMarker :exec
+INSERT INTO vuln_alert_env (env_id, created_at)
+VALUES (?, ?)
+ON CONFLICT (env_id) DO NOTHING
+`
+
+type InsertVulnAlertMarkerParams struct {
+	EnvID     string
+	CreatedAt int64
+}
+
+// The marker of an environment whose scanning has just been seen on (D-16a). A second call keeps the first, and the
+// upgrade column is never written here: only migration 00052 sets it.
+func (q *Queries) InsertVulnAlertMarker(ctx context.Context, arg InsertVulnAlertMarkerParams) error {
+	_, err := q.db.ExecContext(ctx, insertVulnAlertMarker, arg.EnvID, arg.CreatedAt)
+	return err
+}
+
+const insertVulnAlertMute = `-- name: InsertVulnAlertMute :execrows
+INSERT INTO vuln_alert_mutes (env_id, repository, muted_by, muted_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (env_id, repository) DO NOTHING
+`
+
+type InsertVulnAlertMuteParams struct {
+	EnvID      string
+	Repository string
+	MutedBy    string
+	MutedAt    int64
+}
+
+// A second mute of the same repository keeps the first (who muted it and when), and reports 0 rows.
+func (q *Queries) InsertVulnAlertMute(ctx context.Context, arg InsertVulnAlertMuteParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertVulnAlertMute,
+		arg.EnvID,
+		arg.Repository,
+		arg.MutedBy,
+		arg.MutedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listRecentVulnNotified = `-- name: ListRecentVulnNotified :many
@@ -149,6 +295,38 @@ func (q *Queries) ListVulnAlertMutes(ctx context.Context) ([]ListVulnAlertMutesR
 	return items, nil
 }
 
+const listVulnAlertMutesForEnv = `-- name: ListVulnAlertMutesForEnv :many
+SELECT env_id, repository FROM vuln_alert_mutes WHERE env_id = ? ORDER BY repository
+`
+
+type ListVulnAlertMutesForEnvRow struct {
+	EnvID      string
+	Repository string
+}
+
+func (q *Queries) ListVulnAlertMutesForEnv(ctx context.Context, envID string) ([]ListVulnAlertMutesForEnvRow, error) {
+	rows, err := q.db.QueryContext(ctx, listVulnAlertMutesForEnv, envID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVulnAlertMutesForEnvRow
+	for rows.Next() {
+		var i ListVulnAlertMutesForEnvRow
+		if err := rows.Scan(&i.EnvID, &i.Repository); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVulnNotified = `-- name: ListVulnNotified :many
 /* SPDX-License-Identifier: AGPL-3.0-or-later
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
@@ -251,5 +429,20 @@ func (q *Queries) RefreshVulnNotified(ctx context.Context, arg RefreshVulnNotifi
 		arg.VulnID,
 		arg.Pkg,
 	)
+	return err
+}
+
+const setVulnAlertScanningOff = `-- name: SetVulnAlertScanningOff :exec
+UPDATE vuln_alert_env SET scanning_off_since = ? WHERE env_id = ? AND scanning_off_since = 0
+`
+
+type SetVulnAlertScanningOffParams struct {
+	ScanningOffSince int64
+	EnvID            string
+}
+
+// Only when it is not set yet, so the time is when scanning was first seen off.
+func (q *Queries) SetVulnAlertScanningOff(ctx context.Context, arg SetVulnAlertScanningOffParams) error {
+	_, err := q.db.ExecContext(ctx, setVulnAlertScanningOff, arg.ScanningOffSince, arg.EnvID)
 	return err
 }

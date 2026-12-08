@@ -6,6 +6,7 @@ package vulnscan
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -197,4 +198,147 @@ func baselineCounts(m sqlc.VulnAlertEnv) envs.VulnBaselineCounts {
 		Critical: int(m.BaselineCritical), High: int(m.BaselineHigh), Medium: int(m.BaselineMedium),
 		Low: int(m.BaselineLow), Images: int(m.BaselineImages),
 	}
+}
+
+// AlertMarker is the bell's state for one environment (D-16a): when scanning was first seen on, when the quiet baseline
+// closed and with what counts, and since when scanning has been off.
+type AlertMarker struct {
+	EnvID string
+	// CreatedAt is zero on an upgrade marker, which migration 00052 wrote with no clock.
+	CreatedAt, BaselinedAt, ScanningOffSince time.Time
+	// Upgrade is true for a marker the migration wrote for an environment that was already scanning.
+	Upgrade  bool
+	Baseline envs.VulnBaselineCounts
+}
+
+func markerOf(m sqlc.VulnAlertEnv) AlertMarker {
+	return AlertMarker{
+		EnvID: m.EnvID, CreatedAt: instant(m.CreatedAt), BaselinedAt: instant(m.BaselinedAt),
+		ScanningOffSince: instant(m.ScanningOffSince), Upgrade: m.Upgrade != 0, Baseline: baselineCounts(m),
+	}
+}
+
+// Marker is the environment's marker, and whether it has one.
+func (s AlertStore) Marker(ctx context.Context, envID string) (AlertMarker, bool, error) {
+	m, err := s.Q.GetVulnAlertMarker(ctx, envID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AlertMarker{}, false, nil
+	}
+	if err != nil {
+		return AlertMarker{}, false, fmt.Errorf("vulnscan: read an alert marker: %w", err)
+	}
+	return markerOf(m), true, nil
+}
+
+// EnsureMarker creates the environment's marker when scanning is first seen on, keeps an existing one (and its Upgrade) as
+// it is, and clears the time scanning was seen off.
+func (s AlertStore) EnsureMarker(ctx context.Context, envID string, now time.Time) (AlertMarker, error) {
+	tx, err := s.W.BeginTx(ctx, nil)
+	if err != nil {
+		return AlertMarker{}, fmt.Errorf("vulnscan: begin an alert marker write: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := s.Q.WithTx(tx)
+	if err := q.InsertVulnAlertMarker(ctx, sqlc.InsertVulnAlertMarkerParams{EnvID: envID, CreatedAt: nanos(now)}); err != nil {
+		return AlertMarker{}, fmt.Errorf("vulnscan: create an alert marker: %w", err)
+	}
+	if err := q.ClearVulnAlertScanningOff(ctx, envID); err != nil {
+		return AlertMarker{}, fmt.Errorf("vulnscan: clear the scanning-off time: %w", err)
+	}
+	m, err := q.GetVulnAlertMarker(ctx, envID)
+	if err != nil {
+		return AlertMarker{}, fmt.Errorf("vulnscan: read an alert marker: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return AlertMarker{}, fmt.Errorf("vulnscan: commit an alert marker write: %w", err)
+	}
+	return markerOf(m), nil
+}
+
+// MarkScanningOff records when scanning was first seen off for the environment, and does nothing when it is recorded already
+// or the environment has no marker.
+func (s AlertStore) MarkScanningOff(ctx context.Context, envID string, now time.Time) error {
+	err := sqlc.New(s.W).SetVulnAlertScanningOff(ctx, sqlc.SetVulnAlertScanningOffParams{ScanningOffSince: nanos(now), EnvID: envID})
+	if err != nil {
+		return fmt.Errorf("vulnscan: mark scanning off: %w", err)
+	}
+	return nil
+}
+
+// CloseBaseline closes the environment's baseline with its counts, once. It reports whether this call closed it.
+func (s AlertStore) CloseBaseline(ctx context.Context, envID string, at time.Time, counts envs.VulnBaselineCounts) (bool, error) {
+	n, err := sqlc.New(s.W).CloseVulnAlertBaseline(ctx, sqlc.CloseVulnAlertBaselineParams{
+		BaselinedAt: nanos(at), BaselineCritical: int64(counts.Critical), BaselineHigh: int64(counts.High),
+		BaselineMedium: int64(counts.Medium), BaselineLow: int64(counts.Low), BaselineImages: int64(counts.Images), EnvID: envID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("vulnscan: close a baseline: %w", err)
+	}
+	return n > 0, nil
+}
+
+// Markers lists every environment's marker, by environment.
+func (s AlertStore) Markers(ctx context.Context) ([]AlertMarker, error) {
+	rows, err := s.Q.ListVulnAlertMarkers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("vulnscan: list the alert markers: %w", err)
+	}
+	out := make([]AlertMarker, 0, len(rows))
+	for _, m := range rows {
+		out = append(out, markerOf(m))
+	}
+	return out, nil
+}
+
+// DeleteEnvAlerts removes the environment's ledger rows and marker, in one transaction. Its mutes stay: they are a person's
+// choice, not derived state.
+func (s AlertStore) DeleteEnvAlerts(ctx context.Context, envID string) error {
+	tx, err := s.W.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("vulnscan: begin an alert clean-up: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := s.Q.WithTx(tx)
+	if err := q.DeleteVulnNotifiedForEnv(ctx, envID); err != nil {
+		return fmt.Errorf("vulnscan: delete the ledger of an environment: %w", err)
+	}
+	if err := q.DeleteVulnAlertMarker(ctx, envID); err != nil {
+		return fmt.Errorf("vulnscan: delete the alert marker of an environment: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("vulnscan: commit an alert clean-up: %w", err)
+	}
+	return nil
+}
+
+// Mutes is the repositories muted in one environment.
+func (s AlertStore) Mutes(ctx context.Context, envID string) (map[string]bool, error) {
+	rows, err := s.Q.ListVulnAlertMutesForEnv(ctx, envID)
+	if err != nil {
+		return nil, fmt.Errorf("vulnscan: read the mutes of an environment: %w", err)
+	}
+	out := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		out[r.Repository] = true
+	}
+	return out, nil
+}
+
+// Mute mutes the repository's findings in the environment on the caller's transaction q, and reports whether anything
+// changed: a repository already muted keeps its first mute.
+func (s AlertStore) Mute(ctx context.Context, q *sqlc.Queries, envID, repository, by string, now time.Time) (bool, error) {
+	n, err := q.InsertVulnAlertMute(ctx, sqlc.InsertVulnAlertMuteParams{EnvID: envID, Repository: repository, MutedBy: by, MutedAt: nanos(now)})
+	if err != nil {
+		return false, fmt.Errorf("vulnscan: mute a repository: %w", err)
+	}
+	return n > 0, nil
+}
+
+// Unmute lifts a mute on the caller's transaction q and reports whether there was one.
+func (s AlertStore) Unmute(ctx context.Context, q *sqlc.Queries, envID, repository string) (bool, error) {
+	n, err := q.DeleteVulnAlertMute(ctx, sqlc.DeleteVulnAlertMuteParams{EnvID: envID, Repository: repository})
+	if err != nil {
+		return false, fmt.Errorf("vulnscan: unmute a repository: %w", err)
+	}
+	return n > 0, nil
 }
