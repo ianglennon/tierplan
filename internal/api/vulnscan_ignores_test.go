@@ -6,8 +6,12 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
@@ -365,5 +369,242 @@ func TestVulnIgnoreAllNeedsIgnoreAll(t *testing.T) {
 	}
 	if n := len(f.scanAudits(t, "vuln.ignore_removed")); n != 1 {
 		t.Errorf("removal rows = %d, want 1", n)
+	}
+}
+
+func TestVulnIgnoreBounds(t *testing.T) {
+	t.Parallel()
+	if vulnscan.MaxIgnoreReasonRunes*utf8.UTFMax > audit.MaxIgnoreReasonDetail {
+		t.Fatalf("a reason of %d runes may take %d bytes, more than the %d the audit rows keep", vulnscan.MaxIgnoreReasonRunes,
+			vulnscan.MaxIgnoreReasonRunes*utf8.UTFMax, audit.MaxIgnoreReasonDetail)
+	}
+	f := newIgnoreFix(t)
+	path := f.envPath(f.envID)
+	first, second := strings.Repeat("\U0001F980", 500), strings.Repeat("\U0001F40C", 500)
+	if len(first) != audit.MaxIgnoreReasonDetail {
+		t.Fatalf("the test reason is %d bytes, want %d", len(first), audit.MaxIgnoreReasonDetail)
+	}
+
+	t.Run("500 four-byte characters are kept whole in every audit row", func(t *testing.T) {
+		ig := f.create(t, "envadmin", path, map[string]any{"reason": first})
+		if ig.Reason != first {
+			t.Fatalf("created reason = %d bytes, want the %d sent", len(ig.Reason), len(first))
+		}
+		if rows := f.scanAudits(t, "vuln.ignore_created"); len(rows) != 1 || rows[0].Details["reason"] != first {
+			t.Fatalf("created row = %+v, want the reason in full", rows)
+		}
+		if code := f.send(t, "envadmin", http.MethodPatch, path+"/"+ig.ID, ignoreChangeBody("not_affected", second, nil), nil); code != http.StatusOK {
+			t.Fatalf("change to another 500 character reason = %d, want 200", code)
+		}
+		rows := f.scanAudits(t, "vuln.ignore_changed")
+		if len(rows) != 1 || rows[0].Details["reason_from"] != first || rows[0].Details["reason_to"] != second {
+			t.Fatalf("changed row = %+v, want reason_from and reason_to in full", rows)
+		}
+		if code := f.send(t, "envadmin", http.MethodDelete, path+"/"+ig.ID, "", nil); code != http.StatusNoContent {
+			t.Fatalf("delete = %d", code)
+		}
+		if rows := f.scanAudits(t, "vuln.ignore_removed"); len(rows) != 1 || rows[0].Details["reason"] != second {
+			t.Fatalf("removed row = %+v, want the new reason in full", rows)
+		}
+	})
+
+	t.Run("a reason that is too long, empty or on several lines is refused and writes nothing", func(t *testing.T) {
+		before := f.ignoreCount(t)
+		created := len(f.scanAudits(t, "vuln.ignore_created"))
+		// The schema refuses the first two before the route runs; the route refuses control characters.
+		for name, c := range map[string]struct{ reason, typ string }{
+			"501 characters": {strings.Repeat("\u00e9", 501), ""}, "empty": {"", ""},
+			"a line break": {"one\ntwo", "invalid_ignore"}, "a tab": {"one\ttwo", "invalid_ignore"}, "NUL": {"one\u0000two", "invalid_ignore"},
+		} {
+			code, typ := f.problem(t, "envadmin", http.MethodPost, path, ignoreBody(map[string]any{"reason": c.reason}))
+			if code != http.StatusUnprocessableEntity || (c.typ != "" && typ != c.typ) {
+				t.Errorf("%s: create = %d %s, want 422 %s", name, code, typ, c.typ)
+			}
+		}
+		if f.ignoreCount(t) != before || len(f.scanAudits(t, "vuln.ignore_created")) != created {
+			t.Errorf("a refused reason wrote a row")
+		}
+	})
+
+	t.Run("a change with a bad reason changes nothing", func(t *testing.T) {
+		ig := f.create(t, "envadmin", path, map[string]any{"vulnId": "CVE-2026-0100"})
+		changed := len(f.scanAudits(t, "vuln.ignore_changed"))
+		if code, _ := f.problem(t, "envadmin", http.MethodPatch, path+"/"+ig.ID, ignoreChangeBody("not_affected", strings.Repeat("\u00e9", 501), nil)); code != http.StatusUnprocessableEntity {
+			t.Errorf("PATCH with 501 characters = %d, want 422", code)
+		}
+		if code, typ := f.problem(t, "envadmin", http.MethodPatch, path+"/"+ig.ID, ignoreChangeBody("not_affected", "a\nb", nil)); code != http.StatusUnprocessableEntity || typ != "invalid_ignore" {
+			t.Errorf("PATCH with a line break = %d %s, want 422 invalid_ignore", code, typ)
+		}
+		var reason string
+		if err := f.st.Read.QueryRow(`SELECT reason FROM vuln_ignores WHERE id = ?`, ig.ID).Scan(&reason); err != nil || reason != "not reachable" {
+			t.Errorf("stored reason = %q, %v, want it unchanged", reason, err)
+		}
+		if len(f.scanAudits(t, "vuln.ignore_changed")) != changed {
+			t.Errorf("a refused change wrote an audit row")
+		}
+	})
+
+	t.Run("a category outside the three is refused", func(t *testing.T) {
+		if code, _ := f.problem(t, "envadmin", http.MethodPost, path, ignoreBody(map[string]any{"category": "fixed", "vulnId": "CVE-2026-0101"})); code != http.StatusUnprocessableEntity {
+			t.Errorf("category fixed = %d, want 422", code)
+		}
+	})
+
+	t.Run("the expiry window is exact", func(t *testing.T) {
+		now := f.clk.now()
+		at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
+		if code, typ := f.problem(t, "envadmin", http.MethodPost, path, ignoreBody(map[string]any{"vulnId": "CVE-2026-0102", "expiresAt": at(0)})); code != http.StatusUnprocessableEntity || typ != "invalid_ignore_expiry" {
+			t.Errorf("an expiry of now = %d %s, want 422 invalid_ignore_expiry", code, typ)
+		}
+		f.create(t, "envadmin", path, map[string]any{"vulnId": "CVE-2026-0103", "expiresAt": at(vulnscan.MaxIgnoreHorizon)})
+		if code, typ := f.problem(t, "envadmin", http.MethodPost, path, ignoreBody(map[string]any{"vulnId": "CVE-2026-0104", "expiresAt": at(vulnscan.MaxIgnoreHorizon + time.Nanosecond)})); code != http.StatusUnprocessableEntity || typ != "invalid_ignore_expiry" {
+			t.Errorf("an expiry a nanosecond past the window = %d %s, want 422 invalid_ignore_expiry", code, typ)
+		}
+	})
+}
+
+func TestVulnIgnoreExpiryRoundTrip(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	const sent, want = "2027-03-01T10:20:30.123456789+02:00", "2027-03-01T08:20:30.123456789Z"
+	ig := f.create(t, "envadmin", f.envPath(f.envID), map[string]any{"expiresAt": sent})
+	if ig.ExpiresAt == nil || *ig.ExpiresAt != want {
+		t.Fatalf("created expiresAt = %v, want %s", ig.ExpiresAt, want)
+	}
+	var stored int64
+	if err := f.st.Read.QueryRow(`SELECT expires_at FROM vuln_ignores WHERE id = ?`, ig.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if wantNanos := time.Date(2027, 3, 1, 8, 20, 30, 123456789, time.UTC).UnixNano(); stored != wantNanos {
+		t.Errorf("stored expires_at = %d, want %d (the same instant in UTC nanoseconds)", stored, wantNanos)
+	}
+	_, list := f.list(t, "viewer", f.envPath(f.envID))
+	if len(list) != 1 || list[0].ExpiresAt == nil || *list[0].ExpiresAt != want {
+		t.Errorf("listed = %+v, want expiresAt %s", list, want)
+	}
+	if rows := f.scanAudits(t, "vuln.ignore_created"); len(rows) != 1 || rows[0].Details["expires_at"] != want {
+		t.Errorf("audit rows = %+v, want expires_at %s", rows, want)
+	}
+}
+
+func TestVulnIgnoreConflict(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	path := f.envPath(f.envID)
+	f.create(t, "envadmin", path, map[string]any{"pkg": "openssl", "repository": "nginx"})
+	if code, typ := f.problem(t, "envadmin", http.MethodPost, path, ignoreBody(map[string]any{"pkg": "openssl", "repository": "nginx:1.27", "reason": "another reason"})); code != http.StatusConflict || typ != "ignore_exists" {
+		t.Errorf("an identical ignore = %d %s, want 409 ignore_exists", code, typ)
+	}
+	if _, list := f.list(t, "viewer", path); len(list) != 1 {
+		t.Errorf("list = %d ignores, want one", len(list))
+	}
+	if n := len(f.scanAudits(t, "vuln.ignore_created")); n != 1 {
+		t.Errorf("created rows = %d, want 1", n)
+	}
+	f.create(t, "envadmin", path, map[string]any{"pkg": "zlib", "repository": "nginx"})
+	if _, list := f.list(t, "viewer", path); len(list) != 2 {
+		t.Errorf("list = %d ignores, want two", len(list))
+	}
+}
+
+func TestVulnIgnoreListOrder(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	path := f.envPath(f.envID)
+	a := f.create(t, "envadmin", path, map[string]any{"vulnId": "CVE-2026-0002"})
+	b := f.create(t, "envadmin", path, map[string]any{"vulnId": "CVE-2026-0001", "pkg": "z"})
+	all := f.create(t, "admin", "/api/vulns/ignores", map[string]any{"vulnId": "CVE-2026-0001", "pkg": "a"})
+	c := f.create(t, "envadmin", path, map[string]any{"vulnId": "CVE-2026-0001", "pkg": "a"})
+	e := f.create(t, "envadmin", path, map[string]any{"vulnId": "CVE-2026-0003", "expiresAt": f.clk.now().Add(time.Hour).Format(time.RFC3339)})
+	if _, err := f.st.Write.Exec(`UPDATE vuln_ignores SET expires_at = ? WHERE id = ?`, f.clk.now().Add(-time.Hour).UnixNano(), e.ID); err != nil {
+		t.Fatal(err)
+	}
+	code, list := f.list(t, "viewer", path)
+	if code != http.StatusOK {
+		t.Fatalf("list = %d", code)
+	}
+	var got []string
+	for _, ig := range list {
+		got = append(got, ig.ID)
+	}
+	want := []string{c.ID, all.ID, b.ID, a.ID, e.ID}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v (vuln ID, package, the environment's own before every environment's)", got, want)
+	}
+	for _, ig := range list {
+		if ig.Expired != (ig.ID == e.ID) {
+			t.Errorf("ignore %s expired = %v, want %v", ig.ID, ig.Expired, ig.ID == e.ID)
+		}
+	}
+}
+
+func TestVulnIgnoreListNeverNamesAnotherEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	own := f.create(t, "envadmin", f.envPath(f.envID), map[string]any{"vulnId": "CVE-2026-0001"})
+	other := f.create(t, "env2admin", f.envPath(f.env2), map[string]any{"vulnId": "CVE-2026-0002", "reason": "lab only"})
+	all := f.create(t, "admin", "/api/vulns/ignores", map[string]any{"vulnId": "CVE-2026-0003"})
+	c := f.cookies["viewer"]
+	rec := f.call(t, authReq{method: http.MethodGet, path: f.envPath(f.envID), cookie: c[0]})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d", rec.Code)
+	}
+	for _, leak := range []string{f.env2, other.ID, "lab only", "CVE-2026-0002"} {
+		if strings.Contains(rec.Body.String(), leak) {
+			t.Errorf("the list of the first environment contains %q: %s", leak, rec.Body)
+		}
+	}
+	_, list := f.list(t, "viewer", f.envPath(f.envID))
+	if len(list) != 2 {
+		t.Fatalf("list = %+v, want the environment's own and the all-environment one", list)
+	}
+	for _, ig := range list {
+		switch ig.ID {
+		case own.ID:
+			if ig.EnvID == nil || *ig.EnvID != f.envID || ig.Scope != "environment" {
+				t.Errorf("own = %+v", ig)
+			}
+		case all.ID:
+			if ig.EnvID != nil || ig.Scope != "all" {
+				t.Errorf("all-environment ignore = %+v, want no environment", ig)
+			}
+		default:
+			t.Errorf("unexpected ignore %+v", ig)
+		}
+	}
+	for _, who := range []string{"stranger", "viewer", "envadmin"} {
+		if code, typ := f.problem(t, who, http.MethodGet, f.envPath(f.env2), ""); code != http.StatusNotFound || typ != "environment_not_found" {
+			t.Errorf("%s listing the second environment = %d %s, want 404 environment_not_found", who, code, typ)
+		}
+	}
+}
+
+func TestVulnIgnorePermissions(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	path := f.envPath(f.envID)
+	ig := f.create(t, "envadmin", path, nil)
+	for _, who := range []string{"viewer", "operator"} {
+		if code := f.send(t, who, http.MethodPost, path, ignoreBody(map[string]any{"vulnId": "CVE-2026-0200"}), nil); code != http.StatusForbidden {
+			t.Errorf("%s POST = %d, want 403", who, code)
+		}
+		if code := f.send(t, who, http.MethodPatch, path+"/"+ig.ID, ignoreChangeBody("mitigated", "x", nil), nil); code != http.StatusForbidden {
+			t.Errorf("%s PATCH = %d, want 403", who, code)
+		}
+		if code := f.send(t, who, http.MethodDelete, path+"/"+ig.ID, "", nil); code != http.StatusForbidden {
+			t.Errorf("%s DELETE = %d, want 403", who, code)
+		}
+	}
+	if f.ignoreCount(t) != 1 || len(f.scanAudits(t, "vuln.ignore_changed"))+len(f.scanAudits(t, "vuln.ignore_removed")) != 0 {
+		t.Fatalf("a refused write changed something")
+	}
+	if code := f.send(t, "envadmin", http.MethodPost, path, ignoreBody(map[string]any{"vulnId": "CVE-2026-0200"}), nil); code != http.StatusCreated {
+		t.Errorf("env admin POST = %d, want 201", code)
+	}
+	if code := f.send(t, "envadmin", http.MethodPatch, path+"/"+ig.ID, ignoreChangeBody("mitigated", "x", nil), nil); code != http.StatusOK {
+		t.Errorf("env admin PATCH = %d, want 200", code)
+	}
+	if code := f.send(t, "envadmin", http.MethodDelete, path+"/"+ig.ID, "", nil); code != http.StatusNoContent {
+		t.Errorf("env admin DELETE = %d, want 204", code)
 	}
 }
