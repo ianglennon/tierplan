@@ -4641,7 +4641,7 @@ export interface paths {
         };
         /**
          * List the environment problems that need attention
-         * @description Derived from live state, never stored, so an item is there exactly while its cause is and cannot be dismissed: an environment that is offline (env_offline, with since and reason), a certificate that is not renewing or has expired (cert_not_renewing), agents that need an update by hand (manual_update_needed, one item with a count), a clock that is out of step (clock_skew), an environment still waiting for its first agent after 7 days (pending_long), a swarm that was re-initialised (cluster_changed) and a local host that can be folded into a swarm environment it manages (fold_offered, only for callers who hold environments.manage) and a swarm service whose tasks keep failing (restart_loop, one item per service that is not muted, only for callers who hold services.read on that environment; with service, serviceId, count, windowMinutes, latestError and since) and a standalone container that keeps dying (restart_loop_container, one item per container that is not muted, only for callers who hold containers.read on that environment; with container, containerId, nodeId, count, windowMinutes, lastExitCode and since) and a git stack whose sync check is in error (git_sync_error, one item per stack, only for callers who hold git.manage on that environment; with stackId, stackName, reasonCode, reasonDetail and since; it goes when the stack is in sync again) and the automatic deploys of git stacks: a commit that was held back (git_autodeploy_skipped, with commit and reasonDetail; it goes when a deploy ends the wait), a deploy that put changes made outside the stack back (git_autodeploy_reverted, with count, example and revision; it goes with the next deploy of the stack) and an automation that is paused (git_autodeploy_paused, with reasonCode owner or rollback, revision and owner; it goes when it is resumed or turned off). These three go to the user the automation runs for and to callers who hold git.manage on the environment, and to no one else. An image update that failed is told too: one that was put back (update_rolled_back, with service or container, digest, reason and since) and one whose rollback failed as well, so the workload may be partly updated (update_rollback_failed, an error). They go while the tag still points at the digest that failed, which a newer digest or a good update ends, and are told only to callers who hold services.read (a service) or containers.read (a container) on the environment. More than five put-back updates of one environment are told as one item with count. The virtual IP's conditions are told as well, only to callers who hold ingress.manage on the environment and only while the virtual IP is on: nobody has held it for more than 10 seconds (vip_no_holder, an error), more than one node holds it (vip_multiple_holders), its only holder has not been heard from for more than two minutes (vip_holder_unheard), it moved in the last hour (vip_moved), another router uses its router ID (vip_foreign_router), a node's clock is out of step (vip_clock_skew, one item per node) and a manager stopped allowing privileged services (vip_privileged_lost); each carries a vip object with its facts. Only environments the caller holds environments.read for are considered, so the list never reveals what the caller cannot open, and the counts are over that set. A revoked environment says nothing here. Errors come first, then the newest. Names are at most 64 characters.
+         * @description Derived from live state, never stored, so an item is there exactly while its cause is and cannot be dismissed: an environment that is offline (env_offline, with since and reason), a certificate that is not renewing or has expired (cert_not_renewing), agents that need an update by hand (manual_update_needed, one item with a count), a clock that is out of step (clock_skew), an environment still waiting for its first agent after 7 days (pending_long), a swarm that was re-initialised (cluster_changed) and a local host that can be folded into a swarm environment it manages (fold_offered, only for callers who hold environments.manage) and a swarm service whose tasks keep failing (restart_loop, one item per service that is not muted, only for callers who hold services.read on that environment; with service, serviceId, count, windowMinutes, latestError and since) and a standalone container that keeps dying (restart_loop_container, one item per container that is not muted, only for callers who hold containers.read on that environment; with container, containerId, nodeId, count, windowMinutes, lastExitCode and since) and a git stack whose sync check is in error (git_sync_error, one item per stack, only for callers who hold git.manage on that environment; with stackId, stackName, reasonCode, reasonDetail and since; it goes when the stack is in sync again) and the automatic deploys of git stacks: a commit that was held back (git_autodeploy_skipped, with commit and reasonDetail; it goes when a deploy ends the wait), a deploy that put changes made outside the stack back (git_autodeploy_reverted, with count, example and revision; it goes with the next deploy of the stack) and an automation that is paused (git_autodeploy_paused, with reasonCode owner or rollback, revision and owner; it goes when it is resumed or turned off). These three go to the user the automation runs for and to callers who hold git.manage on the environment, and to no one else. An image update that failed is told too: one that was put back (update_rolled_back, with service or container, digest, reason and since) and one whose rollback failed as well, so the workload may be partly updated (update_rollback_failed, an error). They go while the tag still points at the digest that failed, which a newer digest or a good update ends, and are told only to callers who hold services.read (a service) or containers.read (a container) on the environment. More than five put-back updates of one environment are told as one item with count. The virtual IP's conditions are told as well, only to callers who hold ingress.manage on the environment and only while the virtual IP is on: nobody has held it for more than 10 seconds (vip_no_holder, an error), more than one node holds it (vip_multiple_holders), its only holder has not been heard from for more than two minutes (vip_holder_unheard), it moved in the last hour (vip_moved), another router uses its router ID (vip_foreign_router), a node's clock is out of step (vip_clock_skew, one item per node) and a manager stopped allowing privileged services (vip_privileged_lost); each carries a vip object with its facts. Only environments the caller holds environments.read for are considered, so the list never reveals what the caller cannot open, and the counts are over that set. A revoked environment says nothing here. Findings of the vulnerability scan are told to callers who hold images.read on an environment whose scan setting is on: new findings that crossed the notify threshold in the last 7 days (vuln_findings_new, one item per repository that is not muted, collapsed into one item above five repositories; with count and a vuln object) and the findings of an environment's first scan for 7 days after it (vuln_findings_baseline). An ignore's reason is never part of an item. Errors come first, then the newest. Names are at most 64 characters.
          */
         get: operations["listEnvironmentWarnings"];
         put?: never;
@@ -8611,7 +8611,7 @@ export interface components {
              * @description Which problem this is. The vip_ items are for callers who hold ingress.manage on the environment: vip_no_holder (an error: no node has held the virtual IP for more than 10 seconds, with address and since), vip_multiple_holders (count, address), vip_holder_unheard (TierPlan has not heard from the only node that holds the address for more than two minutes; node, address and since), vip_moved (the address moved in the last hour; one item with count, from, to, moveReason and since for the latest move), vip_foreign_router (another router uses this router ID and fails authentication; routerId and, when valid, sender), vip_clock_skew (one item per node, with node, windowSeconds and, when known, offsetSeconds) and vip_privileged_lost (a manager's agent stopped allowing privileged services; count and, for one manager, node). vuln_db_behind is for callers who can read the environment while its scan setting is on: a scanning agent's vulnerability DB was built 72 hours or more before the mirror's newer build (a warning; an error from 168 hours), or an agent has none while the mirror has one to give. One item per environment, naming the worst agent: node, agentId, dbBuiltAt, dbState, dbError and count (how many agents are behind)
              * @enum {string}
              */
-            id: "env_offline" | "cert_not_renewing" | "manual_update_needed" | "clock_skew" | "pending_long" | "cluster_changed" | "fold_offered" | "restart_loop" | "restart_loop_container" | "git_sync_error" | "git_autodeploy_skipped" | "git_autodeploy_reverted" | "git_autodeploy_paused" | "update_rolled_back" | "update_rollback_failed" | "vip_no_holder" | "vip_multiple_holders" | "vip_holder_unheard" | "vip_moved" | "vip_foreign_router" | "vip_clock_skew" | "vip_privileged_lost" | "vuln_db_behind";
+            id: "env_offline" | "cert_not_renewing" | "manual_update_needed" | "clock_skew" | "pending_long" | "cluster_changed" | "fold_offered" | "restart_loop" | "restart_loop_container" | "git_sync_error" | "git_autodeploy_skipped" | "git_autodeploy_reverted" | "git_autodeploy_paused" | "update_rolled_back" | "update_rollback_failed" | "vip_no_holder" | "vip_multiple_holders" | "vip_holder_unheard" | "vip_moved" | "vip_foreign_router" | "vip_clock_skew" | "vip_privileged_lost" | "vuln_db_behind" | "vuln_findings_new" | "vuln_findings_baseline";
             /** @description For restart_loop_container: the exit code of the container's newest death */
             lastExitCode?: string;
             /** @description For restart_loop: the error text of the newest failed task, at most 300 characters; absent when Docker gave none */
@@ -8660,6 +8660,8 @@ export interface components {
             standby?: boolean;
             /** @description For the vip_ items: the facts of the virtual IP the item is about */
             vip?: components["schemas"]["VIPWarningBody"];
+            /** @description For the vuln_findings_ items: the repository, counts, worst score and vulnerability IDs */
+            vuln?: components["schemas"]["VulnFindingsWarningBody"];
             /**
              * Format: int64
              * @description For restart_loop and restart_loop_container: the window the count is over, in minutes
@@ -19204,6 +19206,57 @@ export interface components {
              * @enum {string}
              */
             scope: "environment" | "all";
+        };
+        VulnFindingsWarningBody: {
+            /**
+             * Format: int64
+             * @description For vuln_findings_baseline: findings of the first scan in the critical band
+             */
+            critical?: number;
+            /**
+             * Format: int64
+             * @description For vuln_findings_baseline: findings of the first scan in the high band
+             */
+            high?: number;
+            /**
+             * Format: int64
+             * @description For vuln_findings_baseline: how many images the first scan covered
+             */
+            images?: number;
+            /**
+             * Format: int64
+             * @description For vuln_findings_baseline: findings of the first scan in the low band
+             */
+            low?: number;
+            /**
+             * Format: int64
+             * @description For vuln_findings_baseline: findings of the first scan in the medium band
+             */
+            medium?: number;
+            /**
+             * Format: int64
+             * @description For vuln_findings_new: how many findings crossed the notify threshold in the last 7 days
+             */
+            newCount?: number;
+            /**
+             * Format: int64
+             * @description For vuln_findings_new: how many of those have no fix yet
+             */
+            noFixCount?: number;
+            /** @description For vuln_findings_new: the repository, at most 255 characters; absent on an item that stands for more than five repositories and for an image with no name */
+            repository?: string;
+            /**
+             * Format: int64
+             * @description For vuln_findings_new: how many repositories the item stands for; more than five collapse into one item
+             */
+            repositoryCount?: number;
+            /** @description For vuln_findings_new: at most three vulnerability IDs, highest score first */
+            vulnIds?: string[] | null;
+            /**
+             * Format: double
+             * @description For vuln_findings_new: the highest effective score of the findings
+             */
+            worstScore?: number;
         };
         VulnIgnoreBody: {
             /**
