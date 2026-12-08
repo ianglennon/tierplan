@@ -2720,3 +2720,126 @@ describe("HealthBell vulnerability DB behind item", () => {
     expect(text).not.toContain("from_the_future");
   });
 });
+
+// The findings items (Phase 33, D-16): minimal wording drawn from the vuln facts alone.
+const findingsNew = (extra: Record<string, unknown> = {}, vuln: Record<string, unknown> = {}) => ({
+  id: "vuln_findings_new",
+  severity: "warning",
+  envId: "e1",
+  envName: "prod",
+  count: 2,
+  since: daysAgo(1),
+  vuln: {
+    repository: "docker.io/library/nginx",
+    repositoryCount: 1,
+    newCount: 2,
+    noFixCount: 1,
+    worstScore: 9.8,
+    vulnIds: ["CVE-2026-0001", "CVE-2026-0002"],
+    ...vuln,
+  },
+  ...extra,
+});
+
+describe("HealthBell vulnerability findings items", () => {
+  beforeEach(() => {
+    me = READER;
+  });
+
+  it("vuln_findings_new: names the repository, the environment, the count, the worst score, no fix and the IDs", async () => {
+    envItems = [findingsNew()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("New vulnerabilities in docker.io/library/nginx")).toBeTruthy();
+    const text = itemOf("vuln_findings_new").textContent ?? "";
+    expect(text).toContain("prod");
+    expect(text).toContain("2 new findings");
+    expect(text).toContain("worst 9.8");
+    expect(text).toContain("1 with no fix yet");
+    expect(text).toContain("CVE-2026-0001");
+    const links = within(itemOf("vuln_findings_new")).getAllByRole("link");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("/env/e1");
+  });
+
+  it("vuln_findings_new: one decimal on a whole score and nothing said of no fix when all are fixable", async () => {
+    envItems = [findingsNew({}, { worstScore: 7, noFixCount: 0, newCount: 1 })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("New vulnerabilities in docker.io/library/nginx")).toBeTruthy();
+    const text = itemOf("vuln_findings_new").textContent ?? "";
+    expect(text).toContain("1 new finding at or above");
+    expect(text).toContain("worst 7.0");
+    expect(text).not.toContain("no fix");
+  });
+
+  it("vuln_findings_new: draws no reason text", async () => {
+    envItems = [findingsNew({ reason: "do-not-show" }, { reason: "do-not-show" })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("New vulnerabilities in docker.io/library/nginx")).toBeTruthy();
+    expect(bellText()).not.toContain("do-not-show");
+  });
+
+  it("vuln_findings_new: a collapsed item names the image count", async () => {
+    envItems = [findingsNew({}, { repository: undefined, repositoryCount: 6 })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("New vulnerabilities in 6 images")).toBeTruthy();
+  });
+
+  it("vuln_findings_new: an empty repository reads an image with no name", async () => {
+    envItems = [findingsNew({}, { repository: undefined })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("New vulnerabilities in an image with no name")).toBeTruthy();
+  });
+
+  it("vuln_findings_new: two repositories of one environment are two items", async () => {
+    envItems = [findingsNew({}, { repository: "a/one" }), findingsNew({}, { repository: "b/two" })];
+    renderWarnings();
+    await openBell("Warnings, 2 items");
+    expect(await screen.findByText("New vulnerabilities in a/one")).toBeTruthy();
+    expect(screen.getByText("New vulnerabilities in b/two")).toBeTruthy();
+  });
+
+  it("vuln_findings_baseline: lists the bands that are not zero and the image count", async () => {
+    envItems = [
+      {
+        id: "vuln_findings_baseline",
+        severity: "warning",
+        envId: "e1",
+        envName: "prod",
+        count: 7,
+        since: daysAgo(1),
+        vuln: { critical: 2, high: 5, medium: 0, low: 0, images: 3 },
+      },
+    ];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("First vulnerability scan of prod")).toBeTruthy();
+    const item = itemOf("vuln_findings_baseline");
+    expect(item.textContent).toContain("2 critical and 5 high across 3 images");
+    expect(within(item).getAllByRole("link")[0]?.getAttribute("href")).toBe("/env/e1");
+  });
+
+  it("vuln_findings_baseline: three bands read as a list", async () => {
+    envItems = [
+      {
+        id: "vuln_findings_baseline",
+        severity: "warning",
+        envId: "e1",
+        envName: "prod",
+        count: 8,
+        since: daysAgo(1),
+        vuln: { critical: 1, high: 5, medium: 0, low: 2, images: 1 },
+      },
+    ];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("First vulnerability scan of prod")).toBeTruthy();
+    expect(itemOf("vuln_findings_baseline").textContent).toContain(
+      "1 critical, 5 high and 2 low across 1 image.",
+    );
+  });
+});

@@ -209,7 +209,7 @@ const HTTPS_ORDER = [
 const REGISTRY_KINDS = ["expired", "auth_failed", "expiring"] as const;
 
 const entryKey = (w: EnvWarning) =>
-  `${w.id}:${w.envId ?? ""}:${w.agentId ?? w.node ?? w.serviceId ?? w.containerId ?? w.stackId ?? ""}`;
+  `${w.id}:${w.envId ?? ""}:${w.agentId ?? w.node ?? w.serviceId ?? w.containerId ?? w.stackId ?? w.vuln?.repository ?? ""}`;
 
 // bellEntries is what the bell lists, in order: errors before warnings, then newest
 // first, and what has no time after what has, in the order it came. More than five
@@ -944,6 +944,74 @@ function VulnDbBehindEntry({ w, close }: { w: EnvWarning; close: () => void }) {
   );
 }
 
+// The findings items (Phase 33, D-16): drawn from the item's vuln facts alone, as React text. An ignore's reason is
+// never part of an item, so there is none to draw (D-11, D-16d).
+const VULN_BANDS = ["critical", "high", "medium", "low"] as const;
+
+function vulnBandList(v: NonNullable<EnvWarning["vuln"]>, t: Translate): string {
+  const parts = VULN_BANDS.filter((band) => (v[band] ?? 0) > 0).map((band) =>
+    t(`bell.vulnfindings.band.${band}`, { count: v[band] ?? 0 }),
+  );
+  if (parts.length <= 1) return parts.join("");
+  const last = parts[parts.length - 1] ?? "";
+  if (parts.length === 2)
+    return t("bell.vulnfindings.list.pair", { first: parts[0], second: last });
+  return t("bell.vulnfindings.list.last", { rest: parts.slice(0, -1).join(", "), last });
+}
+
+function vulnFindingsCopy(w: EnvWarning, t: Translate): { title: string; body: string } {
+  const env = w.envName ?? "";
+  const v = w.vuln ?? {};
+  if (w.id === "vuln_findings_baseline") {
+    return {
+      title: t("bell.vulnfindings.baseline.title", { env }),
+      body: t("bell.vulnfindings.baseline.body", {
+        counts: vulnBandList(v, t),
+        count: v.images ?? 0,
+      }),
+    };
+  }
+  const repositories = v.repositoryCount ?? 1;
+  const title =
+    repositories > 1
+      ? t("bell.vulnfindings.new.titleCollapsed", { count: repositories })
+      : t("bell.vulnfindings.new.title", {
+          repository: v.repository || t("bell.vulnfindings.new.noName"),
+        });
+  const noFix = v.noFixCount ?? 0;
+  const ids = (v.vulnIds ?? []).join(", ");
+  const parts = [
+    t("bell.vulnfindings.new.body", {
+      count: v.newCount ?? w.count ?? 0,
+      env,
+      score: (v.worstScore ?? 0).toFixed(1),
+    }),
+    noFix > 0 ? t("bell.vulnfindings.new.noFix", { count: noFix }) : "",
+    ids ? t("bell.vulnfindings.new.ids", { ids }) : "",
+  ];
+  return { title, body: parts.filter(Boolean).join(" ") };
+}
+
+function VulnFindingsEntry({ w, close }: { w: EnvWarning; close: () => void }) {
+  const t = useT();
+  const copy = vulnFindingsCopy(w, t);
+  return (
+    <BellItem id={w.id} title={copy.title}>
+      <ItemDescription className="line-clamp-none wrap-anywhere">{copy.body}</ItemDescription>
+      {w.envId ? (
+        <Link
+          to="/env/$envId"
+          params={{ envId: w.envId }}
+          className={`${linkClass} text-sm ${touchLink}`}
+          onClick={close}
+        >
+          {t("bell.vulnfindings.link")}
+        </Link>
+      ) : null}
+    </BellItem>
+  );
+}
+
 // The reasons a move of the virtual IP can carry, each with a sentence of its own in bell.json. A reason this
 // build does not know gets the "couldn't tell why" sentence.
 const VIP_MOVE_REASONS = ["holder_failed", "probe_failing", "drain_handoff", "unknown"] as const;
@@ -1546,6 +1614,9 @@ function EnvEntry({ w, close, finishSetup, canFinishSetup }: { w: EnvWarning } &
       return <VipEntry w={w} close={close} />;
     case "vuln_db_behind":
       return <VulnDbBehindEntry w={w} close={close} />;
+    case "vuln_findings_new":
+    case "vuln_findings_baseline":
+      return <VulnFindingsEntry w={w} close={close} />;
     default:
       // A problem this build has no wording for says nothing rather than something wrong.
       return null;
