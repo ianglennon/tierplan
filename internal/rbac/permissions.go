@@ -88,6 +88,9 @@ const (
 	PermVulnsToggle           Perm = "vulns.toggle"
 	PermVulnsSchedule         Perm = "vulns.schedule"
 	PermVulnsShare            Perm = "vulns.share"
+	PermVulnsPolicy           Perm = "vulns.policy"
+	PermVulnsIgnore           Perm = "vulns.ignore"
+	PermVulnsIgnoreAll        Perm = "vulns.ignore_all"
 	PermVulnsOverride         Perm = "vulns.override"
 )
 
@@ -163,6 +166,9 @@ var defaultRegistry = Registry{
 	{Name: PermVulnsToggle, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Turn vulnerability scanning on or off for the environment"},
 	{Name: PermVulnsSchedule, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Change the environment's scan schedule and scan limits"},
 	{Name: PermVulnsShare, Scope: ScopeGlobal, Description: "Choose whether an environment's scan results are shared with other environments"},
+	{Name: PermVulnsPolicy, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Change the environment's vulnerability notification and block thresholds"},
+	{Name: PermVulnsIgnore, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Ignore vulnerabilities in the environment and mute their alerts"},
+	{Name: PermVulnsIgnoreAll, Scope: ScopeGlobal, Description: "Ignore vulnerabilities in every environment"},
 	{Name: PermVulnsOverride, Scope: ScopeEnvironment, MinRole: RoleOperator, Extra: true, Dangerous: true, Description: "Deploy or update an image past a vulnerability block"},
 }
 

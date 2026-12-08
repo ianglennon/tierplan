@@ -105,6 +105,9 @@ func TestRegistryPinsEveryPermissionsScopeMinRoleAndExtra(t *testing.T) {
 		"vulns.toggle":           e(rbac.RoleAdmin),
 		"vulns.schedule":         e(rbac.RoleAdmin),
 		"vulns.share":            g(false),
+		"vulns.policy":           e(rbac.RoleAdmin),
+		"vulns.ignore":           e(rbac.RoleAdmin),
+		"vulns.ignore_all":       g(false),
 		"vulns.override":         x,
 	}
 	for name, w := range want {

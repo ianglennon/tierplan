@@ -40,7 +40,7 @@ roles page in the web interface.
 
 ## Extra permissions
 
-Four powerful actions are not part of the Operator role. They are granted on the access
+Five powerful actions are not part of the Operator role. They are granted on the access
 entry itself, so "Operator on production, with container shell" is a single row:
 
 | Extra | Lets the person |
@@ -49,8 +49,9 @@ entry itself, so "Operator on production, with container shell" is a single row:
 | Reveal secrets | Show the values of secrets and hidden environment variables |
 | Delete volumes | Delete volumes and the data in them |
 | Change janitor policy | Change what the janitor cleans up and when |
+| Override a vulnerability block | Deploy or update an image past a vulnerability block (used once blocking is turned on) |
 
-- An **Admin** always holds all four. An **Operator** holds only the ones ticked. A **Viewer**
+- An **Admin** always holds all five. An **Operator** holds only the ones ticked. A **Viewer**
   can never hold any: the server refuses a Viewer with extras.
 - Holding the permission is enough. TierPlan does not ask for the password again. Every use is
   audited, and destructive actions ask you to type the resource's name.
