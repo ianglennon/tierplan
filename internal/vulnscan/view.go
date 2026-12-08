@@ -8,8 +8,10 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
@@ -81,13 +83,28 @@ type ImageState struct {
 	Scope Scope
 	// Source is where the result came from; empty with no result.
 	Source SourceView
+	// Repositories are the repositories of the image's names, sorted and without repeats; never nil (D-10).
+	Repositories []string
+	// Containers are the live containers that use the image, on any node, sorted by name and then ID; never nil.
+	Containers []HolderContainer
+	// Verdict is how the environment's policy and active ignores judge the image's findings (D-19); nil with no
+	// scanned result.
+	Verdict *ImageVerdict
 }
 
-// Viewer builds the read model from the live holders, the queue and the stored results. A Viewer holds no
-// state of its own.
+// Viewer builds the read model from the live holders, the queue and the stored results. Apart from the cache of the
+// findings it has read, a Viewer holds no state of its own.
 type Viewer struct {
 	Service *Service
 	Store   *Store
+	// Policy gives the thresholds of an environment; nil reads the default thresholds.
+	Policy *PolicyCache
+	// Ignores gives the active ignores of an environment; nil reads none.
+	Ignores IgnoreReader
+	// Now is the clock of verdicts; nil reads time.Now.
+	Now func() time.Time
+
+	findings atomic.Pointer[findingsCache]
 }
 
 // imageGroup is the holders of one image of the environment: one content key, or one inspect ID and platform
@@ -103,18 +120,31 @@ type imageGroup struct {
 type built struct {
 	ImageState
 	resultID int64
+	ver      findingsVersion
 }
 
 // View lists every image envID holds now, one entry per content key (or per unresolved image ID and platform),
 // in the order of the first name, then the platform, then the key. An environment with no images gives an empty,
 // non-nil slice.
 func (v *Viewer) View(ctx context.Context, envID string) ([]ImageState, error) {
-	all, err := v.build(ctx, envID, nil)
+	all, _, err := v.build(ctx, envID, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := v.Rules(ctx, envID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]ImageState, 0, len(all))
 	for _, b := range all {
+		// An image with no scanned result carries no verdict (D-19).
+		if b.HasResult {
+			ev, _, err := v.evaluate(ctx, b.resultID, b.ver, b.Repositories, rules)
+			if err != nil {
+				return nil, err
+			}
+			b.Verdict = verdictOf(ev, rules)
+		}
 		out = append(out, b.ImageState)
 	}
 	return out, nil
@@ -123,27 +153,44 @@ func (v *Viewer) View(ctx context.Context, envID string) ([]ImageState, error) {
 // Detail answers the state of one key and its findings, ordered by severity (critical first), then
 // vulnerability ID, then package. ok is false when envID does not hold the key now, whoever else does.
 func (v *Viewer) Detail(ctx context.Context, envID string, k Key) (ImageState, []scanwire.Finding, bool, error) {
-	all, err := v.build(ctx, envID, &k)
+	all, _, err := v.build(ctx, envID, &k, false)
 	if err != nil || len(all) == 0 {
 		return ImageState{}, nil, false, err
 	}
 	b := all[0]
-	findings := []scanwire.Finding{}
+	var fs []scanwire.Finding
 	if b.resultID != 0 {
-		fs, err := v.Store.Findings(ctx, b.resultID)
-		if err != nil {
+		if fs, err = v.findingsOf(ctx, b.resultID, b.ver); err != nil {
 			return ImageState{}, nil, false, err
 		}
-		findings = fs
 	}
-	slices.SortStableFunc(findings, func(a, b scanwire.Finding) int {
-		return cmp.Or(
-			cmp.Compare(severityRank(a.Severity), severityRank(b.Severity)),
-			cmp.Compare(a.ID, b.ID),
-			cmp.Compare(a.Pkg, b.Pkg),
-		)
-	})
-	return b.ImageState, findings, true, nil
+	return b.ImageState, sortedFindings(fs), true, nil
+}
+
+// DetailVerdicts is Detail with one verdict per finding, in the same order as the findings, and the image's own verdict
+// (D-19).
+func (v *Viewer) DetailVerdicts(ctx context.Context, envID string, k Key) (ImageState, []scanwire.Finding, []vulns.Verdict, bool, error) {
+	all, _, err := v.build(ctx, envID, &k, false)
+	if err != nil || len(all) == 0 {
+		return ImageState{}, nil, nil, false, err
+	}
+	rules, err := v.Rules(ctx, envID)
+	if err != nil {
+		return ImageState{}, nil, nil, false, err
+	}
+	b := all[0]
+	var fs []scanwire.Finding
+	if b.resultID != 0 {
+		if fs, err = v.findingsOf(ctx, b.resultID, b.ver); err != nil {
+			return ImageState{}, nil, nil, false, err
+		}
+	}
+	sorted := sortedFindings(fs)
+	ev := vulns.Evaluate(sorted, vulns.Input{Thresholds: rules.Thresholds, Ignores: rules.set, Repositories: b.Repositories})
+	if b.HasResult {
+		b.Verdict = verdictOf(ev, rules)
+	}
+	return b.ImageState, sorted, ev.Verdicts, true, nil
 }
 
 // severityRank orders severities with the worst first; a severity the scanner invented comes last.
@@ -163,18 +210,26 @@ func severityRank(s string) int {
 	return 5
 }
 
-// build computes the entries of envID, only the one of key only when it is set.
-func (v *Viewer) build(ctx context.Context, envID string, only *Key) ([]built, error) {
-	holders, err := v.Service.Holders.Holders(ctx, envID)
+// build computes the entries of envID, only the one of key only when it is set. With wantComplete it also says
+// whether the holders are a complete view of the environment, false when the holder source cannot say.
+func (v *Viewer) build(ctx context.Context, envID string, only *Key, wantComplete bool) ([]built, bool, error) {
+	var holders []Holder
+	var err error
+	complete := false
+	if cl, ok := v.Service.Holders.(CompleteHolderLister); ok && wantComplete {
+		holders, complete, err = cl.HoldersComplete(ctx, envID)
+	} else {
+		holders, err = v.Service.Holders.Holders(ctx, envID)
+	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var order []*imageGroup
 	byID := map[string]*imageGroup{}
 	for _, h := range holders {
 		k, ok, err := v.Service.ResolveHolder(ctx, envID, h)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		id := "u:" + h.InspectID + "|" + h.Platform
 		if ok {
@@ -201,7 +256,7 @@ func (v *Viewer) build(ctx context.Context, envID string, only *Key) ([]built, e
 		}
 		b, err := v.entry(ctx, envID, g, live)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, b)
 	}
@@ -213,7 +268,7 @@ func (v *Viewer) build(ctx context.Context, envID string, only *Key) ([]built, e
 			cmp.Compare(firstOf(a.ImageIDs), firstOf(b.ImageIDs)),
 		)
 	})
-	return out, nil
+	return out, complete, nil
 }
 
 func firstOf(s []string) string {
@@ -248,6 +303,7 @@ func (v *Viewer) entry(ctx context.Context, envID string, g *imageGroup, live []
 		st.Used = st.Used || h.Used
 		st.Names = append(st.Names, h.Names...)
 		st.Stacks = append(st.Stacks, h.Stacks...)
+		st.Containers = append(st.Containers, h.Containers...)
 		if h.InspectID != "" {
 			st.ImageIDs = append(st.ImageIDs, h.InspectID)
 		}
@@ -263,6 +319,13 @@ func (v *Viewer) entry(ctx context.Context, envID string, g *imageGroup, live []
 	if st.Stacks == nil {
 		st.Stacks = []string{}
 	}
+	st.Repositories = repositoriesOf(st.Names)
+	if st.Containers == nil {
+		st.Containers = []HolderContainer{}
+	}
+	slices.SortStableFunc(st.Containers, func(a, b HolderContainer) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
 
 	var res Result
 	have := false
@@ -277,6 +340,7 @@ func (v *Viewer) entry(ctx context.Context, envID string, g *imageGroup, live []
 		st.Scope, st.DBSchema, st.DBBuiltAt = res.Scope, res.DBSchema, res.DBBuiltAt
 		if res.Status == StatusScanned {
 			st.HasResult, st.Counts = true, countsOf(res.Counts)
+			b.ver = versionOf(res)
 			st.ScannedAt = res.ScannedAt
 			st.Via = ImageViaFull
 			if res.Via == ViaRematch {

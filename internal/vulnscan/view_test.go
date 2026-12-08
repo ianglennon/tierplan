@@ -8,13 +8,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 // viewer is a Viewer over the rig's service, store and policy cache.
-func (r *rig) viewer() *Viewer { return &Viewer{Service: r.svc, Store: r.store} }
+func (r *rig) viewer() *Viewer {
+	return &Viewer{Service: r.svc, Store: r.store, Policy: r.cache, Ignores: IgnoreStore{Q: r.ps.Q, W: r.ps.W}, Now: r.clk.Now}
+}
 
 func TestViewScanned(t *testing.T) {
 	r := newRig(t, "env-a")
@@ -373,5 +376,51 @@ func TestViewDetail(t *testing.T) {
 		if s, fs, ok, err := v.Detail(ctx, "env-a", k); err != nil || ok || len(fs) != 0 || s.Key != nil {
 			t.Errorf("Detail of a key %s = %+v, %v, %v, %v; want not held and nothing else", name, s, fs, ok, err)
 		}
+	}
+}
+
+// scoredFinding is a finding whose NVD v3 score is score, with a fixed version when fixed is not empty.
+func scoredFinding(id, severity string, score float64, fixed string) scanwire.Finding {
+	return scanwire.Finding{
+		ID: id, Pkg: "openssl", PkgType: "os", Installed: "3.0.1", Fixed: fixed, Severity: severity,
+		CVSS: map[string]scanwire.CVSS{"nvd": {V3Score: score, V3Vector: "CVSS:3.1/AV:N"}},
+	}
+}
+
+// verdictFindings are one critical finding with a fix, one high without and one low without.
+func verdictFindings() []scanwire.Finding {
+	return []scanwire.Finding{
+		scoredFinding("CVE-2026-0001", "CRITICAL", 9.8, "3.0.2"),
+		scoredFinding("CVE-2026-0002", "HIGH", 7.5, ""),
+		scoredFinding("CVE-2026-0003", "LOW", 3.1, ""),
+	}
+}
+
+// holdScanned makes env hold the image k under names and stores a scanned result of it with the findings.
+func (r *rig) holdScanned(env string, k Key, names []string, fs ...scanwire.Finding) {
+	r.t.Helper()
+	r.addNamed(env, "agent-"+env+"-"+k.Digest[7:15], k, names...)
+	if err := r.store.Save(testsupport.Context(r.t), saveInput(k, ScopeShared, storeT0, fs...)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestViewVerdict(t *testing.T) {
+	r := newRig(t, "env-a")
+	k, other := storeKey(1), storeKey(2)
+	r.holdScanned("env-a", k, []string{"web:1"}, verdictFindings()...)
+	r.addNamed("env-a", "agent-other", other, "other:1")
+
+	v := r.viewer()
+	got := viewOf(t, v, "env-a", k)
+	want := &ImageVerdict{
+		Thresholds: vulns.Thresholds{NotifyMin: 70, BlockMin: 90},
+		Summary:    vulns.Summary{Critical: 1, High: 1, Low: 1, Notify: 2, Block: 1, Fixable: 1, NoFix: 2, WorstTenths: 98},
+	}
+	if got.Verdict == nil || *got.Verdict != *want {
+		t.Fatalf("verdict = %+v, want %+v", got.Verdict, want)
+	}
+	if s := viewOf(t, v, "env-a", other); s.Verdict != nil {
+		t.Errorf("an image not scanned has verdict %+v, want none", s.Verdict)
 	}
 }
