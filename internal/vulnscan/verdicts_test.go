@@ -126,7 +126,9 @@ func TestFindingsCacheBound(t *testing.T) {
 
 func TestFindingsCacheLargeResult(t *testing.T) {
 	r := newRig(t, "env-a")
-	ctx := testsupport.Context(t)
+	// A fresh bounded context per step: the 50,000-finding setup and the two
+	// Views can spend a single Deadline on a loaded machine before DetailVerdicts runs.
+	step := testsupport.Steps(t)
 	k := storeKey(1)
 	fs := make([]scanwire.Finding, scanwire.MaxFindings)
 	for i := range fs {
@@ -152,7 +154,7 @@ func TestFindingsCacheLargeResult(t *testing.T) {
 		t.Errorf("a 50,000-finding result was read %d times by two Views, want once", n)
 	}
 
-	_, got, verdicts, ok, err := v.DetailVerdicts(ctx, "env-a", k)
+	_, got, verdicts, ok, err := v.DetailVerdicts(step(), "env-a", k)
 	if err != nil || !ok || len(got) != scanwire.MaxFindings || len(verdicts) != scanwire.MaxFindings {
 		t.Fatalf("DetailVerdicts = %d findings, %d verdicts, %v, %v", len(got), len(verdicts), ok, err)
 	}
