@@ -542,10 +542,24 @@ const (
 // MaxEvidenceValue is the most bytes of one evidence detail the writer stores. Evidence is the
 // one kind of detail that is kept whole: the full secret-masked inspect document of a network
 // removed as orphaned, which D-12 requires in the log before the network is removed so that it
-// can be recreated. Every other detail value is cut at 512 bytes. The allowance is one (action,
-// key) pair, named in evidenceKeys, written once per delete attempt by an Env Admin, so the audit
-// viewer's 50-entry page stays bounded.
+// can be recreated. Every other detail value is cut at 512 bytes, except the ignore reason keys
+// (MaxIgnoreReasonDetail). The allowance is one (action, key) pair, named in evidenceKeys, written
+// once per delete attempt by an Env Admin, so the audit viewer's 50-entry page stays bounded.
 const MaxEvidenceValue = 64 << 10
+
+// MaxIgnoreReasonDetail is the most bytes of an ignore reason the writer keeps in a vuln.ignore_*
+// row (D-22): 500 runes times utf8.UTFMax, the most a reason within the ignore store's 500-rune
+// bound can take, so such a reason is stored whole. A longer value is cut on a rune boundary and
+// never refused, so the audit write of an ignore cannot fail on it. Only the (action, key) pairs
+// of ignoreReasonKeys get this limit; every other detail keeps 512 bytes.
+const MaxIgnoreReasonDetail = 2000
+
+// ignoreReasonKeys names the detail keys of each ignore action that hold the free-text reason.
+var ignoreReasonKeys = map[string]map[string]bool{
+	ActionVulnIgnoreCreated: {"reason": true},
+	ActionVulnIgnoreRemoved: {"reason": true},
+	ActionVulnIgnoreChanged: {"reason_from": true, "reason_to": true},
+}
 
 // evidenceKeys names the only (action, detail key) pairs whose value is evidence (D-12): stored
 // byte for byte up to MaxEvidenceValue, refused with ErrEvidenceTooLarge above it, and refused
@@ -680,7 +694,11 @@ func (w *Writer) prepare(e Entry) (record, error) {
 			details[clean(k, maxDetailKey)] = val
 			continue
 		}
-		details[clean(k, maxDetailKey)] = clean(val, maxDetailValue)
+		limit := maxDetailValue
+		if ignoreReasonKeys[e.Action][k] {
+			limit = MaxIgnoreReasonDetail
+		}
+		details[clean(k, maxDetailKey)] = clean(val, limit)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
