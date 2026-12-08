@@ -301,6 +301,51 @@ func TestIgnoreStoreUpdateKeepsScope(t *testing.T) {
 	}
 }
 
+func TestIgnoreStoreUpdateRefusesIdenticalActive(t *testing.T) {
+	t.Parallel()
+	s, clk := newIgnoreStore(t, "e1")
+	in := validIgnore()
+	in.EnvID, in.Pkg, in.Repository = "e1", "openssl", "nginx"
+	in.ExpiresAt = clk.Now().Add(time.Hour)
+	expired := s.mustCreate(t, in, clk.Now())
+
+	// A expires; an identical B is created, which is allowed.
+	clk.Advance(2 * time.Hour)
+	in.ExpiresAt = clk.Now().Add(24 * time.Hour)
+	active := s.mustCreate(t, in, clk.Now())
+
+	// An expired ignore cannot come back as a second identical active one, with a new expiry or with none.
+	for name, expiry := range map[string]time.Time{"a new expiry": clk.Now().Add(time.Hour), "no expiry": {}} {
+		_, _, changed, err := s.update(t, expired.ID, IgnoreChange{Reason: "not reachable", Category: "not_affected", ExpiresAt: expiry}, clk.Now())
+		if !errors.Is(err, ErrIgnoreExists) || changed {
+			t.Fatalf("%s: Update = changed %v, %v; want ErrIgnoreExists", name, changed, err)
+		}
+		if got, err := s.Get(context.Background(), s.Q, expired.ID); err != nil || !got.ExpiresAt.Equal(expired.ExpiresAt) {
+			t.Fatalf("%s: the refused ignore is %+v, %v; want it expiring as it did, %v", name, got.ExpiresAt, err, expired.ExpiresAt)
+		}
+	}
+
+	// Editing the reason of the expired one leaves it expired, which is no duplicate.
+	if _, _, changed, err := s.update(t, expired.ID, IgnoreChange{Reason: "new words", Category: "not_affected", ExpiresAt: expired.ExpiresAt}, clk.Now()); err != nil || !changed {
+		t.Fatalf("a reason change of the expired ignore = changed %v, %v; want it written", changed, err)
+	}
+	// Changing the active one is no new duplicate either.
+	if _, _, changed, err := s.update(t, active.ID, IgnoreChange{Reason: "other words", Category: "not_affected"}, clk.Now()); err != nil || !changed {
+		t.Fatalf("a change of the active ignore = changed %v, %v; want it written", changed, err)
+	}
+
+	// With the identical one gone, the expired ignore may come back.
+	if err := s.inTx(t, func(q *sqlc.Queries) error {
+		_, err := s.Delete(context.Background(), q, active.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, after, changed, err := s.update(t, expired.ID, IgnoreChange{Reason: "new words", Category: "not_affected", ExpiresAt: clk.Now().Add(time.Hour)}, clk.Now()); err != nil || !changed || !after.Active(clk.Now()) {
+		t.Fatalf("Update = %+v, changed %v, %v; want the ignore active again", after, changed, err)
+	}
+}
+
 func TestIgnoreStoreUpdateResetsExpiryAudit(t *testing.T) {
 	t.Parallel()
 	s, clk := newIgnoreStore(t, "e1")

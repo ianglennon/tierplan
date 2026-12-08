@@ -507,6 +507,33 @@ func TestVulnIgnoreConflict(t *testing.T) {
 	}
 }
 
+// A change that would bring an expired ignore back as a second identical active one is the same 409 a create gets.
+func TestVulnIgnoreChangeConflict(t *testing.T) {
+	t.Parallel()
+	f := newIgnoreFix(t)
+	path := f.envPath(f.envID)
+	old := f.create(t, "envadmin", path, map[string]any{"pkg": "openssl", "repository": "nginx", "expiresAt": "2027-06-01T00:00:00Z"})
+	if _, err := f.st.Write.Exec(`UPDATE vuln_ignores SET expires_at = 1 WHERE id = ?`, old.ID); err != nil { // it expired
+		t.Fatal(err)
+	}
+	f.create(t, "envadmin", path, map[string]any{"pkg": "openssl", "repository": "nginx"}) // the identical one, allowed now
+	f.alerts = nil
+
+	for name, expiresAt := range map[string]any{"no expiry": nil, "a new expiry": "2027-09-01T00:00:00Z"} {
+		code, typ := f.problem(t, "envadmin", http.MethodPatch, path+"/"+old.ID, ignoreChangeBody("not_affected", "not reachable", expiresAt))
+		if code != http.StatusConflict || typ != "ignore_exists" {
+			t.Errorf("%s: change of the expired ignore = %d %s, want 409 ignore_exists", name, code, typ)
+		}
+	}
+	var stored int64
+	if err := f.st.Read.QueryRow(`SELECT expires_at FROM vuln_ignores WHERE id = ?`, old.ID).Scan(&stored); err != nil || stored != 1 {
+		t.Errorf("stored expires_at = %d, %v; want the refused ignore left as it was", stored, err)
+	}
+	if n := len(f.scanAudits(t, "vuln.ignore_changed")); n != 0 || len(f.alerts) != 0 {
+		t.Errorf("a refused change wrote %d audit rows and %d alert calls, want none", n, len(f.alerts))
+	}
+}
+
 func TestVulnIgnoreListOrder(t *testing.T) {
 	t.Parallel()
 	f := newIgnoreFix(t)

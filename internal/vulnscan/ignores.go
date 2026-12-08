@@ -214,7 +214,8 @@ func (s IgnoreStore) Get(ctx context.Context, q *sqlc.Queries, id string) (Ignor
 }
 
 // Update replaces the reason, category and expiry of an ignore on the caller's transaction q and returns it
-// before and after. changed is false, and nothing is written, when the values are the ones it has. A new
+// before and after. changed is false, and nothing is written, when the values are the ones it has. A change that makes an
+// expired ignore active while an identical one is active is refused with ErrIgnoreExists, as Create refuses it. A new
 // expiry resets the audit mark of the old one, so the later expiry is audited again (D-13). The expiry
 // window is checked against now only when the expiry changes, so the reason of an expired ignore can still
 // be edited.
@@ -241,6 +242,21 @@ func (s IgnoreStore) Update(ctx context.Context, q *sqlc.Queries, id string, c I
 	expiryChanged := !expiry.Equal(before.ExpiresAt)
 	if reason == before.Reason && category == before.Category && !expiryChanged {
 		return before, before, false, nil
+	}
+	// A change that brings an expired ignore back to life must not leave it as a second identical active ignore (D-14):
+	// the same check Create makes, on the ignore's own scope. The ignore is expired in the store as yet, so what is found
+	// can only be another one.
+	if !before.Active(now) && (expiry.IsZero() || now.Before(expiry)) {
+		_, err := q.FindActiveVulnIgnore(ctx, sqlc.FindActiveVulnIgnoreParams{
+			VulnID: before.VulnID, Pkg: before.Pkg, Repository: before.Repository, EnvID: nullString(before.EnvID),
+			ExpiresAt: sql.NullInt64{Int64: now.UTC().UnixNano(), Valid: true},
+		})
+		if err == nil {
+			return IgnoreRecord{}, IgnoreRecord{}, false, ErrIgnoreExists
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return IgnoreRecord{}, IgnoreRecord{}, false, fmt.Errorf("check for an identical ignore: %w", err)
+		}
 	}
 	audited := row.ExpiryAuditedAt
 	if expiryChanged {
