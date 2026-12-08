@@ -272,7 +272,9 @@ func (r *Reconciler) take() map[string]bool {
 			pending = map[string]bool{}
 		}
 		for _, id := range r.Policy.EnabledEnvs() {
-			pending[id] = pending[id]
+			if _, ok := pending[id]; !ok {
+				pending[id] = false
+			}
 		}
 	}
 	return pending
