@@ -17,6 +17,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
@@ -32,8 +33,8 @@ func (f *fakeImages) View(_ context.Context, envID string) ([]vulnscan.ImageStat
 	return f.views[envID], nil
 }
 
-func (f *fakeImages) Detail(context.Context, string, vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, bool, error) {
-	return vulnscan.ImageState{}, nil, false, nil
+func (f *fakeImages) DetailVerdicts(context.Context, string, vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, []vulns.Verdict, bool, error) {
+	return vulnscan.ImageState{}, nil, nil, false, nil
 }
 
 // vulnImagesBody is the answer of the list route.
@@ -71,6 +72,9 @@ type scanImagesFix struct {
 	*vulnScanFix
 	envA, envB string
 	cookies    map[string][2]string
+	// policy and ignores are the reader's, set by realImages.
+	policy  *vulnscan.PolicyCache
+	ignores vulnscan.IgnoreStore
 }
 
 // newScanImagesFix attaches the read routes over images, which may be nil for the fixture's own real reader to be set
@@ -289,7 +293,8 @@ func (f *scanImagesFix) realImages(t *testing.T) (*vulnscan.Store, *listHolders)
 		t.Fatal(err)
 	}
 	svc := vulnscan.NewService(vulnscan.ServiceConfig{Store: store, Policy: cache, Holders: holders})
-	f.setImages(t, &vulnscan.Viewer{Service: svc, Store: store})
+	f.policy, f.ignores = cache, vulnscan.IgnoreStore{Q: f.st.Q, W: f.st.Write}
+	f.setImages(t, &vulnscan.Viewer{Service: svc, Store: store, Policy: cache, Ignores: f.ignores, Now: func() time.Time { return scanImagesAt }})
 	return store, holders
 }
 
@@ -451,5 +456,108 @@ func TestVulnImageBadKey(t *testing.T) {
 		if rec.Code != http.StatusUnprocessableEntity {
 			t.Errorf("key %q = %d %s, want 422", key, rec.Code, rec.Body)
 		}
+	}
+}
+
+// verdictFinding is one finding of the detail route with its verdict fields.
+type verdictFinding struct {
+	VulnID    string `json:"vulnId"`
+	Pkg       string `json:"pkg"`
+	Effective struct {
+		Score   float64 `json:"score"`
+		Version string  `json:"version"`
+		Source  string  `json:"source"`
+		Kind    string  `json:"kind"`
+	} `json:"effective"`
+	Band    string `json:"band"`
+	Fixable bool   `json:"fixable"`
+	Notify  bool   `json:"notify"`
+	Block   bool   `json:"block"`
+	Ignored bool   `json:"ignored"`
+	Ignore  *struct {
+		ID        string  `json:"id"`
+		Scope     string  `json:"scope"`
+		Category  string  `json:"category"`
+		Reason    string  `json:"reason"`
+		ExpiresAt *string `json:"expiresAt"`
+	} `json:"ignore"`
+}
+
+// verdictBody is the verdict of one image.
+type verdictBody struct {
+	NotifyMin  float64 `json:"notifyMin"`
+	BlockMin   float64 `json:"blockMin"`
+	Critical   int     `json:"critical"`
+	High       int     `json:"high"`
+	Medium     int     `json:"medium"`
+	Low        int     `json:"low"`
+	Unscored   int     `json:"unscored"`
+	Estimated  int     `json:"estimated"`
+	Ignored    int     `json:"ignored"`
+	Fixable    int     `json:"fixable"`
+	NoFix      int     `json:"noFix"`
+	Notify     int     `json:"notify"`
+	Block      int     `json:"block"`
+	WorstScore float64 `json:"worstScore"`
+}
+
+// verdictDetail is the detail route's answer with its verdicts.
+type verdictDetail struct {
+	Image struct {
+		Verdict      *verdictBody `json:"verdict"`
+		Repositories []string     `json:"repositories"`
+	} `json:"image"`
+	Findings []verdictFinding `json:"findings"`
+}
+
+// detail reads the detail route as who and decodes it.
+func (f *scanImagesFix) detail(t *testing.T, who, envID, key, query string) verdictDetail {
+	t.Helper()
+	c := f.cookies[who]
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + envID + "/vulns/images/" + key + query, cookie: c[0]})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail = %d %s", rec.Code, rec.Body)
+	}
+	var got verdictDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	return got
+}
+
+// nvdFinding is a finding with an NVD v3 score.
+func nvdFinding(id, pkg, fixed string, score float64) scanwire.Finding {
+	return scanwire.Finding{
+		ID: id, Pkg: pkg, PkgType: "os", Installed: "1.0", Fixed: fixed, Severity: "CRITICAL",
+		CVSS: map[string]scanwire.CVSS{"nvd": {V3Score: score, V3Vector: "CVSS:3.1/AV:N"}},
+	}
+}
+
+func TestVulnImageFindingEffective(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "1.2", 9.8),
+		scanwire.Finding{ID: "CVE-2024-0002", Pkg: "zlib", PkgType: "os", Installed: "1.0", Severity: "UNKNOWN"})
+
+	got := f.detail(t, "viewer", f.envA, k.Token(), "")
+	if len(got.Findings) != 2 {
+		t.Fatalf("findings = %+v, want two", got.Findings)
+	}
+	c, u := got.Findings[0], got.Findings[1]
+	if c.VulnID != "CVE-2024-0001" || c.Effective.Score != 9.8 || c.Effective.Version != "3.x" || c.Effective.Source != "nvd" || c.Effective.Kind != "scored" ||
+		c.Band != "critical" || !c.Fixable || !c.Notify || !c.Block || c.Ignored || c.Ignore != nil {
+		t.Errorf("scored finding = %+v, want 9.8 nvd 3.x critical, fixable, notify and block", c)
+	}
+	if u.VulnID != "CVE-2024-0002" || u.Effective.Score != 0 || u.Effective.Version != "" || u.Effective.Source != "" || u.Effective.Kind != "unscored" ||
+		u.Band != "" || u.Fixable || u.Notify || u.Block {
+		t.Errorf("unscored finding = %+v, want no score, band, notify or block", u)
+	}
+	v := got.Image.Verdict
+	if v == nil || v.NotifyMin != 7 || v.BlockMin != 9 || v.Critical != 1 || v.Unscored != 1 || v.WorstScore != 9.8 || v.Notify != 1 || v.Block != 1 {
+		t.Errorf("verdict = %+v, want notifyMin 7, blockMin 9, critical 1, unscored 1, worst 9.8", v)
 	}
 }

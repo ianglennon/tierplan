@@ -30064,9 +30064,64 @@
         ],
         "type": "object"
       },
+      "VulnEffectiveBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "description": "scored is a CVSS score of a source, estimated the floor of the scanner's severity word, unscored neither",
+            "enum": [
+              "scored",
+              "estimated",
+              "unscored"
+            ],
+            "type": "string"
+          },
+          "score": {
+            "description": "The score, one decimal. 0 for an unscored finding",
+            "format": "double",
+            "type": "number"
+          },
+          "source": {
+            "description": "The source of the score, for example nvd. Empty for an estimated or unscored finding",
+            "type": "string"
+          },
+          "version": {
+            "description": "The CVSS version of the score. Empty for an estimated or unscored finding",
+            "enum": [
+              "3.x",
+              "4.0",
+              "2.0",
+              ""
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "score",
+          "version",
+          "source",
+          "kind"
+        ],
+        "type": "object"
+      },
       "VulnFindingBody": {
         "additionalProperties": false,
         "properties": {
+          "band": {
+            "description": "The band of the effective score: critical 9.0 and above, high 7.0, medium 4.0, low 0.1. Empty when the finding is unscored",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              ""
+            ],
+            "type": "string"
+          },
+          "block": {
+            "description": "Whether the finding counts for the deploy gate: not ignored and at or above the environment's block threshold. Never true for an unscored finding",
+            "type": "boolean"
+          },
           "cvss": {
             "additionalProperties": {
               "$ref": "#/components/schemas/VulnCVSSBody"
@@ -30078,13 +30133,33 @@
             "description": "The advisory database the finding came from. Empty when the scanner gave none",
             "type": "string"
           },
+          "effective": {
+            "$ref": "#/components/schemas/VulnEffectiveBody",
+            "description": "The score the policy judges the finding by: the first source in the order nvd, ghsa, redhat, then any other by name, the highest CVSS version it gives (4.0, 3.x, 2.0), or the floor of the severity word when no source gave a score"
+          },
+          "fixable": {
+            "description": "Whether the finding has a fixed version",
+            "type": "boolean"
+          },
           "fixed": {
             "description": "The version that fixes it. Empty when none is known",
             "type": "string"
           },
+          "ignore": {
+            "$ref": "#/components/schemas/VulnFindingIgnoreBody",
+            "description": "The ignore that applies, when ignored is true"
+          },
+          "ignored": {
+            "description": "Whether an active ignore applies to the finding. Only true when showIgnored is set, as ignored findings are left out otherwise",
+            "type": "boolean"
+          },
           "installed": {
             "description": "The version found in the image",
             "type": "string"
+          },
+          "notify": {
+            "description": "Whether the finding counts for the bell and the badges: not ignored and at or above the environment's notify threshold. Never true for an unscored finding",
+            "type": "boolean"
           },
           "pkg": {
             "description": "The package the vulnerability is in",
@@ -30115,7 +30190,54 @@
           "fixed",
           "status",
           "severity",
-          "dataSource"
+          "dataSource",
+          "effective",
+          "band",
+          "fixable",
+          "notify",
+          "block",
+          "ignored"
+        ],
+        "type": "object"
+      },
+      "VulnFindingIgnoreBody": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "Why the vulnerability is ignored, as the person chose it",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "When the ignore stops applying. Null when it never expires",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The ignore's ID",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The reason the person gave",
+            "type": "string"
+          },
+          "scope": {
+            "description": "environment for an ignore of this environment only, all for one of every environment",
+            "enum": [
+              "environment",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "scope",
+          "category",
+          "reason",
+          "expiresAt"
         ],
         "type": "object"
       },
@@ -30389,6 +30511,16 @@
             "description": "Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise",
             "type": "string"
           },
+          "repositories": {
+            "description": "The repositories of the image's names, sorted, in the form an ignore of a repository takes",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "scannedAt": {
             "description": "When the result was produced. Absent with no result",
             "format": "date-time",
@@ -30426,6 +30558,10 @@
             "description": "Whether a container that is not dead uses the image",
             "type": "boolean"
           },
+          "verdict": {
+            "$ref": "#/components/schemas/VulnVerdictBody",
+            "description": "How the environment's thresholds and active ignores judge the image's findings: the thresholds, the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score. Ignored findings are in ignored only and unscored ones in unscored only. Absent when the image has no scanned result"
+          },
           "via": {
             "description": "full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result",
             "enum": [
@@ -30450,7 +30586,8 @@
           "counts",
           "hasResult",
           "dbSchema",
-          "via"
+          "via",
+          "repositories"
         ],
         "type": "object"
       },
@@ -31185,6 +31322,109 @@
           "scannerName",
           "scannerVersion",
           "scannerDigest"
+        ],
+        "type": "object"
+      },
+      "VulnVerdictBody": {
+        "additionalProperties": false,
+        "properties": {
+          "block": {
+            "description": "Findings that count and score at or above blockMin, fixed version or not",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "blockMin": {
+            "description": "The score at and above which a finding counts for the deploy gate",
+            "format": "double",
+            "type": "number"
+          },
+          "critical": {
+            "description": "Findings that count and score 9.0 or more",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estimated": {
+            "description": "Findings in a band whose score is the floor of the scanner's severity word, not a score from a source",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fixable": {
+            "description": "Findings that count and have a fixed version",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high": {
+            "description": "Findings that count and score from 7.0 to below 9.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ignored": {
+            "description": "Findings an active ignore applies to. They are in no other count",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "low": {
+            "description": "Findings that count and score from 0.1 to below 4.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medium": {
+            "description": "Findings that count and score from 4.0 to below 7.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "noFix": {
+            "description": "Findings that count and have no fixed version",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notify": {
+            "description": "Findings that count and score at or above notifyMin",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notifyMin": {
+            "description": "The score at and above which a finding counts for the bell and the badges",
+            "format": "double",
+            "type": "number"
+          },
+          "unscored": {
+            "description": "Findings that count and have no score and no usable severity. They are in no band and never in notify or block",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "worstScore": {
+            "description": "The highest score among the findings that count, 0 when none does",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "notifyMin",
+          "blockMin",
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "unscored",
+          "estimated",
+          "ignored",
+          "fixable",
+          "noFix",
+          "notify",
+          "block",
+          "worstScore"
         ],
         "type": "object"
       },

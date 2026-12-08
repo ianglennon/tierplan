@@ -19109,17 +19109,53 @@ export interface components {
             /** @description The repositories the mirror reads, in the order it tries them: the upstream setting when set, else the built-in list */
             upstreams: string[] | null;
         };
+        VulnEffectiveBody: {
+            /**
+             * @description scored is a CVSS score of a source, estimated the floor of the scanner's severity word, unscored neither
+             * @enum {string}
+             */
+            kind: "scored" | "estimated" | "unscored";
+            /**
+             * Format: double
+             * @description The score, one decimal. 0 for an unscored finding
+             */
+            score: number;
+            /** @description The source of the score, for example nvd. Empty for an estimated or unscored finding */
+            source: string;
+            /**
+             * @description The CVSS version of the score. Empty for an estimated or unscored finding
+             * @enum {string}
+             */
+            version: "3.x" | "4.0" | "2.0" | "";
+        };
         VulnFindingBody: {
+            /**
+             * @description The band of the effective score: critical 9.0 and above, high 7.0, medium 4.0, low 0.1. Empty when the finding is unscored
+             * @enum {string}
+             */
+            band: "critical" | "high" | "medium" | "low" | "";
+            /** @description Whether the finding counts for the deploy gate: not ignored and at or above the environment's block threshold. Never true for an unscored finding */
+            block: boolean;
             /** @description The scores by source (nvd, redhat, ghsa, and so on). Absent for a finding with no scores, which is not a zero score */
             cvss?: {
                 [key: string]: components["schemas"]["VulnCVSSBody"];
             };
             /** @description The advisory database the finding came from. Empty when the scanner gave none */
             dataSource: string;
+            /** @description The score the policy judges the finding by: the first source in the order nvd, ghsa, redhat, then any other by name, the highest CVSS version it gives (4.0, 3.x, 2.0), or the floor of the severity word when no source gave a score */
+            effective: components["schemas"]["VulnEffectiveBody"];
+            /** @description Whether the finding has a fixed version */
+            fixable: boolean;
             /** @description The version that fixes it. Empty when none is known */
             fixed: string;
+            /** @description The ignore that applies, when ignored is true */
+            ignore?: components["schemas"]["VulnFindingIgnoreBody"];
+            /** @description Whether an active ignore applies to the finding. Only true when showIgnored is set, as ignored findings are left out otherwise */
+            ignored: boolean;
             /** @description The version found in the image */
             installed: string;
+            /** @description Whether the finding counts for the bell and the badges: not ignored and at or above the environment's notify threshold. Never true for an unscored finding */
+            notify: boolean;
             /** @description The package the vulnerability is in */
             pkg: string;
             /** @description What kind of package it is, for example os */
@@ -19130,6 +19166,24 @@ export interface components {
             status: string;
             /** @description The advisory ID, for example CVE-2024-12345 */
             vulnId: string;
+        };
+        VulnFindingIgnoreBody: {
+            /** @description Why the vulnerability is ignored, as the person chose it */
+            category: string;
+            /**
+             * Format: date-time
+             * @description When the ignore stops applying. Null when it never expires
+             */
+            expiresAt: string | null;
+            /** @description The ignore's ID */
+            id: string;
+            /** @description The reason the person gave */
+            reason: string;
+            /**
+             * @description environment for an ignore of this environment only, all for one of every environment
+             * @enum {string}
+             */
+            scope: "environment" | "all";
         };
         VulnIgnoreBody: {
             /**
@@ -19251,6 +19305,8 @@ export interface components {
             platform: string;
             /** @description Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise */
             reason: string;
+            /** @description The repositories of the image's names, sorted, in the form an ignore of a repository takes */
+            repositories: string[] | null;
             /**
              * Format: date-time
              * @description When the result was produced. Absent with no result
@@ -19267,6 +19323,8 @@ export interface components {
             state: "not_scanned" | "queued" | "scanning" | "scanned" | "failed" | "unscannable" | "stale_db" | "source_revoked";
             /** @description Whether a container that is not dead uses the image */
             used: boolean;
+            /** @description How the environment's thresholds and active ignores judge the image's findings: the thresholds, the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score. Ignored findings are in ignored only and unscored ones in unscored only. Absent when the image has no scanned result */
+            verdict?: components["schemas"]["VulnVerdictBody"];
             /**
              * @description full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result
              * @enum {string}
@@ -19606,6 +19664,78 @@ export interface components {
             scannerName: string;
             /** @description The scanner's version */
             scannerVersion: string;
+        };
+        VulnVerdictBody: {
+            /**
+             * Format: int64
+             * @description Findings that count and score at or above blockMin, fixed version or not
+             */
+            block: number;
+            /**
+             * Format: double
+             * @description The score at and above which a finding counts for the deploy gate
+             */
+            blockMin: number;
+            /**
+             * Format: int64
+             * @description Findings that count and score 9.0 or more
+             */
+            critical: number;
+            /**
+             * Format: int64
+             * @description Findings in a band whose score is the floor of the scanner's severity word, not a score from a source
+             */
+            estimated: number;
+            /**
+             * Format: int64
+             * @description Findings that count and have a fixed version
+             */
+            fixable: number;
+            /**
+             * Format: int64
+             * @description Findings that count and score from 7.0 to below 9.0
+             */
+            high: number;
+            /**
+             * Format: int64
+             * @description Findings an active ignore applies to. They are in no other count
+             */
+            ignored: number;
+            /**
+             * Format: int64
+             * @description Findings that count and score from 0.1 to below 4.0
+             */
+            low: number;
+            /**
+             * Format: int64
+             * @description Findings that count and score from 4.0 to below 7.0
+             */
+            medium: number;
+            /**
+             * Format: int64
+             * @description Findings that count and have no fixed version
+             */
+            noFix: number;
+            /**
+             * Format: int64
+             * @description Findings that count and score at or above notifyMin
+             */
+            notify: number;
+            /**
+             * Format: double
+             * @description The score at and above which a finding counts for the bell and the badges
+             */
+            notifyMin: number;
+            /**
+             * Format: int64
+             * @description Findings that count and have no score and no usable severity. They are in no band and never in notify or block
+             */
+            unscored: number;
+            /**
+             * Format: double
+             * @description The highest score among the findings that count, 0 when none does
+             */
+            worstScore: number;
         };
         WarningBody: {
             /**
