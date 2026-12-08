@@ -167,6 +167,8 @@ func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal,
 	if err != nil {
 		return VulnScanDefaultsBody{}, vulnScanFailure(d, "read the defaults", err)
 	}
+	// The body carries no thresholds yet (plan 33-11), so a save keeps the stored ones.
+	want.Thresholds = old.Thresholds
 	changed, err := d.Policy.SetDefaults(ctx, q, want, in.Body.Version, p.ID, d.now())
 	switch {
 	case errors.Is(err, vulnscan.ErrVersionChanged):
@@ -488,6 +490,8 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 	if len(refused) > 0 {
 		return VulnScanEnvPolicyBody{}, vulnScanEnvForbidden(refused)
 	}
+	// The request carries no thresholds yet (plan 33-11), so a save keeps the stored overrides.
+	want.NotifyMin, want.BlockMin = old.NotifyMin, old.BlockMin
 	changed, err := d.Policy.SetEnv(ctx, q, envID, want, in.Body.Version, p.ID, d.now())
 	switch {
 	case errors.Is(err, vulnscan.ErrVersionChanged):

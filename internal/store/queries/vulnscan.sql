@@ -12,7 +12,7 @@ FROM vuln_scan_defaults WHERE id = 1;
 -- not. The row is seeded by the migration, so there is always one.
 UPDATE vuln_scan_defaults
 SET enabled = ?, schedule = ?, schedule_preset = ?, memory_bytes = ?, nano_cpus = ?, max_image_bytes = ?,
-    budget_seconds = ?, env_cap = ?, global_cap = ?, rematch_concurrency = ?,
+    budget_seconds = ?, env_cap = ?, global_cap = ?, rematch_concurrency = ?, notify_min = ?, block_min = ?,
     version = version + 1, updated_by = ?, updated_at = ?
 WHERE id = 1 AND version = ?;
 
@@ -31,8 +31,8 @@ FROM vuln_scan_env_policy ORDER BY env_id;
 -- Saves an environment's first overrides (NULL for every field it follows) at version 1. An existing row
 -- means the caller read a stale version 0, so nothing is written and zero rows is answered.
 INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
-    nano_cpus, max_image_bytes, budget_seconds, version, updated_by, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    nano_cpus, max_image_bytes, budget_seconds, notify_min, block_min, version, updated_by, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 ON CONFLICT (env_id) DO NOTHING;
 
 -- name: UpdateVulnScanEnvPolicy :execrows
@@ -40,7 +40,7 @@ ON CONFLICT (env_id) DO NOTHING;
 -- means the save was made from a stale read.
 UPDATE vuln_scan_env_policy
 SET enabled = ?, schedule = ?, schedule_preset = ?, share_results = ?, memory_bytes = ?, nano_cpus = ?,
-    max_image_bytes = ?, budget_seconds = ?, version = version + 1, updated_by = ?, updated_at = ?
+    max_image_bytes = ?, budget_seconds = ?, notify_min = ?, block_min = ?, version = version + 1, updated_by = ?, updated_at = ?
 WHERE env_id = ? AND version = ?;
 
 -- name: GetVulnResult :one
