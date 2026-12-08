@@ -5,6 +5,7 @@ package vulnscan
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -506,8 +507,18 @@ func TestBaselineNotClosedWithoutPassEnd(t *testing.T) {
 	if row := f.onlyRow("e1"); !row.Baseline {
 		t.Fatalf("row = %+v, want a baseline row", row)
 	}
-	if len(f.firstPass) != 0 {
-		t.Fatalf("FirstPass was asked for %v, want nothing for a marker the reconciler created", f.firstPass)
+	// The pass end may have been lost with a restart, so a baseline that stays open asks for a pass, once per process.
+	if !slices.Equal(f.firstPass, []string{"e1"}) {
+		t.Fatalf("FirstPass was asked for %v, want e1 exactly once across two reconciles", f.firstPass)
+	}
+
+	// The pass it asked for ended: the baseline closes and nothing more is asked.
+	f.reconcile("e1", true)
+	if m := f.marker("e1"); m.BaselinedAt.IsZero() {
+		t.Fatalf("marker = %+v, want the baseline closed by the pass that ended", m)
+	}
+	if !slices.Equal(f.firstPass, []string{"e1"}) {
+		t.Fatalf("FirstPass was asked for %v after the baseline closed, want still e1 once", f.firstPass)
 	}
 }
 
@@ -715,6 +726,40 @@ func TestReconcilerPassDoneClosesBaseline(t *testing.T) {
 	awaitReport(t, reports, "e1")
 	if m, want := f.marker("e1"), (envs.VulnBaselineCounts{Critical: 1, Images: 1}); m.BaselinedAt.IsZero() || m.Baseline != want {
 		t.Fatalf("marker = %+v, want the baseline closed with %+v", m, want)
+	}
+}
+
+// A reconcile that carried the pass end and then failed must not lose it: the environment is queued again with the flag,
+// and the next round closes the baseline.
+func TestReconcilerFailedReconcileKeepsPassEnd(t *testing.T) {
+	f := newReconFix(t, "e1")
+	f.hold("e1", storeKey(1), "nginx:1.27", findCrit98)
+	reports := f.runLoop("e1")
+	if m := f.marker("e1"); !m.BaselinedAt.IsZero() {
+		t.Fatalf("marker = %+v after the opening reconcile, want it baselining", m)
+	}
+
+	boom := errors.New("snapshot failed")
+	f.holders.mu.Lock()
+	f.holders.errs["e1"] = boom
+	f.holders.mu.Unlock()
+	f.rec.PassDone("e1", true)
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	if got := testsupport.Await(t, "the failing reconcile of e1", reports); got.env != "e1" || !errors.Is(got.err, boom) {
+		t.Fatalf("report = %+v, want e1 failed with %v", got, boom)
+	}
+	if m := f.marker("e1"); !m.BaselinedAt.IsZero() {
+		t.Fatalf("marker = %+v after a failed reconcile, want it still baselining", m)
+	}
+
+	// Nothing kicks the environment again: the retry is the loop's own.
+	f.holders.mu.Lock()
+	delete(f.holders.errs, "e1")
+	f.holders.mu.Unlock()
+	f.clk.Tick(t, DefaultAlertCoalesce)
+	awaitReport(t, reports, "e1")
+	if m, want := f.marker("e1"), (envs.VulnBaselineCounts{Critical: 1, Images: 1}); m.BaselinedAt.IsZero() || m.Baseline != want {
+		t.Fatalf("marker = %+v, want the baseline closed on the retry with %+v", m, want)
 	}
 }
 

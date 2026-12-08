@@ -33,8 +33,8 @@ type Reconciler struct {
 	Coalesce time.Duration
 	// Log receives a reconcile that failed. Nil means slog.Default().
 	Log *slog.Logger
-	// FirstPass, when set, asks for a pass of an environment. An upgrade marker whose baseline cannot close because the holder
-	// set is incomplete asks for one, once per process.
+	// FirstPass, when set, asks for a pass of an environment. An environment whose baseline is open with no pass end in hand
+	// (a restart lost it, or an upgrade marker's holder set is incomplete) asks for one, once per process.
 	FirstPass func(envID string)
 	// Reconciled, when set, is told the outcome of each reconcile the loop ran. A test waits on it instead of on a length of
 	// time.
@@ -158,7 +158,12 @@ func (r *Reconciler) ReconcileEnv(ctx context.Context, envID string, passComplet
 		_, err := r.Store.CloseBaseline(ctx, envID, now, baselineOf(counting, imagesCounting))
 		return err
 	}
-	if marker.Upgrade && !held.Complete && r.FirstPass != nil && r.askedFirstPass(envID) {
+	// A baseline that is still open here has no pass-ended signal in hand. The signal lives in memory, so a restart in the
+	// middle of the first pass loses it for good; ask for one pass of the environment, once per process, so that a pass
+	// that ends complete follows. A marker the reconciler created with the first pass still running, and an upgrade marker
+	// whose holder set is incomplete, both come here. Periodic only schedules the pass within its jitter, so asking again
+	// for one that is already coming does no harm.
+	if (!marker.Upgrade || !held.Complete) && r.FirstPass != nil && r.askedFirstPass(envID) {
 		r.FirstPass(envID)
 	}
 	return nil
@@ -318,6 +323,9 @@ func (r *Reconciler) Run(ctx context.Context) {
 			err := r.ReconcileEnv(ctx, id, pending[id])
 			if err != nil && ctx.Err() == nil {
 				r.log().Error("the findings ledger could not be reconciled", "env", id, "error", err)
+				// A failed reconcile must never drop "the first pass ended": that flag lives only in the pending map, which
+				// take emptied. Queue the environment again, keeping the flag, and wake the loop for the next round.
+				r.record(id, false, pending[id])
 			}
 			if r.Reconciled != nil {
 				r.Reconciled(id, err)
