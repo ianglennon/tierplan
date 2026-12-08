@@ -264,6 +264,15 @@ export const KNOWN_ACTIONS: readonly string[] = [
   "vuln.scan_started",
   "vuln.report_refused",
   "vuln.result_source_revoked",
+  // The findings policy (Phase 33). Environment events through the "vuln." prefix; an all-environment ignore row has
+  // no environment. The two names reserved for Phase 35 are not listed yet.
+  "vuln.thresholds_changed",
+  "vuln.ignore_created",
+  "vuln.ignore_changed",
+  "vuln.ignore_removed",
+  "vuln.ignore_expired",
+  "vuln.alerts_muted",
+  "vuln.alerts_unmuted",
 ];
 
 // The actions that can carry an environment, which is all an env Admin's scoped

@@ -555,6 +555,40 @@ describe("the scan service actions (Phase 32, D-23)", () => {
   });
 });
 
+describe("the findings policy actions (Phase 33, D-18)", () => {
+  const POLICY = [
+    "vuln.thresholds_changed",
+    "vuln.ignore_created",
+    "vuln.ignore_changed",
+    "vuln.ignore_removed",
+    "vuln.ignore_expired",
+    "vuln.alerts_muted",
+    "vuln.alerts_unmuted",
+  ];
+
+  it("lists every one in the Action filter", () => {
+    for (const key of POLICY) expect(KNOWN_ACTIONS, key).toContain(key);
+  });
+
+  it("is an environment event", () => {
+    for (const key of POLICY) expect(ENV_SCOPED_ACTIONS, key).toContain(key);
+  });
+
+  it("names every one with its own audit.json label, not the raw key", () => {
+    const labels = audit.audit.actions as Record<string, Record<string, string>>;
+    for (const key of POLICY) {
+      const [area, name] = key.split(".") as [string, string];
+      expect(labels[area]?.[name], key).toBeTruthy();
+      expect(actionLabel(key, echo)).toBe(`t:audit.actions.${key}`);
+    }
+  });
+
+  it("does not list the names reserved for Phase 35", () => {
+    expect(KNOWN_ACTIONS).not.toContain("vuln.override_used");
+    expect(KNOWN_ACTIONS).not.toContain("vuln.block_recorded");
+  });
+});
+
 // The labels of UI-SPEC "Audit log changes", plus the two actions the backend added
 // after it (automation.resumed, backup.schedule_updated). Written out here, not
 // read back from audit.json, so a label that drifts fails.
