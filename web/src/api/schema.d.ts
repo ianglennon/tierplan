@@ -4505,12 +4505,12 @@ export interface paths {
         };
         /**
          * Read an environment's scan policy
-         * @description The overrides this environment sets itself (enabled, schedule with its preset, shareResults and the four limits; null follows the instance default), the policy that applies (effective) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.
+         * @description The overrides this environment sets itself (enabled, schedule with its preset, shareResults, the four limits and the notifyMin and blockMin thresholds; null follows the instance default), the policy that applies (effective, with notifyMinOrigin and blockMinOrigin saying whether each threshold is the instance default, global, or this environment's own) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.
          */
         get: operations["getVulnScanEnvPolicy"];
         /**
          * Change an environment's scan policy
-         * @description Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field.
+         * @description Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), notifyMin and blockMin need vulns.policy on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. A refusal names the fields in the order of this list, the scan fields first and then notifyMin and blockMin. A threshold is a CVSS score from 0.1 to 10.0 with one decimal (422 policy_out_of_range); null or left out follows the instance default again. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed; a save that changes both writes both.
          */
         put: operations["setVulnScanEnvPolicy"];
         post?: never;
@@ -19171,6 +19171,16 @@ export interface components {
         };
         VulnScanEffective: {
             /**
+             * Format: double
+             * @description The CVSS score from which a finding blocks a deploy in this environment, from the environment's own value or the instance default
+             */
+            blockMin: number;
+            /**
+             * @description Where blockMin comes from: the instance default (global) or this environment's own value (environment)
+             * @enum {string}
+             */
+            blockMinOrigin: "global" | "environment";
+            /**
              * Format: int64
              * @description How many seconds one scan may take, 0 to 86400; 0 means no lowering
              */
@@ -19192,6 +19202,16 @@ export interface components {
              * @description The most CPU a scan may use, in billionths of a CPU; 0 means no lowering
              */
             nanoCpus: number;
+            /**
+             * Format: double
+             * @description The CVSS score from which a finding raises the bell in this environment, from the environment's own value or the instance default
+             */
+            notifyMin: number;
+            /**
+             * @description Where notifyMin comes from: the instance default (global) or this environment's own value (environment)
+             * @enum {string}
+             */
+            notifyMinOrigin: "global" | "environment";
             /** @description The five-field cron expression, read in the server's time zone */
             schedule: string;
             /**
@@ -19203,6 +19223,11 @@ export interface components {
             shareResults: boolean;
         };
         VulnScanEnvPolicyBody: {
+            /**
+             * Format: double
+             * @description The environment's own block threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default
+             */
+            blockMin: number | null;
             /**
              * Format: int64
              * @description The environment's own time budget of a scan in seconds. Null follows the instance default
@@ -19229,6 +19254,11 @@ export interface components {
              * @description The environment's own CPU limit in billionths of a CPU. Null follows the instance default
              */
             nanoCpus: number | null;
+            /**
+             * Format: double
+             * @description The environment's own notify threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default
+             */
+            notifyMin: number | null;
             /** @description The environment's own cron expression. Null follows the instance default */
             schedule: string | null;
             /**
@@ -19245,6 +19275,11 @@ export interface components {
             version: number;
         };
         VulnScanEnvPolicyRequest: {
+            /**
+             * Format: double
+             * @description The CVSS score from which a finding blocks a deploy in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default
+             */
+            blockMin?: number | null;
             /**
              * Format: int64
              * @description How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default
@@ -19267,6 +19302,11 @@ export interface components {
              * @description The most CPU a scan may use, in billionths of a CPU. Needs vulns.schedule on the environment. Null follows the instance default
              */
             nanoCpus?: number | null;
+            /**
+             * Format: double
+             * @description The CVSS score from which a finding raises the bell in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default
+             */
+            notifyMin?: number | null;
             /** @description A five-field cron expression that fires no more often than every hour. Needs vulns.schedule on the environment. Null follows the instance default */
             schedule?: string | null;
             /**

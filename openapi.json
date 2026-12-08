@@ -30420,6 +30420,19 @@
       "VulnScanEffective": {
         "additionalProperties": false,
         "properties": {
+          "blockMin": {
+            "description": "The CVSS score from which a finding blocks a deploy in this environment, from the environment's own value or the instance default",
+            "format": "double",
+            "type": "number"
+          },
+          "blockMinOrigin": {
+            "description": "Where blockMin comes from: the instance default (global) or this environment's own value (environment)",
+            "enum": [
+              "global",
+              "environment"
+            ],
+            "type": "string"
+          },
           "budgetSeconds": {
             "description": "How many seconds one scan may take, 0 to 86400; 0 means no lowering",
             "format": "int64",
@@ -30449,6 +30462,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "notifyMin": {
+            "description": "The CVSS score from which a finding raises the bell in this environment, from the environment's own value or the instance default",
+            "format": "double",
+            "type": "number"
+          },
+          "notifyMinOrigin": {
+            "description": "Where notifyMin comes from: the instance default (global) or this environment's own value (environment)",
+            "enum": [
+              "global",
+              "environment"
+            ],
+            "type": "string"
+          },
           "schedule": {
             "description": "The five-field cron expression, read in the server's time zone",
             "type": "string"
@@ -30477,13 +30503,25 @@
           "memoryBytes",
           "nanoCpus",
           "maxImageBytes",
-          "budgetSeconds"
+          "budgetSeconds",
+          "notifyMin",
+          "blockMin",
+          "notifyMinOrigin",
+          "blockMinOrigin"
         ],
         "type": "object"
       },
       "VulnScanEnvPolicyBody": {
         "additionalProperties": false,
         "properties": {
+          "blockMin": {
+            "description": "The environment's own block threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "budgetSeconds": {
             "description": "The environment's own time budget of a scan in seconds. Null follows the instance default",
             "format": "int64",
@@ -30528,6 +30566,14 @@
             "format": "int64",
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "notifyMin": {
+            "description": "The environment's own notify threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default",
+            "format": "double",
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -30576,6 +30622,8 @@
           "nanoCpus",
           "maxImageBytes",
           "budgetSeconds",
+          "notifyMin",
+          "blockMin",
           "version",
           "effective"
         ],
@@ -30584,6 +30632,16 @@
       "VulnScanEnvPolicyRequest": {
         "additionalProperties": false,
         "properties": {
+          "blockMin": {
+            "description": "The CVSS score from which a finding blocks a deploy in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default",
+            "format": "double",
+            "maximum": 10,
+            "minimum": 0.1,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "budgetSeconds": {
             "description": "How many seconds one scan may take, 0 to 86400 (24 hours). Needs vulns.schedule on the environment. Null follows the instance default",
             "format": "int64",
@@ -30625,6 +30683,16 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "notifyMin": {
+            "description": "The CVSS score from which a finding raises the bell in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default",
+            "format": "double",
+            "maximum": 10,
+            "minimum": 0.1,
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -47696,7 +47764,7 @@
     },
     "/api/env/{envId}/vulns/scan/policy": {
       "get": {
-        "description": "The overrides this environment sets itself (enabled, schedule with its preset, shareResults and the four limits; null follows the instance default), the policy that applies (effective) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
+        "description": "The overrides this environment sets itself (enabled, schedule with its preset, shareResults, the four limits and the notifyMin and blockMin thresholds; null follows the instance default), the policy that applies (effective, with notifyMinOrigin and blockMinOrigin saying whether each threshold is the instance default, global, or this environment's own) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.",
         "operationId": "getVulnScanEnvPolicy",
         "parameters": [
           {
@@ -47745,7 +47813,7 @@
         ]
       },
       "put": {
-        "description": "Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field.",
+        "description": "Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), notifyMin and blockMin need vulns.policy on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. A refusal names the fields in the order of this list, the scan fields first and then notifyMin and blockMin. A threshold is a CVSS score from 0.1 to 10.0 with one decimal (422 policy_out_of_range); null or left out follows the instance default again. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed; a save that changes both writes both.",
         "operationId": "setVulnScanEnvPolicy",
         "parameters": [
           {

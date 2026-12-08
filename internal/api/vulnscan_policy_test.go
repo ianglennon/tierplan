@@ -316,25 +316,31 @@ func (v *vulnScanFix) getDefaults(t *testing.T, cookie string) scanDefaultsResp 
 // scanEnvResp is the answer of GET and PUT /api/env/{envId}/vulns/scan/policy. The overrides are pointers so that a
 // null is told from a value, and raw keeps the JSON to check that a null is present and not left out.
 type scanEnvResp struct {
-	EnvID          string  `json:"envId"`
-	Enabled        *bool   `json:"enabled"`
-	Schedule       *string `json:"schedule"`
-	SchedulePreset *string `json:"schedulePreset"`
-	ShareResults   *bool   `json:"shareResults"`
-	MemoryBytes    *int64  `json:"memoryBytes"`
-	NanoCPUs       *int64  `json:"nanoCpus"`
-	MaxImageBytes  *int64  `json:"maxImageBytes"`
-	BudgetSeconds  *int64  `json:"budgetSeconds"`
-	Version        int64   `json:"version"`
+	EnvID          string   `json:"envId"`
+	Enabled        *bool    `json:"enabled"`
+	Schedule       *string  `json:"schedule"`
+	SchedulePreset *string  `json:"schedulePreset"`
+	ShareResults   *bool    `json:"shareResults"`
+	MemoryBytes    *int64   `json:"memoryBytes"`
+	NanoCPUs       *int64   `json:"nanoCpus"`
+	MaxImageBytes  *int64   `json:"maxImageBytes"`
+	BudgetSeconds  *int64   `json:"budgetSeconds"`
+	NotifyMin      *float64 `json:"notifyMin"`
+	BlockMin       *float64 `json:"blockMin"`
+	Version        int64    `json:"version"`
 	Effective      struct {
-		Enabled        bool   `json:"enabled"`
-		Schedule       string `json:"schedule"`
-		SchedulePreset string `json:"schedulePreset"`
-		ShareResults   bool   `json:"shareResults"`
-		MemoryBytes    int64  `json:"memoryBytes"`
-		NanoCPUs       int64  `json:"nanoCpus"`
-		MaxImageBytes  int64  `json:"maxImageBytes"`
-		BudgetSeconds  int64  `json:"budgetSeconds"`
+		Enabled         bool    `json:"enabled"`
+		Schedule        string  `json:"schedule"`
+		SchedulePreset  string  `json:"schedulePreset"`
+		ShareResults    bool    `json:"shareResults"`
+		MemoryBytes     int64   `json:"memoryBytes"`
+		NanoCPUs        int64   `json:"nanoCpus"`
+		MaxImageBytes   int64   `json:"maxImageBytes"`
+		BudgetSeconds   int64   `json:"budgetSeconds"`
+		NotifyMin       float64 `json:"notifyMin"`
+		BlockMin        float64 `json:"blockMin"`
+		NotifyMinOrigin string  `json:"notifyMinOrigin"`
+		BlockMinOrigin  string  `json:"blockMinOrigin"`
 	} `json:"effective"`
 	raw map[string]json.RawMessage
 }
@@ -864,6 +870,231 @@ func TestVulnScanDefaultsThresholdsAudit(t *testing.T) {
 		}
 		if n := len(v.scanAudits(t, "vuln.thresholds_changed")); n != 0 {
 			t.Errorf("thresholds rows = %d, want none", n)
+		}
+	})
+}
+
+// putForbidden saves body as who, expects 403 and answers the detail, which names the fields that were refused.
+func (f *scanEnvFix) putForbidden(t *testing.T, who, body string) string {
+	t.Helper()
+	c := f.cookies[who]
+	rec := f.call(t, authReq{method: http.MethodPut, path: f.path(), cookie: c[0], csrf: c[1], body: body})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("put %s = %d %s, want 403", body, rec.Code, rec.Body)
+	}
+	var p struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	return p.Detail
+}
+
+func TestVulnScanEnvPolicyThresholds(t *testing.T) {
+	t.Parallel()
+	t.Run("an environment with no row shows null overrides and the defaults as global", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		code, got := f.get(t, "viewer")
+		if code != http.StatusOK {
+			t.Fatalf("get = %d", code)
+		}
+		for _, key := range []string{"notifyMin", "blockMin"} {
+			if string(got.raw[key]) != "null" {
+				t.Errorf("%s = %s, want null present in the answer", key, got.raw[key])
+			}
+		}
+		e := got.Effective
+		if e.NotifyMin != 7 || e.BlockMin != 9 || e.NotifyMinOrigin != "global" || e.BlockMinOrigin != "global" {
+			t.Errorf("effective = %+v, want 7 and 9, both global", e)
+		}
+	})
+
+	t.Run("an environment admin sets notifyMin and it shows with its origin", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		code, got := f.put(t, "envadmin", `{"version":0,"notifyMin":4}`)
+		if code != http.StatusOK || got.NotifyMin == nil || *got.NotifyMin != 4 || got.BlockMin != nil {
+			t.Fatalf("put = %d %+v, want 200 with notifyMin 4 and blockMin null", code, got)
+		}
+		if _, got := f.get(t, "viewer"); got.NotifyMin == nil || *got.NotifyMin != 4 ||
+			got.Effective.NotifyMin != 4 || got.Effective.NotifyMinOrigin != "environment" ||
+			got.Effective.BlockMin != 9 || got.Effective.BlockMinOrigin != "global" {
+			t.Errorf("get = %+v, want effective notifyMin 4 from the environment and blockMin 9 from global", got)
+		}
+	})
+
+	t.Run("null or leaving it out follows the default again", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"notifyMin":4,"blockMin":9.5}`); code != http.StatusOK {
+			t.Fatalf("first save = %d", code)
+		}
+		code, got := f.put(t, "envadmin", `{"version":1,"notifyMin":null,"blockMin":9.5}`)
+		if code != http.StatusOK || got.NotifyMin != nil || got.Effective.NotifyMin != 7 || got.Effective.NotifyMinOrigin != "global" ||
+			got.BlockMin == nil || *got.BlockMin != 9.5 || got.Effective.BlockMinOrigin != "environment" {
+			t.Fatalf("put = %d %+v, want notifyMin back to 7 from global and blockMin 9.5 kept", code, got)
+		}
+		code, got = f.put(t, "envadmin", `{"version":2}`)
+		if code != http.StatusOK || got.BlockMin != nil || got.Effective.BlockMin != 9 || got.Effective.BlockMinOrigin != "global" {
+			t.Fatalf("put = %d %+v, want blockMin back to 9 from global when left out", code, got)
+		}
+	})
+
+	t.Run("a score out of range or off the tenths is 422 and stores nothing", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		for name, body := range map[string]string{
+			"notifyMin 0":    `{"version":0,"notifyMin":0}`,
+			"notifyMin 10.1": `{"version":0,"notifyMin":10.1}`,
+			"blockMin 0":     `{"version":0,"blockMin":0}`,
+			"notifyMin 7.05": `{"version":0,"notifyMin":7.05}`,
+			"blockMin 8.95":  `{"version":0,"blockMin":8.95}`,
+		} {
+			if code, _ := f.put(t, "envadmin", body); code != http.StatusUnprocessableEntity {
+				t.Errorf("%s: %d, want 422", name, code)
+			}
+		}
+		c := f.cookies["envadmin"]
+		rec := f.call(t, authReq{method: http.MethodPut, path: f.path(), cookie: c[0], csrf: c[1], body: `{"version":0,"blockMin":7.05}`})
+		if !strings.Contains(rec.Body.String(), "policy_out_of_range") {
+			t.Errorf("7.05 answered %s, want the policy_out_of_range problem", rec.Body)
+		}
+		if f.stored(t) != 0 || f.changed != 0 {
+			t.Errorf("stored = %d, Changed calls = %d, want nothing", f.stored(t), f.changed)
+		}
+	})
+
+	t.Run("a stale save of the thresholds is 409 and writes nothing", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"notifyMin":4}`); code != http.StatusOK {
+			t.Fatalf("first save = %d", code)
+		}
+		if code, _ := f.put(t, "envadmin", `{"version":0,"notifyMin":5}`); code != http.StatusConflict {
+			t.Errorf("a stale save = %d, want 409", code)
+		}
+		if _, got := f.get(t, "envadmin"); got.NotifyMin == nil || *got.NotifyMin != 4 {
+			t.Errorf("notifyMin = %v, want the first save's 4", got.NotifyMin)
+		}
+		if n := len(f.scanAudits(t, "vuln.thresholds_changed")); n != 1 {
+			t.Errorf("thresholds rows = %d, want the one of the first save", n)
+		}
+	})
+}
+
+func TestVulnScanEnvPolicyThresholdsPermission(t *testing.T) {
+	t.Parallel()
+	t.Run("an operator changing blockMin is refused naming it, and nothing is stored", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		detail := f.putForbidden(t, "operator", `{"version":0,"blockMin":8}`)
+		if !strings.Contains(detail, "blockMin") || strings.Contains(detail, "notifyMin") {
+			t.Errorf("detail = %q, want it to name blockMin only", detail)
+		}
+		if f.stored(t) != 0 || f.changed != 0 || len(f.scanAudits(t, "vuln.thresholds_changed")) != 0 {
+			t.Errorf("stored = %d, Changed calls = %d, want nothing stored, told or audited", f.stored(t), f.changed)
+		}
+	})
+
+	t.Run("a refusal names the scan fields first and then the thresholds", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		detail := f.putForbidden(t, "operator", `{"version":0,"blockMin":8,"notifyMin":5,"enabled":true}`)
+		if !strings.Contains(detail, "enabled, notifyMin, blockMin") {
+			t.Errorf("detail = %q, want the fields as \"enabled, notifyMin, blockMin\"", detail)
+		}
+		detail = f.putForbidden(t, "operator", `{"version":0,"enabled":true,"blockMin":8}`)
+		if !strings.Contains(detail, "enabled, blockMin") {
+			t.Errorf("detail = %q, want the fields as \"enabled, blockMin\"", detail)
+		}
+		if f.stored(t) != 0 {
+			t.Errorf("stored = %d rows, want nothing", f.stored(t))
+		}
+	})
+
+	t.Run("an operator sending the stored thresholds unchanged is not refused", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"notifyMin":4,"blockMin":9.5}`); code != http.StatusOK {
+			t.Fatalf("admin save = %d", code)
+		}
+		if code, _ := f.put(t, "operator", `{"version":1,"notifyMin":4,"blockMin":9.5}`); code != http.StatusOK {
+			t.Errorf("an operator repeating the stored values = %d, want 200", code)
+		}
+		if code, _ := f.put(t, "operator", `{"version":1,"notifyMin":4}`); code != http.StatusForbidden {
+			t.Errorf("an operator dropping blockMin = %d, want 403 (that changes it)", code)
+		}
+	})
+
+	t.Run("a viewer cannot change a threshold", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "viewer", `{"version":0,"notifyMin":4}`); code != http.StatusForbidden {
+			t.Errorf("put = %d, want 403", code)
+		}
+	})
+}
+
+func TestVulnScanEnvPolicyThresholdsAudit(t *testing.T) {
+	t.Parallel()
+	t.Run("a change of notifyMin alone writes only the thresholds row", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"notifyMin":4}`); code != http.StatusOK {
+			t.Fatalf("put = %d", code)
+		}
+		rows := f.scanAudits(t, "vuln.thresholds_changed")
+		if len(rows) != 1 {
+			t.Fatalf("thresholds rows = %+v, want one", rows)
+		}
+		r := rows[0]
+		if r.TargetType != "environment" || r.TargetID != f.envID || r.EnvID != f.envID || r.Result != "success" {
+			t.Errorf("row = %+v, want an environment row for %s", r, f.envID)
+		}
+		if len(r.Details) != 2 || r.Details["notify_min_from"] != "default" || r.Details["notify_min_to"] != "4.0" {
+			t.Errorf("details = %v, want exactly notify_min_from default and notify_min_to 4.0", r.Details)
+		}
+		if n := len(f.scanAudits(t, "vuln.scan_policy_changed")); n != 0 {
+			t.Errorf("scan_policy_changed rows = %d, want none for a threshold only save", n)
+		}
+		if f.changed != 1 {
+			t.Errorf("Changed called %d times, want once", f.changed)
+		}
+	})
+
+	t.Run("a change of enabled and blockMin writes one row of each", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"enabled":true,"blockMin":9.5}`); code != http.StatusOK {
+			t.Fatalf("put = %d", code)
+		}
+		scan := f.scanAudits(t, "vuln.scan_policy_changed")
+		thr := f.scanAudits(t, "vuln.thresholds_changed")
+		if len(scan) != 1 || len(thr) != 1 {
+			t.Fatalf("scan rows = %+v, threshold rows = %+v, want one of each", scan, thr)
+		}
+		if len(scan[0].Details) != 2 || scan[0].Details["enabled_to"] != "true" {
+			t.Errorf("scan details = %v, want only the enabled change", scan[0].Details)
+		}
+		if len(thr[0].Details) != 2 || thr[0].Details["block_min_from"] != "default" || thr[0].Details["block_min_to"] != "9.5" {
+			t.Errorf("threshold details = %v, want exactly block_min_from default and block_min_to 9.5", thr[0].Details)
+		}
+	})
+
+	t.Run("going back to the default is audited from the score to default", func(t *testing.T) {
+		t.Parallel()
+		f := newScanEnvFix(t)
+		if code, _ := f.put(t, "envadmin", `{"version":0,"notifyMin":4}`); code != http.StatusOK {
+			t.Fatalf("first save = %d", code)
+		}
+		if code, _ := f.put(t, "envadmin", `{"version":1}`); code != http.StatusOK {
+			t.Fatalf("second save = %d", code)
+		}
+		rows := f.scanAudits(t, "vuln.thresholds_changed")
+		if len(rows) != 2 || rows[1].Details["notify_min_from"] != "4.0" || rows[1].Details["notify_min_to"] != "default" {
+			t.Fatalf("rows = %+v, want a second row from 4.0 to default", rows)
 		}
 	})
 }
