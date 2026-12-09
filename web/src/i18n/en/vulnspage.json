@@ -93,6 +93,8 @@
       "truncated": "Showing the first {{shown, number}} of {{total, number}}. Narrow the filters to see the rest.",
       "unscored": {
         "heading": "Unscored ({{n, number}})",
+        "count_one": "{{count, number}} unscored",
+        "count_other": "{{count, number}} unscored",
         "helper": "These findings have no CVSS score, so TierPlan can't place them in a band. They don't make a badge or an alert."
       },
       "where": {

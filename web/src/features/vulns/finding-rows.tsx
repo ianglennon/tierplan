@@ -40,6 +40,12 @@ function Truncated({ value }: { value: string }) {
   );
 }
 
+// ScoreSlot is the line's score, or in the Unscored section the severity word the scanner gave.
+function ScoreSlot({ line, unscored }: { line: VulnFinding; unscored?: boolean }) {
+  if (unscored) return <span className="text-muted-foreground">{line.severity}</span>;
+  return <ScoreText effective={line.effective} />;
+}
+
 function FixedText({ line }: { line: VulnFinding }) {
   const t = useT();
   return line.fixed ? (
@@ -52,7 +58,14 @@ function FixedText({ line }: { line: VulnFinding }) {
 // FindingRows draws the finding lines of one image: a table from 768px, stacked cards below it. A line
 // is drawn as the server sent it; an ignored one is dimmed, with its marker, and keeps its score. Long
 // values wrap in a card and truncate in the table, so nothing scrolls sideways.
-export function FindingRows({ lines }: { lines: readonly VulnFinding[] }) {
+export function FindingRows({
+  lines,
+  unscored,
+}: {
+  lines: readonly VulnFinding[];
+  // In the Unscored section the score slot holds the severity word the source gave.
+  unscored?: boolean;
+}) {
   const t = useT();
   const mobile = useIsMobile();
 
@@ -70,7 +83,7 @@ export function FindingRows({ lines }: { lines: readonly VulnFinding[] }) {
           >
             <div className="flex flex-wrap items-center gap-x-2 text-sm">
               <SeverityMark band={line.band} />
-              <ScoreText effective={line.effective} />
+              <ScoreSlot line={line} unscored={unscored} />
             </div>
             <span className="font-mono text-sm font-semibold break-all">{line.vulnId}</span>
             <span className="font-mono text-sm break-all">{`${line.pkg} ${line.installed}`}</span>
@@ -109,7 +122,7 @@ export function FindingRows({ lines }: { lines: readonly VulnFinding[] }) {
               <SeverityMark band={line.band} />
             </TableCell>
             <TableCell>
-              <ScoreText effective={line.effective} />
+              <ScoreSlot line={line} unscored={unscored} />
             </TableCell>
             <TableCell className="font-mono font-semibold whitespace-nowrap">
               <span className="flex flex-wrap items-center gap-2">

@@ -219,7 +219,7 @@ function HolderLine({
 
 // WhereItRuns says where the image runs: the first three places, then "and N more" opening the rest,
 // or that no container uses it. It sits beside the row's button and not inside it, as it holds links.
-function WhereItRuns({ image }: { image: VulnFindingsImage }) {
+export function WhereItRuns({ image }: { image: VulnFindingsImage }) {
   const t = useT();
   const holders = holdersOf(image);
   const shown = holders.slice(0, HOLDERS_SHOWN);

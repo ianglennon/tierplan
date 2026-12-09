@@ -15,6 +15,7 @@ import {
 import type { FindingsSearch, FindingsSearchPatch } from "@/features/vulns/findings-search";
 import { type FindingsChangeOptions, FindingsToolbar } from "@/features/vulns/findings-toolbar";
 import { ImageFindingsList } from "@/features/vulns/image-findings-list";
+import { UnscoredSection } from "@/features/vulns/unscored-section";
 import { useAnyEnvironmentPermission, useMe } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
@@ -81,6 +82,7 @@ export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPagePro
               retrying={findings.isFetching}
             />
           )}
+          <UnscoredSection answer={findings.data} search={search} />
         </>
       )}
     </div>
