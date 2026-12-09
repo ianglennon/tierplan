@@ -1719,6 +1719,10 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
 
   // "Override and update…" on a blocked row (D-24): one single update with the override, never the whole bulk.
   describe("Override and update… on a blocked row", () => {
+    beforeEach(() => {
+      role = "operator";
+    });
+
     const blockedBulk = (rows: Item[]) =>
       bulk(
         [
@@ -1769,7 +1773,9 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
       ]);
       mountRouted();
       const row = await waitFor(() => rowOf("cache"));
-      expect(screen.getAllByRole("button", { name: "Override and update…" })).toHaveLength(2);
+      expect(await screen.findAllByRole("button", { name: "Override and update…" })).toHaveLength(
+        2,
+      );
       fireEvent.click(await within(row).findByRole("button", { name: "Override and update…" }));
       const dialog = await screen.findByRole("dialog", {
         name: "Update with known vulnerabilities?",
@@ -1807,7 +1813,12 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
 
     it("offers no override for a refusal that names no key", async () => {
       meExtras = ["vulns.override"];
-      blockedBulk(refused("i0", "web", "vuln_blocked", { keys: [] }));
+      // Neither the step nor its sub-row names a key to cover.
+      blockedBulk(
+        refused("i0", "web", "vuln_blocked", { keys: [] }).map((i) =>
+          i.id.includes("|") ? { ...i, result: { ...i.result, key: "" } } : i,
+        ),
+      );
       mountRouted();
       const row = await waitFor(() => rowOf("web"));
       await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
@@ -1821,7 +1832,7 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
       await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
       expect(within(rowOf("api")).queryByRole("button")).toBeNull();
       expect(screen.queryByRole("button", { name: /Override all/ })).toBeNull();
-      expect(screen.getAllByRole("button", { name: /Override/ })).toHaveLength(1);
+      expect(await screen.findAllByRole("button", { name: /Override/ })).toHaveLength(1);
     });
   });
 });

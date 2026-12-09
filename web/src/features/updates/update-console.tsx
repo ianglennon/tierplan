@@ -46,6 +46,7 @@ import {
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
 import {
   overrideKeysOf,
+  type ScanRefusal,
   scanRefusalOf,
   VULN_BLOCKED,
   VULN_UNVERIFIED,
@@ -53,6 +54,7 @@ import {
 import { ScanRefusalAlert } from "@/features/vulns/scan-refusal-alert";
 import { FindingsList, findingsOf, numberOf } from "@/features/vulns/scan-step-rows";
 import { VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
+import { usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { keyExists, useT } from "@/i18n/use-t";
 import { formatRelative } from "@/lib/format";
@@ -916,6 +918,98 @@ function BlockedFindings({ rows, envId }: { rows: readonly StackJobItem[]; envId
   );
 }
 
+// requestOf reads the update a blocked item of a bulk job names in its result (kind, name and the digests
+// the person confirmed): the one update an override of the row starts. An item whose result does not name
+// one is not offered an override.
+function requestOf(
+  item: StackJobItem,
+): { workload: UpdateTarget; expect: Record<string, string> } | undefined {
+  const { kind, name, expect } = item.result ?? {};
+  if (!name || (kind !== "service" && kind !== "container" && kind !== "stack")) return undefined;
+  let digests: Record<string, string> = {};
+  if (expect) {
+    try {
+      const parsed: unknown = JSON.parse(expect);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+      digests = Object.fromEntries(
+        Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === "string"),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  return { workload: { kind, name } as UpdateTarget, expect: digests };
+}
+
+// BlockedOverride is "Override and update…" on a blocked row (D-24). It starts one single update, the row's
+// own, with the reason typed for it and the keys the row's scan refused, and opens that job's console. The
+// bulk console stays in history, so Back returns to it. There is no override of the whole bulk: the bulk
+// request carries none. It is drawn only for a person with vulns.override, where the environment allows
+// overrides and the refusal names a key to cover.
+function BlockedOverride({
+  envId,
+  item,
+  refusal,
+}: {
+  envId: string;
+  item: StackJobItem;
+  refusal: ScanRefusal;
+}) {
+  const t = useT();
+  const navigate = useNavigate();
+  const envName = useEnvName(envId);
+  const run = useRunUpdate(envId);
+  const mayOverride = usePermission("vulns.override", envId);
+  const [open, setOpen] = useState(false);
+  const request = requestOf(item);
+  if (!mayOverride || !refusal.overrideAllowed || refusal.keys.length === 0 || !request) {
+    return null;
+  }
+
+  async function start(reason: string, keys: string[]) {
+    if (!request) return;
+    const answer = await run.mutateAsync({
+      workload: request.workload,
+      expect: request.expect,
+      vulnOverride: { reason, keys },
+    });
+    void navigate(
+      answer.stackId
+        ? {
+            to: "/env/$envId/stacks/$stackId/deploys/$jobId",
+            params: { envId, stackId: answer.stackId, jobId: answer.jobId },
+          }
+        : {
+            to: "/env/$envId/update-jobs/$jobId",
+            params: { envId, jobId: answer.jobId },
+          },
+    );
+  }
+
+  return (
+    <div className="pt-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="max-md:h-11"
+        onClick={() => setOpen(true)}
+      >
+        {t("vulnsGate.refusal.overrideUpdate")}
+      </Button>
+      <VulnOverrideDialog
+        open={open}
+        onOpenChange={setOpen}
+        kind="update"
+        envName={envName}
+        threshold={refusal.threshold}
+        keys={overrideKeysOf(t, refusal)}
+        onConfirm={start}
+      />
+    </div>
+  );
+}
+
 function BulkItemRow({
   envId,
   job,
@@ -941,6 +1035,7 @@ function BulkItemRow({
       </span>
       {reason ? <span className="text-xs break-words text-muted-foreground">{reason}</span> : null}
       {refusal ? <BlockedFindings rows={refusal.rows} envId={envId} /> : null}
+      {refusal ? <BlockedOverride envId={envId} item={item} refusal={refusal} /> : null}
     </li>
   );
 }
