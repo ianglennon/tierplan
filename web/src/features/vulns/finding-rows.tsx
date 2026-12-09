@@ -77,7 +77,7 @@ function ScoreSlot({ line, unscored }: { line: VulnFinding; unscored?: boolean }
 function FixedText({ line }: { line: VulnFinding }) {
   const t = useT();
   return line.fixed ? (
-    <span className="font-mono">{line.fixed}</span>
+    <Truncated value={line.fixed} />
   ) : (
     <span className="text-muted-foreground">{t("vulns.page.noFix")}</span>
   );
@@ -279,8 +279,10 @@ export function FindingRows({
             <TableCell className="max-w-0">
               <Truncated value={line.pkg} />
             </TableCell>
-            <TableCell className="font-mono">{line.installed}</TableCell>
-            <TableCell>
+            <TableCell className="max-w-0">
+              <Truncated value={line.installed} />
+            </TableCell>
+            <TableCell className="max-w-0">
               <FixedText line={line} />
             </TableCell>
             {context && !unscored ? (
