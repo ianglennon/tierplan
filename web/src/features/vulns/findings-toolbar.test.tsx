@@ -2,13 +2,14 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import type { VulnFindings } from "@/api/vuln-findings";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { SEARCH_DEBOUNCE_MS } from "@/features/containers/container-list";
 import {
   applyFindingsPatch,
   type FindingsSearch,
@@ -24,6 +25,14 @@ import { vulnFindings } from "@/test-vulns";
 
 const flags = vi.hoisted(() => ({ mobile: false }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => flags.mobile }));
+
+// Four environments; the user may read the images of the first three.
+const ENVIRONMENTS = [
+  { id: "e1", name: "Prod", envType: "swarm" },
+  { id: "e2", name: "Staging", envType: "standalone" },
+  { id: "e3", name: "Lab", envType: "standalone" },
+  { id: "e4", name: "Hidden", envType: "standalone" },
+];
 
 let client: QueryClient;
 let me: ReturnType<typeof makeMe>;
@@ -48,6 +57,7 @@ beforeEach(() => {
     vi.fn(async (req: Request) => {
       const url = new URL(req.url);
       if (url.pathname === "/api/me") return Response.json(me);
+      if (url.pathname === "/api/environments") return Response.json({ items: ENVIRONMENTS });
       if (url.pathname === "/api/vulns/findings") {
         requests.push(url);
         if (hold) await hold;
@@ -59,6 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.unstubAllGlobals();
   client.clear();
@@ -180,5 +191,169 @@ describe("the grouping", () => {
     expect(screen.getByRole("radio", { name: "By image" }).getAttribute("aria-checked")).toBe(
       "true",
     );
+  });
+});
+
+// The user reads the images of Prod, Staging and Lab, and only the environment of Hidden.
+function readsThreeOfFour() {
+  me = makeMe({ envs: { e1: "viewer", e2: "viewer", e3: "viewer", e4: "viewer" } });
+  me = {
+    ...me,
+    permissions: {
+      ...me.permissions,
+      environments: {
+        e1: ["images.read", "environments.read"],
+        e2: ["images.read", "environments.read"],
+        e3: ["images.read", "environments.read"],
+        e4: ["environments.read"],
+      },
+    },
+  };
+}
+
+async function openEnvironments() {
+  const trigger = await screen.findByRole("button", {
+    name: /^(Environments|\d+ environments|Prod|Staging|Lab)$/,
+  });
+  fireEvent.click(trigger);
+  return trigger;
+}
+
+describe("the search", () => {
+  it("writes q after the debounce with replace, and not a key sooner", async () => {
+    mount();
+    await screen.findByRole("radio", { name: "All 12" });
+    const box = screen.getByRole("searchbox", { name: "Search vulnerabilities" });
+    expect(box.getAttribute("placeholder")).toBe("Search ID, package or image");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.change(box, { target: { value: "openssl" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS - 1);
+    });
+    expect(changes).toEqual([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(changes).toEqual([{ patch: { q: "openssl" }, options: { replace: true } }]);
+  });
+
+  it("takes 200 characters and no more", async () => {
+    mount();
+    const box = (await screen.findByRole("searchbox", {
+      name: "Search vulnerabilities",
+    })) as HTMLInputElement;
+    expect(box.maxLength).toBe(200);
+  });
+});
+
+describe("the environments", () => {
+  it("lists only the environments with images.read, behind a select-all row", async () => {
+    readsThreeOfFour();
+    mount();
+    const trigger = await openEnvironments();
+    expect(trigger.textContent).toBe("Environments");
+    expect(await screen.findByRole("checkbox", { name: "All environments" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Prod" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Staging" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Lab" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Hidden" })).toBeNull();
+    // Nothing is chosen apart from "all": every box is ticked.
+    expect(screen.getByRole("checkbox", { name: "Prod" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+
+  it("reads Environments for all, the name for one and a count for a subset, and pushes env", async () => {
+    readsThreeOfFour();
+    mount();
+    await openEnvironments();
+    // Unticking one of the three that are all on leaves the other two.
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Lab" }));
+    await waitFor(() => expect(last().searchParams.get("env")).toBe("e1,e2"));
+    expect(changes.at(-1)).toEqual({ patch: { env: "e1,e2" }, options: undefined });
+    expect(screen.getByRole("button", { name: "2 environments" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Staging" }));
+    await waitFor(() => expect(last().searchParams.get("env")).toBe("e1"));
+    expect(screen.getByRole("button", { name: "Prod" })).toBeTruthy();
+
+    // The last one cannot be taken off: the list never shows nothing at all.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Prod" }));
+    expect(last().searchParams.get("env")).toBe("e1");
+
+    // All environments goes back to every one, which is no env in the URL.
+    fireEvent.click(screen.getByRole("checkbox", { name: "All environments" }));
+    await waitFor(() => expect(last().searchParams.has("env")).toBe(false));
+    expect(screen.getByRole("button", { name: "Environments" })).toBeTruthy();
+  });
+
+  it("ticks the environments the address names, and ignores one the user may not read", async () => {
+    readsThreeOfFour();
+    mount({ env: "e2,e4" });
+    const trigger = await openEnvironments();
+    expect(trigger.textContent).toBe("Staging");
+    expect(screen.getByRole("checkbox", { name: "Staging" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("checkbox", { name: "Prod" }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+  });
+});
+
+describe("fix, show ignored and clear", () => {
+  it("pushes fixable=nofix from the Fix select", async () => {
+    mount();
+    const fix = await screen.findByRole("combobox", { name: "Fix" });
+    expect(fix.textContent).toContain("Any");
+    fireEvent.keyDown(fix, { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("option", { name: "No fix yet" }), { key: "Enter" });
+    await waitFor(() => expect(last().searchParams.get("fixable")).toBe("nofix"));
+    expect(changes.at(-1)?.patch).toEqual({ fixable: "nofix" });
+    expect(changes.at(-1)?.options?.replace).not.toBe(true);
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Fix" }), { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("option", { name: "Any" }), { key: "Enter" });
+    await waitFor(() => expect(last().searchParams.has("fixable")).toBe(false));
+  });
+
+  it("pushes showIgnored=true from the Show ignored switch", async () => {
+    mount();
+    const toggle = await screen.findByRole("switch", { name: "Show ignored" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(last().searchParams.get("showIgnored")).toBe("true"));
+    expect(changes.at(-1)?.patch).toEqual({ showIgnored: true });
+    fireEvent.click(screen.getByRole("switch", { name: "Show ignored" }));
+    await waitFor(() => expect(last().searchParams.has("showIgnored")).toBe(false));
+  });
+
+  it("shows Clear filters only while a filter is on, and clears all but the grouping", async () => {
+    mount({ group: "cve" });
+    await screen.findByRole("radio", { name: "All 12" });
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "High and above 4" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Show ignored" }));
+    const clear = await screen.findByRole("button", { name: "Clear filters" });
+    fireEvent.click(clear);
+
+    await waitFor(() => expect(last().searchParams.has("severity")).toBe(false));
+    expect(last().searchParams.has("showIgnored")).toBe(false);
+    expect(last().searchParams.get("group")).toBe("cve");
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "By CVE" }).getAttribute("aria-checked")).toBe("true");
+    expect(
+      within(document.body).getByRole("radio", { name: "All 12" }).getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("counts a search as a filter for Clear filters", async () => {
+    mount({ q: "openssl" });
+    const clear = await screen.findByRole("button", { name: "Clear filters" });
+    fireEvent.click(clear);
+    await waitFor(() => expect(last().searchParams.has("q")).toBe(false));
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
   });
 });
