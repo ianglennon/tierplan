@@ -8,6 +8,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -179,9 +180,16 @@ func registerVulnFindings(r *httpx.Router, d VulnScanDeps) {
 	httpx.Register(r, huma.Operation{
 		OperationID: "listVulnFindings", Method: http.MethodGet, Path: "/api/vulns/findings",
 		Summary: "The vulnerability findings of every environment the caller may read, by image",
-		Description: "One group for each environment that has images with findings, by environment name, each image with its worst score, its findings by band and where it runs. " +
+		Description: "One group for each environment that has images with findings, by environment name, each image with its worst effective score, its lines by band, how many are fixable and where it runs (stacks, services, containers), " +
+			"worst score first, then image name, content key, environment name and ID. An image held in two environments is listed once in each. " +
 			"It needs images.read on each environment it answers: an environment the caller does not hold images.read on is left out, and so is its name, rows, counts and failures. " +
-			"env chooses environments by ID; an ID the caller cannot read is ignored, as one that does not exist.",
+			"env chooses environments by ID; an ID the caller cannot read is ignored, as one that does not exist. " +
+			"Filters run on the server before the 500-row cap, with total the number of rows that matched and truncated true when more matched: severity (the band floor, inclusive: high keeps 7.0), fixable, showIgnored (ignored lines are left out by default) and q (a plain, case-insensitive substring of a vulnerability ID, a package or a repository, at most 200 characters). " +
+			"chips count the scored finding lines after every filter but the severity, so they do not move when a severity is chosen. " +
+			"Findings with no score are answered in unscored only, by image, with their own total; they obey every filter but the severity and are in no chip, count or worst score. " +
+			"A local environment is in agentNeeded and adds no row, chip or count; an environment with scanning off is in scanOff; one that holds images none of which has a result is in notScanned; one that could not be read is in failedEnvironments while the others are answered. " +
+			"coverage (none, partial or complete) and unscannedImages say how far scanning reaches over the images of the environments that were read. " +
+			"With key and exactly one environment in env (else 422) the answer holds that image only and its rows carry its finding lines (findings, unscoredFindings), each ignore with who made it and when. The route only reads: it never starts a scan or changes a result.",
 		Tags: []string{"images"},
 	}, rbac.SelfService, func(ctx context.Context, in *VulnFindingsInput) (*VulnFindingsOutput, error) {
 		return listVulnFindings(ctx, d, in)
@@ -196,6 +204,19 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 	if d.Findings == nil || d.Checker == nil || d.Envs == nil {
 		return nil, vulnImagesUnavailable()
 	}
+	chosen := splitIDs(in.Env)
+	flt := newFindingsFilter(in)
+	if in.Key != "" {
+		k, err := vulnscan.ParseToken(in.Key)
+		if err != nil {
+			return nil, httpx.Problem(http.StatusUnprocessableEntity, problemVulnImageBadKey,
+				"That is not an image key. Use the key the list of images gives: the digest's 64 hex digits, then the platform parts, joined with underscores.")
+		}
+		if len(chosen) != 1 {
+			return nil, httpx.Problem(http.StatusUnprocessableEntity, problemFindingsKeyNeedsEnv, "A key needs exactly one environment in env.")
+		}
+		flt.key = k.Token()
+	}
 	_, perEnv, err := d.Checker.EffectivePermissions(ctx, p)
 	if err != nil {
 		return nil, vulnScanFailure(d, "read the permissions", err)
@@ -204,7 +225,6 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 	if err != nil {
 		return nil, vulnScanFailure(d, "list the environments", err)
 	}
-	chosen := splitIDs(in.Env)
 	var list []envs.Environment
 	for _, e := range all {
 		if !e.Enabled || !canIn(perEnv, e.ID, rbac.PermImagesRead) {
@@ -225,7 +245,7 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		Unscored:    VulnFindingsUnscoredBody{Images: []VulnFindingsImageBody{}},
 		AgentNeeded: []FailedEnvironmentBody{}, ScanOff: []FailedEnvironmentBody{}, NotScanned: []FailedEnvironmentBody{}, FailedEnvironments: []FailedEnvironmentBody{},
 	}
-	var rows []findingsRow
+	var rows, unscoredRows []findingsRow
 	lastScan := map[string]time.Time{}
 	totalImages, scannedImages := 0, 0
 	for _, r := range results {
@@ -252,8 +272,15 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		}
 		lastScan[r.Env.ID] = r.Val.lastScan
 		for _, im := range r.Val.images {
-			if row, ok := scoredRow(im, r.Val.mutes); ok {
-				rows = append(rows, row)
+			if flt.key != "" && imageKeyOf(im.img) != flt.key {
+				continue
+			}
+			scored, unscored := flt.rowsOf(im, r.Val.mutes, &body.Chips)
+			if scored != nil {
+				rows = append(rows, *scored)
+			}
+			if unscored != nil {
+				unscoredRows = append(unscoredRows, *unscored)
 			}
 		}
 	}
@@ -267,7 +294,16 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		body.Coverage = "partial"
 	}
 	slices.SortStableFunc(rows, compareFindingsRows)
-	body.Total = len(rows)
+	slices.SortStableFunc(unscoredRows, compareUnscoredRows)
+	body.Total, body.Unscored.Total = len(rows), len(unscoredRows)
+	body.Truncated, body.Unscored.Truncated = len(rows) > maxListRows, len(unscoredRows) > maxListRows
+	rows, unscoredRows = rows[:min(len(rows), maxListRows)], unscoredRows[:min(len(unscoredRows), maxListRows)]
+	if flt.key != "" {
+		d.attachLines(ctx, chosen[0], flt, rows, unscoredRows)
+	}
+	for _, row := range unscoredRows {
+		body.Unscored.Images = append(body.Unscored.Images, row.body)
+	}
 	index := map[string]int{}
 	for _, row := range rows {
 		g, ok := index[row.body.EnvID]
@@ -356,8 +392,143 @@ func imageKeyOf(img vulnscan.HeldImage) string {
 	return img.Key.Token()
 }
 
-// scoredRow is the image's row of scored lines, false when it has none.
-func scoredRow(im *findingsImage, mutes map[string]bool) (findingsRow, bool) {
+// problemFindingsKeyNeedsEnv is the problem type of a key given with no or several environments.
+const problemFindingsKeyNeedsEnv = "findings_key_needs_one_environment"
+
+// findingsFilter is the filters of one request.
+type findingsFilter struct {
+	// floor is the lowest band rank a scored line may have: 0 for no severity filter.
+	floor       int
+	fixable     string
+	showIgnored bool
+	// q is the lower-cased search, empty for none.
+	q string
+	// key is the one image asked for, empty for every image.
+	key string
+}
+
+func newFindingsFilter(in *VulnFindingsInput) findingsFilter {
+	f := findingsFilter{fixable: in.Fixable, showIgnored: in.ShowIgnored, q: strings.ToLower(strings.TrimSpace(in.Q))}
+	// low is every scored finding, so it is no filter at all.
+	switch in.Severity {
+	case "critical":
+		f.floor = bandRank(vulns.BandCritical)
+	case "high":
+		f.floor = bandRank(vulns.BandHigh)
+	case "medium":
+		f.floor = bandRank(vulns.BandMedium)
+	}
+	return f
+}
+
+// bandRank orders the bands, the worst highest, and 0 for no band. A severity filter compares bands, never scores, so the band the
+// server evaluated is the one filtered on.
+func bandRank(b vulns.Band) int {
+	switch b {
+	case vulns.BandCritical:
+		return 4
+	case vulns.BandHigh:
+		return 3
+	case vulns.BandMedium:
+		return 2
+	case vulns.BandLow:
+		return 1
+	}
+	return 0
+}
+
+// keeps says whether a line passes every filter but the severity: the ignore switch, the fixable filter and the search. The search
+// matches a vulnerability ID, a package or one of the image's repositories as a plain substring.
+func (f findingsFilter) keeps(im *findingsImage, l findingLine) bool {
+	if l.v.Ignore != nil && !f.showIgnored {
+		return false
+	}
+	switch f.fixable {
+	case "fixable":
+		if !l.v.Fixable {
+			return false
+		}
+	case "nofix":
+		if l.v.Fixable {
+			return false
+		}
+	}
+	if f.q == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(l.f.ID), f.q) || strings.Contains(strings.ToLower(l.f.Pkg), f.q) ||
+		slices.ContainsFunc(im.img.Repositories, func(r string) bool { return strings.Contains(strings.ToLower(r), f.q) })
+}
+
+// severe says whether a scored line passes the severity filter.
+func (f findingsFilter) severe(l findingLine) bool { return bandRank(l.v.Band) >= f.floor }
+
+// rowAgg is the lines of one row.
+type rowAgg struct {
+	n, fixable, worst int
+	counts            VulnFindingsBandsBody
+}
+
+func (a *rowAgg) add(l findingLine) {
+	a.n++
+	if l.v.Fixable {
+		a.fixable++
+	}
+	a.worst = max(a.worst, l.v.Score.Tenths)
+	switch l.v.Band {
+	case vulns.BandCritical:
+		a.counts.Critical++
+	case vulns.BandHigh:
+		a.counts.High++
+	case vulns.BandMedium:
+		a.counts.Medium++
+	case vulns.BandLow:
+		a.counts.Low++
+	}
+}
+
+// rowsOf is the image's row among the scored ones and its row among the unscored ones, each nil when it has no line that passes.
+// Every scored line that passes the filters but the severity is counted in the chips, so they do not move with the severity.
+func (f findingsFilter) rowsOf(im *findingsImage, mutes map[string]bool, chips *VulnFindingsChipsBody) (scored, unscored *findingsRow) {
+	var sc, un rowAgg
+	for _, l := range im.lines {
+		if !f.keeps(im, l) {
+			continue
+		}
+		if !l.scored() {
+			un.add(l)
+			continue
+		}
+		chips.All++
+		if r := bandRank(l.v.Band); r >= bandRank(vulns.BandMedium) {
+			chips.Medium++
+			if r >= bandRank(vulns.BandHigh) {
+				chips.High++
+			}
+			if r >= bandRank(vulns.BandCritical) {
+				chips.Critical++
+			}
+		}
+		if f.severe(l) {
+			sc.add(l)
+		}
+	}
+	if sc.n > 0 {
+		row := imageRow(im, mutes)
+		row.worst = sc.worst
+		row.body.WorstScore, row.body.Counts, row.body.Fixable = float64(sc.worst)/10, sc.counts, sc.fixable
+		scored = &row
+	}
+	if un.n > 0 {
+		row := imageRow(im, mutes)
+		row.body.Unscored, row.body.Fixable = un.n, un.fixable
+		unscored = &row
+	}
+	return scored, unscored
+}
+
+// imageRow is the row of an image with what is the same in both sections: where it is, what it is called and where it runs.
+func imageRow(im *findingsImage, mutes map[string]bool) findingsRow {
 	row := findingsRow{image: im}
 	b := &row.body
 	b.EnvID, b.EnvName, b.Key, b.Platform = im.env.ID, im.env.Name, imageKeyOf(im.img), im.img.Platform
@@ -368,29 +539,83 @@ func scoredRow(im *findingsImage, mutes map[string]bool) (findingsRow, bool) {
 		b.Repository = b.Repositories[0]
 		b.Muted = mutes[b.Repository]
 	}
-	n := 0
+	return row
+}
+
+// lines are the image's lines that pass the filters, scored or unscored, highest score first, then by vulnerability ID and package.
+func (f findingsFilter) lines(im *findingsImage, scored bool) []findingLine {
+	var out []findingLine
 	for _, l := range im.lines {
-		if !l.scored() || l.v.Ignore != nil {
+		if l.scored() != scored || !f.keeps(im, l) || scored && !f.severe(l) {
 			continue
 		}
-		n++
-		switch l.v.Band {
-		case vulns.BandCritical:
-			b.Counts.Critical++
-		case vulns.BandHigh:
-			b.Counts.High++
-		case vulns.BandMedium:
-			b.Counts.Medium++
-		case vulns.BandLow:
-			b.Counts.Low++
-		}
-		if l.v.Fixable {
-			b.Fixable++
-		}
-		row.worst = max(row.worst, l.v.Score.Tenths)
+		out = append(out, l)
 	}
-	b.WorstScore = float64(row.worst) / 10
-	return row, n > 0
+	slices.SortStableFunc(out, func(a, b findingLine) int {
+		return cmp.Or(cmp.Compare(b.v.Score.Tenths, a.v.Score.Tenths), cmp.Compare(a.f.ID, b.f.ID), cmp.Compare(a.f.Pkg, b.f.Pkg))
+	})
+	return out
+}
+
+// attachLines puts the finding lines of the one image asked for on its rows, scored and unscored alike, with who made each ignore
+// that applies.
+func (d VulnScanDeps) attachLines(ctx context.Context, envID string, f findingsFilter, scored, unscored []findingsRow) {
+	authors := d.ignoreAuthors(ctx, envID)
+	for _, rows := range [][]findingsRow{scored, unscored} {
+		for i := range rows {
+			rows[i].body.Findings = authors.bodies(f.lines(rows[i].image, true))
+			rows[i].body.UnscoredFindings = authors.bodies(f.lines(rows[i].image, false))
+		}
+	}
+}
+
+// findingIgnoreAuthors tells who made the ignores that apply to an environment's findings, by ignore ID.
+type findingIgnoreAuthors struct {
+	ctx     context.Context
+	d       VulnScanDeps
+	records map[string]vulnscan.IgnoreRecord
+	names   map[string]string
+}
+
+// ignoreAuthors reads the ignores that can apply in envID once. An ignore store that cannot be read leaves the author out and
+// never fails the lines.
+func (d VulnScanDeps) ignoreAuthors(ctx context.Context, envID string) *findingIgnoreAuthors {
+	a := &findingIgnoreAuthors{ctx: ctx, d: d, records: map[string]vulnscan.IgnoreRecord{}, names: map[string]string{}}
+	if d.Ignores == nil {
+		return a
+	}
+	recs, err := d.Ignores.ListForEnv(ctx, envID)
+	if err != nil {
+		d.log().Warn("the ignores of an environment could not be read for the finding lines", "environment", envID, "error", err)
+		return a
+	}
+	for _, rec := range recs {
+		a.records[rec.ID] = rec
+	}
+	return a
+}
+
+// bodies maps lines to their bodies, each ignore with who made it and when.
+func (a *findingIgnoreAuthors) bodies(ls []findingLine) []VulnFindingBody {
+	fs, vs := make([]scanwire.Finding, len(ls)), make([]vulns.Verdict, len(ls))
+	for i, l := range ls {
+		fs[i], vs[i] = l.f, l.v
+	}
+	out := vulnFindingBodies(fs, vs, true)
+	for i := range out {
+		ig := out[i].Ignore
+		if ig == nil {
+			continue
+		}
+		if rec, ok := a.records[ig.ID]; ok {
+			ig.CreatedBy = userDisplayName(a.ctx, a.d.Store, a.names, rec.CreatedBy)
+			if !rec.CreatedAt.IsZero() {
+				at := rec.CreatedAt.UTC()
+				ig.CreatedAt = &at
+			}
+		}
+	}
+	return out
 }
 
 // compareFindingsRows is the order of the rows: the worst effective score first, then image name, content key, environment name and ID,
@@ -434,4 +659,14 @@ func findingsServices(cs []vulnscan.HolderContainer) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// compareUnscoredRows orders the unscored section: image name, content key, environment name and ID.
+func compareUnscoredRows(a, b findingsRow) int {
+	return cmp.Or(
+		compareText(firstName(a.body.Names), firstName(b.body.Names)),
+		cmp.Compare(a.body.Key, b.body.Key),
+		compareText(a.body.EnvName, b.body.EnvName),
+		cmp.Compare(a.body.EnvID, b.body.EnvID),
+	)
 }

@@ -175,6 +175,9 @@ type VulnFindingIgnoreBody struct {
 	Category  string     `json:"category" doc:"Why the vulnerability is ignored, as the person chose it"`
 	Reason    string     `json:"reason" doc:"The reason the person gave"`
 	ExpiresAt *time.Time `json:"expiresAt" nullable:"true" doc:"When the ignore stops applying. Null when it never expires"`
+	// CreatedBy and CreatedAt are filled by the findings route for the lines of one image, so the page can say who ignored a finding.
+	CreatedBy string     `json:"createdBy,omitempty" doc:"Display name of who created the ignore. Only the findings route's finding lines (key) carry it; empty when that person is gone"`
+	CreatedAt *time.Time `json:"createdAt,omitempty" doc:"When the ignore was created. Only the findings route's finding lines (key) carry it"`
 }
 
 // VulnImageDetailBody is the answer of the key route: the image's entry and its raw findings.

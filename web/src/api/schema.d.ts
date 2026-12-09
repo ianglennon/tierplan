@@ -6801,7 +6801,7 @@ export interface paths {
         };
         /**
          * The vulnerability findings of every environment the caller may read, by image
-         * @description One group for each environment that has images with findings, by environment name, each image with its worst score, its findings by band and where it runs. It needs images.read on each environment it answers: an environment the caller does not hold images.read on is left out, and so is its name, rows, counts and failures. env chooses environments by ID; an ID the caller cannot read is ignored, as one that does not exist.
+         * @description One group for each environment that has images with findings, by environment name, each image with its worst effective score, its lines by band, how many are fixable and where it runs (stacks, services, containers), worst score first, then image name, content key, environment name and ID. An image held in two environments is listed once in each. It needs images.read on each environment it answers: an environment the caller does not hold images.read on is left out, and so is its name, rows, counts and failures. env chooses environments by ID; an ID the caller cannot read is ignored, as one that does not exist. Filters run on the server before the 500-row cap, with total the number of rows that matched and truncated true when more matched: severity (the band floor, inclusive: high keeps 7.0), fixable, showIgnored (ignored lines are left out by default) and q (a plain, case-insensitive substring of a vulnerability ID, a package or a repository, at most 200 characters). chips count the scored finding lines after every filter but the severity, so they do not move when a severity is chosen. Findings with no score are answered in unscored only, by image, with their own total; they obey every filter but the severity and are in no chip, count or worst score. A local environment is in agentNeeded and adds no row, chip or count; an environment with scanning off is in scanOff; one that holds images none of which has a result is in notScanned; one that could not be read is in failedEnvironments while the others are answered. coverage (none, partial or complete) and unscannedImages say how far scanning reaches over the images of the environments that were read. With key and exactly one environment in env (else 422) the answer holds that image only and its rows carry its finding lines (findings, unscoredFindings), each ignore with who made it and when. The route only reads: it never starts a scan or changes a result.
          */
         get: operations["listVulnFindings"];
         put?: never;
@@ -19331,6 +19331,13 @@ export interface components {
         VulnFindingIgnoreBody: {
             /** @description Why the vulnerability is ignored, as the person chose it */
             category: string;
+            /**
+             * Format: date-time
+             * @description When the ignore was created. Only the findings route's finding lines (key) carry it
+             */
+            createdAt?: string;
+            /** @description Display name of who created the ignore. Only the findings route's finding lines (key) carry it; empty when that person is gone */
+            createdBy?: string;
             /**
              * Format: date-time
              * @description When the ignore stops applying. Null when it never expires
