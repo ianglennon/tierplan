@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
-import type { VulnFindings } from "@/api/vuln-findings";
+import type { VulnFinding, VulnFindings } from "@/api/vuln-findings";
 import { SCAN_JOB_POLL_MS, type VulnScanJob } from "@/api/vuln-scans";
 import type { VulnSummary } from "@/api/vulns";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -18,6 +18,7 @@ import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 import { waitUnderFakeClock } from "@/test-settle";
 import {
+  vulnCveRow,
   vulnFinding,
   vulnFindings,
   vulnFindingsGroup,
@@ -127,6 +128,16 @@ beforeEach(() => {
         return Response.json(url.searchParams.has("key") ? linesAnswer : answer);
       }
       if (path === "/api/env/e1/vulns/summary") return Response.json(summary);
+      if (path === "/api/env/e1/vulns/ignores" && req.method === "POST") {
+        // The server's side of an ignore: the finding is no longer listed.
+        for (const a of [answer, linesAnswer]) {
+          for (const g of a.groups ?? []) for (const i of g.images ?? []) i.findings = [];
+        }
+        return Response.json({ ...(entry.body ?? {}), id: "i9" }, { status: 201 });
+      }
+      if (path === "/api/env/e1/vulns/ignores/i1" && req.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
       if (path.startsWith("/api/env/e1/vulns/alerts/mutes/")) {
         setMuted(req.method === "PUT");
         return Response.json({ repository: "nginx", muted: req.method === "PUT", changed: true });
@@ -392,5 +403,127 @@ describe("The change highlight", () => {
     await refetch();
     await waitUnderFakeClock(() => expect(highlighted()).toContain("motion-safe:bg-muted"));
     expect(rowOf().getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+function withLines(findings: VulnFinding[]): VulnFindings {
+  return vulnFindings({
+    groups: [vulnFindingsGroup({ images: [vulnFindingsImage({ findings })] })],
+  });
+}
+
+async function openNginx() {
+  const row = await waitUnderFakeClock(() => screen.getByRole("button", { name: /^nginx:1\.27/ }));
+  fireEvent.click(row);
+  return waitUnderFakeClock(() => screen.getByRole("table"));
+}
+
+describe("Ignore and Remove ignore on finding lines", () => {
+  it("opens the dialog from a scored line, pre-filled from it, and the line leaves the list once saved", async () => {
+    me = makeMe({ envs: { e1: "admin" } });
+    linesAnswer = withLines([vulnFinding()]);
+    mount();
+    const table = await openNginx();
+    await openMenu("Actions for CVE-2026-0001");
+    fireEvent.click(
+      await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Ignore…" })),
+    );
+
+    const dialog = await waitUnderFakeClock(() => screen.getByRole("dialog"));
+    expect(dialog.textContent).toContain("Ignore CVE-2026-0001");
+    expect(within(dialog).getByRole("radio", { name: "This package (openssl)" })).toBeTruthy();
+    expect(within(dialog).getByRole("radio", { name: "This image (nginx)" })).toBeTruthy();
+    expect(within(dialog).getByRole("radio", { name: "This environment (Prod)" })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: /^Accepted risk/ }));
+    fireEvent.change(within(dialog).getByLabelText("Reason"), {
+      target: { value: "Not reachable from outside" },
+    });
+    const submit = within(dialog).getByRole("button", { name: "Ignore finding" });
+    await waitUnderFakeClock(() => expect((submit as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(submit);
+
+    await waitUnderFakeClock(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]).toMatchObject({
+      path: "/api/env/e1/vulns/ignores",
+      body: { vulnId: "CVE-2026-0001", pkg: "openssl", repository: "nginx" },
+    });
+    // The line is gone only because the refetch said so.
+    await waitUnderFakeClock(() => expect(within(table).queryByText("CVE-2026-0001")).toBeNull());
+  });
+
+  it("offers Remove ignore on an ignored line and sends the DELETE once confirmed", async () => {
+    me = makeMe({ envs: { e1: "admin" } });
+    linesAnswer = withLines([
+      vulnFinding({
+        ignored: true,
+        ignore: {
+          category: "accepted_risk",
+          createdAt: "2026-12-08T10:00:00Z",
+          createdBy: "Ana",
+          expiresAt: null,
+          id: "i1",
+          reason: "behind the proxy",
+          scope: "environment",
+        },
+      }),
+    ]);
+    mount({ ...SEARCH, showIgnored: true });
+    await openNginx();
+    await openMenu("Actions for CVE-2026-0001");
+    expect(screen.queryByRole("menuitem", { name: "Ignore…" })).toBeNull();
+    fireEvent.click(
+      await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Remove ignore" })),
+    );
+
+    const confirm = await waitUnderFakeClock(() => screen.getByRole("alertdialog"));
+    expect(confirm.textContent).toContain("Remove this ignore?");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove ignore" }));
+    await waitUnderFakeClock(() =>
+      expect(
+        sent.some((s) => s.method === "DELETE" && s.path === "/api/env/e1/vulns/ignores/i1"),
+      ).toBe(true),
+    );
+  });
+
+  it("has the same actions on By CVE lines", async () => {
+    me = makeMe({ envs: { e1: "admin" } });
+    answer = vulnFindings({ cves: [vulnCveRow()] });
+    mount({ group: "cve", severity: undefined });
+    fireEvent.click(
+      await waitUnderFakeClock(() =>
+        screen.getByRole("button", { name: /CVE-2026-0001/, expanded: false }),
+      ),
+    );
+    await openMenu("Actions for CVE-2026-0001");
+    fireEvent.click(
+      await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Ignore…" })),
+    );
+    const dialog = await waitUnderFakeClock(() => screen.getByRole("dialog"));
+    expect(dialog.textContent).toContain("Ignore CVE-2026-0001");
+    expect(within(dialog).getByRole("radio", { name: "This package (openssl)" })).toBeTruthy();
+    expect(within(dialog).getByRole("radio", { name: "This image (nginx)" })).toBeTruthy();
+  });
+
+  it("is unavailable with the reason without vulns.ignore on the line's environment", async () => {
+    linesAnswer = withLines([vulnFinding()]);
+    mount();
+    await openNginx();
+    await openMenu("Actions for CVE-2026-0001");
+    const item = await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Ignore…" }));
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
+    expect(toasts.info).toHaveBeenCalledWith("Needs Admin to ignore findings in Prod.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("draws no menu on a line when nothing could grant the permission", async () => {
+    me = makeMe({ envs: { e1: "viewer" } });
+    delete me.requirements["vulns.ignore"];
+    linesAnswer = withLines([vulnFinding()]);
+    mount();
+    await openNginx();
+    expect(screen.queryByRole("button", { name: "Actions for CVE-2026-0001" })).toBeNull();
   });
 });
