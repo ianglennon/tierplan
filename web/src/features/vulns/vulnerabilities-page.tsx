@@ -12,15 +12,12 @@ import {
   TruncationFooter,
 } from "@/features/vulns/findings-notices";
 import type { FindingsSearch, FindingsSearchPatch } from "@/features/vulns/findings-search";
+import { type FindingsChangeOptions, FindingsToolbar } from "@/features/vulns/findings-toolbar";
 import { ImageFindingsList } from "@/features/vulns/image-findings-list";
 import { useAnyEnvironmentPermission, useMe } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
-// How a change reaches the URL. Typing in the search replaces the history entry; a chip, switch,
-// select or grouping change pushes one, so Back returns to the previous filters.
-export interface FindingsChangeOptions {
-  replace?: boolean;
-}
+export type { FindingsChangeOptions };
 
 export interface VulnerabilitiesPageProps {
   // The filters, parsed from the URL.
@@ -51,6 +48,7 @@ export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPagePro
         <h1 className="text-2xl font-semibold">{t("vulns.page.title")}</h1>
         <VulnsDocsLink className="text-sm" />
       </div>
+      <FindingsToolbar search={search} answer={findings.data} onChange={onChange} />
       {findings.isPending ? (
         <FindingsSkeleton />
       ) : findings.isError ? (

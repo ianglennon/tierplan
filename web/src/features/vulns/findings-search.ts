@@ -86,3 +86,23 @@ export function applyFindingsPatch(
 ): Record<string, unknown> {
   return findingsSearchToUrl({ ...prev, ...patch });
 }
+
+// The patch that takes every filter out of the URL; the grouping stays.
+export const CLEAR_FILTERS: FindingsSearchPatch = {
+  env: undefined,
+  severity: undefined,
+  fixable: undefined,
+  showIgnored: undefined,
+  q: undefined,
+};
+
+// How many filters the phone's Filters button counts: the four the sheet holds. The search text sits in
+// its own box beside the button and is not counted.
+export function activeFilterCount(search: FindingsSearchPatch): number {
+  return [search.env, search.severity, search.fixable, search.showIgnored].filter(Boolean).length;
+}
+
+// True when any filter or the search text is on, which is when Clear filters shows.
+export function anyFilterOn(search: FindingsSearchPatch): boolean {
+  return activeFilterCount(search) > 0 || Boolean(search.q);
+}

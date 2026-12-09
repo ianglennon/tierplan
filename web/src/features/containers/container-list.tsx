@@ -103,6 +103,8 @@ interface SearchBoxProps {
   label?: string;
   placeholder?: string;
   clearLabel?: string;
+  // How many characters may be typed; the containers list's limit unless the owner's server takes more.
+  maxLength?: number;
 }
 
 // SearchBox is the "Search containers" input, which the networks list also uses with
@@ -110,7 +112,14 @@ interface SearchBoxProps {
 // URL, and so the server, hear of it 250 ms after the last key. Clearing is
 // immediate. The text is the user's own until the URL changes by some other
 // route (Clear filters, the back button), and then the box follows it.
-export function SearchBox({ value, onCommit, label, placeholder, clearLabel }: SearchBoxProps) {
+export function SearchBox({
+  value,
+  onCommit,
+  label,
+  placeholder,
+  clearLabel,
+  maxLength = MAX_QUERY,
+}: SearchBoxProps) {
   const t = useT();
   const id = useId();
   const [text, setText] = useState(value ?? "");
@@ -157,7 +166,7 @@ export function SearchBox({ value, onCommit, label, placeholder, clearLabel }: S
           id={id}
           type="search"
           autoComplete="off"
-          maxLength={MAX_QUERY}
+          maxLength={maxLength}
           placeholder={placeholder ?? t("containers.list.search.placeholder")}
           value={text}
           onChange={(e) => change(e.target.value)}

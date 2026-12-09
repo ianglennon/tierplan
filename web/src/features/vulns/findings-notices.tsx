@@ -17,7 +17,11 @@ import {
 } from "@/components/ui/empty";
 import { AgentNeededNotice } from "@/features/vulns/agent-needed";
 import { VulnsDocsLink } from "@/features/vulns/docs-link";
-import type { FindingsSearch, FindingsSearchPatch } from "@/features/vulns/findings-search";
+import {
+  CLEAR_FILTERS,
+  type FindingsSearch,
+  type FindingsSearchPatch,
+} from "@/features/vulns/findings-search";
 import { EnvironmentHeader } from "@/features/vulns/image-findings-list";
 import { hasAnyEnvironmentPermission, hasPermission, useMe } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -134,15 +138,6 @@ interface FindingsEmptyProps {
   onRetry: () => void;
   retrying: boolean;
 }
-
-// The patch that takes every filter out of the URL.
-const CLEAR_FILTERS: FindingsSearchPatch = {
-  env: undefined,
-  severity: undefined,
-  fixable: undefined,
-  showIgnored: undefined,
-  q: undefined,
-};
 
 // FindingsEmpty is what the page says when no image row is drawn. Each state has its own words and
 // none but the first two says nothing was found: the clean copies are drawn only when the answer's

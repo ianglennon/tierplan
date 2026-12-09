@@ -20,7 +20,14 @@
         "all": "All {{n, number}}",
         "medium": "Medium and above {{n, number}}",
         "high": "High and above {{n, number}}",
-        "critical": "Critical {{n, number}}"
+        "critical": "Critical {{n, number}}",
+        "none": "None found",
+        "name": {
+          "all": "All",
+          "medium": "Medium and above",
+          "high": "High and above",
+          "critical": "Critical"
+        }
       },
       "fix": {
         "label": "Fix",
