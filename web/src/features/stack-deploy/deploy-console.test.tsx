@@ -60,7 +60,7 @@ let status: number;
 let reads: number;
 let client: QueryClient;
 // What the caller may do on the environment, and what the server answers a cancel with.
-let role: "viewer" | "operator";
+let role: "viewer" | "operator" | "admin";
 let cancelStatus: number;
 let cancels: Request[];
 // What the stack's page says of the way back, what the server answers a roll back with (202 starts
@@ -111,7 +111,7 @@ function jobBody(over: Partial<{ state: string; items: Item[]; id: string; mode:
     finishedAt: j.state === "running" ? "" : "2026-10-19T12:00:09Z",
     items: j.items.map(item),
     output,
-    ...(over.id === undefined ? jobExtra : {}),
+    ...(over.id === undefined || over.id === "j3" ? jobExtra : {}),
   };
 }
 
@@ -2873,5 +2873,137 @@ describe("a deploy the scan gate refused", () => {
       (p) => p.textContent,
     );
     expect(spoken).toEqual(["nginx:1.27 is blocked by vulnerabilities"]);
+  });
+  it("offers no override on an automatic job, whatever the permission", async () => {
+    role = "admin";
+    jobExtra = { trigger: "poll", commit: "1a2b3c4" };
+    job = {
+      state: "failed",
+      items: refusedItems({
+        result: { ...scanStep().result, automatic: "true" },
+      }),
+    };
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText(
+        "This ran on its own, so it can't be overridden. Open the stack to deploy it by hand.",
+      ),
+    ).toBeTruthy();
+    // The permission has loaded by now; the button is still not there.
+    await screen.findByRole("button", { name: "Roll back to previous version" });
+    expect(screen.queryByRole("button", { name: "Override and deploy…" })).toBeNull();
+  });
+
+  it("offers no override on a job with no request, even if the server did not call it automatic", async () => {
+    jobExtra = {};
+    mount();
+    const alert = await screen.findByRole("alert");
+    await screen.findByRole("button", { name: "Roll back to previous version" });
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(within(alert).getByText(/This ran on its own/)).toBeTruthy();
+  });
+
+  it("says what permission is missing for a person without vulns.override", async () => {
+    meExtras = [];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      await within(alert).findByText(
+        /You can't override a vulnerability block\. Ask an administrator/,
+      ),
+    ).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("says overrides are off when the environment does not allow them", async () => {
+    job = {
+      state: "failed",
+      items: refusedItems({ result: { ...scanStep().result, overrideAllowed: "false" } }),
+    };
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(await within(alert).findByText(/Overrides are turned off in Prod/)).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("keeps the dialog open with the sentence and the typed reason when overrides were turned off meanwhile", async () => {
+    deployAnswer = { status: 409, type: "vuln_override_not_allowed" };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const dialog = await screen.findByRole("dialog");
+    typeReason("accepted");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    expect(await within(dialog).findByText(/Overrides were turned off in Prod/)).toBeTruthy();
+    expect(
+      (within(dialog).getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value,
+    ).toBe("accepted");
+    expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j1");
+  });
+
+  it("shows the new refusal when the resend is refused again for a key the override did not name", async () => {
+    // The gate judged the new job and found a second image: its own key, in its own console.
+    resentJob = {
+      state: "failed",
+      items: refusedItems(
+        {
+          message: "redis:7 has 1 finding at or above 9.0.",
+          result: {
+            ...scanStep().result,
+            image: "redis:7",
+            keys: JSON.stringify(["sha256:bbb linux/amd64"]),
+          },
+        },
+        [
+          blockedRow({
+            id: "scan:redis:7|linux/amd64",
+            label: "redis:7",
+            result: { ...blockedRow().result, image: "redis:7", key: "bbb_linux_amd64" },
+          }),
+        ],
+      ),
+    };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const dialog = await screen.findByRole("dialog");
+    typeReason("accepted");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j3"),
+    );
+    // The new console shows the new refusal, and its override names the new key, not the old one.
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    expect(await screen.findByText(/redis:7 has findings at or above/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const second = await screen.findByRole("dialog");
+    expect(within(second).getByText("redis:7")).toBeTruthy();
+    typeReason("again");
+    fireEvent.click(within(second).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(deployBodies).toHaveLength(2));
+    expect((deployBodies[1] as { vulnOverride: { keys: string[] } }).vulnOverride.keys).toEqual([
+      "sha256:bbb linux/amd64",
+    ]);
+  });
+
+  it("resends a stack job the update route started through the update route", async () => {
+    const updateRequest = { kind: "service", name: "web", expect: { web: "sha256:bbb" } };
+    jobExtra = { updateRequest };
+    updateAnswer = { status: 202, stackId: STACK };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const dialog = await screen.findByRole("dialog");
+    typeReason("patched next week");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(updateBodies).toHaveLength(1));
+    expect(updateBodies[0]).toEqual({
+      ...updateRequest,
+      vulnOverride: { reason: "patched next week", keys: [KEY] },
+    });
+    // The deploy route got nothing.
+    expect(deployBodies).toHaveLength(0);
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j4"),
+    );
+    expect(router.history.canGoBack()).toBe(false);
   });
 });

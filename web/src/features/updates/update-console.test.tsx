@@ -78,7 +78,7 @@ let kind: "service" | "container" | "bulk";
 let workload: string;
 let items: Item[];
 let status: number;
-let role: "viewer" | "operator";
+let role: "viewer" | "operator" | "admin";
 let lines: string[];
 let from: string;
 // How the server says the update's run ended, when it says: absent for a server that does not.
@@ -91,6 +91,8 @@ let meExtras: string[];
 let jobRequest: Record<string, unknown> | undefined;
 let runAnswer: { status: number; type?: string; stackId?: string };
 let runBodies: unknown[];
+// The job a resend starts (j2): running with no steps unless a test says how it stands.
+let resent: { state: string; items: Item[] } | undefined;
 
 function jobBody() {
   return {
@@ -127,6 +129,7 @@ beforeEach(() => {
   jobRequest = undefined;
   runAnswer = { status: 202 };
   runBodies = [];
+  resent = undefined;
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
@@ -152,7 +155,13 @@ beforeEach(() => {
         );
       }
       if (path === `/api/env/${ENV}/update-jobs/j2`) {
-        return Response.json({ ...jobBody(), id: "j2", state: "running", items: [] });
+        const next = resent ?? { state: "running", items: [] };
+        return Response.json({
+          ...jobBody(),
+          id: "j2",
+          state: next.state,
+          items: next.items.map(item),
+        });
       }
       if (path === "/api/environments") {
         return Response.json({ items: [{ id: ENV, name: "Prod", envType: "swarm" }] });
@@ -1081,6 +1090,119 @@ describe("UpdateConsole: an update the scan gate refused", () => {
       (p) => p.textContent,
     );
     expect(spoken).toEqual(["nginx:1.27 is blocked by vulnerabilities"]);
+  });
+
+  it("offers no override on an update that nobody started, even to an administrator", async () => {
+    role = "admin";
+    jobRequest = undefined;
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(/This ran on its own/)).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+    // Roles have loaded: the way to the workload is the only action.
+    expect(await screen.findByRole("link", { name: "Open web" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Override and update…" })).toBeNull();
+  });
+
+  it("says what permission is missing for a person without vulns.override", async () => {
+    meExtras = [];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      await within(alert).findByText(
+        /You can't override a vulnerability block\. Ask an administrator/,
+      ),
+    ).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("says overrides are off when the environment does not allow them", async () => {
+    items = [
+      check,
+      pull,
+      scanStep("vuln_blocked", {
+        result: { ...scanStep("vuln_blocked").result, overrideAllowed: "false" },
+      }),
+      blockedRow,
+      ...skippedRest(),
+    ];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(await within(alert).findByText(/Overrides are turned off in Prod/)).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("keeps the dialog open with the sentence and the typed reason when the server refuses the override", async () => {
+    runAnswer = { status: 409, type: "vuln_override_not_allowed" };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog");
+    const reason = within(dialog).getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement;
+    fireEvent.change(reason, { target: { value: "accepted" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+    expect(await within(dialog).findByText(/Overrides were turned off in Prod/)).toBeTruthy();
+    expect(reason.value).toBe("accepted");
+    expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j1");
+  });
+
+  it("shows the new refusal when the resend is refused again for a key the override did not name", async () => {
+    const other: Item = {
+      ...blockedRow,
+      id: "scan:redis:7|linux/amd64",
+      label: "redis:7",
+      result: { ...blockedRow.result, image: "redis:7", key: "bbb_linux_amd64" },
+    };
+    resent = {
+      state: "failed",
+      items: [
+        check,
+        pull,
+        scanStep("vuln_blocked", {
+          result: {
+            ...scanStep("vuln_blocked").result,
+            image: "redis:7",
+            keys: JSON.stringify(["sha256:bbb linux/amd64"]),
+          },
+        }),
+        other,
+        ...skippedRest(),
+      ],
+    };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const first = await screen.findByRole("dialog");
+    fireEvent.change(within(first).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "accepted" },
+    });
+    fireEvent.click(within(first).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j2"));
+    // The new console's own refusal, with its own key, ready to be overridden in turn.
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const second = await screen.findByRole("dialog");
+    expect(within(second).getByText("redis:7")).toBeTruthy();
+    fireEvent.change(within(second).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "again" },
+    });
+    fireEvent.click(within(second).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() => expect(runBodies).toHaveLength(2));
+    expect((runBodies[1] as { vulnOverride: { keys: string[] } }).vulnOverride.keys).toEqual([
+      "sha256:bbb linux/amd64",
+    ]);
+  });
+
+  it("resends a stack's update to the stack's console when the server says a stack runs it", async () => {
+    runAnswer = { status: 202, stackId: "s1" };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "accepted" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j2"),
+    );
+    expect(router.history.canGoBack()).toBe(false);
   });
 
   it("still reads an update whose scan only warned as updated", async () => {
