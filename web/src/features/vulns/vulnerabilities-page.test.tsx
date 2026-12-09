@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import type { VulnFinding, VulnFindings, VulnFindingsImage } from "@/api/vuln-findings";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { FindingsSearch } from "@/features/vulns/findings-search";
+import type { FindingsSearch, FindingsSearchPatch } from "@/features/vulns/findings-search";
 import { VulnerabilitiesPage } from "@/features/vulns/vulnerabilities-page";
 import "@/i18n";
 import { makeMe } from "@/test-me";
@@ -65,12 +65,15 @@ afterEach(() => {
   client.clear();
 });
 
-function mount(search: FindingsSearch = SEARCH) {
+function mount(
+  search: FindingsSearch = SEARCH,
+  onChange: (patch: FindingsSearchPatch) => void = () => {},
+) {
   const ui = (s: FindingsSearch) => (
     <QueryClientProvider client={client}>
       <TestRouter>
         <TooltipProvider>
-          <VulnerabilitiesPage search={s} onChange={() => {}} />
+          <VulnerabilitiesPage search={s} onChange={onChange} />
         </TooltipProvider>
       </TestRouter>
     </QueryClientProvider>
@@ -387,5 +390,199 @@ describe("An image row's finding lines", () => {
       ).toBe("false"),
     );
     expect(screen.queryByRole("table")).toBeNull();
+  });
+});
+
+const NOTICE_E2 = { envId: "e2", envName: "e2" };
+
+// An answer with no rows at all, for the empty states.
+function noRows(over: Partial<VulnFindings> = {}): VulnFindings {
+  return vulnFindings({ groups: [], total: 0, ...over });
+}
+
+describe("Notices", () => {
+  it("names a failed environment in a destructive alert with Retry environment, above the rows", async () => {
+    answer = vulnFindings({ failedEnvironments: [NOTICE_E2] });
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("e2 couldn't be read, so its findings aren't shown.");
+    const list = screen.getByRole("region", { name: "e1" });
+    expect(alert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The other environments' rows still render.
+    expect(within(list).getByRole("button", { name: /nginx:1\.27/ })).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry environment" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+  });
+
+  it("names a local environment in the Agent needed notice and draws it in no group", async () => {
+    answer = vulnFindings({ agentNeeded: [{ envId: "local1", envName: "local1" }] });
+    mount();
+    expect(await screen.findByText("Scanning needs an agent on 1 environment")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "local1" }).getAttribute("href")).toBe("/env/local1");
+    expect(screen.queryByRole("region", { name: "local1" })).toBeNull();
+  });
+
+  it("says scanning is off with the settings action only for someone who may toggle it", async () => {
+    answer = vulnFindings({
+      scanOff: [
+        { envId: "e3", envName: "e3" },
+        { envId: "e4", envName: "e4" },
+      ],
+    });
+    mount();
+    expect(
+      await screen.findByText(
+        "Scanning is off in 2 environments: e3, e4. Their images are not in this list.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open scanning settings" })).toBeNull();
+
+    cleanup();
+    me = makeMe({ allEnvironments: "admin" });
+    client.clear();
+    mount();
+    const several = await screen.findByRole("link", { name: "Open scanning settings" });
+    expect(several.getAttribute("href")).toBe("/settings/vulnerabilities");
+
+    cleanup();
+    client.clear();
+    answer = vulnFindings({ scanOff: [{ envId: "e3", envName: "e3" }] });
+    mount();
+    const one = await screen.findByRole("link", { name: "Open scanning settings" });
+    expect(one.getAttribute("href")).toBe("/settings/environments/e3");
+  });
+
+  it("names the partly scanned environments and puts the notices in order", async () => {
+    answer = vulnFindings({
+      failedEnvironments: [NOTICE_E2],
+      agentNeeded: [{ envId: "local1", envName: "local1" }],
+      scanOff: [{ envId: "e3", envName: "e3" }],
+      notScanned: [{ envId: "e5", envName: "e5" }],
+    });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <TestRouter>
+          <TooltipProvider>
+            <VulnerabilitiesPage search={SEARCH} onChange={() => {}} />
+          </TooltipProvider>
+        </TestRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("1 environment has nothing scanned yet: e5.");
+    const text = container.textContent ?? "";
+    const at = (needle: string) => text.indexOf(needle);
+    expect(at("e2 couldn't be read")).toBeGreaterThan(-1);
+    expect(at("e2 couldn't be read")).toBeLessThan(at("Scanning needs an agent"));
+    expect(at("Scanning needs an agent")).toBeLessThan(at("Scanning is off in 1 environment"));
+    expect(at("Scanning is off in 1 environment")).toBeLessThan(at("nothing scanned yet"));
+    expect(at("nothing scanned yet")).toBeLessThan(at("Last scan"));
+  });
+});
+
+describe("Empty states", () => {
+  const NONE_FOUND = /None found/;
+
+  it("says No vulnerabilities found only when everything visible was scanned clean", async () => {
+    answer = noRows();
+    mount();
+    expect(await screen.findByText("No vulnerabilities found")).toBeTruthy();
+    expect(screen.getByTestId("vuln-icon-ShieldCheck")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
+  it("says nothing matches when a filter is on, with Clear filters that clears every filter", async () => {
+    answer = noRows();
+    const change = vi.fn();
+    mount({ group: "image", severity: "high", q: "ssl" }, change);
+    expect(await screen.findByText("No vulnerabilities match these filters")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(change).toHaveBeenCalledWith({
+      env: undefined,
+      severity: undefined,
+      fixable: undefined,
+      showIgnored: undefined,
+      q: undefined,
+    });
+  });
+
+  it("says Nothing has been scanned yet with the environment headers below", async () => {
+    answer = noRows({ coverage: "none", notScanned: [{ envId: "e5", envName: "e5" }] });
+    mount();
+    expect(await screen.findByText("Nothing has been scanned yet")).toBeTruthy();
+    const header = screen.getByRole("region", { name: "e5" });
+    expect(within(header).getByText("Not scanned yet")).toBeTruthy();
+    expect(screen.queryByText(NONE_FOUND)).toBeNull();
+    expect(screen.queryByTestId("vuln-icon-ShieldCheck")).toBeNull();
+  });
+
+  it("says Scanning is turned off when every readable environment has it off", async () => {
+    answer = noRows({ coverage: "none", scanOff: [{ envId: "e3", envName: "e3" }] });
+    mount();
+    expect(await screen.findByText("Scanning is turned off")).toBeTruthy();
+    expect(screen.getByText("Ask an admin to turn it on.")).toBeTruthy();
+    expect(screen.queryByTestId("vuln-icon-ShieldCheck")).toBeNull();
+
+    cleanup();
+    client.clear();
+    me = makeMe({ allEnvironments: "admin" });
+    mount();
+    expect(await screen.findByText("Scanning is turned off")).toBeTruthy();
+    expect(screen.queryByText("Ask an admin to turn it on.")).toBeNull();
+  });
+
+  it("says Nothing to show with Retry environments when every environment failed", async () => {
+    answer = noRows({ coverage: "none", failedEnvironments: [NOTICE_E2] });
+    mount();
+    expect(await screen.findByText("Nothing to show")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry environments" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(screen.queryByText(NONE_FOUND)).toBeNull();
+    expect(screen.queryByTestId("vuln-icon-ShieldCheck")).toBeNull();
+  });
+
+  it("says Nothing found so far when only part of the images were scanned", async () => {
+    answer = noRows({ coverage: "partial", unscannedImages: 2 });
+    mount();
+    expect(await screen.findByText("Nothing found so far")).toBeTruthy();
+    expect(screen.getByText(/2 images have not finished a scan yet/)).toBeTruthy();
+    expect(screen.queryByText("No vulnerabilities found")).toBeNull();
+    expect(screen.queryByText(NONE_FOUND)).toBeNull();
+    expect(screen.queryByTestId("vuln-icon-ShieldCheck")).toBeNull();
+  });
+
+  it("draws the clean copy for no row only on a complete coverage", async () => {
+    for (const coverage of ["none", "partial"] as const) {
+      cleanup();
+      client.clear();
+      answer = noRows({ coverage });
+      mount();
+      await waitFor(() => expect(requests.length).toBeGreaterThan(0));
+      await screen.findByRole("heading", { name: "Vulnerabilities" });
+      await waitFor(() => expect(screen.queryByText("No vulnerabilities found")).toBeNull());
+    }
+  });
+});
+
+describe("Truncation footer", () => {
+  const rowsOf = (n: number) =>
+    Array.from({ length: n }, (_, i) => vulnFindingsImage({ key: `k${i}`, names: [`img${i}:1`] }));
+
+  it("draws no footer at 500 rows of 500 and the first 500 of 501 above", async () => {
+    answer = vulnFindings({ groups: [vulnFindingsGroup({ images: rowsOf(500) })], total: 500 });
+    mount();
+    await screen.findByRole("button", { name: /img499:1/ });
+    expect(screen.queryByText(/Showing the first/)).toBeNull();
+
+    cleanup();
+    client.clear();
+    answer = vulnFindings({
+      groups: [vulnFindingsGroup({ images: rowsOf(500) })],
+      total: 501,
+      truncated: true,
+    });
+    mount();
+    expect(
+      await screen.findByText("Showing the first 500 of 501. Narrow the filters to see the rest."),
+    ).toBeTruthy();
   });
 });
