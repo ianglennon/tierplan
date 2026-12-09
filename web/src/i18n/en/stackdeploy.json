@@ -111,6 +111,9 @@
       "removed_other": "The {{count}} objects created for this deploy that nothing uses were removed.",
       "removedCancelled": "Objects created for this deploy that nothing uses were removed.",
       "left": "TierPlan couldn't remove {{list}}. Remove them under Networks, Secrets or Configs.",
+      "scanRemoved_one": "The {{count}} image pulled only for the scan was removed again.",
+      "scanRemoved_other": "The {{count}} images pulled only for the scan were removed again.",
+      "scanLeft": "TierPlan couldn't remove {{list}} from {{node}}. Remove it under Images.",
       "object": "{{kind}} {{name}}",
       "label": "Cleaned up"
     },

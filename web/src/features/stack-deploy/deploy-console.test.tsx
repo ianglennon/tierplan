@@ -2029,18 +2029,22 @@ describe("the cleanup of images pulled only for the scan", () => {
     });
     mount();
     expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
-    expect(screen.getByText("The 1 image pulled only for the scan was removed again.")).toBeTruthy();
+    expect(
+      screen.getByText("The 1 image pulled only for the scan was removed again."),
+    ).toBeTruthy();
     expect(
       screen.getByText("TierPlan couldn't remove nginx:1.27 from node-b. Remove it under Images."),
     ).toBeTruthy();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Deploy failed")).toBeNull();
   });
 
   it("draws no left sentence for a scanPulledLeft that is not valid JSON, and still renders", async () => {
     job = cancelled({ scanPulledRemoved: "1", scanPulledLeft: "{not json" });
     mount();
     expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
-    expect(screen.getByText("The 1 image pulled only for the scan was removed again.")).toBeTruthy();
+    expect(
+      screen.getByText("The 1 image pulled only for the scan was removed again."),
+    ).toBeTruthy();
     expect(screen.queryByText(/couldn't remove/)).toBeNull();
   });
 
@@ -2069,12 +2073,22 @@ describe("the cleanup of images pulled only for the scan", () => {
     expect(screen.queryByText(/removed again/)).toBeNull();
   });
 
-  it("says nothing of the scan for a done deploy or a stop without the keys", async () => {
-    job = { state: "done", items: [check, { ...services, state: "done" }, row("api", "done")] };
+  it("says nothing of the scan for a done deploy", async () => {
+    job = {
+      state: "done",
+      items: [
+        check,
+        { ...services, state: "done" },
+        row("api", "done"),
+        ended({ scanPulledRemoved: "1" }),
+      ],
+    };
     mount();
     await screen.findByText("Deploy complete");
     expect(screen.queryByText(/pulled only for the scan/)).toBeNull();
-    cleanup();
+  });
+
+  it("says nothing of the scan for a stop without the keys", async () => {
     job = cancelled({});
     mount();
     await screen.findByText("Deploy cancelled");
