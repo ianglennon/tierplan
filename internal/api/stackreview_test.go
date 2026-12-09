@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/swarm"
 
+	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
@@ -25,6 +27,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -441,6 +444,113 @@ func TestStackReviewNeverPulls(t *testing.T) {
 	}
 	if w := f.fake.Writes(); len(w) != 0 {
 		t.Errorf("a review wrote %v", w)
+	}
+}
+
+// TestStackReviewVerdictMatchesImagesPage (D-25, Phase 34): the review and the Vulnerabilities page never disagree. For one
+// environment and one image with a stored result, the verdict, the badge and the time of the review's row, as JSON, are those
+// the environment's image list answers for the same image, so a field added to one body and not the other fails here.
+func TestStackReviewVerdictMatchesImagesPage(t *testing.T) {
+	t.Parallel()
+	holders := &listHolders{byEnv: map[string][]vulnscan.Holder{}}
+	var store *vulnscan.Store
+	var cache *vulnscan.PolicyCache
+	f, e := stackEnvTuned(t, func(f *envFix) {
+		store = vulnscan.NewStore(f.st, f.clk.now)
+		ps := &vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write}
+		cache = &vulnscan.PolicyCache{Store: ps}
+		if err := cache.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		svc := vulnscan.NewService(vulnscan.ServiceConfig{Store: store, Policy: cache, Holders: holders})
+		viewer := &vulnscan.Viewer{Service: svc, Store: store, Policy: cache, Ignores: vulnscan.IgnoreStore{Q: f.st.Q, W: f.st.Write}, Now: f.clk.now}
+		f.vulnscan = &api.VulnScanDeps{Policy: ps, Now: f.clk.now, Images: viewer, Findings: viewer, Envs: f.svc}
+		f.scanReview = &vulnscan.Gate{Service: svc, Store: store, Holders: holders, Policies: cache, Viewer: viewer, Clock: fixtureClock{f.clk}}
+	})
+	ctx := context.Background()
+	ps := &vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write}
+	_, version, err := ps.Env(ctx, e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err := ps.SetEnv(ctx, f.st.Q, e.ID, vulnscan.Overrides{Enabled: &on}, version, "test", f.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "mp")
+	saveCompose(t, operator, st.ID, reviewCompose, `[]`)
+
+	// An image the environment holds under the digest the review will choose, with a stored result that counts for block.
+	digest := dockertest.FakeDigestOf("docker.io/library/nginx:1.27-alpine")
+	k := imageKey(1)
+	h := localHolder(e.ID, k)
+	h.Local, h.Names = false, []string{"nginx:1.27-alpine", "nginx@" + digest}
+	holders.set(e.ID, h)
+	err = store.Save(ctx, vulnscan.SaveInput{
+		Key: k, Scope: vulnscan.ScopeShared, Via: vulnscan.ViaScan, ScannedAt: f.clk.now(), DBSchema: 2, DBBuiltAt: f.clk.now().Add(-time.Hour),
+		Source: vulnscan.Source{EnvID: e.ID, AgentID: "agent-mp", NodeID: "node-mp", ScannerName: "trivy", ScannerVersion: "0.77.0"},
+		Report: &scanwire.Report{
+			V: scanwire.ReportVersion, Analysable: true, Counts: scanwire.Counts{Critical: 1, High: 1},
+			Findings: []scanwire.Finding{nvdFinding("CVE-2026-0001", "zlib", "1.3.1", 9.8), nvdFinding("CVE-2026-0002", "libx", "", 7.5)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The fixture's environment is the server's own socket, which no scan reaches without an agent, and a stack of an agent
+	// environment needs a connected agent that the fixture has not. The review is made as it is, with a gate that has no kind
+	// to ask, so it judges as for an agent's environment; the image list is read while the environment is marked an agent's,
+	// which is what its badge then answers.
+	var page, rev struct {
+		Images []map[string]any `json:"images"`
+	}
+	setKind := func(kind string) {
+		t.Helper()
+		if _, err := f.st.Write.Exec(`UPDATE environments SET kind = ? WHERE id = ?`, kind, e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setKind("agent")
+	rec := operator.do(http.MethodGet, "vulns/images", "")
+	setKind("local")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("images: %d %s", rec.Code, rec.Body)
+	} else if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if rec := operator.do(http.MethodPost, "stacks/"+st.ID+"/review", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("review: %d %s", rec.Code, rec.Body)
+	} else if err := json.Unmarshal(rec.Body.Bytes(), &rev); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Images) != 1 || len(rev.Images) != 1 {
+		t.Fatalf("page images %d, review images %d, want one of each", len(page.Images), len(rev.Images))
+	}
+	vuln, _ := rev.Images[0]["vuln"].(map[string]any)
+	if vuln == nil || vuln["state"] != "verdict" {
+		t.Fatalf("review vuln = %v, want state verdict", rev.Images[0]["vuln"])
+	}
+	img := page.Images[0]
+	if page := img["verdict"]; page == nil || !reflect.DeepEqual(vuln["verdict"], page) {
+		t.Errorf("verdict: review %v, page %v, want them equal", vuln["verdict"], page)
+	}
+	if !reflect.DeepEqual(vuln["badge"], img["badge"]) {
+		t.Errorf("badge: review %v, page %v, want them equal", vuln["badge"], img["badge"])
+	}
+	if vuln["scannedAt"] != img["scannedAt"] || vuln["scannedAt"] == nil {
+		t.Errorf("scannedAt: review %v, page %v, want them equal", vuln["scannedAt"], img["scannedAt"])
+	}
+	if keys, _ := vuln["keys"].([]any); len(keys) != 1 || keys[0] != img["key"] {
+		t.Errorf("keys: review %v, page key %v", vuln["keys"], img["key"])
+	}
+	if b, _ := img["badge"].(map[string]any); b["state"] != "vulnerable" {
+		t.Errorf("badge = %v, want vulnerable: the fixture's finding counts for notify", img["badge"])
 	}
 }
 
