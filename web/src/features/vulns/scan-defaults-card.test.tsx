@@ -30,6 +30,8 @@ function defaults(over: Partial<VulnScanDefaults> = {}): VulnScanDefaults {
     schedulePreset: "every_6h",
     notifyMin: 7,
     blockMin: 9,
+    blockEnabled: false,
+    overrideAllowed: true,
     envCap: 2,
     globalCap: 4,
     rematchConcurrency: 2,
