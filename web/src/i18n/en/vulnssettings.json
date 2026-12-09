@@ -45,7 +45,8 @@
       "ignores": {
         "title": "Ignores for all environments",
         "empty": "No ignores yet. An ignore hides one finding from the page, badges and alerts until it expires.",
-        "add": "Add ignore"
+        "add": "Add ignore",
+        "loadFailed": "TierPlan couldn't load the ignores. Reload the page to try again."
       }
     },
     "envCard": {
