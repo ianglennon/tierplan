@@ -100,11 +100,6 @@
         "helper": "These findings have no CVSS score, so TierPlan can't place them in a band. They don't make a badge or an alert."
       },
       "where": {
-        "line": "{{env}} · Stack {{stack}} · Service {{service}}",
-        "container": "{{line}} · Container {{name}}",
-        "stack": "Stack {{name}}",
-        "service": "Service {{name}}",
-        "containerName": "Container {{name}}",
         "join": " · ",
         "stackLabel": "Stack",
         "serviceLabel": "Service",
