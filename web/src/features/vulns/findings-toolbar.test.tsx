@@ -357,3 +357,84 @@ describe("fix, show ignored and clear", () => {
     expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
   });
 });
+
+describe("on a phone", () => {
+  beforeEach(() => {
+    flags.mobile = true;
+  });
+
+  it("draws Group by, the search and a Filters button, and holds the other controls in the sheet", async () => {
+    mount();
+    expect(await screen.findByRole("radio", { name: "By image" })).toBeTruthy();
+    expect(screen.getByRole("searchbox", { name: "Search vulnerabilities" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+    // Nothing of the desktop's second row or filters until the sheet is open.
+    expect(screen.queryByRole("switch", { name: "Show ignored" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Fix" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^All/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
+  it("counts the active filters on the Filters button", async () => {
+    mount({ severity: "high", fixable: "fixable" });
+    const button = await screen.findByRole("button", { name: "Filters, 2 active" });
+    expect(within(button).getByText("2")).toBeTruthy();
+  });
+
+  it("does not count the search, which has its own box", async () => {
+    mount({ q: "openssl" });
+    const button = await screen.findByRole("button", { name: "Filters" });
+    expect(within(button).queryByText("1")).toBeNull();
+  });
+
+  it("opens a sheet with Environments, Severity, Fix and Show ignored, and applies a change at once", async () => {
+    readsThreeOfFour();
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Filters" }));
+    const sheet = await screen.findByRole("dialog", { name: "Filters" });
+    expect(within(sheet).getByRole("button", { name: "Environments" })).toBeTruthy();
+    expect(within(sheet).getByRole("group", { name: "Severity" })).toBeTruthy();
+    expect(within(sheet).getByRole("combobox", { name: "Fix" })).toBeTruthy();
+    expect(within(sheet).getByRole("switch", { name: "Show ignored" })).toBeTruthy();
+
+    fireEvent.click(await within(sheet).findByRole("radio", { name: "High and above 4" }));
+    await waitFor(() => expect(last().searchParams.get("severity")).toBe("high"));
+    fireEvent.click(within(sheet).getByRole("switch", { name: "Show ignored" }));
+    await waitFor(() => expect(last().searchParams.get("showIgnored")).toBe("true"));
+    // The sheet is still open, and its button and the Filters button count what was set.
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show results" })).toBeTruthy();
+  });
+
+  it("closes on Show results and gives the focus back to the Filters button", async () => {
+    mount({ severity: "high" });
+    const button = await screen.findByRole("button", { name: "Filters, 1 active" });
+    fireEvent.click(button);
+    fireEvent.click(await screen.findByRole("button", { name: "Show results" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    // Show results only closes it: nothing was written.
+    expect(changes).toEqual([]);
+  });
+
+  it("clears every filter from the sheet's Clear filters", async () => {
+    mount({ group: "cve", severity: "high", fixable: "nofix", showIgnored: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Filters, 3 active" }));
+    const sheet = await screen.findByRole("dialog", { name: "Filters" });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(last().searchParams.has("severity")).toBe(false));
+    expect(last().searchParams.has("fixable")).toBe(false);
+    expect(last().searchParams.has("showIgnored")).toBe(false);
+    expect(last().searchParams.get("group")).toBe("cve");
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+  });
+
+  it("scrolls nothing sideways, in the toolbar or in the open sheet", async () => {
+    mount();
+    expect(await screen.findByRole("radio", { name: "By image" })).toBeTruthy();
+    expect(document.querySelector(".overflow-x-auto")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    await screen.findByRole("dialog", { name: "Filters" });
+    expect(document.querySelector(".overflow-x-auto")).toBeNull();
+  });
+});
