@@ -643,6 +643,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
               threshold={view.blockMin.value}
               scanningOff={!view.enabled.value}
               block={{
+                // A 422 blocking_needs_scanning (or blocking_needs_agent), read by failureOf.
                 error:
                   failure?.kind === "blocking"
                     ? failure.needs === "scanning"
