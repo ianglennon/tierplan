@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -17,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/gitsync"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/internal/updates"
 )
 
@@ -736,5 +738,52 @@ func TestNoDriftAfterUpdate(t *testing.T) {
 	got := answerOf[driftAnswer](t, s.operator.do(http.MethodGet, driftPath(s.st.ID, true), ""))
 	if got.State != "none" || got.Revision != 2 || got.Count != 0 {
 		t.Errorf("drift after the update = %+v, want none at revision 2", got)
+	}
+}
+
+// A stack update the vulnerability gate refuses (phase 35, GATE-02, D-17, D-23): the deploy ends at the scan step with nothing
+// written, so the run ends failed with the gate's reason, there is nothing to roll back, and the version is not remembered as broken.
+func TestStackUpdateRefusedByGate(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	s := newShopWith(t, func(f *envFix) {
+		f.scanGate = gate
+		f.stackClock = &instantClock{now: time.Unix(1_700_000_000, 0)}
+	}, "web", "api")
+	s.move(t, "web", 'b')
+	// The gate passes the first deploy of the fixture and refuses the update.
+	gate.Verdict = stackops.GateVerdict{
+		Outcome: stackops.GateRefused, Code: stackops.CodeVulnBlocked, Image: "registry.test/team/web:1",
+		Message: "registry.test/team/web:1 has 1 finding at or above 9.0.", Keys: []string{"k"}, Blocking: true, OverrideAllowed: true,
+	}
+	before := len(s.f.fake.ServiceUpdates())
+
+	jobID, job := s.startUpdate(t, "stack", "shop")
+
+	run := s.f.runByJob(t, jobID)
+	if run.State != updates.RunFailed || run.Reason != updates.ReasonVulnBlocked || run.RollbackSeq != 0 {
+		t.Errorf("run = %+v, want failed with reason vuln_blocked and no rollback", run)
+	}
+	steps := stepStates(job)
+	if _, ok := steps[updates.ItemRollback]; ok {
+		t.Errorf("steps = %v, want no rollback step: nothing was written", steps)
+	}
+	if steps["scan"] != jobs.ItemFailed {
+		t.Errorf("steps = %v, want the scan step failed", steps)
+	}
+	if n := len(s.f.fake.ServiceUpdates()) - before; n != 0 {
+		t.Errorf("%d service writes after the refusal, want none: the services run the images they had", n)
+	}
+	if revs := s.f.revisions(t, s.st.ID); len(revs) != 2 || revs[1].Outcome != "failed" {
+		t.Errorf("revisions = %+v, want the good revision 1 and the failed update 2, no rollback revision", revs)
+	}
+	if fails := s.failures(t); len(fails) != 0 {
+		t.Errorf("failures = %+v, want none: a refusal is not a broken version", fails)
+	}
+	if rows := s.f.auditRows(t, "image.update_failed"); len(rows) != 1 || rows[0].Details["reason"] != updates.ReasonVulnBlocked {
+		t.Errorf("image.update_failed rows = %+v, want one with reason vuln_blocked", rows)
+	}
+	if _, held := s.f.stackLocks.Held(s.e.ID); held {
+		t.Error("the lock is still held after the refusal")
 	}
 }

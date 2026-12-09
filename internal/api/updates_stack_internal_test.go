@@ -44,3 +44,19 @@ func TestUpdateFailureReasons(t *testing.T) {
 		}
 	}
 }
+
+// A refusal by the vulnerability gate keeps its own code as the run's reason (phase 35, D-17).
+func TestUpdateFailureReasonVulnCodes(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[string]string{
+		stackops.CodeVulnBlocked:    updates.ReasonVulnBlocked,
+		stackops.CodeVulnUnverified: updates.ReasonVulnUnverified,
+	} {
+		if got := updateFailureReason(code); got != want {
+			t.Errorf("updateFailureReason(%q) = %q, want %q", code, got, want)
+		}
+		if isPullFailureCode(code) {
+			t.Errorf("isPullFailureCode(%q) = true, want false: a refusal says nothing about the version's pull", code)
+		}
+	}
+}
