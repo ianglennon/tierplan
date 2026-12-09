@@ -828,8 +828,9 @@ func refusalMessage(first *gateRow, refused []*gateRow) string {
 // override says whether the request's override covers the refusal, and when it carries one that is not honoured, why.
 // It is judged here, for the caller, at the lock: the permission and the environment's override_allowed are read now
 // and not taken from the request (D-15); an automatic request is never overridden (D-19); and every refused key must be
-// one the override names, compared as a parsed Key and never by tag (D-14). A refused row that has no key at all (an
-// image no node could be found for) has none to name, so it is covered by an override that is otherwise honoured.
+// one the override names, compared as a parsed Key and never by tag (D-14). An override must name at least one key
+// that parses: one that names none is never honoured. A refused row that has no key at all (an image no node could be
+// found for) has none to name, so it is covered by an override that is otherwise honoured and names a key.
 func (run *gateRun) override(refused []*gateRow) (honoured bool, why string) {
 	o := run.req.Override
 	if o == nil {
@@ -848,6 +849,9 @@ func (run *gateRun) override(refused []*gateRow) (honoured bool, why string) {
 		if k, err := parseOverrideKey(text); err == nil {
 			named[k] = true
 		}
+	}
+	if len(named) == 0 {
+		return false, "The override names no image. Name each blocked or unverified image to override it."
 	}
 	for _, row := range refused {
 		for _, k := range row.keys {

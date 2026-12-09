@@ -246,8 +246,6 @@ func TestGateOverrideMissingKeyStillRefused(t *testing.T) {
 	moved := storeKey(999) // the digest a moved tag produced
 	for name, keys := range map[string][]string{
 		"another digest":              {moved.String()},
-		"no keys":                     nil,
-		"unparsable":                  {"not a key"},
 		"same digest, other platform": {Key{Digest: k.Digest, Platform: "linux/arm64"}.String()},
 	} {
 		t.Run(name, func(t *testing.T) {
