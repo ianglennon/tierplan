@@ -88,10 +88,14 @@ export function linesOf(answer: VulnFindings | undefined, envId: string, key: st
   return image?.findings ?? [];
 }
 
-// unscoredLinesOf picks the unscored finding lines of the image out of the answer to a key request.
+// unscoredLinesOf picks the unscored finding lines of the image out of the answer to a key request. The
+// server puts them on the image's row of the unscored section, and also on its scored row when it has
+// one. An image whose lines are all unscored, or whose scored lines the severity chip hides, has no scored
+// row, so the unscored section is read first.
 export function unscoredLinesOf(answer: VulnFindings | undefined, envId: string, key: string) {
-  const image = (answer?.groups ?? [])
-    .flatMap((g) => g.images ?? [])
-    .find((i) => i.envId === envId && i.key === key);
+  const match = (i: VulnFindingsImage) => i.envId === envId && i.key === key;
+  const image =
+    (answer?.unscored?.images ?? []).find(match) ??
+    (answer?.groups ?? []).flatMap((g) => g.images ?? []).find(match);
   return image?.unscoredFindings ?? [];
 }
