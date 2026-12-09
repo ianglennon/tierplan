@@ -215,6 +215,7 @@ func TestGateTimeoutBlockingKeepsScan(t *testing.T) {
 func TestGateOverrideCoversExactKeys(t *testing.T) {
 	f, k := blockingFix(t, 20, score("CVE-9-8", "libz", 9.8))
 	chk := &fakeOverrideChecker{allow: true}
+	f.gate.Audit = &fakeAudit{} // an override is honoured only with a row to record it in
 	f.gate.Checker = chk
 	job, v := f.judgeReq(overrideReq("accepted risk", k.String()))
 	if v.Outcome != stackops.GateOverridden || v.Code != stackops.CodeVulnBlocked || !v.Blocking || !v.OverrideAllowed {
@@ -234,6 +235,7 @@ func TestGateOverrideCoversExactKeys(t *testing.T) {
 func TestGateOverrideAcceptsTokenForm(t *testing.T) {
 	f, k := blockingFix(t, 21, score("CVE-9-8", "libz", 9.8))
 	f.gate.Checker = &fakeOverrideChecker{allow: true}
+	f.gate.Audit = &fakeAudit{} // an override is honoured only with a row to record it in
 	_, v := f.judgeReq(overrideReq("accepted risk", k.Token()))
 	if v.Outcome != stackops.GateOverridden {
 		t.Fatalf("verdict = %+v, want a key given as its token to be honoured", v)
@@ -336,6 +338,7 @@ func TestGateAutomaticNeverOverrides(t *testing.T) {
 func TestGateOverrideUnverified(t *testing.T) {
 	f, k := blockingFix(t, 60)
 	f.gate.Checker = &fakeOverrideChecker{allow: true}
+	f.gate.Audit = &fakeAudit{} // an override is honoured only with a row to record it in
 	f.hub.script("agent-a", answer(errOutcome(scanwire.ErrDBMissing), nil))
 	f.start()
 	job, v := f.judgeReq(overrideReq("db is being rebuilt", k.String()))

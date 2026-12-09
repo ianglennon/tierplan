@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -914,6 +915,9 @@ func (run *gateRun) settle(rows []*gateRow, overridden bool) {
 // still records what it refused.
 const auditBound = 10 * time.Second
 
+// errNoAuditSink is why an override cannot be recorded when the gate has no audit writer.
+var errNoAuditSink = errors.New("the scan gate has no audit writer")
+
 // maxAuditFindings is how many finding IDs an audit row lists, the highest scores first.
 const maxAuditFindings = 10
 
@@ -921,6 +925,10 @@ const maxAuditFindings = 10
 // that stands, vuln.override_used for one an override covered. It returns the first error and stops there.
 func (run *gateRun) record(refused []*gateRow, action string) error {
 	if run.g.Audit == nil {
+		if action == audit.ActionVulnOverrideUsed {
+			// An override is never honoured without its row, so a gate that has nowhere to write one refuses it.
+			return errNoAuditSink
+		}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(run.parent), auditBound)
