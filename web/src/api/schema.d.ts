@@ -19289,6 +19289,27 @@ export interface components {
              */
             version: "3.x" | "4.0" | "2.0" | "";
         };
+        VulnFindingAffectedBody: {
+            /** @description The environment that holds the image */
+            envId: string;
+            /** @description Its name */
+            envName: string;
+            /** @description The vulnerability's lines in the image that pass the filters, one for each package, highest score first, then package and installed version */
+            findings: components["schemas"]["VulnFindingBody"][] | null;
+            /** @description The image's content key, in the form the images routes take */
+            key: string;
+            /** @description The image's tags and digests, sorted */
+            names: string[] | null;
+            /** @description The image's platform. Empty when its identity could not be read */
+            platform: string;
+            /** @description The repositories of those names, sorted */
+            repositories: string[] | null;
+            /**
+             * Format: double
+             * @description The highest effective score among the lines. 0 for unscored lines
+             */
+            worstScore: number;
+        };
         VulnFindingBody: {
             /**
              * @description The band of the effective score: critical 9.0 and above, high 7.0, medium 4.0, low 0.1. Empty when the finding is unscored
@@ -19327,6 +19348,42 @@ export interface components {
             status: string;
             /** @description The advisory ID, for example CVE-2024-12345 */
             vulnId: string;
+        };
+        VulnFindingCVERow: {
+            /** @description The images it is found in, worst line score first, then environment name, then image name, content key and environment ID. At most 50 */
+            affected: components["schemas"]["VulnFindingAffectedBody"][] | null;
+            /**
+             * @description The band of the worst score. Empty in the unscored section
+             * @enum {string}
+             */
+            band: "critical" | "high" | "medium" | "low" | "";
+            /**
+             * Format: int64
+             * @description How many environments hold those images
+             */
+            environments: number;
+            /**
+             * Format: int64
+             * @description How many of its lines have a fixed version
+             */
+            fixable: number;
+            /**
+             * Format: int64
+             * @description How many images it is found in, counting an image held in two environments twice, whatever the cap on affected
+             */
+            images: number;
+            /**
+             * Format: int64
+             * @description How many affected images are left out of affected by its cap of 50
+             */
+            moreAffected: number;
+            /** @description The advisory ID, for example CVE-2024-12345 */
+            vulnId: string;
+            /**
+             * Format: double
+             * @description The highest effective score among its lines. 0 in the unscored section
+             */
+            worstScore: number;
         };
         VulnFindingIgnoreBody: {
             /** @description Why the vulnerability is ignored, as the person chose it */
@@ -19385,9 +19442,11 @@ export interface components {
              * @enum {string}
              */
             coverage: "none" | "partial" | "complete";
+            /** @description With group cve: one row for each vulnerability that has a scored line passing the filters. Empty with group image */
+            cves: components["schemas"]["VulnFindingCVERow"][] | null;
             /** @description Environments whose images could not be read just now; the others are answered */
             failedEnvironments: components["schemas"]["FailedEnvironmentBody"][] | null;
-            /** @description One group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent */
+            /** @description With group image: one group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent. Empty with group cve */
             groups: components["schemas"]["VulnFindingsGroupBody"][] | null;
             /** @description Environments that hold images none of which has a result yet */
             notScanned: components["schemas"]["FailedEnvironmentBody"][] | null;
@@ -19395,7 +19454,7 @@ export interface components {
             scanOff: components["schemas"]["FailedEnvironmentBody"][] | null;
             /**
              * Format: int64
-             * @description How many image rows match the filters, whatever the cap
+             * @description How many image rows (group image) or vulnerability rows (group cve) match the filters, whatever the cap
              */
             total: number;
             /** @description True when total is more than the rows returned */
@@ -19506,14 +19565,14 @@ export interface components {
             worstScore: number;
         };
         VulnFindingsUnscoredBody: {
-            /** @description The images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID */
+            /** @description With group image: the images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID. Empty with group cve */
             images: components["schemas"]["VulnFindingsImageBody"][] | null;
             /**
              * Format: int64
-             * @description How many such images match, whatever the cap
+             * @description How many such images (group image) or vulnerabilities (group cve) match, whatever the cap
              */
             total: number;
-            /** @description True when total is more than the images returned */
+            /** @description True when total is more than the rows returned */
             truncated: boolean;
         };
         VulnFindingsWarningBody: {
@@ -34604,11 +34663,11 @@ export interface operations {
                 fixable?: "" | "fixable" | "nofix";
                 /** @description Also list the findings an active ignore applies to, each with ignored true. They are left out by default */
                 showIgnored?: boolean;
-                /** @description How the answer is grouped: image (the default) */
-                group?: "" | "image";
+                /** @description How the answer is grouped: image (the default) answers groups of image rows, cve one row for each vulnerability ID in cves. Every filter, the chips and the notices are the same for both */
+                group?: "image" | "cve";
                 /** @description Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap */
                 q?: string;
-                /** @description One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and its rows carry the finding lines */
+                /** @description One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and with group image its rows carry the finding lines */
                 key?: string;
             };
             header?: never;

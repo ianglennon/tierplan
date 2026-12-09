@@ -43,9 +43,9 @@ type VulnFindingsInput struct {
 	Severity    string `query:"severity" enum:",critical,high,medium,low" doc:"Only findings whose effective score is in this band or above: critical 9.0, high 7.0, medium 4.0, low 0.1 (low is every scored finding). Unscored findings are never filtered by it. Applied before the 500-row cap, and never to the chips"`
 	Fixable     string `query:"fixable" enum:",fixable,nofix" doc:"fixable keeps findings with a fixed version, nofix those without one. Applied before the 500-row cap"`
 	ShowIgnored bool   `query:"showIgnored" doc:"Also list the findings an active ignore applies to, each with ignored true. They are left out by default"`
-	Group       string `query:"group" enum:",image" doc:"How the answer is grouped: image (the default)"`
+	Group       string `query:"group" enum:"image,cve" default:"image" doc:"How the answer is grouped: image (the default) answers groups of image rows, cve one row for each vulnerability ID in cves. Every filter, the chips and the notices are the same for both"`
 	Q           string `query:"q" maxLength:"200" doc:"Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap"`
-	Key         string `query:"key" maxLength:"200" doc:"One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and its rows carry the finding lines"`
+	Key         string `query:"key" maxLength:"200" doc:"One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and with group image its rows carry the finding lines"`
 }
 
 // VulnFindingsChipsBody is how many scored finding lines each severity chip counts. They count after every filter but the severity,
@@ -104,17 +104,42 @@ type VulnFindingsGroupBody struct {
 	Images     []VulnFindingsImageBody `json:"images" doc:"The environment's images among the rows returned, in the answer's order: worst score first, then image name, content key"`
 }
 
+// VulnFindingAffectedBody is one image of one environment that a vulnerability is found in, with that vulnerability's lines in it.
+type VulnFindingAffectedBody struct {
+	EnvID        string            `json:"envId" doc:"The environment that holds the image"`
+	EnvName      string            `json:"envName" doc:"Its name"`
+	Key          string            `json:"key" doc:"The image's content key, in the form the images routes take"`
+	Platform     string            `json:"platform" doc:"The image's platform. Empty when its identity could not be read"`
+	Names        []string          `json:"names" doc:"The image's tags and digests, sorted"`
+	Repositories []string          `json:"repositories" doc:"The repositories of those names, sorted"`
+	WorstScore   float64           `json:"worstScore" doc:"The highest effective score among the lines. 0 for unscored lines"`
+	Findings     []VulnFindingBody `json:"findings" doc:"The vulnerability's lines in the image that pass the filters, one for each package, highest score first, then package and installed version"`
+}
+
+// VulnFindingCVERow is one vulnerability across the environments the caller may read (group=cve).
+type VulnFindingCVERow struct {
+	VulnID       string                    `json:"vulnId" doc:"The advisory ID, for example CVE-2024-12345"`
+	WorstScore   float64                   `json:"worstScore" doc:"The highest effective score among its lines. 0 in the unscored section"`
+	Band         string                    `json:"band" enum:"critical,high,medium,low," doc:"The band of the worst score. Empty in the unscored section"`
+	Fixable      int                       `json:"fixable" minimum:"0" doc:"How many of its lines have a fixed version"`
+	Images       int                       `json:"images" minimum:"0" doc:"How many images it is found in, counting an image held in two environments twice, whatever the cap on affected"`
+	Environments int                       `json:"environments" minimum:"0" doc:"How many environments hold those images"`
+	Affected     []VulnFindingAffectedBody `json:"affected" doc:"The images it is found in, worst line score first, then environment name, then image name, content key and environment ID. At most 50"`
+	MoreAffected int                       `json:"moreAffected" minimum:"0" doc:"How many affected images are left out of affected by its cap of 50"`
+}
+
 // VulnFindingsUnscoredBody is the findings that have no score and no usable severity, which are in no chip, count or worst score.
 type VulnFindingsUnscoredBody struct {
-	Images    []VulnFindingsImageBody `json:"images" doc:"The images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID"`
-	Total     int                     `json:"total" minimum:"0" doc:"How many such images match, whatever the cap"`
-	Truncated bool                    `json:"truncated" doc:"True when total is more than the images returned"`
+	Images    []VulnFindingsImageBody `json:"images" doc:"With group image: the images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID. Empty with group cve"`
+	Total     int                     `json:"total" minimum:"0" doc:"How many such images (group image) or vulnerabilities (group cve) match, whatever the cap"`
+	Truncated bool                    `json:"truncated" doc:"True when total is more than the rows returned"`
 }
 
 // VulnFindingsBody is the answer of GET /api/vulns/findings.
 type VulnFindingsBody struct {
-	Groups             []VulnFindingsGroupBody  `json:"groups" doc:"One group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent"`
-	Total              int                      `json:"total" minimum:"0" doc:"How many image rows match the filters, whatever the cap"`
+	Groups             []VulnFindingsGroupBody  `json:"groups" doc:"With group image: one group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent. Empty with group cve"`
+	Cves               []VulnFindingCVERow      `json:"cves" doc:"With group cve: one row for each vulnerability that has a scored line passing the filters. Empty with group image"`
+	Total              int                      `json:"total" minimum:"0" doc:"How many image rows (group image) or vulnerability rows (group cve) match the filters, whatever the cap"`
 	Truncated          bool                     `json:"truncated" doc:"True when total is more than the rows returned"`
 	Chips              VulnFindingsChipsBody    `json:"chips" doc:"How many scored finding lines each severity chip counts, after every filter but the severity"`
 	Unscored           VulnFindingsUnscoredBody `json:"unscored" doc:"The unscored findings, by image"`
@@ -241,10 +266,12 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 	})
 
 	body := VulnFindingsBody{
-		Groups: []VulnFindingsGroupBody{}, Coverage: "none",
+		Groups: []VulnFindingsGroupBody{}, Cves: []VulnFindingCVERow{}, Coverage: "none",
 		Unscored:    VulnFindingsUnscoredBody{Images: []VulnFindingsImageBody{}},
 		AgentNeeded: []FailedEnvironmentBody{}, ScanOff: []FailedEnvironmentBody{}, NotScanned: []FailedEnvironmentBody{}, FailedEnvironments: []FailedEnvironmentBody{},
 	}
+	byCVE := in.Group == "cve"
+	cves := cveSet{}
 	var rows, unscoredRows []findingsRow
 	lastScan := map[string]time.Time{}
 	totalImages, scannedImages := 0, 0
@@ -275,6 +302,11 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 			if flt.key != "" && imageKeyOf(im.img) != flt.key {
 				continue
 			}
+			if byCVE {
+				scoredLines, _ := flt.split(im, &body.Chips)
+				cves.add(im, scoredLines)
+				continue
+			}
 			scored, unscored := flt.rowsOf(im, r.Val.mutes, &body.Chips)
 			if scored != nil {
 				rows = append(rows, *scored)
@@ -292,6 +324,11 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		body.Coverage = "complete"
 	default:
 		body.Coverage = "partial"
+	}
+	if byCVE {
+		body.Cves = cves.rows()
+		body.Total = len(body.Cves)
+		return &VulnFindingsOutput{CacheControl: "no-store", Body: sortedNotices(body)}, nil
 	}
 	slices.SortStableFunc(rows, compareFindingsRows)
 	slices.SortStableFunc(unscoredRows, compareUnscoredRows)
@@ -316,15 +353,20 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		}
 		body.Groups[g].Images = append(body.Groups[g].Images, row.body)
 	}
+	slices.SortStableFunc(body.Groups, func(a, b VulnFindingsGroupBody) int {
+		return cmp.Or(compareText(a.EnvName, b.EnvName), cmp.Compare(a.EnvID, b.EnvID))
+	})
+	return &VulnFindingsOutput{CacheControl: "no-store", Body: sortedNotices(body)}, nil
+}
+
+// sortedNotices puts each environment notice list in the answer's order, by environment name then ID, so both groupings say the same.
+func sortedNotices(body VulnFindingsBody) VulnFindingsBody {
 	for _, notices := range [][]FailedEnvironmentBody{body.AgentNeeded, body.ScanOff, body.NotScanned, body.FailedEnvironments} {
 		slices.SortStableFunc(notices, func(a, b FailedEnvironmentBody) int {
 			return cmp.Or(compareText(a.EnvName, b.EnvName), cmp.Compare(a.EnvID, b.EnvID))
 		})
 	}
-	slices.SortStableFunc(body.Groups, func(a, b VulnFindingsGroupBody) int {
-		return cmp.Or(compareText(a.EnvName, b.EnvName), cmp.Compare(a.EnvID, b.EnvID))
-	})
-	return &VulnFindingsOutput{CacheControl: "no-store", Body: body}, nil
+	return body
 }
 
 // readFindingsEnv reads one environment: its held images and the judged findings of each that has a result.
@@ -487,16 +529,16 @@ func (a *rowAgg) add(l findingLine) {
 	}
 }
 
-// rowsOf is the image's row among the scored ones and its row among the unscored ones, each nil when it has no line that passes.
-// Every scored line that passes the filters but the severity is counted in the chips, so they do not move with the severity.
-func (f findingsFilter) rowsOf(im *findingsImage, mutes map[string]bool, chips *VulnFindingsChipsBody) (scored, unscored *findingsRow) {
-	var sc, un rowAgg
+// split is the image's lines that pass the filters but the severity, counted in the chips when scored, as the scored lines that also
+// pass the severity and the unscored lines. Every scored line that passes the filters but the severity is counted in the chips, so
+// they do not move with the severity, and are the same for both groupings.
+func (f findingsFilter) split(im *findingsImage, chips *VulnFindingsChipsBody) (scored, unscored []findingLine) {
 	for _, l := range im.lines {
 		if !f.keeps(im, l) {
 			continue
 		}
 		if !l.scored() {
-			un.add(l)
+			unscored = append(unscored, l)
 			continue
 		}
 		chips.All++
@@ -510,8 +552,21 @@ func (f findingsFilter) rowsOf(im *findingsImage, mutes map[string]bool, chips *
 			}
 		}
 		if f.severe(l) {
-			sc.add(l)
+			scored = append(scored, l)
 		}
+	}
+	return scored, unscored
+}
+
+// rowsOf is the image's row among the scored ones and its row among the unscored ones, each nil when it has no line that passes.
+func (f findingsFilter) rowsOf(im *findingsImage, mutes map[string]bool, chips *VulnFindingsChipsBody) (scored, unscored *findingsRow) {
+	var sc, un rowAgg
+	scoredLines, unscoredLines := f.split(im, chips)
+	for _, l := range scoredLines {
+		sc.add(l)
+	}
+	for _, l := range unscoredLines {
+		un.add(l)
 	}
 	if sc.n > 0 {
 		row := imageRow(im, mutes)
@@ -669,4 +724,99 @@ func compareUnscoredRows(a, b findingsRow) int {
 		compareText(a.body.EnvName, b.body.EnvName),
 		cmp.Compare(a.body.EnvID, b.body.EnvID),
 	)
+}
+
+// cveAgg is one vulnerability's lines across every image they are in.
+type cveAgg struct {
+	id      string
+	worst   int
+	band    vulns.Band
+	fixable int
+	entries map[*findingsImage]*cveEntry
+}
+
+// cveEntry is one image's lines of one vulnerability.
+type cveEntry struct {
+	image *findingsImage
+	lines []findingLine
+	worst int
+}
+
+// cveSet is the vulnerabilities found so far, by vulnerability ID.
+type cveSet map[string]*cveAgg
+
+// add puts an image's lines under their vulnerability IDs: the same ID in two packages is two lines under one row and one entry.
+func (s cveSet) add(im *findingsImage, lines []findingLine) {
+	for _, l := range lines {
+		a := s[l.f.ID]
+		if a == nil {
+			a = &cveAgg{id: l.f.ID, entries: map[*findingsImage]*cveEntry{}}
+			s[l.f.ID] = a
+		}
+		e := a.entries[im]
+		if e == nil {
+			e = &cveEntry{image: im}
+			a.entries[im] = e
+		}
+		e.lines = append(e.lines, l)
+		e.worst = max(e.worst, l.v.Score.Tenths)
+		if l.v.Fixable {
+			a.fixable++
+		}
+		if l.v.Score.Tenths > a.worst {
+			a.worst, a.band = l.v.Score.Tenths, l.v.Band
+		}
+	}
+}
+
+// rows are the vulnerability rows in the order of their IDs.
+func (s cveSet) rows() []VulnFindingCVERow {
+	out := make([]VulnFindingCVERow, 0, len(s))
+	for _, a := range s {
+		out = append(out, a.row())
+	}
+	slices.SortStableFunc(out, func(a, b VulnFindingCVERow) int { return cmp.Compare(a.VulnID, b.VulnID) })
+	return out
+}
+
+func (a *cveAgg) row() VulnFindingCVERow {
+	entries := make([]*cveEntry, 0, len(a.entries))
+	envSet := map[string]bool{}
+	for im, e := range a.entries {
+		entries = append(entries, e)
+		envSet[im.env.ID] = true
+	}
+	slices.SortStableFunc(entries, func(x, y *cveEntry) int {
+		return cmp.Or(
+			cmp.Compare(y.worst, x.worst),
+			compareText(x.image.env.Name, y.image.env.Name),
+			compareText(firstName(x.image.img.Names), firstName(y.image.img.Names)),
+			cmp.Compare(imageKeyOf(x.image.img), imageKeyOf(y.image.img)),
+			cmp.Compare(x.image.env.ID, y.image.env.ID),
+		)
+	})
+	row := VulnFindingCVERow{
+		VulnID: a.id, WorstScore: float64(a.worst) / 10, Band: string(a.band), Fixable: a.fixable,
+		Images: len(entries), Environments: len(envSet), Affected: make([]VulnFindingAffectedBody, 0, len(entries)),
+	}
+	for _, e := range entries {
+		row.Affected = append(row.Affected, e.body())
+	}
+	return row
+}
+
+func (e *cveEntry) body() VulnFindingAffectedBody {
+	slices.SortStableFunc(e.lines, func(a, b findingLine) int {
+		return cmp.Or(cmp.Compare(b.v.Score.Tenths, a.v.Score.Tenths), cmp.Compare(a.f.Pkg, b.f.Pkg), cmp.Compare(a.f.Installed, b.f.Installed))
+	})
+	fs, vs := make([]scanwire.Finding, len(e.lines)), make([]vulns.Verdict, len(e.lines))
+	for i, l := range e.lines {
+		fs[i], vs[i] = l.f, l.v
+	}
+	im := e.image
+	return VulnFindingAffectedBody{
+		EnvID: im.env.ID, EnvName: im.env.Name, Key: imageKeyOf(im.img), Platform: im.img.Platform,
+		Names: nonNil(im.img.Names), Repositories: nonNil(im.img.Repositories),
+		WorstScore: float64(e.worst) / 10, Findings: vulnFindingBodies(fs, vs, true),
+	}
 }

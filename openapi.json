@@ -30262,6 +30262,73 @@
         ],
         "type": "object"
       },
+      "VulnFindingAffectedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "envId": {
+            "description": "The environment that holds the image",
+            "type": "string"
+          },
+          "envName": {
+            "description": "Its name",
+            "type": "string"
+          },
+          "findings": {
+            "description": "The vulnerability's lines in the image that pass the filters, one for each package, highest score first, then package and installed version",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "The image's content key, in the form the images routes take",
+            "type": "string"
+          },
+          "names": {
+            "description": "The image's tags and digests, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "platform": {
+            "description": "The image's platform. Empty when its identity could not be read",
+            "type": "string"
+          },
+          "repositories": {
+            "description": "The repositories of those names, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "worstScore": {
+            "description": "The highest effective score among the lines. 0 for unscored lines",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "envId",
+          "envName",
+          "key",
+          "platform",
+          "names",
+          "repositories",
+          "worstScore",
+          "findings"
+        ],
+        "type": "object"
+      },
       "VulnFindingBody": {
         "additionalProperties": false,
         "properties": {
@@ -30355,6 +30422,76 @@
           "notify",
           "block",
           "ignored"
+        ],
+        "type": "object"
+      },
+      "VulnFindingCVERow": {
+        "additionalProperties": false,
+        "properties": {
+          "affected": {
+            "description": "The images it is found in, worst line score first, then environment name, then image name, content key and environment ID. At most 50",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingAffectedBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "band": {
+            "description": "The band of the worst score. Empty in the unscored section",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              ""
+            ],
+            "type": "string"
+          },
+          "environments": {
+            "description": "How many environments hold those images",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fixable": {
+            "description": "How many of its lines have a fixed version",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "images": {
+            "description": "How many images it is found in, counting an image held in two environments twice, whatever the cap on affected",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "moreAffected": {
+            "description": "How many affected images are left out of affected by its cap of 50",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vulnId": {
+            "description": "The advisory ID, for example CVE-2024-12345",
+            "type": "string"
+          },
+          "worstScore": {
+            "description": "The highest effective score among its lines. 0 in the unscored section",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "vulnId",
+          "worstScore",
+          "band",
+          "fixable",
+          "images",
+          "environments",
+          "affected",
+          "moreAffected"
         ],
         "type": "object"
       },
@@ -30470,6 +30607,16 @@
             ],
             "type": "string"
           },
+          "cves": {
+            "description": "With group cve: one row for each vulnerability that has a scored line passing the filters. Empty with group image",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingCVERow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "failedEnvironments": {
             "description": "Environments whose images could not be read just now; the others are answered",
             "items": {
@@ -30481,7 +30628,7 @@
             ]
           },
           "groups": {
-            "description": "One group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent",
+            "description": "With group image: one group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent. Empty with group cve",
             "items": {
               "$ref": "#/components/schemas/VulnFindingsGroupBody"
             },
@@ -30511,7 +30658,7 @@
             ]
           },
           "total": {
-            "description": "How many image rows match the filters, whatever the cap",
+            "description": "How many image rows (group image) or vulnerability rows (group cve) match the filters, whatever the cap",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
@@ -30533,6 +30680,7 @@
         },
         "required": [
           "groups",
+          "cves",
           "total",
           "truncated",
           "chips",
@@ -30796,7 +30944,7 @@
         "additionalProperties": false,
         "properties": {
           "images": {
-            "description": "The images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID",
+            "description": "With group image: the images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID. Empty with group cve",
             "items": {
               "$ref": "#/components/schemas/VulnFindingsImageBody"
             },
@@ -30806,13 +30954,13 @@
             ]
           },
           "total": {
-            "description": "How many such images match, whatever the cap",
+            "description": "How many such images (group image) or vulnerabilities (group cve) match, whatever the cap",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
           },
           "truncated": {
-            "description": "True when total is more than the images returned",
+            "description": "True when total is more than the rows returned",
             "type": "boolean"
           }
         },
@@ -56239,15 +56387,16 @@
             }
           },
           {
-            "description": "How the answer is grouped: image (the default)",
+            "description": "How the answer is grouped: image (the default) answers groups of image rows, cve one row for each vulnerability ID in cves. Every filter, the chips and the notices are the same for both",
             "explode": false,
             "in": "query",
             "name": "group",
             "schema": {
-              "description": "How the answer is grouped: image (the default)",
+              "default": "image",
+              "description": "How the answer is grouped: image (the default) answers groups of image rows, cve one row for each vulnerability ID in cves. Every filter, the chips and the notices are the same for both",
               "enum": [
-                "",
-                "image"
+                "image",
+                "cve"
               ],
               "type": "string"
             }
@@ -56264,12 +56413,12 @@
             }
           },
           {
-            "description": "One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and its rows carry the finding lines",
+            "description": "One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and with group image its rows carry the finding lines",
             "explode": false,
             "in": "query",
             "name": "key",
             "schema": {
-              "description": "One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and its rows carry the finding lines",
+              "description": "One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and with group image its rows carry the finding lines",
               "maxLength": 200,
               "type": "string"
             }

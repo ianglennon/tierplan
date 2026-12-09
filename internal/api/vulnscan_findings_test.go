@@ -763,3 +763,167 @@ func TestVulnFindingsKeyLines(t *testing.T) {
 		t.Errorf("a key in an unreadable environment = %d %s, want 200 and nothing", code, body)
 	}
 }
+
+// cveAffectedAnswer is one image a vulnerability is found in.
+type cveAffectedAnswer struct {
+	EnvID        string              `json:"envId"`
+	EnvName      string              `json:"envName"`
+	Key          string              `json:"key"`
+	Names        []string            `json:"names"`
+	Repositories []string            `json:"repositories"`
+	WorstScore   float64             `json:"worstScore"`
+	Findings     []findingLineAnswer `json:"findings"`
+}
+
+// cveRowAnswer is one vulnerability row of group=cve.
+type cveRowAnswer struct {
+	VulnID       string              `json:"vulnId"`
+	WorstScore   float64             `json:"worstScore"`
+	Band         string              `json:"band"`
+	Fixable      int                 `json:"fixable"`
+	Images       int                 `json:"images"`
+	Environments int                 `json:"environments"`
+	Affected     []cveAffectedAnswer `json:"affected"`
+	MoreAffected int                 `json:"moreAffected"`
+}
+
+// cveAnswer is the answer of group=cve.
+type cveAnswer struct {
+	Groups    []json.RawMessage `json:"groups"`
+	Cves      []cveRowAnswer    `json:"cves"`
+	Total     int               `json:"total"`
+	Truncated bool              `json:"truncated"`
+	Chips     struct {
+		All, Medium, High, Critical int
+	} `json:"chips"`
+	Unscored struct {
+		Images    []json.RawMessage `json:"images"`
+		Cves      []cveRowAnswer    `json:"cves"`
+		Total     int               `json:"total"`
+		Truncated bool              `json:"truncated"`
+	} `json:"unscored"`
+	Coverage           string             `json:"coverage"`
+	UnscannedImages    int                `json:"unscannedImages"`
+	AgentNeeded        []findingEnvAnswer `json:"agentNeeded"`
+	ScanOff            []findingEnvAnswer `json:"scanOff"`
+	NotScanned         []findingEnvAnswer `json:"notScanned"`
+	FailedEnvironments []findingEnvAnswer `json:"failedEnvironments"`
+}
+
+// cves asks the route for group=cve as who and decodes a 200 answer.
+func (f *scanImagesFix) cves(t *testing.T, who string, query url.Values) (int, string, cveAnswer) {
+	t.Helper()
+	q := url.Values{"group": {"cve"}}
+	for k, v := range query {
+		q[k] = v
+	}
+	path := "/api/vulns/findings?" + q.Encode()
+	rec := f.call(t, authReq{method: http.MethodGet, path: path, cookie: f.cookies[who][0]})
+	var got cveAnswer
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+	}
+	return rec.Code, rec.Body.String(), got
+}
+
+func TestVulnFindingsByCVE(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	nginx, redis := imageKey(1), imageKey(2)
+	holders.set(f.envA, namedHolder(f.envA, nginx, "docker.io/library/nginx:1.27"))
+	holders.set(f.envB, namedHolder(f.envB, redis, "docker.io/library/redis:7"))
+	// The same CVE in two packages of nginx, and in one package of redis in the other environment.
+	saveResult(t, store, nginx, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "3.0.2", 9.8), nvdFinding("CVE-2024-0001", "libssl3", "", 7.5), nvdFinding("CVE-2024-0002", "zlib", "", 5.0))
+	saveResult(t, store, redis, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "3.0.2", 8.0))
+	f.scanningOn(t, f.envA, f.envB)
+
+	code, body, got := f.cves(t, "admin", nil)
+	if code != http.StatusOK {
+		t.Fatalf("get = %d %s", code, body)
+	}
+	if len(got.Cves) != 2 || got.Total != 2 || got.Truncated {
+		t.Fatalf("cves = %s, want two rows", body)
+	}
+	if len(got.Groups) != 0 || len(got.Unscored.Images) != 0 || !strings.Contains(body, `"groups":[]`) || !strings.Contains(body, `"cves":[`) {
+		t.Errorf("answer = %s, want no image groups with group=cve", body)
+	}
+	a := got.Cves[0]
+	if a.VulnID != "CVE-2024-0001" || a.WorstScore != 9.8 || a.Band != "critical" || a.Fixable != 2 || a.Images != 2 || a.Environments != 2 || len(a.Affected) != 2 || a.MoreAffected != 0 {
+		t.Fatalf("row = %+v, want CVE-2024-0001 at 9.8, two fixable lines, two images in two environments", a)
+	}
+	n, r := a.Affected[0], a.Affected[1]
+	if n.Names[0] != "docker.io/library/nginx:1.27" || n.EnvID != f.envA || n.EnvName != "Home swarm" || n.Key != nginx.Token() || n.WorstScore != 9.8 ||
+		len(n.Repositories) != 1 || len(n.Findings) != 2 || n.Findings[0].Pkg != "openssl" || n.Findings[1].Pkg != "libssl3" {
+		t.Errorf("nginx entry = %+v, want its two lines, openssl (9.8) then libssl3 (7.5)", n)
+	}
+	if l := n.Findings[0]; l.VulnID != "CVE-2024-0001" || l.Fixed != "3.0.2" || !l.Fixable || l.Effective.Score != 9.8 || l.Ignored || l.Ignore != nil {
+		t.Errorf("line = %+v, want the package, fix and score", l)
+	}
+	if r.Names[0] != "docker.io/library/redis:7" || r.EnvID != f.envB || r.EnvName != "Lab swarm" || len(r.Findings) != 1 {
+		t.Errorf("redis entry = %+v, want its one line, in the second environment", r)
+	}
+	if b := got.Cves[1]; b.VulnID != "CVE-2024-0002" || b.Images != 1 || b.Environments != 1 || b.Band != "medium" || b.Fixable != 0 {
+		t.Errorf("second row = %+v, want CVE-2024-0002 in one image", b)
+	}
+}
+
+// T-34-33: a CVE row never names an environment or image the caller may not read, and the chips and notices equal By image's.
+func TestVulnFindingsByCVEFiltersMatchImage(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	nginx, redis, secret := imageKey(1), imageKey(2), imageKey(9)
+	holders.set(f.envA, namedHolder(f.envA, nginx, "docker.io/library/nginx:1.27"), namedHolder(f.envA, redis, "docker.io/library/redis:7"))
+	holders.set(f.envB, namedHolder(f.envB, secret, "registry.example/secret-app:1"))
+	saveResult(t, store, nginx, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "3.0.2", 9.8), nvdFinding("CVE-2024-0002", "zlib", "", 5.0), unscoredFinding("CVE-2024-0006", "odd"))
+	saveResult(t, store, redis, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "", 7.5), nvdFinding("CVE-2024-0003", "libc", "2.1", 2.0))
+	saveResult(t, store, secret, vulnscan.Scope(f.envB), f.envB, nvdFinding("CVE-2024-0900", "libsecret", "", 9.9), nvdFinding("CVE-2024-0001", "libsecret", "", 9.9))
+	f.scanningOn(t, f.envA, f.envB)
+
+	for label, q := range map[string]url.Values{
+		"no filter": nil, "severity high": {"severity": {"high"}}, "fixable": {"fixable": {"fixable"}}, "nofix": {"fixable": {"nofix"}},
+		"query": {"q": {"openssl"}}, "one environment": {"env": {f.envA}}, "showIgnored": {"showIgnored": {"true"}},
+	} {
+		for _, who := range []string{"admin", "viewer"} {
+			_, imgBody, img := f.findings(t, who, q)
+			code, cveBody, cve := f.cves(t, who, q)
+			if code != http.StatusOK {
+				t.Fatalf("%s as %s: cve get = %d %s", label, who, code, cveBody)
+			}
+			if cve.Chips != img.Chips {
+				t.Errorf("%s as %s: chips = %+v by cve, %+v by image, want the same", label, who, cve.Chips, img.Chips)
+			}
+			same := fmt.Sprint(img.AgentNeeded, img.ScanOff, img.NotScanned, img.FailedEnvironments, img.Coverage, img.UnscannedImages) ==
+				fmt.Sprint(cve.AgentNeeded, cve.ScanOff, cve.NotScanned, cve.FailedEnvironments, cve.Coverage, cve.UnscannedImages)
+			if !same {
+				t.Errorf("%s as %s: notices differ between By image %s and By CVE %s", label, who, imgBody, cveBody)
+			}
+			if lines := img.lines(); lines != cve.Chips.All && q.Get("severity") == "" {
+				t.Errorf("%s as %s: by image holds %d lines, chips count %d", label, who, lines, cve.Chips.All)
+			}
+		}
+	}
+	// The viewer of the first environment never meets the second environment, its image or its CVE.
+	_, body, got := f.cves(t, "viewer", nil)
+	for _, leak := range []string{f.envB, "Lab swarm", "secret-app", "CVE-2024-0900", "libsecret"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("the viewer's By CVE answer names %q, which belongs to an environment it may not read: %s", leak, body)
+		}
+	}
+	if len(got.Cves) != 3 || got.Cves[0].VulnID != "CVE-2024-0001" || got.Cves[0].Environments != 1 || got.Cves[0].Images != 2 {
+		t.Errorf("viewer rows = %+v, want the first environment's CVEs, CVE-2024-0001 in two images of one environment", got.Cves)
+	}
+	// The administrator's CVE-2024-0001 spans both environments.
+	if _, _, all := f.cves(t, "admin", nil); all.Cves[0].VulnID != "CVE-2024-0001" || all.Cves[0].Environments != 2 || all.Cves[0].Images != 3 {
+		t.Errorf("admin rows = %+v, want CVE-2024-0001 in three images of two environments", all.Cves)
+	}
+	// An environment the caller may not read is ignored like one that does not exist.
+	if _, body, none := f.cves(t, "viewer", url.Values{"env": {f.envB}}); len(none.Cves) != 0 || none.Total != 0 || strings.Contains(body, f.envB) {
+		t.Errorf("viewer asking for the second environment = %s, want nothing", body)
+	}
+}
