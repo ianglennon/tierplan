@@ -204,3 +204,154 @@ func TestGatePlacePullFailureWarns(t *testing.T) {
 		t.Errorf("%d scans, want none", n)
 	}
 }
+
+// occupy puts n scans of agent in flight, as the queue's own bookkeeping has them.
+func (f *placeFix) occupy(agent string, n int) {
+	f.t.Helper()
+	for i := range n {
+		k := storeKey(500 + i)
+		if _, err := f.svc.queue.Add(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityPeriodic, Mode: ModeScan, Waiter: Waiter{ID: uint64(900 + i)}}); err != nil {
+			f.t.Fatal(err)
+		}
+		if _, ok := f.svc.queue.Next(func(*Item, Load) Decision {
+			return Decision{Assign: &Assignment{AgentID: agent, EnvID: "env-a", AgentCap: n}}
+		}); !ok {
+			f.t.Fatal("the queue did not start the item")
+		}
+	}
+}
+
+func TestGatePlaceLeastLoaded(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("m", "manager", "aarch64", false)
+	f.node("w1", "worker", "x86_64", false)
+	f.node("w2", "worker", "x86_64", false)
+	f.occupy("agent-w1", 2)
+	f.ready()
+
+	f.finish(f.startJudgeReq(f.request(swarmImage("node.role==worker"))))
+	if got := f.pullsMade(); len(got) != 1 || got[0].Node != "agent-w2" {
+		t.Fatalf("pulls = %v, want one pull on w2, which has no scan in flight", got)
+	}
+}
+
+func TestGatePlaceConstraintsLimitNodes(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("m", "manager", "x86_64", false)
+	f.node("w1", "worker", "x86_64", false)
+	f.ready()
+
+	f.finish(f.startJudgeReq(f.request(swarmImage("node.role==worker"))))
+	if got := f.pullsMade(); len(got) != 1 || got[0].Node != "agent-w1" {
+		t.Fatalf("pulls = %v, want the pull on the worker: the constraint excludes the manager", got)
+	}
+}
+
+func TestGatePlaceOneKeyPerPlatform(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("a1", "manager", "x86_64", false)
+	f.node("r1", "worker", "aarch64", false)
+	f.ready()
+	f.hub.script("agent-r1", answer(criticalOutcome(f.keys["linux/arm64"]), nil))
+
+	job, v := f.finish(f.startJudgeReq(f.request(swarmImage())))
+	if got := f.pullsMade(); len(got) != 2 {
+		t.Fatalf("pulls = %v, want one for each platform", got)
+	}
+	rows := rowsOf(job)
+	amd, arm := rows["scan:"+gateRef+"|linux/amd64"], rows["scan:"+gateRef+"|linux/arm64"]
+	if len(rows) != 2 || amd.ID == "" || arm.ID == "" {
+		t.Fatalf("rows = %v, want one for each platform", rows)
+	}
+	if amd.Result[rkKey] != f.keys["linux/amd64"].Token() || amd.Result[rkOutcome] != "passed" {
+		t.Errorf("amd64 row = %v, want its own key and passed", amd.Result)
+	}
+	if arm.Result[rkKey] != f.keys["linux/arm64"].Token() || arm.Result[rkOutcome] != "warned" {
+		t.Errorf("arm64 row = %v, want its own key and warned", arm.Result)
+	}
+	if v.Outcome != stackops.GateWarned || len(v.Pulled) != 2 {
+		t.Errorf("verdict = %+v, want the worse outcome and both pulls in the ledger", v)
+	}
+}
+
+func TestGatePlaceManifestPlatforms(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("a1", "manager", "x86_64", false)
+	f.node("r1", "worker", "aarch64", false)
+	f.ready()
+
+	img := swarmImage()
+	img.Platforms = []string{"linux/amd64"}
+	job, _ := f.finish(f.startJudgeReq(f.request(img)))
+	if got := f.pullsMade(); len(got) != 1 || got[0].Node != "agent-a1" {
+		t.Fatalf("pulls = %v, want only the amd64 node: the pin has no arm64", got)
+	}
+	if row := oneRow(t, job); row.ID != "scan:"+gateRef {
+		t.Errorf("row = %s, want a single platform to leave the ID bare", row.ID)
+	}
+}
+
+func TestGatePlaceNoCapableNode(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("a1", "manager", "x86_64", true)
+	f.ready()
+
+	job, v := f.finish(f.startJudgeReq(f.request(swarmImage())))
+	if got := f.pullsMade(); len(got) != 0 {
+		t.Fatalf("pulls = %v, want none: no agent can scan there", got)
+	}
+	if v.Outcome != stackops.GateWarned {
+		t.Errorf("outcome = %q, want warned", v.Outcome)
+	}
+	row := oneRow(t, job)
+	if row.Result[rkReasonCode] != ReasonNoCapableHolder || row.Result[rkPlatform] != "linux/amd64" || row.Result[rkOutcome] != "warned" {
+		t.Errorf("row = %v, want warned, no_capable_holder, platform linux/amd64", row.Result)
+	}
+}
+
+func TestGatePlaceLocalPin(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("m", "manager", "x86_64", false)
+	f.node("w1", "worker", "x86_64", false)
+	k := f.keys["linux/amd64"]
+	f.holds("m", k.Digest, k)
+	f.ready()
+
+	img := stackops.GateImage{Service: "web", Ref: k.Digest, Local: true}
+	job, v := f.finish(f.startJudgeReq(f.request(img)))
+	if got := f.pullsMade(); len(got) != 0 {
+		t.Fatalf("pulls = %v, want none for an image built on the manager", got)
+	}
+	if v.Outcome != stackops.GatePassed {
+		t.Errorf("outcome = %q, want passed", v.Outcome)
+	}
+	if reqs := f.hub.requests(); len(reqs) != 1 || reqs[0].Agent != "agent-m" {
+		t.Errorf("requests = %+v, want one scan on the manager's agent", reqs)
+	}
+	if res := oneRow(t, job).Result; res[rkKey] != k.Token() {
+		t.Errorf("row = %v, want the manager's image", res)
+	}
+}
+
+func TestGatePlaceArmVariant(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("r1", "manager", "aarch64", false)
+	f.node("r2", "worker", "aarch64", false)
+	v8 := Key{Digest: storeKey(210).Digest, Platform: "linux/arm64/v8"}
+	bare := Key{Digest: storeKey(211).Digest, Platform: "linux/arm64"}
+	f.holds("r1", gateRef, v8)
+	f.holds("r2", gateRef, bare)
+	f.ready()
+
+	job, _ := f.finish(f.startJudgeReq(f.request(swarmImage())))
+	if got := f.pullsMade(); len(got) != 0 {
+		t.Fatalf("pulls = %v, want none: both nodes hold the image", got)
+	}
+	row := oneRow(t, job)
+	if row.ID != "scan:"+gateRef || row.Result[rkKey] != v8.Token() || row.Result[rkPlatform] != "linux/arm64/v8" {
+		t.Errorf("row = %s %v, want one row and one key, the holder's on r1", row.ID, row.Result)
+	}
+	if n := len(f.hub.requests()); n != 1 {
+		t.Errorf("%d scans, want one", n)
+	}
+}
