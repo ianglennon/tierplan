@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setCsrfToken } from "@/api/client";
+import type { VulnFindings } from "@/api/vuln-findings";
+import { SCAN_JOB_POLL_MS, type VulnScanJob } from "@/api/vuln-scans";
+import type { VulnSummary } from "@/api/vulns";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { FindingsSearch } from "@/features/vulns/findings-search";
+import { VulnerabilitiesPage } from "@/features/vulns/vulnerabilities-page";
+import "@/i18n";
+import { makeMe } from "@/test-me";
+import { TestRouter } from "@/test-router";
+import { waitUnderFakeClock } from "@/test-settle";
+import { vulnFindings, vulnSummary } from "@/test-vulns";
+
+const flags = vi.hoisted(() => ({ mobile: false }));
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => flags.mobile }));
+
+const toasts = vi.hoisted(() => ({
+  success: vi.fn<(m: string) => void>(),
+  error: vi.fn<(m: string) => void>(),
+  info: vi.fn<(m: string, ms?: number) => void>(),
+}));
+vi.mock("@/lib/toast", () => ({
+  toastSuccess: toasts.success,
+  toastError: toasts.error,
+  toastInfo: toasts.info,
+}));
+
+interface Sent {
+  method: string;
+  path: string;
+  search: string;
+  body?: Record<string, unknown>;
+}
+
+const SEARCH: FindingsSearch = { group: "image", severity: undefined };
+
+let client: QueryClient;
+let me: ReturnType<typeof makeMe>;
+let sent: Sent[];
+// What the findings route answers; a request with a key answers lines.
+let answer: VulnFindings;
+let linesAnswer: VulnFindings;
+let summary: VulnSummary;
+let jobs: VulnScanJob[];
+let jobReads: number;
+
+function job(state: VulnScanJob["state"], done: number, total: number): VulnScanJob {
+  return {
+    id: "j1",
+    createdAt: "2026-12-09T10:00:00Z",
+    finishedAt: state === "running" ? "" : "2026-12-09T10:01:00Z",
+    force: false,
+    image: "",
+    platform: "",
+    scope: "environment",
+    stack: "",
+    state,
+    done,
+    total,
+    items: Array.from({ length: total }, (_, n) => ({
+      id: `i${n}`,
+      label: `img${n}`,
+      code: "",
+      current: 0,
+      detail: "",
+      message: "",
+      result: {},
+      state:
+        n < done ? ("done" as const) : n === done ? ("running" as const) : ("waiting" as const),
+      total: 0,
+    })),
+  };
+}
+
+const posts = () => sent.filter((s) => s.method === "POST");
+const jobGets = () => sent.filter((s) => s.path.includes("/scan/jobs/"));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  flags.mobile = false;
+  me = makeMe({ envs: { e1: "operator" } });
+  sent = [];
+  answer = vulnFindings();
+  linesAnswer = vulnFindings();
+  summary = vulnSummary();
+  jobs = [job("running", 0, 7)];
+  jobReads = 0;
+  for (const m of Object.values(toasts)) m.mockClear();
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  setCsrfToken(null);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (req: Request) => {
+      const url = new URL(req.url);
+      const entry: Sent = { method: req.method, path: url.pathname, search: url.search };
+      if (req.method !== "GET") entry.body = await req.json().catch(() => undefined);
+      sent.push(entry);
+      const path = url.pathname;
+      if (path === "/api/me") return Response.json(me);
+      if (path === "/api/environments") {
+        return Response.json({ items: [{ id: "e1", name: "Prod", envType: "swarm" }] });
+      }
+      if (path === "/api/vulns/findings") {
+        return Response.json(url.searchParams.has("key") ? linesAnswer : answer);
+      }
+      if (path === "/api/env/e1/vulns/summary") return Response.json(summary);
+      if (path === "/api/env/e1/vulns/scan" && req.method === "POST") {
+        return Response.json({ jobId: "j1", items: 7 }, { status: 202 });
+      }
+      if (path === "/api/env/e1/vulns/scan/jobs/j1/cancel") {
+        return Response.json({ jobId: "j1" }, { status: 202 });
+      }
+      if (path === "/api/env/e1/vulns/scan/jobs/j1") {
+        const body = jobs[Math.min(jobReads, jobs.length - 1)];
+        jobReads += 1;
+        return Response.json(body);
+      }
+      return Response.json({}, { status: 404 });
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  client.clear();
+  setCsrfToken(null);
+});
+
+function mount(search: FindingsSearch = SEARCH) {
+  return render(
+    <QueryClientProvider client={client}>
+      <TestRouter>
+        <TooltipProvider>
+          <VulnerabilitiesPage search={search} onChange={() => {}} />
+        </TooltipProvider>
+      </TestRouter>
+    </QueryClientProvider>,
+  );
+}
+
+async function settle(ms = 0) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+const group = () => screen.getByRole("region", { name: "e1" });
+
+describe("Scan now on an environment's header", () => {
+  it("scans the whole environment and follows it with progress and Cancel scan, then reports once", async () => {
+    jobs = [job("running", 0, 7), job("running", 2, 7), job("done", 7, 7)];
+    mount();
+    const button = await waitUnderFakeClock(() =>
+      within(group()).getByRole("button", { name: "Scan now" }),
+    );
+    fireEvent.click(button);
+
+    await waitUnderFakeClock(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]).toMatchObject({ path: "/api/env/e1/vulns/scan", body: { all: true } });
+    await waitUnderFakeClock(() =>
+      expect(within(group()).getByText("Scanning 0 of 7 images…")).toBeTruthy(),
+    );
+    expect(within(group()).getByRole("button", { name: "Cancel scan" })).toBeTruthy();
+    expect(within(group()).queryByRole("button", { name: "Scan now" })).toBeNull();
+    expect(within(group()).queryByText(/^Last scan/)).toBeNull();
+
+    await settle(SCAN_JOB_POLL_MS);
+    await waitUnderFakeClock(() =>
+      expect(within(group()).getByText("Scanning 2 of 7 images…")).toBeTruthy(),
+    );
+
+    const before = sent.filter((s) => s.path === "/api/vulns/findings").length;
+    await settle(SCAN_JOB_POLL_MS);
+    await waitUnderFakeClock(() => expect(toasts.success).toHaveBeenCalledTimes(1));
+    expect(toasts.success.mock.calls[0]?.[0]).toBe("Scan finished. 7 scanned.");
+    // The findings are asked again when the job ends.
+    await waitUnderFakeClock(() =>
+      expect(sent.filter((s) => s.path === "/api/vulns/findings").length).toBeGreaterThan(before),
+    );
+    await waitUnderFakeClock(() =>
+      expect(within(group()).getByRole("button", { name: "Scan now" })).toBeTruthy(),
+    );
+    expect(toasts.success).toHaveBeenCalledTimes(1);
+  });
+
+  it("is unavailable with the reason without vulns.scan on the environment", async () => {
+    me = makeMe({ envs: { e1: "viewer" } });
+    mount();
+    const button = await waitUnderFakeClock(() =>
+      within(group()).getByRole("button", { name: "Scan now" }),
+    );
+    await waitUnderFakeClock(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    fireEvent.click(button);
+    await settle(SCAN_JOB_POLL_MS);
+    expect(posts()).toHaveLength(0);
+    expect(toasts.info).toHaveBeenCalledWith("Needs Operator to scan in Prod.");
+  });
+
+  it("shows the progress of a scan the environment's summary lists on first render", async () => {
+    summary = vulnSummary({
+      scans: [
+        {
+          done: 3,
+          image: "",
+          jobId: "j1",
+          platform: "",
+          scope: "environment",
+          stack: "",
+          state: "running",
+          total: 7,
+        },
+      ],
+    });
+    jobs = [job("running", 3, 7)];
+    mount();
+    await waitUnderFakeClock(() =>
+      expect(within(group()).getByText("Scanning 3 of 7 images…")).toBeTruthy(),
+    );
+    expect(within(group()).getByRole("button", { name: "Cancel scan" })).toBeTruthy();
+    expect(within(group()).queryByRole("button", { name: "Scan now" })).toBeNull();
+    expect(posts()).toHaveLength(0);
+    expect(jobGets().length).toBeGreaterThan(0);
+  });
+
+  it("offers no scan for an environment the summary calls local or one with scanning off", async () => {
+    summary = vulnSummary({ scanOn: false });
+    mount();
+    await waitUnderFakeClock(() => expect(group()).toBeTruthy());
+    await waitUnderFakeClock(() =>
+      expect(sent.some((s) => s.path === "/api/env/e1/vulns/summary")).toBe(true),
+    );
+    await settle(0);
+    expect(within(group()).queryByRole("button", { name: "Scan now" })).toBeNull();
+  });
+});

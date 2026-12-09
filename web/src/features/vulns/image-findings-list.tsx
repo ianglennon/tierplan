@@ -12,6 +12,7 @@ import {
   type VulnFindingsGroup,
   type VulnFindingsImage,
 } from "@/api/vuln-findings";
+import { useVulnSummary } from "@/api/vulns";
 import { useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { FindingRows } from "@/features/vulns/finding-rows";
 import type { FindingsSearch } from "@/features/vulns/findings-search";
+import { ScanNowButton, ScanProgress } from "@/features/vulns/scan-now";
 import { BAND_STYLE, BANDS, type Band, worstBand } from "@/features/vulns/severity";
+import { useScanJob } from "@/features/vulns/use-scan-job";
+import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -43,6 +47,8 @@ interface EnvironmentHeaderProps {
   captionTip?: boolean;
   // The group's action, such as Scan now.
   action?: ReactNode;
+  // Takes the caption's place while something runs for the environment, such as a scan's progress.
+  progress?: ReactNode;
 }
 
 // EnvironmentHeader is the muted band over an environment's image rows: its name as a link, when it was
@@ -53,6 +59,7 @@ export function EnvironmentHeader({
   lastScanAt,
   captionTip,
   action,
+  progress,
 }: EnvironmentHeaderProps) {
   const t = useT();
   const now = useNow();
@@ -66,8 +73,8 @@ export function EnvironmentHeader({
           {envName}
         </Link>
       </h2>
-      <span className="flex items-center gap-1 text-xs text-muted-foreground">
-        {lastScanAt ? <time dateTime={lastScanAt}>{caption}</time> : caption}
+      <div className="flex items-center gap-1 text-xs text-muted-foreground">
+        {progress ?? (lastScanAt ? <time dateTime={lastScanAt}>{caption}</time> : caption)}
         {captionTip ? (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -82,9 +89,43 @@ export function EnvironmentHeader({
             <TooltipContent>{t("vulns.page.captionTooltip")}</TooltipContent>
           </Tooltip>
         ) : null}
-      </span>
+      </div>
       {action ? <span className="ms-auto max-md:w-full">{action}</span> : null}
     </div>
+  );
+}
+
+const ENV_TARGET = { kind: "environment" } as const;
+
+// GroupHeader is an environment's header with its scan: when it was last scanned and Scan now at the
+// right, which give way to the progress line and Cancel scan while a scan of the environment runs. A
+// scan the environment's summary lists runs on after a reload. Nothing is offered for an environment
+// the summary says is local or has scanning off, as the scan would only be refused (D-14).
+function GroupHeader({ group, captionTip }: { group: VulnFindingsGroup; captionTip: boolean }) {
+  const { envId } = group;
+  const readable = usePermission("images.read", envId);
+  const summary = useVulnSummary(envId, undefined, { enabled: readable });
+  const data = summary.data;
+  const listed = data?.scans?.find((s) => s.scope === "environment");
+  const scan = useScanJob(envId, ENV_TARGET, listed?.jobId);
+  const offered = readable && !(data && (data.local || !data.scanOn));
+  return (
+    <EnvironmentHeader
+      envId={envId}
+      envName={group.envName}
+      lastScanAt={group.lastScanAt}
+      captionTip={captionTip}
+      progress={
+        offered && scan.running ? (
+          <ScanProgress envId={envId} target={ENV_TARGET} runningJobId={listed?.jobId} />
+        ) : undefined
+      }
+      action={
+        offered && !scan.running ? (
+          <ScanNowButton envId={envId} target={ENV_TARGET} runningJobId={listed?.jobId} />
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -365,12 +406,7 @@ export function ImageFindingsList({ answer, search }: ImageFindingsListProps) {
           aria-label={group.envName}
           className="overflow-hidden rounded-md border"
         >
-          <EnvironmentHeader
-            envId={group.envId}
-            envName={group.envName}
-            lastScanAt={group.lastScanAt}
-            captionTip={index === 0}
-          />
+          <GroupHeader group={group} captionTip={index === 0} />
           {(group.images ?? []).map((image) => {
             const key = rowKey(image);
             return (
