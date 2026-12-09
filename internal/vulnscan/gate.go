@@ -28,7 +28,9 @@ import (
 // The scan-before-switch gate (phase 35): the vulnscan side of stackops.ScanGate. It says whether an environment is
 // gated, finds the content key of each image a deploy is about to switch to on the nodes the deploy put it on, answers
 // from a current stored result or waits on a gate-priority scan, judges each key with vulns.Evaluate and reports each
-// image and platform as a sub-row of the deploy's scan step. It is advisory: it never refuses (D-26).
+// image and platform as a sub-row of the deploy's scan step. It is advisory (D-26) until the environment turns blocking
+// on: then a key with a finding at or above the threshold, or one that could not be checked, is refused, unless a
+// permitted person's override names exactly that content (GATE-02 to GATE-04).
 
 // GateBudget is how long one Judge call may take in all, every image's wait and any pull of it included (D-06). It is a
 // constant and not a setting: it is longer than the longest scan an agent runs (see TestGateBudgetExceedsAgentBudget).
@@ -109,7 +111,14 @@ var (
 	_ GateNodes         = (*envs.Aggregator)(nil)
 	_ GateClusters      = (*envs.Clusters)(nil)
 	_ stackops.ScanGate = (*Gate)(nil)
+	_ GateChecker       = (*rbac.Checker)(nil)
 )
+
+// GateChecker is what the gate asks of the permission checker when it judges an override again at the lock;
+// *rbac.Checker is one. It is an interface so the wiring can leave it out (nil: no override is honoured).
+type GateChecker interface {
+	Check(ctx context.Context, p *rbac.Principal, req rbac.Requirement, envID string) rbac.Decision
+}
 
 // Gate implements stackops.ScanGate. Every field is declared here so the wiring is done once: Audit and Checker are used
 // by the blocking plans, Clusters and the placement half of Nodes by the swarm placement.
@@ -126,9 +135,11 @@ type Gate struct {
 	// Clusters reads the swarm's services and nodes to place an image that is not on any node yet.
 	Clusters GateClusters
 	// Kind answers the kind of an environment (envs.KindLocal, envs.KindAgent).
-	Kind    func(ctx context.Context, envID string) (string, error)
-	Audit   *audit.Writer
-	Checker *rbac.Checker
+	Kind func(ctx context.Context, envID string) (string, error)
+	// Audit receives the vuln.block_recorded and vuln.override_used rows. Nil records none.
+	Audit AuditSink
+	// Checker judges an override's vulns.override again at the lock. Nil honours no override.
+	Checker GateChecker
 	// Clock is the clock of the budget and of the times a sub-row shows; nil means the wall clock.
 	Clock stackops.Clock
 	Log   *slog.Logger
@@ -190,6 +201,9 @@ type gateRun struct {
 	env string
 	now func() time.Time
 
+	// pol is the environment's effective policy, read once when the call starts: its blocking decides how every row ends.
+	pol Policy
+
 	share  bool
 	rows   []*gateRow
 	pulled []stackops.PulledImage
@@ -220,9 +234,32 @@ type gateRow struct {
 	waits               []*gateWait
 	res                 map[string]string
 	ended, added        bool
-	// outcome is how the row ended: stackops.GatePassed or GateWarned.
+	// outcome is how the row ended: stackops.GatePassed, GateWarned, or with blocking on rowBlocked, rowUnverified and,
+	// once an override is honoured, GateOverridden.
 	outcome string
+	// held is the result of a row that ended blocked or unverified, which is not finished until the verdict says whether
+	// an override covers it.
+	held map[string]string
+	// keys are the content keys the refusal is about: the blocked ones of a blocked row, every one of an unverified row.
+	keys []Key
+	// What the audit row says about the row: the findings counted, the highest ones, the threshold as text, the reason
+	// code of an unverified row and the build time of the DB the judged result was made against.
+	blockCount int
+	findingIDs []string
+	threshold  string
+	code       string
+	dbBuilt    time.Time
+	hasDBBuilt bool
 }
+
+// The outcomes of a sub-row that blocking adds to plan 03's passed and warned.
+const (
+	rowBlocked    = "blocked"
+	rowUnverified = "unverified"
+)
+
+// refused says the row ended in a way that refuses the switch unless an override covers it.
+func (row *gateRow) refused() bool { return row.outcome == rowBlocked || row.outcome == rowUnverified }
 
 // gateWait is one content of a row: a stored result it reuses, or a queue item it waits for.
 type gateWait struct {
@@ -260,7 +297,8 @@ func (g *Gate) Judge(ctx context.Context, req stackops.GateRequest, r *jobs.Repo
 
 func (run *gateRun) judge(parent context.Context) stackops.GateVerdict {
 	run.parent = parent
-	run.share = run.g.policy(run.env).ShareResults
+	run.pol = run.g.policy(run.env)
+	run.share = run.pol.ShareResults
 
 	// One budget for the whole call, on the injected clock, armed before anything is read or pulled (D-06). When it runs
 	// out the context every read and pull was given ends, and the rows that are not done end with gate_timeout. The
@@ -424,7 +462,8 @@ func (run *gateRun) await(ctx context.Context, pending int) int {
 
 // timeout ends every row that has not ended with gate_timeout: the budget ran out while its scan was queued, running or
 // not yet asked for. Nothing is taken off the queue (D-07): the scan goes on and its result is stored, and the badges
-// show it when it lands. The deploy goes on, the gate being advisory.
+// show it when it lands. The rows end warned and the deploy goes on while the gate is advisory, and unverified (a refusal)
+// under blocking, which leaves the queued scan in place all the same.
 func (run *gateRun) timeout(ctx context.Context) stackops.GateVerdict {
 	run.addRows(ctx)
 	for _, row := range run.rows {
@@ -507,12 +546,13 @@ func (run *gateRun) cancelled() stackops.GateVerdict {
 				run.g.Service.CancelWaiting(w.qid, w.wid)
 			}
 		}
-		if !row.ended {
-			row.ended = true
+		if !row.ended || row.held != nil {
+			row.ended, row.held = true, nil
 			run.r.Finish(row.id, jobs.ItemCancelled, jobs.CodeCancelled, messageOf(jobs.CodeCancelled), nil)
 		}
 	}
-	return stackops.GateVerdict{Outcome: stackops.GateCancelled, Automatic: run.req.Automatic, Pulled: run.pulled}
+	v := run.echo(stackops.GateVerdict{Outcome: stackops.GateCancelled, Pulled: run.pulled})
+	return v
 }
 
 // nodesOf are the nodes the image is on: the ones the deploy put it on.
@@ -687,15 +727,294 @@ func (run *gateRun) reuse(ctx context.Context, w *gateWait) {
 	}
 }
 
-// verdict is the worst outcome across the rows, and what the gate pulled for the deploy's cleanup.
+// echo sets what a verdict carries for the console whatever it says: the effective blocking, whether an override is
+// allowed and whether the request was automatic.
+func (run *gateRun) echo(v stackops.GateVerdict) stackops.GateVerdict {
+	v.Blocking = run.pol.Blocking()
+	v.OverrideAllowed = run.g.policy(run.env).OverrideAllowed
+	v.Automatic = run.req.Automatic
+	return v
+}
+
+// verdict is the worst outcome across the rows, and what the gate pulled for the deploy's cleanup. A row that ended
+// blocked or unverified makes it a refusal, which an honoured override turns into an overridden verdict (D-14, D-15,
+// D-19); the audit rows are written before it returns (GATE-04).
 func (run *gateRun) verdict() stackops.GateVerdict {
 	out := stackops.GatePassed
+	var refused []*gateRow
 	for _, row := range run.rows {
-		if row.outcome == stackops.GateWarned {
+		switch {
+		case row.refused():
+			refused = append(refused, row)
+		case row.outcome == stackops.GateWarned:
 			out = stackops.GateWarned
 		}
 	}
-	return stackops.GateVerdict{Outcome: out, Automatic: run.req.Automatic, Pulled: run.pulled}
+	if len(refused) == 0 {
+		return run.echo(stackops.GateVerdict{Outcome: out, Pulled: run.pulled})
+	}
+
+	v := stackops.GateVerdict{Outcome: stackops.GateRefused, Code: stackops.CodeVulnUnverified, Pulled: run.pulled}
+	first := refused[0]
+	for _, row := range refused {
+		if row.outcome == rowBlocked {
+			v.Code, first = stackops.CodeVulnBlocked, row
+			break
+		}
+	}
+	v.Image = first.image
+	v.Message = refusalMessage(first, refused)
+	seen := map[string]bool{}
+	for _, row := range refused {
+		for _, k := range row.keys {
+			if !seen[k.String()] {
+				seen[k.String()] = true
+				v.Keys = append(v.Keys, k.String())
+			}
+		}
+	}
+
+	honoured, why := run.override(refused)
+	if honoured {
+		// An override that cannot be recorded is not honoured: the switch does not go past a block unrecorded.
+		if err := run.record(refused, audit.ActionVulnOverrideUsed); err != nil {
+			run.g.log().Warn("the scan gate could not record an override", "environment_id", run.env, "err", err)
+			honoured, why = false, "The override could not be recorded, so it was not used."
+		}
+	}
+	if honoured {
+		run.settle(refused, true)
+		v.Outcome = stackops.GateOverridden
+		return run.echo(v)
+	}
+	if why != "" {
+		v.Message += " " + why
+	}
+	run.settle(refused, false)
+	if err := run.record(refused, audit.ActionVulnBlockRecorded); err != nil {
+		run.g.log().Warn("the scan gate could not record a refusal", "environment_id", run.env, "err", err)
+	}
+	return run.echo(v)
+}
+
+// refusalMessage says which image is refused and why: the first one named, and how many more there are.
+func refusalMessage(first *gateRow, refused []*gateRow) string {
+	var msg string
+	if first.outcome == rowBlocked {
+		noun := "findings"
+		if first.blockCount == 1 {
+			noun = "finding"
+		}
+		msg = first.image + " has " + strconv.Itoa(first.blockCount) + " " + noun + " at or above " + first.threshold + "."
+	} else {
+		msg = first.image + " could not be checked (" + first.code + ")."
+	}
+	images := map[string]bool{}
+	for _, row := range refused {
+		images[row.image] = true
+	}
+	if n := len(images) - 1; n > 0 {
+		msg += " " + strconv.Itoa(n) + " more image"
+		if n > 1 {
+			msg += "s are"
+		} else {
+			msg += " is"
+		}
+		msg += " refused too."
+	}
+	return msg
+}
+
+// override says whether the request's override covers the refusal, and when it carries one that is not honoured, why.
+// It is judged here, for the caller, at the lock: the permission and the environment's override_allowed are read now
+// and not taken from the request (D-15); an automatic request is never overridden (D-19); and every refused key must be
+// one the override names, compared as a parsed Key and never by tag (D-14). A refused row that has no key at all (an
+// image no node could be found for) has none to name, so it is covered by an override that is otherwise honoured.
+func (run *gateRun) override(refused []*gateRow) (honoured bool, why string) {
+	o := run.req.Override
+	if o == nil {
+		return false, ""
+	}
+	switch {
+	case run.req.Automatic:
+		return false, "Automatic deploys and updates are never overridden."
+	case !run.g.policy(run.env).OverrideAllowed:
+		return false, "Overrides are turned off in this environment."
+	case !run.mayOverride():
+		return false, "You no longer have permission to override vulnerability blocks in this environment."
+	}
+	named := map[Key]bool{}
+	for _, text := range o.Keys {
+		if k, err := parseOverrideKey(text); err == nil {
+			named[k] = true
+		}
+	}
+	for _, row := range refused {
+		for _, k := range row.keys {
+			if !named[k] {
+				return false, "The override does not name every blocked or unverified image."
+			}
+		}
+	}
+	return true, ""
+}
+
+// mayOverride asks the checker whether the caller holds vulns.override on the environment now.
+func (run *gateRun) mayOverride() bool {
+	if run.g.Checker == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(run.parent), verdictReadTimeout)
+	defer cancel()
+	return run.g.Checker.Check(ctx, run.req.Caller.Principal, rbac.Require(rbac.PermVulnsOverride), run.env).Allowed
+}
+
+// parseOverrideKey reads a key as the refusal gave it ("digest platform", Key.String) or as its token.
+func parseOverrideKey(text string) (Key, error) {
+	if digest, platform, ok := strings.Cut(text, " "); ok {
+		return ParseKey(digest, platform)
+	}
+	return ParseToken(text)
+}
+
+// settle finishes the rows that were held for the verdict: overridden when an override covers them, as they ended
+// (blocked or unverified) when it does not.
+func (run *gateRun) settle(rows []*gateRow, overridden bool) {
+	for _, row := range rows {
+		res := row.held
+		row.held = nil
+		if res == nil {
+			continue
+		}
+		if overridden {
+			row.outcome = stackops.GateOverridden
+			res[rkOutcome] = stackops.GateOverridden
+		}
+		run.r.Finish(row.id, jobs.ItemDone, "", "", res)
+	}
+}
+
+// auditBound bounds the write of the audit rows, which is not tied to the job's own context so that a cancelled job
+// still records what it refused.
+const auditBound = 10 * time.Second
+
+// maxAuditFindings is how many finding IDs an audit row lists, the highest scores first.
+const maxAuditFindings = 10
+
+// record writes one audit row of the action for each refused image (GATE-04, D-16): vuln.block_recorded for a refusal
+// that stands, vuln.override_used for one an override covered. It returns the first error and stops there.
+func (run *gateRun) record(refused []*gateRow, action string) error {
+	if run.g.Audit == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(run.parent), auditBound)
+	defer cancel()
+	result := audit.ResultDenied
+	if action == audit.ActionVulnOverrideUsed {
+		result = audit.ResultSuccess
+	}
+	var order []string
+	byImage := map[string][]*gateRow{}
+	for _, row := range refused {
+		if _, ok := byImage[row.image]; !ok {
+			order = append(order, row.image)
+		}
+		byImage[row.image] = append(byImage[row.image], row)
+	}
+	for _, image := range order {
+		details := run.auditDetails(image, byImage[image])
+		if action == audit.ActionVulnOverrideUsed && run.req.Override != nil {
+			// The typed reason goes in the audit row's reason detail and nowhere else (D-16).
+			details["reason"] = run.req.Override.Reason
+		}
+		err := run.g.Audit.Record(ctx, audit.Entry{
+			Actor: run.auditActor(), Action: action, TargetType: "environment", TargetID: run.env, EnvID: run.env,
+			Result: result, Details: details,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// auditDetails are the details of the audit row of one refused image: what was deployed, which content, which findings
+// against which DB build, or why it could not be checked. Every key stays clear of the writer's secret words, so the
+// content keys are written as "digests".
+func (run *gateRun) auditDetails(image string, rows []*gateRow) map[string]string {
+	var (
+		digests   []string
+		ids       []string
+		blocked   int
+		isBlocked bool
+		code      string
+		threshold string
+		dbBuilt   time.Time
+		hasDB     bool
+	)
+	for _, row := range rows {
+		for _, k := range row.keys {
+			if !slices.Contains(digests, k.String()) {
+				digests = append(digests, k.String())
+			}
+		}
+		if row.blockCount > 0 {
+			isBlocked = true
+		}
+		blocked += row.blockCount
+		for _, id := range row.findingIDs {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		if row.code != "" && code == "" {
+			code = row.code
+		}
+		if threshold == "" {
+			threshold = row.threshold
+		}
+		if row.hasDBBuilt && (!hasDB || row.dbBuilt.Before(dbBuilt)) {
+			dbBuilt, hasDB = row.dbBuilt, true
+		}
+	}
+	d := map[string]string{
+		"subject_kind": run.req.SubjectKind, "subject": run.req.Subject, "image": image,
+		"digests": strings.Join(digests, ","), "threshold": threshold,
+	}
+	if isBlocked {
+		d["outcome"] = rowBlocked
+		d["block_count"] = strconv.Itoa(blocked)
+		if len(ids) > 0 {
+			d["finding_ids"] = strings.Join(ids[:min(len(ids), maxAuditFindings)], ",")
+		}
+	} else {
+		d["outcome"] = rowUnverified
+	}
+	if code != "" {
+		d["reason_code"] = code
+	}
+	if hasDB {
+		d["db_built"] = dbBuilt.UTC().Format(time.RFC3339)
+	}
+	return d
+}
+
+// auditActor is the caller, or the system actor for a request that no person started.
+func (run *gateRun) auditActor() audit.Actor {
+	if run.req.Automatic {
+		return audit.SystemVulnScan
+	}
+	if p := run.req.Caller.Principal; p != nil {
+		typ := audit.ActorUser
+		if p.Type == rbac.PrincipalSystem {
+			typ = audit.ActorSystem
+		}
+		return audit.Actor{Type: typ, ID: p.ID, Name: p.Name}
+	}
+	if run.req.Caller.Actor != "" {
+		return audit.Actor{Type: audit.ActorUser, ID: run.req.Caller.Actor, Name: run.req.Caller.Actor}
+	}
+	return audit.SystemVulnScan
 }
 
 // push publishes the row's result as it is.
@@ -704,20 +1023,60 @@ func (run *gateRun) push(row *gateRow) {
 	run.r.Update(row.id, func(x *jobs.Item) { x.Result = res })
 }
 
-// fail ends a row that could not be checked: warned, with the reason (D-04, advisory).
+// fail ends a row that could not be checked: warned, with the reason, while the gate is advisory, and unverified, which
+// refuses the switch, when the environment blocks (D-04).
 func (run *gateRun) fail(row *gateRow, code string) {
 	if row.ended {
 		return
 	}
 	run.addNow(row)
-	row.ended, row.outcome = true, stackops.GateWarned
+	outcome := stackops.GateWarned
+	if run.pol.Blocking() {
+		outcome = rowUnverified
+		row.keys, row.code, row.threshold = row.waitKeys(), code, thresholdText(run.pol.Thresholds)
+	}
+	row.ended, row.outcome = true, outcome
 	res := maps.Clone(row.res)
-	res[rkPhase], res[rkOutcome], res[rkReasonCode] = gatePhaseDone, stackops.GateWarned, code
+	res[rkPhase], res[rkOutcome], res[rkReasonCode] = gatePhaseDone, outcome, code
 	delete(res, rkQueuedBehind)
 	if badge := failBadge(code); badge != "" {
 		res[rkBadge] = badge
 	}
-	run.r.Finish(row.id, jobs.ItemDone, "", "", res)
+	run.end(row, res)
+}
+
+// end finishes a row with its result. A row that ended blocked or unverified is only shown, as ended, and finished when
+// the verdict knows whether an override covers it.
+func (run *gateRun) end(row *gateRow, res map[string]string) {
+	if !row.refused() {
+		run.r.Finish(row.id, jobs.ItemDone, "", "", res)
+		return
+	}
+	row.held = res
+	shown := maps.Clone(res)
+	run.r.Update(row.id, func(x *jobs.Item) { x.Result = shown })
+}
+
+// waitKeys are the keys of the row's waits: the ones a result was read for, or the target's when none was.
+func (row *gateRow) waitKeys() []Key {
+	var out []Key
+	for _, w := range row.waits {
+		ks := w.keys
+		if len(ks) == 0 && w.target.Key != nil {
+			ks = []Key{*w.target.Key}
+		}
+		for _, k := range ks {
+			if !slices.Contains(out, k) {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// thresholdText is the blocking threshold as a one-decimal score.
+func thresholdText(t vulns.Thresholds) string {
+	return strconv.FormatFloat(float64(t.BlockMin)/10, 'f', 1, 64)
 }
 
 // failBadge is the badge a sub-row that could not be checked draws.
@@ -775,8 +1134,8 @@ func verdictJSONOf(t vulns.Thresholds, s vulns.Summary) gateVerdictJSON {
 }
 
 // finishRow ends a row whose waits all have a result: it judges each key with the viewer, so the verdict is the one the
-// Vulnerabilities page gives, and sums them. The row is passed with no blocking finding, and warned with one, because
-// the gate is advisory (D-26).
+// Vulnerabilities page gives, and sums them. The row is passed with no blocking finding; with one it is warned while the
+// gate is advisory (D-26) and blocked when the environment blocks (GATE-02).
 func (run *gateRun) finishRow(ctx context.Context, row *gateRow) {
 	for _, w := range row.waits {
 		if w.code != "" {
@@ -796,6 +1155,7 @@ func (run *gateRun) finishRow(ctx context.Context, row *gateRow) {
 		dbBuilt    time.Time
 		node       string
 		reusedAll  = true
+		blockedKey []Key
 	)
 	for _, w := range row.waits {
 		reusedAll = reusedAll && w.reused
@@ -811,6 +1171,9 @@ func (run *gateRun) finishRow(ctx context.Context, row *gateRow) {
 				return
 			}
 			sum.Add(kv.Evaluation.Summary)
+			if kv.Evaluation.Summary.Block > 0 {
+				blockedKey = append(blockedKey, k)
+			}
 			thresholds = kv.Rules.Thresholds
 			tokens = append(tokens, k.Token())
 			if scannedAt.IsZero() || kv.Result.ScannedAt.Before(scannedAt) {
@@ -874,9 +1237,29 @@ func (run *gateRun) finishRow(ctx context.Context, row *gateRow) {
 	row.ended, row.outcome = true, stackops.GatePassed
 	if sum.Block > 0 {
 		row.outcome = stackops.GateWarned
+		if run.pol.Blocking() {
+			row.outcome = rowBlocked
+			row.keys, row.blockCount, row.threshold = blockedKey, sum.Block, res[rkThreshold]
+			row.findingIDs = findingIDsOf(blocking, maxAuditFindings)
+		}
 	}
+	row.dbBuilt, row.hasDBBuilt = dbBuilt, !dbBuilt.IsZero()
 	res[rkOutcome] = row.outcome
-	run.r.Finish(row.id, jobs.ItemDone, "", "", res)
+	run.end(row, res)
+}
+
+// findingIDsOf are the IDs of the highest-scoring findings, each once, at most n; blocking is already ordered by score.
+func findingIDsOf(blocking []blockingFinding, n int) []string {
+	var ids []string
+	for _, b := range blocking {
+		if len(ids) == n {
+			break
+		}
+		if !slices.Contains(ids, b.ID) {
+			ids = append(ids, b.ID)
+		}
+	}
+	return ids
 }
 
 // blockingFinding is a finding that counts for the gate, with the score the lines are ordered by.

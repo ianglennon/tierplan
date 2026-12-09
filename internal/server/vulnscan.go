@@ -219,11 +219,17 @@ func (v *vulnScan) wire(w vulnScanWiring) {
 	}
 	v.periodic.Busy = w.Busy
 	if w.Nodes != nil {
-		// A nil *audit.Writer or *rbac.Checker is kept as it is: the gate reads them only when it records or checks.
+		// A nil *audit.Writer or *rbac.Checker must not become a non-nil sink or checker: the gate records and checks
+		// only when it has them.
 		v.gate = &vulnscan.Gate{
 			Service: v.service, Store: v.store, Holders: v.holders, Policies: v.policy, Viewer: v.viewer,
-			Nodes: w.Nodes, Clusters: w.Clusters, Kind: w.Kind, Audit: w.Audit, Checker: w.Checker,
-			Clock: v.clock, Log: v.log,
+			Nodes: w.Nodes, Clusters: w.Clusters, Kind: w.Kind, Clock: v.clock, Log: v.log,
+		}
+		if w.Audit != nil {
+			v.gate.Audit = w.Audit
+		}
+		if w.Checker != nil {
+			v.gate.Checker = w.Checker
 		}
 	}
 }
