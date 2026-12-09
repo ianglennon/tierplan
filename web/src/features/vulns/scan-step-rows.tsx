@@ -417,16 +417,19 @@ function SubRow({
       <div className="ms-6 flex flex-col gap-1 text-xs text-muted-foreground break-words">
         {done ? (
           <>
-            <p>
-              {result.source === "reused"
-                ? t("vulnsGate.step.scannedReused", {
-                    when: result.scannedAt
-                      ? formatRelative(result.scannedAt, new Date(now), t)
-                      : t("dashboard.time.missing"),
-                    node,
-                  })
-                : t("vulnsGate.step.scannedNew", { node })}
-            </p>
+            {/* Only the verdict path says where the result came from; a check that failed sets no source. */}
+            {result.source === "reused" || result.source === "new" ? (
+              <p>
+                {result.source === "reused"
+                  ? t("vulnsGate.step.scannedReused", {
+                      when: result.scannedAt
+                        ? formatRelative(result.scannedAt, new Date(now), t)
+                        : t("dashboard.time.missing"),
+                      node,
+                    })
+                  : t("vulnsGate.step.scannedNew", { node })}
+              </p>
+            ) : null}
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
               {result.badge ? (
                 <VulnBadge

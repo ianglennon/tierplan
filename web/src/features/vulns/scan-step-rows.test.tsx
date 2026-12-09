@@ -294,6 +294,17 @@ describe("a finished scan sub-row", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
+  it("does not say a scan ran on a row whose check failed", () => {
+    // The gate sets source only on the verdict path: a row that failed has no source and no node.
+    drawRows([
+      scanSubRow({
+        result: { phase: "done", outcome: "unverified", badge: "failed", reasonCode: "db_missing" },
+      }),
+    ]);
+    expect(screen.queryByText(/Scanned/)).toBeNull();
+    expect(screen.getByText(/Couldn't check this image/)).toBeTruthy();
+  });
+
   it("is not clean when the scan failed", () => {
     drawRows([row({ phase: "done", outcome: "warned", badge: "failed", reasonCode: "timeout" })]);
     expect(screen.queryByText(/None found/)).toBeNull();
@@ -302,7 +313,14 @@ describe("a finished scan sub-row", () => {
 
   it("draws bad JSON as if it were absent", () => {
     drawRows([
-      row({ phase: "done", outcome: "passed", badge: "clean", verdict: "{nope", findings: "[" }),
+      row({
+        phase: "done",
+        source: "new",
+        outcome: "passed",
+        badge: "clean",
+        verdict: "{nope",
+        findings: "[",
+      }),
     ]);
     expect(screen.getByText("Scanned just now on node-a.")).toBeTruthy();
   });
