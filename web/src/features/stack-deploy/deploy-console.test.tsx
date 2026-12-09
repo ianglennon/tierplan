@@ -2904,6 +2904,34 @@ describe("a deploy the scan gate refused", () => {
     expect(within(alert).getByText(/This ran on its own/)).toBeTruthy();
   });
 
+  it("offers no override when the refusal names no key to cover", async () => {
+    // An image no node could be found for ends with no key; an override must name one.
+    const { key: _key, ...rowResult } = blockedRow().result as Record<string, string>;
+    job = {
+      state: "failed",
+      items: refusedItems(
+        {
+          code: "vuln_unverified",
+          result: { ...scanStep().result, code: "vuln_unverified", keys: "[]" },
+        },
+        [
+          blockedRow({
+            result: { ...rowResult, outcome: "unverified", reasonCode: "no_capable_holder" },
+          }),
+        ],
+      ),
+    };
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Deploy stopped: couldn't check for vulnerabilities"),
+    ).toBeTruthy();
+    await screen.findByRole("button", { name: "Roll back to previous version" });
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(within(alert).queryByText(/This ran on its own/)).toBeNull();
+    expect(within(alert).queryByText(/You can't override/)).toBeNull();
+  });
+
   it("says what permission is missing for a person without vulns.override", async () => {
     meExtras = [];
     mount();

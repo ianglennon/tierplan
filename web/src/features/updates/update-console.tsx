@@ -552,6 +552,7 @@ function RefusedUpdate({ envId, job }: { envId: string; job: UpdateJobView }) {
         blocking={refusal.blocking}
         overrideAllowed={refusal.overrideAllowed}
         automatic={refusal.automatic || !request}
+        overridable={refusal.keys.length > 0}
         envId={envId}
         envName={envName}
         name={job.workload}
@@ -563,7 +564,7 @@ function RefusedUpdate({ envId, job }: { envId: string; job: UpdateJobView }) {
       <div>
         <OpenService envId={envId} job={job} />
       </div>
-      {request ? (
+      {request && refusal.keys.length > 0 ? (
         <VulnOverrideDialog
           open={overriding}
           onOpenChange={setOverriding}

@@ -1051,6 +1051,36 @@ describe("UpdateConsole: an update the scan gate refused", () => {
     );
   });
 
+  it("offers no override when the refusal names no key to cover", async () => {
+    // An image no node could be found for ends with no key; an override must name one.
+    const { key: _key, ...rowResult } = blockedRow.result as Record<string, string>;
+    items = [
+      check,
+      pull,
+      scanStep("vuln_unverified", {
+        result: { ...scanStep("vuln_unverified").result, keys: "[]", code: "vuln_unverified" },
+      }),
+      {
+        ...blockedRow,
+        result: { ...rowResult, outcome: "unverified", reasonCode: "no_capable_holder" },
+      },
+      ...skippedRest(),
+    ];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Update stopped: couldn't check for vulnerabilities"),
+    ).toBeTruthy();
+    // The permission has loaded: the button is still not there, and no other action sentence is made up.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(screen.queryByRole("button", { name: "Override and update…" })).toBeNull();
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(within(alert).queryByText(/This ran on its own/)).toBeNull();
+    expect(within(alert).queryByText(/You can't override/)).toBeNull();
+  });
+
   it("shows Update blocked by vulnerabilities with the workload, and no Update anyway", async () => {
     mount();
     const alert = await screen.findByRole("alert");

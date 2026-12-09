@@ -284,6 +284,7 @@ function RefusedResult({
         blocking={refusal.blocking}
         overrideAllowed={refusal.overrideAllowed}
         automatic={refusal.automatic || !resendable}
+        overridable={refusal.keys.length > 0}
         envId={envId}
         envName={envName}
         name={name}
@@ -303,7 +304,7 @@ function RefusedResult({
           </Link>
         </Button>
       </div>
-      {resendable ? (
+      {resendable && refusal.keys.length > 0 ? (
         <VulnOverrideDialog
           open={overriding}
           onOpenChange={setOverriding}

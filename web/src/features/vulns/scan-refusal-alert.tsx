@@ -37,6 +37,9 @@ export interface ScanRefusalAlertProps {
   blocking: boolean;
   overrideAllowed: boolean;
   automatic: boolean;
+  // The refusal names at least one key an override could cover. An override must name a key, so one that
+  // names none is never offered: the Alert says no more than why it refused. Omitted, it is true.
+  overridable?: boolean;
   envId: string;
   envName: string;
   // The stack or workload the update is for.
@@ -53,6 +56,7 @@ export function ScanRefusalAlert({
   blocking,
   overrideAllowed,
   automatic,
+  overridable = true,
   envId,
   envName,
   name,
@@ -90,11 +94,12 @@ export function ScanRefusalAlert({
       </AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
         <p>{body}</p>
-        {/* Exactly one action case: an automatic job is never overridden, then overrides off for the
-            environment, then the permission, and only then the button. */}
+        {/* Exactly one action case: an automatic job is never overridden, a refusal with no key to name has
+            nothing to override, then overrides off for the environment, then the permission, and only then
+            the button. */}
         {automatic ? (
           <p>{t("vulnsGate.refusal.automatic")}</p>
-        ) : !overrideAllowed ? (
+        ) : !overridable ? null : !overrideAllowed ? (
           <>
             <p>{t("vulnsGate.refusal.overridesOff", { environment: envName })}</p>
             {mayChangePolicy ? (

@@ -113,6 +113,14 @@ describe("ScanRefusalAlert", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("draws no button and no action sentence for a refusal with no key to name", async () => {
+    mount({ overridable: false });
+    const alert = screen.getByRole("alert");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(alert.textContent).not.toMatch(/overridden|override a|Overrides are/);
+  });
+
   it("says overrides are off and names the environment, with the settings link only for vulns.policy", async () => {
     me = makeMe({ envs: { [ENV]: "admin" } });
     mount({ overrideAllowed: false });
