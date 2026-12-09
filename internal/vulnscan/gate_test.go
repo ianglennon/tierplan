@@ -636,3 +636,120 @@ func TestGateCancelCancelsOnlyItsWait(t *testing.T) {
 		t.Errorf("the cancelled call left its sub-row %s, want it ended", row.State)
 	}
 }
+
+// The gate's budget outlasts the longest scan an agent runs for it (D-06): the agent's own ceiling for a scan is
+// agent/internal/scan/limits.go, and scanwire.DefaultBudgetSeconds is the budget the server sends when its policy sets
+// none. The scan is allowed that and deadlineSlack (the server's hard deadline) before the server gives up on it, so a
+// gate that ended sooner would warn about a scan that was still within its own time.
+func TestGateBudgetExceedsAgentBudget(t *testing.T) {
+	if floor := time.Duration(scanwire.DefaultBudgetSeconds)*time.Second + deadlineSlack; GateBudget <= floor {
+		t.Fatalf("GateBudget = %v, want more than the scan's budget and its slack, %v", GateBudget, floor)
+	}
+	if GateBudget != 15*time.Minute {
+		t.Errorf("GateBudget = %v, want 15 minutes (D-06)", GateBudget)
+	}
+}
+
+func TestGateTimeoutAdvisoryKeepsScan(t *testing.T) {
+	f := newGateFix(t, "env-a")
+	k := storeKey(8)
+	f.addClassic("env-a", "agent-a", k)
+	f.named("env-a", "agent-a", gateRef)
+	stored := make(chan Key, 1)
+	f.svc.OnStored = func(k Key, _ Scope) { stored <- k }
+
+	// The service is not running, so the scan waits in the queue for the whole budget.
+	sj := f.startJudge("env-a", gateImageOn("agent-a"))
+	f.awaitRow(sj.id, "scan:"+gateRef, func(jobs.Item) bool { return true })
+	f.clk.Advance(GateBudget)
+
+	job, v := f.finish(sj)
+	if v.Outcome != stackops.GateWarned {
+		t.Fatalf("outcome = %q, want warned: a timeout is advisory", v.Outcome)
+	}
+	row := oneRow(t, job)
+	if row.State != jobs.ItemDone || row.Result[rkOutcome] != stackops.GateWarned || row.Result[rkReasonCode] != CodeGateTimeout ||
+		row.Result[rkPhase] != "done" {
+		t.Errorf("row = %s %v, want done, warned, gate_timeout", row.State, row.Result)
+	}
+	if job.State != jobs.JobDone {
+		t.Errorf("job = %s, want done so the deploy goes on", job.State)
+	}
+
+	// The timeout did not cancel the scan: its waiter is still in the queue, and when the service runs its result lands.
+	if live := f.svc.Live("env-a"); len(live) != 1 {
+		t.Fatalf("queue = %+v, want the item kept", live)
+	}
+	f.start()
+	if got := testsupport.Await(t, "the scan's result to be stored", stored); got != k {
+		t.Fatalf("stored %v, want %v", got, k)
+	}
+	if _, found, err := f.store.ReadResult(testsupport.Context(t), k, "env-a"); err != nil || !found {
+		t.Errorf("stored result = %v, %v; want the result to have landed", found, err)
+	}
+}
+
+func TestGateBudgetCancelsGateContext(t *testing.T) {
+	f := newGateFix(t, "env-a")
+	pulling := make(chan context.Context, 1)
+	pull := func(ctx context.Context, _, _ string) (bool, error) {
+		pulling <- ctx
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	// The image is on no node's list yet, so the gate asks for it to be pulled, and the pull never ends by itself.
+	sj := f.startJudgeReq(stackops.GateRequest{
+		EnvID: "env-a", Subject: "web", SubjectKind: "stack", Pull: pull, Images: []stackops.GateImage{gateImageOn("agent-a")},
+	})
+	pullCtx := testsupport.Await(t, "the pull to start", pulling)
+	if err := pullCtx.Err(); err != nil {
+		t.Fatalf("the pull's context ended before the budget did: %v", err)
+	}
+	f.clk.Advance(GateBudget)
+	testsupport.Await(t, "the pull's context to end with the budget", pullCtx.Done())
+
+	job, v := f.finish(sj)
+	if v.Outcome != stackops.GateWarned {
+		t.Fatalf("outcome = %q, want warned", v.Outcome)
+	}
+	if row := oneRow(t, job); row.Result[rkReasonCode] != CodeGateTimeout || row.Result[rkOutcome] != stackops.GateWarned {
+		t.Errorf("row = %v, want warned with gate_timeout", row.Result)
+	}
+	if job.State != jobs.JobDone {
+		t.Errorf("job = %s, want done: the budget ends the gate, not the job", job.State)
+	}
+}
+
+func TestGateStaleDBResultCounts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		level string
+		days  string
+	}{
+		{"stale", 4 * 24 * time.Hour, envs.VulnDBLevelStale, "4"},
+		{"escalated", 8 * 24 * time.Hour, envs.VulnDBLevelEscalated, "8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateFix(t, "env-a")
+			k := storeKey(9)
+			f.addClassic("env-a", "agent-a", k)
+			f.named("env-a", "agent-a", gateRef)
+			// The result's DB is the promoted one, built a few days ago: nothing newer exists to match against.
+			f.storeCurrent(k, ScopeShared, "agent-a", score("CVE-9-4", "libz", 9.4))
+			f.clk.Advance(tc.age)
+
+			job, v := f.judge("env-a", gateImageOn("agent-a"))
+			if n := len(f.hub.requests()); n != 0 {
+				t.Fatalf("%d scans, want the stale-DB result to be used as it is", n)
+			}
+			row := oneRow(t, job)
+			if row.Result[rkSource] != "reused" || row.Result[rkDBLevel] != tc.level || row.Result[rkDBAgeDays] != tc.days {
+				t.Errorf("row = %v, want reused with dbLevel %s and dbAgeDays %s", row.Result, tc.level, tc.days)
+			}
+			if row.Result[rkBlockCount] != "1" || v.Outcome != stackops.GateWarned || row.Result[rkBadge] != BadgeVulnerable {
+				t.Errorf("outcome %q, row %v; want its findings to count", v.Outcome, row.Result)
+			}
+		})
+	}
+}
