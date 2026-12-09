@@ -262,6 +262,31 @@ func TestGateOverrideMissingKeyStillRefused(t *testing.T) {
 	}
 }
 
+// TestGateOverrideNeedsAKey pins that an override naming no key is never honoured, even when every refused row
+// has no key of its own to name (an image no node holds).
+func TestGateOverrideNeedsAKey(t *testing.T) {
+	for name, keys := range map[string][]string{
+		"no keys":    nil,
+		"unparsable": {"not a key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := bareBlockingFix(t, 23)
+			f.gate.Checker = &fakeOverrideChecker{allow: true}
+			f.start()
+			job, v := f.judgeReq(overrideReq("accepted risk", keys...))
+			if row := oneRow(t, job); row.Result[rkKey] != "" {
+				t.Fatalf("row keys = %v, want a refused row with no key", row.Result[rkKey])
+			}
+			if v.Outcome != stackops.GateRefused || v.Code != stackops.CodeVulnUnverified {
+				t.Fatalf("verdict = %+v, want refused vuln_unverified", v)
+			}
+			if !strings.Contains(v.Message, "names no image") {
+				t.Errorf("Message = %q, want it to say the override names no image", v.Message)
+			}
+		})
+	}
+}
+
 func TestGateOverrideRejudged(t *testing.T) {
 	cases := []struct {
 		name  string
