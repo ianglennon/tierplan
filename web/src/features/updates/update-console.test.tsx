@@ -1027,12 +1027,13 @@ describe("UpdateConsole: an update the scan gate refused", () => {
     const alert = await screen.findByRole("alert");
     expect(within(alert).getByText("Update blocked by vulnerabilities")).toBeTruthy();
     expect(within(alert).getByText(/stopped before changing web/)).toBeTruthy();
-    expect(within(alert).getByRole("button", { name: "Override and update…" })).toBeTruthy();
+    expect(await within(alert).findByRole("button", { name: "Override and update…" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Update anyway…" })).toBeNull();
     expect(screen.queryByText("The update failed")).toBeNull();
     // The title line reads a refusal, not a failure.
-    expect(screen.getByText("Refused")).toBeTruthy();
-    expect(screen.queryByText("Failed")).toBeNull();
+    const heading = screen.getByRole("heading", { name: /Update of web/ });
+    expect(within(heading).getByText("Refused")).toBeTruthy();
+    expect(within(heading).queryByText("Failed")).toBeNull();
   });
 
   it("says why a check could not be made when it is unverified", async () => {

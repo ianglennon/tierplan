@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { CircleCheck, CircleX, Rocket, TriangleAlert, Undo2 } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import type { HealthState } from "@/api/environments";
 import type { StackJobItem } from "@/api/stacks";
-import { type UpdateJobView, useImageUpdateJob } from "@/api/updates";
+import {
+  type UpdateJobView,
+  type UpdateTarget,
+  useImageUpdateJob,
+  useRunUpdate,
+} from "@/api/updates";
 import { LiveChip } from "@/components/live-chip";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { useNow } from "@/components/relative-time";
@@ -39,6 +44,9 @@ import {
   rollbackReasonText,
 } from "@/features/updates/reasons";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
+import { overrideKeysOf, scanRefusalOf } from "@/features/vulns/scan-refusal";
+import { ScanRefusalAlert } from "@/features/vulns/scan-refusal-alert";
+import { VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
 import { useNeeds } from "@/hooks/use-needs";
 import { keyExists, useT } from "@/i18n/use-t";
 import { formatRelative } from "@/lib/format";
@@ -91,9 +99,11 @@ const AFTER_THE_OLD_ONE_WAS_TOUCHED: readonly string[] = ["start", "health"];
 //   rolled_back     the update failed after something changed and the previous version runs again
 //   rollback_failed the update failed and the previous version could not be put back
 //   pull_failed     the image could not be pulled, so nothing was changed and nothing was rolled back
+//   vuln_refused    the scan gate refused the new image, so nothing was changed and nothing was rolled back
 //   failed          any other failure (a refusal, or someone else changed the workload)
 export type UpdateOutcome =
   | "done"
+  | "vuln_refused"
   | "cancelled"
   | "rolled_back"
   | "rollback_failed"
@@ -127,6 +137,8 @@ export function outcomeOf(
 ): UpdateOutcome {
   if (job.state === "cancelled") return "cancelled";
   const items = job.items ?? [];
+  // The gate's refusal stops the update before anything is written, whatever the run's record says.
+  if (scanRefusalOf(items)) return "vuln_refused";
   // A cancel after the swarm took the update is not a failure: the job read partial, with its wait cancelled.
   if (items.some((i) => i.id === "wait" && i.state === "cancelled")) return "cancelled";
   // The run's record is the truth about a rollback, where the server gave it. "failed" is a run that
@@ -353,16 +365,29 @@ function Announcer({ job, outcome }: { job: UpdateJobView; outcome: UpdateOutcom
     const was = before.current;
     before.current = job.state;
     if (was !== "running" || job.state === "running") return;
+    const refusal = outcome === "vuln_refused" ? scanRefusalOf(job.items) : undefined;
+    if (refusal) {
+      setSpoken(
+        t(
+          refusal.code === "vuln_unverified"
+            ? "updates.console.announce.vulnUnverified"
+            : "updates.console.announce.vulnBlocked",
+          { image: refusal.image },
+        ),
+      );
+      return;
+    }
     const key = {
       done: "updated",
       cancelled: "cancelled",
       rolled_back: "rolledBack",
       rollback_failed: "rollbackFailed",
       pull_failed: "pullFailed",
+      vuln_refused: "failed",
       failed: "failed",
     }[outcome];
     setSpoken(t(`updates.console.announce.${key}`, { name: job.workload }));
-  }, [job.state, job.workload, outcome, t]);
+  }, [job.state, job.items, job.workload, outcome, t]);
   return (
     <div data-slot="update-announcer" aria-live="polite" className="sr-only">
       {spoken ? <p>{spoken}</p> : null}
@@ -468,6 +493,81 @@ function ScanCleanup({ job }: { job: UpdateJobView }) {
   );
 }
 
+// RefusedUpdate is the result of an update the scan gate refused (GATE-02, GATE-03, S2): the refusal Alert with
+// its one next step, the cleanup of what the scan pulled, and where the workload is now. There is no Update
+// anyway here: the refusal is not a failed version, so nothing is retried with force. "Override and update…" sends
+// the job's own request again, with the reason and the keys the dialog listed and nothing else changed, and opens
+// the new job with replace, so Back leaves the console and does not return to the refused one. A job with no
+// request was started by nobody and is never offered an override.
+function RefusedUpdate({ envId, job }: { envId: string; job: UpdateJobView }) {
+  const navigate = useNavigate();
+  const envName = useEnvName(envId);
+  const run = useRunUpdate(envId);
+  const t = useT();
+  const [overriding, setOverriding] = useState(false);
+  const refusal = scanRefusalOf(job.items);
+  if (!refusal) return null;
+  const request = job.updateRequest;
+
+  async function resend(reason: string, keys: string[]) {
+    if (!request) return;
+    const answer = await run.mutateAsync({
+      workload: { kind: request.kind, name: request.name } as UpdateTarget,
+      expect: request.expect ?? {},
+      force: request.force,
+      vulnOverride: { reason, keys },
+    });
+    void navigate(
+      answer.stackId
+        ? {
+            to: "/env/$envId/stacks/$stackId/deploys/$jobId",
+            params: { envId, stackId: answer.stackId, jobId: answer.jobId },
+            replace: true,
+          }
+        : {
+            to: "/env/$envId/update-jobs/$jobId",
+            params: { envId, jobId: answer.jobId },
+            replace: true,
+          },
+    );
+  }
+
+  return (
+    <div data-slot="update-result" className="flex flex-col gap-2">
+      <ScanRefusalAlert
+        kind="update"
+        code={refusal.code}
+        refusedImages={refusal.images}
+        threshold={refusal.threshold}
+        blocking={refusal.blocking}
+        overrideAllowed={refusal.overrideAllowed}
+        automatic={refusal.automatic || !request}
+        envId={envId}
+        envName={envName}
+        name={job.workload}
+        onOverride={() => setOverriding(true)}
+      />
+      <p className="flex flex-col gap-1 text-sm">
+        <ScanCleanup job={job} />
+      </p>
+      <div>
+        <OpenService envId={envId} job={job} />
+      </div>
+      {request ? (
+        <VulnOverrideDialog
+          open={overriding}
+          onOpenChange={setOverriding}
+          kind="update"
+          envName={envName}
+          threshold={refusal.threshold}
+          keys={overrideKeysOf(t, refusal)}
+          onConfirm={resend}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 // Result is how the update ended: the success Alert, or the failure with what TierPlan did about it. A
 // running update has none. A reason is always TierPlan's own words for the code of the step, never the
 // engine's message; the one text taken from the server is the step's own sentence for a failure that
@@ -501,6 +601,7 @@ function Result({
       </Alert>
     );
   }
+  if (outcome === "vuln_refused") return <RefusedUpdate envId={envId} job={job} />;
   if (outcome === "cancelled") {
     return (
       <Alert variant="warning" role="status" data-slot="update-result">

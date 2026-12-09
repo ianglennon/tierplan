@@ -423,6 +423,8 @@
         "rolledBack": "Update of {{name}} failed and was rolled back.",
         "rollbackFailed": "Update of {{name}} failed and the rollback failed.",
         "pullFailed": "Update of {{name}} failed. The image could not be pulled and nothing was changed.",
+        "vulnBlocked": "{{image}} is blocked by vulnerabilities",
+        "vulnUnverified": "{{image}} couldn't be checked",
         "bulk": "The update of {{count}} items has ended."
       },
       "gone": {
@@ -442,7 +444,8 @@
         "cancelled": "Cancelled",
         "rolled_back": "Rolled back",
         "rollback_failed": "Rollback failed",
-        "pull_failed": "Not updated"
+        "pull_failed": "Not updated",
+        "vuln_refused": "Refused"
       },
       "documentTitle": "Update",
       "healthWait": {
