@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { type SchedulePreset, useSchedulePreview } from "@/api/janitor";
 import { usePreviewUpdateSchedule } from "@/api/updates";
+import { usePreviewVulnSchedule } from "@/api/vuln-policy";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -83,7 +84,7 @@ export function ScheduleField({
   const t = useT();
   const custom = value.preset === "custom";
   const copy = COPY[scope];
-  // Both hooks are called every render; only the one for the scope asks the server.
+  // All three hooks are called every render; only the one for the scope asks the server.
   const janitorPreview = useSchedulePreview(
     envId ?? "",
     value.cron,
@@ -94,7 +95,13 @@ export function ScheduleField({
     value.cron,
     scope === "updates" && custom && envId !== undefined,
   );
-  const preview = scope === "updates" ? updatesPreview : janitorPreview;
+  const vulnsPreview = usePreviewVulnSchedule(
+    envId ?? "",
+    value.cron,
+    scope === "vulns" && custom && envId !== undefined,
+  );
+  const preview =
+    scope === "updates" ? updatesPreview : scope === "vulns" ? vulnsPreview : janitorPreview;
   // A select that may not be changed is held shut rather than disabled, so it keeps its place in the
   // tab order and its reason opens on focus (NeedsTooltip). Radix opens it on pointer down, which
   // the tooltip's click guard does not stop.
