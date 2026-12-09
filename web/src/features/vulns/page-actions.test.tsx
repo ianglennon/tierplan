@@ -293,8 +293,41 @@ describe("An image row's actions menu", () => {
     await waitUnderFakeClock(() => expect(posts()).toHaveLength(1));
     expect(posts()[0]).toMatchObject({
       path: "/api/env/e1/vulns/scan",
-      body: { image: "aaa_linux_amd64", platform: "linux/amd64" },
+      // The engine's image ID, which the scan route matches, not the row's content key.
+      body: { image: "sha256:aaa", platform: "linux/amd64" },
     });
+  });
+
+  it("offers no Scan now for an image no holder lists an ID for", async () => {
+    me = makeMe({ envs: { e1: "admin" } });
+    answer = vulnFindings({
+      groups: [vulnFindingsGroup({ images: [vulnFindingsImage({ imageIds: [] })] })],
+    });
+    mount();
+    await openMenu(NGINX_MENU);
+    await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Mute alerts" }));
+    expect(screen.queryByRole("menuitem", { name: "Scan now" })).toBeNull();
+  });
+
+  it("shows a running scan the summary lists by the image's ID as scanning", async () => {
+    summary = vulnSummary({
+      scans: [
+        {
+          done: 0,
+          image: "sha256:aaa",
+          jobId: "j1",
+          platform: "linux/amd64",
+          scope: "image",
+          stack: "",
+          state: "running",
+          total: 1,
+        },
+      ],
+    });
+    jobs = [job("running", 0, 1)];
+    mount();
+    await openMenu(NGINX_MENU);
+    await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Scanning…" }));
   });
 
   it("has no Mute alerts without vulns.ignore", async () => {

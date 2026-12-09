@@ -354,13 +354,15 @@ interface ImageRowProps {
 function ImageActions({ image, name }: { image: VulnFindingsImage; name: string }) {
   const t = useT();
   const readable = usePermission("images.read", image.envId);
+  // A scan of an image names it by its engine image ID or a reference, never by the content key.
+  const imageId = (image.imageIds ?? [])[0];
   const runningJobId = useVulnSummary(
     image.envId,
     (summary) =>
       (summary.scans ?? []).find(
         (s) =>
           s.scope === "image" &&
-          (s.image === image.key || (image.names ?? []).includes(s.image)) &&
+          ((image.imageIds ?? []).includes(s.image) || (image.names ?? []).includes(s.image)) &&
           (s.platform === "" || s.platform === image.platform),
       )?.jobId ?? "",
     { enabled: readable },
@@ -379,11 +381,13 @@ function ImageActions({ image, name }: { image: VulnFindingsImage; name: string 
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <ScanNowItem
-          envId={image.envId}
-          target={{ kind: "image", image: image.key, platform: image.platform || undefined }}
-          runningJobId={runningJobId || undefined}
-        />
+        {imageId ? (
+          <ScanNowItem
+            envId={image.envId}
+            target={{ kind: "image", image: imageId, platform: image.platform || undefined }}
+            runningJobId={runningJobId || undefined}
+          />
+        ) : null}
         <MuteItem envId={image.envId} repository={image.repository} muted={image.muted} />
       </DropdownMenuContent>
     </DropdownMenu>
