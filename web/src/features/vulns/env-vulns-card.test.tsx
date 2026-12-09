@@ -74,6 +74,8 @@ let client: QueryClient;
 // What the stubbed server answers to a save instead of the usual.
 let saveAnswer: (() => Response) | undefined;
 let readAnswer: (() => Promise<Response>) | undefined;
+// The requests the stubbed server saw, "METHOD path".
+let seen: string[];
 
 const problem = (
   type: string,
@@ -115,12 +117,14 @@ beforeEach(() => {
   puts = [];
   saveAnswer = undefined;
   readAnswer = undefined;
+  seen = [];
   for (const m of Object.values(toasts)) m.mockReset();
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
+      seen.push(`${req.method} ${path}`);
       if (path === "/api/me") return Response.json(me);
       if (path === "/api/environments") {
         return Response.json({ items: [{ id: ENV, name: "e1", envType: "swarm" }] });
@@ -228,5 +232,117 @@ describe("EnvVulnsCard overrides", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("switch", { name: /block/i })).toBeNull();
     expect(screen.queryByText(/memory|CPU|largest image|share/i)).toBeNull();
+  });
+});
+
+// A caller who holds only the named permissions on the environment.
+function holding(...names: string[]) {
+  return makeMe({
+    permissions: { global: [], environments: { [ENV]: ["environments.read", ...names] } },
+  });
+}
+
+const reasonOf = (el: HTMLElement) =>
+  document.getElementById(el.getAttribute("aria-describedby")?.split(" ").pop() ?? "")?.textContent;
+
+describe("EnvVulnsCard permissions, local environments and failures", () => {
+  it("lets vulns.policy change the thresholds while the switch and schedule say what they need, and saves only those", async () => {
+    me = holding("vulns.policy");
+    mount();
+    const enabled = await row("Scan images for vulnerabilities");
+    const sw = enabled.getByRole("switch");
+    expect(sw.getAttribute("aria-disabled")).toBe("true");
+    expect(reasonOf(sw)).toBe("Needs Admin to change this in e1.");
+    const schedule = await row("Scan schedule");
+    const preset = schedule.getByRole("combobox");
+    expect(preset.getAttribute("aria-disabled")).toBe("true");
+    expect(reasonOf(preset)).toBe("Needs Admin to change this in e1.");
+    expect(
+      screen.getByRole("combobox", { name: "Notify at" }).getAttribute("aria-disabled"),
+    ).toBeNull();
+
+    await pick("Notify at", "Critical (9.0 and above)");
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ notifyMin: 9, version: 3 });
+  });
+
+  it("holds every row and Save shut for a caller with none of the scanning permissions", async () => {
+    me = holding();
+    held = policy({
+      notifyMin: 9,
+      effective: { ...policy().effective, notifyMin: 9, notifyMinOrigin: "environment" },
+    });
+    mount();
+    const notify = await row("Notify at");
+    const band = notify.getByRole("combobox", { name: "Notify at" });
+    expect(band.getAttribute("aria-disabled")).toBe("true");
+    expect(reasonOf(band)).toBe("Needs Admin to change this in e1.");
+    // Use global is there, because the override is, and shut as well.
+    expect(notify.getByRole("button", { name: /Use global/ }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    const save = screen.getByRole("button", { name: SAVE });
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(save);
+    expect(puts).toHaveLength(0);
+  });
+
+  it("explains a local environment in one sentence, with no switch, schedule or thresholds and no read", async () => {
+    mount({ ...AGENT_ENV, kind: "local" } as EnvironmentItem);
+    expect(
+      await screen.findByText(
+        "Scanning needs an agent on this host. There is nothing to set until one is added.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: SAVE })).toBeNull();
+    expect(seen).not.toContain(`GET /api/env/${ENV}/vulns/scan/policy`);
+  });
+
+  it("shows a destructive alert and keeps the edited value when the save fails", async () => {
+    saveAnswer = () => problem("internal_error", 500, "boom");
+    mount();
+    await pick("Notify at", "Critical (9.0 and above)");
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("TierPlan couldn't save the scanning settings. Try again.");
+    expect(screen.getByRole("combobox", { name: "Notify at" }).textContent).toContain(
+      "Critical (9.0 and above)",
+    );
+    expect(toasts.success).not.toHaveBeenCalled();
+  });
+
+  it("names who changed the settings on a 409 and Reload settings reads again and clears the edits", async () => {
+    saveAnswer = () =>
+      problem("settings_changed", 409, "changed", [{ location: "changedBy", message: "Ada" }]);
+    mount();
+    await pick("Notify at", "Critical (9.0 and above)");
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    expect(
+      await screen.findByText(
+        "Ada changed these settings while you were editing. Reload to see their changes.",
+      ),
+    ).toBeTruthy();
+    const reads = () => seen.filter((s) => s === `GET /api/env/${ENV}/vulns/scan/policy`).length;
+    const before = reads();
+    fireEvent.click(screen.getByRole("button", { name: "Reload settings" }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Notify at" }).textContent).toContain(
+        "High (7.0 and above)",
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "Reload settings" })).toBeNull();
+  });
+
+  it("shows skeleton rows and no Save while the policy loads", async () => {
+    readAnswer = () => new Promise<Response>(() => {});
+    mount();
+    expect(
+      await screen.findByRole("status", { name: "Loading the scanning settings" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: SAVE })).toBeNull();
   });
 });
