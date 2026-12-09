@@ -226,7 +226,11 @@ type Applier struct {
 	// SelfContainerID is the ID of the container TierPlan's server runs in. That container is never updated from here: stopping it
 	// would end the update. Empty when TierPlan cannot tell.
 	SelfContainerID string
-	Log             *slog.Logger
+	// Scan is the scan-before-switch gate (phase 35): an update asks it about the new image after the pull and before the
+	// first write to the engine. It is advisory here, so no verdict stops an update; only a cancel does. Nil means no gate and
+	// the scan step ends done with skip=gate_off, as stackops.Deps.Scan.
+	Scan stackops.ScanGate
+	Log  *slog.Logger
 }
 
 func (a *Applier) log() *slog.Logger {
@@ -573,12 +577,16 @@ func pinnedRef(specImage string, followed registry.Ref, to string) string {
 	return followed.Repo() + ":" + followed.Tag + "@" + to
 }
 
+// scanLabel is the label of the scan step of an update (D-09).
+const scanLabel = "Check for vulnerabilities"
+
 // itemSpecs are the steps of the job.
 func (a *Applier) itemSpecs(t target) []jobs.ItemSpec {
 	if t.kind == "container" {
 		return []jobs.ItemSpec{
 			{ID: ItemCheck, Label: "Check the new version", Kind: stackops.KindStep},
 			{ID: ItemPull, Label: "Pull the image", Kind: stackops.KindStep},
+			{ID: stackops.ItemScan, Label: scanLabel, Kind: stackops.KindStep},
 			{ID: ItemCreate, Label: "Create the new container", Kind: stackops.KindStep},
 			{ID: ItemSwap, Label: "Stop and rename the old container", Kind: stackops.KindStep},
 			{ID: ItemStart, Label: "Start the new container", Kind: stackops.KindStep},
@@ -587,6 +595,7 @@ func (a *Applier) itemSpecs(t target) []jobs.ItemSpec {
 	specs := []jobs.ItemSpec{
 		{ID: ItemCheck, Label: "Check the new version", Kind: stackops.KindStep},
 		{ID: ItemPull, Label: "Pull the image", Kind: stackops.KindStep},
+		{ID: stackops.ItemScan, Label: scanLabel, Kind: stackops.KindStep},
 		{ID: ItemUpdate, Label: "Update " + t.name, Kind: stackops.KindStep},
 		{ID: ItemWait, Label: "Wait for the new tasks", Kind: stackops.KindStep},
 	}
@@ -616,10 +625,10 @@ func (a *Applier) runOne(ctx context.Context, r *jobs.Reporter, req Request, run
 	r.Finish(ItemCheck, jobs.ItemDone, "", "", map[string]string{"from": t.from, "to": t.to, "image": t.image})
 
 	if t.kind == "container" {
-		a.updateContainer(ctx, r, run, t, end)
+		a.updateContainer(ctx, r, req, run, t, end)
 		return
 	}
-	a.updateService(ctx, r, run, t, end)
+	a.updateService(ctx, r, req, run, t, end)
 }
 
 // newEnd is the one place the run of a plain workload's update ends: the run on record, the memory of the digest, the audit entries

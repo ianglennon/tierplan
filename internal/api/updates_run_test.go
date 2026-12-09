@@ -161,7 +161,7 @@ func TestPlainServiceUpdateEndToEnd(t *testing.T) {
 		len(run.Items) != 1 || run.Items[0].FromDigest != updDigest('a') || run.Items[0].ToDigest != updDigest('b') || run.FinishedAt.IsZero() {
 		t.Errorf("run = %+v, want a done run of web from a to b, on this environment and job", run)
 	}
-	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "update": "done", "wait": "done"}) {
+	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "scan": "done", "update": "done", "wait": "done"}) {
 		t.Errorf("steps = %v, want every step done", s)
 	}
 	rows := f.auditRows(t, "image.updated")
@@ -548,7 +548,7 @@ func TestPlainContainerUpdateEndToEnd(t *testing.T) {
 		len(run.Items) != 1 || run.Items[0].FromDigest != updDigest('a') || run.Items[0].ToDigest != updDigest('b') || run.FinishedAt.IsZero() {
 		t.Errorf("run = %+v, want a done run of app from a to b that recorded the old container", run)
 	}
-	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "create": "done", "swap": "done", "start": "done", "remove_old": "done"}) {
+	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "scan": "done", "create": "done", "swap": "done", "start": "done", "remove_old": "done"}) {
 		t.Errorf("steps = %v, want every step done", s)
 	}
 	rows := f.auditRows(t, "image.updated")

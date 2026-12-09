@@ -290,7 +290,7 @@ func TestContainerNoHealthcheckRunningIsEnough(t *testing.T) {
 	if job.State != jobs.JobDone {
 		t.Fatalf("job = %s %+v, want done", job.State, job.Items)
 	}
-	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "create": "done", "swap": "done", "start": "done", "remove_old": "done"}) {
+	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "scan": "done", "create": "done", "swap": "done", "start": "done", "remove_old": "done"}) {
 		t.Errorf("steps = %v, want no health step", s)
 	}
 	run := r.runRow(t, job)

@@ -180,9 +180,9 @@ func (a *Applier) isSelf(id string) bool {
 
 // updateContainer does the update of one plain container and ends the run through end. end is called once, before the last
 // step of the job is finished, and frees the environment's lock.
-func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, run Run, t target, end endFunc) {
+func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Request, run Run, t target, end endFunc) {
 	// order is the steps that exist and are still to come, so a failure can end the rest as skipped.
-	order := []string{ItemPull, ItemCreate, ItemSwap, ItemStart}
+	order := []string{ItemPull, stackops.ItemScan, ItemCreate, ItemSwap, ItemStart}
 	endState := RunFailed
 	// cause is why the update failed when the run ends rollback_failed, which keeps restore_failed as its reason.
 	cause := ""
@@ -248,6 +248,17 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, run Run
 	}
 	a.noteCredential(ctx, used, "")
 	r.Finish(ItemPull, jobs.ItemDone, "", "", map[string]string{"nodes": "1"})
+
+	// The scan: the gate checks the pinned image on the container's node, where it now is, before anything is created.
+	if ctx.Err() != nil {
+		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
+		return
+	}
+	_, cancelled := a.scanStep(ctx, r, req, t, stackops.GateImage{Service: t.name, Ref: t.ref, Nodes: []string{t.nodeID}}, nil)
+	if cancelled {
+		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
+		return
+	}
 
 	// The old container as it is now, and the config of its image and of the new one.
 	if ctx.Err() != nil {
