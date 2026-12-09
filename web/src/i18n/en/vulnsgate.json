@@ -69,6 +69,45 @@
       "notScanned": "Will be scanned before the switch.",
       "agentNeeded": "Scanning needs an agent here, so this image is not checked before the switch.",
       "couldntScan": "Couldn't be scanned. TierPlan tries again before the switch."
+    },
+    "override": {
+      "title": {
+        "deploy": {
+          "blocked": "Deploy with known vulnerabilities?",
+          "unverified": "Deploy without a finished scan?"
+        },
+        "update": {
+          "blocked": "Update with known vulnerabilities?",
+          "unverified": "Update without a finished scan?"
+        }
+      },
+      "description": {
+        "deploy_one": "{{environment}} blocks images with findings at or above {{threshold}}. The image below would be refused. Your reason is saved in the audit log with your name, and it covers only this deploy.",
+        "deploy_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this deploy.",
+        "update_one": "{{environment}} blocks images with findings at or above {{threshold}}. The image below would be refused. Your reason is saved in the audit log with your name, and it covers only this update.",
+        "update_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this update."
+      },
+      "coveredLabel": "Images this reason covers",
+      "couldntCheck": "Couldn't be checked: {{reason}}",
+      "reason": {
+        "label": "Reason",
+        "help": "Say why this image is safe to run or why you need it now. Anyone who can read the audit log can read this.",
+        "counter": "{{n}}/500",
+        "error": "Say why, in 1 to 500 characters."
+      },
+      "confirm": {
+        "deploy": "Deploy anyway",
+        "update": "Update anyway",
+        "pending": "Starting…"
+      },
+      "dismiss": "Don't override",
+      "failed": {
+        "deploy": "TierPlan couldn't start the deploy. Try again.",
+        "update": "TierPlan couldn't start the update. Try again.",
+        "notAllowed": "Overrides were turned off in {{environment}} while you were typing.",
+        "forbidden": "You no longer have permission to override a block.",
+        "moved": "The image changed since the review, so this reason no longer covers it. Review it again."
+      }
     }
   }
 }

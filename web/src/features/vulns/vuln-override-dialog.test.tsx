@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  type OverrideKey,
   VulnOverrideDialog,
   type VulnOverrideDialogProps,
 } from "@/features/vulns/vuln-override-dialog";
@@ -15,7 +16,7 @@ import "@/i18n";
 
 afterEach(cleanup);
 
-const blocked = [
+const blocked: OverrideKey[] = [
   {
     key: "aaa_linux_amd64",
     image: "docker.io/library/nginx:1.27",
@@ -45,7 +46,7 @@ function mount(over: Partial<VulnOverrideDialogProps> = {}) {
 }
 
 // Typing is one change event carrying the whole text, as a paste is.
-const type = (value: string) => fireEvent.change(reasonField(), { target: { value } });
+const typeReason = (value: string) => fireEvent.change(reasonField(), { target: { value } });
 
 const confirm = () => screen.getByRole("button", { name: /^(Deploy|Update) anyway$|^Starting…$/ });
 const reasonField = () => screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement;
@@ -55,7 +56,7 @@ describe("VulnOverrideDialog", () => {
     mount();
     expect(screen.getByRole("dialog", { name: "Deploy with known vulnerabilities?" })).toBeTruthy();
     const list = screen.getByRole("list", { name: "Images this reason covers" });
-    const rows = within(list).getAllByRole("listitem");
+    const rows = within(list).getAllByRole("listitem") as [HTMLElement, HTMLElement];
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("docker.io/library/nginx:1.27");
     expect(rows[0].textContent).toContain("linux/amd64");
@@ -71,7 +72,7 @@ describe("VulnOverrideDialog", () => {
   });
 
   it("words one key in the singular", () => {
-    mount({ keys: [blocked[0]] });
+    mount({ keys: blocked.slice(0, 1) });
     expect(screen.getByText(/The image below would be refused\./)).toBeTruthy();
   });
 
@@ -80,13 +81,13 @@ describe("VulnOverrideDialog", () => {
     expect(confirm().getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(confirm());
     expect(props.onConfirm).not.toHaveBeenCalled();
-    type("Patched in the next sprint");
+    typeReason("Patched in the next sprint");
     expect(confirm().getAttribute("aria-disabled")).not.toBe("true");
   });
 
   it("shows a linked error for a reason of only spaces and keeps Confirm disabled", async () => {
     const props = mount();
-    type("   ");
+    typeReason("   ");
     const error = screen.getByText("Say why, in 1 to 500 characters.");
     expect(reasonField().getAttribute("aria-describedby")).toContain(error.id);
     expect(reasonField().getAttribute("aria-invalid")).toBe("true");
@@ -106,7 +107,7 @@ describe("VulnOverrideDialog", () => {
 
   it("sends the trimmed reason and exactly the listed keys", async () => {
     const props = mount();
-    type("  Accepted for the demo  ");
+    typeReason("  Accepted for the demo  ");
     fireEvent.click(confirm());
     await waitFor(() => expect(props.onConfirm).toHaveBeenCalledTimes(1));
     expect(props.onConfirm).toHaveBeenCalledWith("Accepted for the demo", [
@@ -120,7 +121,7 @@ describe("VulnOverrideDialog", () => {
     let release: () => void = () => {};
     const onConfirm = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
     const props = mount({ onConfirm });
-    type("Needed now");
+    typeReason("Needed now");
     fireEvent.click(confirm());
     const pending = await screen.findByRole("button", { name: "Starting…" });
     expect(pending.getAttribute("aria-disabled")).toBe("true");
@@ -140,7 +141,7 @@ describe("VulnOverrideDialog", () => {
       throw Object.assign(new Error("refused"), { status: 409, type: "vuln_override_not_allowed" });
     });
     const props = mount({ onConfirm });
-    type("Needed now");
+    typeReason("Needed now");
     fireEvent.click(confirm());
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(
@@ -169,7 +170,7 @@ describe("VulnOverrideDialog", () => {
         throw Object.assign(new Error("x"), { status: 409, type });
       }),
     });
-    type("Needed now");
+    typeReason("Needed now");
     fireEvent.click(confirm());
     expect((await screen.findByRole("alert")).textContent).toBe(sentence);
   });
@@ -181,7 +182,7 @@ describe("VulnOverrideDialog", () => {
         throw new Error("network down: secret detail");
       }),
     });
-    type("Needed now");
+    typeReason("Needed now");
     fireEvent.click(confirm());
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe("TierPlan couldn't start the update. Try again.");
