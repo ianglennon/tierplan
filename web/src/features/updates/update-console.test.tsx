@@ -873,6 +873,111 @@ describe("UpdateConsole: the scan step of an update (GATE-01, S2)", () => {
   });
 });
 
+describe("UpdateConsole: the cleanup of images pulled for a stopped update (D-18)", () => {
+  const scanItem = (state: Item["state"], result: Record<string, string> = {}): Item => ({
+    id: "scan",
+    label: "x",
+    state,
+    result,
+  });
+
+  it("says how many pulled images a cancelled update removed again", async () => {
+    state = "cancelled";
+    items = [
+      check,
+      pull,
+      scanItem("cancelled", { scanPulledRemoved: "1" }),
+      update("skipped"),
+      wait("skipped"),
+    ];
+    mount();
+    const title = await screen.findByText("The update was cancelled", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[data-slot=update-result]")?.textContent).toContain(
+      "The 1 image pulled only for the scan was removed again.",
+    );
+  });
+
+  it("says how many in the plural", async () => {
+    state = "cancelled";
+    items = [check, pull, scanItem("cancelled", { scanPulledRemoved: "3" }), update("skipped")];
+    mount();
+    expect(
+      await screen.findByText("The 3 images pulled only for the scan were removed again."),
+    ).toBeTruthy();
+  });
+
+  it("names the image a failed pull left on a node, and keeps the pull_failed outcome", async () => {
+    state = "failed";
+    items = [
+      check,
+      {
+        ...pull,
+        state: "failed",
+        code: "registry_unreachable",
+        message: "x",
+        result: { scanPulledLeft: JSON.stringify([{ image: "nginx:1.27", node: "node-a" }]) },
+      },
+      update("skipped"),
+      wait("skipped"),
+    ];
+    mount();
+    const title = await screen.findByText("The image couldn't be pulled", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[data-slot=update-result]")?.textContent).toContain(
+      "TierPlan couldn't remove nginx:1.27 from node-a. Remove it under Images.",
+    );
+  });
+
+  it("adds it to a failed update's result too", async () => {
+    state = "failed";
+    items = [
+      check,
+      pull,
+      { ...scanItem("failed", { scanPulledRemoved: "2" }), code: "scan_failed", message: "no" },
+      update("skipped"),
+    ];
+    mount();
+    const title = await screen.findByText("The update failed", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[data-slot=update-result]")?.textContent).toContain(
+      "The 2 images pulled only for the scan were removed again.",
+    );
+  });
+
+  it("draws no cleanup sentence for a done update, nor for bad cleanup data", async () => {
+    state = "done";
+    items = [
+      check,
+      pull,
+      scanItem("done", { scanPulledRemoved: "1", scanPulledLeft: "{not json" }),
+      update("done"),
+      wait("done"),
+    ];
+    mount();
+    await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    expect(document.body.textContent).not.toContain("pulled only for the scan");
+    expect(document.body.textContent).not.toContain("couldn't remove");
+  });
+
+  it("draws an image name from the job as text, not markup", async () => {
+    state = "cancelled";
+    items = [
+      check,
+      scanItem("cancelled", {
+        scanPulledLeft: JSON.stringify([{ image: "<img src=x onerror=alert(1)>", node: "n" }]),
+      }),
+    ];
+    mount();
+    await screen.findByText("The update was cancelled", { selector: "[data-slot=alert-title]" });
+    expect(document.querySelector("[data-slot=update-result] img")).toBeNull();
+    expect(document.body.textContent).toContain("<img src=x onerror=alert(1)>");
+  });
+});
+
 describe("HealthWait", () => {
   beforeEach(() => {
     vi.useFakeTimers();
