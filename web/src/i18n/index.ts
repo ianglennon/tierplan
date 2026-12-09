@@ -118,6 +118,7 @@ import users from "./en/users.json";
 import volumes from "./en/volumes.json";
 import vulns from "./en/vulns.json";
 import vulnsagent from "./en/vulnsagent.json";
+import vulnsgate from "./en/vulnsgate.json";
 import vulnsignore from "./en/vulnsignore.json";
 import vulnsmute from "./en/vulnsmute.json";
 import vulnspage from "./en/vulnspage.json";
@@ -262,6 +263,7 @@ export const resources = {
         ...vulnssettings.vulns,
       },
     },
+    vulnsGate: vulnsgate,
   },
 } as const;
 

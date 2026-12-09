@@ -1,0 +1,32 @@
+{
+  "vulnsGate": {
+    "step": {
+      "rowsLabel": "Images checked for vulnerabilities",
+      "waiting": "Waiting",
+      "queuedBehind_one": "Queued behind {{count}} scan",
+      "queuedBehind_other": "Queued behind {{count}} scans",
+      "queuedFree": "Waiting for a free scanner on {{node}}.",
+      "pulling": "Pulling on {{node}}",
+      "scanning": "Scanning on {{node}} · {{elapsed}}",
+      "scanningNoClock": "Scanning on {{node}}",
+      "scannedNew": "Scanned just now on {{node}}.",
+      "scannedReused": "Scanned {{when}} on {{node}}.",
+      "nodeFallback": "a node",
+      "clean": "Nothing at or above {{threshold}}.",
+      "warnFindings_one": "{{count}} finding at or above {{threshold}}. Blocking is off, so the deploy goes on.",
+      "warnFindings_other": "{{count}} findings at or above {{threshold}}. Blocking is off, so the deploy goes on.",
+      "warnReason": "Couldn't check this image: {{reason}}. Blocking is off, so the deploy goes on.",
+      "warnSentence": "{{reason}} Blocking is off, so the deploy goes on.",
+      "findingsLabel": "Findings",
+      "more": "and {{n}} more",
+      "platformLabel": "Platform"
+    },
+    "skip": {
+      "no_image_changes": "No image changes, so nothing needs a scan.",
+      "rollback": "A roll back is never scanned.",
+      "system": "TierPlan's own services are not scanned.",
+      "scanning_off": "Scanning is off in {{environment}}, so images are not checked before the switch.",
+      "agent_needed": "Scanning needs an agent on this host, so images here are not checked before the switch."
+    }
+  }
+}

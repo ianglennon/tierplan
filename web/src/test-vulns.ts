@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import type { StackJobItem } from "@/api/stacks";
 import type {
   VulnFinding,
   VulnFindingAffected,
@@ -228,5 +229,45 @@ export function vulnCveRow(over: Partial<VulnFindingCve> = {}): VulnFindingCve {
     vulnId: "CVE-2026-0001",
     worstScore: 9.8,
     ...over,
+  };
+}
+
+// The scan step of a deploy as the server reports it: done, with the result it sets. A test gives the
+// skip or the outcome it wants in over.result.
+export function scanStepItem(over: Partial<StackJobItem> = {}): StackJobItem {
+  return {
+    code: "",
+    current: 0,
+    detail: "",
+    id: "scan",
+    kind: "step",
+    label: "Check for vulnerabilities",
+    message: "",
+    parent: "",
+    state: "done",
+    total: 0,
+    unit: "",
+    ...over,
+    result: { ...over.result },
+  };
+}
+
+// One sub-row of the scan step, for an image and platform key: waiting, with the node and image a test
+// then overrides. Its result keys are the server's (phase, node, startedAt, source, outcome, badge, ...).
+export function scanSubRow(over: Partial<StackJobItem> = {}): StackJobItem {
+  return {
+    code: "",
+    current: 0,
+    detail: "",
+    id: "scan:nginx@sha256:aaa",
+    kind: "step",
+    label: "nginx@sha256:aaa",
+    message: "",
+    parent: "scan",
+    state: "waiting",
+    total: 0,
+    unit: "",
+    ...over,
+    result: { phase: "waiting", image: "nginx@sha256:aaa", repository: "nginx", ...over.result },
   };
 }
