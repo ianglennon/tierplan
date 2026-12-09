@@ -40,10 +40,12 @@ function RollupBadge({
   envId,
   row,
   form,
+  linkClean,
 }: {
   envId: string;
   row: VulnRollup | null;
   form: "long" | "short";
+  linkClean?: boolean;
 }) {
   const perms = useBadgePermissions(envId);
   if (!row) return <VulnBadge state="not_scanned" form={form} {...perms} />;
@@ -61,6 +63,7 @@ function RollupBadge({
       images={row.images}
       envId={envId}
       form={form}
+      linkClean={linkClean}
       {...perms}
     />
   );
@@ -77,18 +80,27 @@ interface VulnRollupCellProps {
   id?: string;
   // The long words of the counts, or the sum in a narrow cell.
   form?: "long" | "short";
+  // Make a clean badge a link to the Vulnerabilities page too, as the detail headers do.
+  linkClean?: boolean;
 }
 
 // VulnRollupCell is the badge of a stack, a service or a container row, from the environment's summary.
 // Someone who may not read images on the environment sees a dash, since the summary is not theirs to ask for.
-export function VulnRollupCell({ envId, kind, name, id, form = "long" }: VulnRollupCellProps) {
+export function VulnRollupCell({
+  envId,
+  kind,
+  name,
+  id,
+  form = "long",
+  linkClean,
+}: VulnRollupCellProps) {
   const allowed = usePermission("images.read", envId);
   const select = useMemo(() => rollupSelector(kind, name, id), [kind, name, id]);
   const summary = useVulnSummary(envId, select, { enabled: allowed });
   if (!allowed) return <span className="text-muted-foreground">{DASH}</span>;
   if (summary.isError) return <VulnBadge state="unavailable" />;
   if (!summary.data) return <LoadingBadge />;
-  return <RollupBadge envId={envId} row={summary.data.row} form={form} />;
+  return <RollupBadge envId={envId} row={summary.data.row} form={form} linkClean={linkClean} />;
 }
 
 // The environment's own badge, from the same summary the rows read: the dashboard's tile and the page

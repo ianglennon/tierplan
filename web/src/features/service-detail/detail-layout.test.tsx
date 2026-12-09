@@ -25,6 +25,7 @@ import {
   serviceDetail,
   serviceFetch,
 } from "@/test-service";
+import { vulnRollup, vulnSummary, vulnVerdict } from "@/test-vulns";
 
 // The service page: header, alerts, tabs, and the states of loading, failing and being gone
 // (plan 06-06, RES-02, D-05, UI-SPEC "Service detail").
@@ -36,6 +37,9 @@ function problem(status: number, type: string) {
 }
 
 let state: ServiceApiState;
+// The environment's vulnerability summary the server answers, and its status.
+let summary: unknown;
+let summaryStatus: number;
 const defaults = queryClient.getDefaultOptions();
 
 beforeEach(() => {
@@ -56,7 +60,21 @@ beforeEach(() => {
   setCsrfToken(null);
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
-  vi.stubGlobal("fetch", vi.fn(serviceFetch(state)));
+  summary = vulnSummary();
+  summaryStatus = 200;
+  const serve = serviceFetch(state);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (req: Request) => {
+      if (new URL(req.url).pathname === `/api/env/${SERVICE_ENV}/vulns/summary`) {
+        if (summaryStatus !== 200) {
+          return Response.json({ title: "x", status: summaryStatus }, { status: summaryStatus });
+        }
+        return Response.json(summary);
+      }
+      return serve(req);
+    }),
+  );
 });
 
 afterEach(() => {
@@ -164,6 +182,43 @@ describe("the page frame", () => {
     renderAt();
     await screen.findByRole("heading", { name: "api" });
     expect(within(headerOf()).getByText("Update available")).toBeTruthy();
+  });
+
+  it("shows the long-form vulnerability badge beside the update badge, linking to the environment's Vulnerabilities page", async () => {
+    summary = vulnSummary({
+      services: [
+        vulnRollup({
+          name: "api",
+          state: "vulnerable",
+          verdict: vulnVerdict({ notifyHigh: 3, notifyMedium: 4 }),
+        }),
+      ],
+    });
+    renderAt();
+    await screen.findByRole("heading", { name: "api" });
+    const badge = await within(headerOf()).findByTestId("vuln-badge");
+    expect(badge.textContent).toMatch(/3 High/);
+    expect(badge.getAttribute("href")).toContain("/vulnerabilities");
+    expect(badge.getAttribute("href")).toContain("env=e1");
+    // It sits in the same row as the name, 8px (gap-2) from its neighbours.
+    expect(badge.closest("div")?.className).toContain("gap-2");
+  });
+
+  it("links a clean header badge to the Vulnerabilities page too", async () => {
+    summary = vulnSummary({ services: [vulnRollup({ name: "api", state: "clean" })] });
+    renderAt();
+    await screen.findByRole("heading", { name: "api" });
+    const badge = await within(headerOf()).findByTestId("vuln-badge");
+    expect(badge.textContent).toContain("None found");
+    expect(badge.getAttribute("href")).toContain("env=e1");
+  });
+
+  it("reads Unavailable in the header when the summary fails, never None found", async () => {
+    summaryStatus = 500;
+    renderAt();
+    await screen.findByRole("heading", { name: "api" });
+    await within(headerOf()).findByText("Unavailable");
+    expect(within(headerOf()).queryByText("None found")).toBeNull();
   });
 
   it("shows no update badge in the header without an update object", async () => {

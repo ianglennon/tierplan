@@ -292,6 +292,7 @@ describe("containers list", () => {
       "Name",
       "State",
       "Updates",
+      "Vulnerabilities",
       "Image",
       "Ports",
       "Created",
@@ -303,9 +304,9 @@ describe("containers list", () => {
     const first = cellsOf(rows[2] as HTMLElement).slice(1);
     expect(first[0]).toContain("tierplan");
     expect(first[1]).toBe("Running");
-    expect(first[3]).toBe("ghcr.io/ianglennon/tierplan:latest");
-    expect(first[4]).toBe("0.0.0.0:7480->7480/tcp");
-    expect(first[5]).toBe("3 h ago");
+    expect(first[4]).toBe("ghcr.io/ianglennon/tierplan:latest");
+    expect(first[5]).toBe("0.0.0.0:7480->7480/tcp");
+    expect(first[6]).toBe("3 h ago");
     const names = rows.map((r) => cellsOf(r as HTMLElement)[1]);
     expect(names[0]).toContain("db");
     expect(names[1]).toContain("old-job");
@@ -329,9 +330,9 @@ describe("containers list", () => {
     expect(cellsOf(rows[0] as HTMLElement).slice(1)[1]).toBe("Restarting");
     const last = cellsOf(rows[1] as HTMLElement).slice(1);
     expect(last[1]).toBe("Exited");
+    expect(last[6]).toBe("—");
     expect(last[5]).toBe("—");
-    expect(last[4]).toBe("—");
-    expect(cellsOf(rows[0] as HTMLElement).slice(1)[4]).toBe("5432/tcp, 5433/tcp");
+    expect(cellsOf(rows[0] as HTMLElement).slice(1)[5]).toBe("5432/tcp, 5433/tcp");
   });
 
   it("has a checkbox for each row and one for all, a link for each name, and its only other buttons are the closed row action menus (D-56, plan 04-08, 04-10)", async () => {
@@ -687,6 +688,7 @@ describe("swarm lists", () => {
       "Node",
       "State",
       "Updates",
+      "Vulnerabilities",
       "Image",
       "Ports",
       "Created",
