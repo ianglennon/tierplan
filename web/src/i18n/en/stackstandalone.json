@@ -3,6 +3,7 @@
     "steps": {
       "check": "Check the stack",
       "lookup": "Look up images",
+      "scan": "Check for vulnerabilities",
       "network": "Create network {{name}}",
       "volume": "Create volume {{name}}",
       "services": "Deploy services",

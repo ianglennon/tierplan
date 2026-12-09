@@ -227,7 +227,7 @@ function stepLabel(t: Translate, item: StackJobItem, standalone: boolean): strin
   if (item.id.startsWith(PULL_PREFIX)) {
     return t("stackPull.steps.pull", { image: item.result?.image || item.label });
   }
-  if (["check", "lookup", "services", "cleanup"].includes(item.id)) {
+  if (["check", "lookup", "scan", "services", "cleanup"].includes(item.id)) {
     return t(`stackStandalone.steps.${item.id}`);
   }
   for (const [prefix, key] of [

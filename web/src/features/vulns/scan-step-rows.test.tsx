@@ -82,6 +82,15 @@ describe("the scan step of the deploy console", () => {
     expect(screen.queryByTestId("vuln-icon-ShieldCheck")).toBeNull();
   });
 
+  it("words the scan step of a standalone deploy from TierPlan's own words, not the server's", () => {
+    draw([
+      base("volumes", "Volumes", { kind: "group" }),
+      scanStepItem({ label: "the server's words", result: { skip: "no_image_changes" } }),
+    ]);
+    expect(screen.getByText("Check for vulnerabilities")).toBeTruthy();
+    expect(screen.queryByText("the server's words")).toBeNull();
+  });
+
   it("hides a scan step the server did not gate", () => {
     draw([scanStepItem({ result: { skip: "gate_off" } })]);
     expect(screen.queryByText("Check for vulnerabilities")).toBeNull();
