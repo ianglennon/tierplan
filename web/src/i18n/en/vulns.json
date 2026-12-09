@@ -78,6 +78,12 @@
         "across_other": "Across {{count, number}} images.",
         "scanHint": "Scan now from the actions menu."
       },
+      "next": {
+        "soon": "soon",
+        "minutes": "in {{count, number}} min",
+        "hours": "in {{count, number}} h",
+        "days": "in {{count, number}} d"
+      },
       "threshold": {
         "band": "{{band}} ({{score}})",
         "custom": "{{score}}"

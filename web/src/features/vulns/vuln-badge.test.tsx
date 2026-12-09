@@ -131,7 +131,8 @@ describe("VulnBadge states", () => {
       expect(icon.getAttribute("class")).toContain(row.tone);
       expect(icon.getAttribute("aria-hidden")).toBe("true");
       // The tone is on the icon alone: the words keep the foreground or muted text colour.
-      expect(badge().getAttribute("class") ?? "").not.toContain(row.tone);
+      for (const token of row.tone.split(" "))
+        expect(badge().classList.contains(token)).toBe(false);
       expect(badge().textContent).toBe(row.words);
       // Only clean has ShieldCheck and "None found".
       if (row.name !== "clean") {

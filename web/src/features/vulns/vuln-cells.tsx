@@ -19,10 +19,44 @@ function LoadingBadge() {
   return <Skeleton className="h-4 w-16" aria-hidden="true" data-testid="vuln-badge-loading" />;
 }
 
+// What a badge needs from the person looking at it: whether they may read Settings (the link in a stale
+// database tooltip) and scan the environment (the hint under Not scanned). The server checks both again.
+function useBadgePermissions(envId: string) {
+  return {
+    canReadSettings: usePermission("settings.read"),
+    canScan: usePermission("vulns.scan", envId),
+  };
+}
+
 // RollupBadge draws a row of the summary: the row's own fields, or not scanned when the server listed none.
-function RollupBadge({ row }: { row: VulnRollup | null }) {
-  if (!row) return <VulnBadge state="not_scanned" />;
-  return <VulnBadge state={row.state} verdict={row.verdict} dbLevel={row.dbLevel} />;
+function RollupBadge({
+  envId,
+  row,
+  form,
+}: {
+  envId: string;
+  row: VulnRollup | null;
+  form: "long" | "short";
+}) {
+  const perms = useBadgePermissions(envId);
+  if (!row) return <VulnBadge state="not_scanned" form={form} {...perms} />;
+  return (
+    <VulnBadge
+      state={row.state}
+      reason={row.reason}
+      verdict={row.verdict}
+      coverage={row.coverage}
+      failCode={row.failCode}
+      nextRetry={row.nextRetry}
+      dbLevel={row.dbLevel}
+      dbAgeDays={row.dbAgeDays}
+      scannedAt={row.scannedAt}
+      images={row.images}
+      envId={envId}
+      form={form}
+      {...perms}
+    />
+  );
 }
 
 interface VulnRollupCellProps {
@@ -34,16 +68,18 @@ interface VulnRollupCellProps {
   name?: string;
   // The container's ID.
   id?: string;
+  // The long words of the counts, or the sum in a narrow cell.
+  form?: "long" | "short";
 }
 
 // VulnRollupCell is the badge of a stack, a service or a container row, from the environment's summary.
 // Someone who may not read images on the environment sees a dash, since the summary is not theirs to ask for.
-export function VulnRollupCell({ envId, kind, name, id }: VulnRollupCellProps) {
+export function VulnRollupCell({ envId, kind, name, id, form = "long" }: VulnRollupCellProps) {
   const allowed = usePermission("images.read", envId);
   const select = useMemo(() => rollupSelector(kind, name, id), [kind, name, id]);
   const summary = useVulnSummary(envId, select, { enabled: allowed });
   if (!allowed) return <span className="text-muted-foreground">{DASH}</span>;
   if (summary.isError) return <VulnBadge state="unavailable" />;
   if (!summary.data) return <LoadingBadge />;
-  return <RollupBadge row={summary.data.row} />;
+  return <RollupBadge envId={envId} row={summary.data.row} form={form} />;
 }
