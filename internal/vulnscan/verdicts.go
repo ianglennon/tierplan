@@ -119,6 +119,42 @@ func (v *Viewer) evaluate(ctx context.Context, resultID int64, ver findingsVersi
 	return vulns.Evaluate(fs, vulns.Input{Thresholds: r.Thresholds, Ignores: r.set, Repositories: repositories}), fs, nil
 }
 
+// KeyVerdict is how an environment judges the stored result of one content key: the result it may read, its findings,
+// and the evaluation of them under the environment's thresholds and active ignores.
+type KeyVerdict struct {
+	// Result is the stored result, and Found says it exists and is a scanned one. With Found false nothing else is set
+	// but the header Result may hold.
+	Result Result
+	Found  bool
+	// Rules are the thresholds and ignores the findings were judged under.
+	Rules      Rules
+	Evaluation vulns.Evaluation
+	Findings   []scanwire.Finding
+}
+
+// VerdictFor judges the stored result envID may read for k (D-03) under the environment's thresholds and active
+// ignores, with the ignores of the repositories of names (D-10). It is the one verdict the deploy gate uses, so the gate
+// and the Vulnerabilities page cannot differ: it counts and compares nothing itself, and every number is a
+// vulns.Evaluate summary. A key with no scanned result gives Found false and no error.
+func (v *Viewer) VerdictFor(ctx context.Context, envID string, k Key, names []string) (KeyVerdict, error) {
+	res, found, err := v.Store.ReadResult(ctx, k, envID)
+	if err != nil {
+		return KeyVerdict{}, err
+	}
+	if !found || res.Status != StatusScanned {
+		return KeyVerdict{Result: res}, nil
+	}
+	rules, err := v.Rules(ctx, envID)
+	if err != nil {
+		return KeyVerdict{}, err
+	}
+	ev, fs, err := v.evaluate(ctx, res.ID, versionOf(res), repositoriesOf(names), rules)
+	if err != nil {
+		return KeyVerdict{}, err
+	}
+	return KeyVerdict{Result: res, Found: true, Rules: rules, Evaluation: ev, Findings: fs}, nil
+}
+
 // verdictOf is the verdict of an evaluation under r.
 func verdictOf(ev vulns.Evaluation, r Rules) *ImageVerdict {
 	return &ImageVerdict{Thresholds: r.Thresholds, Summary: ev.Summary}

@@ -225,13 +225,19 @@ func (od *OnDemand) resolve(ctx context.Context, envID string, match func(Holder
 	if err != nil {
 		return nil, fmt.Errorf("vulnscan: list the holders: %w", err)
 	}
+	return groupHolders(ctx, od.Service, envID, holders, match)
+}
+
+// groupHolders is resolve over holders already listed: the ones that pass match, grouped by content. The deploy gate
+// shares it, so it finds an image's content as an on-demand scan does.
+func groupHolders(ctx context.Context, svc *Service, envID string, holders []Holder, match func(Holder) bool) ([]*group, error) {
 	byContent := map[string]*group{}
 	var groups []*group
 	for _, h := range holders {
 		if !match(h) {
 			continue
 		}
-		k, known, err := od.Service.ResolveHolder(ctx, envID, h)
+		k, known, err := svc.ResolveHolder(ctx, envID, h)
 		if err != nil {
 			return nil, fmt.Errorf("vulnscan: resolve a holder: %w", err)
 		}
@@ -413,19 +419,17 @@ func (od *OnDemand) decide(ctx context.Context, env string, scope Scope, force b
 		}
 		return actScan, Result{}
 	}
-	if !found || res.Status != StatusScanned || res.SourceRevoked {
+	if !found {
+		return actScan, Result{}
+	}
+	usable, dbCurrent := od.Service.currentResult(res)
+	if !usable {
 		return actScan, Result{}
 	}
 	facts, haveFacts := od.agentFacts(g.holders)
 	if !haveFacts {
 		// The planner says why no agent can take it.
 		return actScan, Result{}
-	}
-	dbCurrent := true
-	if od.Service.Mirror != nil {
-		if built, ok := od.Service.Mirror(res.DBSchema); ok {
-			dbCurrent = !BuildTime(res.DBBuiltAt).Before(BuildTime(built))
-		}
 	}
 	if dbCurrent {
 		if res.Source.ScannerVersion == facts.Facts.ScannerVersion {
@@ -440,6 +444,23 @@ func (od *OnDemand) decide(ctx context.Context, env string, scope Scope, force b
 		return actScan, Result{}
 	}
 	return actRematch, res
+}
+
+// currentResult says whether a stored result can answer without a new scan, which an on-demand scan and the deploy
+// gate both ask (GATE-01, D-08). usable is true for a scanned result whose source was not revoked; dbCurrent is true
+// when the DB it was made or last re-matched against is not older than the build of the DB the mirror holds for its
+// schema, or when the mirror holds none. A result that is usable but not dbCurrent is the one a re-match refreshes.
+func (s *Service) currentResult(res Result) (usable, dbCurrent bool) {
+	if res.Status != StatusScanned || res.SourceRevoked {
+		return false, false
+	}
+	dbCurrent = true
+	if s.Mirror != nil {
+		if built, ok := s.Mirror(res.DBSchema); ok {
+			dbCurrent = !BuildTime(res.DBBuiltAt).Before(BuildTime(built))
+		}
+	}
+	return true, dbCurrent
 }
 
 // agentFacts are the facts of the first holder whose agent can take work and has reported any.

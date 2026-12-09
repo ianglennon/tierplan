@@ -94,6 +94,31 @@ func (a *Aggregator) WriteOnManager(ctx context.Context, envID string, fn func(*
 	return err
 }
 
+// ManagerNodeID is the node ID, as WriteOnNode takes it, of the engine WriteOnManager would use now: the node of the
+// agent behind the primary's monitor key (the manager a cluster read would choose on a swarm, the one engine of a
+// standalone host), and the environment's own ID for the local socket. It is for a caller that has to name that node,
+// such as the gate placing a pull for a swarm deploy. It is ErrNodeUnavailable when no node of the environment can be
+// reached now.
+func (a *Aggregator) ManagerNodeID(ctx context.Context, envID string) (string, error) {
+	in, err := a.svc.Input(ctx, envID, a.now())
+	if err != nil {
+		return "", err
+	}
+	key, ok := a.svc.primary(in)
+	if !ok {
+		return "", ErrNodeUnavailable
+	}
+	if in.Kind == KindLocal {
+		return in.EnvID, nil
+	}
+	for _, ag := range in.Agents {
+		if ag.TargetKey() == key && ag.Connected && !ag.Revoked {
+			return ag.ID, nil
+		}
+	}
+	return "", ErrNodeUnavailable
+}
+
 // managerReadOnly reports whether the agent behind the monitor key is on a read-only
 // host. The local socket never is.
 func managerReadOnly(in RollupInput, key string) bool {
