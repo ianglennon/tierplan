@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/distribution/reference"
 	"github.com/moby/moby/api/types/swarm"
 
@@ -266,7 +267,7 @@ func RemovePulled(ctx context.Context, agg *envs.Aggregator, envID string, pulle
 			mine := pulledName(p.Ref)
 			for _, n := range slices.Concat(det.RepoTags, det.RepoDigests) {
 				if !noName(n) && pulledName(n) != mine {
-					return c.ImageUntagOnly(rctx, det.ID, mine)
+					return untagPulled(rctx, c, det.ID, mine)
 				}
 			}
 			return c.ImageRemove(rctx, det.ID, []string{mine})
@@ -279,6 +280,20 @@ func RemovePulled(ctx context.Context, agg *envs.Aggregator, envID string, pulle
 		log.Warn("could not remove an image the vulnerability check pulled", "environment", envID, "node", p.NodeID, "image", p.Ref, "error", err)
 	}
 	return removed, left
+}
+
+// untagPulled takes the one name the pull added off the image id and leaves the image and its other names, but refuses, as
+// removing the image would, when a container uses the image: nothing is taken off an image that is in use.
+func untagPulled(ctx context.Context, c *dockerx.Client, id, name string) error {
+	users, err := c.ImageUsers(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(users) > 0 {
+		return cerrdefs.ErrConflict.WithMessage("image is being used by container " + users[0])
+	}
+	_, err = c.ImageUntag(ctx, name)
+	return err
 }
 
 // pulledName is the name a pull of ref puts on an image. A digest reference names the digest alone, repo@digest: the

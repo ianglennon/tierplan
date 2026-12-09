@@ -406,23 +406,6 @@ func (c *Client) ImageRemove(ctx context.Context, id string, names []string) err
 	return nil
 }
 
-// ImageUntagOnly takes the one name off the image id and leaves the image and every other name it has:
-// the way to undo a name a pull added to an image that was already there. Like ImageRemove it refuses,
-// with a conflict IsConflict reports, an image a container uses, before anything is taken off it. A name
-// the engine does not have is an error IsNotFound reports.
-func (c *Client) ImageUntagOnly(ctx context.Context, id, name string) error {
-	users, err := c.ImageUsers(ctx, id)
-	if err != nil {
-		return err
-	}
-	if len(users) > 0 {
-		return fmt.Errorf("untag image on %s: %w", c.t.Describe(),
-			cerrdefs.ErrConflict.WithMessage("image is being used by container "+users[0]))
-	}
-	_, err = c.ImageUntag(ctx, name)
-	return err
-}
-
 // ImageUsers names the containers on this node, running or not, that were created from the
 // image id: the engine's own list of every container, read now.
 func (c *Client) ImageUsers(ctx context.Context, id string) ([]string, error) {
