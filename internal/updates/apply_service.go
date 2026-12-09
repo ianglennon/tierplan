@@ -140,10 +140,18 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		return
 	}
 	img := stackops.GateImage{Service: t.name, Ref: t.ref}
-	for _, n := range nodes {
-		img.Nodes = append(img.Nodes, n.id)
+	var pull func(context.Context, string, string) (bool, error)
+	if len(nodes) > 0 {
+		for _, n := range nodes {
+			img.Nodes = append(img.Nodes, n.id)
+		}
+	} else {
+		// No task node to pull on: the gate places the image as for a deploy, by the service's constraints, and pulls it with the
+		// credential this update resolved (Open Question 2, D-13).
+		img.Constraints = a.serviceConstraints(ctx, t)
+		pull = a.gatePull(t)
 	}
-	_, cancelled := a.scanStep(ctx, r, req, t, img, nil)
+	_, cancelled := a.scanStep(ctx, r, req, t, img, pull)
 	if cancelled {
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
 		return
@@ -606,11 +614,8 @@ func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node t
 	r.Output("Pull " + t.image + " on " + node.name)
 	pctx, cancel := context.WithTimeout(ctx, pullTimeout)
 	defer cancel()
-	err := a.Aggregator.WriteOnNode(pctx, t.envID, node.id, func(c *dockerx.Client) error {
-		_, e := c.ImagePull(pctx, t.pullRef, dockerx.PullOptions{EncodedAuth: header}, func(ev dockerx.PullEvent) {
-			r.Update(ItemPull, func(it *jobs.Item) { stackops.ApplyPullEvent(it, index, ev) })
-		})
-		return e
+	_, err := a.pullRefOn(pctx, t, node.id, header, true, func(ev dockerx.PullEvent) {
+		r.Update(ItemPull, func(it *jobs.Item) { stackops.ApplyPullEvent(it, index, ev) })
 	})
 	if err == nil {
 		return "", ""
@@ -624,6 +629,48 @@ func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node t
 		return ReasonCancelled, ReasonCancelled
 	}
 	return c, ReasonPullFailed
+}
+
+// pullRefOn is the one pull of the update's image on a node, with the header the credential made: it asks the node whether it
+// has the image, then pulls it (always when pullIfPresent, else only when it was absent) and reports the engine's progress to on,
+// which may be nil. absent says the node lacked the image before and is only meaningful when err is nil. An image the node
+// could not be asked about reads as present, so it is never recorded for removal.
+func (a *Applier) pullRefOn(ctx context.Context, t target, nodeID, header string, pullIfPresent bool, on func(dockerx.PullEvent)) (absent bool, err error) {
+	err = a.Aggregator.WriteOnNode(ctx, t.envID, nodeID, func(c *dockerx.Client) error {
+		if _, _, e := c.ImageDetail(ctx, t.pullRef); dockerx.IsNotFound(e) {
+			absent = true
+		}
+		if !absent && !pullIfPresent {
+			return nil
+		}
+		_, e := c.ImagePull(ctx, t.pullRef, dockerx.PullOptions{EncodedAuth: header}, on)
+		return e
+	})
+	return absent, err
+}
+
+// gatePull is the pull the gate is handed for an image no task node holds (GateRequest.Pull): it pulls on the node the gate chose
+// with the credential this update resolves, and answers true only when the node lacked the image before. The header stays here: it
+// is in no item, output line, log line or request (T-35-12).
+func (a *Applier) gatePull(t target) func(ctx context.Context, nodeID, ref string) (bool, error) {
+	return func(ctx context.Context, nodeID, ref string) (bool, error) {
+		if ref != t.ref {
+			return false, nil // the gate is only ever asked for the image of this update
+		}
+		header, used, err := a.authFor(ctx, t)
+		if err != nil {
+			// The error names the credential by ID and holds no value.
+			a.log().Error("could not resolve the registry credential of an image the gate pulls", "environment", t.envID, "service", t.name, "error", err)
+			return false, err
+		}
+		absent, err := a.pullRefOn(ctx, t, nodeID, header, false, nil)
+		if err != nil {
+			a.noteCredential(ctx, used, stackops.PullErrorCode(err))
+			return false, err
+		}
+		a.noteCredential(ctx, used, "")
+		return absent, nil
+	}
 }
 
 // scanStep is the scan step of an update, for both kinds of workload so their skips and outcomes cannot drift: with no gate, or an
@@ -654,6 +701,25 @@ func (a *Applier) scanStep(ctx context.Context, r *jobs.Reporter, req Request, t
 	}
 	stackops.FinishScanOutcome(r, v)
 	return v.Pulled, false
+}
+
+// serviceConstraints are the placement constraints of the service as it is now, which say where its new image will run. A service
+// that cannot be read has none: the gate then places the image on any node.
+func (a *Applier) serviceConstraints(ctx context.Context, t target) []string {
+	var detail dockerx.ServiceDetail
+	if err := a.Service.Clusters.ClusterRead(ctx, t.envID, func(c *dockerx.Client) error {
+		var e error
+		detail, _, e = c.ServiceInspect(ctx, t.id)
+		return e
+	}); err != nil {
+		a.log().Warn("could not read the placement of a service to check its new image", "environment", t.envID, "service", t.name, "error", err)
+		return nil
+	}
+	var spec swarm.ServiceSpec
+	if json.Unmarshal(detail.Spec, &spec) != nil || spec.TaskTemplate.Placement == nil {
+		return nil
+	}
+	return slices.Clone(spec.TaskTemplate.Placement.Constraints)
 }
 
 // taskNode is a node the service has a task on that TierPlan can reach.
