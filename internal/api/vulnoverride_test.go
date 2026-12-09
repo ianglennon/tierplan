@@ -4,7 +4,9 @@
 package api_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -208,5 +210,104 @@ func TestAutomaticDeployDropsOverride(t *testing.T) {
 				t.Error("an automatic deploy reached the gate as not automatic")
 			}
 		})
+	}
+}
+
+// jobRequest is the request a deploy job answers as request, nil when the job has none.
+type jobRequest struct {
+	DraftVersion          int64             `json:"draftVersion"`
+	Pins                  map[string]string `json:"pins"`
+	Mode                  string            `json:"mode"`
+	AcknowledgeConcurrent bool              `json:"acknowledgeConcurrent"`
+	VulnOverride          json.RawMessage   `json:"vulnOverride"`
+}
+
+// readJobRequest reads GET .../deploys/{jobId} as c and answers the job's request, with whether the answer has the field.
+func readJobRequest(t *testing.T, c *roleCaller, stackID, jobID string) (*jobRequest, bool) {
+	t.Helper()
+	rec := c.do(http.MethodGet, "stacks/"+stackID+"/deploys/"+jobID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get job: %d %s", rec.Code, rec.Body)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	field, ok := raw["request"]
+	if !ok {
+		return nil, false
+	}
+	var req jobRequest
+	if err := json.Unmarshal(field, &req); err != nil {
+		t.Fatalf("decode request %s: %v", field, err)
+	}
+	return &req, true
+}
+
+// D-16 b and RESEARCH Pitfall 6: a job a person started answers the request it was started with, so the console can send it
+// again with an override, and never the override itself.
+func TestStackJobEchoesRequest(t *testing.T) {
+	t.Parallel()
+	for _, withOverride := range []bool{false, true} {
+		name := "without an override"
+		if withOverride {
+			name = "with an override"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			o := newOverrideFix(t, true)
+			rv, code, raw := o.override.reviewStack(o.stack.ID, `{}`)
+			if code != http.StatusOK {
+				t.Fatalf("review: %d %s", code, raw)
+			}
+			body := `{"draftVersion":` + itoaT(rv.DraftVersion) + `,"pins":` + pinsJSON(t, rv.Pins) + `,"acknowledgeConcurrent":true`
+			if withOverride {
+				body += `,"vulnOverride":` + overrideJSON("a reason nobody may keep", overrideKey)
+			}
+			rec := o.override.deploy(o.stack.ID, body+`}`)
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("deploy: %d %s", rec.Code, rec.Body)
+			}
+			jobID := answerOf[struct {
+				JobID string `json:"jobId"`
+			}](t, rec).JobID
+			if job := o.f.awaitDeploy(t, jobID); job.State != "done" {
+				t.Fatalf("deploy = %+v, want it done", job)
+			}
+
+			req, ok := readJobRequest(t, o.override, o.stack.ID, jobID)
+			if !ok {
+				t.Fatal("the job answers no request")
+			}
+			if req.DraftVersion != rv.DraftVersion || !req.AcknowledgeConcurrent || len(req.Pins) == 0 || !reflect.DeepEqual(req.Pins, rv.Pins) {
+				t.Errorf("request = %+v, want draftVersion %d, acknowledgeConcurrent and pins %v", req, rv.DraftVersion, rv.Pins)
+			}
+			if req.VulnOverride != nil {
+				t.Errorf("the job's request carries the override %s", req.VulnOverride)
+			}
+			// The override is never kept: its reason is in no part of the job as the console reads it.
+			if rec := o.override.do(http.MethodGet, "stacks/"+o.stack.ID+"/deploys/"+jobID, ""); strings.Contains(rec.Body.String(), "a reason nobody may keep") || strings.Contains(rec.Body.String(), overrideKey) {
+				t.Errorf("the job answer holds the override: %s", rec.Body)
+			}
+		})
+	}
+}
+
+// An automatic deploy was started by nobody who could send it again, so its job has no request.
+func TestAutomaticJobHasNoRequest(t *testing.T) {
+	t.Parallel()
+	o := newOverrideFix(t, true)
+
+	p := rbac.OnBehalf("system:gitsync", "id-operator-1")
+	started, err := deployerOf(o.f).DeployDraft(testsupport.Context(t), p, o.e.ID, o.stack.ID, o.version, "poll")
+	if err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	if job := o.f.awaitDeploy(t, started.JobID); job.State != "done" {
+		t.Fatalf("deploy = %+v, want it done", job)
+	}
+
+	if req, ok := readJobRequest(t, o.operator, o.stack.ID, started.JobID); ok {
+		t.Errorf("an automatic job answers the request %+v", req)
 	}
 }
