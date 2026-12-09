@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -192,6 +193,13 @@ type gateRun struct {
 	// never dropped: outcomes has room for one from every wait.
 	progress chan gateProgress
 	outcomes chan gateOutcome
+	// holders are the environment's holders as last read, and parent is the job's context: the gate's own context, which
+	// the budget ends, is the one every read and pull of the run is given.
+	holders  []Holder
+	parent   context.Context
+	timedOut atomic.Bool
+	// hit is closed when the budget runs out.
+	hit chan struct{}
 	// nodeNames maps a node ID, as WriteOnNode takes it, to the node's name; read once, nil when it cannot be.
 	nodeNames map[string]string
 	namesRead bool
@@ -242,23 +250,63 @@ func (g *Gate) Judge(ctx context.Context, req stackops.GateRequest, r *jobs.Repo
 	return run.judge(ctx)
 }
 
-func (run *gateRun) judge(ctx context.Context) stackops.GateVerdict {
+func (run *gateRun) judge(parent context.Context) stackops.GateVerdict {
+	run.parent = parent
 	run.share = run.g.policy(run.env).ShareResults
+
+	// One budget for the whole call, on the injected clock, armed before anything is read or pulled (D-06). When it runs
+	// out the context every read and pull was given ends, and the rows that are not done end with gate_timeout. The
+	// queued scans are not cancelled (D-07): their results still land.
+	budget := run.g.clock().After(GateBudget)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	run.hit = make(chan struct{})
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-budget:
+			run.timedOut.Store(true)
+			close(run.hit)
+			cancel()
+		case <-stop:
+		case <-parent.Done():
+		}
+	}()
+
 	holders, err := run.g.Holders.Holders(ctx, run.env)
 	if err != nil {
-		run.g.log().Warn("the scan gate could not list the holders of an environment", "environment_id", run.env, "err", err)
+		if parent.Err() == nil && !run.timedOut.Load() {
+			run.g.log().Warn("the scan gate could not list the holders of an environment", "environment_id", run.env, "err", err)
+		}
 		holders = nil
 	}
-	for _, img := range run.req.Images {
-		if ctx.Err() != nil {
+	run.holders = holders
+	for i, img := range run.req.Images {
+		if parent.Err() != nil {
 			return run.cancelled()
 		}
-		run.image(ctx, img, holders)
+		if run.timedOut.Load() {
+			for _, rest := range run.req.Images[i:] {
+				run.endImage(rest, "", CodeGateTimeout)
+			}
+			break
+		}
+		run.image(ctx, img)
+	}
+	if parent.Err() != nil {
+		return run.cancelled()
+	}
+	if run.timedOut.Load() {
+		return run.timeout(ctx)
 	}
 	pending := run.submit()
 	run.addRows(ctx)
-	if !run.await(ctx, pending) {
+	switch run.await(ctx, pending) {
+	case awaitCancelled:
 		return run.cancelled()
+	case awaitTimedOut:
+		return run.timeout(ctx)
 	}
 	return run.verdict()
 }
@@ -343,8 +391,15 @@ func (row *gateRow) settled() bool {
 	return true
 }
 
-// await follows the queue items until every wait has ended. It returns false when the job was cancelled first.
-func (run *gateRun) await(ctx context.Context, pending int) bool {
+// How await ended.
+const (
+	awaitDone = iota
+	awaitCancelled
+	awaitTimedOut
+)
+
+// await follows the queue items until every wait has ended, the job is cancelled or the budget runs out.
+func (run *gateRun) await(ctx context.Context, pending int) int {
 	for pending > 0 {
 		select {
 		case gp := <-run.progress:
@@ -352,11 +407,24 @@ func (run *gateRun) await(ctx context.Context, pending int) bool {
 		case oc := <-run.outcomes:
 			pending--
 			run.onOutcome(ctx, oc.w, oc.o)
-		case <-ctx.Done():
-			return false
+		case <-run.parent.Done():
+			return awaitCancelled
+		case <-run.hit:
+			return awaitTimedOut
 		}
 	}
-	return true
+	return awaitDone
+}
+
+// timeout ends every row that has not ended with gate_timeout: the budget ran out while its scan was queued, running or
+// not yet asked for. Nothing is taken off the queue (D-07): the scan goes on and its result is stored, and the badges
+// show it when it lands. The deploy goes on, the gate being advisory.
+func (run *gateRun) timeout(ctx context.Context) stackops.GateVerdict {
+	run.addRows(ctx)
+	for _, row := range run.rows {
+		run.fail(row, CodeGateTimeout)
+	}
+	return run.verdict()
 }
 
 // onProgress shows where a wait's scan is on its row (D-09): queued with what it waits behind, then scanning on a node
@@ -446,19 +514,21 @@ func (run *gateRun) nodesOf(img stackops.GateImage) []string { return img.Nodes 
 
 // image finds the content of one incoming image on the nodes it is on, adds a sub-row for each platform, and takes the
 // verdict of each from a current stored result.
-func (run *gateRun) image(ctx context.Context, img stackops.GateImage, holders []Holder) {
+func (run *gateRun) image(ctx context.Context, img stackops.GateImage) {
 	match, err := holderMatcher(ScanScope{Image: img.Ref})
 	if err != nil {
 		run.endImage(img, "", CodeInvalidRequest)
 		return
 	}
 	nodes := run.nodesOf(img)
-	groups, err := groupHolders(ctx, run.g.Service, run.env, holders, func(h Holder) bool {
-		return match(h) && slices.Contains(nodes, h.NodeID)
-	})
-	if err != nil {
-		run.g.log().Warn("the scan gate could not resolve the holders of an image", "environment_id", run.env, "err", err)
-		groups = nil
+	groups := run.group(ctx, match, nodes)
+	if len(groups) == 0 && run.req.Pull != nil && len(nodes) > 0 {
+		// The nodes do not list the image, as when a snapshot is older than the deploy's pull: ask for it with the
+		// deploy's own credential, which does nothing where it is, and read again.
+		if !run.pullOn(ctx, img, nodes) {
+			return
+		}
+		groups = run.group(ctx, match, nodes)
 	}
 	if len(groups) == 0 {
 		run.endImage(img, "", ReasonNoCapableHolder)
@@ -487,6 +557,47 @@ func (run *gateRun) image(ctx context.Context, img stackops.GateImage, holders [
 			run.reuse(ctx, w)
 		}
 	}
+}
+
+// group is the content of the holders on nodes that pass match, by content.
+func (run *gateRun) group(ctx context.Context, match func(Holder) bool, nodes []string) []*group {
+	groups, err := groupHolders(ctx, run.g.Service, run.env, run.holders, func(h Holder) bool {
+		return match(h) && slices.Contains(nodes, h.NodeID)
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			run.g.log().Warn("the scan gate could not resolve the holders of an image", "environment_id", run.env, "err", err)
+		}
+		return nil
+	}
+	return groups
+}
+
+// pullOn pulls the image on each node, records what it pulled for the deploy's cleanup, and reads the holders again. It
+// ends the image's row and returns false when a pull fails or the budget ran out; a cancelled job ends nothing here.
+func (run *gateRun) pullOn(ctx context.Context, img stackops.GateImage, nodes []string) bool {
+	for _, node := range nodes {
+		pulled, err := run.req.Pull(ctx, node, img.Ref)
+		if pulled {
+			run.pulled = append(run.pulled, stackops.PulledImage{NodeID: node, Ref: img.Ref})
+		}
+		switch {
+		case err == nil:
+		case run.parent.Err() != nil:
+			return false
+		case run.timedOut.Load():
+			run.endImage(img, "", CodeGateTimeout)
+			return false
+		default:
+			run.g.log().Warn("the scan gate could not pull an image to scan it", "environment_id", run.env, "node", node, "image", img.Ref, "err", err)
+			run.endImage(img, "", CodePullFailed)
+			return false
+		}
+	}
+	if fresh, err := run.g.Holders.Holders(ctx, run.env); err == nil {
+		run.holders = fresh
+	}
+	return true
 }
 
 // namesOfHolders are the names of the holders, for the repositories an ignore of a repository is matched against.
