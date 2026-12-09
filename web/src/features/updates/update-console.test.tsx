@@ -876,6 +876,26 @@ describe("UpdateConsole: the scan step of an update (GATE-01, S2)", () => {
     expect(labels.filter((text) => text.includes("Scanning on node-a"))).toHaveLength(1);
   });
 
+  it("counts the steps of the list in the progress, not the scan sub-rows inside one", async () => {
+    items = [
+      check,
+      pull,
+      scan("running"),
+      scanRow({ state: "done", result: { phase: "done", image: "nginx@sha256:aaa" } }),
+      scanRow({
+        id: "scan:nginx@sha256:aaa|linux/arm64",
+        state: "done",
+        result: { phase: "done", image: "nginx@sha256:aaa" },
+      }),
+      update("waiting"),
+      wait("waiting"),
+    ];
+    mount();
+    expect(await screen.findByRole("heading", { name: "Update of web" })).toBeTruthy();
+    // check, pull, scan, update, wait and the closing Done: six lines, two of them done.
+    expect(screen.getByText("2 of 6 steps done")).toBeTruthy();
+  });
+
   it("lists it in a container update between the pull and the create", async () => {
     kind = "container";
     workload = "cache";

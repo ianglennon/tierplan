@@ -349,8 +349,10 @@ export function HealthWait({ name, windowSeconds }: { name: string; windowSecond
 
 // UpdateProgress is the one bar of the console: how many steps have ended well, with the count beside
 // it. Its movement is not announced.
-function UpdateProgress({ items }: { items: readonly StackJobItem[] }) {
+function UpdateProgress({ items: all }: { items: readonly StackJobItem[] }) {
   const t = useT();
+  // The scan's sub-rows are drawn inside its step, not as lines, so they are not steps to count.
+  const items = all.filter((i) => !i.parent);
   const done = items.filter((i) => i.state === "done").length;
   const value = items.length === 0 ? 0 : Math.round((done / items.length) * 100);
   return (
