@@ -5,6 +5,7 @@ package updates
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -135,6 +136,8 @@ type bulkWork struct {
 // bulkCounts add up how the items went.
 type bulkCounts struct {
 	done, rolledBack, failed, skipped, total int
+	// blocked counts the items the vulnerability gate refused (D-23): they end failed, but are not counted in failed.
+	blocked int
 }
 
 // StartBulk starts the update of the items of one environment as one job. It reads each item (an item that is gone, that is a kind
@@ -484,6 +487,9 @@ func (a *Applier) runBulk(ctx context.Context, r *jobs.Reporter, req BulkRequest
 	if c.rolledBack > 0 {
 		summary += fmt.Sprintf(" %d rolled back.", c.rolledBack)
 	}
+	if c.blocked > 0 {
+		summary += fmt.Sprintf(" %d blocked.", c.blocked)
+	}
 	if c.failed > 0 {
 		summary += fmt.Sprintf(" %d failed.", c.failed)
 	}
@@ -496,6 +502,7 @@ func (a *Applier) runBulk(ctx context.Context, r *jobs.Reporter, req BulkRequest
 	release()
 	r.Finish(ItemSummary, jobs.ItemDone, "", "", map[string]string{
 		"done": strconv.Itoa(c.done), "total": strconv.Itoa(c.total), "rolled_back": strconv.Itoa(c.rolledBack), "skipped": strconv.Itoa(c.skipped),
+		"blocked": strconv.Itoa(c.blocked),
 	})
 }
 
@@ -608,6 +615,14 @@ func (a *Applier) countEnd(ctx context.Context, r *jobs.Reporter, w *bulkWork, c
 		c.rolledBack += w.weight
 		r.Finish(w.itemID, jobs.ItemFailed, reason, firstText(itemMessages[reason], "The update failed and the previous version was put back."), nil)
 	default:
+		if state == RunFailed && (reason == ReasonVulnBlocked || reason == ReasonVulnUnverified) {
+			// The gate refused the item's image and nothing was changed: it is counted apart from the failures, and the next item
+			// goes on (D-23). Its result names the one update that would override the refusal, so the console's row action starts
+			// exactly that update (D-24).
+			c.blocked += w.weight
+			r.Finish(w.itemID, jobs.ItemFailed, reason, itemMessages[reason], blockedResult(w))
+			return
+		}
 		// A run that has not ended is ended now, so nothing is left queued or running behind a finished item.
 		if state == RunQueued || state == RunRunning {
 			// When the server is stopping the row stays as it is for restart recovery (CR-01); the item still reads as interrupted.
@@ -625,6 +640,16 @@ func (a *Applier) countEnd(ctx context.Context, r *jobs.Reporter, w *bulkWork, c
 	}
 }
 
+// blockedResult is the result of an item the gate refused: the kind, name and expect (as JSON) of the item's own request, which is the
+// update a person's override starts.
+func blockedResult(w *bulkWork) map[string]string {
+	res := map[string]string{"kind": w.req.Kind, "name": w.req.Name}
+	if raw, err := json.Marshal(w.req.Expect); err == nil && len(w.req.Expect) > 0 {
+		res["expect"] = string(raw)
+	}
+	return res
+}
+
 // auditBulk writes the summary entry of a bulk update's part in one environment.
 func (a *Applier) auditBulk(ctx context.Context, req BulkRequest, c bulkCounts) {
 	if a.Audit == nil {
@@ -637,7 +662,7 @@ func (a *Applier) auditBulk(ctx context.Context, req BulkRequest, c bulkCounts) 
 		Action: audit.ActionImageBulkUpdated, Result: audit.ResultSuccess,
 		Details: map[string]string{
 			"bulk": req.BulkID, "done": strconv.Itoa(c.done), "total": strconv.Itoa(c.total),
-			"rolled_back": strconv.Itoa(c.rolledBack), "skipped": strconv.Itoa(c.skipped),
+			"rolled_back": strconv.Itoa(c.rolledBack), "skipped": strconv.Itoa(c.skipped), "blocked": strconv.Itoa(c.blocked),
 		},
 	}
 	if c.done < c.total {
