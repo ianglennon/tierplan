@@ -1,0 +1,16 @@
+{
+  "vulns": {
+    "mute": {
+      "mute": "Mute alerts",
+      "unmute": "Unmute alerts",
+      "tooltip": "Alerts stop for this image. Badges and this page still show its findings.",
+      "toastMuted": "Alerts muted for {{repository}}.",
+      "toastUnmuted": "Alerts on for {{repository}}.",
+      "undo": "Undo mute",
+      "marker": "Muted",
+      "markerTooltip": "Alerts are muted for this image. Badges still show its findings.",
+      "emptyList": "No repositories are muted. Mute one from a row on the Vulnerabilities page.",
+      "failed": "TierPlan couldn't change the mute. Try again."
+    }
+  }
+}

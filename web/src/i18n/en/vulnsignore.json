@@ -1,0 +1,111 @@
+{
+  "vulns": {
+    "ignore": {
+      "title": "Ignore {{id}}",
+      "titleAdd": "Add an ignore",
+      "titleEdit": "Edit ignore for {{id}}",
+      "vulnId": {
+        "label": "Vulnerability ID",
+        "placeholder": "CVE-2026-12345",
+        "help": "The ID of the vulnerability to hide, for example CVE-2026-12345.",
+        "error": "Enter a vulnerability ID."
+      },
+      "package": {
+        "legend": "Package",
+        "this": "This package ({{name}})",
+        "any": "Any package",
+        "optional": "Package (optional)"
+      },
+      "images": {
+        "legend": "Images",
+        "this": "This image ({{repository}})",
+        "all": "All images"
+      },
+      "environments": {
+        "legend": "Environments",
+        "this": "This environment ({{name}})",
+        "all": "All environments",
+        "needs": "{{needs}} to ignore in every environment."
+      },
+      "category": {
+        "legend": "Why",
+        "required": "Choose why.",
+        "notAffected": {
+          "label": "Not affected",
+          "description": "The vulnerable code isn't used here."
+        },
+        "acceptedRisk": {
+          "label": "Accepted risk",
+          "description": "You know and accept it."
+        },
+        "mitigated": {
+          "label": "Mitigated",
+          "description": "Something else prevents it."
+        }
+      },
+      "reason": {
+        "label": "Reason",
+        "help": "Shown to everyone who sees this ignore.",
+        "counter": "{{n, number}}/500",
+        "error": "Say why, in 1 to 500 characters."
+      },
+      "expiry": {
+        "legend": "Ignore for",
+        "days30": "30 days",
+        "days90": "90 days",
+        "never": "Never",
+        "custom": "Until a date…",
+        "pickDate": "Pick a date",
+        "pastError": "Pick a date after today."
+      },
+      "wideScope": "This hides {{id}} for {{images}} in {{envs}}. It stays in the list under Show ignored.",
+      "wideImages": {
+        "all": "every image",
+        "repository": "this image's repository"
+      },
+      "wideEnvs": {
+        "all": "every environment",
+        "this": "this environment"
+      },
+      "scopeFixed": "The scope can't change. Remove this ignore and add a new one.",
+      "submit": "Ignore finding",
+      "add": "Add ignore",
+      "save": "Save ignore",
+      "pending": "Saving…",
+      "cancel": "Don't ignore",
+      "discard": "Discard ignore",
+      "discardChanges": "Discard changes",
+      "toast": "Ignored {{id}}.",
+      "toastRemoved": "Ignore removed.",
+      "failed": "TierPlan couldn't save this ignore. Try again.",
+      "columns": {
+        "vulnerability": "Vulnerability",
+        "package": "Package",
+        "scope": "Scope",
+        "why": "Why",
+        "reason": "Reason",
+        "addedBy": "Added by",
+        "expires": "Expires",
+        "actions": "Actions"
+      },
+      "anyPackage": "Any package",
+      "allImages": "All images",
+      "allEnvironments": "All environments",
+      "scope": "{{images}} · {{environments}}",
+      "expired": "Expired {{date}}",
+      "expires": "{{date}}",
+      "neverExpires": "Never",
+      "someone": "Someone",
+      "actionsFor": "Actions for {{name}}",
+      "edit": "Edit ignore",
+      "remove": "Remove ignore",
+      "removeTitle": "Remove this ignore?",
+      "removeBody": "{{id}} will show again in the page and badges, and can alert again. This can't be undone.",
+      "keep": "Keep ignore",
+      "removeFailed": "TierPlan couldn't remove this ignore. Try again.",
+      "emptyEnv": "No ignores for this environment yet. An ignore hides one finding from the page, badges and alerts until it expires.",
+      "emptyAll": "No ignores yet. An ignore hides one finding from the page, badges and alerts until it expires.",
+      "appliesToAll": "Applies to all environments"
+    }
+  }
+}

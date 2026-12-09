@@ -117,6 +117,12 @@ import userpage from "./en/userpage.json";
 import users from "./en/users.json";
 import volumes from "./en/volumes.json";
 import vulns from "./en/vulns.json";
+import vulnsagent from "./en/vulnsagent.json";
+import vulnsignore from "./en/vulnsignore.json";
+import vulnsmute from "./en/vulnsmute.json";
+import vulnspage from "./en/vulnspage.json";
+import vulnsscan from "./en/vulnsscan.json";
+import vulnssettings from "./en/vulnssettings.json";
 
 // English only for now (D-65). Resources are bundled statically, so there is
 // no language detector and no backend plugin: nothing is fetched at runtime.
@@ -245,7 +251,17 @@ export const resources = {
     volumes,
     // The vulns namespace is one resource merged from area files (D-17). Each file nests its keys under
     // "vulns" and owns distinct second segments, so parallel plans never edit the same JSON.
-    vulns: { vulns: { ...vulns.vulns } },
+    vulns: {
+      vulns: {
+        ...vulns.vulns,
+        ...vulnsagent.vulns,
+        ...vulnspage.vulns,
+        ...vulnsscan.vulns,
+        ...vulnsignore.vulns,
+        ...vulnsmute.vulns,
+        ...vulnssettings.vulns,
+      },
+    },
   },
 } as const;
 

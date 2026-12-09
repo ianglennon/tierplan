@@ -1,0 +1,16 @@
+{
+  "vulns": {
+    "agent": {
+      "dashboardTitle": "Scanning needs an agent on this host",
+      "dashboardBody": "TierPlan reaches this environment through its own Docker socket. The scanner runs beside an agent, so images here are not scanned and are never shown as clean. Add an agent to scan them.",
+      "add": "Add an agent",
+      "settingsSentence": "Scanning needs an agent on this host. There is nothing to set until one is added.",
+      "strip": "Scanning needs an agent on this host.",
+      "pageTitle_one": "Scanning needs an agent on {{count, number}} environment",
+      "pageTitle_other": "Scanning needs an agent on {{count, number}} environments",
+      "pageBody": "TierPlan reaches these through its own Docker socket and can't scan their images.",
+      "andMore": "and {{n, number}} more",
+      "tile": "Agent needed"
+    }
+  }
+}
