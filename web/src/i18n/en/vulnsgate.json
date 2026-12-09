@@ -68,7 +68,17 @@
       "notChecked": "Not checked",
       "notScanned": "Will be scanned before the switch.",
       "agentNeeded": "Scanning needs an agent here, so this image is not checked before the switch.",
-      "couldntScan": "Couldn't be scanned. TierPlan tries again before the switch."
+      "couldntScan": "Couldn't be scanned. TierPlan tries again before the switch.",
+      "wouldBlock": "Would be blocked",
+      "wouldBlockTooltip": "This environment blocks findings at or above {{threshold}}. TierPlan scans again when you deploy, and that result decides.",
+      "blockCount": "{{count}} at or above {{threshold}}",
+      "blockedTitle_one": "{{count}} image would be blocked",
+      "blockedTitle_other": "{{count}} images would be blocked",
+      "blockedBody": "These images have findings at or above {{threshold}}. TierPlan scans again when you deploy, and that result decides.",
+      "canOverride": "You can deploy anyway and give a reason.",
+      "canOverrideUpdate": "You can update anyway and give a reason.",
+      "deployAnyway": "Deploy anyway…",
+      "updateAnyway": "Update anyway…"
     },
     "override": {
       "title": {

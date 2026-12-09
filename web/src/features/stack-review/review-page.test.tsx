@@ -1907,3 +1907,65 @@ describe("an adopted stack's first review", () => {
     await waitFor(() => expect(deployButton().getAttribute("aria-disabled")).toBeNull());
   });
 });
+
+// The stored verdict of the review (35-22): the marker, the summary Alert and "Deploy anyway…".
+describe("the stored verdict would block", () => {
+  const gateOn = { blocking: true, overrideAllowed: true, scanning: true, threshold: 7 };
+  const blockedRow = (over: Record<string, unknown> = {}) => ({
+    service: "web",
+    image: "nginx:1.27",
+    digest: D2,
+    current: D1,
+    state: "new",
+    note: "",
+    vuln: reviewVuln({
+      badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+      keys: ["k1"],
+      verdict: vulnVerdict({ notifyHigh: 2, block: 2 }),
+      wouldBlock: true,
+    }),
+    ...over,
+  });
+  const withGate = (images: Record<string, unknown>[], gate: Record<string, unknown> = gateOn) => {
+    review = () => Response.json(reviewBody({ images, gate }));
+  };
+  const anywayButton = (name = "Deploy anyway…") => screen.getByRole("button", { name });
+
+  beforeEach(() => {
+    me = makeMe({ envs: { [ENV]: "admin" } });
+  });
+
+  it("shows the marker, the summary Alert and Deploy anyway together", async () => {
+    withGate([blockedRow()]);
+    mount();
+    expect(await screen.findByTestId("would-block-marker")).toBeTruthy();
+    expect(screen.getByText("Would be blocked")).toBeTruthy();
+    const alert = screen.getByTestId("would-block-alert");
+    expect(within(alert).getByText("1 image would be blocked")).toBeTruthy();
+    expect(alert.textContent).toContain("You can deploy anyway and give a reason.");
+    expect(anywayButton()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Deploy stack" })).toBeNull();
+  });
+
+  it("deploys with the reason and the listed keys, then opens the console", async () => {
+    withGate([blockedRow()]);
+    const { onDeployed } = mount();
+    await screen.findByTestId("would-block-marker");
+    await waitFor(() => expect(anywayButton().getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(anywayButton());
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("nginx:1.27")).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "Fix ships Friday" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(onDeployed).toHaveBeenCalledWith("j1"));
+    expect(posts("/deploys")).toHaveLength(1);
+    expect(posts("/deploys")[0]?.body).toEqual({
+      draftVersion: 7,
+      pins: { s1_web: `nginx:1.27@${D1}` },
+      mode: "deploy",
+      vulnOverride: { reason: "Fix ships Friday", keys: ["k1"] },
+    });
+  });
+});

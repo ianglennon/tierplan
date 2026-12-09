@@ -193,4 +193,23 @@ describe("ReviewVerdictCell", () => {
     expect(caption.className).toContain("break-words");
     expect(caption.className).toContain("min-w-0");
   });
+  it("draws the Would be blocked marker beside the badge when blocking is on and the verdict would block", async () => {
+    mount(
+      <ReviewVerdictCell
+        envId={ENV}
+        blocking
+        threshold={7}
+        vuln={reviewVuln({
+          badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+          verdict: vulnVerdict({ notifyHigh: 2, block: 2 }),
+          wouldBlock: true,
+        })}
+      />,
+    );
+    expect(await screen.findByText("Would be blocked")).toBeTruthy();
+    expect(screen.getByTestId("would-block-marker").getAttribute("aria-describedby")).toBeTruthy();
+    expect(
+      screen.getByText(/blocks findings at or above .*TierPlan scans again when you deploy/),
+    ).toBeTruthy();
+  });
 });

@@ -3,7 +3,7 @@
 
 import { ArrowRight } from "lucide-react";
 
-import type { ReviewMode, StackReviewImage } from "@/api/stacks";
+import type { ReviewMode, StackReview, StackReviewImage } from "@/api/stacks";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -33,6 +33,8 @@ interface ImagePinTableProps {
   git?: boolean;
   // The environment the Vulnerabilities column's badges link to and read permissions in.
   envId?: string;
+  // The environment's gate, from the review, for the Would be blocked marker of each row.
+  gate?: StackReview["gate"];
 }
 
 // Missing values read as a dash, never blank.
@@ -140,6 +142,7 @@ export function ImagePinTable({
   revision,
   git,
   envId = "",
+  gate,
 }: ImagePinTableProps) {
   const t = useT();
   // The Vulnerabilities column is for the modes that are gated (S5). It stays with scanning off, where a
@@ -177,7 +180,12 @@ export function ImagePinTable({
                 </TableCell>
                 {vulns ? (
                   <TableCell className="min-w-0 align-top whitespace-normal">
-                    <ReviewVerdictCell vuln={row.vuln} envId={envId} />
+                    <ReviewVerdictCell
+                      vuln={row.vuln}
+                      envId={envId}
+                      blocking={gate?.blocking}
+                      threshold={gate?.threshold}
+                    />
                   </TableCell>
                 ) : null}
                 <TableCell className="align-top text-xs whitespace-normal">
