@@ -320,6 +320,130 @@ func TestStackReviewCarriesVerdict(t *testing.T) {
 	}
 }
 
+// notScannedAnswer is the gate's answer for an environment that is gated and holds none of the incoming images.
+func notScannedAnswer(services ...string) vulnscan.ReviewAnswer {
+	ans := vulnscan.ReviewAnswer{Gated: true, BlockMin: 9.0, Images: map[string]vulnscan.ReviewImageState{}}
+	for _, svc := range services {
+		ans.Images[svc] = vulnscan.ReviewImageState{
+			State: vulnscan.ReviewNotScanned, Badge: vulnscan.Badge{State: vulnscan.BadgeNotScanned, DBLevel: "none"}, Keys: []string{},
+		}
+	}
+	return ans
+}
+
+// TestStackReviewVulnModes (D-21, D-25, D-02): rollback and restore reviews are never gated, so they carry no gate and no
+// vuln; a row that keeps its digest says unchanged and is not asked about; a review of an environment whose scanning is off
+// carries a gate that says so and no vuln at all.
+func TestStackReviewVulnModes(t *testing.T) {
+	t.Parallel()
+	review := &fakeScanReview{}
+	f, e := stackEnvTuned(t, func(f *envFix) { f.scanReview = review })
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "vm")
+	f.deployGood(t, operator, st.ID, updateCompose)
+	review.answer = notScannedAnswer("web", "api")
+	before := len(review.calls())
+
+	for name, body := range map[string]string{"rollback": `{"mode":"rollback","revision":1}`, "restore": `{"mode":"restore"}`} {
+		rv, code, raw := operator.reviewStack(st.ID, body)
+		if code != http.StatusOK {
+			t.Fatalf("%s review: %d %s", name, code, raw)
+		}
+		if rv.Gate != nil {
+			t.Errorf("%s review gate = %+v, want none: it is never gated", name, rv.Gate)
+		}
+		for _, r := range rv.Images {
+			if r.Vuln != nil {
+				t.Errorf("%s review row %s has vuln %+v, want none", name, r.Service, r.Vuln)
+			}
+		}
+	}
+	if n := len(review.calls()); n != before {
+		t.Errorf("the gate was asked %d times by a rollback or restore review, want none", n-before)
+	}
+
+	// A deploy of the unchanged draft keeps both digests: each row says unchanged and the gate is asked about no image.
+	rv, code, raw := operator.reviewStack(st.ID, `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("deploy review: %d %s", code, raw)
+	}
+	if len(rv.Images) != 2 || rv.Gate == nil || !rv.Gate.Scanning {
+		t.Fatalf("images = %+v gate = %+v, want two rows and a gate that scans", rv.Images, rv.Gate)
+	}
+	for _, r := range rv.Images {
+		if r.State != "pinned" || r.Vuln == nil || r.Vuln.State != "unchanged" || r.Vuln.WouldBlock || r.Vuln.Verdict != nil || len(r.Vuln.Keys) != 0 {
+			t.Errorf("row %+v, want a pinned row that says vuln unchanged", r)
+		}
+	}
+	if calls := review.calls(); len(calls[len(calls)-1]) != 0 {
+		t.Errorf("the gate was asked about %+v, want no image: both digests are kept", calls[len(calls)-1])
+	}
+
+	// An update of web moves its digest: web is asked about and api, which keeps its digest, is not.
+	f.fake.SetDistributionDigest("docker.io/library/nginx:1.27-alpine", "sha256:"+strings.Repeat("b", 64))
+	rv, code, raw = operator.reviewStack(st.ID, `{"mode":"update","services":["web"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("update review: %d %s", code, raw)
+	}
+	rows := map[string]*reviewVulnAnswer{}
+	for _, r := range rv.Images {
+		rows[r.Service] = r.Vuln
+	}
+	if rows["web"] == nil || rows["web"].State != "not_scanned" || rows["web"].Badge.State != "not_scanned" || rows["api"] == nil || rows["api"].State != "unchanged" {
+		t.Errorf("rows = web %+v api %+v, want web not_scanned and api unchanged", rows["web"], rows["api"])
+	}
+	if calls := review.calls(); len(calls[len(calls)-1]) != 1 || calls[len(calls)-1][0].Service != "web" {
+		t.Errorf("the gate was asked about %+v, want web only", calls[len(calls)-1])
+	}
+
+	// With scanning off the review says so and the column is left empty, as for an environment with no gate.
+	review.answer = vulnscan.ReviewAnswer{Skip: stackops.SkipScanningOff, BlockMin: 9.0}
+	rv, code, raw = operator.reviewStack(st.ID, `{"mode":"update","services":["web"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("review with scanning off: %d %s", code, raw)
+	}
+	if rv.Gate == nil || rv.Gate.Scanning {
+		t.Errorf("gate = %+v, want scanning false", rv.Gate)
+	}
+	for _, r := range rv.Images {
+		if r.Vuln != nil {
+			t.Errorf("row %s has vuln %+v with scanning off, want none", r.Service, r.Vuln)
+		}
+	}
+}
+
+// TestStackReviewNeverPulls (T-35-19): a deploy review with an incoming image asks the gate's read side and writes nothing
+// to the engine: no pull, no service change.
+func TestStackReviewNeverPulls(t *testing.T) {
+	t.Parallel()
+	review := &fakeScanReview{answer: notScannedAnswer("web")}
+	f, e := stackEnvTuned(t, func(f *envFix) { f.scanReview = review })
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "np")
+	saveCompose(t, operator, st.ID, reviewCompose, `[]`)
+
+	rv, code, raw := operator.reviewStack(st.ID, `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("review: %d %s", code, raw)
+	}
+	if len(rv.Images) != 1 || rv.Images[0].State != "new" || rv.Images[0].Vuln == nil || rv.Images[0].Vuln.State != "not_scanned" {
+		t.Fatalf("images = %+v, want one new image that will be scanned", rv.Images)
+	}
+	if n := len(review.calls()); n != 1 {
+		t.Fatalf("the gate was asked %d times, want once", n)
+	}
+	for _, w := range f.fake.Writes() {
+		if strings.Contains(w, "/images/create") {
+			t.Errorf("the review pulled an image: %s", w)
+		}
+	}
+	if w := f.fake.Writes(); len(w) != 0 {
+		t.Errorf("a review wrote %v", w)
+	}
+}
+
 func TestReviewListsAChangedServiceAndARemovedOne(t *testing.T) {
 	t.Parallel()
 	f, e := stackEnv(t, nil)
