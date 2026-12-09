@@ -24762,6 +24762,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "gate": {
+            "$ref": "#/components/schemas/StackReviewGateBody",
+            "description": "Left out unless set: the environment's scan gate settings, for the deploy and update modes of a server that has the gate. Rollback and restore are never gated, so they carry none, and neither do their image rows a vuln"
+          },
           "git": {
             "$ref": "#/components/schemas/StackReviewGitBody",
             "description": "Left out unless set: set for a review of the draft of a stack made from a git repository, and says which commit the draft holds and how far it is from the deployed one"
@@ -24895,6 +24899,35 @@
           "added",
           "changed",
           "removed"
+        ],
+        "type": "object"
+      },
+      "StackReviewGateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "blocking": {
+            "description": "Whether a finding at or above threshold refuses the deploy of the image it is in",
+            "type": "boolean"
+          },
+          "overrideAllowed": {
+            "description": "Whether a person with the permission may deploy a blocked image anyway with a reason",
+            "type": "boolean"
+          },
+          "scanning": {
+            "description": "Whether vulnerability scanning is on for the environment. The deploy scans the incoming images only when it is",
+            "type": "boolean"
+          },
+          "threshold": {
+            "description": "The environment's effective block threshold, as a score",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "scanning",
+          "blocking",
+          "threshold",
+          "overrideAllowed"
         ],
         "type": "object"
       },
@@ -25055,6 +25088,10 @@
               "unresolved"
             ],
             "type": "string"
+          },
+          "vuln": {
+            "$ref": "#/components/schemas/StackReviewImageVulnBody",
+            "description": "Left out unless set: what the Vulnerabilities page holds for the image this row would run, read from the stored results and never by scanning or pulling. Set in the deploy and update modes for the environments whose scanning is on, and left out in rollback and restore, which are never gated, and for a row whose image could not be looked up"
           }
         },
         "required": [
@@ -25064,6 +25101,58 @@
           "current",
           "state",
           "note"
+        ],
+        "type": "object"
+      },
+      "StackReviewImageVulnBody": {
+        "additionalProperties": false,
+        "properties": {
+          "badge": {
+            "$ref": "#/components/schemas/VulnImageBadgeBody",
+            "description": "The badge the Vulnerabilities page draws for the image, from the same function. For unchanged it is a neutral not_scanned badge the page does not draw"
+          },
+          "keys": {
+            "description": "The content keys of the image, in the form the details route takes, one for each platform. Empty when no node holds the image",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scannedAt": {
+            "description": "Left out unless set: when the result behind verdict was produced",
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "description": "unchanged: the row keeps the digest it runs, so it is not scanned. verdict: a stored result is judged by the environment's policy (the badge says clean, vulnerable or a stale database). not_scanned: no node of the environment holds the image yet, or it has no result, so the deploy scans it first. agent_needed: the environment cannot scan without an agent. failed and unscannable: the image could not be scanned, the badge says why. unavailable: the stored state could not be read. With several platforms, the worst state of them",
+            "enum": [
+              "verdict",
+              "not_scanned",
+              "agent_needed",
+              "failed",
+              "unscannable",
+              "unavailable",
+              "unchanged"
+            ],
+            "type": "string"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VulnVerdictBody",
+            "description": "Left out unless set: the environment's thresholds and active ignores applied to the stored findings, as the Vulnerabilities page shows them. With several platforms, the one with the most findings that count for block"
+          },
+          "wouldBlock": {
+            "description": "True only when the environment blocks findings and the verdict has at least one finding at or above the block threshold. It is advisory: the deploy button is not held back by it, and the scan at deploy time decides",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "badge",
+          "wouldBlock",
+          "keys"
         ],
         "type": "object"
       },

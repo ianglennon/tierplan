@@ -237,6 +237,15 @@ func scanGateOf(v *vulnScan) stackops.ScanGate {
 	return v.gate
 }
 
+// scanReviewOf is the gate as the deploy review takes it: the same gate, read-only. Like scanGateOf it answers an
+// interface that is nil when there is no gate.
+func scanReviewOf(v *vulnScan) api.ScanReview {
+	if v == nil || v.gate == nil {
+		return nil
+	}
+	return v.gate
+}
+
 // chainPromote calls each hook with the schema, in the order given. A nil hook is skipped.
 func chainPromote(hooks ...func(schema int)) func(schema int) {
 	return func(schema int) {

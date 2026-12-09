@@ -175,6 +175,9 @@ type authFixture struct {
 	// scanGate, when set, is the scan-before-switch gate the stack routes, the deployers and the image update applier are
 	// built with (plan 35-08); nil means no gate.
 	scanGate stackops.ScanGate
+	// scanReview, when set, is what the deploy review reads the stored vulnerability state of the incoming images from (plan
+	// 35-09); nil leaves the review's vuln and gate fields out.
+	scanReview api.ScanReview
 	// snaps, when set with envSvc, is the snapshot cache behind the summary and
 	// list routes (plan 18); agg is the aggregator over it that the routes read
 	// through (plan 02-11).
@@ -703,6 +706,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		}
 		stackDeps.Locks, stackDeps.Envs = f.stackLocks, f.envSvc
 		stackDeps.Scan = f.scanGate
+		stackDeps.ScanReview = f.scanReview
 		if f.stackBeforeLock != nil {
 			stackDeps.Locks = beforeLock{Locks: f.stackLocks, before: f.stackBeforeLock}
 		}

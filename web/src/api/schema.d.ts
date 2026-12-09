@@ -17012,6 +17012,8 @@ export interface components {
              * @description The version of the draft the review was made of: send it with the deploy
              */
             draftVersion: number;
+            /** @description Left out unless set: the environment's scan gate settings, for the deploy and update modes of a server that has the gate. Rollback and restore are never gated, so they carry none, and neither do their image rows a vuln */
+            gate?: components["schemas"]["StackReviewGateBody"];
             /** @description Left out unless set: set for a review of the draft of a stack made from a git repository, and says which commit the draft holds and how far it is from the deployed one */
             git?: components["schemas"]["StackReviewGitBody"];
             /** @description One row for each service with an image, by name */
@@ -17060,6 +17062,19 @@ export interface components {
              * @description How many it would remove
              */
             removed: number;
+        };
+        StackReviewGateBody: {
+            /** @description Whether a finding at or above threshold refuses the deploy of the image it is in */
+            blocking: boolean;
+            /** @description Whether a person with the permission may deploy a blocked image anyway with a reason */
+            overrideAllowed: boolean;
+            /** @description Whether vulnerability scanning is on for the environment. The deploy scans the incoming images only when it is */
+            scanning: boolean;
+            /**
+             * Format: double
+             * @description The environment's effective block threshold, as a score
+             */
+            threshold: number;
         };
         StackReviewGitBody: {
             /** @description The full ID of the commit the draft's repository files are from */
@@ -17124,6 +17139,28 @@ export interface components {
              * @enum {string}
              */
             state: "pinned" | "new" | "as_written" | "local" | "unreachable" | "unresolved";
+            /** @description Left out unless set: what the Vulnerabilities page holds for the image this row would run, read from the stored results and never by scanning or pulling. Set in the deploy and update modes for the environments whose scanning is on, and left out in rollback and restore, which are never gated, and for a row whose image could not be looked up */
+            vuln?: components["schemas"]["StackReviewImageVulnBody"];
+        };
+        StackReviewImageVulnBody: {
+            /** @description The badge the Vulnerabilities page draws for the image, from the same function. For unchanged it is a neutral not_scanned badge the page does not draw */
+            badge: components["schemas"]["VulnImageBadgeBody"];
+            /** @description The content keys of the image, in the form the details route takes, one for each platform. Empty when no node holds the image */
+            keys: string[] | null;
+            /**
+             * Format: date-time
+             * @description Left out unless set: when the result behind verdict was produced
+             */
+            scannedAt?: string;
+            /**
+             * @description unchanged: the row keeps the digest it runs, so it is not scanned. verdict: a stored result is judged by the environment's policy (the badge says clean, vulnerable or a stale database). not_scanned: no node of the environment holds the image yet, or it has no result, so the deploy scans it first. agent_needed: the environment cannot scan without an agent. failed and unscannable: the image could not be scanned, the badge says why. unavailable: the stored state could not be read. With several platforms, the worst state of them
+             * @enum {string}
+             */
+            state: "verdict" | "not_scanned" | "agent_needed" | "failed" | "unscannable" | "unavailable" | "unchanged";
+            /** @description Left out unless set: the environment's thresholds and active ignores applied to the stored findings, as the Vulnerabilities page shows them. With several platforms, the one with the most findings that count for block */
+            verdict?: components["schemas"]["VulnVerdictBody"];
+            /** @description True only when the environment blocks findings and the verdict has at least one finding at or above the block threshold. It is advisory: the deploy button is not held back by it, and the scan at deploy time decides */
+            wouldBlock: boolean;
         };
         StackReviewIngressBody: {
             /** @description The certificate of each hostname the stack will hold, ordered by hostname */

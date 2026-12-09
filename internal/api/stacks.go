@@ -32,6 +32,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/internal/vault"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
 const (
@@ -104,6 +105,12 @@ func stackNameTaken(own []stackops.Stack, target stacks.Target, name string) boo
 	return taken
 }
 
+// ScanReview is what a deploy review asks of the scan gate: the stored state of each incoming image, read-only. It is
+// *vulnscan.Gate; it is an interface so the server can hand over a nil one when there is no gate.
+type ScanReview interface {
+	Review(ctx context.Context, envID string, images []vulnscan.ReviewImage) vulnscan.ReviewAnswer
+}
+
 // StacksDeps are the dependencies of the stack routes.
 type StacksDeps struct {
 	// Aggregator is the one write path of a cluster-scoped change: WriteOnManager.
@@ -119,6 +126,9 @@ type StacksDeps struct {
 	// Scan is the scan-before-switch gate (phase 35) every stack deploy, stack update, git auto-deploy and webhook deploy asks
 	// through ops(). Nil means no gate: the deploy's scan step ends skipped.
 	Scan stackops.ScanGate
+	// ScanReview reads the stored vulnerability state of the images a deploy or update review would switch to (phase 35,
+	// D-25). It never scans or pulls. Nil leaves the review's vuln and gate fields out.
+	ScanReview ScanReview
 	// Store and Vault hold the stored stacks and seal their secret values.
 	Store *store.Store
 	Vault *vault.Vault

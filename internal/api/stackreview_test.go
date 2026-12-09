@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/stacks/stackstest"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/vulns"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -41,7 +44,14 @@ type stackReviewAnswer struct {
 	} `json:"summary"`
 	Images []struct {
 		Service, Image, Digest, Current, State, Note string
+		Vuln                                         *reviewVulnAnswer `json:"vuln"`
 	} `json:"images"`
+	Gate *struct {
+		Scanning        bool    `json:"scanning"`
+		Blocking        bool    `json:"blocking"`
+		Threshold       float64 `json:"threshold"`
+		OverrideAllowed bool    `json:"overrideAllowed"`
+	} `json:"gate"`
 	Services []struct {
 		Name, Short, Change string
 		Current, Next       map[string]any
@@ -75,6 +85,44 @@ type stackReviewAnswer struct {
 		BaseToDeployed []concurrentFile `json:"baseToDeployed"`
 		BaseToDraft    []concurrentFile `json:"baseToDraft"`
 	} `json:"concurrent"`
+}
+
+// reviewVulnAnswer is the vuln of one image row of a review.
+type reviewVulnAnswer struct {
+	State string `json:"state"`
+	Badge struct {
+		State, Reason, DBLevel string
+		DBAgeDays              int `json:"dbAgeDays"`
+	} `json:"badge"`
+	Verdict *struct {
+		Block      int     `json:"block"`
+		BlockMin   float64 `json:"blockMin"`
+		Notify     int     `json:"notify"`
+		WorstScore float64 `json:"worstScore"`
+	} `json:"verdict"`
+	ScannedAt  string   `json:"scannedAt"`
+	WouldBlock bool     `json:"wouldBlock"`
+	Keys       []string `json:"keys"`
+}
+
+// fakeScanReview is the scan gate's read-only side, answering from a table and recording what it was asked.
+type fakeScanReview struct {
+	mu     sync.Mutex
+	answer vulnscan.ReviewAnswer
+	asked  [][]vulnscan.ReviewImage
+}
+
+func (f *fakeScanReview) Review(_ context.Context, _ string, images []vulnscan.ReviewImage) vulnscan.ReviewAnswer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, slices.Clone(images))
+	return f.answer
+}
+
+func (f *fakeScanReview) calls() [][]vulnscan.ReviewImage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.asked)
 }
 
 // concurrentFile is one file of a concurrent diff, as the review answers it.
@@ -220,6 +268,55 @@ func TestReviewThenDeployUsesTheReviewedDigests(t *testing.T) {
 	}
 	if len(rv.Images) != 1 || rv.Images[0].State != "pinned" || rv.Images[0].Digest != first || rv.Summary.ImagesPinned != 1 {
 		t.Errorf("images = %+v, want the running digest kept although the tag moved", rv.Images)
+	}
+}
+
+// TestStackReviewCarriesVerdict (D-25): a deploy review carries, for each incoming image, the stored verdict the gate's read
+// side gives, and the environment's gate settings. It is advisory: the review is made and nothing is held back.
+func TestStackReviewCarriesVerdict(t *testing.T) {
+	t.Parallel()
+	review := &fakeScanReview{}
+	f, e := stackEnvTuned(t, func(f *envFix) { f.scanReview = review })
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "shop")
+	saveCompose(t, operator, st.ID, reviewCompose, `[]`)
+	digest := dockertest.FakeDigestOf("docker.io/library/nginx:1.27-alpine")
+	scanned := time.Date(2026, 12, 9, 3, 30, 0, 0, time.UTC)
+	review.answer = vulnscan.ReviewAnswer{
+		Gated: true, BlockMin: 9.0, OverrideAllowed: true,
+		Images: map[string]vulnscan.ReviewImageState{"web": {
+			State: vulnscan.ReviewVerdict, Badge: vulnscan.Badge{State: vulnscan.BadgeVulnerable, DBLevel: "current", DBAgeDays: 1},
+			HasVerdict: true, Thresholds: vulns.Thresholds{NotifyMin: 70, BlockMin: 90},
+			Summary: vulns.Summary{Critical: 1, Notify: 1, NotifyCritical: 1, Block: 1, WorstTenths: 98}, ScannedAt: scanned,
+			Keys: []string{"abc_linux_amd64"},
+		}},
+	}
+
+	rv, code, raw := operator.reviewStack(st.ID, `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("review: %d %s", code, raw)
+	}
+	if len(rv.Images) != 1 || rv.Images[0].Vuln == nil {
+		t.Fatalf("images = %+v, want one row with a vuln", rv.Images)
+	}
+	v := rv.Images[0].Vuln
+	if v.State != "verdict" || v.Verdict == nil || v.Verdict.Block != 1 || v.Verdict.BlockMin != 9.0 || v.Verdict.WorstScore != 9.8 {
+		t.Errorf("vuln = %+v verdict %+v, want state verdict with one blocking finding, as scores", v, v.Verdict)
+	}
+	if v.WouldBlock || v.Badge.State != "vulnerable" || v.Badge.DBLevel != "current" || v.Badge.DBAgeDays != 1 || len(v.Keys) != 1 || v.ScannedAt != scanned.Format(time.RFC3339) {
+		t.Errorf("vuln = %+v, want the badge, the key and the time as the gate gave them, and no wouldBlock", v)
+	}
+	if g := rv.Gate; g == nil || !g.Scanning || g.Blocking || g.Threshold != 9.0 || !g.OverrideAllowed {
+		t.Errorf("gate = %+v, want scanning, not blocking, threshold 9 and overrides allowed", g)
+	}
+	// The gate was asked about the digest the review chose, so the page's state for that image is the one it shows.
+	asked := review.calls()
+	if len(asked) != 1 || len(asked[0]) != 1 || asked[0][0].Service != "web" || asked[0][0].Ref != "nginx:1.27-alpine@"+digest {
+		t.Errorf("asked = %+v, want web at the reviewed digest %s", asked, digest)
+	}
+	if rv.Pins["shop_web"] == "" || len(rv.Problems) != 0 {
+		t.Errorf("the rest of the review = pins %v problems %+v, want it answered as before", rv.Pins, rv.Problems)
 	}
 }
 
