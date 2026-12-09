@@ -610,6 +610,12 @@ func TestADeployFailureIsRecordedAndShownAsDeployFailed(t *testing.T) {
 // by a stand-in that records the project it is given and plays the outcome err.
 func standaloneEnv(t *testing.T, err error) (*envFix, envBody, *standaloneUp) {
 	t.Helper()
+	return standaloneEnvTuned(t, err, nil)
+}
+
+// standaloneEnvTuned is standaloneEnv for a test that sets a field of the fixture before the router is built.
+func standaloneEnvTuned(t *testing.T, err error, tune func(*envFix)) (*envFix, envBody, *standaloneUp) {
+	t.Helper()
 	up := &standaloneUp{err: err}
 	cfg := swarmManagerEngine()
 	cfg.SwarmState, cfg.SwarmControl, cfg.NodeRows = "", false, nil
@@ -617,6 +623,9 @@ func standaloneEnv(t *testing.T, err error) (*envFix, envBody, *standaloneUp) {
 	f.clusters = envs.NewClusters(f.svc, f.snaps, envs.ClusterOptions{Now: f.clk.now})
 	f.svc.WithClusters(f.clusters)
 	f.stackUp = up.run
+	if tune != nil {
+		tune(f)
+	}
 	f.h = f.build(t)
 	e := f.add(t)
 	awaitOnline(t, f.mon, e.ID)

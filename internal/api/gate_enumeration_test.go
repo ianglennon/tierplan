@@ -8,12 +8,17 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
+	"github.com/ianglennon/tierplan/internal/updates"
 )
 
 // Phase 35, D-22: which paths reach the scan-before-switch gate and which are exempt, and why.
@@ -265,4 +270,299 @@ func TestGateEnumerationStatic(t *testing.T) {
 			t.Errorf("%s sets Rollback to true: only rollbackStack and rollbackFailedUpdate may exempt a deploy from the gate (D-21)", site)
 		}
 	}
+}
+
+// gateSeen is what the engine and the environment's lock looked like at one Judge call.
+type gateSeen struct {
+	// writes is how many service updates, service creates, container creates and compose runs were made since the watch began.
+	writes int
+	held   bool
+}
+
+// watchGate makes the gate record, at each Judge, how many writes the engine has had since now (writes counts them) and
+// whether the environment's operation lock is held (D-10, D-22). The observation is sent on a channel: it is read after the
+// job ended, never judged from the job's goroutine.
+func watchGate(gate *stackopstest.FakeScanGate, f *envFix, envID string, writes func() int) *gateWatch {
+	base := writes()
+	w := &gateWatch{seen: make(chan gateSeen, 8), since: func() int { return writes() - base }}
+	gate.OnJudge = func(stackops.GateRequest) {
+		_, held := f.stackLocks.Held(envID)
+		w.seen <- gateSeen{writes: w.since(), held: held}
+	}
+	return w
+}
+
+// gateWatch is what watchGate records: the observations, and how many writes the engine has had since the watch began.
+type gateWatch struct {
+	seen  chan gateSeen
+	since func() int
+}
+
+// engineWrites counts the writes of an image to the fake engine: swarm services written and containers created.
+func engineWrites(f *envFix) func() int {
+	return func() int {
+		return len(f.fake.ServiceUpdates()) + len(f.fake.ServiceCreates()) + len(f.fake.ContainerCreates())
+	}
+}
+
+// wantJudgedFirst fails unless the gate judged exactly once since before, with the lock held and no write made yet.
+func wantJudgedFirst(t *testing.T, gate *stackopstest.FakeScanGate, before int, w *gateWatch) {
+	t.Helper()
+	// The counter must see what the path writes, or a zero at Judge would prove nothing.
+	if w.since() == 0 {
+		t.Error("the path wrote nothing the watch counts, so a clean Judge proves nothing")
+	}
+	if n := gate.Judged() - before; n != 1 {
+		t.Fatalf("Judge was called %d times, want once", n)
+	}
+	select {
+	case s := <-w.seen:
+		if s.writes != 0 {
+			t.Errorf("the engine had %d writes at Judge, want none: the gate must come before the switch", s.writes)
+		}
+		if !s.held {
+			t.Errorf("the environment's operation lock was not held at Judge (D-10)")
+		}
+	default:
+		t.Fatal("Judge ran but recorded nothing")
+	}
+}
+
+// D-22, behavioural half and GATE-01: the eight paths that switch an image each call Judge once for the changed image,
+// under the environment's operation lock, before any write to the engine for it.
+func TestGateEnumerationPaths(t *testing.T) {
+	t.Parallel()
+	withGate := func(gate *stackopstest.FakeScanGate) func(*envFix) { return func(f *envFix) { f.scanGate = gate } }
+
+	t.Run("swarm_deploy", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e := stackEnvTuned(t, withGate(gate))
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		operator := f.caller(t, e, "operator-1", "operator")
+		st := newStack(t, admin, "swarmdeploy")
+		seen := watchGate(gate, f, e.ID, engineWrites(f))
+
+		f.deployGood(t, operator, st.ID, composeWeb127)
+
+		wantJudgedFirst(t, gate, 0, seen)
+	})
+
+	t.Run("standalone_deploy", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e, up := standaloneEnvTuned(t, nil, withGate(gate))
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		operator := f.caller(t, e, "operator-1", "operator")
+		st := newStack(t, admin, "solodeploy")
+		seen := watchGate(gate, f, e.ID, func() int { _, n := up.lastProject(); return n })
+
+		f.deployGood(t, operator, st.ID, composeWeb127)
+
+		wantJudgedFirst(t, gate, 0, seen)
+	})
+
+	t.Run("git_auto_deploy", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		a := newAutoFixTuned(t, withGate(gate))
+		operator := a.f.asRoleOn(t, "u-operator", a.env, "operator")
+		a.turnOn(t, operator)
+		seen := watchGate(gate, a.f, a.env, engineWrites(a.f))
+		before := gate.Judged()
+		a.commitCompose(t, "services:\n  web:\n    image: nginx:1.28\n    env_file: web.env\n", "bump nginx")
+
+		a.checkNow(t, operator, a.stackID, a.ended)
+		if job := a.f.awaitDeploy(t, a.lastJob(t)); job.State != "done" {
+			t.Fatalf("job = %+v, want it done", job)
+		}
+
+		wantJudgedFirst(t, gate, before, seen)
+	})
+
+	t.Run("webhook_deploy", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		h := newHookFixTuned(t, withGate(gate))
+		h.release()
+		operator := h.f.asRoleOn(t, "u-operator", h.env, "operator")
+		if rec := h.f.credCall(t, operator, http.MethodPut, h.gitRoute(h.stackID)+"/auto-deploy", `{"enabled":true}`); rec.Code != http.StatusOK {
+			t.Fatalf("turn on auto-deploy: %d %s", rec.Code, rec.Body)
+		}
+		h.awaitChecks(t)
+		wh := h.makeWebhook(t, "github", "")
+		seen := watchGate(gate, h.f, h.env, engineWrites(h.f))
+		before := gate.Judged()
+		h.repo.Commit(t, map[string]string{"stacks/web/compose.yaml": "services:\n  web:\n    image: nginx:1.28\n    env_file: web.env\n"}, "bump nginx")
+
+		body := `{"ref":"refs/heads/main"}`
+		if rec := h.deliver(t, wh.token(), body, githubSig(wh.Secret, body)); rec.Code != http.StatusAccepted {
+			t.Fatalf("delivery: %d %s", rec.Code, rec.Body)
+		}
+		h.awaitChecks(t)
+		var jobID string
+		if err := h.f.st.Read.QueryRow(`SELECT job_id FROM stack_deploys WHERE stack_id = ? ORDER BY started_at DESC, id DESC LIMIT 1`, h.stackID).Scan(&jobID); err != nil {
+			t.Fatalf("the webhook delivery started no deploy: %v", err)
+		}
+		if job := h.f.awaitDeploy(t, jobID); job.State != "done" {
+			t.Fatalf("job = %+v, want it done", job)
+		}
+
+		wantJudgedFirst(t, gate, before, seen)
+	})
+
+	t.Run("stack_update", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		s := newShopWith(t, withGate(gate), "web", "api")
+		s.move(t, "web", 'b')
+		seen := watchGate(gate, s.f, s.e.ID, engineWrites(s.f))
+		before := gate.Judged()
+
+		s.updateStack(t, s.operator, "service", "shop_web", map[string]string{"shop_web": updDigest('b')})
+
+		wantJudgedFirst(t, gate, before, seen)
+	})
+
+	t.Run("service_update", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+		f, e := updateEnvTuned(t, heads, withGate(gate), nil, plainService("web", 'a'))
+		if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+			t.Fatalf("check now: %d %s", rec.code, rec.body)
+		}
+		seen := watchGate(gate, f, e.ID, engineWrites(f))
+
+		rec := f.runUpdate(t, e, "web", map[string]string{"web": updDigest('b')})
+		if rec.code != http.StatusOK {
+			t.Fatalf("update: %d %s", rec.code, rec.body)
+		}
+		if job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID); job.State != jobs.JobDone {
+			t.Fatalf("job = %s: %+v, want it done", job.State, job.Items)
+		}
+
+		wantJudgedFirst(t, gate, 0, seen)
+	})
+
+	t.Run("container_update", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		heads := newScriptedHeads(map[string]headAnswer{"team/app": {digest: updDigest('b')}})
+		f, e := containerEnvWith(t, heads, containerEngine(plainContainer()), func(a *updates.Applier) { a.Scan = gate })
+		if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+			t.Fatalf("check now: %d %s", rec.code, rec.body)
+		}
+		seen := watchGate(gate, f, e.ID, engineWrites(f))
+
+		rec := f.req(t, http.MethodPost, "/api/env/"+e.ID+"/updates/run", containerRunBody("app", map[string]string{"app": updDigest('b')}))
+		if rec.code != http.StatusOK {
+			t.Fatalf("update: %d %s", rec.code, rec.body)
+		}
+		if job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID); job.State != jobs.JobDone {
+			t.Fatalf("job = %s: %+v, want it done", job.State, job.Items)
+		}
+
+		wantJudgedFirst(t, gate, 0, seen)
+	})
+
+	t.Run("bulk_update", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+		f, e := bulkSwarmTuned(t, heads, withGate(gate), nil, plainService("web", 'a'))
+		seen := watchGate(gate, f, e.ID, engineWrites(f))
+
+		rec := f.bulkRun(t, bulkItem(e.ID, "service", "web", map[string]string{"web": updDigest('b')}))
+		if rec.code != http.StatusOK {
+			t.Fatalf("bulk update: %d %s", rec.code, rec.body)
+		}
+		ans := decode[bulkAnswer](t, rec)
+		if job := f.awaitUpdate(t, ans.jobOf(t, e.ID)); job.State != jobs.JobDone {
+			t.Fatalf("job = %s: %+v, want it done", job.State, job.Items)
+		}
+
+		wantJudgedFirst(t, gate, 0, seen)
+	})
+}
+
+// D-21 and GATE-05: a manual roll back, the automatic roll back after a failed stack update and a stack's stop and start reach
+// the engine and never ask the gate. (A roll back restores an image that ran; a stop and a start switch no image.)
+func TestGateEnumerationExemptPaths(t *testing.T) {
+	t.Parallel()
+	withGate := func(gate *stackopstest.FakeScanGate) func(*envFix) { return func(f *envFix) { f.scanGate = gate } }
+
+	t.Run("manual_rollback", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e := stackEnvTuned(t, withGate(gate))
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		operator := f.caller(t, e, "operator-1", "operator")
+		st := newStack(t, admin, "manualrb")
+		f.deployGood(t, operator, st.ID, composeWeb127)
+		f.deployGood(t, operator, st.ID, composeWeb128)
+		judged, writes := gate.Judged(), len(f.fake.ServiceUpdates())
+
+		rec := operator.do(http.MethodPost, rollbackPath(st.ID), "")
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("roll back: %d %s", rec.Code, rec.Body)
+		}
+		started := answerOf[rollbackStarted](t, rec)
+		if job := f.awaitDeploy(t, started.JobID); job.State != "done" {
+			t.Fatalf("roll back job = %+v, want it done", job)
+		}
+
+		if n := len(f.fake.ServiceUpdates()); n <= writes {
+			t.Errorf("service updates = %d, want the roll back to have written to the engine (was %d)", n, writes)
+		}
+		if n := gate.Judged(); n != judged {
+			t.Errorf("Judge was called %d times by a manual roll back, want none", n-judged)
+		}
+	})
+
+	t.Run("update_auto_rollback", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		s := newShopWith(t, func(f *envFix) {
+			f.scanGate = gate
+			f.stackClock = &instantClock{now: time.Unix(1_700_000_000, 0)}
+		}, "web", "api")
+		s.move(t, "web", 'b')
+		s.rejectNewVersion("web", 'b')
+		judged := gate.Judged()
+
+		_, _ = s.startUpdate(t, "stack", "shop")
+
+		revs := s.f.revisions(t, s.st.ID)
+		if len(revs) != 3 || revs[2].Outcome != "good" {
+			t.Fatalf("revisions = %+v, want the failed update 2 and a good automatic roll back 3", revs)
+		}
+		if origin, from := s.f.revisionOrigin(t, s.st.ID, 3); origin != "rollback" || from != 1 {
+			t.Fatalf("revision 3 = %q restored from %d, want the automatic roll back of #1", origin, from)
+		}
+		if n := gate.Judged() - judged; n != 1 {
+			t.Errorf("Judge was called %d times, want once for the update and none for its roll back", n)
+		}
+	})
+
+	t.Run("stop_start", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e := stackEnvTuned(t, withGate(gate))
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		operator := f.caller(t, e, "operator-1", "operator")
+		st := newStack(t, admin, "pause")
+		f.deployGood(t, operator, st.ID, composeWebAndApi)
+		judged, writes := gate.Judged(), len(f.fake.ServiceUpdates())
+
+		f.lifecycle(t, operator, stopPath(st.ID))
+		f.lifecycle(t, operator, startPath(st.ID))
+
+		if n := len(f.fake.ServiceUpdates()); n <= writes {
+			t.Errorf("service updates = %d, want the stop and the start to have written to the engine (was %d)", n, writes)
+		}
+		if n := gate.Judged(); n != judged {
+			t.Errorf("Judge was called %d times by a stop and a start, want none", n-judged)
+		}
+	})
 }

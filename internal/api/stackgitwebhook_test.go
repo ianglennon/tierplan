@@ -39,12 +39,21 @@ type hookFix struct {
 
 func newHookFix(t *testing.T) *hookFix {
 	t.Helper()
+	return newHookFixTuned(t, nil)
+}
+
+// newHookFixTuned is newHookFix for a test that sets a field of the fixture before the router is built.
+func newHookFixTuned(t *testing.T, tune func(*envFix)) *hookFix {
+	t.Helper()
 	h := &hookFix{ended: make(chan bool, 32), started: make(chan int, 32), hold: make(chan struct{})}
 	h.gitStackFix = newGitStackFixWith(t, func(f *envFix) {
 		f.gitTriggered = func(_ string, _ gitsync.Outcome, _ error, more bool) { h.ended <- more }
 		f.gitJoined = func(_ string, waiting int) {
 			<-h.hold
 			h.started <- waiting
+		}
+		if tune != nil {
+			tune(f)
 		}
 	})
 	// The address a git host calls is built on the public URL, which is always https.

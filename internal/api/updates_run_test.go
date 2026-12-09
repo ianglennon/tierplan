@@ -57,13 +57,19 @@ func plainService(name string, running byte) dockertest.FakeService {
 // updateEnvOf is an environment of one swarm manager whose tasks follow the writes made to it.
 func updateEnvOf(t *testing.T, heads *scriptedHeads, tune func(*dockertest.FakeConfig), services ...dockertest.FakeService) (*envFix, envBody) {
 	t.Helper()
+	return updateEnvTuned(t, heads, nil, tune, services...)
+}
+
+// updateEnvTuned is updateEnvOf for a test that sets a field of the fixture before the router is built.
+func updateEnvTuned(t *testing.T, heads *scriptedHeads, tuneFix func(*envFix), tune func(*dockertest.FakeConfig), services ...dockertest.FakeService) (*envFix, envBody) {
+	t.Helper()
 	cfg := swarmManagerEngine(services...)
 	cfg.TasksFollowWrites = true
 	cfg.SwarmNodeID = "node-1"
 	if tune != nil {
 		tune(&cfg)
 	}
-	return updatesEnvOf(t, heads, cfg)
+	return updatesEnvTuned(t, heads, cfg, tuneFix)
 }
 
 type updateRunAnswer struct {
