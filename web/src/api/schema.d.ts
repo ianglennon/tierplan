@@ -6792,6 +6792,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vulns/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The vulnerability findings of every environment the caller may read, by image
+         * @description One group for each environment that has images with findings, by environment name, each image with its worst score, its findings by band and where it runs. It needs images.read on each environment it answers: an environment the caller does not hold images.read on is left out, and so is its name, rows, counts and failures. env chooses environments by ID; an ID the caller cannot read is ignored, as one that does not exist.
+         */
+        get: operations["listVulnFindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/vulns/ignores": {
         parameters: {
             query?: never;
@@ -19325,6 +19345,169 @@ export interface components {
              * @enum {string}
              */
             scope: "environment" | "all";
+        };
+        VulnFindingsBandsBody: {
+            /**
+             * Format: int64
+             * @description Lines scoring 9.0 or more
+             */
+            critical: number;
+            /**
+             * Format: int64
+             * @description Lines scoring from 7.0 to below 9.0
+             */
+            high: number;
+            /**
+             * Format: int64
+             * @description Lines scoring from 0.1 to below 4.0
+             */
+            low: number;
+            /**
+             * Format: int64
+             * @description Lines scoring from 4.0 to below 7.0
+             */
+            medium: number;
+        };
+        VulnFindingsBody: {
+            /** @description Local environments: they are scanned only through an agent, so they add no row, chip or count even when a shared result gives an image a verdict */
+            agentNeeded: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /** @description How many scored finding lines each severity chip counts, after every filter but the severity */
+            chips: components["schemas"]["VulnFindingsChipsBody"];
+            /**
+             * @description How far scanning reaches over the images of the environments that were read: none when no image has a result, complete when every one has, else partial
+             * @enum {string}
+             */
+            coverage: "none" | "partial" | "complete";
+            /** @description Environments whose images could not be read just now; the others are answered */
+            failedEnvironments: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /** @description One group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent */
+            groups: components["schemas"]["VulnFindingsGroupBody"][] | null;
+            /** @description Environments that hold images none of which has a result yet */
+            notScanned: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /** @description Environments whose scanning is off: they add nothing */
+            scanOff: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many image rows match the filters, whatever the cap
+             */
+            total: number;
+            /** @description True when total is more than the rows returned */
+            truncated: boolean;
+            /**
+             * Format: int64
+             * @description How many images of those environments have no result
+             */
+            unscannedImages: number;
+            /** @description The unscored findings, by image */
+            unscored: components["schemas"]["VulnFindingsUnscoredBody"];
+        };
+        VulnFindingsChipsBody: {
+            /**
+             * Format: int64
+             * @description Every scored finding line that passes the other filters
+             */
+            all: number;
+            /**
+             * Format: int64
+             * @description Those with an effective score of 9.0 or more
+             */
+            critical: number;
+            /**
+             * Format: int64
+             * @description Those with an effective score of 7.0 or more
+             */
+            high: number;
+            /**
+             * Format: int64
+             * @description Those with an effective score of 4.0 or more
+             */
+            medium: number;
+        };
+        VulnFindingsContainerBody: {
+            /** @description The container's ID */
+            id: string;
+            /** @description The container's name */
+            name: string;
+            /** @description The node it runs on */
+            nodeId: string;
+            /** @description The swarm service it belongs to. Empty for a standalone container */
+            service: string;
+        };
+        VulnFindingsGroupBody: {
+            /** @description The environment */
+            envId: string;
+            /** @description Its name */
+            envName: string;
+            /** @description The environment's images among the rows returned, in the answer's order: worst score first, then image name, content key */
+            images: components["schemas"]["VulnFindingsImageBody"][] | null;
+            /**
+             * Format: date-time
+             * @description The newest time any of the environment's images was scanned
+             */
+            lastScanAt?: string;
+        };
+        VulnFindingsImageBody: {
+            /** @description The live containers that use the image, by name */
+            containers: components["schemas"]["VulnFindingsContainerBody"][] | null;
+            /** @description The scored lines by band. All zero in the unscored section */
+            counts: components["schemas"]["VulnFindingsBandsBody"];
+            /** @description The environment that holds the image */
+            envId: string;
+            /** @description Its name */
+            envName: string;
+            /** @description With key: the image's scored finding lines that pass the filters, highest score first, then by vulnerability ID and package */
+            findings?: components["schemas"]["VulnFindingBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many of the lines have a fixed version
+             */
+            fixable: number;
+            /** @description The image's content key, in the form the images routes take */
+            key: string;
+            /** @description Whether alerts of the image's repository are muted in this environment */
+            muted: boolean;
+            /** @description The image's tags and digests, sorted */
+            names: string[] | null;
+            /** @description The image's platform. Empty when its identity could not be read */
+            platform: string;
+            /** @description The repositories of those names, sorted */
+            repositories: string[] | null;
+            /** @description The repository Mute alerts acts on: the first of repositories. Empty for an image with no name */
+            repository: string;
+            /**
+             * Format: date-time
+             * @description When the image's result was produced
+             */
+            scannedAt?: string;
+            /** @description The swarm services whose containers use the image, sorted */
+            services: string[] | null;
+            /** @description The stacks whose containers use the image, sorted */
+            stacks: string[] | null;
+            /**
+             * Format: int64
+             * @description How many unscored lines the row holds. 0 in the scored groups: unscored findings are answered in the unscored section only
+             */
+            unscored: number;
+            /** @description With key: the image's unscored finding lines that pass the filters other than the severity */
+            unscoredFindings?: components["schemas"]["VulnFindingBody"][] | null;
+            /** @description Whether a container that is not dead uses the image */
+            used: boolean;
+            /**
+             * Format: double
+             * @description The highest effective score among the lines. 0 in the unscored section
+             */
+            worstScore: number;
+        };
+        VulnFindingsUnscoredBody: {
+            /** @description The images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID */
+            images: components["schemas"]["VulnFindingsImageBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many such images match, whatever the cap
+             */
+            total: number;
+            /** @description True when total is more than the images returned */
+            truncated: boolean;
         };
         VulnFindingsWarningBody: {
             /**
@@ -34390,6 +34573,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listVulnFindings: {
+        parameters: {
+            query?: {
+                /** @description Only these environments, by ID, comma separated. An ID the caller cannot read images on is ignored, as one that does not exist */
+                env?: string;
+                /** @description Only findings whose effective score is in this band or above: critical 9.0, high 7.0, medium 4.0, low 0.1 (low is every scored finding). Unscored findings are never filtered by it. Applied before the 500-row cap, and never to the chips */
+                severity?: "" | "critical" | "high" | "medium" | "low";
+                /** @description fixable keeps findings with a fixed version, nofix those without one. Applied before the 500-row cap */
+                fixable?: "" | "fixable" | "nofix";
+                /** @description Also list the findings an active ignore applies to, each with ignored true. They are left out by default */
+                showIgnored?: boolean;
+                /** @description How the answer is grouped: image (the default) */
+                group?: "" | "image";
+                /** @description Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap */
+                q?: string;
+                /** @description One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and its rows carry the finding lines */
+                key?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnFindingsBody"];
                 };
             };
             /** @description Error */

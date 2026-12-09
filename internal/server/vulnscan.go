@@ -289,6 +289,7 @@ func (v *vulnScan) applyCaps() {
 // apiDeps completes the dependencies of the scan routes with the read model, the starter and the jobs hub.
 func (v *vulnScan) apiDeps(base api.VulnScanDeps) api.VulnScanDeps {
 	base.Images = v.viewer
+	base.Findings = v.viewer
 	base.OnDemand = v.onDemand
 	base.Jobs = v.jobs
 	base.Ignores = v.ignores

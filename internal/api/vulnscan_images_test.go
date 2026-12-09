@@ -113,6 +113,9 @@ func newScanImagesFix(t *testing.T, images api.VulnImageReader) *scanImagesFix {
 func (f *scanImagesFix) setImages(t *testing.T, images api.VulnImageReader) {
 	t.Helper()
 	f.vulnscan.Images = images
+	if r, ok := images.(api.VulnFindingsReader); ok {
+		f.vulnscan.Findings = r
+	}
 	f.vulnscan.Envs = f.envSvc
 	f.h = f.build(t)
 }

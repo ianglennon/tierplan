@@ -30,6 +30,9 @@ import (
 type vulnPermsRoute struct {
 	perm  rbac.Perm
 	scope rbac.Scope
+	// selfService marks a route any signed-in user may call: it names no permission, and the route filters what it
+	// answers by the caller's own grants.
+	selfService bool
 	// audit are the vuln.* actions the route writes; its OpenAPI description must
 	// name each.
 	audit []string
@@ -70,6 +73,9 @@ var vulnPermsRoutes = map[string]vulnPermsRoute{
 		guarded: true},
 	"POST " + vulnPermsEnv + "/scan/jobs/{jobId}/cancel": {perm: rbac.PermVulnsScan, scope: rbac.ScopeEnvironment,
 		unaudited: "cancelling stops queued work and stores nothing"},
+
+	// Phase 34: the cross-environment findings; each environment it answers needs images.read, checked inside the route.
+	"GET /api/vulns/findings": {selfService: true},
 
 	// Phase 33: the summary.
 	"GET " + vulnPermsEnv + "/summary": {perm: rbac.PermImagesRead, scope: rbac.ScopeEnvironment},
@@ -217,8 +223,8 @@ func TestVulnPermissionAuditEnumeration(t *testing.T) {
 				t.Errorf("route %s is registered (needs %q on %v) but is not in the vulnPermsRoutes table: decide its permission and audit row", key, rec.Req.Perm, rec.Req.Scope)
 				continue
 			}
-			if rec.Req.Perm != want.perm || rec.Req.Scope != want.scope {
-				t.Errorf("route %s requires %q at %v, the table says %q at %v", key, rec.Req.Perm, rec.Req.Scope, want.perm, want.scope)
+			if rec.Req.Perm != want.perm || rec.Req.Scope != want.scope || rec.Req.SelfService != want.selfService {
+				t.Errorf("route %s requires %q at %v (self-service %v), the table says %q at %v (self-service %v)", key, rec.Req.Perm, rec.Req.Scope, rec.Req.SelfService, want.perm, want.scope, want.selfService)
 			}
 		}
 		for _, key := range vulnPermsSortedKeys(vulnPermsRoutes) {

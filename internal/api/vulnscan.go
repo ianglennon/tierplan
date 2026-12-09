@@ -33,6 +33,9 @@ type VulnScanDeps struct {
 	Audit *audit.Writer
 	// Images reads the scan state of an environment's images; *vulnscan.Viewer is one. Nil makes the read routes 503.
 	Images VulnImageReader
+	// Findings reads and judges the images of every environment for the Vulnerabilities page; *vulnscan.Viewer is one. Nil makes
+	// the findings route 503.
+	Findings VulnFindingsReader
 	// Ignores keeps the ignores of findings (D-14, D-15). Nil makes the ignore routes 503.
 	Ignores *vulnscan.IgnoreStore
 	// Alerts keeps the raise-once ledger's mutes, which the mute routes write (D-16b). Nil makes them 503.
@@ -89,11 +92,12 @@ func (d VulnScanDeps) alertsChanged(envID string) {
 }
 
 // RegisterVulnScan registers the scan service routes: the policy under /api/settings/vulns/scan and
-// /api/env/{envId}/vulns/scan/policy, the read routes under /api/env/{envId}/vulns/images, and the on-demand scan
+// /api/env/{envId}/vulns/scan/policy, the read routes under /api/env/{envId}/vulns/images, the cross-environment findings under /api/vulns/findings, and the on-demand scan
 // routes under /api/env/{envId}/vulns/scan.
 func RegisterVulnScan(r *httpx.Router, d VulnScanDeps) {
 	registerVulnScanPolicy(r, d)
 	registerVulnScanImages(r, d)
+	registerVulnFindings(r, d)
 	registerVulnScanJobs(r, d)
 	registerVulnIgnores(r, d)
 	registerVulnAlertMutes(r, d)

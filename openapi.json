@@ -30399,6 +30399,421 @@
         ],
         "type": "object"
       },
+      "VulnFindingsBandsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "critical": {
+            "description": "Lines scoring 9.0 or more",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high": {
+            "description": "Lines scoring from 7.0 to below 9.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "low": {
+            "description": "Lines scoring from 0.1 to below 4.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medium": {
+            "description": "Lines scoring from 4.0 to below 7.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "critical",
+          "high",
+          "medium",
+          "low"
+        ],
+        "type": "object"
+      },
+      "VulnFindingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "agentNeeded": {
+            "description": "Local environments: they are scanned only through an agent, so they add no row, chip or count even when a shared result gives an image a verdict",
+            "items": {
+              "$ref": "#/components/schemas/FailedEnvironmentBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "chips": {
+            "$ref": "#/components/schemas/VulnFindingsChipsBody",
+            "description": "How many scored finding lines each severity chip counts, after every filter but the severity"
+          },
+          "coverage": {
+            "description": "How far scanning reaches over the images of the environments that were read: none when no image has a result, complete when every one has, else partial",
+            "enum": [
+              "none",
+              "partial",
+              "complete"
+            ],
+            "type": "string"
+          },
+          "failedEnvironments": {
+            "description": "Environments whose images could not be read just now; the others are answered",
+            "items": {
+              "$ref": "#/components/schemas/FailedEnvironmentBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "groups": {
+            "description": "One group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingsGroupBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "notScanned": {
+            "description": "Environments that hold images none of which has a result yet",
+            "items": {
+              "$ref": "#/components/schemas/FailedEnvironmentBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scanOff": {
+            "description": "Environments whose scanning is off: they add nothing",
+            "items": {
+              "$ref": "#/components/schemas/FailedEnvironmentBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "description": "How many image rows match the filters, whatever the cap",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "True when total is more than the rows returned",
+            "type": "boolean"
+          },
+          "unscannedImages": {
+            "description": "How many images of those environments have no result",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unscored": {
+            "$ref": "#/components/schemas/VulnFindingsUnscoredBody",
+            "description": "The unscored findings, by image"
+          }
+        },
+        "required": [
+          "groups",
+          "total",
+          "truncated",
+          "chips",
+          "unscored",
+          "coverage",
+          "unscannedImages",
+          "agentNeeded",
+          "scanOff",
+          "notScanned",
+          "failedEnvironments"
+        ],
+        "type": "object"
+      },
+      "VulnFindingsChipsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "description": "Every scored finding line that passes the other filters",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "critical": {
+            "description": "Those with an effective score of 9.0 or more",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "high": {
+            "description": "Those with an effective score of 7.0 or more",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "medium": {
+            "description": "Those with an effective score of 4.0 or more",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "all",
+          "medium",
+          "high",
+          "critical"
+        ],
+        "type": "object"
+      },
+      "VulnFindingsContainerBody": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The container's ID",
+            "type": "string"
+          },
+          "name": {
+            "description": "The container's name",
+            "type": "string"
+          },
+          "nodeId": {
+            "description": "The node it runs on",
+            "type": "string"
+          },
+          "service": {
+            "description": "The swarm service it belongs to. Empty for a standalone container",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "service",
+          "nodeId"
+        ],
+        "type": "object"
+      },
+      "VulnFindingsGroupBody": {
+        "additionalProperties": false,
+        "properties": {
+          "envId": {
+            "description": "The environment",
+            "type": "string"
+          },
+          "envName": {
+            "description": "Its name",
+            "type": "string"
+          },
+          "images": {
+            "description": "The environment's images among the rows returned, in the answer's order: worst score first, then image name, content key",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingsImageBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "lastScanAt": {
+            "description": "The newest time any of the environment's images was scanned",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "envId",
+          "envName",
+          "images"
+        ],
+        "type": "object"
+      },
+      "VulnFindingsImageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "containers": {
+            "description": "The live containers that use the image, by name",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingsContainerBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "counts": {
+            "$ref": "#/components/schemas/VulnFindingsBandsBody",
+            "description": "The scored lines by band. All zero in the unscored section"
+          },
+          "envId": {
+            "description": "The environment that holds the image",
+            "type": "string"
+          },
+          "envName": {
+            "description": "Its name",
+            "type": "string"
+          },
+          "findings": {
+            "description": "With key: the image's scored finding lines that pass the filters, highest score first, then by vulnerability ID and package",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fixable": {
+            "description": "How many of the lines have a fixed version",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "key": {
+            "description": "The image's content key, in the form the images routes take",
+            "type": "string"
+          },
+          "muted": {
+            "description": "Whether alerts of the image's repository are muted in this environment",
+            "type": "boolean"
+          },
+          "names": {
+            "description": "The image's tags and digests, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "platform": {
+            "description": "The image's platform. Empty when its identity could not be read",
+            "type": "string"
+          },
+          "repositories": {
+            "description": "The repositories of those names, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repository": {
+            "description": "The repository Mute alerts acts on: the first of repositories. Empty for an image with no name",
+            "type": "string"
+          },
+          "scannedAt": {
+            "description": "When the image's result was produced",
+            "format": "date-time",
+            "type": "string"
+          },
+          "services": {
+            "description": "The swarm services whose containers use the image, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "stacks": {
+            "description": "The stacks whose containers use the image, sorted",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unscored": {
+            "description": "How many unscored lines the row holds. 0 in the scored groups: unscored findings are answered in the unscored section only",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unscoredFindings": {
+            "description": "With key: the image's unscored finding lines that pass the filters other than the severity",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "used": {
+            "description": "Whether a container that is not dead uses the image",
+            "type": "boolean"
+          },
+          "worstScore": {
+            "description": "The highest effective score among the lines. 0 in the unscored section",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "envId",
+          "envName",
+          "key",
+          "platform",
+          "names",
+          "repositories",
+          "repository",
+          "worstScore",
+          "counts",
+          "unscored",
+          "fixable",
+          "stacks",
+          "services",
+          "containers",
+          "used",
+          "muted"
+        ],
+        "type": "object"
+      },
+      "VulnFindingsUnscoredBody": {
+        "additionalProperties": false,
+        "properties": {
+          "images": {
+            "description": "The images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingsImageBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "description": "How many such images match, whatever the cap",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "True when total is more than the images returned",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "images",
+          "total",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "VulnFindingsWarningBody": {
         "additionalProperties": false,
         "properties": {
@@ -55753,6 +56168,136 @@
         "summary": "Get the running TierPlan version and source link",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/vulns/findings": {
+      "get": {
+        "description": "One group for each environment that has images with findings, by environment name, each image with its worst score, its findings by band and where it runs. It needs images.read on each environment it answers: an environment the caller does not hold images.read on is left out, and so is its name, rows, counts and failures. env chooses environments by ID; an ID the caller cannot read is ignored, as one that does not exist.",
+        "operationId": "listVulnFindings",
+        "parameters": [
+          {
+            "description": "Only these environments, by ID, comma separated. An ID the caller cannot read images on is ignored, as one that does not exist",
+            "explode": false,
+            "in": "query",
+            "name": "env",
+            "schema": {
+              "description": "Only these environments, by ID, comma separated. An ID the caller cannot read images on is ignored, as one that does not exist",
+              "maxLength": 2048,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only findings whose effective score is in this band or above: critical 9.0, high 7.0, medium 4.0, low 0.1 (low is every scored finding). Unscored findings are never filtered by it. Applied before the 500-row cap, and never to the chips",
+            "explode": false,
+            "in": "query",
+            "name": "severity",
+            "schema": {
+              "description": "Only findings whose effective score is in this band or above: critical 9.0, high 7.0, medium 4.0, low 0.1 (low is every scored finding). Unscored findings are never filtered by it. Applied before the 500-row cap, and never to the chips",
+              "enum": [
+                "",
+                "critical",
+                "high",
+                "medium",
+                "low"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "fixable keeps findings with a fixed version, nofix those without one. Applied before the 500-row cap",
+            "explode": false,
+            "in": "query",
+            "name": "fixable",
+            "schema": {
+              "description": "fixable keeps findings with a fixed version, nofix those without one. Applied before the 500-row cap",
+              "enum": [
+                "",
+                "fixable",
+                "nofix"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Also list the findings an active ignore applies to, each with ignored true. They are left out by default",
+            "explode": false,
+            "in": "query",
+            "name": "showIgnored",
+            "schema": {
+              "description": "Also list the findings an active ignore applies to, each with ignored true. They are left out by default",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "How the answer is grouped: image (the default)",
+            "explode": false,
+            "in": "query",
+            "name": "group",
+            "schema": {
+              "description": "How the answer is grouped: image (the default)",
+              "enum": [
+                "",
+                "image"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap",
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "description": "One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and its rows carry the finding lines",
+            "explode": false,
+            "in": "query",
+            "name": "key",
+            "schema": {
+              "description": "One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and its rows carry the finding lines",
+              "maxLength": 200,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnFindingsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "The vulnerability findings of every environment the caller may read, by image",
+        "tags": [
+          "images"
         ]
       }
     },
