@@ -31620,12 +31620,10 @@
         "additionalProperties": false,
         "properties": {
           "keys": {
-            "description": "The content keys the review or the refusal showed as blocked or unverified, each a digest and a platform as \"sha256:\u003c64 hex\u003e os/arch[/variant]\" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named, and a key that does not parse is 422 vuln_override_keys",
+            "description": "The content keys the review or the refusal showed as blocked or unverified, 1 to 200, each a digest and a platform as \"sha256:\u003c64 hex\u003e os/arch[/variant]\" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named. A list that is empty, missing, longer than 200 or holds a key that does not parse is 422 vuln_override_keys",
             "items": {
               "type": "string"
             },
-            "maxItems": 200,
-            "minItems": 1,
             "type": [
               "array",
               "null"
@@ -31637,8 +31635,7 @@
           }
         },
         "required": [
-          "reason",
-          "keys"
+          "reason"
         ],
         "type": "object"
       },

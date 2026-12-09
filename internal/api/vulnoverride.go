@@ -35,8 +35,10 @@ const (
 type VulnOverrideBody struct {
 	// Reason carries no length tags on purpose: the bounds are of the trimmed text, which a schema cannot say, and a
 	// reason that breaks them is the 422 vuln_override_reason the dialog words, not a generic validation failure.
-	Reason string   `json:"reason" doc:"Why the person accepts the risk, 1 to 500 characters once trimmed (422 vuln_override_reason otherwise). Stored in the audit log with their name"`
-	Keys   []string `json:"keys" minItems:"1" maxItems:"200" doc:"The content keys the review or the refusal showed as blocked or unverified, each a digest and a platform as \"sha256:<64 hex> os/arch[/variant]\" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named, and a key that does not parse is 422 vuln_override_keys"`
+	Reason string `json:"reason" doc:"Why the person accepts the risk, 1 to 500 characters once trimmed (422 vuln_override_reason otherwise). Stored in the audit log with their name"`
+	// Keys carries no count tags and is not required, for the same reason: an empty, missing or over-long list is the
+	// 422 vuln_override_keys the dialog words, never a generic validation failure.
+	Keys []string `json:"keys,omitempty" required:"false" doc:"The content keys the review or the refusal showed as blocked or unverified, 1 to 200, each a digest and a platform as \"sha256:<64 hex> os/arch[/variant]\" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named. A list that is empty, missing, longer than 200 or holds a key that does not parse is 422 vuln_override_keys"`
 }
 
 // gate is the override as the gate takes it: the reason trimmed, the keys as sent. The gate parses them again and decides

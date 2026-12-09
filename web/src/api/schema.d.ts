@@ -19873,8 +19873,8 @@ export interface components {
             images: components["schemas"]["VulnImageBody"][] | null;
         };
         VulnOverrideBody: {
-            /** @description The content keys the review or the refusal showed as blocked or unverified, each a digest and a platform as "sha256:<64 hex> os/arch[/variant]" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named, and a key that does not parse is 422 vuln_override_keys */
-            keys: string[] | null;
+            /** @description The content keys the review or the refusal showed as blocked or unverified, 1 to 200, each a digest and a platform as "sha256:<64 hex> os/arch[/variant]" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named. A list that is empty, missing, longer than 200 or holds a key that does not parse is 422 vuln_override_keys */
+            keys?: string[] | null;
             /** @description Why the person accepts the risk, 1 to 500 characters once trimmed (422 vuln_override_reason otherwise). Stored in the audit log with their name */
             reason: string;
         };
