@@ -431,6 +431,28 @@ describe("EnvVulnsCard where blocking cannot run", () => {
     expect(blocking.getByText("Blocking is paused while scanning is off.")).toBeTruthy();
   });
 
+  it("lets a stored On be switched off while scanning is off, and then holds it shut", async () => {
+    held = policy({
+      ...SCANNING_OFF,
+      blockEnabled: true,
+      effective: {
+        ...SCANNING_OFF.effective,
+        blockEnabled: true,
+        blockEnabledOrigin: "environment",
+        blocking: false,
+      },
+    });
+    mount();
+    const blockSwitch = async () => (await row("Block vulnerable images")).getByRole("switch");
+    expect((await blockSwitch()).getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(await blockSwitch());
+    await waitFor(async () =>
+      expect((await blockSwitch()).getAttribute("aria-checked")).toBe("false"),
+    );
+    expect((await blockSwitch()).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText("Blocking is paused while scanning is off.")).toBeNull();
+  });
+
   it("says nothing is paused while scanning is on, or while blocking is off", async () => {
     held = policy(SCANNING_OFF);
     mount();
