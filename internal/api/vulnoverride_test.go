@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // Phase 35, D-14, D-15, D-19: a stack deploy that carries a reasoned override.
@@ -121,5 +124,89 @@ func TestDeployWithoutOverrideHasNone(t *testing.T) {
 	}
 	if reqs[0].Override != nil {
 		t.Fatalf("a deploy without vulnOverride reached the gate with %+v", reqs[0].Override)
+	}
+}
+
+// D-15: the route refuses an override that could never be honoured before anything starts, and each refusal has its own
+// code for the dialog to word. The gate is not asked and no revision is taken.
+func TestDeployOverridePrecheck(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		allowed bool
+		caller  func(*overrideFix) *roleCaller
+		body    string
+		status  int
+		code    string
+	}{
+		{"without the permission", true, func(o *overrideFix) *roleCaller { return o.operator },
+			overrideJSON("accepted", overrideKey), http.StatusForbidden, "vuln_override_forbidden"},
+		{"overrides off for the environment", false, func(o *overrideFix) *roleCaller { return o.override },
+			overrideJSON("accepted", overrideKey), http.StatusConflict, "vuln_override_not_allowed"},
+		{"a reason of only spaces", true, func(o *overrideFix) *roleCaller { return o.override },
+			overrideJSON("    ", overrideKey), http.StatusUnprocessableEntity, "vuln_override_reason"},
+		{"a reason of 501 characters", true, func(o *overrideFix) *roleCaller { return o.override },
+			overrideJSON(strings.Repeat("r", 501), overrideKey), http.StatusUnprocessableEntity, "vuln_override_reason"},
+		{"a key that does not parse", true, func(o *overrideFix) *roleCaller { return o.override },
+			overrideJSON("accepted", "nonsense"), http.StatusUnprocessableEntity, "vuln_override_keys"},
+		{"a key list with one good key and one that does not parse", true, func(o *overrideFix) *roleCaller { return o.override },
+			overrideJSON("accepted", overrideKey, "sha256:short linux/amd64"), http.StatusUnprocessableEntity, "vuln_override_keys"},
+		{"no key at all", true, func(o *overrideFix) *roleCaller { return o.override },
+			`{"reason":"accepted","keys":[]}`, http.StatusUnprocessableEntity, ""},
+		{"no keys field", true, func(o *overrideFix) *roleCaller { return o.override },
+			`{"reason":"accepted"}`, http.StatusUnprocessableEntity, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := newOverrideFix(t, tc.allowed)
+
+			rec := tc.caller(o).deploy(o.stack.ID, o.body(tc.body))
+			if rec.Code != tc.status {
+				t.Fatalf("deploy: %d %s, want %d", rec.Code, rec.Body, tc.status)
+			}
+			// An empty key list is refused by the schema (minItems 1) before the handler runs, with the generic problem.
+			if tc.code != "" && problemType(t, rec) != tc.code {
+				t.Errorf("problem type = %q, want %q: %s", problemType(t, rec), tc.code, rec.Body)
+			}
+			if revs := o.f.revisions(t, o.stack.ID); len(revs) != 0 {
+				t.Errorf("revisions = %+v, want none: nothing may start", revs)
+			}
+			if n := o.gate.Judged(); n != 0 {
+				t.Errorf("the gate was asked %d times, want none", n)
+			}
+		})
+	}
+}
+
+// D-19: a deploy a poll or a webhook started reaches the gate with no override and as automatic, whatever the request it
+// was started with holds (T-35-37), and nothing the route's check does applies to it.
+func TestAutomaticDeployDropsOverride(t *testing.T) {
+	t.Parallel()
+	for _, trigger := range []string{"poll", "webhook"} {
+		t.Run(trigger, func(t *testing.T) {
+			t.Parallel()
+			o := newOverrideFix(t, true)
+
+			p := rbac.OnBehalf("system:gitsync", "id-operator-1")
+			started, err := deployerOf(o.f).DeployDraftWithOverride(testsupport.Context(t), p, o.e.ID, o.stack.ID, o.version, trigger,
+				&api.VulnOverrideBody{Reason: "sneaked in", Keys: []string{overrideKey}})
+			if err != nil {
+				t.Fatalf("deploy: %v", err)
+			}
+			if job := o.f.awaitDeploy(t, started.JobID); job.State != "done" {
+				t.Fatalf("deploy = %+v, want it done", job)
+			}
+
+			reqs := o.gate.Requests()
+			if len(reqs) != 1 {
+				t.Fatalf("the gate was asked %d times, want once", len(reqs))
+			}
+			if reqs[0].Override != nil {
+				t.Errorf("an automatic deploy reached the gate with %+v", reqs[0].Override)
+			}
+			if !reqs[0].Automatic {
+				t.Error("an automatic deploy reached the gate as not automatic")
+			}
+		})
 	}
 }
