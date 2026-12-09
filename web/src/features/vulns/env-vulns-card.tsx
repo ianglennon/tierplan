@@ -21,9 +21,11 @@ import { SettingsCard } from "@/features/environments/settings-card";
 import { cronOf, type ScheduleDraft, scheduleDraftOf } from "@/features/janitor/policy-diff";
 import { PolicyRow, rowIds } from "@/features/janitor/policy-row";
 import { ScheduleField, type ScheduleProblem } from "@/features/janitor/schedule-field";
+import { AgentNeededSentence } from "@/features/vulns/agent-needed";
 import { type Failure, failureOf } from "@/features/vulns/scan-defaults-card";
 import { ThresholdField } from "@/features/vulns/threshold-field";
 import { usePermission } from "@/hooks/use-me";
+import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
 
@@ -234,8 +236,30 @@ interface EnvVulnsCardProps {
 export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
   const t = useT();
   const id = useId();
-  const policy = useVulnScanEnvPolicy(env.id);
+  // A local environment has no agent to scan with: nothing is read and nothing is set.
+  const local = env.kind === "local";
+  const policy = useVulnScanEnvPolicy(env.id, !local);
   const save = useSaveVulnScanEnvPolicy(env.id);
+  // Each field follows its own permission (D-12), and the server checks each again. A field the
+  // person may not change is read-only and says what it needs.
+  const toggle = useNeeds("vulns.toggle", env.id);
+  const scheduling = useNeeds("vulns.schedule", env.id);
+  const policyNeeds = useNeeds("vulns.policy", env.id);
+  const lockOf = (needs: { allowed: boolean; reason?: string }) =>
+    needs.allowed
+      ? undefined
+      : t("vulns.envCard.needs", {
+          needs: needs.reason ?? t("needs.role.admin"),
+          environment: env.name,
+        });
+  const locks: Record<FieldName, string | undefined> = {
+    enabled: lockOf(toggle),
+    schedule: lockOf(scheduling),
+    notifyMin: lockOf(policyNeeds),
+    blockMin: lockOf(policyNeeds),
+  };
+  // Save is open while any one field may be changed; otherwise it says what the first one needs.
+  const saveLocked = Object.values(locks).every((l) => l !== undefined) ? locks.enabled : undefined;
   // What a field set back goes back to is the instance default. Reading it needs settings.read,
   // which an environment's Admin may not hold; then the field shows the value it had until the save
   // answers.
@@ -280,7 +304,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
   });
 
   function edit(field: FieldName, value: Draft[FieldName]) {
-    if (!policy.data) return;
+    if (!policy.data || locks[field] !== undefined) return;
     const snapshot = base ?? policy.data;
     const next = withEdit(snapshot, defaults, draft, field, value);
     setBase(isDirty(next) ? snapshot : null);
@@ -325,7 +349,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
       : undefined;
 
   async function press() {
-    if (!data || !dirty || !thresholdsValid || save.isPending) return;
+    if (!data || saveLocked !== undefined || !dirty || !thresholdsValid || save.isPending) return;
     if (scheduleBlank) {
       setAttempted(true);
       return;
@@ -340,6 +364,19 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
     }
   }
 
+  const saveButton = (
+    <Button
+      type="button"
+      variant="outline"
+      className="max-md:h-11 max-md:w-full"
+      aria-disabled={save.isPending || !dirty || !thresholdsValid || undefined}
+      onClick={() => void press()}
+    >
+      {save.isPending ? <Spinner aria-hidden="true" /> : null}
+      {save.isPending ? t("vulns.envCard.saving") : t("vulns.envCard.save")}
+    </Button>
+  );
+
   const enabledLabel = t("vulns.envCard.rows.enabled");
   const scheduleLabel = t("vulns.envCard.rows.schedule");
   const notifyLabel = t("vulns.envCard.rows.notify");
@@ -348,7 +385,9 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
   return (
     <SettingsCard id="vulnerability-scanning" title={t("vulns.envCard.title")}>
       <p className="text-sm text-muted-foreground">{t("vulns.envCard.description")}</p>
-      {policy.isPending ? (
+      {local ? (
+        <AgentNeededSentence />
+      ) : policy.isPending ? (
         <div
           role="status"
           aria-label={t("vulns.envCard.loading")}
@@ -381,12 +420,14 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
           <div className="flex flex-col">
             <PolicyRow id={rowId("enabled")} label={enabledLabel}>
               <div className="flex items-center gap-3">
-                <Switch
-                  id={`${rowId("enabled")}-switch`}
-                  checked={view.enabled.value}
-                  aria-labelledby={rowIds(rowId("enabled")).title}
-                  onCheckedChange={(on) => edit("enabled", { set: on })}
-                />
+                <NeedsTooltip reason={locks.enabled}>
+                  <Switch
+                    id={`${rowId("enabled")}-switch`}
+                    checked={view.enabled.value}
+                    aria-labelledby={rowIds(rowId("enabled")).title}
+                    onCheckedChange={(on) => edit("enabled", { set: on })}
+                  />
+                </NeedsTooltip>
                 <span className="text-sm" aria-hidden="true">
                   {view.enabled.value
                     ? t("vulns.settings.defaults.on")
@@ -396,6 +437,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
               <Origin
                 overridden={view.enabled.overridden}
                 field={enabledLabel}
+                locked={locks.enabled}
                 onReset={() => reset("enabled")}
               />
             </PolicyRow>
@@ -407,12 +449,14 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
                 id={`${rowId("schedule")}-field`}
                 value={view.schedule.value}
                 timezone={data.timezone}
+                locked={locks.schedule}
                 problem={scheduleProblem}
                 onChange={(next) => edit("schedule", { set: next })}
               />
               <Origin
                 overridden={view.schedule.overridden}
                 field={scheduleLabel}
+                locked={locks.schedule}
                 onReset={() => reset("schedule")}
               />
             </PolicyRow>
@@ -423,12 +467,14 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
                 id={`${rowId("notify")}-field`}
                 label={notifyLabel}
                 value={view.notifyMin.value}
+                locked={locks.notifyMin}
                 error={thresholdError("notify")}
                 onChange={(score) => edit("notifyMin", { set: score })}
               />
               <Origin
                 overridden={view.notifyMin.overridden}
                 field={notifyLabel}
+                locked={locks.notifyMin}
                 onReset={() => reset("notifyMin")}
               />
             </PolicyRow>
@@ -439,6 +485,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
                 id={`${rowId("block")}-field`}
                 label={blockLabel}
                 value={view.blockMin.value}
+                locked={locks.blockMin}
                 error={thresholdError("block")}
                 describedBy={rowIds(rowId("block")).helper}
                 onChange={(score) => edit("blockMin", { set: score })}
@@ -446,6 +493,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
               <Origin
                 overridden={view.blockMin.overridden}
                 field={blockLabel}
+                locked={locks.blockMin}
                 onReset={() => reset("blockMin")}
               />
             </PolicyRow>
@@ -476,16 +524,11 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
               </Alert>
             ) : null}
             <div className="flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                variant="outline"
-                className="max-md:h-11 max-md:w-full"
-                aria-disabled={save.isPending || !dirty || !thresholdsValid || undefined}
-                onClick={() => void press()}
-              >
-                {save.isPending ? <Spinner aria-hidden="true" /> : null}
-                {save.isPending ? t("vulns.envCard.saving") : t("vulns.envCard.save")}
-              </Button>
+              {saveLocked === undefined ? (
+                saveButton
+              ) : (
+                <NeedsTooltip reason={saveLocked}>{saveButton}</NeedsTooltip>
+              )}
               <p role="status" className="text-xs text-muted-foreground">
                 {dirty ? t("vulns.settings.defaults.unsaved") : ""}
               </p>
