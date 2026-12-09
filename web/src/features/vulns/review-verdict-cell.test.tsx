@@ -75,4 +75,120 @@ describe("ReviewVerdictCell", () => {
     expect(await screen.findByText("Not scanned")).toBeTruthy();
     expect(screen.getByText("Will be scanned before the switch.")).toBeTruthy();
   });
+
+  it("reads No change, muted and with no badge, for a kept digest", () => {
+    mount(
+      <ReviewVerdictCell
+        envId={ENV}
+        vuln={reviewVuln({
+          badge: { dbAgeDays: 0, dbLevel: "none", reason: "", state: "not_scanned" },
+          state: "unchanged",
+          verdict: undefined,
+          scannedAt: undefined,
+        })}
+      />,
+    );
+    expect(screen.getByText("No change").className).toContain("text-muted-foreground");
+    expect(screen.queryByTestId("vuln-badge")).toBeNull();
+  });
+
+  it("says scanning needs an agent, beside the agent-needed badge", async () => {
+    mount(
+      <ReviewVerdictCell
+        envId={ENV}
+        vuln={reviewVuln({
+          badge: { dbAgeDays: 0, dbLevel: "none", reason: "", state: "agent_needed" },
+          state: "agent_needed",
+          verdict: undefined,
+          scannedAt: undefined,
+        })}
+      />,
+    );
+    expect(await screen.findByTestId("vuln-icon-Unplug")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Scanning needs an agent here, so this image is not checked before the switch.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each(["failed", "unscannable"] as const)(
+    "says a %s image is tried again before the switch",
+    async (state) => {
+      mount(
+        <ReviewVerdictCell
+          envId={ENV}
+          vuln={reviewVuln({
+            badge: { dbAgeDays: 0, dbLevel: "none", reason: "", state },
+            state,
+            verdict: undefined,
+            scannedAt: undefined,
+          })}
+        />,
+      );
+      expect(
+        await screen.findByText("Couldn't be scanned. TierPlan tries again before the switch."),
+      ).toBeTruthy();
+    },
+  );
+
+  it("draws Unavailable for an unreadable state, never None found, with no caption", async () => {
+    mount(
+      <ReviewVerdictCell
+        envId={ENV}
+        vuln={reviewVuln({
+          // The server's badge for an unreadable state is whatever it had; the cell never draws it as clean.
+          badge: { dbAgeDays: 0, dbLevel: "none", reason: "", state: "clean" },
+          state: "unavailable",
+          verdict: undefined,
+          scannedAt: undefined,
+        })}
+      />,
+    );
+    expect(await screen.findByText("Unavailable")).toBeTruthy();
+    expect(screen.queryByText("None found")).toBeNull();
+    expect(screen.queryByText(/before the switch/)).toBeNull();
+  });
+
+  it("adds no caption of its own to a stale-database badge", async () => {
+    mount(
+      <ReviewVerdictCell
+        envId={ENV}
+        vuln={reviewVuln({
+          badge: { dbAgeDays: 9, dbLevel: "stale", reason: "", state: "stale_db" },
+        })}
+      />,
+    );
+    expect(await screen.findByTestId("vuln-badge")).toBeTruthy();
+    expect(screen.queryByText(/before the switch/)).toBeNull();
+  });
+
+  it("is a hidden skeleton while the review loads", () => {
+    const { container } = mount(<ReviewVerdictCell envId={ENV} loading />);
+    const skeleton = container.querySelector("[aria-hidden='true']");
+    expect(skeleton?.className).toContain("h-4");
+    expect(skeleton?.className).toContain("w-16");
+    expect(screen.queryByTestId("vuln-badge")).toBeNull();
+  });
+
+  it("draws nothing for a row with no stored verdict", () => {
+    const { container } = mount(<ReviewVerdictCell envId={ENV} />);
+    expect(container.textContent).toBe("");
+  });
+
+  it("lets a long caption wrap inside the cell", async () => {
+    mount(
+      <ReviewVerdictCell
+        envId={ENV}
+        vuln={reviewVuln({
+          badge: { dbAgeDays: 0, dbLevel: "none", reason: "", state: "not_scanned" },
+          state: "not_scanned",
+          verdict: undefined,
+        })}
+      />,
+    );
+    const caption = await screen.findByText("Will be scanned before the switch.");
+    expect(caption.className).toContain("break-words");
+    expect(caption.className).toContain("min-w-0");
+  });
 });
