@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { environmentsQuery } from "@/api/environments";
 import type { StackJobItem } from "@/api/stacks";
@@ -168,7 +168,9 @@ describe("the phases of a scan sub-row", () => {
     const clock = screen.getByText("Scanning on node-a · 01:15");
     expect(clock.className).toContain("tabular-nums");
     // A reopened page continues from startedAt, and the clock ticks each second.
-    vi.advanceTimersByTime(5000);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
     expect(screen.getByText("Scanning on node-a · 01:20")).toBeTruthy();
   });
 

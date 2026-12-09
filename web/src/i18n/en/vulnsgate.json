@@ -17,9 +17,9 @@
       "warnFindings_other": "{{count}} findings at or above {{threshold}}. Blocking is off, so the deploy goes on.",
       "warnReason": "Couldn't check this image: {{reason}}. Blocking is off, so the deploy goes on.",
       "warnSentence": "{{reason}} Blocking is off, so the deploy goes on.",
+      "platformFallback": "this platform",
       "findingsLabel": "Findings",
-      "more": "and {{n}} more",
-      "platformLabel": "Platform"
+      "more": "and {{n}} more"
     },
     "skip": {
       "no_image_changes": "No image changes, so nothing needs a scan.",
