@@ -204,11 +204,11 @@ async function openGeneral() {
 }
 
 describe("Settings tabs", () => {
-  it("shows General, HTTPS, Environments and About in that order, with General selected", async () => {
+  it("shows General, HTTPS, Environments, Vulnerabilities and About in that order, with General selected", async () => {
     renderAt("/settings/general");
     await screen.findByRole("tab", { name: "About" });
     const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
-    expect(tabs).toEqual(["General", "HTTPS", "Environments", "About"]);
+    expect(tabs).toEqual(["General", "HTTPS", "Environments", "Vulnerabilities", "About"]);
     expect(screen.getByRole("tab", { name: "General" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tab", { name: "About" }).getAttribute("href")).toBe("/settings/about");
   });
@@ -220,6 +220,7 @@ describe("Settings tabs", () => {
     expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
       "General",
       "HTTPS",
+      "Vulnerabilities",
       "About",
     ]);
     cleanup();

@@ -285,6 +285,7 @@ describe("HTTPS tab", () => {
       "General",
       "HTTPS",
       "Environments",
+      "Vulnerabilities",
       "Access",
       "Backup",
       "About",
@@ -322,6 +323,41 @@ describe("HTTPS tab", () => {
   });
 });
 
+describe("Vulnerabilities tab", () => {
+  it("lists Vulnerabilities right after Environments and opens the About the scanner card", async () => {
+    const router = renderAt("/settings/general");
+    const tab = await screen.findByRole("tab", { name: "Vulnerabilities" });
+    expect(tab.getAttribute("href")).toBe("/settings/vulnerabilities");
+    await act(async () => {
+      fireEvent.click(tab);
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/vulnerabilities"));
+    expect(
+      (await screen.findByRole("tab", { name: "Vulnerabilities" })).getAttribute("aria-selected"),
+    ).toBe("true");
+    const region = await screen.findByRole("region", { name: "About the scanner" });
+    expect(within(region).getByText(/Java libraries that have no Maven metadata/)).toBeTruthy();
+    expect(within(region).getByText(/beside each agent/)).toBeTruthy();
+    const link = within(region).getByRole("link", { name: "How scanning works" });
+    expect(link.getAttribute("href")).toMatch(/\/blob\/main\/docs\/vulnerabilities\.md$/);
+    await waitFor(() => expect(document.title).toBe("Vulnerabilities · Lab"));
+  });
+
+  it("hides the tab without settings.read and says so on a direct visit", async () => {
+    me = makeMe({ allEnvironments: "admin" });
+    me = { ...me, permissions: { global: [], environments: { "*": ["environments.configure"] } } };
+    renderAt("/settings/environments");
+    await screen.findByRole("tab", { name: "Environments" });
+    expect(screen.queryByRole("tab", { name: "Vulnerabilities" })).toBeNull();
+    cleanup();
+    queryClient.clear();
+
+    renderAt("/settings/vulnerabilities");
+    expect(await screen.findByText("You don't have permission to view this page")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "About the scanner" })).toBeNull();
+  });
+});
+
 describe("Backup tab", () => {
   it("shows the Backup tab to an instance admin and opens the page", async () => {
     const router = renderAt("/settings/backup");
@@ -351,13 +387,14 @@ describe("Backup tab", () => {
 });
 
 describe("Access tab", () => {
-  it("shows the Access tab to an instance admin between Environments and Backup", async () => {
+  it("shows the Access tab to an instance admin between Vulnerabilities and Backup", async () => {
     renderAt("/settings/general");
     await screen.findByRole("tab", { name: "Access" });
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "General",
       "HTTPS",
       "Environments",
+      "Vulnerabilities",
       "Access",
       "Backup",
       "About",

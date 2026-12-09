@@ -33,6 +33,7 @@ import { Route as AppSettingsBackupRouteImport } from './routes/_app/settings/ba
 import { Route as AppSettingsEnvironmentsRouteImport } from './routes/_app/settings/environments'
 import { Route as AppSettingsGeneralRouteImport } from './routes/_app/settings/general'
 import { Route as AppSettingsHttpsRouteImport } from './routes/_app/settings/https'
+import { Route as AppSettingsVulnerabilitiesRouteImport } from './routes/_app/settings/vulnerabilities'
 import { Route as AppEnvEnvIdIndexRouteImport } from './routes/_app/env/$envId/index'
 import { Route as AppEnvEnvIdAddressSpaceRouteImport } from './routes/_app/env/$envId/address-space'
 import { Route as AppEnvEnvIdConfigsRouteImport } from './routes/_app/env/$envId/configs'
@@ -248,6 +249,12 @@ const AppSettingsHttpsRoute = AppSettingsHttpsRouteImport.update({
   path: '/https',
   getParentRoute: () => AppSettingsRoute,
 } as any)
+const AppSettingsVulnerabilitiesRoute =
+  AppSettingsVulnerabilitiesRouteImport.update({
+    id: '/vulnerabilities',
+    path: '/vulnerabilities',
+    getParentRoute: () => AppSettingsRoute,
+  } as any)
 const AppEnvEnvIdIndexRoute = AppEnvEnvIdIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -819,6 +826,7 @@ export interface FileRoutesByFullPath {
   '/settings/environments': typeof AppSettingsEnvironmentsRoute
   '/settings/general': typeof AppSettingsGeneralRoute
   '/settings/https': typeof AppSettingsHttpsRoute
+  '/settings/vulnerabilities': typeof AppSettingsVulnerabilitiesRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/env/$envId/address-space': typeof AppEnvEnvIdAddressSpaceRoute
   '/env/$envId/configs': typeof AppEnvEnvIdConfigsRoute
@@ -936,6 +944,7 @@ export interface FileRoutesByTo {
   '/settings/environments': typeof AppSettingsEnvironmentsRoute
   '/settings/general': typeof AppSettingsGeneralRoute
   '/settings/https': typeof AppSettingsHttpsRoute
+  '/settings/vulnerabilities': typeof AppSettingsVulnerabilitiesRoute
   '/settings': typeof AppSettingsIndexRoute
   '/env/$envId/address-space': typeof AppEnvEnvIdAddressSpaceRoute
   '/env/$envId/configs': typeof AppEnvEnvIdConfigsRoute
@@ -1046,6 +1055,7 @@ export interface FileRoutesById {
   '/_app/settings/environments': typeof AppSettingsEnvironmentsRoute
   '/_app/settings/general': typeof AppSettingsGeneralRoute
   '/_app/settings/https': typeof AppSettingsHttpsRoute
+  '/_app/settings/vulnerabilities': typeof AppSettingsVulnerabilitiesRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/env/$envId/address-space': typeof AppEnvEnvIdAddressSpaceRoute
   '/_app/env/$envId/configs': typeof AppEnvEnvIdConfigsRoute
@@ -1168,6 +1178,7 @@ export interface FileRouteTypes {
     | '/settings/environments'
     | '/settings/general'
     | '/settings/https'
+    | '/settings/vulnerabilities'
     | '/settings/'
     | '/env/$envId/address-space'
     | '/env/$envId/configs'
@@ -1285,6 +1296,7 @@ export interface FileRouteTypes {
     | '/settings/environments'
     | '/settings/general'
     | '/settings/https'
+    | '/settings/vulnerabilities'
     | '/settings'
     | '/env/$envId/address-space'
     | '/env/$envId/configs'
@@ -1394,6 +1406,7 @@ export interface FileRouteTypes {
     | '/_app/settings/environments'
     | '/_app/settings/general'
     | '/_app/settings/https'
+    | '/_app/settings/vulnerabilities'
     | '/_app/settings/'
     | '/_app/env/$envId/address-space'
     | '/_app/env/$envId/configs'
@@ -1672,6 +1685,13 @@ declare module '@tanstack/react-router' {
       path: '/https'
       fullPath: '/settings/https'
       preLoaderRoute: typeof AppSettingsHttpsRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
+    '/_app/settings/vulnerabilities': {
+      id: '/_app/settings/vulnerabilities'
+      path: '/vulnerabilities'
+      fullPath: '/settings/vulnerabilities'
+      preLoaderRoute: typeof AppSettingsVulnerabilitiesRouteImport
       parentRoute: typeof AppSettingsRoute
     }
     '/_app/env/$envId/': {
@@ -2389,6 +2409,7 @@ interface AppSettingsRouteChildren {
   AppSettingsEnvironmentsRoute: typeof AppSettingsEnvironmentsRoute
   AppSettingsGeneralRoute: typeof AppSettingsGeneralRoute
   AppSettingsHttpsRoute: typeof AppSettingsHttpsRoute
+  AppSettingsVulnerabilitiesRoute: typeof AppSettingsVulnerabilitiesRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
   AppSettingsEnvironmentsEnvIdRoute: typeof AppSettingsEnvironmentsEnvIdRouteWithChildren
 }
@@ -2400,6 +2421,7 @@ const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsEnvironmentsRoute: AppSettingsEnvironmentsRoute,
   AppSettingsGeneralRoute: AppSettingsGeneralRoute,
   AppSettingsHttpsRoute: AppSettingsHttpsRoute,
+  AppSettingsVulnerabilitiesRoute: AppSettingsVulnerabilitiesRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
   AppSettingsEnvironmentsEnvIdRoute:
     AppSettingsEnvironmentsEnvIdRouteWithChildren,
