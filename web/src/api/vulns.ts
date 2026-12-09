@@ -41,6 +41,10 @@ export function vulnImagesKey(envId: string) {
   return ["env", envId, "vulns", "images"] as const;
 }
 
+// A cell that mounts after the first answer, such as a row a refetch added or a header beside a list, reads
+// what the list already holds for half a refresh period and sends no request of its own.
+const CELL_STALE_MS = LIST_REFETCH_MS / 2;
+
 export function vulnSummaryQuery(envId: string) {
   return queryOptions({
     queryKey: vulnSummaryKey(envId),
@@ -55,6 +59,7 @@ export function vulnSummaryQuery(envId: string) {
       return data;
     },
     refetchInterval: LIST_REFETCH_MS,
+    staleTime: CELL_STALE_MS,
   });
 }
 
@@ -72,6 +77,7 @@ export function vulnImagesQuery(envId: string) {
       return data;
     },
     refetchInterval: LIST_REFETCH_MS,
+    staleTime: CELL_STALE_MS,
   });
 }
 
