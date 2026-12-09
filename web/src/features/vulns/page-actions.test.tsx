@@ -10,13 +10,20 @@ import type { VulnFindings } from "@/api/vuln-findings";
 import { SCAN_JOB_POLL_MS, type VulnScanJob } from "@/api/vuln-scans";
 import type { VulnSummary } from "@/api/vulns";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { CHANGED_MS } from "@/features/resources/frozen-rows";
 import type { FindingsSearch } from "@/features/vulns/findings-search";
 import { VulnerabilitiesPage } from "@/features/vulns/vulnerabilities-page";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 import { waitUnderFakeClock } from "@/test-settle";
-import { vulnFindings, vulnSummary } from "@/test-vulns";
+import {
+  vulnFinding,
+  vulnFindings,
+  vulnFindingsGroup,
+  vulnFindingsImage,
+  vulnSummary,
+} from "@/test-vulns";
 
 const flags = vi.hoisted(() => ({ mobile: false }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => flags.mobile }));
@@ -25,11 +32,13 @@ const toasts = vi.hoisted(() => ({
   success: vi.fn<(m: string) => void>(),
   error: vi.fn<(m: string) => void>(),
   info: vi.fn<(m: string, ms?: number) => void>(),
+  withAction: vi.fn<(m: string, label: string, onClick: () => void) => void>(),
 }));
 vi.mock("@/lib/toast", () => ({
   toastSuccess: toasts.success,
   toastError: toasts.error,
   toastInfo: toasts.info,
+  toastSuccessWithAction: toasts.withAction,
 }));
 
 interface Sent {
@@ -79,6 +88,13 @@ function job(state: VulnScanJob["state"], done: number, total: number): VulnScan
   };
 }
 
+// The server's side of a mute: the next findings answers say whether the image's repository is muted.
+function setMuted(muted: boolean) {
+  for (const a of [answer, linesAnswer]) {
+    for (const g of a.groups ?? []) for (const i of g.images ?? []) i.muted = muted;
+  }
+}
+
 const posts = () => sent.filter((s) => s.method === "POST");
 const jobGets = () => sent.filter((s) => s.path.includes("/scan/jobs/"));
 
@@ -111,6 +127,10 @@ beforeEach(() => {
         return Response.json(url.searchParams.has("key") ? linesAnswer : answer);
       }
       if (path === "/api/env/e1/vulns/summary") return Response.json(summary);
+      if (path.startsWith("/api/env/e1/vulns/alerts/mutes/")) {
+        setMuted(req.method === "PUT");
+        return Response.json({ repository: "nginx", muted: req.method === "PUT", changed: true });
+      }
       if (path === "/api/env/e1/vulns/scan" && req.method === "POST") {
         return Response.json({ jobId: "j1", items: 7 }, { status: 202 });
       }
@@ -240,5 +260,137 @@ describe("Scan now on an environment's header", () => {
     );
     await settle(0);
     expect(within(group()).queryByRole("button", { name: "Scan now" })).toBeNull();
+  });
+});
+
+async function openMenu(name: string) {
+  const trigger = await waitUnderFakeClock(() => screen.getByRole("button", { name }));
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  return trigger;
+}
+
+const NGINX_MENU = "Actions for nginx:1.27";
+
+describe("An image row's actions menu", () => {
+  it("holds Scan now for the image and, with vulns.ignore, Mute alerts", async () => {
+    me = makeMe({ envs: { e1: "admin" } });
+    mount();
+    await openMenu(NGINX_MENU);
+    const scan = await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Scan now" }));
+    expect(screen.getByRole("menuitem", { name: "Mute alerts" })).toBeTruthy();
+    fireEvent.click(scan);
+    await waitUnderFakeClock(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]).toMatchObject({
+      path: "/api/env/e1/vulns/scan",
+      body: { image: "aaa_linux_amd64", platform: "linux/amd64" },
+    });
+  });
+
+  it("has no Mute alerts without vulns.ignore", async () => {
+    mount();
+    await openMenu(NGINX_MENU);
+    await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Scan now" }));
+    expect(screen.queryByRole("menuitem", { name: /mute alerts/i })).toBeNull();
+  });
+
+  it("keeps the row's pills, score and fixable count after a mute and only gains the marker", async () => {
+    me = makeMe({ envs: { e1: "admin" } });
+    mount();
+    const row = await waitUnderFakeClock(() =>
+      screen.getByRole("button", { name: /nginx:1\.27/, expanded: false }),
+    );
+    expect(within(row).queryByText("Muted")).toBeNull();
+
+    await openMenu(NGINX_MENU);
+    fireEvent.click(
+      await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Mute alerts" })),
+    );
+    await waitUnderFakeClock(() => expect(toasts.withAction).toHaveBeenCalledTimes(1));
+    await waitUnderFakeClock(() => expect(within(row).getByText("Muted")).toBeTruthy());
+    expect(within(row).getByText("9.8")).toBeTruthy();
+    expect(within(row).getByText("2 Critical")).toBeTruthy();
+    expect(within(row).getByText("1 High")).toBeTruthy();
+    expect(within(row).getByText("3 fixable")).toBeTruthy();
+
+    await openMenu(NGINX_MENU);
+    expect(
+      await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Unmute alerts" })),
+    ).toBeTruthy();
+  });
+});
+
+describe("The change highlight", () => {
+  const rowOf = () => screen.getByRole("button", { name: /nginx:1\.27/ });
+  const highlighted = () => (rowOf().closest("[data-slot='collapsible']") as HTMLElement).className;
+
+  async function refetch() {
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["vulns", "findings"] });
+    });
+    await settle(0);
+  }
+
+  it("marks a row whose counts changed for CHANGED_MS, and not one that did not", async () => {
+    answer = vulnFindings({
+      groups: [
+        vulnFindingsGroup({
+          images: [
+            vulnFindingsImage({ key: "k1", names: ["nginx:1.27"] }),
+            vulnFindingsImage({ key: "k2", names: ["redis:7"] }),
+          ],
+        }),
+      ],
+    });
+    mount();
+    await waitUnderFakeClock(() => rowOf());
+    expect(highlighted()).not.toContain("motion-safe:bg-muted");
+
+    answer = vulnFindings({
+      groups: [
+        vulnFindingsGroup({
+          images: [
+            vulnFindingsImage({
+              key: "k1",
+              names: ["nginx:1.27"],
+              counts: { critical: 1, high: 1, low: 0, medium: 0 },
+              fixable: 2,
+            }),
+            vulnFindingsImage({ key: "k2", names: ["redis:7"] }),
+          ],
+        }),
+      ],
+    });
+    await refetch();
+    await waitUnderFakeClock(() => expect(highlighted()).toContain("motion-safe:bg-muted"));
+    const redis = screen
+      .getByRole("button", { name: /redis:7/ })
+      .closest("[data-slot='collapsible']");
+    expect(redis?.className).not.toContain("motion-safe:bg-muted");
+
+    await settle(CHANGED_MS + 50);
+    expect(highlighted()).not.toContain("motion-safe:bg-muted");
+  });
+
+  it("leaves an open row open across the refetch", async () => {
+    linesAnswer = vulnFindings({
+      groups: [vulnFindingsGroup({ images: [vulnFindingsImage({ findings: [vulnFinding()] })] })],
+    });
+    mount();
+    const row = await waitUnderFakeClock(() => rowOf());
+    fireEvent.click(row);
+    await waitUnderFakeClock(() => expect(row.getAttribute("aria-expanded")).toBe("true"));
+
+    answer = vulnFindings({
+      groups: [
+        vulnFindingsGroup({
+          images: [
+            vulnFindingsImage({ fixable: 1, counts: { critical: 1, high: 0, low: 0, medium: 0 } }),
+          ],
+        }),
+      ],
+    });
+    await refetch();
+    await waitUnderFakeClock(() => expect(highlighted()).toContain("motion-safe:bg-muted"));
+    expect(rowOf().getAttribute("aria-expanded")).toBe("true");
   });
 });
