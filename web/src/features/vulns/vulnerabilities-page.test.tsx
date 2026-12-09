@@ -290,6 +290,9 @@ describe("An image row's finding lines", () => {
     expect(within(critical).getByText("openssl")).toBeTruthy();
     expect(within(critical).getByText("3.0.1")).toBeTruthy();
     expect(within(critical).getByText("3.0.2")).toBeTruthy();
+    // Long versions stay in their own column: both truncate, with the whole value in a tooltip.
+    expect(within(critical).getByText("3.0.1").className).toContain("truncate");
+    expect(within(critical).getByText("3.0.2").className).toContain("truncate");
     expect(within(estimated).getByText("High")).toBeTruthy();
     expect(within(estimated).getByText("7.0 est.")).toBeTruthy();
     expect(within(estimated).getByText("No fix yet")).toBeTruthy();
@@ -406,6 +409,35 @@ describe("An image row's finding lines", () => {
     // Exactly one stack is named: the loner is not placed in a stack because the image has two.
     expect(within(where).getAllByText(/Stack/)).toHaveLength(1);
     expect(within(where).getByRole("link", { name: "loner" })).toBeTruthy();
+  });
+
+  it("names a container once when the same name runs on two nodes, with no stray comma", async () => {
+    answer = vulnFindings({
+      groups: [
+        vulnFindingsGroup({
+          images: [
+            vulnFindingsImage({
+              stacks: [],
+              services: [],
+              containers: [
+                { id: "c1", name: "tierplan-scanner", nodeId: "n1", service: "", stack: "" },
+                { id: "c2", name: "tierplan-scanner", nodeId: "n2", service: "", stack: "" },
+                { id: "c3", name: "helper", nodeId: "n1", service: "", stack: "" },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+    mount();
+    const row = await screen.findByRole("button", { name: /^nginx:1\.27/ });
+    const where = row.closest("[data-slot='collapsible']") as HTMLElement;
+    expect(within(where).getAllByRole("link", { name: "tierplan-scanner" })).toHaveLength(1);
+    expect(within(where).getByRole("link", { name: "helper" })).toBeTruthy();
+    // The comma closes the first place; no place starts with one.
+    const text = within(where).getByRole("link", { name: "helper" }).closest("span.inline-flex")
+      ?.parentElement?.textContent;
+    expect(text).not.toMatch(/^,|\s,/);
   });
 
   it("says Not used by a container for an image nothing runs", async () => {

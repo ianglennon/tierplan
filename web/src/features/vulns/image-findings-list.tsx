@@ -189,7 +189,9 @@ function holdersOf(image: VulnFindingsImage): Holder[] {
   const out: Holder[] = [];
   const seen = new Set<string>();
   for (const c of image.containers ?? []) {
-    const key = c.service ? `s|${c.service}` : `c|${c.id}`;
+    // Standalone containers are told apart by name: the same container name on two nodes (a
+    // per-node helper, say) reads as one place, not the same words twice.
+    const key = c.service ? `s|${c.service}` : `c|${c.stack ?? ""}|${c.name || c.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const stack = c.stack || undefined;
@@ -284,9 +286,9 @@ export function WhereItRuns({ image }: { image: VulnFindingsImage }) {
         <span>{t("vulns.page.notUsed")}</span>
       ) : (
         shown.map((holder, index) => (
-          <span key={holder.key}>
-            {index > 0 ? ", " : null}
+          <span key={holder.key} className="inline-flex items-center">
             <HolderLine envId={image.envId} envName={image.envName} holder={holder} />
+            {index < shown.length - 1 ? "," : null}
           </span>
         ))
       )}
