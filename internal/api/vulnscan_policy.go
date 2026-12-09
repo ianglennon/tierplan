@@ -214,6 +214,9 @@ func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal,
 	if err != nil {
 		return VulnScanDefaultsBody{}, vulnScanFailure(d, "read the defaults", err)
 	}
+	// The body does not carry the gate switches yet, so a save keeps the stored ones; the zero value of the body would
+	// otherwise turn overrides off.
+	want.BlockEnabled, want.OverrideAllowed = old.BlockEnabled, old.OverrideAllowed
 	changed, err := d.Policy.SetDefaults(ctx, q, want, in.Body.Version, p.ID, d.now())
 	switch {
 	case errors.Is(err, vulnscan.ErrVersionChanged):
