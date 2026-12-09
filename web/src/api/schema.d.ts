@@ -16649,6 +16649,8 @@ export interface components {
              * @description Left out unless set: the number of the revision the operation was recorded as, the one a deploy took from the draft or a roll back's copy of the revision it restores. A stop, a start and a removal take none
              */
             recordedRevision?: number;
+            /** @description Left out unless set: the request a person started this deploy with, without any override. Send it again with vulnOverride to override a vulnerability refusal. An automatic deploy and any operation other than a deploy or an update through the deploy route have none */
+            request?: components["schemas"]["StackDeployRequest"];
             /**
              * Format: int64
              * @description Left out unless set: for a roll back or a restore, the number of the revision it restores

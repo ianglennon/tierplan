@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -47,6 +48,9 @@ const (
 	metaTrigger    = "trigger"
 	metaOnBehalfOf = "onBehalfOf"
 	metaCommit     = "commit"
+	// metaRequest is the JSON of the request a person started a deploy with, without its override, so the console can send
+	// it again with one (D-16 b). An automatic deploy and every operation but a deploy through the route have none.
+	metaRequest = "request"
 
 	deployModeDeploy   = "deploy"
 	deployModeUpdate   = "update"
@@ -154,6 +158,7 @@ type StackJobBody struct {
 	Trigger    string               `json:"trigger,omitempty" enum:"poll,webhook" doc:"Left out unless set: what started an automatic deploy of a git stack, a poll check or a webhook. A deploy a person started has none"`
 	OnBehalfOf string               `json:"onBehalfOf,omitempty" doc:"Left out unless set: for an automatic deploy, the name of the user it ran for (the one who turned auto-deploy on), at most 64 characters"`
 	Commit     string               `json:"commit,omitempty" doc:"Left out unless set: for a deploy of a git stack, the first 7 characters of the commit it deploys"`
+	Request    *StackDeployRequest  `json:"request,omitempty" doc:"Left out unless set: the request a person started this deploy with, without any override. Send it again with vulnOverride to override a vulnerability refusal. An automatic deploy and any operation other than a deploy or an update through the deploy route have none"`
 	State      string               `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
 	CreatedAt  string               `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
 	FinishedAt string               `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
@@ -401,6 +406,21 @@ func (o deployOpts) override(body StackDeployRequest) *stackops.GateOverride {
 	return body.VulnOverride.gate()
 }
 
+// requestMeta is the request a job keeps so that a person can send it again: the body as it was sent, without the override
+// (RESEARCH Pitfall 6: an override is request scoped and is stored with no job, revision or draft). A deploy a poll or a
+// webhook started has none, and a request that does not encode is left out.
+func (o deployOpts) requestMeta(body StackDeployRequest) string {
+	if o.Trigger != "" {
+		return ""
+	}
+	body.VulnOverride = nil
+	b, err := json.Marshal(body)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
 // noteHostAccess tells o.Escalating whether the stack asks for host access, judged without a role (stackops.HostAccess),
 // so an Admin's deploy of it is known for what it is. A stack that can't be read for it counts as escalating: the owner
 // is then held to the stricter rule.
@@ -632,7 +652,7 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 		VulnOverride: o.override(body),
 	}
 	out, err := launchStackDeploy(ctx, d, launch{
-		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,
+		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger, request: o.requestMeta(body),
 		items: stackops.DeployItemSpecs(),
 		run: func(jctx context.Context, r *jobs.Reporter, onDone func(stackops.DeployResult)) {
 			swarmIn.OnDone = onDone
@@ -814,7 +834,7 @@ func deployStandaloneStack(ctx context.Context, d StacksDeps, p, viewer *rbac.Pr
 		VulnOverride: o.override(body),
 	}
 	return launchStackDeploy(ctx, d, launch{
-		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,
+		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger, request: o.requestMeta(body),
 		items: stackops.StandaloneItemSpecs(),
 		run: func(jctx context.Context, r *jobs.Reporter, onDone func(stackops.DeployResult)) {
 			standaloneIn.OnDone = onDone
@@ -1082,6 +1102,9 @@ type launch struct {
 	userAgent string
 	// trigger is what started an automated deploy ("poll" or "webhook"); empty for one a person started.
 	trigger string
+	// request is the JSON of the request a person started the deploy with, with no override; it is stored in the job's meta
+	// (metaRequest). Empty for an automatic deploy and for an operation that is not the deploy route's.
+	request string
 	// jobKind is the Kind of the job in the hub; empty is a deploy's.
 	jobKind string
 	// restores is the revision a roll back restores, 0 for any other operation.
@@ -1187,6 +1210,9 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 	}
 	if l.trigger != "" {
 		meta[metaTrigger] = l.trigger
+	}
+	if l.request != "" {
+		meta[metaRequest] = l.request
 	}
 	if l.p.OnBehalfOf != "" {
 		meta[metaOnBehalfOf] = clipName(ownerName(ctx, &repo, l.p.OnBehalfOf))
@@ -1646,6 +1672,16 @@ func stackJobBody(j jobs.Job, output []jobs.Output) StackJobBody {
 		Trigger: j.Meta[metaTrigger], OnBehalfOf: j.Meta[metaOnBehalfOf], Commit: j.Meta[metaCommit],
 		CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt), Items: make([]StackJobItemBody, 0, len(j.Items)),
 		Output: make([]StackJobOutputLine, 0, len(output)),
+	}
+	if raw := j.Meta[metaRequest]; raw != "" {
+		var req StackDeployRequest
+		if err := json.Unmarshal([]byte(raw), &req); err != nil {
+			slog.Debug("a deploy job's request does not decode and is left out", "job", j.ID, "error", err)
+		} else {
+			// The override is never kept; one that somehow is there is not answered either.
+			req.VulnOverride = nil
+			b.Request = &req
+		}
 	}
 	for _, it := range j.Items {
 		b.Items = append(b.Items, stackJobItemBody(it))
