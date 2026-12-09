@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/config"
+	"github.com/ianglennon/tierplan/internal/schedule"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
@@ -1097,4 +1099,95 @@ func TestVulnScanEnvPolicyThresholdsAudit(t *testing.T) {
 			t.Fatalf("rows = %+v, want a second row from 4.0 to default", rows)
 		}
 	})
+}
+
+// vulnSchedulePreviewAnswer is the answer of POST /api/env/{envId}/vulns/scan/schedule-preview.
+type vulnSchedulePreviewAnswer struct {
+	Valid    bool     `json:"valid"`
+	Problem  string   `json:"problem"`
+	NextRuns []string `json:"nextRuns"`
+	Timezone string   `json:"timezone"`
+}
+
+func (f *scanEnvFix) preview(t *testing.T, who, spec string) (int, vulnSchedulePreviewAnswer) {
+	t.Helper()
+	b, err := json.Marshal(map[string]string{"schedule": spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.cookies[who]
+	rec := f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + f.envID + "/vulns/scan/schedule-preview", cookie: c[0], csrf: c[1], body: string(b)})
+	var got vulnSchedulePreviewAnswer
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode %s: %v", rec.Body, err)
+		}
+	}
+	return rec.Code, got
+}
+
+// The preview answers what a scan schedule would do before it is saved, in the zone the periodic scans run in, and
+// stores nothing and starts no scan.
+func TestVulnSchedulePreview(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	london, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		t.Skipf("no tz database: %v", err)
+	}
+	f.vulnscan.Location = london
+	f.h = f.build(t)
+	cookie, csrf := f.signIn(t, "admin", false)
+	f.cookies["admin"] = [2]string{cookie, csrf}
+
+	code, got := f.preview(t, "viewer", "0 3 * * *")
+	if code != http.StatusOK || !got.Valid || got.Problem != "" || got.Timezone != "Europe/London" || len(got.NextRuns) != 3 {
+		t.Fatalf("preview = %d %+v, want valid with three runs in Europe/London", code, got)
+	}
+	want, err := schedule.NextRuns("0 3 * * *", f.envID, f.clk.now(), london, 3, vulnscan.MinInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, raw := range got.NextRuns {
+		at, err := time.Parse(time.RFC3339, raw)
+		if err != nil || !at.Equal(want[i]) {
+			t.Errorf("run %d = %q (%v), want %v", i, raw, err, want[i])
+		}
+		if h := at.In(london).Hour(); h != 3 {
+			t.Errorf("run %d is at %d o'clock in London, want 3 (with this environment's offset the hour is still 3)", i, h)
+		}
+	}
+
+	for _, c := range []struct{ spec, problem string }{
+		{"*/5 * * * *", "too_frequent"}, {"*/30 * * * *", "too_frequent"},
+		{"not cron", "invalid"}, {"", "invalid"}, {"@every 2h", "invalid"}, {"0 3 * *", "invalid"},
+	} {
+		code, got := f.preview(t, "viewer", c.spec)
+		if code != http.StatusOK {
+			t.Fatalf("preview of %q = %d", c.spec, code)
+		}
+		if got.Valid || got.Problem != c.problem || len(got.NextRuns) != 0 || got.Timezone != "Europe/London" {
+			t.Errorf("preview of %q = %+v, want not valid, %s, no runs and the zone named", c.spec, got, c.problem)
+		}
+	}
+	if code, _ := f.preview(t, "viewer", strings.Repeat("*", 101)); code != http.StatusUnprocessableEntity {
+		t.Errorf("a 101 character schedule = %d, want 422", code)
+	}
+	// Nothing was stored, told to the service or audited.
+	if f.stored(t) != 0 || f.changed != 0 || len(f.scanAudits(t, "vuln.scan_policy_changed")) != 0 {
+		t.Errorf("stored = %d, Changed calls = %d: a preview must change nothing", f.stored(t), f.changed)
+	}
+}
+
+func TestVulnSchedulePreviewNeedsEnvironmentsRead(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	if code, _ := f.preview(t, "stranger", "0 3 * * *"); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Errorf("a user with no role on the environment previewing = %d, want 403", code)
+	}
+	for _, who := range []string{"viewer", "operator", "envadmin", "admin"} {
+		if code, got := f.preview(t, who, "0 3 * * *"); code != http.StatusOK || !got.Valid {
+			t.Errorf("%s previewing = %d %+v, want 200 valid", who, code, got)
+		}
+	}
 }

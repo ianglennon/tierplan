@@ -58,6 +58,8 @@ var vulnPermsRoutes = map[string]vulnPermsRoute{
 	"PUT /api/settings/vulns/scan": {perm: rbac.PermSettingsWrite, scope: rbac.ScopeGlobal,
 		audit: []string{"vuln.scan_defaults_changed", "vuln.thresholds_changed"}},
 	"GET " + vulnPermsEnv + "/scan/policy": {perm: rbac.PermImagesRead, scope: rbac.ScopeEnvironment},
+	"POST " + vulnPermsEnv + "/scan/schedule-preview": {perm: rbac.PermEnvironmentsRead, scope: rbac.ScopeEnvironment,
+		unaudited: "a preview parses a cron expression and writes nothing"},
 	"PUT " + vulnPermsEnv + "/scan/policy": {perm: rbac.PermImagesRead, scope: rbac.ScopeEnvironment,
 		audit: []string{"vuln.scan_policy_changed", "vuln.thresholds_changed"},
 		fieldPerms: []rbac.Perm{rbac.PermVulnsToggle, rbac.PermVulnsSchedule, rbac.PermVulnsShare,
