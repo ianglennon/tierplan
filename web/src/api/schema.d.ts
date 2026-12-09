@@ -19965,6 +19965,8 @@ export interface components {
              * @enum {string}
              */
             schedulePreset: "hourly" | "every_6h" | "daily" | "weekly" | "custom";
+            /** @description The server's time zone, which the periodic scans and the schedule are read in. Read only: a save ignores it */
+            readonly timezone?: string;
             /**
              * Format: int64
              * @description How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed
@@ -20070,6 +20072,8 @@ export interface components {
             schedulePreset: "hourly" | "every_6h" | "daily" | "weekly" | "custom" | null;
             /** @description The environment's own choice whether its results are shared with other environments. Null means shared */
             shareResults: boolean | null;
+            /** @description The server's time zone, which the periodic scans and the schedule are read in */
+            timezone: string;
             /**
              * Format: int64
              * @description How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed

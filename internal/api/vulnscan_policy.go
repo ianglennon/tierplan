@@ -49,6 +49,7 @@ type VulnScanDefaultsBody struct {
 	NotifyMin          float64 `json:"notifyMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding raises the bell, 0.1 to 10.0 with one decimal. A finding counts at this score and above. An environment follows it until it sets its own"`
 	BlockMin           float64 `json:"blockMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding blocks a deploy, 0.1 to 10.0 with one decimal. A finding counts at this score and above. It does not depend on notifyMin"`
 	Version            int64   `json:"version" minimum:"1" doc:"How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed"`
+	Timezone           string  `json:"timezone,omitempty" readOnly:"true" doc:"The server's time zone, which the periodic scans and the schedule are read in. Read only: a save ignores it"`
 }
 
 // thresholdTolerance is how far a threshold in a body may be from a multiple of 0.1 and still be that multiple: it
@@ -164,7 +165,9 @@ func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 			if err != nil {
 				return nil, vulnScanFailure(d, "read the defaults", err)
 			}
-			return &VulnScanDefaultsOutput{CacheControl: "no-store", Body: vulnScanDefaultsBody(def, version)}, nil
+			body := vulnScanDefaultsBody(def, version)
+			body.Timezone = d.zoneName()
+			return &VulnScanDefaultsOutput{CacheControl: "no-store", Body: body}, nil
 		})
 	httpx.Register(r, huma.Operation{
 		OperationID: "setVulnScanDefaults", Method: http.MethodPut, Path: "/api/settings/vulns/scan",
@@ -251,7 +254,9 @@ func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal,
 	if err != nil {
 		return VulnScanDefaultsBody{}, vulnScanFailure(d, "read the defaults", err)
 	}
-	return vulnScanDefaultsBody(def, version), nil
+	body := vulnScanDefaultsBody(def, version)
+	body.Timezone = d.zoneName()
+	return body, nil
 }
 
 // changedVulnScanDefaults is the audit details of a change of the defaults: <field>_from and <field>_to for each field
@@ -334,6 +339,7 @@ type VulnScanEnvPolicyBody struct {
 	NotifyMin      *float64          `json:"notifyMin" nullable:"true" doc:"The environment's own notify threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default"`
 	BlockMin       *float64          `json:"blockMin" nullable:"true" doc:"The environment's own block threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default"`
 	Version        int64             `json:"version" minimum:"0" doc:"How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed"`
+	Timezone       string            `json:"timezone" doc:"The server's time zone, which the periodic scans and the schedule are read in"`
 	Effective      VulnScanEffective `json:"effective" doc:"The policy that applies: each override, or the instance default where it is null"`
 }
 
@@ -636,7 +642,9 @@ func readVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, envID string) (V
 	if err != nil {
 		return VulnScanEnvPolicyBody{}, err
 	}
-	return vulnScanEnvPolicyBody(envID, def, o, version), nil
+	body := vulnScanEnvPolicyBody(envID, def, o, version)
+	body.Timezone = d.zoneName()
+	return body, nil
 }
 
 // setVulnScanEnvPolicy saves the overrides of an environment. The stored overrides are read in the transaction that

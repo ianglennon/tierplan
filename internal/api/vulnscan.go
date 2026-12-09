@@ -13,6 +13,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/schedule"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
@@ -79,6 +80,9 @@ func (d VulnScanDeps) location() *time.Location {
 	}
 	return time.UTC
 }
+
+// zoneName is the name of the zone the periodic scans run in, as the policy bodies say it.
+func (d VulnScanDeps) zoneName() string { return schedule.ZoneName(d.location(), d.now()) }
 
 func (d VulnScanDeps) log() *slog.Logger {
 	if d.Log != nil {

@@ -1191,6 +1191,7 @@ func TestVulnSchedulePreviewNeedsEnvironmentsRead(t *testing.T) {
 		}
 	}
 }
+
 // With no Location the routes answer UTC, and a PUT that carries a timezone neither refuses it nor stores it.
 func TestVulnScanPolicyTimezone(t *testing.T) {
 	t.Parallel()
