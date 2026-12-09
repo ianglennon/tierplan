@@ -478,8 +478,17 @@ describe("Notices", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Open scanning settings" })).toBeNull();
 
+    // An administrator of environments has no settings.read, so the global page would say No permission:
+    // the link goes to the Environments settings they may open.
     cleanup();
     me = makeMe({ allEnvironments: "admin" });
+    client.clear();
+    mount();
+    const admin = await screen.findByRole("link", { name: "Open scanning settings" });
+    expect(admin.getAttribute("href")).toBe("/settings/environments");
+
+    cleanup();
+    me = makeMe({ instanceAdmin: true });
     client.clear();
     mount();
     const several = await screen.findByRole("link", { name: "Open scanning settings" });

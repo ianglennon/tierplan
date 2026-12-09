@@ -36,18 +36,23 @@ function useCanToggle(list: readonly VulnFindingsNotice[] | null) {
   return list.some((e) => hasPermission(me, "vulns.toggle", e.envId));
 }
 
-// ScanSettingsLink goes to the scanning settings of one environment, or to the global ones for several.
-function ScanSettingsLink({ environments }: { environments: readonly VulnFindingsNotice[] }) {
+// ScanSettingsLink goes to the scanning settings of one environment. For several (or none named) it goes
+// to the global Vulnerabilities settings, which need settings.read: someone who administers environments
+// without it goes to their Environments settings instead, which they may open.
+function ScanSettingsLink({ environments }: { environments?: readonly VulnFindingsNotice[] }) {
   const t = useT();
-  const only = environments.length === 1 ? environments[0] : undefined;
+  const { data: me } = useMe();
+  const only = environments?.length === 1 ? environments[0] : undefined;
   return (
     <Button asChild variant="outline" size="sm" className="w-fit max-md:h-11">
       {only ? (
         <Link to="/settings/environments/$envId" params={{ envId: only.envId }}>
           {t("vulns.page.openSettings")}
         </Link>
-      ) : (
+      ) : hasPermission(me, "settings.read") ? (
         <Link to="/settings/vulnerabilities">{t("vulns.page.openSettings")}</Link>
+      ) : (
+        <Link to="/settings/environments">{t("vulns.page.openSettings")}</Link>
       )}
     </Button>
   );
@@ -251,11 +256,7 @@ export function FindingsEmpty({ answer, search, onChange, onRetry, retrying }: F
           <EmptyDescription>{t("vulns.page.empty.nothingScanned.body")}</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          {canToggleAny ? (
-            <Button asChild variant="outline" size="sm" className="max-md:h-11">
-              <Link to="/settings/vulnerabilities">{t("vulns.page.openSettings")}</Link>
-            </Button>
-          ) : null}
+          {canToggleAny ? <ScanSettingsLink /> : null}
           <VulnsDocsLink />
         </EmptyContent>
       </Empty>
