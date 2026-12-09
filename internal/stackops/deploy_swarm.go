@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -35,7 +37,7 @@ const (
 // DeployItems returns the items of a swarm deploy job in the order they run, for the caller that
 // starts the job.
 func DeployItems() []string {
-	return []string{ItemCheck, ItemLookup, ItemNetworks, ItemObjects, ItemServices, ItemCleanup}
+	return []string{ItemCheck, ItemLookup, ItemScan, ItemNetworks, ItemObjects, ItemServices, ItemCleanup}
 }
 
 // The codes a swarm deploy ends a failed item with. Each has a sentence in codeMessages; the
@@ -290,7 +292,7 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 		// The network, secret, config or service the failure is about ends with its code and the
 		// engine's words; with none of those to name, the words go on the step. The lookup names a
 		// service it could not pin, which no step of the swarm has yet.
-		matched := item != ItemCheck && item != ItemLookup && prog.failed(item, name, state, code, message, detail)
+		matched := item != ItemCheck && item != ItemLookup && item != ItemScan && prog.failed(item, name, state, code, message, detail)
 		if !matched && detail != "" {
 			prog.detail(item, detail)
 			prog.line("Failed: " + detail)
@@ -518,6 +520,12 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 	}
 	r.Finish(ItemLookup, jobs.ItemDone, "", "", map[string]string{"images": strconv.Itoa(len(pinned.Pins))})
 
+	// 2b. Scan: ask the vulnerability gate about the images whose digest changes, before anything is written. It never
+	// refuses yet (D-26); a cancel at the gate takes the ordinary cancel path.
+	if _, cancelled := d.swarmScanStep(ctx, in, r, pinned, planned, byName); cancelled {
+		return fail(ItemScan, CodeCancelled, "")
+	}
+
 	// 3. Networks: create each one the stack uses that does not exist yet, and check that the
 	// external ones are there.
 	r.Update(ItemNetworks, func(it *jobs.Item) { it.State = jobs.ItemRunning })
@@ -665,6 +673,57 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 		"removedObjects":  strconv.Itoa(len(res.RemovedObjects)), "leftInPlace": strconv.Itoa(len(res.LeftInPlace)),
 	}}
 	return res
+}
+
+// swarmGateImages are the images of a swarm deploy the gate is asked about: the pins whose action is not PinKeep, in
+// service-name order, each with the reference the service is then written with.
+func swarmGateImages(pins map[string]Pin, planned convert.Plan, running map[string]dockerx.ServiceDetail) []GateImage {
+	constraints := make(map[string][]string, len(planned.Services))
+	for _, sp := range planned.Services {
+		if pl := sp.Spec.TaskTemplate.Placement; pl != nil && len(pl.Constraints) > 0 {
+			constraints[sp.Name] = slices.Clone(pl.Constraints)
+		}
+	}
+	names := make([]string, 0, len(pins))
+	for name := range pins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []GateImage
+	for _, name := range names {
+		p := pins[name]
+		if p.Action == stacks.PinKeep || p.Ref == "" {
+			continue
+		}
+		img := GateImage{Service: name, Ref: p.Ref, Local: p.Action == stacks.PinLocal, Constraints: constraints[name]}
+		for _, pl := range p.Platforms {
+			img.Platforms = append(img.Platforms, platformText(pl))
+		}
+		out = append(out, img)
+	}
+	return out
+}
+
+// swarmScanStep is the scan step of a swarm deploy: it runs after the lookup has pinned every image and before the
+// first network, secret, config or service is written. It asks the gate about the images the deploy will switch to and
+// ends the step with the gate's answer. It returns what the gate pulled, for the cleanup when the deploy then does not
+// switch, and whether the deploy was cancelled at the gate. The gate never refuses yet (D-26): whatever its verdict, the
+// deploy goes on.
+func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Reporter, pinned PinOutcome, planned convert.Plan, running map[string]dockerx.ServiceDetail) (pulled []PulledImage, cancelled bool) {
+	r.Update(ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+	if d.Scan == nil {
+		FinishScanSkip(r, SkipGateOff)
+		return nil, false
+	}
+	v := d.Scan.Judge(ctx, GateRequest{
+		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: swarmGateImages(pinned.Pins, planned, running),
+		Caller: in.Caller,
+	}, r)
+	if v.Outcome == GateCancelled || ctx.Err() != nil {
+		return v.Pulled, true
+	}
+	FinishScanOutcome(r, v)
+	return v.Pulled, false
 }
 
 // policyWords says what the policy refused, for the check step that failed: each setting and where it
