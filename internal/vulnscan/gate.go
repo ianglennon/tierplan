@@ -1027,6 +1027,9 @@ func (run *gateRun) auditActor() audit.Actor {
 		}
 		return audit.Actor{Type: typ, ID: p.ID, Name: p.Name}
 	}
+	if a := run.req.Caller.AuditActor; a.ID != "" {
+		return a
+	}
 	if run.req.Caller.Actor != "" {
 		return audit.Actor{Type: audit.ActorUser, ID: run.req.Caller.Actor, Name: run.req.Caller.Actor}
 	}

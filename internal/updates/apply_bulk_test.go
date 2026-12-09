@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -419,5 +420,24 @@ func TestBulkBlockedItemNamesItsUpdate(t *testing.T) {
 	}
 	if item.Result["kind"] != "service" || item.Result["name"] != "api" {
 		t.Errorf("result = %v, want kind service and name api: the one update the override starts", item.Result)
+	}
+}
+
+// The gate is told who started a bulk update by the identity the audit log records, not by their display name: an item's
+// refusal is audited with the person's ID.
+func TestBulkGateRequestCarriesTheActorID(t *testing.T) {
+	t.Parallel()
+	r := newApplyRig(t, nil, swarmService("web", 'a'))
+	r.offer("web", dg('b'))
+	gate := refuseOnly(r, stackops.CodeVulnBlocked, "web")
+
+	r.runBulk(t, r.bulkRequest(dg('b'), "web"))
+
+	reqs := gate.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("Judge was asked %d times, want once", len(reqs))
+	}
+	if got := reqs[0].Caller.AuditActor; got.ID != "user-1" || got.Name != "olive" || got.Type != audit.ActorUser {
+		t.Errorf("caller audit actor = %+v, want user-1 (olive), not the display name as the ID", got)
 	}
 }

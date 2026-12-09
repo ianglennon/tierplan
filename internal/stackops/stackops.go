@@ -21,6 +21,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/rbac"
@@ -158,8 +159,11 @@ func (d Deps) log() *slog.Logger {
 	return d.Log
 }
 
-// Caller is who asks. Actor is the display name recorded as the person who saved or deployed.
+// Caller is who asks. Actor is the display name recorded as the person who saved or deployed. AuditActor, when its ID is
+// set, is the identity the audit log records for a caller that has no Principal (a bulk update item carries the person
+// who started it only as an audit.Actor); a display name is not an ID and is never recorded as one.
 type Caller struct {
-	Principal *rbac.Principal
-	Actor     string
+	Principal  *rbac.Principal
+	Actor      string
+	AuditActor audit.Actor
 }
