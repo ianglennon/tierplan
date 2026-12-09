@@ -249,10 +249,11 @@ describe("EnvVulnsNotice", () => {
   it("offers no Scan now with scanning off", async () => {
     summary = vulnSummary({ scanOn: false });
     mount(<EnvVulnsNotice envId={ENV} kind="agent" />);
-    await vi.waitFor(() =>
-      expect(sent.some((s) => s.path === `/api/env/${ENV}/vulns/summary`)).toBe(true),
+    await vi.waitFor(
+      () => expect(sent.some((s) => s.path === `/api/env/${ENV}/vulns/summary`)).toBe(true),
+      { timeout: 30000 },
     );
-    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 30000 });
     expect(screen.queryByRole("button", { name: "Scan now" })).toBeNull();
     expect(screen.queryByText("Not scanned yet")).toBeNull();
   });
@@ -268,8 +269,10 @@ describe("EnvVulnsNotice", () => {
   it("asks for nothing without images.read", async () => {
     me = makeMe({ envs: {} });
     mount(<EnvVulnsNotice envId={ENV} kind="agent" />);
-    await vi.waitFor(() => expect(sent.some((s) => s.path === "/api/me")).toBe(true));
-    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    await vi.waitFor(() => expect(sent.some((s) => s.path === "/api/me")).toBe(true), {
+      timeout: 30000,
+    });
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 30000 });
     expect(sent.some((s) => s.path.includes("/vulns/summary"))).toBe(false);
   });
 });

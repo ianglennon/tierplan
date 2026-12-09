@@ -593,5 +593,5 @@ describe("Truncation footer", () => {
       .getAllByRole("button", { expanded: false })
       .filter((b) => !b.hasAttribute("aria-haspopup"));
     expect(rowButtons.length).toBeLessThanOrEqual(502);
-  }, 30_000);
+  });
 });
