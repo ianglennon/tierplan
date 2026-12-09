@@ -11,6 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { VulnDBCard } from "@/features/vulns/vuln-db-card";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { settled } from "@/test-settle";
 
 // The Vulnerability database card (plan 34-12, D-11 card 2, S5): the mirror's build time, last refresh
 // and last error, "Refresh now", and the DB state of each environment in words from the server's level.
@@ -211,11 +212,12 @@ describe("Refresh now", () => {
     renderCard();
     const button = await screen.findByRole("button", { name: "Refresh now" });
     expect(button.getAttribute("aria-disabled")).toBe("true");
-    await waitFor(() => expect(requested("/api/me")).toHaveLength(1));
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => expect(client.getQueryState(["me"])?.status).toBe("success"));
+    await settled(client);
     expect(button.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(button);
-    await new Promise((r) => setTimeout(r, 20));
+    // A press that started a refresh would have a mutation pending at once, which settled waits out.
+    await settled(client);
     expect(requested("/api/settings/vulns/db/refresh")).toHaveLength(0);
   });
 });

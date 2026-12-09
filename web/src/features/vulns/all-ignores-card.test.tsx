@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
@@ -11,6 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AllIgnoresCard } from "@/features/vulns/all-ignores-card";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { settled } from "@/test-settle";
 
 // The Ignores for all environments card (plan 34-12, D-11 card 3, D-13): the install-wide ignores with
 // "Add ignore", and nothing at all for someone without vulns.ignore_all.
@@ -170,11 +171,10 @@ describe("without vulns.ignore_all", () => {
   it("draws nothing, not even an empty card, and never asks for the list", async () => {
     me = makeMe({ envs: { e1: "admin" } });
     renderCard();
-    // Wait for who is signed in, then for anything else a card might have asked for.
-    await waitFor(() => expect(sent.some((s) => s.path === "/api/me")).toBe(true));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
+    // Wait for who is signed in, then for every query the card might have started to finish: the card
+    // asks for the list in the render that follows, so the settled client is the proof it did not.
+    await waitFor(() => expect(client.getQueryState(["me"])?.status).toBe("success"));
+    await settled(client);
     expect(screen.queryByRole("heading", { name: "Ignores for all environments" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add ignore" })).toBeNull();
     expect(screen.queryByText(/No ignores yet/)).toBeNull();
