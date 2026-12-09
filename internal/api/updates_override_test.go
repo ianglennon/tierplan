@@ -138,3 +138,105 @@ func TestUpdateOverridePrecheck(t *testing.T) {
 		})
 	}
 }
+
+// The container update takes an override as a service's does (D-14, D-15).
+func TestContainerUpdateOverrideReachesGate(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	gate.PolicyAnswer.Blocking, gate.PolicyAnswer.OverrideAllowed = true, true
+	heads := newScriptedHeads(map[string]headAnswer{"team/app": {digest: updDigest('b')}})
+	f, e := containerEnvWith(t, heads, containerEngine(plainContainer()), func(a *updates.Applier) { a.Scan = gate })
+	if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+		t.Fatalf("check now: %d %s", rec.code, rec.body)
+	}
+	c := f.overrideCaller(t, e, "overrider-1")
+
+	body := `{"kind":"container","name":"app","expect":{"app":"` + updDigest('b') + `"},"vulnOverride":` + overrideJSON("CVE not reachable here", overrideKey) + `}`
+	rec := c.do(http.MethodPost, "updates/run", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update with an override: %d %s", rec.Code, rec.Body)
+	}
+	if job := f.awaitUpdate(t, answerOf[updateRunAnswer](t, rec).JobID); job.State != jobs.JobDone {
+		t.Fatalf("job = %+v, want it done", job)
+	}
+	reqs := gate.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("the gate was asked %d times, want once", len(reqs))
+	}
+	if o := reqs[0].Override; o == nil || o.Reason != "CVE not reachable here" || len(o.Keys) != 1 || o.Keys[0] != overrideKey {
+		t.Errorf("the gate's override = %+v, want the reason and the one key", o)
+	}
+	if p := reqs[0].Caller.Principal; p == nil || p.Name != "overrider-1" {
+		t.Errorf("the gate's caller = %+v, want the person who sent the override", reqs[0].Caller)
+	}
+}
+
+// A stack update (kind stack) reaches the gate with the override on the stack's deploy input, and so does the update of one service of a
+// stack; it is the last request, since the shop's first deploy asked the gate too.
+func TestStackUpdateOverrideReachesGate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, kind, workload string }{
+		{"the stack", "stack", "shop"},
+		{"one service of it", "service", "shop_web"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gate := stackopstest.NewFakeScanGate()
+			gate.PolicyAnswer.Blocking, gate.PolicyAnswer.OverrideAllowed = true, true
+			s := newShopWith(t, func(f *envFix) { f.scanGate = gate }, "web", "api")
+			s.move(t, "web", 'b')
+			c := s.f.overrideCaller(t, s.e, "overrider-1")
+			before := gate.Judged()
+
+			body := `{"kind":"` + tc.kind + `","name":"` + tc.workload + `","vulnOverride":` + overrideJSON("CVE not reachable here", overrideKey) + `}`
+			rec := c.do(http.MethodPost, "updates/run", body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("update with an override: %d %s", rec.Code, rec.Body)
+			}
+			if job := s.f.awaitDeploy(t, answerOf[stackRunAnswer](t, rec).JobID); job.State != "done" {
+				t.Fatalf("job = %+v, want it done", job)
+			}
+			reqs := gate.Requests()
+			if len(reqs) != before+1 {
+				t.Fatalf("the gate was asked %d times since the shop's deploy, want once", len(reqs)-before)
+			}
+			got := reqs[len(reqs)-1]
+			if o := got.Override; o == nil || o.Reason != "CVE not reachable here" || len(o.Keys) != 1 || o.Keys[0] != overrideKey {
+				t.Errorf("the gate's override = %+v, want the reason and the one key", o)
+			}
+			if got.Caller.Principal == nil || got.Caller.Principal.Name != "overrider-1" {
+				t.Errorf("the gate's caller = %+v, want the person who sent the override", got.Caller)
+			}
+			if got.Automatic {
+				t.Error("an update a person started reached the gate as automatic")
+			}
+		})
+	}
+}
+
+// D-24: a bulk update never carries an override. The schema of its body refuses the field, on the request and on an item, and nothing
+// starts; a later field cannot slip in without this test failing.
+func TestBulkRejectsOverride(t *testing.T) {
+	t.Parallel()
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+	f, e := bulkSwarm(t, heads, nil, plainService("web", 'a'))
+	override := overrideJSON("accepted", overrideKey)
+	item := `{"envId":"` + e.ID + `","kind":"service","name":"web","expect":{"web":"` + updDigest('b') + `"}`
+	for name, body := range map[string]string{
+		"on the request": `{"vulnOverride":` + override + `,"items":[` + item + `}]}`,
+		"on an item":     `{"items":[` + item + `,"vulnOverride":` + override + `}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := f.req(t, http.MethodPost, "/api/fleet/updates/run", body)
+			if rec.code != http.StatusUnprocessableEntity {
+				t.Fatalf("bulk update with an override: %d %s, want 422", rec.code, rec.body)
+			}
+			if n := len(f.fake.ServiceUpdates()); n != 0 {
+				t.Errorf("%d service writes, want none", n)
+			}
+			if started := f.jobHub.List(func(j jobs.Job) bool { return j.Kind == updates.JobKind }); len(started) != 0 {
+				t.Errorf("jobs = %+v, want none", started)
+			}
+		})
+	}
+}
