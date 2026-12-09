@@ -17,6 +17,7 @@ import {
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
+import { vulnImage, vulnVerdict } from "@/test-vulns";
 
 // The images list: merged and per-node views, the Dangling chip, the search, the Used by and
 // Nodes cells, the captions and the four empty states (plan 05-15, D-16, D-17, RES-09).
@@ -41,6 +42,14 @@ let listAnswer: () => Response | Promise<Response>;
 let readOnlyNodes: boolean;
 let posts: { bulkId?: string; targets: { nodeId: string; imageId: string }[] }[];
 let removeAnswer: (call: number) => Response;
+// The environment's kind the list answers, a gate that holds the environments read, the images the
+// vulnerability list holds, how that is answered and how often it was asked.
+let envKind: "agent" | "local";
+let environmentsFail: boolean;
+let environmentsGate: Promise<void> | undefined;
+let vulnImages: ReturnType<typeof vulnImage>[];
+let vulnImagesAnswer: (() => Response) | undefined;
+let vulnImagesRequests: number;
 
 const holder = (nodeId: string, containers = 0): Holder => ({
   nodeId,
@@ -85,6 +94,12 @@ beforeEach(() => {
   swarmEnv = false;
   readOnlyNodes = false;
   posts = [];
+  envKind = "agent";
+  environmentsFail = false;
+  environmentsGate = undefined;
+  vulnImages = [];
+  vulnImagesAnswer = undefined;
+  vulnImagesRequests = 0;
   removeAnswer = () => Response.json({ results: [] });
   urls = [];
   search = {};
@@ -118,9 +133,25 @@ beforeEach(() => {
           nodes: [{ nodeId: "node-1-id", name: "node-1", readOnly: readOnlyNodes }],
         });
       }
+      if (url.pathname === `/api/env/${ENV}/vulns/images`) {
+        vulnImagesRequests++;
+        return vulnImagesAnswer ? vulnImagesAnswer() : Response.json({ images: vulnImages });
+      }
       if (url.pathname === "/api/environments") {
+        if (environmentsGate) await environmentsGate;
+        if (environmentsFail) return Response.json({}, { status: 500 });
+        const listed = swarmEnv || envKind === "local";
         return Response.json({
-          items: swarmEnv ? [{ id: ENV, name: "Swarm", envType: "swarm" }] : [],
+          items: listed
+            ? [
+                {
+                  id: ENV,
+                  name: envKind === "local" ? "This host" : "Swarm",
+                  kind: envKind,
+                  ...(swarmEnv ? { envType: "swarm" } : {}),
+                },
+              ]
+            : [],
         });
       }
       return Response.json({}, { status: 404 });
@@ -187,7 +218,16 @@ describe("ImageList columns", () => {
     mount();
     await screen.findByText("nginx:1.27");
     const heads = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(heads).toEqual(["", "Image", "Image ID", "Used by", "Size", "Created", "Actions"]);
+    expect(heads).toEqual([
+      "",
+      "Image",
+      "Image ID",
+      "Used by",
+      "Vulnerabilities",
+      "Size",
+      "Created",
+      "Actions",
+    ]);
   });
 
   it("shows the first tag with +n and the rest in a tooltip, and Untagged with a Dangling badge", async () => {
@@ -241,6 +281,117 @@ describe("ImageList columns", () => {
   });
 });
 
+describe("ImageList vulnerability column", () => {
+  // The three images of the default list: a (sha256:aaa...), b and c.
+  const vuln = (c: string, over: Parameters<typeof vulnImage>[0] = {}) =>
+    vulnImage({ imageIds: [ID(c)], names: [`app-${c}:1`], ...over });
+
+  it("draws Skeleton cells at once, then each image's own badge from one request", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vulnImages = [
+      vuln("a", {
+        badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+        verdict: vulnVerdict({ notifyHigh: 3, notifyMedium: 4 }),
+      }),
+      vuln("c"),
+    ];
+    vulnImagesAnswer = () => Response.json({ images: vulnImages });
+    const fetchBefore = globalThis.fetch;
+    vi.stubGlobal("fetch", async (req: Request) => {
+      if (new URL(req.url).pathname === `/api/env/${ENV}/vulns/images`) await gate;
+      return fetchBefore(req);
+    });
+    mount();
+    await screen.findByText("nginx:1.27");
+    await waitFor(() => expect(screen.getAllByTestId("vuln-badge-loading")).toHaveLength(3));
+    expect(screen.queryByText("None found")).toBeNull();
+    release();
+    await waitFor(() => expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0));
+    const a = within(await row("nginx:1.27"));
+    const badge = a.getByTestId("vuln-badge");
+    expect(badge.textContent).toContain("3 High · 4 Medium");
+    expect(badge.getAttribute("href")).toContain("/vulnerabilities?env=e1");
+    expect(within(await row("app-c:1")).getByText("None found")).toBeTruthy();
+    expect(vulnImagesRequests).toBe(1);
+  });
+
+  it("reads Not scanned, never clean, for an image the answer does not hold", async () => {
+    vulnImages = [vuln("a")];
+    mount();
+    expect(await within(await row("app-c:1")).findByText("Not scanned")).toBeTruthy();
+    expect(within(await row("Untagged")).getByText("Not scanned")).toBeTruthy();
+    expect(within(await row("nginx:1.27")).getByText("None found")).toBeTruthy();
+  });
+
+  it("reads Unavailable, never None found, when the images request fails", async () => {
+    vulnImagesAnswer = () => Response.json({}, { status: 500 });
+    mount();
+    await screen.findByText("nginx:1.27");
+    await waitFor(() => expect(screen.getAllByText("Unavailable")).toHaveLength(3));
+    expect(screen.queryByText("None found")).toBeNull();
+  });
+});
+
+describe("ImageList agent-needed strip", () => {
+  const STRIP = "Scanning needs an agent on this host.";
+
+  it("shows the strip above the table of a local environment, with every badge Agent needed", async () => {
+    envKind = "local";
+    me = makeMe({ instanceAdmin: true });
+    vulnImages = ["a", "b", "c"].map((c) =>
+      vulnImage({
+        imageIds: [ID(c)],
+        hasResult: false,
+        badge: {
+          dbAgeDays: 0,
+          dbLevel: "none",
+          reason: "local_socket_only",
+          state: "agent_needed" as never,
+        },
+        state: "unscannable",
+        reason: "local_socket_only",
+      }),
+    );
+    mount();
+    expect(await screen.findByText(STRIP)).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByText("Agent needed")).toHaveLength(3));
+    expect(screen.queryByText("None found")).toBeNull();
+    const table = screen.getByRole("table");
+    expect(
+      screen.getByText(STRIP).compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Add an agent" }).getAttribute("href")).toContain(
+      "/environments",
+    );
+  });
+
+  it("shows no strip for an agent environment", async () => {
+    mount();
+    await screen.findByText("nginx:1.27");
+    expect(screen.queryByText(STRIP)).toBeNull();
+  });
+
+  it("draws no strip while the environment is loading", async () => {
+    envKind = "local";
+    environmentsGate = new Promise<void>(() => {});
+    mount();
+    await screen.findByText("nginx:1.27");
+    expect(screen.queryByText(STRIP)).toBeNull();
+  });
+
+  it("draws no strip when the environment read fails", async () => {
+    envKind = "local";
+    environmentsFail = true;
+    mount();
+    await screen.findByText("nginx:1.27");
+    await waitFor(() => expect(vulnImagesRequests).toBeGreaterThan(0));
+    expect(screen.queryByText(STRIP)).toBeNull();
+  });
+});
+
 describe("ImageList on a swarm", () => {
   beforeEach(() => {
     swarmEnv = true;
@@ -258,6 +409,7 @@ describe("ImageList on a swarm", () => {
       "Image ID",
       "Nodes",
       "Used by",
+      "Vulnerabilities",
       "Size",
       "Created",
       "Actions",
@@ -320,6 +472,7 @@ describe("ImageList on a swarm", () => {
       "Image ID",
       "Node",
       "Used by",
+      "Vulnerabilities",
       "Size",
       "Created",
       "Actions",

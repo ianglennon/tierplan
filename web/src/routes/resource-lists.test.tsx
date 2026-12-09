@@ -440,16 +440,29 @@ describe("containers list", () => {
 
 describe("images list", () => {
   it("shows Image, a short mono ID, Used by, Size and Created, with a muted Untagged and a Dangling badge for an untagged image", async () => {
+    // The vulnerability list holds none of them, so each reads Not scanned and never clean.
+    answers["/api/env/e1/vulns/images"] = () => Response.json({ images: [] });
     renderAt("/env/e1/images");
     await screen.findByText("nginx:1.27");
+    await waitFor(() => expect(screen.getAllByText("Not scanned")).toHaveLength(2));
     const headers = (await screen.findAllByRole("columnheader")).map((h) => h.textContent);
-    expect(headers).toEqual(["", "Image", "Image ID", "Used by", "Size", "Created", "Actions"]);
+    expect(headers).toEqual([
+      "",
+      "Image",
+      "Image ID",
+      "Used by",
+      "Vulnerabilities",
+      "Size",
+      "Created",
+      "Actions",
+    ]);
     const rows = screen.getAllByRole("row").slice(1);
     expect(cellsOf(rows[0] as HTMLElement)).toEqual([
       "Only dangling images can be deleted in bulk. Open an image to remove it.",
       "nginx:1.27+1",
       "0123456789ab",
       "2 containers",
+      "Not scannedNo scan has finished for this image yet.",
       "700 MiB",
       "1 min ago",
       "",
@@ -458,7 +471,7 @@ describe("images list", () => {
     expect(untagged[1]).toBe("UntaggedDangling");
     expect(untagged[2]).toBe("fedcba987654");
     expect(untagged[3]).toBe("Not in use");
-    expect(untagged[4]).toBe("1.5 KiB");
+    expect(untagged[5]).toBe("1.5 KiB");
     const none = screen.getByText("Untagged");
     expect(none.className).toContain("text-muted-foreground");
     expect(screen.getByText("0123456789ab").className).toContain("font-mono");
@@ -892,6 +905,7 @@ describe("swarm lists", () => {
       "Image ID",
       "Nodes",
       "Used by",
+      "Vulnerabilities",
       "Size",
       "Created",
       "Actions",
@@ -905,6 +919,7 @@ describe("swarm lists", () => {
       "Image ID",
       "Node",
       "Used by",
+      "Vulnerabilities",
       "Size",
       "Created",
       "Actions",

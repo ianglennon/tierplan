@@ -6,6 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { Ellipsis, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { environmentsQuery } from "@/api/environments";
 import { useAllReadOnly } from "@/api/pulls";
 import { type ImageRow, imagesQuery } from "@/api/resources";
 import { NoPermission } from "@/components/full-page-state";
@@ -68,6 +69,8 @@ import {
   useNodeColumn,
 } from "@/features/resources/swarm-lists";
 import { useEnvName } from "@/features/resources/use-env-name";
+import { AgentNeededStrip } from "@/features/vulns/agent-needed";
+import { VulnImageCell } from "@/features/vulns/vuln-cells";
 import { usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -380,6 +383,11 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   });
   const data = query.data;
   const envName = useEnvName(envId);
+  // Whether the server's own socket is the whole environment: the scanner has no agent beside it, so the
+  // badges read Agent needed and the strip says why. Nothing is drawn until the environment is known, and
+  // a failed read of it draws nothing, so the strip never flashes or guesses (T-34-37).
+  const { data: environments } = useQuery(environmentsQuery);
+  const localHost = environments?.items?.find((e) => e.id === envId)?.kind === "local";
   const missing = t("dashboard.time.missing");
   const filtered = Boolean(search.q) || dangling || node !== undefined;
   const clearFilters = () => onSearchChange({ q: undefined, dangling: undefined, node: undefined });
@@ -571,6 +579,12 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
         ) : (
           <span className="text-muted-foreground">{t("images.notInUse")}</span>
         ),
+    },
+    {
+      id: "vulns",
+      header: t("vulns.column"),
+      className: "w-44 min-w-44",
+      cell: (i) => <VulnImageCell envId={envId} imageId={i.id} form="long" />,
     },
     {
       id: "size",
@@ -868,6 +882,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
         banner={
           <>
             {swarm ? <NodesBanner notReporting={data?.notReporting} /> : null}
+            {localHost ? <AgentNeededStrip envId={envId} /> : null}
             <ReadOnlyAlert envId={envId} />
           </>
         }
