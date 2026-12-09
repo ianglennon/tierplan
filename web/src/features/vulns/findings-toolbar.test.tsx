@@ -426,7 +426,11 @@ describe("on a phone", () => {
     expect(last().searchParams.has("fixable")).toBe(false);
     expect(last().searchParams.has("showIgnored")).toBe(false);
     expect(last().searchParams.get("group")).toBe("cve");
-    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+    // The sheet is still open, so the button behind it is hidden from the tree: it counts nothing now.
+    expect(screen.getByRole("button", { name: "Filters", hidden: true })).toBeTruthy();
+    expect(
+      within(sheet).getByRole("button", { name: "Clear filters" }).hasAttribute("disabled"),
+    ).toBe(true);
   });
 
   it("scrolls nothing sideways, in the toolbar or in the open sheet", async () => {

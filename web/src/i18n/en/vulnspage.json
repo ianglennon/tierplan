@@ -136,7 +136,10 @@
         "retry": "Retry",
         "empty": "No findings match these filters."
       },
-      "searchClear": "Clear search"
+      "searchClear": "Clear search",
+      "filtersActive_one": "Filters, {{count, number}} active",
+      "filtersActive_other": "Filters, {{count, number}} active",
+      "filtersHelp": "Choose what the list shows. Changes apply as you make them."
     }
   }
 }

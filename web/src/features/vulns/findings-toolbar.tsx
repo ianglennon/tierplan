@@ -22,6 +22,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { SearchBox } from "@/features/containers/container-list";
 import { envList, envParam } from "@/features/stacks/list-search";
+import { FindingsFilterSheet } from "@/features/vulns/filter-sheet";
 import {
   anyFilterOn,
   CLEAR_FILTERS,
@@ -33,6 +34,7 @@ import {
   MAX_FINDINGS_QUERY,
 } from "@/features/vulns/findings-search";
 import { hasPermission, useMe } from "@/hooks/use-me";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -312,18 +314,41 @@ export function ShowIgnoredSwitch({ checked, onChange, className }: ShowIgnoredP
 // Row 1 holds the grouping, the search and the filters; row 2 the severity chips and Clear filters.
 export function FindingsToolbar({ search, answer, onChange }: FindingsToolbarProps) {
   const t = useT();
+  const mobile = useIsMobile();
+  const searchBox = (
+    <SearchBox
+      value={search.q}
+      onCommit={(q) => onChange({ q }, { replace: true })}
+      label={t("vulns.page.searchLabel")}
+      placeholder={t("vulns.page.search")}
+      clearLabel={t("vulns.page.searchClear")}
+      maxLength={MAX_FINDINGS_QUERY}
+    />
+  );
+
+  // Under 768px: Group by on a row of its own, then the search beside the Filters button. Every other
+  // filter is in the sheet. Nothing here scrolls sideways.
+  if (mobile) {
+    return (
+      <div className="flex min-w-0 flex-col gap-2">
+        <GroupBy
+          value={search.group}
+          onChange={(group) => onChange({ group })}
+          className="w-full"
+        />
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="min-w-0 flex-1">{searchBox}</div>
+          <FindingsFilterSheet search={search} answer={answer} onChange={onChange} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <GroupBy value={search.group} onChange={(group) => onChange({ group })} />
-        <SearchBox
-          value={search.q}
-          onCommit={(q) => onChange({ q }, { replace: true })}
-          label={t("vulns.page.searchLabel")}
-          placeholder={t("vulns.page.search")}
-          clearLabel={t("vulns.page.searchClear")}
-          maxLength={MAX_FINDINGS_QUERY}
-        />
+        {searchBox}
         <EnvironmentPicker value={search.env} onChange={(env) => onChange({ env })} />
         <FixSelect value={search.fixable} onChange={(fixable) => onChange({ fixable })} />
         <ShowIgnoredSwitch
