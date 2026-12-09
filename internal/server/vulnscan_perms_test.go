@@ -11,7 +11,6 @@ import (
 	"go/token"
 	"log/slog"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,14 +108,16 @@ var vulnPermsRoutes = map[string]vulnPermsRoute{
 }
 
 // vulnPermsSystemActions are written by the system, not by a route.
-var vulnPermsSystemActions = []string{"vuln.ignore_expired", "vuln.report_refused", "vuln.result_source_revoked"}
+var vulnPermsSystemActions = []string{
+	"vuln.ignore_expired", "vuln.report_refused", "vuln.result_source_revoked",
+	// Written by the scan-before-switch gate (phase 35, GATE-04), one row per refused or overridden image.
+	"vuln.block_recorded", "vuln.override_used",
+}
 
-// vulnPermsReservedPerms and vulnPermsReservedActions are registered here and
-// used by Phase 35's gate (D-21, GATE-04).
-var (
-	vulnPermsReservedPerms   = []rbac.Perm{rbac.PermVulnsOverride}
-	vulnPermsReservedActions = []string{"vuln.override_used", "vuln.block_recorded"}
-)
+// vulnPermsReservedPerms is registered here and used by Phase 35's gate (D-21, GATE-04): the gate judges it again for
+// the caller at the lock, and no route uses it until the deploy and update bodies take an override. Its two audit
+// actions are written by the gate and are in vulnPermsSystemActions.
+var vulnPermsReservedPerms = []rbac.Perm{rbac.PermVulnsOverride}
 
 func vulnPermsServer(t *testing.T) *server.Server {
 	t.Helper()
@@ -305,7 +306,7 @@ func TestVulnPermissionAuditEnumeration(t *testing.T) {
 				actions[a] = true
 			}
 		}
-		for _, a := range slices.Concat(vulnPermsSystemActions, vulnPermsReservedActions) {
+		for _, a := range vulnPermsSystemActions {
 			actions[a] = true
 		}
 		declared := map[string]bool{}
