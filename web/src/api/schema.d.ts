@@ -8562,6 +8562,11 @@ export interface components {
             errorCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
             /** @description The host the agent runs on, as it reported it */
             hostname: string;
+            /**
+             * @description How old the agent's DB is, judged server-side with the thresholds of the bell items: none when it holds no DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error
+             * @enum {string}
+             */
+            level: "none" | "current" | "stale" | "escalated";
             /** @description The swarm node the agent runs on; empty on a standalone host */
             nodeId: string;
             /**
@@ -8598,6 +8603,11 @@ export interface components {
              * @description The oldest build among the agents that hold a DB. Absent when none does
              */
             builtAt?: string;
+            /**
+             * @description How old the oldest DB among the agents is, judged server-side with the thresholds of the bell items: none when no agent holds a DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error
+             * @enum {string}
+             */
+            level: "none" | "current" | "stale" | "escalated";
             /**
              * Format: date-time
              * @description When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled
@@ -19899,6 +19909,26 @@ export interface components {
              * @description Findings that count and score at or above notifyMin
              */
             notify: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score 9.0 or more
+             */
+            notifyCritical: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score from 7.0 to below 9.0
+             */
+            notifyHigh: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score from 0.1 to below 4.0. The four notify counts add up to notify
+             */
+            notifyLow: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score from 4.0 to below 7.0
+             */
+            notifyMedium: number;
             /**
              * Format: double
              * @description The score at and above which a finding counts for the bell and the badges

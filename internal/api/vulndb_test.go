@@ -516,6 +516,7 @@ type vulnDBEnvResp struct {
 		Schema     int        `json:"schema"`
 		BuiltAt    *time.Time `json:"builtAt"`
 		AgeSeconds *int64     `json:"ageSeconds"`
+		Level      string     `json:"level"`
 		State      string     `json:"state"`
 		Bytes      int64      `json:"bytes"`
 		Total      int64      `json:"total"`
@@ -524,6 +525,7 @@ type vulnDBEnvResp struct {
 	} `json:"agents"`
 	BuiltAt       *time.Time `json:"builtAt"`
 	AgeSeconds    *int64     `json:"ageSeconds"`
+	Level         string     `json:"level"`
 	MirrorBuiltAt *time.Time `json:"mirrorBuiltAt"`
 }
 
@@ -754,5 +756,50 @@ func TestVulnDBRateCeilingIsDocumentedPerTransfer(t *testing.T) {
 	}
 	if !strings.Contains(string(doc), "The most the server sends to one agent.") {
 		t.Error("docs/agent.md does not say the ceiling is the most sent to one agent")
+	}
+}
+
+func TestEnvVulnDBLevel(t *testing.T) {
+	t.Parallel()
+	v := newVulnDBEnvFix(t)
+	now := v.clk.now()
+	cookie, _ := v.signIn(t, "admin", false)
+	level := func(name string, views []tunnel.AgentDB) vulnDBEnvResp {
+		t.Helper()
+		v.views["env-a"] = views
+		rec, got := v.getEnv(t, cookie, "env-a")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: get = %d %s", name, rec.Code, rec.Body)
+		}
+		return got
+	}
+
+	got := level("10 and 80 hours", []tunnel.AgentDB{
+		{AgentID: "a", NodeID: "n1", DB: "present", Schema: 2, BuiltAt: now.Add(-10 * time.Hour)},
+		{AgentID: "b", NodeID: "n2", DB: "present", Schema: 2, BuiltAt: now.Add(-80 * time.Hour)},
+		{AgentID: "c", NodeID: "n3", DB: "absent"},
+	})
+	if got.Level != "stale" || len(got.Agents) != 3 || got.Agents[0].Level != "current" || got.Agents[1].Level != "stale" || got.Agents[2].Level != "none" {
+		t.Errorf("level = %q agents %+v, want stale from the oldest, with current, stale and none on the agents", got.Level, got.Agents)
+	}
+
+	got = level("170 hours", []tunnel.AgentDB{
+		{AgentID: "a", NodeID: "n1", DB: "present", Schema: 2, BuiltAt: now.Add(-170 * time.Hour)},
+	})
+	if got.Level != "escalated" || got.Agents[0].Level != "escalated" {
+		t.Errorf("level = %q agents %+v, want escalated", got.Level, got.Agents)
+	}
+
+	got = level("no DB", []tunnel.AgentDB{
+		{AgentID: "a", NodeID: "n1", DB: "absent"},
+		{AgentID: "b", NodeID: "n2", DB: "unknown"},
+	})
+	if got.Level != "none" || got.Agents[0].Level != "none" || got.Agents[1].Level != "none" {
+		t.Errorf("level = %q agents %+v, want none", got.Level, got.Agents)
+	}
+
+	got = level("no agents", nil)
+	if got.Level != "none" {
+		t.Errorf("level = %q, want none with no agents", got.Level)
 	}
 }

@@ -4315,6 +4315,16 @@
             "description": "The host the agent runs on, as it reported it",
             "type": "string"
           },
+          "level": {
+            "description": "How old the agent's DB is, judged server-side with the thresholds of the bell items: none when it holds no DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error",
+            "enum": [
+              "none",
+              "current",
+              "stale",
+              "escalated"
+            ],
+            "type": "string"
+          },
           "nodeId": {
             "description": "The swarm node the agent runs on; empty on a standalone host",
             "type": "string"
@@ -4355,6 +4365,7 @@
           "hostname",
           "db",
           "schema",
+          "level",
           "state",
           "bytes",
           "total",
@@ -4386,6 +4397,16 @@
             "format": "date-time",
             "type": "string"
           },
+          "level": {
+            "description": "How old the oldest DB among the agents is, judged server-side with the thresholds of the bell items: none when no agent holds a DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error",
+            "enum": [
+              "none",
+              "current",
+              "stale",
+              "escalated"
+            ],
+            "type": "string"
+          },
           "mirrorBuiltAt": {
             "description": "When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled",
             "format": "date-time",
@@ -4393,7 +4414,8 @@
           }
         },
         "required": [
-          "agents"
+          "agents",
+          "level"
         ],
         "type": "object"
       },
@@ -31625,6 +31647,30 @@
             "minimum": 0,
             "type": "integer"
           },
+          "notifyCritical": {
+            "description": "Findings that count for notify and score 9.0 or more",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notifyHigh": {
+            "description": "Findings that count for notify and score from 7.0 to below 9.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notifyLow": {
+            "description": "Findings that count for notify and score from 0.1 to below 4.0. The four notify counts add up to notify",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notifyMedium": {
+            "description": "Findings that count for notify and score from 4.0 to below 7.0",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "notifyMin": {
             "description": "The score at and above which a finding counts for the bell and the badges",
             "format": "double",
@@ -31655,6 +31701,10 @@
           "fixable",
           "noFix",
           "notify",
+          "notifyCritical",
+          "notifyHigh",
+          "notifyMedium",
+          "notifyLow",
           "block",
           "worstScore"
         ],
