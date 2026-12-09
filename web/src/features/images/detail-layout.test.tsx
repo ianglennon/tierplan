@@ -15,6 +15,7 @@ import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { vulnImage, vulnSummary, vulnVerdict } from "@/test-vulns";
 
 // The image page: header, Dangling and node-count badges, Pull… and More, the Overview
 // tab and the states of loading, failing and being gone (plan 05-14, RES-09, D-18).
@@ -58,10 +59,20 @@ let inspectAnswer: () => Response | Promise<Response>;
 let historyAnswer: () => Response | Promise<Response>;
 let usedByAnswer: () => Response | Promise<Response>;
 let envType: "standalone" | "swarm";
+// What the vulnerability reads answer, the scan starts the page sent and the job a running scan reads.
+let vulnImagesAnswer: () => Response | Promise<Response>;
+let summaryAnswer: () => Response | Promise<Response>;
+let scanPosts: unknown[];
 const defaults = queryClient.getDefaultOptions();
 
 beforeEach(() => {
   sent = [];
+  scanPosts = [];
+  vulnImagesAnswer = () =>
+    Response.json({
+      images: [vulnImage({ imageIds: [ID], repositories: ["docker.io/library/nginx"] })],
+    });
+  summaryAnswer = () => Response.json(vulnSummary());
   envType = "standalone";
   me = makeMe({ envs: { [ENV]: "admin" } });
   answer = () => Response.json(detail());
@@ -167,6 +178,28 @@ beforeEach(() => {
           });
         case `/api/env/${ENV}/images/${ID}/used-by`:
           return usedByAnswer();
+        case `/api/env/${ENV}/vulns/images`:
+          return vulnImagesAnswer();
+        case `/api/env/${ENV}/vulns/summary`:
+          return summaryAnswer();
+        case `/api/env/${ENV}/vulns/scan`:
+          scanPosts.push(await req.json());
+          return Response.json({ jobId: "j1", items: 1 }, { status: 202 });
+        case `/api/env/${ENV}/vulns/scan/jobs/j1`:
+          return Response.json({
+            id: "j1",
+            createdAt: "2026-12-09T10:00:00Z",
+            finishedAt: "",
+            force: false,
+            image: ID,
+            platform: "linux/amd64",
+            scope: "image",
+            stack: "",
+            state: "running",
+            done: 0,
+            total: 1,
+            items: [],
+          });
         case `/api/env/${ENV}/images/pull-targets`:
           return Response.json({ nodes: [] });
         case `/api/env/${ENV}/images`:
@@ -396,6 +429,121 @@ describe("image page actions", () => {
     fireEvent.click(more);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy image ID" }));
     await waitFor(() => expect(write).toHaveBeenCalledWith(ID));
+  });
+});
+
+async function openMore() {
+  const more = await screen.findByRole("button", { name: "More actions" });
+  fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+  fireEvent.click(more);
+}
+
+describe("image page vulnerabilities", () => {
+  it("shows the long badge in the header, linking a vulnerable image to its repository's findings", async () => {
+    vulnImagesAnswer = () =>
+      Response.json({
+        images: [
+          vulnImage({
+            imageIds: [ID],
+            repositories: ["docker.io/library/nginx"],
+            badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+            verdict: vulnVerdict({ notifyHigh: 3, notifyMedium: 4 }),
+          }),
+        ],
+      });
+    renderAt();
+    const badge = await screen.findByTestId("vuln-badge");
+    expect(badge.textContent).toContain("3 High · 4 Medium");
+    expect(decodeURIComponent(badge.getAttribute("href") ?? "")).toBe(
+      "/vulnerabilities?env=e1&q=docker.io/library/nginx",
+    );
+  });
+
+  it("links a clean image too, and reads Not scanned for an image the list does not hold", async () => {
+    renderAt();
+    const clean = await screen.findByTestId("vuln-badge");
+    expect(clean.textContent).toContain("None found");
+    expect(decodeURIComponent(clean.getAttribute("href") ?? "")).toBe(
+      "/vulnerabilities?env=e1&q=docker.io/library/nginx",
+    );
+    cleanup();
+    vulnImagesAnswer = () => Response.json({ images: [] });
+    renderAt();
+    expect((await screen.findByTestId("vuln-badge")).textContent).toContain("Not scanned");
+  });
+
+  it("reads Unavailable, never None found, when the images read fails", async () => {
+    vulnImagesAnswer = () => Response.json({}, { status: 500 });
+    renderAt();
+    await waitFor(() =>
+      expect(screen.getByTestId("vuln-badge").textContent).toContain("Unavailable"),
+    );
+    expect(screen.queryByText("None found")).toBeNull();
+  });
+
+  it("starts a scan of this image on its platform from Scan now under More", async () => {
+    renderAt();
+    await openMore();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Scan now" }));
+    await waitFor(() => expect(scanPosts).toEqual([{ image: ID, platform: "linux/amd64" }]));
+  });
+
+  it("makes Scan now unavailable for a viewer and sends nothing", async () => {
+    me = makeMe({ envs: { [ENV]: "viewer" } });
+    renderAt();
+    await openMore();
+    const item = await screen.findByRole("menuitem", { name: "Scan now" });
+    await waitFor(() => expect(item.getAttribute("aria-disabled")).toBe("true"));
+    fireEvent.click(item);
+    expect(scanPosts).toEqual([]);
+  });
+
+  it("reads Scanning… when the summary lists a running scan of this image", async () => {
+    summaryAnswer = () =>
+      Response.json(
+        vulnSummary({
+          scans: [
+            {
+              done: 0,
+              image: ID,
+              jobId: "j1",
+              platform: "linux/amd64",
+              scope: "image",
+              stack: "",
+              state: "running",
+              total: 1,
+            },
+          ],
+        }),
+      );
+    renderAt();
+    await openMore();
+    expect(await screen.findByRole("menuitem", { name: "Scanning…" })).toBeTruthy();
+    expect(scanPosts).toEqual([]);
+  });
+
+  it("does not read Scanning… for a running scan of another image", async () => {
+    summaryAnswer = () =>
+      Response.json(
+        vulnSummary({
+          scans: [
+            {
+              done: 0,
+              image: "redis:8",
+              jobId: "j1",
+              platform: "",
+              scope: "image",
+              stack: "",
+              state: "running",
+              total: 1,
+            },
+          ],
+        }),
+      );
+    renderAt();
+    await screen.findByTestId("vuln-badge");
+    await openMore();
+    expect(await screen.findByRole("menuitem", { name: "Scan now" })).toBeTruthy();
   });
 });
 
