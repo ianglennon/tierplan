@@ -79,6 +79,7 @@ type VulnFindingsImageBody struct {
 	EnvName          string                      `json:"envName" doc:"Its name"`
 	Key              string                      `json:"key" doc:"The image's content key, in the form the images routes take"`
 	Platform         string                      `json:"platform" doc:"The image's platform. Empty when its identity could not be read"`
+	ImageIDs         []string                    `json:"imageIds" doc:"The image IDs (sha256:...) its holders' engines list, sorted: what the images routes and a scan of one image take. Empty when no holder lists one"`
 	Names            []string                    `json:"names" doc:"The image's tags and digests, sorted"`
 	Repositories     []string                    `json:"repositories" doc:"The repositories of those names, sorted"`
 	Repository       string                      `json:"repository" doc:"The repository Mute alerts acts on: the first of repositories. Empty for an image with no name"`
@@ -110,6 +111,7 @@ type VulnFindingAffectedBody struct {
 	EnvName      string            `json:"envName" doc:"Its name"`
 	Key          string            `json:"key" doc:"The image's content key, in the form the images routes take"`
 	Platform     string            `json:"platform" doc:"The image's platform. Empty when its identity could not be read"`
+	ImageIDs     []string          `json:"imageIds" doc:"The image IDs (sha256:...) its holders' engines list, sorted: what the images routes take. Empty when no holder lists one"`
 	Names        []string          `json:"names" doc:"The image's tags and digests, sorted"`
 	Repositories []string          `json:"repositories" doc:"The repositories of those names, sorted"`
 	WorstScore   float64           `json:"worstScore" doc:"The highest effective score among the lines. 0 for unscored lines"`
@@ -591,7 +593,7 @@ func imageRow(im *findingsImage, mutes map[string]bool) findingsRow {
 	row := findingsRow{image: im}
 	b := &row.body
 	b.EnvID, b.EnvName, b.Key, b.Platform = im.env.ID, im.env.Name, imageKeyOf(im.img), im.img.Platform
-	b.Names, b.Repositories = nonNil(im.img.Names), nonNil(im.img.Repositories)
+	b.ImageIDs, b.Names, b.Repositories = nonNil(im.img.ImageIDs), nonNil(im.img.Names), nonNil(im.img.Repositories)
 	b.Stacks, b.Used, b.ScannedAt = nonNil(im.img.Stacks), im.img.Used, instantPtr(im.img.ScannedAt)
 	b.Services, b.Containers = findingsServices(im.img.Containers), findingsContainers(im.img.Containers)
 	if len(b.Repositories) > 0 {
@@ -827,7 +829,7 @@ func (e *cveEntry) body() VulnFindingAffectedBody {
 	im := e.image
 	return VulnFindingAffectedBody{
 		EnvID: im.env.ID, EnvName: im.env.Name, Key: imageKeyOf(im.img), Platform: im.img.Platform,
-		Names: nonNil(im.img.Names), Repositories: nonNil(im.img.Repositories),
+		ImageIDs: nonNil(im.img.ImageIDs), Names: nonNil(im.img.Names), Repositories: nonNil(im.img.Repositories),
 		WorstScore: float64(e.worst) / 10, Findings: vulnFindingBodies(fs, vs, true),
 	}
 }

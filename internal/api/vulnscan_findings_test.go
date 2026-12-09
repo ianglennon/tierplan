@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,6 +50,7 @@ type findingRowAnswer struct {
 	EnvName      string   `json:"envName"`
 	Key          string   `json:"key"`
 	Platform     string   `json:"platform"`
+	ImageIDs     []string `json:"imageIds"`
 	Names        []string `json:"names"`
 	Repositories []string `json:"repositories"`
 	Repository   string   `json:"repository"`
@@ -178,6 +180,10 @@ func TestVulnFindingsByImage(t *testing.T) {
 	}
 	if redis.WorstScore != 7.5 || redis.Counts.High != 1 || redis.Fixable != 1 || redis.Key == "" {
 		t.Errorf("redis = %+v, want worst 7.5 and one high", redis)
+	}
+	// The row carries the engine image IDs the images routes take, which the content key is not.
+	if want := []string{imageKey(1).Digest}; !slices.Equal(nginx.ImageIDs, want) || !strings.HasPrefix(nginx.ImageIDs[0], "sha256:") {
+		t.Errorf("nginx imageIds = %v, want %v", nginx.ImageIDs, want)
 	}
 	if got.Total != 2 || got.Truncated {
 		t.Errorf("total = %d truncated %v, want 2 and not truncated", got.Total, got.Truncated)
@@ -769,6 +775,7 @@ type cveAffectedAnswer struct {
 	EnvID        string              `json:"envId"`
 	EnvName      string              `json:"envName"`
 	Key          string              `json:"key"`
+	ImageIDs     []string            `json:"imageIds"`
 	Names        []string            `json:"names"`
 	Repositories []string            `json:"repositories"`
 	WorstScore   float64             `json:"worstScore"`
@@ -859,6 +866,9 @@ func TestVulnFindingsByCVE(t *testing.T) {
 	if n.Names[0] != "docker.io/library/nginx:1.27" || n.EnvID != f.envA || n.EnvName != "Home swarm" || n.Key != nginx.Token() || n.WorstScore != 9.8 ||
 		len(n.Repositories) != 1 || len(n.Findings) != 2 || n.Findings[0].Pkg != "openssl" || n.Findings[1].Pkg != "libssl3" {
 		t.Errorf("nginx entry = %+v, want its two lines, openssl (9.8) then libssl3 (7.5)", n)
+	}
+	if want := []string{nginx.Digest}; !slices.Equal(n.ImageIDs, want) {
+		t.Errorf("nginx entry imageIds = %v, want %v: the ID the images routes take, not the content key", n.ImageIDs, want)
 	}
 	if l := n.Findings[0]; l.VulnID != "CVE-2024-0001" || l.Fixed != "3.0.2" || !l.Fixable || l.Effective.Score != 9.8 || l.Ignored || l.Ignore != nil {
 		t.Errorf("line = %+v, want the package, fix and score", l)

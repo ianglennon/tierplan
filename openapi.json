@@ -30283,6 +30283,16 @@
               "null"
             ]
           },
+          "imageIds": {
+            "description": "The image IDs (sha256:...) its holders' engines list, sorted: what the images routes take. Empty when no holder lists one",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "key": {
             "description": "The image's content key, in the form the images routes take",
             "type": "string"
@@ -30322,6 +30332,7 @@
           "envName",
           "key",
           "platform",
+          "imageIds",
           "names",
           "repositories",
           "worstScore",
@@ -30833,6 +30844,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "imageIds": {
+            "description": "The image IDs (sha256:...) its holders' engines list, sorted: what the images routes and a scan of one image take. Empty when no holder lists one",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "key": {
             "description": "The image's content key, in the form the images routes take",
             "type": "string"
@@ -30925,6 +30946,7 @@
           "envName",
           "key",
           "platform",
+          "imageIds",
           "names",
           "repositories",
           "repository",

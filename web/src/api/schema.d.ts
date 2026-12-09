@@ -19316,6 +19316,8 @@ export interface components {
             envName: string;
             /** @description The vulnerability's lines in the image that pass the filters, one for each package, highest score first, then package and installed version */
             findings: components["schemas"]["VulnFindingBody"][] | null;
+            /** @description The image IDs (sha256:...) its holders' engines list, sorted: what the images routes take. Empty when no holder lists one */
+            imageIds: string[] | null;
             /** @description The image's content key, in the form the images routes take */
             key: string;
             /** @description The image's tags and digests, sorted */
@@ -19548,6 +19550,8 @@ export interface components {
              * @description How many of the lines have a fixed version
              */
             fixable: number;
+            /** @description The image IDs (sha256:...) its holders' engines list, sorted: what the images routes and a scan of one image take. Empty when no holder lists one */
+            imageIds: string[] | null;
             /** @description The image's content key, in the form the images routes take */
             key: string;
             /** @description Whether alerts of the image's repository are muted in this environment */
