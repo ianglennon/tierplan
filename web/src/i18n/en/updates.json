@@ -382,6 +382,7 @@
         "pull": "Pull the image",
         "pullNodes_one": "Pull the image on {{count}} node",
         "pullNodes_other": "Pull the image on {{count}} nodes",
+        "scan": "Check for vulnerabilities",
         "update": "Update the service",
         "wait": "Wait for the new tasks",
         "health": "Wait for a healthy check",

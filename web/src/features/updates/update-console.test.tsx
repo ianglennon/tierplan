@@ -743,6 +743,136 @@ describe("UpdateConsole: a container update", () => {
   });
 });
 
+describe("UpdateConsole: the scan step of an update (GATE-01, S2)", () => {
+  // The server's own label is only a fallback: the console words the step from updates.console.steps.scan.
+  const scan = (state: Item["state"], result: Record<string, string> = {}): Item => ({
+    id: "scan",
+    label: "the server's words",
+    state,
+    result,
+  });
+  const scanRow = (over: Partial<Item> = {}): Item => ({
+    id: "scan:nginx@sha256:aaa",
+    label: "nginx@sha256:aaa",
+    state: "running",
+    parent: "scan",
+    result: {
+      phase: "scanning",
+      node: "node-a",
+      image: "nginx@sha256:aaa",
+      repository: "nginx",
+      startedAt: "2026-12-09T11:58:45Z",
+    },
+    ...over,
+  });
+  const labelsOf = () =>
+    Array.from(screen.getByRole("list", { name: "Steps of the deploy" }).children).map(
+      (li) => li.textContent ?? "",
+    );
+  const inOrder = (labels: string[], order: string[]) => {
+    let from = 0;
+    for (const label of order) {
+      const at = labels.findIndex((text, i) => i >= from && text.includes(label));
+      expect(at, label).toBeGreaterThanOrEqual(from);
+      from = at + 1;
+    }
+  };
+
+  it("lists Check for vulnerabilities between the pull and the update, with its sub-row inside it", async () => {
+    items = [check, pull, scan("running"), scanRow(), update("waiting"), wait("waiting")];
+    mount();
+    expect(await screen.findByRole("heading", { name: "Update of web" })).toBeTruthy();
+    const labels = labelsOf();
+    inOrder(labels, [
+      "Check the new version",
+      "Pull the image on 2 nodes",
+      "Check for vulnerabilities",
+      "Update the service",
+      "Wait for the new tasks",
+      "Done",
+    ]);
+    expect(document.body.textContent).not.toContain("the server's words");
+    // The sub-row is drawn inside the scan step, not as a line of its own.
+    const line = labels.find((text) => text.includes("Check for vulnerabilities")) ?? "";
+    expect(line).toContain("Scanning on node-a");
+    expect(labels.filter((text) => text.includes("Scanning on node-a"))).toHaveLength(1);
+  });
+
+  it("lists it in a container update between the pull and the create", async () => {
+    kind = "container";
+    workload = "cache";
+    items = [
+      check,
+      pull,
+      scan("done", { skip: "no_image_changes" }),
+      { id: "create", label: "x", state: "waiting" },
+      { id: "swap", label: "x", state: "waiting" },
+      { id: "start", label: "x", state: "waiting" },
+    ];
+    mount();
+    expect(await screen.findByRole("heading", { name: "Update of cache" })).toBeTruthy();
+    inOrder(labelsOf(), [
+      "Pull the image",
+      "Check for vulnerabilities",
+      "Create the new container",
+      "Stop and rename the old container",
+      "Start the new container",
+    ]);
+  });
+
+  it("reads Skipped with the scanning-off sentence for a skipped scan", async () => {
+    state = "done";
+    items = [check, pull, scan("done", { skip: "scanning_off" }), update("done"), wait("done")];
+    mount();
+    await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    const line = labelsOf().find((text) => text.includes("Check for vulnerabilities")) ?? "";
+    expect(line).toContain("Skipped");
+    expect(line).toContain("Scanning is off in Prod, so images are not checked before the switch.");
+  });
+
+  it("draws nothing for a scan the server did not gate", async () => {
+    state = "done";
+    items = [check, pull, scan("done", { skip: "gate_off" }), update("done"), wait("done")];
+    mount();
+    await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    expect(document.body.textContent).not.toContain("Check for vulnerabilities");
+  });
+
+  it("reads a done update with a warned scan as updated, with the warning on the scan step", async () => {
+    state = "done";
+    items = [
+      check,
+      pull,
+      scan("done", { outcome: "warned", blockCount: "2", blocking: "off" }),
+      update("done"),
+      wait("done"),
+    ];
+    mount();
+    const title = await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    expect(title.closest("[role=status]")).toBeTruthy();
+    expect(screen.queryByText("The update failed")).toBeNull();
+    const line = screen.getByText("Check for vulnerabilities").closest("li") as HTMLElement;
+    expect(line.querySelector("svg.text-status-warning-text")).toBeTruthy();
+  });
+
+  it("still maps a failed pull to pull_failed when the scan step never ran", async () => {
+    state = "failed";
+    items = [
+      check,
+      { ...pull, state: "failed", code: "registry_unreachable", message: "x" },
+      scan("skipped"),
+      update("skipped"),
+      wait("skipped"),
+    ];
+    mount();
+    expect(
+      await screen.findByText("The image couldn't be pulled", {
+        selector: "[data-slot=alert-title]",
+      }),
+    ).toBeTruthy();
+  });
+});
+
 describe("HealthWait", () => {
   beforeEach(() => {
     vi.useFakeTimers();

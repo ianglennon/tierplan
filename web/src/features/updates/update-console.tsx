@@ -51,10 +51,13 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 // The steps of an update of a plain service or container, by the id the server gives them. A container
 // is recreated: the new one is created first, the old one is stopped and renamed, the new one starts,
-// is waited for (its health when it has a check), and only then is the old one removed.
+// is waited for (its health when it has a check), and only then is the old one removed. The scan is the
+// gate's check of the pulled image, between the pull and the first write (D-09): only its own line is
+// worded here, its sub-rows (an id of scan:...) pass through for the step list to draw under it.
 const STEP_IDS = [
   "check",
   "pull",
+  "scan",
   "update",
   "wait",
   "health",
