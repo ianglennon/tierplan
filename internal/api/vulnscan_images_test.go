@@ -34,8 +34,9 @@ func (f *fakeImages) View(_ context.Context, envID string) ([]vulnscan.ImageStat
 	return f.views[envID], nil
 }
 
-func (f *fakeImages) Rollups(context.Context, string) (vulnscan.EnvRollups, error) {
-	return vulnscan.EnvRollups{}, nil
+// Rollups rolls the table's images up as the real viewer does, at the clock of the tests.
+func (f *fakeImages) Rollups(_ context.Context, envID string, local bool) (vulnscan.EnvRollups, error) {
+	return vulnscan.RollUp(f.views[envID], vulns.Thresholds{NotifyMin: 70, BlockMin: 90}, local, scanImagesAt), nil
 }
 
 func (f *fakeImages) DetailVerdicts(context.Context, string, vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, []vulns.Verdict, bool, error) {
@@ -888,6 +889,129 @@ func TestVulnImageSummaryRoute(t *testing.T) {
 	if !strings.Contains(empty, `"stacks":[]`) || !strings.Contains(empty, `"services":[]`) || !strings.Contains(empty, `"containers":[]`) {
 		t.Errorf("empty summary = %s, want three empty lists", empty)
 	}
+}
+
+// rollupStates is the badge part of a roll-up of the summary route.
+type rollupStates struct {
+	Name     string `json:"name"`
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	Reason   string `json:"reason"`
+	Coverage struct {
+		AgentNeeded, Unscannable, Failed, Scanning, Queued, Stale, NotScanned, Revoked int
+	} `json:"coverage"`
+	FailCode  string `json:"failCode"`
+	DBLevel   string `json:"dbLevel"`
+	DBAgeDays int    `json:"dbAgeDays"`
+	ScannedAt string `json:"scannedAt"`
+	Verdict   struct {
+		Notify   int `json:"notify"`
+		Unscored int `json:"unscored"`
+	} `json:"verdict"`
+}
+
+// summaryStates is the answer of the summary route as far as the badges go.
+type summaryStates struct {
+	Stacks      []rollupStates `json:"stacks"`
+	Services    []rollupStates `json:"services"`
+	Containers  []rollupStates `json:"containers"`
+	Environment rollupStates   `json:"environment"`
+	Local       bool           `json:"local"`
+	ScanOn      bool           `json:"scanOn"`
+	LastScanAt  *string        `json:"lastScanAt"`
+	Scans       []struct {
+		JobID    string `json:"jobId"`
+		State    string `json:"state"`
+		Scope    string `json:"scope"`
+		Image    string `json:"image"`
+		Platform string `json:"platform"`
+		Stack    string `json:"stack"`
+		Done     int    `json:"done"`
+		Total    int    `json:"total"`
+	} `json:"scans"`
+}
+
+func (f *scanImagesFix) summaryStates(t *testing.T, who, envID string) summaryStates {
+	t.Helper()
+	c := f.cookies[who]
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + envID + "/vulns/summary", cookie: c[0]})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("summary = %d %s", rec.Code, rec.Body)
+	}
+	var got summaryStates
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	return got
+}
+
+// judged is a scanned state of image n with a verdict of the summary, held by one container of the stack "shop".
+func judged(n int, src, container string, sum vulns.Summary) vulnscan.ImageState {
+	img := scannedState(n, src)
+	img.Stacks = []string{"shop"}
+	img.Containers = []vulnscan.HolderContainer{{ID: "id-" + container, Name: container, Service: "", NodeID: "node-1"}}
+	img.Verdict = &vulnscan.ImageVerdict{Thresholds: vulns.Thresholds{NotifyMin: 70, BlockMin: 90}, Summary: sum}
+	return img
+}
+
+func TestVulnSummaryRollupStates(t *testing.T) {
+	t.Parallel()
+	images := &fakeImages{views: map[string][]vulnscan.ImageState{}}
+	f := newScanImagesFix(t, images)
+
+	vulnerable := judged(1, f.envA, "web.1", vulns.Summary{Critical: 1, Notify: 1, WorstTenths: 98})
+	vulnerable.Containers[0].Service = "web"
+	bare := vulnscan.ImageState{
+		State: vulnscan.ImageNotScanned, Stacks: []string{"shop"}, Platform: "linux/amd64",
+		Containers: []vulnscan.HolderContainer{{ID: "id-cache", Name: "cache", NodeID: "node-1"}},
+	}
+	old := judged(3, f.envA, "worker", vulns.Summary{Unscored: 2})
+	old.DBBuiltAt = scanImagesAt.Add(-80 * time.Hour)
+	old.ScannedAt = scanImagesAt.Add(-90 * time.Hour)
+	failed := vulnscan.ImageState{
+		State: vulnscan.ImageFailed, Code: "export_failed", NextRetry: scanImagesAt.Add(time.Hour), Stacks: []string{"jobs"},
+		Containers: []vulnscan.HolderContainer{{ID: "id-job", Name: "job", NodeID: "node-1"}},
+	}
+	images.views[f.envA] = []vulnscan.ImageState{vulnerable, bare, old, failed}
+
+	got := f.summaryStates(t, "viewer", f.envA)
+	byName := func(rs []rollupStates, name string) rollupStates {
+		for _, r := range rs {
+			if r.Name == name {
+				return r
+			}
+		}
+		t.Fatalf("no roll-up named %q in %+v", name, rs)
+		return rollupStates{}
+	}
+	// The finding is above the threshold, so the stack is vulnerable though one image was never scanned: and it says so.
+	shop := byName(got.Stacks, "shop")
+	if shop.State != "vulnerable" || shop.Coverage.NotScanned != 1 || shop.Coverage.Stale != 1 || shop.Verdict.Notify != 1 || shop.Verdict.Unscored != 2 ||
+		shop.DBLevel != "stale" || shop.DBAgeDays != 3 || shop.ScannedAt != "2026-12-03T09:30:00Z" {
+		t.Errorf("stack shop = %+v, want vulnerable, one image not scanned, one stale, the oldest scan and the worst DB", shop)
+	}
+	if web := byName(got.Services, "web"); web.State != "vulnerable" || web.DBLevel != "current" || web.ScannedAt != "2026-12-07T03:30:00Z" {
+		t.Errorf("service web = %+v, want vulnerable with a current DB and its scan time", web)
+	}
+	if c := byName(got.Containers, "cache"); c.State != "not_scanned" || c.Coverage.NotScanned != 1 || c.ScannedAt != "" || c.DBLevel != "none" {
+		t.Errorf("container cache = %+v, want not_scanned with no scan time", c)
+	}
+	if c := byName(got.Containers, "worker"); c.State != "stale_db" || c.DBLevel != "stale" || c.Verdict.Unscored != 2 {
+		t.Errorf("container worker = %+v, want stale_db: unscored findings never make it vulnerable", c)
+	}
+	if c := byName(got.Stacks, "jobs"); c.State != "failed" || c.FailCode != "export_failed" || c.Coverage.Failed != 1 {
+		t.Errorf("stack jobs = %+v, want failed with its code", c)
+	}
+	if !strings.Contains(f.rawSummary(t, "viewer", f.envA), `"nextRetry":"2026-12-07T04:30:00Z"`) {
+		t.Errorf("the summary has no nextRetry for the failed image")
+	}
+}
+
+// rawSummary is the summary route's body as text.
+func (f *scanImagesFix) rawSummary(t *testing.T, who, envID string) string {
+	t.Helper()
+	c := f.cookies[who]
+	return f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + envID + "/vulns/summary", cookie: c[0]}).Body.String()
 }
 
 func TestVulnImagesNotifyBandsAtMidBandThreshold(t *testing.T) {

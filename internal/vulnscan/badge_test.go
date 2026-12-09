@@ -50,7 +50,11 @@ func TestImageBadgePrecedence(t *testing.T) {
 		{"local with findings", badgeImage(ImageScanned, notify2, time.Hour), true, BadgeAgentNeeded, ReasonLocalSocketOnly, envs.VulnDBLevelNone, 0},
 		{"unscannable local socket only", unscannable(ReasonLocalSocketOnly), false, BadgeAgentNeeded, ReasonLocalSocketOnly, envs.VulnDBLevelNone, 0},
 		{"unscannable agent needs update", unscannable(ReasonAgentNeedsUpdate), false, BadgeUnscannable, ReasonAgentNeedsUpdate, envs.VulnDBLevelNone, 0},
-		{"unscannable beats findings", func() ImageState { i := unscannable(ReasonDisabledByHost); i.Verdict = &ImageVerdict{Summary: *notify2}; return i }(), false, BadgeUnscannable, ReasonDisabledByHost, envs.VulnDBLevelCurrent, 0},
+		{"unscannable beats findings", func() ImageState {
+			i := unscannable(ReasonDisabledByHost)
+			i.Verdict = &ImageVerdict{Summary: *notify2}
+			return i
+		}(), false, BadgeUnscannable, ReasonDisabledByHost, envs.VulnDBLevelCurrent, 0},
 		{"scanning with a last verdict of notify 2", badgeImage(ImageScanning, notify2, time.Hour), false, BadgeVulnerable, "", envs.VulnDBLevelCurrent, 0},
 		{"failed with no verdict", failed, false, BadgeFailed, "", envs.VulnDBLevelNone, 0},
 		{"failed with findings", badgeImage(ImageFailed, notify1, time.Hour), false, BadgeVulnerable, "", envs.VulnDBLevelCurrent, 0},

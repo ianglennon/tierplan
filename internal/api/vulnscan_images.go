@@ -202,8 +202,9 @@ type VulnImageReader interface {
 	// DetailVerdicts answers one key's state, findings and a verdict per finding in the findings' order, and false when
 	// the environment does not hold the key now.
 	DetailVerdicts(ctx context.Context, envID string, k vulnscan.Key) (vulnscan.ImageState, []scanwire.Finding, []vulns.Verdict, bool, error)
-	// Rollups sums the verdicts of the images each stack, swarm service and container of the environment uses.
-	Rollups(ctx context.Context, envID string) (vulnscan.EnvRollups, error)
+	// Rollups sums the verdicts of the images each stack, swarm service and container of the environment uses, and says each
+	// group's badge state. local is true for an environment of kind local.
+	Rollups(ctx context.Context, envID string, local bool) (vulnscan.EnvRollups, error)
 }
 
 var _ VulnImageReader = (*vulnscan.Viewer)(nil)
@@ -317,14 +318,35 @@ func vulnFindingBodies(fs []scanwire.Finding, vs []vulns.Verdict, showIgnored bo
 	return out
 }
 
+// VulnCoverageBody counts the images behind a roll-up by what keeps them from a clean answer (Phase 34, G7). An image is counted by
+// its gap whatever its findings, so a group that is vulnerable still says that an image is scanning or failed.
+type VulnCoverageBody struct {
+	AgentNeeded int `json:"agentNeeded" minimum:"0" doc:"Images on a host only the local socket reaches, so a scan needs an agent"`
+	Unscannable int `json:"unscannable" minimum:"0" doc:"Images no agent can scan, for another reason than the local socket"`
+	Failed      int `json:"failed" minimum:"0" doc:"Images whose last scan failed"`
+	Scanning    int `json:"scanning" minimum:"0" doc:"Images being scanned now"`
+	Queued      int `json:"queued" minimum:"0" doc:"Images waiting for a scan"`
+	Stale       int `json:"stale" minimum:"0" doc:"Images whose result is due to be replaced: its vulnerability DB is stale or newer ones exist"`
+	NotScanned  int `json:"notScanned" minimum:"0" doc:"Images that were never scanned. A revoked source is in revoked, not here"`
+	Revoked     int `json:"revoked" minimum:"0" doc:"Images whose result came from a source that was revoked. Their findings are in the verdict, and for the state they count as not scanned"`
+}
+
 // VulnRollupBody is the verdicts of the images one stack, swarm service or container uses (D-19).
 type VulnRollupBody struct {
-	Name      string          `json:"name" doc:"The stack or service name, or the container's name"`
-	ID        string          `json:"id" doc:"The container's ID. Empty for a stack or a service"`
-	NodeID    string          `json:"nodeId" doc:"The node the container runs on. Empty for a stack or a service"`
-	Verdict   VulnVerdictBody `json:"verdict" doc:"The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image with no usable result is in unscanned and adds nothing here"`
-	Images    int             `json:"images" minimum:"0" doc:"How many distinct images the group uses"`
-	Unscanned int             `json:"unscanned" minimum:"0" doc:"How many of them have no usable result: never scanned, or a result whose source was revoked"`
+	Name      string           `json:"name" doc:"The stack or service name, or the container's name. Empty for the environment"`
+	ID        string           `json:"id" doc:"The container's ID. Empty for a stack or a service"`
+	NodeID    string           `json:"nodeId" doc:"The node the container runs on. Empty for a stack or a service"`
+	Verdict   VulnVerdictBody  `json:"verdict" doc:"The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image whose source was revoked keeps its findings here, as in the image list; an image with no verdict adds nothing"`
+	Images    int              `json:"images" minimum:"0" doc:"How many distinct images the group uses"`
+	Unscanned int              `json:"unscanned" minimum:"0" doc:"How many of them have no verdict at all: never scanned, or unscannable with no result. An image whose source was revoked has a verdict and is counted in coverage.revoked"`
+	State     string           `json:"state" enum:"agent_needed,unscannable,vulnerable,failed,scanning,queued,stale_db,not_scanned,clean" doc:"What the group's badge says, decided by the server: agent_needed when any image is, then unscannable, then vulnerable when the verdict's notify is above 0, then failed, scanning, queued, stale_db and not_scanned when any image is in that state, else clean. A group with an image that is not covered is never clean, and every group of a local environment is agent_needed"`
+	Reason    string           `json:"reason" doc:"Why the host cannot be scanned, for agent_needed and unscannable. Empty otherwise"`
+	Coverage  VulnCoverageBody `json:"coverage" doc:"The images behind the group by what keeps them from a clean answer, for the badge's tooltip"`
+	FailCode  string           `json:"failCode" doc:"The failure code of the first failed image. Empty when none failed"`
+	NextRetry *time.Time       `json:"nextRetry,omitempty" doc:"The earliest the scan of a failed image is tried again. Absent when none failed or the next pass tries it"`
+	DBLevel   string           `json:"dbLevel" enum:"none,current,stale,escalated" doc:"The worst staleness level of the vulnerability DBs the group's results were matched against. none with no result, and in a local environment"`
+	DBAgeDays int              `json:"dbAgeDays" minimum:"0" doc:"The largest age of those DBs in whole days. 0 when dbLevel is none"`
+	ScannedAt *time.Time       `json:"scannedAt,omitempty" doc:"The oldest scan time among the images that have a verdict. Absent when none has"`
 }
 
 // VulnSummaryBody is the answer of the summary route.
@@ -342,12 +364,23 @@ type VulnSummaryOutput struct {
 	Body         VulnSummaryBody
 }
 
+func vulnRollupBody(r vulnscan.Rollup, t vulns.Thresholds) VulnRollupBody {
+	c := r.Coverage
+	return VulnRollupBody{
+		Name: r.Name, ID: r.ID, NodeID: r.NodeID, Verdict: vulnVerdictBody(t, r.Summary), Images: r.Images, Unscanned: r.Unscanned,
+		State: r.State, Reason: r.Reason,
+		Coverage: VulnCoverageBody{
+			AgentNeeded: c.AgentNeeded, Unscannable: c.Unscannable, Failed: c.Failed, Scanning: c.Scanning, Queued: c.Queued,
+			Stale: c.Stale, NotScanned: c.NotScanned, Revoked: c.Revoked,
+		},
+		FailCode: r.FailCode, NextRetry: instantPtr(r.NextRetry), DBLevel: r.DBLevel, DBAgeDays: r.DBAgeDays, ScannedAt: instantPtr(r.ScannedAt),
+	}
+}
+
 func vulnRollupBodies(rs []vulnscan.Rollup, t vulns.Thresholds) []VulnRollupBody {
 	out := make([]VulnRollupBody, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, VulnRollupBody{
-			Name: r.Name, ID: r.ID, NodeID: r.NodeID, Verdict: vulnVerdictBody(t, r.Summary), Images: r.Images, Unscanned: r.Unscanned,
-		})
+		out = append(out, vulnRollupBody(r, t))
 	}
 	return out
 }
@@ -451,7 +484,8 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 		Summary: "Sum the environment's findings by stack, service and container",
 		Description: "The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. " +
 			"A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. " +
-			"Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. " +
+			"Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no verdict (never scanned) is counted in unscanned and adds no findings. An image whose source was revoked keeps its findings in the sums, as in the image list, and is counted in coverage.revoked; for the state it counts as not scanned, so its group is never clean. " +
+			"Each roll-up says its badge state (agent_needed, unscannable, vulnerable, failed, scanning, queued, stale_db, not_scanned or clean, in that order of precedence), the coverage gaps behind it, the failure code and next retry of a failed image, the DB's staleness and the oldest scan time, so a page draws a state and works none out. Every group of a local environment is agent_needed. " +
 			"Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.",
 		Tags: []string{"images"},
 	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
@@ -463,7 +497,11 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 			if env == nil || d.Images == nil || d.Checker == nil || d.Envs == nil {
 				return nil, vulnImagesUnavailable()
 			}
-			roll, err := d.Images.Rollups(ctx, env.ID)
+			local, err := d.envIsLocal(ctx, env.ID)
+			if err != nil {
+				return nil, vulnScanFailure(d, "read the environment", err)
+			}
+			roll, err := d.Images.Rollups(ctx, env.ID, local)
 			if err != nil {
 				return nil, vulnScanFailure(d, "sum the findings", err)
 			}

@@ -4621,7 +4621,7 @@ export interface paths {
         };
         /**
          * Sum the environment's findings by stack, service and container
-         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
+         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no verdict (never scanned) is counted in unscanned and adds no findings. An image whose source was revoked keeps its findings in the sums, as in the image list, and is counted in coverage.revoked; for the state it counts as not scanned, so its group is never clean. Each roll-up says its badge state (agent_needed, unscannable, vulnerable, failed, scanning, queued, stale_db, not_scanned or clean, in that order of precedence), the coverage gaps behind it, the failure code and next retry of a failed image, the DB's staleness and the oldest scan time, so a page draws a state and works none out. Every group of a local environment is agent_needed. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
          */
         get: operations["getVulnSummary"];
         put?: never;
@@ -19124,6 +19124,48 @@ export interface components {
              */
             unknown: number;
         };
+        VulnCoverageBody: {
+            /**
+             * Format: int64
+             * @description Images on a host only the local socket reaches, so a scan needs an agent
+             */
+            agentNeeded: number;
+            /**
+             * Format: int64
+             * @description Images whose last scan failed
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Images that were never scanned. A revoked source is in revoked, not here
+             */
+            notScanned: number;
+            /**
+             * Format: int64
+             * @description Images waiting for a scan
+             */
+            queued: number;
+            /**
+             * Format: int64
+             * @description Images whose result came from a source that was revoked. Their findings are in the verdict, and for the state they count as not scanned
+             */
+            revoked: number;
+            /**
+             * Format: int64
+             * @description Images being scanned now
+             */
+            scanning: number;
+            /**
+             * Format: int64
+             * @description Images whose result is due to be replaced: its vulnerability DB is stale or newer ones exist
+             */
+            stale: number;
+            /**
+             * Format: int64
+             * @description Images no agent can scan, for another reason than the local socket
+             */
+            unscannable: number;
+        };
         VulnDBMirrorSchema: {
             /**
              * Format: int64
@@ -19513,6 +19555,20 @@ export interface components {
             images: components["schemas"]["VulnImageBody"][] | null;
         };
         VulnRollupBody: {
+            /** @description The images behind the group by what keeps them from a clean answer, for the badge's tooltip */
+            coverage: components["schemas"]["VulnCoverageBody"];
+            /**
+             * Format: int64
+             * @description The largest age of those DBs in whole days. 0 when dbLevel is none
+             */
+            dbAgeDays: number;
+            /**
+             * @description The worst staleness level of the vulnerability DBs the group's results were matched against. none with no result, and in a local environment
+             * @enum {string}
+             */
+            dbLevel: "none" | "current" | "stale" | "escalated";
+            /** @description The failure code of the first failed image. Empty when none failed */
+            failCode: string;
             /** @description The container's ID. Empty for a stack or a service */
             id: string;
             /**
@@ -19520,16 +19576,33 @@ export interface components {
              * @description How many distinct images the group uses
              */
             images: number;
-            /** @description The stack or service name, or the container's name */
+            /** @description The stack or service name, or the container's name. Empty for the environment */
             name: string;
+            /**
+             * Format: date-time
+             * @description The earliest the scan of a failed image is tried again. Absent when none failed or the next pass tries it
+             */
+            nextRetry?: string;
             /** @description The node the container runs on. Empty for a stack or a service */
             nodeId: string;
+            /** @description Why the host cannot be scanned, for agent_needed and unscannable. Empty otherwise */
+            reason: string;
+            /**
+             * Format: date-time
+             * @description The oldest scan time among the images that have a verdict. Absent when none has
+             */
+            scannedAt?: string;
+            /**
+             * @description What the group's badge says, decided by the server: agent_needed when any image is, then unscannable, then vulnerable when the verdict's notify is above 0, then failed, scanning, queued, stale_db and not_scanned when any image is in that state, else clean. A group with an image that is not covered is never clean, and every group of a local environment is agent_needed
+             * @enum {string}
+             */
+            state: "agent_needed" | "unscannable" | "vulnerable" | "failed" | "scanning" | "queued" | "stale_db" | "not_scanned" | "clean";
             /**
              * Format: int64
-             * @description How many of them have no usable result: never scanned, or a result whose source was revoked
+             * @description How many of them have no verdict at all: never scanned, or unscannable with no result. An image whose source was revoked has a verdict and is counted in coverage.revoked
              */
             unscanned: number;
-            /** @description The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image with no usable result is in unscanned and adds nothing here */
+            /** @description The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image whose source was revoked keeps its findings here, as in the image list; an image with no verdict adds nothing */
             verdict: components["schemas"]["VulnVerdictBody"];
         };
         VulnScanCancelBody: {
