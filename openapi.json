@@ -28707,6 +28707,10 @@
             "maxLength": 255,
             "minLength": 1,
             "type": "string"
+          },
+          "vulnOverride": {
+            "$ref": "#/components/schemas/VulnOverrideBody",
+            "description": "Left out unless a person overrides a vulnerability refusal for this one update: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything starts with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. It is judged again by the gate when the update holds the lock, and it is stored nowhere: not in the job, the run or the memory of a failed version. A bulk update takes none"
           }
         },
         "required": [

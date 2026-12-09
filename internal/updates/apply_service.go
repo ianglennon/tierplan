@@ -752,7 +752,7 @@ func (a *Applier) scanStep(ctx context.Context, r *jobs.Reporter, req Request, t
 	}
 	v := a.Scan.Judge(ctx, stackops.GateRequest{
 		EnvID: t.envID, Subject: t.name, SubjectKind: t.kind, Images: []stackops.GateImage{img}, Pull: pull,
-		Caller: stackops.Caller{Actor: req.Actor.Name},
+		Override: req.VulnOverride, Caller: stackops.Caller{Principal: req.Principal, Actor: req.Actor.Name},
 	}, r)
 	if v.Outcome == stackops.GateCancelled || ctx.Err() != nil {
 		return v.Pulled, nil, true

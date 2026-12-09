@@ -21,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stackops"
 )
@@ -207,6 +208,12 @@ type Request struct {
 	// ErrPreviouslyFailed, and with it a workload in any other state is updated as usual. Nothing but a person's request sets it:
 	// not a schedule, not a bulk update, not an automatic path.
 	Force bool
+	// VulnOverride is the reasoned override a person sent with the update, which the scan step puts on the gate's request (D-14).
+	// Principal is that person, whom the gate judges it for (D-15). Both live only in memory, as Force: nothing but a person's
+	// request through the update route sets them, never a schedule or a bulk update, and neither is stored with the run, the job
+	// or the memory of a failed version.
+	VulnOverride *stackops.GateOverride
+	Principal    *rbac.Principal
 }
 
 // Applier updates workloads to the newer image their check found.

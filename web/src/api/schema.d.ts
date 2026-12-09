@@ -18647,6 +18647,8 @@ export interface components {
             kind: "service" | "container" | "stack";
             /** @description The service's or container's name, or the stack's name for kind stack */
             name: string;
+            /** @description Left out unless a person overrides a vulnerability refusal for this one update: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything starts with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. It is judged again by the gate when the update holds the lock, and it is stored nowhere: not in the job, the run or the memory of a failed version. A bulk update takes none */
+            vulnOverride?: components["schemas"]["VulnOverrideBody"];
         };
         UpdateSchedulePreviewBody: {
             /** @description The next three checks in the server's time zone, with this environment's start offset; empty when the expression is not valid */
