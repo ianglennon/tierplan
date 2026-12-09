@@ -174,6 +174,33 @@ describe("the phases of a scan sub-row", () => {
     expect(screen.getByText("Scanning on node-a · 01:20")).toBeTruthy();
   });
 
+  it("words a cancelled or failed scan by its state and stops its clock", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-09T12:00:00Z") });
+    drawRows(
+      [
+        row({ phase: "scanning", startedAt: "2026-12-09T11:58:45Z" }, { state: "cancelled" }),
+        row(
+          { phase: "queued", queuedBehind: "2", image: "redis@sha256:bbb" },
+          { id: "scan:redis@sha256:bbb", state: "cancelled" },
+        ),
+        row(
+          { phase: "pulling", image: "alpine@sha256:ccc" },
+          { id: "scan:alpine@sha256:ccc", state: "failed" },
+        ),
+      ],
+      { state: "cancelled" },
+    );
+    const first = screen.getByText("nginx@sha256:aaa").closest("li") as HTMLElement;
+    expect(within(first).getByText("Cancelled")).toBeTruthy();
+    const queued = screen.getByText("redis@sha256:bbb").closest("li") as HTMLElement;
+    expect(within(queued).getByText("Cancelled")).toBeTruthy();
+    expect(screen.queryByText(/Scanning on/)).toBeNull();
+    expect(screen.queryByText(/Queued behind/)).toBeNull();
+    expect(screen.queryByText(/Pulling on/)).toBeNull();
+    const failed = screen.getByText("alpine@sha256:ccc").closest("li") as HTMLElement;
+    expect(within(failed).getByText("Failed")).toBeTruthy();
+  });
+
   it("says a new scan was just now and a reused one when it ran", () => {
     drawRows([row({ phase: "done", source: "new", badge: "clean", outcome: "passed" })]);
     expect(screen.getByText("Scanned just now on node-a.")).toBeTruthy();

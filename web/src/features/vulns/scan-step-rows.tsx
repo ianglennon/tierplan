@@ -396,6 +396,7 @@ function SubRow({
   // A refused image keeps its words even when the failed job has marked its item failed.
   const refused = result.outcome === "blocked" || result.outcome === "unverified";
   const done = phase === "done" && (row.state !== "failed" || refused);
+  const ended = !done && (row.state === "cancelled" || row.state === "failed");
   const node = result.node || t("vulnsGate.step.nodeFallback");
   const verdict = verdictOf(result.verdict);
   const findings = done ? findingsOf(result.findings) : [];
@@ -454,6 +455,10 @@ function SubRow({
               />
             ) : null}
           </>
+        ) : ended ? (
+          // A scan the job cancelled or failed keeps the phase it had; its words are the item's state, and
+          // no clock runs on it.
+          <p>{t(`stackDeploy.state.${row.state}`)}</p>
         ) : (
           <p>
             <PhaseSentence row={row} phase={phase} />
