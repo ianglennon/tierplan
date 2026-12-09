@@ -203,6 +203,9 @@ type gateRun struct {
 	// nodeNames maps a node ID, as WriteOnNode takes it, to the node's name; read once, nil when it cannot be.
 	nodeNames map[string]string
 	namesRead bool
+	// placedOn counts the platforms this call has already put on each node (by the ID WriteOnNode takes), so two platforms
+	// that could go to either of two nodes do not both go to the same one (gate_place.go).
+	placedOn map[string]int
 }
 
 // gateRow is the sub-row of one image and platform and what it waits for.
@@ -370,9 +373,7 @@ func (run *gateRun) addRows(ctx context.Context) {
 		if row.added {
 			continue
 		}
-		row.added = true
-		run.r.Add(jobs.ItemSpec{ID: row.id, Label: row.image, Parent: stackops.ItemScan, Kind: stackops.KindStep})
-		run.push(row)
+		run.addNow(row)
 	}
 	for _, row := range run.rows {
 		if !row.ended && row.settled() {
@@ -513,16 +514,27 @@ func (run *gateRun) cancelled() stackops.GateVerdict {
 func (run *gateRun) nodesOf(img stackops.GateImage) []string { return img.Nodes }
 
 // image finds the content of one incoming image on the nodes it is on, adds a sub-row for each platform, and takes the
-// verdict of each from a current stored result.
+// verdict of each from a current stored result. An image the deploy has not put on any node yet is placed first
+// (gate_place.go).
 func (run *gateRun) image(ctx context.Context, img stackops.GateImage) {
+	nodes := run.nodesOf(img)
+	if len(nodes) == 0 {
+		run.placed(ctx, img)
+		return
+	}
+	run.onNodes(ctx, img, nodes, true)
+}
+
+// onNodes is image for an image that is on nodes, or is to be: with mayPull the deploy's own pull is asked for when no
+// node lists it.
+func (run *gateRun) onNodes(ctx context.Context, img stackops.GateImage, nodes []string, mayPull bool) {
 	match, err := holderMatcher(ScanScope{Image: img.Ref})
 	if err != nil {
 		run.endImage(img, "", CodeInvalidRequest)
 		return
 	}
-	nodes := run.nodesOf(img)
 	groups := run.group(ctx, match, nodes)
-	if len(groups) == 0 && run.req.Pull != nil && len(nodes) > 0 {
+	if len(groups) == 0 && mayPull && run.req.Pull != nil && len(nodes) > 0 {
 		// The nodes do not list the image, as when a snapshot is older than the deploy's pull: ask for it with the
 		// deploy's own credential, which does nothing where it is, and read again.
 		if !run.pullOn(ctx, img, nodes) {
@@ -547,15 +559,20 @@ func (run *gateRun) image(ctx context.Context, img stackops.GateImage) {
 	slices.Sort(platforms)
 	for _, platform := range platforms {
 		row := run.newRow(img, platform, len(platforms) > 1)
-		for _, gr := range byPlatform[platform] {
-			row.names = append(row.names, namesOfHolders(gr.holders)...)
-			row.waits = append(row.waits, &gateWait{row: row, target: gr.target})
-		}
-		row.names = append(row.names, img.Ref)
 		run.rows = append(run.rows, row)
-		for _, w := range row.waits {
-			run.reuse(ctx, w)
-		}
+		run.fillRow(ctx, row, byPlatform[platform], img.Ref)
+	}
+}
+
+// fillRow gives a row the waits of its groups and takes the ones a current stored result answers.
+func (run *gateRun) fillRow(ctx context.Context, row *gateRow, groups []*group, ref string) {
+	for _, gr := range groups {
+		row.names = append(row.names, namesOfHolders(gr.holders)...)
+		row.waits = append(row.waits, &gateWait{row: row, target: gr.target})
+	}
+	row.names = append(row.names, ref)
+	for _, w := range row.waits {
+		run.reuse(ctx, w)
 	}
 }
 
@@ -625,11 +642,24 @@ func (run *gateRun) newRow(img stackops.GateImage, platform string, multi bool) 
 
 // endImage adds a sub-row for an image the gate could not place and ends it warned with the reason.
 func (run *gateRun) endImage(img stackops.GateImage, platform, code string) {
-	row := run.newRow(img, platform, false)
+	run.endRow(img, platform, false, code)
+}
+
+// endRow adds the sub-row of one platform of an image and ends it warned with the reason.
+func (run *gateRun) endRow(img stackops.GateImage, platform string, multi bool, code string) {
+	row := run.newRow(img, platform, multi)
 	run.rows = append(run.rows, row)
-	row.added = true
-	run.r.Add(jobs.ItemSpec{ID: row.id, Label: img.Ref, Parent: stackops.ItemScan, Kind: stackops.KindStep})
 	run.fail(row, code)
+}
+
+// addNow adds a row to the job before the requests are queued, as a row that shows a pull or ends at once must be.
+func (run *gateRun) addNow(row *gateRow) {
+	if row.added {
+		return
+	}
+	row.added = true
+	run.r.Add(jobs.ItemSpec{ID: row.id, Label: row.image, Parent: stackops.ItemScan, Kind: stackops.KindStep})
+	run.push(row)
 }
 
 // reuse answers a wait from a stored result when one is current (D-08): scanned, its source not revoked, and made or
@@ -674,6 +704,7 @@ func (run *gateRun) fail(row *gateRow, code string) {
 	if row.ended {
 		return
 	}
+	run.addNow(row)
 	row.ended, row.outcome = true, stackops.GateWarned
 	res := maps.Clone(row.res)
 	res[rkPhase], res[rkOutcome], res[rkReasonCode] = gatePhaseDone, stackops.GateWarned, code

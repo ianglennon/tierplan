@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package vulnscan
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/envs"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+// fakeCluster reads the swarm's nodes from a fake daemon.
+type fakeCluster struct{ c *dockerx.Client }
+
+func (f fakeCluster) ClusterRead(_ context.Context, _ string, fn func(*dockerx.Client) error) error {
+	return fn(f.c)
+}
+
+// pullCall is one pull the gate asked for.
+type pullCall struct{ Node, Ref string }
+
+// placeFix is a gate over a swarm of fake nodes, each with an agent unless it is made without one.
+type placeFix struct {
+	*gateFix
+	rows []dockertest.FakeNode
+
+	mu    sync.Mutex
+	pulls []pullCall
+	// onPull, when set, answers a pull in place of the default, which puts the image on the node and says it did.
+	onPull func(node, ref string) (bool, error)
+	// keys are the key a pull of the image leaves on a node of the platform, by os/arch.
+	keys map[string]Key
+}
+
+func newPlaceFix(t *testing.T) *placeFix {
+	t.Helper()
+	f := &placeFix{gateFix: newGateFix(t, "env-a"), keys: map[string]Key{}}
+	f.keys["linux/amd64"] = storeKey(200)
+	f.keys["linux/arm64"] = Key{Digest: storeKey(201).Digest, Platform: "linux/arm64"}
+	return f
+}
+
+// node adds a swarm node named name whose swarm ID is "s-<name>" and whose agent is "agent-<name>", which can scan
+// unless noAgent. engineArch is what the engine reports (x86_64, aarch64).
+func (f *placeFix) node(name, role, engineArch string, noAgent bool) {
+	f.t.Helper()
+	f.rows = append(f.rows, dockertest.FakeNode{ID: "s-" + name, Hostname: name, Role: role, OS: "linux", Arch: engineArch})
+	f.nodes.targets["s-"+name] = envs.NodeRef{ID: "agent-" + name, Name: name, Role: role, Arch: dockerx.OCIArch(engineArch)}
+	if !noAgent {
+		f.addAgent("agent-"+name, 1)
+	}
+	if role == "manager" && f.nodes.manager == "" {
+		f.nodes.manager = "agent-" + name
+	}
+}
+
+// ready starts the fake swarm the gate reads its nodes from.
+func (f *placeFix) ready() {
+	f.t.Helper()
+	fake := dockertest.NewFake(f.t, dockertest.FakeConfig{SwarmState: "active", SwarmControl: true, NodeRows: f.rows})
+	c, err := dockerx.New(fake)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(func() { _ = c.Close() })
+	f.gate.Clusters = fakeCluster{c: c}
+	f.start()
+}
+
+// holds puts the image on the node as the key.
+func (f *placeFix) holds(name, ref string, k Key) {
+	f.t.Helper()
+	h := classicHolder("env-a", "agent-"+name, k)
+	h.Names = []string{ref}
+	cur := f.holdersOf("env-a")
+	f.holders.set("env-a", append(cur, h)...)
+	f.hub.mu.Lock()
+	f.hub.images[h.InspectID] = k
+	f.hub.mu.Unlock()
+}
+
+// pull is the request's Pull.
+func (f *placeFix) pull(_ context.Context, node, ref string) (bool, error) {
+	f.mu.Lock()
+	f.pulls = append(f.pulls, pullCall{node, ref})
+	hook := f.onPull
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(node, ref)
+	}
+	f.leave(node, ref)
+	return true, nil
+}
+
+// leave is what a pull does: the image is on the node, as the key of the node's platform.
+func (f *placeFix) leave(node, ref string) {
+	f.t.Helper()
+	name := node[len("agent-"):]
+	for _, r := range f.rows {
+		if r.Hostname == name {
+			platform := "linux/" + dockerx.OCIArch(r.Arch)
+			f.holds(name, ref, f.keys[platform])
+		}
+	}
+}
+
+func (f *placeFix) pullsMade() []pullCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pullCall(nil), f.pulls...)
+}
+
+func (f *placeFix) request(images ...stackops.GateImage) stackops.GateRequest {
+	return stackops.GateRequest{EnvID: "env-a", Subject: "web", SubjectKind: "stack", Images: images, Pull: f.pull}
+}
+
+// swarmImage is an image a swarm deploy hands over: on no node yet.
+func swarmImage(constraints ...string) stackops.GateImage {
+	return stackops.GateImage{Service: "web", Ref: gateRef, Constraints: constraints}
+}
+
+func TestGatePlaceUsesHolder(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("n1", "manager", "x86_64", false)
+	f.node("n2", "worker", "x86_64", false)
+	f.holds("n2", gateRef, f.keys["linux/amd64"])
+	f.ready()
+
+	sj := f.startJudgeReq(f.request(swarmImage()))
+	job, v := f.finish(sj)
+	if got := f.pullsMade(); len(got) != 0 {
+		t.Fatalf("pulls = %v, want none: n2 holds the image", got)
+	}
+	if v.Outcome != stackops.GatePassed || len(v.Pulled) != 0 {
+		t.Fatalf("verdict = %+v, want passed with nothing pulled", v)
+	}
+	row := oneRow(t, job)
+	if row.ID != "scan:"+gateRef || row.Result[rkNode] != "n2" || row.Result[rkSource] != "new" || row.Result[rkOutcome] != "passed" {
+		t.Errorf("row = %s %v, want one row scanned on n2", row.ID, row.Result)
+	}
+	if reqs := f.hub.requests(); len(reqs) != 1 || reqs[0].Agent != "agent-n2" {
+		t.Errorf("requests = %+v, want one scan on agent-n2", reqs)
+	}
+}
+
+func TestGatePlaceManagerFirst(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("n1", "manager", "x86_64", false)
+	f.node("n2", "worker", "x86_64", false)
+	f.ready()
+	inPull, release := make(chan struct{}), make(chan struct{})
+	f.onPull = func(node, ref string) (bool, error) {
+		close(inPull)
+		<-release
+		f.leave(node, ref)
+		return true, nil
+	}
+
+	sj := f.startJudgeReq(f.request(swarmImage()))
+	testsupport.Await(t, "the pull to start", inPull)
+	row := f.awaitRow(sj.id, "scan:"+gateRef, func(it jobs.Item) bool { return it.Result[rkPhase] == "pulling" })
+	if row.Result[rkNode] != "n1" {
+		t.Errorf("pulling row = %v, want the manager n1 named before the pull", row.Result)
+	}
+	close(release)
+	job, v := f.finish(sj)
+	if got := f.pullsMade(); len(got) != 1 || got[0] != (pullCall{"agent-n1", gateRef}) {
+		t.Fatalf("pulls = %v, want one pull of the image on n1", got)
+	}
+	if len(v.Pulled) != 1 || v.Pulled[0] != (stackops.PulledImage{NodeID: "agent-n1", Ref: gateRef}) {
+		t.Errorf("Pulled = %+v, want the pull on n1 in the ledger", v.Pulled)
+	}
+	if v.Outcome != stackops.GatePassed {
+		t.Errorf("outcome = %q, want passed", v.Outcome)
+	}
+	if res := oneRow(t, job).Result; res[rkKey] != f.keys["linux/amd64"].Token() || res[rkNode] != "n1" || res[rkPhase] != "done" {
+		t.Errorf("row = %v, want the key of the image the pull left on n1", res)
+	}
+}
+
+func TestGatePlacePullFailureWarns(t *testing.T) {
+	f := newPlaceFix(t)
+	f.node("n1", "manager", "x86_64", false)
+	f.ready()
+	f.onPull = func(string, string) (bool, error) { return false, errors.New("unauthorized") }
+
+	job, v := f.finish(f.startJudgeReq(f.request(swarmImage())))
+	if v.Outcome != stackops.GateWarned || len(v.Pulled) != 0 {
+		t.Fatalf("verdict = %+v, want warned and nothing pulled", v)
+	}
+	row := oneRow(t, job)
+	if row.Result[rkReasonCode] != CodePullFailed || row.Result[rkOutcome] != stackops.GateWarned || row.Result[rkPhase] != "done" {
+		t.Errorf("row = %v, want done, warned, pull_failed", row.Result)
+	}
+	if n := len(f.hub.requests()); n != 0 {
+		t.Errorf("%d scans, want none", n)
+	}
+}
