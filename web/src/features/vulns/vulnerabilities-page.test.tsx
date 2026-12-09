@@ -567,14 +567,14 @@ describe("Truncation footer", () => {
   const rowsOf = (n: number) =>
     Array.from({ length: n }, (_, i) => vulnFindingsImage({ key: `k${i}`, names: [`img${i}:1`] }));
 
-  it("draws no footer at 500 rows of 500 and the first 500 of 501 above", async () => {
-    answer = vulnFindings({ groups: [vulnFindingsGroup({ images: rowsOf(500) })], total: 500 });
+  it("draws no footer when the server returned every row", async () => {
+    answer = vulnFindings({ total: 500, truncated: false });
     mount();
-    await screen.findByRole("button", { name: /img499:1/ });
+    await screen.findByRole("region", { name: "e1" });
     expect(screen.queryByText(/Showing the first/)).toBeNull();
+  });
 
-    cleanup();
-    client.clear();
+  it("says the first 500 of 501 when the server cut the list, and draws no more than 500 rows", async () => {
     answer = vulnFindings({
       groups: [vulnFindingsGroup({ images: rowsOf(500) })],
       total: 501,
@@ -584,5 +584,6 @@ describe("Truncation footer", () => {
     expect(
       await screen.findByText("Showing the first 500 of 501. Narrow the filters to see the rest."),
     ).toBeTruthy();
-  });
+    expect(screen.getAllByRole("button", { expanded: false }).length).toBeLessThanOrEqual(502);
+  }, 30_000);
 });

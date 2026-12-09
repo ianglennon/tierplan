@@ -3,16 +3,14 @@
 
 import { useVulnFindings } from "@/api/vuln-findings";
 import { NoAccessState } from "@/components/no-access-state";
-import { Button } from "@/components/ui/button";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { VulnsDocsLink } from "@/features/vulns/docs-link";
+import {
+  FindingsEmpty,
+  FindingsFailed,
+  FindingsNotices,
+  TruncationFooter,
+} from "@/features/vulns/findings-notices";
 import type { FindingsSearch, FindingsSearchPatch } from "@/features/vulns/findings-search";
 import { ImageFindingsList } from "@/features/vulns/image-findings-list";
 import { useAnyEnvironmentPermission, useMe } from "@/hooks/use-me";
@@ -34,11 +32,15 @@ export interface VulnerabilitiesPageProps {
 // VulnerabilitiesPage is the page of every image's findings (D-02). The order, top to bottom, is
 // the title and the docs link, the toolbar, the notices, the list, the truncation footer and the
 // Unscored section; the later page plans insert theirs in that order.
-export function VulnerabilitiesPage({ search }: VulnerabilitiesPageProps) {
+export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPageProps) {
   const t = useT();
   const { data: me } = useMe();
   const allowed = useAnyEnvironmentPermission("images.read");
   const findings = useVulnFindings(search);
+  const { refetch } = findings;
+  const retry = () => void refetch();
+  // How many image rows the answer holds, which the footer compares with the total the server counted.
+  const drawn = (findings.data?.groups ?? []).reduce((n, g) => n + (g.images?.length ?? 0), 0);
 
   // A user who may read the images of no environment is told who to ask, as on the home page (D-08).
   if (!allowed) return <NoAccessState administrators={me?.administrators} />;
@@ -52,20 +54,30 @@ export function VulnerabilitiesPage({ search }: VulnerabilitiesPageProps) {
       {findings.isPending ? (
         <FindingsSkeleton />
       ) : findings.isError ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>{t("vulns.page.nothingToShow")}</EmptyTitle>
-            <EmptyDescription>{t("vulns.page.empty.allFailed.body")}</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button variant="outline" size="sm" onClick={() => void findings.refetch()}>
-              {t("vulns.page.retryEnvironments")}
-            </Button>
-          </EmptyContent>
-        </Empty>
-      ) : search.group === "image" ? (
-        <ImageFindingsList answer={findings.data} search={search} />
-      ) : null}
+        <FindingsFailed onRetry={retry} retrying={findings.isFetching} />
+      ) : (
+        <>
+          <FindingsNotices answer={findings.data} onRetry={retry} retrying={findings.isFetching} />
+          {search.group === "image" ? (
+            drawn > 0 ? (
+              <>
+                <ImageFindingsList answer={findings.data} search={search} />
+                {findings.data.truncated ? (
+                  <TruncationFooter shown={drawn} total={findings.data.total} />
+                ) : null}
+              </>
+            ) : (
+              <FindingsEmpty
+                answer={findings.data}
+                search={search}
+                onChange={onChange}
+                onRetry={retry}
+                retrying={findings.isFetching}
+              />
+            )
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
