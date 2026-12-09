@@ -212,4 +212,22 @@ describe("ReviewVerdictCell", () => {
       screen.getByText(/blocks findings at or above .*TierPlan scans again when you deploy/),
     ).toBeTruthy();
   });
+  it("draws no marker when blocking is off, and words an unscannable image for blocking when it is on", async () => {
+    const unscannable = reviewVuln({
+      badge: { dbAgeDays: 0, dbLevel: "none", reason: "scanner_unavailable", state: "unscannable" },
+      state: "unscannable",
+      verdict: undefined,
+      wouldBlock: true,
+    });
+    const { unmount } = mount(<ReviewVerdictCell envId={ENV} vuln={unscannable} threshold={7} />);
+    expect(await screen.findByText(/tries again before the switch/)).toBeTruthy();
+    expect(screen.queryByTestId("would-block-marker")).toBeNull();
+    unmount();
+    mount(<ReviewVerdictCell envId={ENV} blocking threshold={7} vuln={unscannable} />);
+    expect(
+      await screen.findByText(
+        "Couldn't be scanned. With blocking on, the switch is refused unless overridden.",
+      ),
+    ).toBeTruthy();
+  });
 });
