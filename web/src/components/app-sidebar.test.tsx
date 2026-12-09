@@ -78,6 +78,7 @@ function mount(width: number, path = "/") {
       createRoute({ getParentRoute: () => root, path: "/environments" }),
       createRoute({ getParentRoute: () => root, path: "/registries" }),
       createRoute({ getParentRoute: () => root, path: "/stacks" }),
+      createRoute({ getParentRoute: () => root, path: "/vulnerabilities" }),
       createRoute({ getParentRoute: () => root, path: "/env/$envId" }),
       createRoute({ getParentRoute: () => root, path: "/env/$envId/containers" }),
       createRoute({ getParentRoute: () => root, path: "/env/$envId/stacks" }),
@@ -174,6 +175,32 @@ describe("the All stacks item", () => {
     mount(1280);
     await screen.findByRole("link", { name: "Registries" });
     expect(screen.queryByRole("link", { name: "All stacks" })).toBeNull();
+  });
+});
+
+describe("the Vulnerabilities item", () => {
+  it("sits right after All stacks for a user who may read images, and opens the page", async () => {
+    me = makeMe({ envs: { e1: "viewer" } });
+    const router = mount(1280);
+    const link = await screen.findByRole("link", { name: "Vulnerabilities" });
+    expect(link.getAttribute("href")).toBe("/vulnerabilities");
+    const stacks = screen.getByRole("link", { name: "All stacks" });
+    const registries = screen.getByRole("link", { name: "Registries" });
+    expect(link.closest("ul")).toBe(stacks.closest("ul"));
+    expect(stacks.compareDocumentPosition(link)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(link.compareDocumentPosition(registries)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(link);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/vulnerabilities"));
+  });
+
+  it("is left out for a user who may read images on no environment", async () => {
+    me = makeMe({
+      envs: { e1: "viewer" },
+      permissions: splitPermissions(["environments.read", "stacks.read"]),
+    });
+    mount(1280);
+    await screen.findByRole("link", { name: "All stacks" });
+    expect(screen.queryByRole("link", { name: "Vulnerabilities" })).toBeNull();
   });
 });
 
