@@ -557,7 +557,7 @@ func (d Deps) standaloneTail(ctx context.Context, j *standaloneJob, t standalone
 	}
 	if refused != nil {
 		res.RefusalMessage = refused.Message
-		return j.failWith(ItemScan, refused.Code, refused.Image, refused.Message)
+		return j.failWith(ItemScan, refused.Code, refused.Service, refused.Message)
 	}
 
 	// 3. The SDK's up creates the networks and volumes, then the services, in one call. The networks and

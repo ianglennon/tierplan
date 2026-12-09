@@ -244,8 +244,9 @@ type Applier struct {
 	// would end the update. Empty when TierPlan cannot tell.
 	SelfContainerID string
 	// Scan is the scan-before-switch gate (phase 35): an update asks it about the new image after the pull and before the
-	// first write to the engine. It is advisory here, so no verdict stops an update; only a cancel does. Nil means no gate and
-	// the scan step ends done with skip=gate_off, as stackops.Deps.Scan.
+	// first write to the engine. While the environment does not block it is advisory, so no verdict stops an update but a cancel; when it blocks, a
+	// refused verdict (vuln_blocked or vuln_unverified) stops the update before anything is written, unless an override covers
+	// it. Nil means no gate and the scan step ends done with skip=gate_off, as stackops.Deps.Scan.
 	Scan stackops.ScanGate
 	Log  *slog.Logger
 }

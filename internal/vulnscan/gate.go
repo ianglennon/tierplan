@@ -231,10 +231,12 @@ type gateRun struct {
 // gateRow is the sub-row of one image and platform and what it waits for.
 type gateRow struct {
 	id, image, platform string
-	names               []string
-	waits               []*gateWait
-	res                 map[string]string
-	ended, added        bool
+	// service is the service the image is for, which a refused deploy names as the one it stopped at.
+	service      string
+	names        []string
+	waits        []*gateWait
+	res          map[string]string
+	ended, added bool
 	// outcome is how the row ended: stackops.GatePassed, GateWarned, or with blocking on rowBlocked, rowUnverified and,
 	// once an override is honoured, GateOverridden.
 	outcome string
@@ -527,8 +529,8 @@ func (run *gateRun) onOutcome(ctx context.Context, w *gateWait, o Outcome) {
 		}
 		w.keys = keys
 	default:
-		// A failed scan, an unscannable image and anything else that is not a result are only unverified: the gate is
-		// advisory, so the row says why and the deploy goes on (D-04).
+		// A failed scan, an unscannable image and anything else that is not a result are only unverified: the row says why,
+		// and the deploy goes on while the gate is advisory (D-04) and is refused when the environment blocks.
 		w.code = o.Code
 		if w.code == "" {
 			w.code = o.State
@@ -693,7 +695,7 @@ func (run *gateRun) newRow(img stackops.GateImage, platform string, multi bool) 
 	if repos := repositoriesOf([]string{img.Ref}); len(repos) > 0 {
 		repository = repos[0]
 	}
-	return &gateRow{id: id, image: img.Ref, platform: platform, res: map[string]string{
+	return &gateRow{id: id, image: img.Ref, service: img.Service, platform: platform, res: map[string]string{
 		rkPhase: gatePhaseWaiting, rkImage: img.Ref, rkPlatform: platform, rkRepository: repository,
 	}}
 }
@@ -775,7 +777,7 @@ func (run *gateRun) verdict() stackops.GateVerdict {
 			break
 		}
 	}
-	v.Image = first.image
+	v.Image, v.Service = first.image, first.service
 	v.Message = refusalMessage(first, refused)
 	seen := map[string]bool{}
 	for _, row := range refused {

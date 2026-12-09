@@ -21,7 +21,7 @@ const refusedMessage = "nginx:1.27 has 1 finding at or above 9.0."
 
 func refusedVerdict(code string) stackops.GateVerdict {
 	return stackops.GateVerdict{
-		Outcome: stackops.GateRefused, Code: code, Image: "nginx:1.27", Keys: []string{"k"},
+		Outcome: stackops.GateRefused, Code: code, Image: "nginx:1.27", Service: "web", Keys: []string{"k"},
 		Message: refusedMessage, Blocking: true, OverrideAllowed: true,
 	}
 }
@@ -52,6 +52,9 @@ func TestGateSwarmRefusalFailsBeforeWrites(t *testing.T) {
 
 	if res.OK() || res.Code != stackops.CodeVulnBlocked || res.Wrote {
 		t.Fatalf("result = %+v, want vuln_blocked with nothing written", res)
+	}
+	if res.FailedService != "web" {
+		t.Errorf("FailedService = %q, want the service the image is for, not the image", res.FailedService)
 	}
 	checkRefusedScan(t, job, stackops.CodeVulnBlocked)
 	got := itemStates(job)
@@ -120,6 +123,9 @@ func TestGateStandaloneRefusalFailsBeforeUp(t *testing.T) {
 
 	if res.OK() || res.Code != stackops.CodeVulnBlocked || res.Wrote || stand.callCount() != 0 {
 		t.Fatalf("result = %+v after %d runs, want vuln_blocked with no Compose up and nothing written", res, stand.callCount())
+	}
+	if res.FailedService != "web" {
+		t.Errorf("FailedService = %q, want the service the image is for, not the image", res.FailedService)
 	}
 	checkRefusedScan(t, job, stackops.CodeVulnBlocked)
 	got := itemStates(job)

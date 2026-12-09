@@ -564,7 +564,7 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 	}
 	if scanRefused != nil {
 		res.RefusalMessage = scanRefused.Message
-		return failWith(ItemScan, scanRefused.Code, scanRefused.Image, scanRefused.Message)
+		return failWith(ItemScan, scanRefused.Code, scanRefused.Service, scanRefused.Message)
 	}
 
 	// 3. Networks: create each one the stack uses that does not exist yet, and check that the

@@ -57,8 +57,8 @@ const (
 	GateCancelled  = "cancelled"
 )
 
-// The codes a deploy ends the scan step with when the gate refuses it. Nothing returns them until the blocking
-// plans land: the gate is advisory and never refuses (D-26).
+// The codes a deploy ends the scan step with when the gate refuses it. The gate returns them only for an environment
+// that blocks (D-26): while blocking is off it is advisory and never refuses.
 const (
 	CodeVulnBlocked    = "vuln_blocked"
 	CodeVulnUnverified = "vuln_unverified"
@@ -136,9 +136,9 @@ type PulledImage struct {
 type GateVerdict struct {
 	// Outcome is one of the Gate constants.
 	Outcome string
-	// Code is CodeVulnBlocked or CodeVulnUnverified for a refusal, Image the image it is about, and Message the
-	// sentence that says so.
-	Code, Image, Message string
+	// Code is CodeVulnBlocked or CodeVulnUnverified for a refusal, Image the image it is about, Service the service
+	// (GateImage.Service) that image is for, and Message the sentence that says so.
+	Code, Image, Service, Message string
 	// Keys are the content keys a refusal is about, which an override must name.
 	Keys []string
 	// Blocking, OverrideAllowed and Automatic are echoed from the policy and the request for the console.

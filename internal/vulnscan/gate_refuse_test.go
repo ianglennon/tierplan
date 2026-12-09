@@ -77,6 +77,9 @@ func TestGateRefusesBlocked(t *testing.T) {
 	if v.Outcome != stackops.GateRefused || v.Code != stackops.CodeVulnBlocked || v.Image != gateRef || !v.Blocking {
 		t.Fatalf("verdict = %+v, want refused vuln_blocked for %s with Blocking", v, gateRef)
 	}
+	if v.Service != "web" {
+		t.Errorf("Service = %q, want the service of the refused image (web)", v.Service)
+	}
 	if len(v.Keys) != 1 || v.Keys[0] != k.String() {
 		t.Errorf("Keys = %v, want [%s]", v.Keys, k.String())
 	}
