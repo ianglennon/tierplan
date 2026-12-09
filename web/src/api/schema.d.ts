@@ -34751,7 +34751,7 @@ export interface operations {
                 showIgnored?: boolean;
                 /** @description How the answer is grouped: image (the default) answers groups of image rows, cve one row for each vulnerability ID in cves. Every filter, the chips and the notices are the same for both */
                 group?: "image" | "cve";
-                /** @description Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap */
+                /** @description Search: a case-insensitive substring of a vulnerability ID, a package, or an image repository or name (tag or digest), at most 200 characters. Applied before the 500-row cap */
                 q?: string;
                 /** @description One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and with group image its rows carry the finding lines */
                 key?: string;

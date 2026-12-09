@@ -618,7 +618,7 @@ func TestVulnFindingsFixableIgnoredAndQuery(t *testing.T) {
 		t.Errorf("ignored line = %+v, want the ignore with who made it and when", ignored)
 	}
 
-	for _, q := range []string{"cve-2024-0003", "OPENSSL", "LIBRARY/NGINX"} {
+	for _, q := range []string{"cve-2024-0003", "OPENSSL", "LIBRARY/NGINX", "nginx:1.27"} {
 		_, _, got := f.findings(t, "viewer", url.Values{"q": {q}, "showIgnored": {"true"}})
 		if got.Total != 1 {
 			t.Errorf("q = %q total %d, want the image", q, got.Total)

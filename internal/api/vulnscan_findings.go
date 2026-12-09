@@ -44,7 +44,7 @@ type VulnFindingsInput struct {
 	Fixable     string `query:"fixable" enum:",fixable,nofix" doc:"fixable keeps findings with a fixed version, nofix those without one. Applied before the 500-row cap"`
 	ShowIgnored bool   `query:"showIgnored" doc:"Also list the findings an active ignore applies to, each with ignored true. They are left out by default"`
 	Group       string `query:"group" enum:"image,cve" default:"image" doc:"How the answer is grouped: image (the default) answers groups of image rows, cve one row for each vulnerability ID in cves. Every filter, the chips and the notices are the same for both"`
-	Q           string `query:"q" maxLength:"200" doc:"Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap"`
+	Q           string `query:"q" maxLength:"200" doc:"Search: a case-insensitive substring of a vulnerability ID, a package, or an image repository or name (tag or digest), at most 200 characters. Applied before the 500-row cap"`
 	Key         string `query:"key" maxLength:"200" doc:"One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and with group image its rows carry the finding lines"`
 }
 
@@ -505,8 +505,9 @@ func (f findingsFilter) keeps(im *findingsImage, l findingLine) bool {
 	if f.q == "" {
 		return true
 	}
-	return strings.Contains(strings.ToLower(l.f.ID), f.q) || strings.Contains(strings.ToLower(l.f.Pkg), f.q) ||
-		slices.ContainsFunc(im.img.Repositories, func(r string) bool { return strings.Contains(strings.ToLower(r), f.q) })
+	has := func(v string) bool { return strings.Contains(strings.ToLower(v), f.q) }
+	// Names are the tags and digests, so "nginx:1.21" finds the image as the page shows it.
+	return has(l.f.ID) || has(l.f.Pkg) || slices.ContainsFunc(im.img.Repositories, has) || slices.ContainsFunc(im.img.Names, has)
 }
 
 // severe says whether a scored line passes the severity filter.

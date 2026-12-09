@@ -56565,12 +56565,12 @@
             }
           },
           {
-            "description": "Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap",
+            "description": "Search: a case-insensitive substring of a vulnerability ID, a package, or an image repository or name (tag or digest), at most 200 characters. Applied before the 500-row cap",
             "explode": false,
             "in": "query",
             "name": "q",
             "schema": {
-              "description": "Search: a case-insensitive substring of a vulnerability ID, a package or an image repository, at most 200 characters. Applied before the 500-row cap",
+              "description": "Search: a case-insensitive substring of a vulnerability ID, a package, or an image repository or name (tag or digest), at most 200 characters. Applied before the 500-row cap",
               "maxLength": 200,
               "type": "string"
             }
