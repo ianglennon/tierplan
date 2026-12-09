@@ -14,6 +14,7 @@ import "@/i18n";
 import { makeMe } from "@/test-me";
 import { splitPermissions } from "@/test-permissions";
 import { TestRouter } from "@/test-router";
+import { vulnRollup, vulnSummary } from "@/test-vulns";
 
 let me: ReturnType<typeof makeMe>;
 let client: QueryClient;
@@ -22,6 +23,12 @@ let listStatus: number;
 let requests: string[];
 // Fields of the answer a test sets on top of the groups.
 let extra: Record<string, unknown>;
+// The vulnerability summary each environment answers, by environment ID, with its status, a gate that holds
+// it back, and the environments it was asked for, in order.
+let summaries: Record<string, unknown>;
+let summaryStatus: Record<string, number>;
+let summaryGates: Record<string, Promise<void>>;
+let summaryRequests: string[];
 
 const stack = (over: Record<string, unknown> = {}) => ({
   id: "s1",
@@ -89,6 +96,10 @@ beforeEach(() => {
   listStatus = 200;
   requests = [];
   extra = {};
+  summaries = {};
+  summaryStatus = {};
+  summaryGates = {};
+  summaryRequests = [];
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
   vi.stubGlobal(
@@ -97,6 +108,16 @@ beforeEach(() => {
       const url = new URL(req.url);
       if (url.pathname === "/api/me") return Response.json(me);
       if (url.pathname === "/api/environments") return Response.json({ items: ENVIRONMENTS });
+      const summaryPath = /^\/api\/env\/([^/]+)\/vulns\/summary$/.exec(url.pathname);
+      if (summaryPath) {
+        const envId = summaryPath[1] as string;
+        summaryRequests.push(envId);
+        const gate = summaryGates[envId];
+        if (gate) await gate;
+        const status = summaryStatus[envId] ?? 200;
+        if (status !== 200) return Response.json({ title: "x", status }, { status });
+        return Response.json(summaries[envId] ?? vulnSummary());
+      }
       if (url.pathname === "/api/stacks") {
         requests.push(url.search);
         if (listStatus !== 200)
@@ -719,5 +740,87 @@ describe("GlobalStackList: the Updates available filter (12-10)", () => {
     ).toBeTruthy();
     // The list does not say there are no stacks while an environment that may hold some is named.
     expect(screen.queryByRole("heading", { name: "No stacks yet", level: 2 })).toBeNull();
+  });
+});
+
+describe("GlobalStackList: the Vulnerabilities column (34-11)", () => {
+  const SIX = {
+    groups: [
+      group("e1", "Prod", "swarm", [
+        stack({ id: "a", name: "alpha" }),
+        stack({ id: "b", name: "beta" }),
+        stack({ id: "c", name: "gamma" }),
+      ]),
+      group("e2", "Staging", "standalone", [
+        stack({ id: "d", name: "delta", target: "standalone" }),
+        stack({ id: "e", name: "epsilon", target: "standalone" }),
+        stack({ id: "f", name: "zeta", target: "standalone" }),
+      ]),
+    ],
+    failedEnvironments: [],
+  };
+  const cellOf = (name: string) => {
+    const row = screen.getByRole("link", { name }).closest("tr");
+    if (!row) throw new Error(`no row for ${name}`);
+    return row;
+  };
+
+  it("asks for one summary per visible environment, however many stacks it has", async () => {
+    answer = SIX;
+    mount();
+    await screen.findByRole("link", { name: "alpha" });
+    await waitFor(() => expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0));
+    expect([...summaryRequests].sort()).toEqual(["e1", "e2"]);
+  });
+
+  it("shows each row the state of its own environment's summary", async () => {
+    answer = SIX;
+    summaries = {
+      e1: vulnSummary({ stacks: [vulnRollup({ name: "alpha", state: "clean" })] }),
+      e2: vulnSummary({
+        stacks: [vulnRollup({ name: "delta", state: "agent_needed", reason: "local_socket_only" })],
+      }),
+    };
+    mount();
+    await screen.findByRole("link", { name: "alpha" });
+    await waitFor(() => expect(within(cellOf("alpha")).getByText("None found")).toBeTruthy());
+    expect(within(cellOf("delta")).getByText("Agent needed")).toBeTruthy();
+    // A name one environment lists is not read from another's summary.
+    expect(within(cellOf("beta")).getByText("Not scanned")).toBeTruthy();
+  });
+
+  it("keeps Prod's badges while Staging's summary is pending, and shows Staging's rows the Skeleton", async () => {
+    answer = SIX;
+    summaries = { e1: vulnSummary({ stacks: [vulnRollup({ name: "alpha", state: "clean" })] }) };
+    let release = () => {};
+    summaryGates = {
+      e2: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    };
+    mount();
+    await screen.findByRole("link", { name: "alpha" });
+    await waitFor(() => expect(within(cellOf("alpha")).getByText("None found")).toBeTruthy());
+    for (const name of ["delta", "epsilon", "zeta"]) {
+      expect(within(cellOf(name)).getByTestId("vuln-badge-loading")).toBeTruthy();
+      expect(within(cellOf(name)).queryByText("None found")).toBeNull();
+    }
+    expect(within(cellOf("beta")).queryByTestId("vuln-badge-loading")).toBeNull();
+    release();
+    await waitFor(() => expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0));
+  });
+
+  it("reads Unavailable for Staging when its summary fails, and leaves Prod's rows alone", async () => {
+    answer = SIX;
+    summaries = { e1: vulnSummary({ stacks: [vulnRollup({ name: "alpha", state: "clean" })] }) };
+    summaryStatus = { e2: 500 };
+    mount();
+    await screen.findByRole("link", { name: "alpha" });
+    await waitFor(() => expect(within(cellOf("delta")).getByText("Unavailable")).toBeTruthy());
+    for (const name of ["delta", "epsilon", "zeta"]) {
+      expect(within(cellOf(name)).queryByText("None found")).toBeNull();
+    }
+    expect(within(cellOf("alpha")).getByText("None found")).toBeTruthy();
+    expect(within(cellOf("beta")).queryByText("Unavailable")).toBeNull();
   });
 });
