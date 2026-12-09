@@ -220,6 +220,17 @@ async function openNginx() {
 }
 
 describe("An image row's finding lines", () => {
+  it("draws two lines of the same package and version in one image, each with a key of its own", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    linesAnswer = withLines([vulnFinding(), vulnFinding()]);
+    await openNginx();
+    const table = await screen.findByRole("table");
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    const duplicateKey = errors.mock.calls.some((call) => String(call[0]).includes("same key"));
+    errors.mockRestore();
+    expect(duplicateKey).toBe(false);
+  });
+
   it("asks for the image's lines with the current filters and draws each line in full", async () => {
     linesAnswer = withLines([
       vulnFinding(),

@@ -38,6 +38,18 @@ function lineKey(line: VulnFinding): string {
   return `${line.vulnId}|${line.pkg}|${line.installed}`;
 }
 
+// uniqueKeys makes React keys of a list of identity strings that may repeat. The same package at the same
+// version in two paths of one image gives two lines with one identity, so a repeat takes the number of
+// its place among the equal ones (the server orders them, so the number is the same on each read).
+export function uniqueKeys(identities: readonly string[]): string[] {
+  const seen = new Map<string, number>();
+  return identities.map((identity) => {
+    const n = seen.get(identity) ?? 0;
+    seen.set(identity, n + 1);
+    return n === 0 ? identity : `${identity}#${n}`;
+  });
+}
+
 // Truncated draws a long mono value on one line with the whole of it in a tooltip.
 function Truncated({ value }: { value: string }) {
   return (
@@ -193,13 +205,14 @@ export function FindingRows({
 }) {
   const t = useT();
   const mobile = useIsMobile();
+  const keys = uniqueKeys(lines.map(lineKey));
 
   if (mobile) {
     return (
       <ItemGroup className="gap-2 p-3">
-        {lines.map((line) => (
+        {lines.map((line, index) => (
           <Item
-            key={lineKey(line)}
+            key={keys[index]}
             variant="outline"
             className={cn(
               "flex-col flex-nowrap items-stretch gap-1",
@@ -249,8 +262,8 @@ export function FindingRows({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {lines.map((line) => (
-          <TableRow key={lineKey(line)} className={cn(line.ignored && "text-muted-foreground")}>
+        {lines.map((line, index) => (
+          <TableRow key={keys[index]} className={cn(line.ignored && "text-muted-foreground")}>
             <TableCell>
               <SeverityMark band={line.band} />
             </TableCell>
