@@ -405,7 +405,9 @@ export function ReviewPage({
   // dialog, which words it and keeps the reason; success opens the console like any deploy.
   async function deployAnyway(reason: string, keys: string[]) {
     const body = deployBody();
-    if (!body || deploy$.isPending || deploy$.isSuccess) return;
+    // Nothing is sent here, so the dialog must not close as if it had been: it stays open with the generic
+    // start failure and the reason kept.
+    if (!body || deploy$.isPending || deploy$.isSuccess) throw new Error("deploy_not_started");
     const answer = await deploy$.mutateAsync({ ...body, vulnOverride: { reason, keys } });
     onDeployed(answer.jobId);
   }
