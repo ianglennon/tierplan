@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import type { EnvironmentItem } from "@/api/environments";
+import type { VulnIgnore } from "@/api/vuln-ignores";
+import type { VulnAlertMute } from "@/api/vuln-mutes";
 import type { VulnScanEnvPolicy } from "@/api/vuln-policy";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EnvVulnsCard } from "@/features/vulns/env-vulns-card";
@@ -25,7 +27,34 @@ vi.mock("@/lib/toast", () => ({
   toastSuccessWithAction: vi.fn(),
 }));
 
+// The ignore list draws a table from 768px and cards below it.
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
+
 const ENV = "e1";
+const NGINX = "docker.io/library/nginx";
+
+const ignore = (extra: Partial<VulnIgnore> = {}): VulnIgnore => ({
+  id: "ig1",
+  vulnId: "CVE-2026-0001",
+  pkg: "openssl",
+  repository: NGINX,
+  envId: ENV,
+  scope: "environment",
+  category: "accepted_risk",
+  reason: "Not reachable",
+  expiresAt: null,
+  expired: false,
+  createdBy: "Ada",
+  updatedBy: "Ada",
+  createdAt: "2026-11-20T10:00:00Z",
+  updatedAt: "2026-11-20T10:00:00Z",
+  ...extra,
+});
+const mute = (repository: string): VulnAlertMute => ({
+  repository,
+  mutedBy: "Ada",
+  mutedAt: "2026-12-01T10:00:00Z",
+});
 
 const AGENT_ENV = {
   id: ENV,
@@ -76,6 +105,9 @@ let saveAnswer: (() => Response) | undefined;
 let readAnswer: (() => Promise<Response>) | undefined;
 // The requests the stubbed server saw, "METHOD path".
 let seen: string[];
+// The ignores and mutes the stubbed server holds.
+let ignores: VulnIgnore[];
+let mutes: VulnAlertMute[];
 
 const problem = (
   type: string,
@@ -118,6 +150,8 @@ beforeEach(() => {
   saveAnswer = undefined;
   readAnswer = undefined;
   seen = [];
+  ignores = [];
+  mutes = [];
   for (const m of Object.values(toasts)) m.mockReset();
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal(
@@ -138,6 +172,17 @@ beforeEach(() => {
         if (saveAnswer) return saveAnswer();
         held = applied(body);
         return Response.json(held);
+      }
+      if (path === `/api/env/${ENV}/vulns/ignores` && req.method === "GET") {
+        return Response.json({ ignores });
+      }
+      if (path === `/api/env/${ENV}/vulns/alerts/mutes` && req.method === "GET") {
+        return Response.json({ mutes });
+      }
+      if (path.startsWith(`/api/env/${ENV}/vulns/alerts/mutes/`) && req.method === "DELETE") {
+        const gone = decodeURIComponent(path.split("/mutes/")[1] ?? "");
+        mutes = mutes.filter((m) => m.repository !== gone);
+        return Response.json({ repository: gone, muted: false, changed: true });
       }
       return Response.json({}, { status: 404 });
     }),
@@ -344,5 +389,82 @@ describe("EnvVulnsCard permissions, local environments and failures", () => {
       await screen.findByRole("status", { name: "Loading the scanning settings" }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: SAVE })).toBeNull();
+  });
+});
+
+describe("EnvVulnsCard ignores and muted alerts", () => {
+  it("lists the environment's ignores, then the all-environment ones read-only under a separator", async () => {
+    ignores = [
+      ignore(),
+      ignore({ id: "ig2", vulnId: "CVE-2026-0002", envId: null, scope: "global", repository: "" }),
+    ];
+    mount();
+    const own = await screen.findByRole("heading", { name: "Ignores for this environment" });
+    expect(own).toBeTruthy();
+    expect(await screen.findByText("CVE-2026-0001")).toBeTruthy();
+    expect(screen.getByText("CVE-2026-0002")).toBeTruthy();
+    expect(screen.getByText("Applies to all environments")).toBeTruthy();
+    expect(screen.getByRole("separator")).toBeTruthy();
+    // Only the environment's own ignore has an actions menu.
+    expect(screen.getAllByRole("button", { name: /^Actions for / })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Actions for CVE-2026-0001" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add ignore" })).toBeTruthy();
+  });
+
+  it("says so when there are no ignores and no muted repositories, with no separator", async () => {
+    mount();
+    expect(await screen.findByText(/^No ignores yet\./)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "No repositories are muted. Mute one from a row on the Vulnerabilities page.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Applies to all environments")).toBeNull();
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+
+  it("opens the add dialog for this environment from Add ignore", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Add ignore" }));
+    expect(await screen.findByRole("dialog", { name: "Add an ignore" })).toBeTruthy();
+  });
+
+  it("unmutes a repository at once, with no Save", async () => {
+    mutes = [mute(NGINX)];
+    mount();
+    expect(await screen.findByRole("heading", { name: "Muted alerts" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: `Unmute alerts for ${NGINX}` }));
+    await waitFor(() =>
+      expect(seen).toContain(
+        `DELETE /api/env/${ENV}/vulns/alerts/mutes/${encodeURIComponent(NGINX)}`,
+      ),
+    );
+    expect(puts).toHaveLength(0);
+  });
+
+  it("holds both lists read-only with the reason for someone without vulns.ignore", async () => {
+    me = holding("vulns.policy");
+    ignores = [ignore()];
+    mutes = [mute(NGINX)];
+    mount();
+    const menu = await screen.findByRole("button", { name: "Actions for CVE-2026-0001" });
+    expect(menu.getAttribute("aria-disabled")).toBe("true");
+    expect(reasonOf(menu)).toBe("Needs Admin to change this in e1.");
+    const add = screen.getByRole("button", { name: "Add ignore" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(reasonOf(add)).toBe("Needs Admin to change this in e1.");
+    const unmute = await screen.findByRole("button", { name: `Unmute alerts for ${NGINX}` });
+    expect(unmute.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(unmute);
+    expect(seen.some((s) => s.startsWith("DELETE"))).toBe(false);
+  });
+
+  it("lets the lists grow with the page instead of scrolling in a box of their own", async () => {
+    ignores = Array.from({ length: 30 }, (_, i) =>
+      ignore({ id: `ig${i}`, vulnId: `CVE-2026-${i}` }),
+    );
+    mount();
+    await screen.findByText("CVE-2026-0");
+    expect(document.querySelector("[class*='max-h-'], [class*='overflow-y-auto']")).toBeNull();
   });
 });
