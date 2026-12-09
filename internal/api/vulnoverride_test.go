@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,9 +155,11 @@ func TestDeployOverridePrecheck(t *testing.T) {
 		{"a key list with one good key and one that does not parse", true, func(o *overrideFix) *roleCaller { return o.override },
 			overrideJSON("accepted", overrideKey, "sha256:short linux/amd64"), http.StatusUnprocessableEntity, "vuln_override_keys"},
 		{"no key at all", true, func(o *overrideFix) *roleCaller { return o.override },
-			`{"reason":"accepted","keys":[]}`, http.StatusUnprocessableEntity, ""},
+			`{"reason":"accepted","keys":[]}`, http.StatusUnprocessableEntity, "vuln_override_keys"},
 		{"no keys field", true, func(o *overrideFix) *roleCaller { return o.override },
-			`{"reason":"accepted"}`, http.StatusUnprocessableEntity, ""},
+			`{"reason":"accepted"}`, http.StatusUnprocessableEntity, "vuln_override_keys"},
+		{"201 keys", true, func(o *overrideFix) *roleCaller { return o.override },
+			overrideJSON("accepted", slices.Repeat([]string{overrideKey}, 201)...), http.StatusUnprocessableEntity, "vuln_override_keys"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -166,8 +169,8 @@ func TestDeployOverridePrecheck(t *testing.T) {
 			if rec.Code != tc.status {
 				t.Fatalf("deploy: %d %s, want %d", rec.Code, rec.Body, tc.status)
 			}
-			// An empty key list is refused by the schema (minItems 1) before the handler runs, with the generic problem.
-			if tc.code != "" && problemType(t, rec) != tc.code {
+			// Every refusal is the handler's own code, an empty or missing key list included, so the dialog words it.
+			if problemType(t, rec) != tc.code {
 				t.Errorf("problem type = %q, want %q: %s", problemType(t, rec), tc.code, rec.Body)
 			}
 			if revs := o.f.revisions(t, o.stack.ID); len(revs) != 0 {
