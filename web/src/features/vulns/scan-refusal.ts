@@ -19,7 +19,7 @@ export const VULN_UNVERIFIED = "vuln_unverified";
 
 export interface ScanRefusal {
   code: typeof VULN_BLOCKED | typeof VULN_UNVERIFIED;
-  // The refused images in the order the sub-rows list them.
+  // The refused images in the order the sub-rows list them, once each however many platforms are refused.
   images: RefusedImage[];
   // The block threshold as a score, from the refused sub-rows.
   threshold: number | undefined;
@@ -37,6 +37,11 @@ export interface ScanRefusal {
 // isScanRefusalCode says whether a failure code is the gate's refusal.
 export function isScanRefusalCode(code: string | undefined): boolean {
   return code === VULN_BLOCKED || code === VULN_UNVERIFIED;
+}
+
+// imageOfRow is the image reference a refused sub-row is for.
+function imageOfRow(row: StackJobItem): string {
+  return row.result?.image || row.id.slice(`${SCAN_STEP}:`.length).split("|")[0] || row.label;
 }
 
 function numberOf(raw: string | undefined): number | undefined {
@@ -80,11 +85,24 @@ export function scanRefusalOf(
       (i.result?.outcome === "blocked" || i.result?.outcome === "unverified"),
   );
   const stepImage = result.image ?? "";
-  const images: RefusedImage[] = rows.map((r) => ({
-    image: r.result?.image || r.id.slice(`${SCAN_STEP}:`.length).split("|")[0] || r.label,
-    platform: r.result?.platform || undefined,
-    reasonCode: r.result?.reasonCode || undefined,
-  }));
+  // The images the refusal is about, one for each image and not for each platform of it, and only those the
+  // refusal's own code names: a blocked refusal counts the images with findings, an unverified one the images
+  // that could not be checked. The server's own message counts images the same way.
+  const named = rows.filter(
+    (r) => r.result?.outcome === (step.code === VULN_BLOCKED ? "blocked" : "unverified"),
+  );
+  const images: RefusedImage[] = [];
+  const seen = new Set<string>();
+  for (const r of named.length > 0 ? named : rows) {
+    const image = imageOfRow(r);
+    if (seen.has(image)) continue;
+    seen.add(image);
+    images.push({
+      image,
+      platform: r.result?.platform || undefined,
+      reasonCode: r.result?.reasonCode || undefined,
+    });
+  }
   if (images.length === 0 && stepImage) images.push({ image: stepImage });
   const threshold = rows.map((r) => numberOf(r.result?.threshold)).find((n) => n !== undefined);
   let keys = keysOf(result.keys);
@@ -119,7 +137,7 @@ export function overrideKeysOf(t: Translate, refusal: ScanRefusal): OverrideKey[
     const row = owner.get(tokenOf(key));
     if (!row) return { key, image: refusal.image };
     const result = row.result ?? {};
-    const image = refusal.images[refusal.rows.indexOf(row)]?.image ?? refusal.image;
+    const image = imageOfRow(row) || refusal.image;
     const base = { key, image, platform: result.platform || undefined };
     if (result.outcome === "unverified") return { ...base, reason: result.reasonCode || "unknown" };
     const count = numberOf(result.blockCount);
