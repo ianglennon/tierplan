@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -263,6 +264,9 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 	// claims says whether this deploy stored the stack's claims (and what the stack held before), so a deploy that does not
 	// end well puts them back.
 	var claims claimWrite
+	// gatePulled is what the vulnerability gate pulled on the nodes, so a deploy that stops before it switches removes
+	// those images again (GATE-06).
+	var gatePulled []PulledImage
 	defer func() {
 		// The claims go back first, with the operation lock still held: a hostname only the failed revision asked for
 		// is free for the next deploy the moment the lock is let go (D-16, D-45).
@@ -270,6 +274,17 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 			if err := d.revertClaims(ctx, in.EnvID, in.Stack.ID, in.Ingress.Actor, in.Ingress.CanView, claims.Prior); err != nil {
 				noteClaimsRevertFailed(&res, prog, &final)
 			}
+		}
+		// A deploy that stopped before it switched anything leaves no image the gate pulled for it. One it did not pull
+		// before, or that a container uses, is never touched; a removal that fails is said on the cleanup item and
+		// changes neither the code nor the state of the deploy (D-18). The cleanup item says what was removed
+		// (scanPulledRemoved) and what stayed (scanPulledLeft).
+		if len(gatePulled) > 0 && !res.OK() && !res.Wrote {
+			removed, left := d.removeGatePulls(ctx, in.EnvID, gatePulled)
+			if final.result == nil {
+				final.result = map[string]string{}
+			}
+			maps.Copy(final.result, ScanPulledResult(removed, left, d.nodeNamer(ctx, in.EnvID)))
 		}
 		if in.OnDone != nil {
 			in.OnDone(res)
@@ -522,7 +537,9 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 
 	// 2b. Scan: ask the vulnerability gate about the images whose digest changes, before anything is written. It never
 	// refuses yet (D-26); a cancel at the gate takes the ordinary cancel path.
-	if _, cancelled := d.swarmScanStep(ctx, in, r, pinned, planned, byName); cancelled {
+	var scanCancelled bool
+	gatePulled, scanCancelled = d.swarmScanStep(ctx, in, r, pinned, planned, byName)
+	if scanCancelled {
 		return fail(ItemScan, CodeCancelled, "")
 	}
 
@@ -760,7 +777,7 @@ func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Re
 	}
 	v := d.Scan.Judge(ctx, GateRequest{
 		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: images,
-		Caller: in.Caller,
+		Pull: d.gatePull(in.EnvID), Caller: in.Caller,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
 		return v.Pulled, true

@@ -6,9 +6,14 @@ package stackops
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
+	"slices"
+	"strconv"
 
 	"github.com/moby/moby/api/types/swarm"
 
+	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/jobs"
 )
 
@@ -188,4 +193,125 @@ func platformText(p swarm.Platform) string {
 		return p.OS
 	}
 	return p.OS + "/" + p.Architecture
+}
+
+// gatePull is the pull the gate is handed (GateRequest.Pull): it pulls an image the node lacks with the credential
+// the deploy itself chooses for that image, through WriteOnNode, and answers true only when the image was absent on
+// that node before. It is bounded by the gate's context alone. The registry header stays inside the shared pull
+// helper: it is in no job item, output line, log line or GateRequest field (T-35-03).
+func (d Deps) gatePull(envID string) func(ctx context.Context, nodeID, ref string) (bool, error) {
+	return func(ctx context.Context, nodeID, ref string) (bool, error) {
+		if ref == "" || imageIDRe.MatchString(ref) {
+			return false, nil // a local image's ID is not a registry's
+		}
+		present := true
+		if err := d.nodeReader(envID, nodeID)(ctx, func(c *dockerx.Client) error {
+			_, _, err := c.ImageDetail(ctx, ref)
+			switch {
+			case err == nil:
+			case dockerx.IsNotFound(err):
+				present = false
+			default:
+				return err
+			}
+			return nil
+		}); err != nil {
+			return false, err
+		}
+		if present {
+			return false, nil
+		}
+		target, err := d.pullTargetOf(ctx, envID, ref)
+		if err != nil {
+			// The error names the credential by ID and holds no value.
+			d.log().Error("could not resolve the registry credential of an image the gate pulls", "environment", envID, "image", ref, "error", err)
+			return false, err
+		}
+		if _, err := d.pullImage(ctx, envID, nodeID, target, nil); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+}
+
+// removeGatePulls removes the images the gate pulled for a deploy that stopped before it switched (GATE-06, D-18).
+func (d Deps) removeGatePulls(ctx context.Context, envID string, pulled []PulledImage) (removed int, left []PulledImage) {
+	return RemovePulled(ctx, d.Aggregator, envID, pulled, d.log())
+}
+
+// RemovePulled removes each image of the ledger on its node, without force, so an image a container uses is
+// refused by the engine and stays. It only ever touches an entry of pulled, which are the images the gate reported
+// absent before it pulled them, and it runs under a context that outlives a cancelled job so a cancelled deploy
+// still cleans up. An image already gone counts as removed; a refusal or any other error leaves the entry in left
+// and is logged, and changes nothing else.
+func RemovePulled(ctx context.Context, agg *envs.Aggregator, envID string, pulled []PulledImage, log *slog.Logger) (removed int, left []PulledImage) {
+	if len(pulled) == 0 {
+		return 0, nil
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	for _, p := range pulled {
+		err := agg.WriteOnNode(rctx, envID, p.NodeID, func(c *dockerx.Client) error {
+			det, _, e := c.ImageDetail(rctx, p.Ref)
+			if e != nil {
+				return e
+			}
+			names := append(slices.Clone(det.RepoTags), det.RepoDigests...)
+			return c.ImageRemove(rctx, det.ID, names)
+		})
+		if err == nil || dockerx.IsNotFound(err) {
+			removed++
+			continue
+		}
+		left = append(left, p)
+		log.Warn("could not remove an image the vulnerability check pulled", "environment", envID, "node", p.NodeID, "image", p.Ref, "error", err)
+	}
+	return removed, left
+}
+
+// ScanPulledResult is how the cleanup item says what became of the images a gate pulled: how many were removed,
+// and the ones that stayed, each as its image and the node's name (the node's ID when the name is unknown).
+func ScanPulledResult(removed int, left []PulledImage, nodeName func(string) string) map[string]string {
+	out := map[string]string{"scanPulledRemoved": strconv.Itoa(removed)}
+	if len(left) == 0 {
+		return out
+	}
+	type stayed struct {
+		Image string `json:"image"`
+		Node  string `json:"node"`
+	}
+	rows := make([]stayed, 0, len(left))
+	for _, p := range left {
+		node := p.NodeID
+		if nodeName != nil {
+			if name := nodeName(p.NodeID); name != "" {
+				node = name
+			}
+		}
+		rows = append(rows, stayed{Image: shownImage(p.Ref), Node: node})
+	}
+	if raw, err := json.Marshal(rows); err == nil {
+		out["scanPulledLeft"] = string(raw)
+	}
+	return out
+}
+
+// nodeNamer maps a node ID, as WriteOnNode takes it, to the node's name, for the cleanup's words. A node it cannot
+// name answers "".
+func (d Deps) nodeNamer(ctx context.Context, envID string) func(string) string {
+	if d.Aggregator == nil {
+		return nil
+	}
+	targets, err := d.Aggregator.SwarmNodeTargets(context.WithoutCancel(ctx), envID)
+	if err != nil {
+		return nil
+	}
+	names := make(map[string]string, len(targets))
+	for _, ref := range targets {
+		names[ref.ID] = ref.Name
+	}
+	return func(id string) string { return names[id] }
 }
