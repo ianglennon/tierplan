@@ -1701,6 +1701,41 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
     ).toContain("bg-status-warning");
   });
 
+  it("lists a finding once when the image is blocked on two platforms", async () => {
+    const [step, scan, amd64] = refused("i0", "web");
+    bulk(
+      [
+        step as Item,
+        scan as Item,
+        amd64 as Item,
+        {
+          ...(amd64 as Item),
+          id: "i0/scan:nginx:1.27|linux/arm64",
+          result: {
+            ...(amd64 as Item).result,
+            platform: "linux/arm64",
+            key: "aaa_linux_arm64",
+          },
+        },
+        top("summary", "Summary", "done", { result: { done: "0", total: "1", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    const row = rowOf("web");
+    const list = within(row).getByRole("list", { name: "Findings" });
+    const ids = within(list)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent?.match(/CVE-2026-\d+/)?.[0]);
+    expect(ids).toEqual(["CVE-2026-0000", "CVE-2026-0001", "CVE-2026-0002"]);
+    // Five distinct findings in all, three shown.
+    expect(within(row).getByText("and 2 more")).toBeTruthy();
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    errors.mockRestore();
+  });
+
   it("says an image that could not be checked couldn't be checked", async () => {
     bulk(
       [

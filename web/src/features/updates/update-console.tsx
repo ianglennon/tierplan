@@ -902,12 +902,23 @@ function itemStepsOf(job: UpdateJobView, item: StackJobItem): StackJobItem[] {
 // BlockedFindings are the worst findings of a refused row, at most three, then "and n more" as the single
 // console words it. They are the findings the server put on the refused sub-rows of the item's own scan.
 function BlockedFindings({ rows, envId }: { rows: readonly StackJobItem[]; envId: string }) {
-  const all = rows.flatMap((r) => findingsOf(r.result?.findings));
+  const listed = rows.flatMap((r) => findingsOf(r.result?.findings));
+  // An image blocked on more than one platform lists the same finding on each: it is shown once.
+  const seen = new Set<string>();
+  const all = listed.filter((f) => {
+    const id = `${f.id}|${f.pkg}|${f.installed}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
   if (all.length === 0) return null;
-  const total = rows.reduce(
-    (sum, r) => sum + (numberOf(r.result?.findingsTotal) ?? findingsOf(r.result?.findings).length),
-    0,
-  );
+  const total =
+    rows.reduce(
+      (sum, r) =>
+        sum + (numberOf(r.result?.findingsTotal) ?? findingsOf(r.result?.findings).length),
+      0,
+    ) -
+    (listed.length - all.length);
   const shown = all.slice(0, BULK_FINDINGS_SHOWN);
   return (
     <div className="flex flex-col gap-1 text-xs text-muted-foreground">
