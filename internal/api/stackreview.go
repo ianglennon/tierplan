@@ -435,10 +435,30 @@ func reviewVuln(ctx context.Context, d StacksDeps, envID string, body *StackRevi
 	body.Gate = &StackReviewGateBody{
 		Scanning: ans.Skip != stackops.SkipScanningOff, Blocking: ans.Blocking, Threshold: ans.BlockMin, OverrideAllowed: ans.OverrideAllowed,
 	}
+	// With scanning off nothing is checked, so the column is left empty, as it is for a server with no gate.
+	if !body.Gate.Scanning {
+		return
+	}
+	asked := map[string]bool{}
+	for _, a := range asks {
+		asked[a.Service] = true
+	}
 	for i, r := range body.Images {
-		if st, ok := ans.Images[r.Service]; ok {
+		switch st, ok := ans.Images[r.Service]; {
+		case r.State == stackops.ImagePinned:
+			// The digest is kept, so the image is not scanned (D-20).
+			body.Images[i].Vuln = unchangedVuln()
+		case asked[r.Service] && ok:
 			body.Images[i].Vuln = reviewVulnBody(st)
 		}
+	}
+}
+
+// unchangedVuln is the vuln of a row that keeps the digest it runs. Its badge is a neutral one that the page does not draw.
+func unchangedVuln() *StackReviewImageVulnBody {
+	return &StackReviewImageVulnBody{
+		State: "unchanged", Keys: []string{},
+		Badge: VulnImageBadgeBody{State: vulnscan.BadgeNotScanned, DBLevel: envs.VulnDBLevelNone},
 	}
 }
 
