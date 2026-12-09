@@ -318,19 +318,21 @@ func (v *vulnScanFix) getDefaults(t *testing.T, cookie string) scanDefaultsResp 
 // scanEnvResp is the answer of GET and PUT /api/env/{envId}/vulns/scan/policy. The overrides are pointers so that a
 // null is told from a value, and raw keeps the JSON to check that a null is present and not left out.
 type scanEnvResp struct {
-	EnvID          string   `json:"envId"`
-	Enabled        *bool    `json:"enabled"`
-	Schedule       *string  `json:"schedule"`
-	SchedulePreset *string  `json:"schedulePreset"`
-	ShareResults   *bool    `json:"shareResults"`
-	MemoryBytes    *int64   `json:"memoryBytes"`
-	NanoCPUs       *int64   `json:"nanoCpus"`
-	MaxImageBytes  *int64   `json:"maxImageBytes"`
-	BudgetSeconds  *int64   `json:"budgetSeconds"`
-	NotifyMin      *float64 `json:"notifyMin"`
-	BlockMin       *float64 `json:"blockMin"`
-	Version        int64    `json:"version"`
-	Effective      struct {
+	EnvID           string   `json:"envId"`
+	Enabled         *bool    `json:"enabled"`
+	Schedule        *string  `json:"schedule"`
+	SchedulePreset  *string  `json:"schedulePreset"`
+	ShareResults    *bool    `json:"shareResults"`
+	MemoryBytes     *int64   `json:"memoryBytes"`
+	NanoCPUs        *int64   `json:"nanoCpus"`
+	MaxImageBytes   *int64   `json:"maxImageBytes"`
+	BudgetSeconds   *int64   `json:"budgetSeconds"`
+	NotifyMin       *float64 `json:"notifyMin"`
+	BlockMin        *float64 `json:"blockMin"`
+	BlockEnabled    *bool    `json:"blockEnabled"`
+	OverrideAllowed *bool    `json:"overrideAllowed"`
+	Version         int64    `json:"version"`
+	Effective       struct {
 		Enabled         bool    `json:"enabled"`
 		Schedule        string  `json:"schedule"`
 		SchedulePreset  string  `json:"schedulePreset"`
@@ -343,6 +345,12 @@ type scanEnvResp struct {
 		BlockMin        float64 `json:"blockMin"`
 		NotifyMinOrigin string  `json:"notifyMinOrigin"`
 		BlockMinOrigin  string  `json:"blockMinOrigin"`
+
+		BlockEnabled          bool   `json:"blockEnabled"`
+		OverrideAllowed       bool   `json:"overrideAllowed"`
+		BlockEnabledOrigin    string `json:"blockEnabledOrigin"`
+		OverrideAllowedOrigin string `json:"overrideAllowedOrigin"`
+		Blocking              bool   `json:"blocking"`
 	} `json:"effective"`
 	raw map[string]json.RawMessage
 }
@@ -1099,6 +1107,71 @@ func TestVulnScanEnvPolicyThresholdsAudit(t *testing.T) {
 			t.Fatalf("rows = %+v, want a second row from 4.0 to default", rows)
 		}
 	})
+}
+
+// The gate switches of an environment (Phase 35, D-01): blocking and overrides allowed, each the environment's own or
+// the instance default, with where it comes from and whether blocking applies now.
+func TestVulnScanEnvPolicyGateFieldsDefault(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	code, got := f.get(t, "viewer")
+	if code != http.StatusOK {
+		t.Fatalf("get = %d", code)
+	}
+	for _, key := range []string{"blockEnabled", "overrideAllowed"} {
+		if string(got.raw[key]) != "null" {
+			t.Errorf("%s = %s, want null present in the answer", key, got.raw[key])
+		}
+	}
+	e := got.Effective
+	if got.BlockEnabled != nil || got.OverrideAllowed != nil || e.BlockEnabled || !e.OverrideAllowed ||
+		e.BlockEnabledOrigin != "global" || e.OverrideAllowedOrigin != "global" || e.Blocking {
+		t.Errorf("answer = %+v, want both null, blocking off, overrides allowed, both origins global", got)
+	}
+}
+
+func TestVulnScanEnvPolicyBlockEnabled(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	code, got := f.put(t, "envadmin", `{"version":0,"enabled":true,"blockEnabled":true}`)
+	if code != http.StatusOK || got.BlockEnabled == nil || !*got.BlockEnabled || got.OverrideAllowed != nil {
+		t.Fatalf("put = %d %+v, want 200 with blockEnabled true and overrideAllowed null", code, got)
+	}
+	e := got.Effective
+	if !e.BlockEnabled || e.BlockEnabledOrigin != "environment" || !e.Blocking || e.OverrideAllowedOrigin != "global" {
+		t.Errorf("effective = %+v, want blocking on from the environment", e)
+	}
+	_, read := f.get(t, "viewer")
+	if read.BlockEnabled == nil || !*read.BlockEnabled || !read.Effective.Blocking || read.Effective.BlockEnabledOrigin != "environment" {
+		t.Errorf("read = %+v, want the same answer as the save", read)
+	}
+	rows := f.scanAudits(t, "vuln.scan_policy_changed")
+	if len(rows) != 1 {
+		t.Fatalf("audit rows = %+v, want one", rows)
+	}
+	d := rows[0].Details
+	if d["block_enabled_from"] != "default" || d["block_enabled_to"] != "true" || d["enabled_to"] != "true" || len(d) != 4 {
+		t.Errorf("details = %v, want enabled and block_enabled, each from default to true", d)
+	}
+	if _, ok := d["override_allowed_to"]; ok {
+		t.Errorf("details = %v, want no override_allowed key for an unchanged field", d)
+	}
+
+	// Turning overrides off is its own audited change, and the same values again change nothing.
+	if code, got := f.put(t, "envadmin", `{"version":1,"enabled":true,"blockEnabled":true,"overrideAllowed":false}`); code != http.StatusOK ||
+		got.Effective.OverrideAllowed || got.Effective.OverrideAllowedOrigin != "environment" {
+		t.Fatalf("second put = %d %+v, want overrides off from the environment", code, got)
+	}
+	rows = f.scanAudits(t, "vuln.scan_policy_changed")
+	if len(rows) != 2 || rows[1].Details["override_allowed_from"] != "default" || rows[1].Details["override_allowed_to"] != "false" || len(rows[1].Details) != 2 {
+		t.Fatalf("audit rows = %+v, want a second row for override_allowed only", rows)
+	}
+	if code, got := f.put(t, "envadmin", `{"version":2,"enabled":true,"blockEnabled":true,"overrideAllowed":false}`); code != http.StatusOK || got.Version != 2 {
+		t.Fatalf("repeat put = %d %+v, want 200 at version 2", code, got)
+	}
+	if n := len(f.scanAudits(t, "vuln.scan_policy_changed")); n != 2 {
+		t.Errorf("audit rows = %d, want a save that changes nothing to write none", n)
+	}
 }
 
 // vulnSchedulePreviewAnswer is the answer of POST /api/env/{envId}/vulns/scan/schedule-preview.
