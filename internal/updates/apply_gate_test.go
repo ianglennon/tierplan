@@ -4,15 +4,19 @@
 package updates_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/internal/updates"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The scan-before-switch gate in the one-click updates (phase 35, GATE-01, GATE-06, D-09, D-12, D-13, D-18, D-26): an update of a
@@ -28,6 +32,27 @@ func itemOf(t *testing.T, job jobs.Job, id string) jobs.Item {
 	}
 	t.Fatalf("job has no %q item: %+v", id, job.Items)
 	return jobs.Item{}
+}
+
+// imageRemovals are the image deletes the engine served, as "DELETE /images/<name>?<query>".
+func imageRemovals(r *applyRig) []string {
+	var out []string
+	for _, w := range r.fake.Writes() {
+		if strings.HasPrefix(w, "DELETE /images/") {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func imagePulls(r *applyRig) int {
+	n := 0
+	for _, w := range r.fake.Writes() {
+		if strings.HasPrefix(w, "POST /images/create") {
+			n++
+		}
+	}
+	return n
 }
 
 // atJudge records what the engine had written when the gate was asked.
@@ -127,5 +152,169 @@ func TestGateServiceUpdateJudgesNewImage(t *testing.T) {
 	}
 	if run := r.runRow(t, job); run.State != updates.RunDone {
 		t.Errorf("run = %s %q, want done", run.State, run.Reason)
+	}
+}
+
+func TestGateContainerUpdateJudgesNewImage(t *testing.T) {
+	t.Parallel()
+	r := containerRig(t, nil, appContainer("running"))
+	r.offer("app", dg('b'))
+	gate := stackopstest.NewFakeScanGate()
+	r.applier.Scan = gate
+	var seen atJudge
+	gate.OnJudge = func(stackops.GateRequest) { seen.set(r.fake.Writes()) }
+
+	job := r.run(t, r.containerRequest("app", dg('b')))
+
+	if job.State != jobs.JobDone {
+		t.Fatalf("job = %s %+v, want done", job.State, job.Items)
+	}
+	reqs := gate.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("Judge was asked %d times, want once", len(reqs))
+	}
+	req := reqs[0]
+	if req.SubjectKind != "container" || req.Subject != "app" || len(req.Images) != 1 {
+		t.Fatalf("request = %+v", req)
+	}
+	img := req.Images[0]
+	if img.Ref != pinnedApp(dg('b')) || len(img.Nodes) != 1 || img.Nodes[0] == "" {
+		t.Errorf("image = %+v, want the pinned new reference on the container's node", img)
+	}
+	if creates := r.fake.ContainerCreates(); len(creates) != 1 || creates[0].Config.Image != img.Ref {
+		t.Errorf("container creates = %+v, want one with the reference the gate was given", creates)
+	}
+	writes := seen.get()
+	if !slices.ContainsFunc(writes, func(w string) bool { return strings.HasPrefix(w, "POST /images/create") }) {
+		t.Errorf("writes at Judge = %v, want the pull to have happened", writes)
+	}
+	if slices.ContainsFunc(writes, func(w string) bool { return strings.HasPrefix(w, "POST /containers/create") }) {
+		t.Errorf("writes at Judge = %v, want no container create yet", writes)
+	}
+	if scan := itemOf(t, job, stackops.ItemScan); scan.State != jobs.ItemDone || scan.Result["outcome"] != stackops.GatePassed {
+		t.Errorf("scan = %s %v, want done with outcome passed", scan.State, scan.Result)
+	}
+	if run := r.runRow(t, job); run.State != updates.RunDone {
+		t.Errorf("run = %s %q, want done", run.State, run.Reason)
+	}
+}
+
+func TestGateServiceUpdateWithNoTasksGivesConstraints(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cret-token-value-0123"
+	r := newApplyRig(t, nil, swarmService("web", 'a'))
+	// The only task is on a node nothing reaches, so there is no node to pull on.
+	r.fake.SetServiceTasks("web", dockertest.FakeServiceTask{Slot: 1, Node: "node-9", State: "running"})
+	cred, err := r.reg.Create(testsupport.Context(t), registry.CreateInput{
+		Name: "team", Type: registry.TypeGeneric, Host: "registry.test", Prefix: "team", Username: "bot", Secret: secret,
+	}, "admin-1", nil)
+	if err != nil {
+		t.Fatalf("create credential: %v", err)
+	}
+	r.heads.set("registry.test/team/web:1", answer{digest: dg('b'), credID: cred.ID})
+	gate := stackopstest.NewFakeScanGate()
+	gate.Verdict.Outcome = stackops.GateCancelled
+	r.applier.Scan = gate
+	var first, second bool
+	var pullErr error
+	gate.OnJudge = func(req stackops.GateRequest) {
+		ctx := testsupport.Context(t)
+		img := req.Images[0]
+		first, pullErr = req.Pull(ctx, r.envID, img.Ref)
+		if pullErr == nil {
+			second, pullErr = req.Pull(ctx, r.envID, img.Ref)
+		}
+		// As the real gate does, report what it pulled.
+		if first {
+			gate.Verdict.Pulled = []stackops.PulledImage{{NodeID: r.envID, Ref: img.Ref}}
+		}
+	}
+
+	job := r.run(t, r.request("web", dg('b')))
+
+	reqs := gate.Requests()
+	if len(reqs) != 1 || len(reqs[0].Images) != 1 {
+		t.Fatalf("requests = %+v, want one image", reqs)
+	}
+	img := reqs[0].Images[0]
+	if len(img.Nodes) != 0 || !slices.Equal(img.Constraints, []string{"node.role==manager"}) || reqs[0].Pull == nil {
+		t.Errorf("image = %+v, want no nodes, the service's constraints and a Pull", img)
+	}
+	if pullErr != nil || !first || second {
+		t.Errorf("Pull answered %v, %v (err %v), want true for an absent image and false for a present one", first, second, pullErr)
+	}
+	// The gate's pull carried the credential this update resolved, once: the second call found the image there.
+	pulls := r.fake.PullAuth()
+	if len(pulls) != 1 || pulls[0] == "" {
+		t.Errorf("pull headers = %v, want one pull with the update's credential", pulls)
+	}
+	if n := len(r.fake.ServiceUpdates()); n != 0 {
+		t.Errorf("service updates = %d, want none after a cancel", n)
+	}
+	// The credential is in no item or output (T-35-12).
+	if out, _ := r.hub.Output(job.ID); strings.Contains(fmt.Sprint(out), secret) {
+		t.Errorf("the job output holds the registry credential")
+	}
+	for _, it := range job.Items {
+		for k, v := range it.Result {
+			if strings.Contains(v, secret) {
+				t.Errorf("item %s result %s holds the registry credential", it.ID, k)
+			}
+		}
+	}
+}
+
+func TestGateUpdateSkipsWhenNotGated(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		gate func() stackops.ScanGate
+		want string
+	}{
+		{"no gate", func() stackops.ScanGate { return nil }, stackops.SkipGateOff},
+		{"scanning off", func() stackops.ScanGate {
+			g := stackopstest.NewFakeScanGate()
+			g.PolicyAnswer = stackops.GatePolicy{Gated: false, Skip: stackops.SkipScanningOff}
+			return g
+		}, stackops.SkipScanningOff},
+		{"agent needed", func() stackops.ScanGate {
+			g := stackopstest.NewFakeScanGate()
+			g.PolicyAnswer = stackops.GatePolicy{Gated: false, Skip: stackops.SkipAgentNeeded}
+			return g
+		}, stackops.SkipAgentNeeded},
+	}
+	for _, tc := range tests {
+		for _, kind := range []string{"service", "container"} {
+			t.Run(tc.name+" "+kind, func(t *testing.T) {
+				t.Parallel()
+				var r *applyRig
+				var req updates.Request
+				if kind == "service" {
+					r = newApplyRig(t, nil, swarmService("web", 'a'))
+					r.offer("web", dg('b'))
+					req = r.request("web", dg('b'))
+				} else {
+					r = containerRig(t, nil, appContainer("running"))
+					r.offer("app", dg('b'))
+					req = r.containerRequest("app", dg('b'))
+				}
+				if g := tc.gate(); g != nil {
+					r.applier.Scan = g
+				}
+
+				job := r.run(t, req)
+
+				if job.State != jobs.JobDone {
+					t.Fatalf("job = %s %+v, want done", job.State, job.Items)
+				}
+				scan := itemOf(t, job, stackops.ItemScan)
+				if scan.State != jobs.ItemDone || scan.Result["skip"] != tc.want {
+					t.Errorf("scan = %s %v, want done with skip=%s", scan.State, scan.Result, tc.want)
+				}
+				if g, ok := r.applier.Scan.(*stackopstest.FakeScanGate); ok && g.Judged() != 0 {
+					t.Errorf("Judge was asked %d times, want none", g.Judged())
+				}
+			})
+		}
 	}
 }
