@@ -147,10 +147,24 @@ type findingsImage struct {
 	lines []findingLine
 }
 
+// The states an environment can be left out in, before any image of it is read.
+const (
+	findingsEnvAgentNeeded = "agent_needed"
+	findingsEnvScanOff     = "scan_off"
+)
+
 // findingsEnvRead is what the read of one environment gave.
 type findingsEnvRead struct {
+	// state is findingsEnvAgentNeeded or findingsEnvScanOff when the environment adds nothing, empty when it was read.
+	state string
+	// held is how many images the environment holds, and scanned how many of them have a stored result.
+	held, scanned int
 	// images are the images with a stored result.
 	images []*findingsImage
+	// lastScan is the newest time an image of the environment was scanned.
+	lastScan time.Time
+	// mutes are the repositories whose alerts are muted in the environment.
+	mutes map[string]bool
 }
 
 // findingsRow is an image row with what the order and the cap read.
@@ -212,17 +226,45 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		AgentNeeded: []FailedEnvironmentBody{}, ScanOff: []FailedEnvironmentBody{}, NotScanned: []FailedEnvironmentBody{}, FailedEnvironments: []FailedEnvironmentBody{},
 	}
 	var rows []findingsRow
+	lastScan := map[string]time.Time{}
+	totalImages, scannedImages := 0, 0
 	for _, r := range results {
-		if r.Err != nil {
+		named := FailedEnvironmentBody{EnvID: r.Env.ID, EnvName: r.Env.Name}
+		switch {
+		case r.Err != nil:
 			d.log().Error("the findings of an environment could not be read", "environment", r.Env.ID, "error", r.Err)
-			body.FailedEnvironments = append(body.FailedEnvironments, FailedEnvironmentBody{EnvID: r.Env.ID, EnvName: r.Env.Name})
+			body.FailedEnvironments = append(body.FailedEnvironments, named)
+			continue
+		case r.Val.state == findingsEnvAgentNeeded:
+			body.AgentNeeded = append(body.AgentNeeded, named)
+			continue
+		case r.Val.state == findingsEnvScanOff:
+			body.ScanOff = append(body.ScanOff, named)
+			continue
+		case r.Val.held == 0:
 			continue
 		}
+		totalImages += r.Val.held
+		scannedImages += r.Val.scanned
+		if r.Val.scanned == 0 {
+			body.NotScanned = append(body.NotScanned, named)
+			continue
+		}
+		lastScan[r.Env.ID] = r.Val.lastScan
 		for _, im := range r.Val.images {
-			if row, ok := scoredRow(im); ok {
+			if row, ok := scoredRow(im, r.Val.mutes); ok {
 				rows = append(rows, row)
 			}
 		}
+	}
+	body.UnscannedImages = totalImages - scannedImages
+	switch {
+	case scannedImages == 0:
+		body.Coverage = "none"
+	case scannedImages == totalImages:
+		body.Coverage = "complete"
+	default:
+		body.Coverage = "partial"
 	}
 	slices.SortStableFunc(rows, compareFindingsRows)
 	body.Total = len(rows)
@@ -230,11 +272,18 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 	for _, row := range rows {
 		g, ok := index[row.body.EnvID]
 		if !ok {
-			body.Groups = append(body.Groups, VulnFindingsGroupBody{EnvID: row.body.EnvID, EnvName: row.body.EnvName, Images: []VulnFindingsImageBody{}})
+			body.Groups = append(body.Groups, VulnFindingsGroupBody{
+				EnvID: row.body.EnvID, EnvName: row.body.EnvName, LastScanAt: instantPtr(lastScan[row.body.EnvID]), Images: []VulnFindingsImageBody{},
+			})
 			g = len(body.Groups) - 1
 			index[row.body.EnvID] = g
 		}
 		body.Groups[g].Images = append(body.Groups[g].Images, row.body)
+	}
+	for _, notices := range [][]FailedEnvironmentBody{body.AgentNeeded, body.ScanOff, body.NotScanned, body.FailedEnvironments} {
+		slices.SortStableFunc(notices, func(a, b FailedEnvironmentBody) int {
+			return cmp.Or(compareText(a.EnvName, b.EnvName), cmp.Compare(a.EnvID, b.EnvID))
+		})
 	}
 	slices.SortStableFunc(body.Groups, func(a, b VulnFindingsGroupBody) int {
 		return cmp.Or(compareText(a.EnvName, b.EnvName), cmp.Compare(a.EnvID, b.EnvID))
@@ -245,10 +294,27 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 // readFindingsEnv reads one environment: its held images and the judged findings of each that has a result.
 func (d VulnScanDeps) readFindingsEnv(ctx context.Context, env envs.Environment) (findingsEnvRead, error) {
 	var out findingsEnvRead
+	// A local environment is scanned only through an agent, so it adds nothing even when a shared result gives its images a verdict
+	// (D-10). An environment whose scanning is off adds nothing either. Neither is read further.
+	if env.Kind == envs.KindLocal {
+		out.state = findingsEnvAgentNeeded
+		return out, nil
+	}
+	if d.Policy != nil {
+		pol, err := d.Policy.Effective(ctx, env.ID)
+		if err != nil {
+			return out, err
+		}
+		if !pol.Enabled {
+			out.state = findingsEnvScanOff
+			return out, nil
+		}
+	}
 	held, err := d.Findings.Held(ctx, env.ID)
 	if err != nil {
 		return out, err
 	}
+	out.held = len(held.Images)
 	rules, err := d.Findings.Rules(ctx, env.ID)
 	if err != nil {
 		return out, err
@@ -257,6 +323,10 @@ func (d VulnScanDeps) readFindingsEnv(ctx context.Context, env envs.Environment)
 		// An image contributes when it has a result: the images that carry a verdict on the image list, revoked sources included.
 		if !img.HasResult {
 			continue
+		}
+		out.scanned++
+		if img.ScannedAt.After(out.lastScan) {
+			out.lastScan = img.ScannedAt
 		}
 		ev, fs, err := d.Findings.Evaluate(ctx, img, rules)
 		if err != nil {
@@ -270,6 +340,11 @@ func (d VulnScanDeps) readFindingsEnv(ctx context.Context, env envs.Environment)
 		}
 		out.images = append(out.images, im)
 	}
+	if out.scanned > 0 && d.Alerts != nil {
+		if out.mutes, err = d.Alerts.Mutes(ctx, env.ID); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 
@@ -282,15 +357,16 @@ func imageKeyOf(img vulnscan.HeldImage) string {
 }
 
 // scoredRow is the image's row of scored lines, false when it has none.
-func scoredRow(im *findingsImage) (findingsRow, bool) {
+func scoredRow(im *findingsImage, mutes map[string]bool) (findingsRow, bool) {
 	row := findingsRow{image: im}
 	b := &row.body
 	b.EnvID, b.EnvName, b.Key, b.Platform = im.env.ID, im.env.Name, imageKeyOf(im.img), im.img.Platform
 	b.Names, b.Repositories = nonNil(im.img.Names), nonNil(im.img.Repositories)
 	b.Stacks, b.Used, b.ScannedAt = nonNil(im.img.Stacks), im.img.Used, instantPtr(im.img.ScannedAt)
-	b.Services, b.Containers = []string{}, []VulnFindingsContainerBody{}
+	b.Services, b.Containers = findingsServices(im.img.Containers), findingsContainers(im.img.Containers)
 	if len(b.Repositories) > 0 {
 		b.Repository = b.Repositories[0]
+		b.Muted = mutes[b.Repository]
 	}
 	n := 0
 	for _, l := range im.lines {
@@ -334,4 +410,28 @@ func firstName(names []string) string {
 		return ""
 	}
 	return names[0]
+}
+
+// findingsContainers are the containers that use an image, by name and then ID, never nil.
+func findingsContainers(cs []vulnscan.HolderContainer) []VulnFindingsContainerBody {
+	out := make([]VulnFindingsContainerBody, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, VulnFindingsContainerBody{ID: c.ID, Name: c.Name, Service: c.Service, NodeID: c.NodeID})
+	}
+	slices.SortStableFunc(out, func(a, b VulnFindingsContainerBody) int {
+		return cmp.Or(compareText(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// findingsServices are the swarm services of the containers, sorted and without repeats, never nil.
+func findingsServices(cs []vulnscan.HolderContainer) []string {
+	out := []string{}
+	for _, c := range cs {
+		if c.Service != "" {
+			out = append(out, c.Service)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
