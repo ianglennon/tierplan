@@ -1935,6 +1935,154 @@ describe("the result of a deploy that stopped", () => {
   });
 });
 
+// The images pulled only for the scan (plan 35-24, D-18): the server records which the stop removed
+// again and which it could not; the console says so and decides nothing.
+describe("the cleanup of images pulled only for the scan", () => {
+  // The item a stopped deploy ends with; scanPulledRemoved and scanPulledLeft are strings.
+  const ended = (result: Record<string, string>): Item => ({
+    id: "cleanup",
+    label: "Clean up",
+    state: "done",
+    result,
+  });
+  const cancelled = (result: Record<string, string>): typeof job => ({
+    state: "cancelled",
+    items: [
+      check,
+      { ...services, state: "cancelled", code: "cancelled" },
+      row("api", "cancelled", { code: "not_run" }),
+      ended(result),
+    ],
+  });
+  const failed = (result: Record<string, string>): typeof job => ({
+    state: "failed",
+    items: [
+      check,
+      { ...services, state: "failed" },
+      row("api", "failed", { code: "service_rejected", detail: "no such image" }),
+      ended(result),
+    ],
+  });
+
+  it("says one image pulled only for the scan was removed again after a cancel", async () => {
+    job = cancelled({ scanPulledRemoved: "1" });
+    mount();
+    expect(
+      await screen.findByText("The 1 image pulled only for the scan was removed again."),
+    ).toBeTruthy();
+  });
+
+  it("pluralises the removed sentence", async () => {
+    job = cancelled({ scanPulledRemoved: "2" });
+    mount();
+    expect(
+      await screen.findByText("The 2 images pulled only for the scan were removed again."),
+    ).toBeTruthy();
+  });
+
+  it("says it in a failed deploy too, beside the objects removed", async () => {
+    job = failed({ scanPulledRemoved: "2" });
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("The 2 images pulled only for the scan were removed again."),
+    ).toBeTruthy();
+  });
+
+  it("names the image TierPlan could not remove and the node it is on", async () => {
+    job = cancelled({ scanPulledLeft: JSON.stringify([{ image: "nginx:1.27", node: "node-b" }]) });
+    mount();
+    expect(
+      await screen.findByText(
+        "TierPlan couldn't remove nginx:1.27 from node-b. Remove it under Images.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/removed again/)).toBeNull();
+  });
+
+  it("names two images left on one node once, and one sentence for each node", async () => {
+    job = failed({
+      scanPulledLeft: JSON.stringify([
+        { image: "nginx:1.27", node: "node-b" },
+        { image: "redis:7", node: "node-c" },
+        { image: "alpine:3", node: "node-b" },
+      ]),
+    });
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText(
+        "TierPlan couldn't remove nginx:1.27, alpine:3 from node-b. Remove it under Images.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(alert).getByText(
+        "TierPlan couldn't remove redis:7 from node-c. Remove it under Images.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("reports a failed removal without changing how the outcome reads", async () => {
+    job = cancelled({
+      scanPulledRemoved: "1",
+      scanPulledLeft: JSON.stringify([{ image: "nginx:1.27", node: "node-b" }]),
+    });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(screen.getByText("The 1 image pulled only for the scan was removed again.")).toBeTruthy();
+    expect(
+      screen.getByText("TierPlan couldn't remove nginx:1.27 from node-b. Remove it under Images."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("draws no left sentence for a scanPulledLeft that is not valid JSON, and still renders", async () => {
+    job = cancelled({ scanPulledRemoved: "1", scanPulledLeft: "{not json" });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(screen.getByText("The 1 image pulled only for the scan was removed again.")).toBeTruthy();
+    expect(screen.queryByText(/couldn't remove/)).toBeNull();
+  });
+
+  it("draws no left sentence for JSON of the wrong shape", async () => {
+    job = cancelled({ scanPulledLeft: JSON.stringify({ image: "nginx", node: "n" }) });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(screen.queryByText(/couldn't remove/)).toBeNull();
+  });
+
+  it("draws an image reference and a node name as text, never as markup", async () => {
+    job = cancelled({
+      scanPulledLeft: JSON.stringify([{ image: "<b>x</b>:1", node: "<i>n</i>" }]),
+    });
+    mount();
+    const sentence = await screen.findByText(
+      "TierPlan couldn't remove <b>x</b>:1 from <i>n</i>. Remove it under Images.",
+    );
+    expect(sentence.querySelector("b, i")).toBeNull();
+  });
+
+  it("treats a count that is not a number as none", async () => {
+    job = cancelled({ scanPulledRemoved: "many" });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(screen.queryByText(/removed again/)).toBeNull();
+  });
+
+  it("says nothing of the scan for a done deploy or a stop without the keys", async () => {
+    job = { state: "done", items: [check, { ...services, state: "done" }, row("api", "done")] };
+    mount();
+    await screen.findByText("Deploy complete");
+    expect(screen.queryByText(/pulled only for the scan/)).toBeNull();
+    cleanup();
+    job = cancelled({});
+    mount();
+    await screen.findByText("Deploy cancelled");
+    expect(screen.queryByText(/removed again/)).toBeNull();
+    expect(screen.queryByText(/couldn't remove/)).toBeNull();
+  });
+});
+
 // Cancel deploy (plan 07-18): asks first, sends one cancel, says Cancelling… until the job reports
 // it.
 describe("cancelling a deploy", () => {
