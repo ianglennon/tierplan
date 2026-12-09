@@ -298,8 +298,10 @@ describe("An image row's finding lines", () => {
     const row = await screen.findByRole("button", { name: /^nginx:1\.27/ });
     const where = row.closest("[data-slot='collapsible']") as HTMLElement;
     expect(within(where).getByText(/Stack/).textContent).toContain("Stack web");
+    // The server names a stack by its project name, which is not a stack ID: the link opens the stacks
+    // list searched for it.
     expect(within(where).getByRole("link", { name: "web" }).getAttribute("href")).toBe(
-      "/env/e1/stacks/web",
+      "/env/e1/stacks?q=web",
     );
     expect(within(where).getByRole("link", { name: "web_app" }).getAttribute("href")).toBe(
       "/env/e1/services/web_app",

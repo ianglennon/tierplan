@@ -205,7 +205,10 @@ function holdersOf(image: VulnFindingsImage): Holder[] {
 
 const HOLDERS_SHOWN = 3;
 
-// HolderLine is "{{env}} · Stack {{stack}} · Service {{service}}" with each name a link.
+// HolderLine is "{{env}} · Stack {{stack}} · Service {{service}}" with each name a link. The server names
+// a stack by its compose project name, which is not the stack's ID (managed stacks have a UUID, and
+// stacks TierPlan found have their own route), so the stack links to the environment's stacks list
+// searched by that name.
 function HolderLine({
   envId,
   envName,
@@ -227,8 +230,9 @@ function HolderLine({
           {join}
           {t("vulns.page.where.stackLabel")}{" "}
           <Link
-            to="/env/$envId/stacks/$stackId"
-            params={{ envId, stackId: holder.stack }}
+            to="/env/$envId/stacks"
+            params={{ envId }}
+            search={{ q: holder.stack }}
             className={LINK_CLASS}
           >
             {holder.stack}
