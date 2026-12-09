@@ -275,8 +275,9 @@ func TestGateEnumerationStatic(t *testing.T) {
 // gateSeen is what the engine and the environment's lock looked like at one Judge call.
 type gateSeen struct {
 	// writes is how many service updates, service creates, container creates and compose runs were made since the watch began.
-	writes int
-	held   bool
+	writes    int
+	held      bool
+	automatic bool
 }
 
 // watchGate makes the gate record, at each Judge, how many writes the engine has had since now (writes counts them) and
@@ -285,9 +286,9 @@ type gateSeen struct {
 func watchGate(gate *stackopstest.FakeScanGate, f *envFix, envID string, writes func() int) *gateWatch {
 	base := writes()
 	w := &gateWatch{seen: make(chan gateSeen, 8), since: func() int { return writes() - base }}
-	gate.OnJudge = func(stackops.GateRequest) {
+	gate.OnJudge = func(req stackops.GateRequest) {
 		_, held := f.stackLocks.Held(envID)
-		w.seen <- gateSeen{writes: w.since(), held: held}
+		w.seen <- gateSeen{writes: w.since(), held: held, automatic: req.Automatic}
 	}
 	return w
 }
@@ -305,8 +306,10 @@ func engineWrites(f *envFix) func() int {
 	}
 }
 
-// wantJudgedFirst fails unless the gate judged exactly once since before, with the lock held and no write made yet.
-func wantJudgedFirst(t *testing.T, gate *stackopstest.FakeScanGate, before int, w *gateWatch) {
+// wantJudgedFirst fails unless the gate judged exactly once since before, with the lock held and no write made yet, and with
+// the request's Automatic as automatic says: only a deploy a poll or a webhook started is automatic and so can carry no
+// override (D-19).
+func wantJudgedFirst(t *testing.T, gate *stackopstest.FakeScanGate, before int, w *gateWatch, automatic bool) {
 	t.Helper()
 	// The counter must see what the path writes, or a zero at Judge would prove nothing.
 	if w.since() == 0 {
@@ -322,6 +325,9 @@ func wantJudgedFirst(t *testing.T, gate *stackopstest.FakeScanGate, before int, 
 		}
 		if !s.held {
 			t.Errorf("the environment's operation lock was not held at Judge (D-10)")
+		}
+		if s.automatic != automatic {
+			t.Errorf("the request's Automatic = %v, want %v", s.automatic, automatic)
 		}
 	default:
 		t.Fatal("Judge ran but recorded nothing")
@@ -345,7 +351,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 
 		f.deployGood(t, operator, st.ID, composeWeb127)
 
-		wantJudgedFirst(t, gate, 0, seen)
+		wantJudgedFirst(t, gate, 0, seen, false)
 	})
 
 	t.Run("standalone_deploy", func(t *testing.T) {
@@ -359,7 +365,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 
 		f.deployGood(t, operator, st.ID, composeWeb127)
 
-		wantJudgedFirst(t, gate, 0, seen)
+		wantJudgedFirst(t, gate, 0, seen, false)
 	})
 
 	t.Run("git_auto_deploy", func(t *testing.T) {
@@ -377,7 +383,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 			t.Fatalf("job = %+v, want it done", job)
 		}
 
-		wantJudgedFirst(t, gate, before, seen)
+		wantJudgedFirst(t, gate, before, seen, true)
 	})
 
 	t.Run("webhook_deploy", func(t *testing.T) {
@@ -408,7 +414,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 			t.Fatalf("job = %+v, want it done", job)
 		}
 
-		wantJudgedFirst(t, gate, before, seen)
+		wantJudgedFirst(t, gate, before, seen, true)
 	})
 
 	t.Run("stack_update", func(t *testing.T) {
@@ -421,7 +427,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 
 		s.updateStack(t, s.operator, "service", "shop_web", map[string]string{"shop_web": updDigest('b')})
 
-		wantJudgedFirst(t, gate, before, seen)
+		wantJudgedFirst(t, gate, before, seen, false)
 	})
 
 	t.Run("service_update", func(t *testing.T) {
@@ -442,7 +448,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 			t.Fatalf("job = %s: %+v, want it done", job.State, job.Items)
 		}
 
-		wantJudgedFirst(t, gate, 0, seen)
+		wantJudgedFirst(t, gate, 0, seen, false)
 	})
 
 	t.Run("container_update", func(t *testing.T) {
@@ -463,7 +469,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 			t.Fatalf("job = %s: %+v, want it done", job.State, job.Items)
 		}
 
-		wantJudgedFirst(t, gate, 0, seen)
+		wantJudgedFirst(t, gate, 0, seen, false)
 	})
 
 	t.Run("bulk_update", func(t *testing.T) {
@@ -482,7 +488,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 			t.Fatalf("job = %s: %+v, want it done", job.State, job.Items)
 		}
 
-		wantJudgedFirst(t, gate, 0, seen)
+		wantJudgedFirst(t, gate, 0, seen, false)
 	})
 }
 
