@@ -22,6 +22,7 @@ import { Route as AppRegistriesRouteImport } from './routes/_app/registries'
 import { Route as AppSearchRouteImport } from './routes/_app/search'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppStacksRouteImport } from './routes/_app/stacks'
+import { Route as AppVulnerabilitiesRouteImport } from './routes/_app/vulnerabilities'
 import { Route as AppEnvEnvIdRouteImport } from './routes/_app/env/$envId'
 import { Route as AppGitCredentialsRouteImport } from './routes/_app/git_.credentials'
 import { Route as AppRegistriesBrowseRouteImport } from './routes/_app/registries_.browse'
@@ -190,6 +191,11 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
 const AppStacksRoute = AppStacksRouteImport.update({
   id: '/stacks',
   path: '/stacks',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppVulnerabilitiesRoute = AppVulnerabilitiesRouteImport.update({
+  id: '/vulnerabilities',
+  path: '/vulnerabilities',
   getParentRoute: () => AppRoute,
 } as any)
 const AppEnvEnvIdRoute = AppEnvEnvIdRouteImport.update({
@@ -803,6 +809,7 @@ export interface FileRoutesByFullPath {
   '/search': typeof AppSearchRoute
   '/settings': typeof AppSettingsRouteWithChildren
   '/stacks': typeof AppStacksRoute
+  '/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/env/$envId': typeof AppEnvEnvIdRouteWithChildren
   '/git/credentials': typeof AppGitCredentialsRoute
   '/registries/browse': typeof AppRegistriesBrowseRoute
@@ -920,6 +927,7 @@ export interface FileRoutesByTo {
   '/registries': typeof AppRegistriesRoute
   '/search': typeof AppSearchRoute
   '/stacks': typeof AppStacksRoute
+  '/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/': typeof AppIndexRoute
   '/git/credentials': typeof AppGitCredentialsRoute
   '/registries/browse': typeof AppRegistriesBrowseRoute
@@ -1027,6 +1035,7 @@ export interface FileRoutesById {
   '/_app/search': typeof AppSearchRoute
   '/_app/settings': typeof AppSettingsRouteWithChildren
   '/_app/stacks': typeof AppStacksRoute
+  '/_app/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/_app/': typeof AppIndexRoute
   '/_app/env/$envId': typeof AppEnvEnvIdRouteWithChildren
   '/_app/git_/credentials': typeof AppGitCredentialsRoute
@@ -1149,6 +1158,7 @@ export interface FileRouteTypes {
     | '/search'
     | '/settings'
     | '/stacks'
+    | '/vulnerabilities'
     | '/env/$envId'
     | '/git/credentials'
     | '/registries/browse'
@@ -1266,6 +1276,7 @@ export interface FileRouteTypes {
     | '/registries'
     | '/search'
     | '/stacks'
+    | '/vulnerabilities'
     | '/'
     | '/git/credentials'
     | '/registries/browse'
@@ -1372,6 +1383,7 @@ export interface FileRouteTypes {
     | '/_app/search'
     | '/_app/settings'
     | '/_app/stacks'
+    | '/_app/vulnerabilities'
     | '/_app/'
     | '/_app/env/$envId'
     | '/_app/git_/credentials'
@@ -1583,6 +1595,13 @@ declare module '@tanstack/react-router' {
       path: '/stacks'
       fullPath: '/stacks'
       preLoaderRoute: typeof AppStacksRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/vulnerabilities': {
+      id: '/_app/vulnerabilities'
+      path: '/vulnerabilities'
+      fullPath: '/vulnerabilities'
+      preLoaderRoute: typeof AppVulnerabilitiesRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/env/$envId': {
@@ -2734,6 +2753,7 @@ interface AppRouteChildren {
   AppSearchRoute: typeof AppSearchRoute
   AppSettingsRoute: typeof AppSettingsRouteWithChildren
   AppStacksRoute: typeof AppStacksRoute
+  AppVulnerabilitiesRoute: typeof AppVulnerabilitiesRoute
   AppIndexRoute: typeof AppIndexRoute
   AppEnvEnvIdRoute: typeof AppEnvEnvIdRouteWithChildren
   AppGitCredentialsRoute: typeof AppGitCredentialsRoute
@@ -2748,6 +2768,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSearchRoute: AppSearchRoute,
   AppSettingsRoute: AppSettingsRouteWithChildren,
   AppStacksRoute: AppStacksRoute,
+  AppVulnerabilitiesRoute: AppVulnerabilitiesRoute,
   AppIndexRoute: AppIndexRoute,
   AppEnvEnvIdRoute: AppEnvEnvIdRouteWithChildren,
   AppGitCredentialsRoute: AppGitCredentialsRoute,

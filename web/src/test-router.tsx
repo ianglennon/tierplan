@@ -66,6 +66,13 @@ export function TestRouter({ children, path = "/" }: { children: ReactNode; path
       createRoute({ getParentRoute: () => root, path: "/env/$envId" }),
       createRoute({ getParentRoute: () => root, path: "/env/$envId/volumes" }),
       createRoute({ getParentRoute: () => root, path: "/env/$envId/volumes/$volumeName" }),
+      // The paths the vulnerabilities pages and badges link to (Phase 34).
+      createRoute({ getParentRoute: () => root, path: "/vulnerabilities" }),
+      createRoute({ getParentRoute: () => root, path: "/settings/vulnerabilities" }),
+      createRoute({ getParentRoute: () => root, path: "/environments" }),
+      createRoute({ getParentRoute: () => root, path: "/stacks" }),
+      createRoute({ getParentRoute: () => root, path: "/env/$envId/images" }),
+      createRoute({ getParentRoute: () => root, path: "/env/$envId/images/$imageId" }),
     ]);
     return createRouter({
       routeTree: tree,
