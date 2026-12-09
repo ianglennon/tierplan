@@ -183,15 +183,23 @@ function HeaderActions({
   // image ID or a reference, and a platform narrows it to the one copy this page is about.
   const platform = vulnRow?.platform || undefined;
   const allowedToRead = usePermission("images.read", envId);
-  const runningSelect = useMemo(() => {
+  // What the page reads from the environment's summary: whether it can be scanned at all (never a local
+  // socket, never with scanning off, as the scan would only be refused) and the running scan of this image.
+  const scanSelect = useMemo(() => {
     const ids = new Set([detail.id, ...(vulnRow?.imageIds ?? []), ...(vulnRow?.names ?? [])]);
-    return (summary: VulnSummary) =>
-      (summary.scans ?? []).find(
-        (s) =>
-          s.scope === "image" && ids.has(s.image) && (s.platform === "" || s.platform === platform),
-      )?.jobId ?? "";
+    return (summary: VulnSummary) => ({
+      scannable: !summary.local && summary.scanOn,
+      jobId:
+        (summary.scans ?? []).find(
+          (s) =>
+            s.scope === "image" &&
+            ids.has(s.image) &&
+            (s.platform === "" || s.platform === platform),
+        )?.jobId ?? "",
+    });
   }, [detail.id, vulnRow, platform]);
-  const runningJobId = useVulnSummary(envId, runningSelect, { enabled: allowedToRead }).data;
+  const scanState = useVulnSummary(envId, scanSelect, { enabled: allowedToRead }).data;
+  const runningJobId = scanState?.jobId;
   const holders = (detail.nodes ?? []).filter((n) => n.present);
   const removeReason =
     // Who may comes first, then whether the host lets anything change (D-30), then whether
@@ -255,11 +263,13 @@ function HeaderActions({
           <DropdownMenuItem className="max-md:min-h-11" onSelect={() => void copyId()}>
             {t("images.detail.actions.copyId")}
           </DropdownMenuItem>
-          <ScanNowItem
-            envId={envId}
-            target={{ kind: "image", image: detail.id, platform }}
-            runningJobId={runningJobId || undefined}
-          />
+          {scanState?.scannable === false ? null : (
+            <ScanNowItem
+              envId={envId}
+              target={{ kind: "image", image: detail.id, platform }}
+              runningJobId={runningJobId || undefined}
+            />
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       {remove.allowed ? (

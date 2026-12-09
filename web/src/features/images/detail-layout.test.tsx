@@ -489,6 +489,18 @@ describe("image page vulnerabilities", () => {
     await waitFor(() => expect(scanPosts).toEqual([{ image: ID, platform: "linux/amd64" }]));
   });
 
+  it.each([
+    ["a local environment", { local: true }],
+    ["an environment with scanning off", { scanOn: false }],
+  ])("offers no Scan now on %s", async (_name, over) => {
+    summaryAnswer = () => Response.json(vulnSummary(over));
+    renderAt();
+    await screen.findByTestId("vuln-badge");
+    await openMore();
+    await screen.findByRole("menuitem", { name: "Copy image ID" });
+    await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Scan now" })).toBeNull());
+  });
+
   it("makes Scan now unavailable for a viewer and sends nothing", async () => {
     me = makeMe({ envs: { [ENV]: "viewer" } });
     renderAt();
