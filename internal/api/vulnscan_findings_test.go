@@ -927,3 +927,135 @@ func TestVulnFindingsByCVEFiltersMatchImage(t *testing.T) {
 		t.Errorf("viewer asking for the second environment = %s, want nothing", body)
 	}
 }
+
+// addLines is an image of a table reader, named name, with the given lines instead of one finding of its own.
+func (r *tableFindings) addLines(envID string, n int, name string, fs ...scanwire.Finding) {
+	r.add(envID, n, name, 1.0)
+	r.findings[int64(n)] = fs
+}
+
+func TestVulnFindingsByCVEOrderAndCap(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	table := newTableFindings()
+	for i := 1; i <= 501; i++ {
+		table.add(f.envA, i, fmt.Sprintf("registry.example/app-%03d:1", i), 5.0)
+	}
+	// A higher score comes first whatever its ID, and the ties after it break by ID.
+	table.findings[300] = []scanwire.Finding{nvdFinding("CVE-2024-0300", "pkg", "", 9.0)}
+	table.findings[2] = []scanwire.Finding{nvdFinding("CVE-2024-0002", "pkg", "", 7.0)}
+	f.useFindings(t, table, f.envA)
+
+	code, body, got := f.cves(t, "admin", nil)
+	if code != http.StatusOK {
+		t.Fatalf("get = %d %s", code, body)
+	}
+	if len(got.Cves) != 500 || got.Total != 501 || !got.Truncated {
+		t.Fatalf("%d rows, total %d, truncated %v, want 500 rows, total 501 and truncated", len(got.Cves), got.Total, got.Truncated)
+	}
+	if got.Cves[0].VulnID != "CVE-2024-0300" || got.Cves[1].VulnID != "CVE-2024-0002" || got.Cves[2].VulnID != "CVE-2024-0001" || got.Cves[3].VulnID != "CVE-2024-0003" {
+		t.Errorf("first rows = %s %s %s %s, want 9.0, 7.0, then the 5.0 ties by ID", got.Cves[0].VulnID, got.Cves[1].VulnID, got.Cves[2].VulnID, got.Cves[3].VulnID)
+	}
+	for i := 1; i < len(got.Cves); i++ {
+		a, b := got.Cves[i-1], got.Cves[i]
+		if a.WorstScore < b.WorstScore || a.WorstScore == b.WorstScore && a.VulnID > b.VulnID {
+			t.Fatalf("rows %d and %d = %s (%v) then %s (%v), want worst score descending, then ID", i-1, i, a.VulnID, a.WorstScore, b.VulnID, b.WorstScore)
+		}
+	}
+	if last := got.Cves[len(got.Cves)-1].VulnID; last != "CVE-2024-0500" {
+		t.Errorf("last row = %s, want CVE-2024-0500: the row dropped is the last in the order, CVE-2024-0501", last)
+	}
+	// The chips count every line, not the rows kept.
+	if got.Chips.All != 501 {
+		t.Errorf("chips.all = %d, want every line", got.Chips.All)
+	}
+	// Exactly 500 is not truncated.
+	table2 := newTableFindings()
+	for i := 1; i <= 500; i++ {
+		table2.add(f.envA, i, fmt.Sprintf("registry.example/app-%03d:1", i), 5.0)
+	}
+	f.useFindings(t, table2, f.envA)
+	if _, _, at := f.cves(t, "admin", nil); len(at.Cves) != 500 || at.Total != 500 || at.Truncated {
+		t.Errorf("500 CVEs: %d rows, total %d, truncated %v, want all of them and not truncated", len(at.Cves), at.Total, at.Truncated)
+	}
+}
+
+func TestVulnFindingsByCVEAffectedCap(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	table := newTableFindings()
+	// 53 images hold CVE-2024-7777: 1 to 30 in the first environment, 31 to 53 in the second, image 40 with the worst score.
+	for i := 1; i <= 53; i++ {
+		env, score := f.envA, 5.0
+		if i > 30 {
+			env = f.envB
+		}
+		if i == 40 {
+			score = 9.0
+		}
+		table.addLines(env, i, fmt.Sprintf("registry.example/app-%03d:1", i), nvdFinding("CVE-2024-7777", "pkg", "", score))
+	}
+	f.useFindings(t, table, f.envA, f.envB)
+
+	code, body, got := f.cves(t, "admin", nil)
+	if code != http.StatusOK || len(got.Cves) != 1 {
+		t.Fatalf("get = %d %s, want one row", code, body)
+	}
+	row := got.Cves[0]
+	if len(row.Affected) != 50 || row.MoreAffected != 3 || row.Images != 53 || row.Environments != 2 || row.WorstScore != 9.0 {
+		t.Fatalf("row has %d affected, moreAffected %d, images %d, environments %d, worst %v; want 50, 3, 53, 2 and 9.0: the counts cover every image", len(row.Affected), row.MoreAffected, row.Images, row.Environments, row.WorstScore)
+	}
+	name := func(i int) string { return row.Affected[i].Names[0] }
+	if name(0) != "registry.example/app-040:1" || name(1) != "registry.example/app-001:1" || name(30) != "registry.example/app-030:1" || name(31) != "registry.example/app-031:1" {
+		t.Errorf("order = %s, %s ... %s, %s, want the worst line first, then the first environment's images by name, then the second's", name(0), name(1), name(30), name(31))
+	}
+	if last := name(49); last != "registry.example/app-050:1" {
+		t.Errorf("last affected = %s, want app-050: app-051 to app-053 are the three left out", last)
+	}
+	// Environment name breaks a score tie before image name: Home swarm before Lab swarm.
+	if row.Affected[1].EnvName != "Home swarm" || row.Affected[31].EnvName != "Lab swarm" {
+		t.Errorf("environments = %s then %s, want Home swarm then Lab swarm", row.Affected[1].EnvName, row.Affected[31].EnvName)
+	}
+}
+
+func TestVulnFindingsByCVEUnscored(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	nginx, redis := imageKey(1), imageKey(2)
+	holders.set(f.envA, namedHolder(f.envA, nginx, "docker.io/library/nginx:1.27"))
+	holders.set(f.envB, namedHolder(f.envB, redis, "docker.io/library/redis:7"))
+	saveResult(t, store, nginx, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "", 9.8), unscoredFinding("CVE-2024-0100", "odd"), unscoredFinding("CVE-2024-0200", "odder"))
+	saveResult(t, store, redis, vulnscan.ScopeShared, f.envA, unscoredFinding("CVE-2024-0100", "odd"))
+	f.scanningOn(t, f.envA, f.envB)
+
+	check := func(label string, q url.Values) {
+		t.Helper()
+		code, body, got := f.cves(t, "admin", q)
+		if code != http.StatusOK {
+			t.Fatalf("%s: get = %d %s", label, code, body)
+		}
+		if len(got.Cves) != 1 || got.Cves[0].VulnID != "CVE-2024-0001" || got.Total != 1 || got.Chips.All != 1 || got.Chips.Critical != 1 {
+			t.Errorf("%s: scored = %s, want the one scored CVE alone in the rows and the chips", label, body)
+		}
+		if got.Unscored.Total != 2 || len(got.Unscored.Cves) != 2 || got.Unscored.Truncated || len(got.Unscored.Images) != 0 {
+			t.Fatalf("%s: unscored = %+v, want the two unscored CVEs and no image rows", label, got.Unscored)
+		}
+		u, v := got.Unscored.Cves[0], got.Unscored.Cves[1]
+		if u.VulnID != "CVE-2024-0100" || u.Images != 2 || u.Environments != 2 || len(u.Affected) != 2 || u.WorstScore != 0 || u.Band != "" ||
+			u.Affected[0].EnvName != "Home swarm" || len(u.Affected[0].Findings) != 1 || u.Affected[0].Findings[0].Effective.Kind != "unscored" {
+			t.Errorf("%s: unscored row = %+v, want CVE-2024-0100 in two images of two environments, with no score", label, u)
+		}
+		if v.VulnID != "CVE-2024-0200" || v.Images != 1 || v.Environments != 1 {
+			t.Errorf("%s: second unscored row = %+v, want CVE-2024-0200 in one image", label, v)
+		}
+	}
+	check("no filter", nil)
+	// The severity never filters an unscored finding.
+	check("severity critical", url.Values{"severity": {"critical"}})
+	// Every other filter does.
+	if _, _, q := f.cves(t, "admin", url.Values{"q": {"redis"}}); q.Unscored.Total != 1 || q.Unscored.Cves[0].VulnID != "CVE-2024-0100" || q.Unscored.Cves[0].Images != 1 || q.Total != 0 {
+		t.Errorf("q = redis: unscored %+v total %d, want CVE-2024-0100 in the redis image only and no scored row", q.Unscored, q.Total)
+	}
+}
