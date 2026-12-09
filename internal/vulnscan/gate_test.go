@@ -14,9 +14,11 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 // fakeGateNodes is the gate's view of an environment's nodes: the names it gives and the manager it names.
@@ -366,5 +368,271 @@ func TestGateVerdictMatchesEvaluate(t *testing.T) {
 	}
 	if verdict.Block != want.Summary.Block || verdict.Ignored != 1 || verdict.Unscored != 1 || verdict.BlockMin != 9.0 {
 		t.Errorf("verdict = %+v, want Evaluate's counts", verdict)
+	}
+}
+
+// criticalOutcome is a scan of k that found one finding at 9.4, which counts for the gate at the default threshold.
+func criticalOutcome(k Key) tunnel.ScanOutcome {
+	return ingestOutcome(ingestReport(k, score("CVE-9-4", "libz", 9.4)), nil)
+}
+
+// hold is a hub step that reports progress, waits for the test between frames, and ends with out.
+func hold(out tunnel.ScanOutcome, frames ...heldFrame) hubStep {
+	return func(ctx context.Context, call tunnel.ScanCall) (tunnel.ScanOutcome, error) {
+		for _, fr := range frames {
+			call.Progress(fr.progress)
+			if fr.until != nil {
+				select {
+				case <-fr.until:
+				case <-ctx.Done():
+					return tunnel.ScanOutcome{}, ctx.Err()
+				}
+			}
+		}
+		return out, nil
+	}
+}
+
+// heldFrame is one progress frame of the agent, and the channel the step then waits on.
+type heldFrame struct {
+	progress scanwire.ScanProgress
+	until    chan struct{}
+}
+
+func TestGateScansAtGatePriority(t *testing.T) {
+	f := newGateFix(t, "env-a")
+	k := storeKey(3)
+	f.addClassic("env-a", "agent-a", k)
+	f.named("env-a", "agent-a", gateRef)
+	f.nodes.targets["swarm-1"] = envs.NodeRef{ID: "agent-a", Name: "alpha"}
+	queued, running := make(chan struct{}), make(chan struct{})
+	f.hub.script("agent-a", hold(criticalOutcome(k),
+		heldFrame{progress: scanwire.ScanProgress{State: scanwire.StateQueued, QueuePosition: 2}, until: queued},
+		heldFrame{progress: scanwire.ScanProgress{State: scanwire.StateScanning}, until: running},
+	))
+	f.start()
+
+	sj := f.startJudge("env-a", gateImageOn("agent-a"))
+	rowID := "scan:" + gateRef
+	waiting := f.awaitRow(sj.id, rowID, func(it jobs.Item) bool { return it.Result[rkPhase] == "queued" })
+	if waiting.Result[rkQueuedBehind] != "2" {
+		t.Errorf("queued row = %v, want queuedBehind 2", waiting.Result)
+	}
+
+	// The item is in the queue once, for the gate, as a full scan, in the scope the environment's results are shared in.
+	live := f.svc.Live("env-a")
+	if len(live) != 1 || live[0].Priority != PriorityGate || live[0].Mode != ModeScan || live[0].Scope != ScopeShared ||
+		live[0].Target.Key == nil || *live[0].Target.Key != k {
+		t.Fatalf("queue = %+v, want one gate-priority full scan of the key in the shared scope", live)
+	}
+
+	close(queued)
+	scanning := f.awaitRow(sj.id, rowID, func(it jobs.Item) bool { return it.Result[rkPhase] == "scanning" })
+	if scanning.Result[rkNode] != "alpha" || scanning.Result[rkStartedAt] != f.clk.Now().UTC().Format(time.RFC3339) {
+		t.Errorf("scanning row = %v, want the assignment's node alpha and startedAt now", scanning.Result)
+	}
+	close(running)
+
+	job, v := f.finish(sj)
+	if v.Outcome != stackops.GateWarned {
+		t.Fatalf("outcome = %q, want warned: the gate is advisory and the key has a blocking finding", v.Outcome)
+	}
+	row := oneRow(t, job)
+	want := map[string]string{
+		rkPhase: "done", rkSource: "new", rkOutcome: "warned", rkBlockCount: "1", rkBadge: BadgeVulnerable, rkKey: k.Token(),
+		rkFindingsN: "1", rkThreshold: "9.0", rkNode: "alpha",
+	}
+	for key, val := range want {
+		if row.Result[key] != val {
+			t.Errorf("result[%s] = %q, want %q (result %v)", key, row.Result[key], val, row.Result)
+		}
+	}
+	if job.State != jobs.JobDone {
+		t.Errorf("job = %s, want done", job.State)
+	}
+	if reqs := f.hub.requests(); len(reqs) != 1 || reqs[0].Call.Request.Mode == scanwire.ModeRematch {
+		t.Errorf("requests = %+v, want one full scan", reqs)
+	}
+}
+
+func TestGateScopeFollowsShareResults(t *testing.T) {
+	f := newGateFix(t, "env-a")
+	f.setPolicy("env-a", Overrides{Enabled: ptr(true), ShareResults: ptr(false)})
+	k := storeKey(4)
+	f.addClassic("env-a", "agent-a", k)
+	f.named("env-a", "agent-a", gateRef)
+
+	sj := f.startJudge("env-a", gateImageOn("agent-a"))
+	f.awaitRow(sj.id, "scan:"+gateRef, func(jobs.Item) bool { return true })
+	live := f.svc.Live("env-a")
+	if len(live) != 1 || live[0].Scope != Scope("env-a") {
+		t.Fatalf("queue = %+v, want the scan in the environment's own scope", live)
+	}
+	f.start()
+	if _, v := f.finish(sj); v.Outcome != stackops.GatePassed {
+		t.Errorf("outcome = %q, want passed", v.Outcome)
+	}
+}
+
+func TestGateAttachesToInFlightScan(t *testing.T) {
+	f := newGateFix(t, "env-a", "env-b")
+	k := storeKey(5)
+	f.addClassic("env-a", "agent-a", k)
+	f.named("env-a", "agent-a", gateRef)
+	f.addClassic("env-b", "agent-b", k)
+	f.named("env-b", "agent-b", gateRef)
+	holdA, holdB := f.hub.holdAgent("agent-a"), f.hub.holdAgent("agent-b")
+	f.hub.script("agent-a", answer(criticalOutcome(k), nil))
+	f.hub.script("agent-b", answer(criticalOutcome(k), nil))
+	f.start()
+
+	first := f.startJudge("env-a", gateImageOn("agent-a"))
+	testsupport.Await(t, "the scan to start", f.hub.started)
+	second := f.startJudge("env-b", gateImageOn("agent-b"))
+	f.awaitRow(second.id, "scan:"+gateRef, func(jobs.Item) bool { return true })
+	close(holdA)
+	close(holdB)
+
+	jobA, vA := f.finish(first)
+	jobB, vB := f.finish(second)
+	if n := len(f.hub.requests()); n != 1 {
+		t.Fatalf("%d scans ran, want one for two requests of the same key", n)
+	}
+	for name, got := range map[string]struct {
+		job jobs.Job
+		v   stackops.GateVerdict
+	}{"first": {jobA, vA}, "second": {jobB, vB}} {
+		row := oneRow(t, got.job)
+		if got.v.Outcome != stackops.GateWarned || row.Result[rkBlockCount] != "1" || row.Result[rkSource] != "new" {
+			t.Errorf("%s: outcome %q, row %v; want both to receive the one scan's verdict", name, got.v.Outcome, row.Result)
+		}
+	}
+}
+
+func TestGateUnverifiedWarnsWhenAdvisory(t *testing.T) {
+	failed := func(code string) func(*gateFix, Key) {
+		return func(f *gateFix, k Key) {
+			f.addClassic("env-a", "agent-a", k)
+			f.hub.script("agent-a", answer(errOutcome(code), nil))
+		}
+	}
+	cases := []struct {
+		name  string
+		code  string
+		setup func(*gateFix, Key)
+	}{
+		{"db_missing", scanwire.ErrDBMissing, failed(scanwire.ErrDBMissing)},
+		{"db_schema", scanwire.ErrDBSchema, failed(scanwire.ErrDBSchema)},
+		{"too_large", scanwire.ErrTooLarge, failed(scanwire.ErrTooLarge)},
+		{"resource_limit", scanwire.ErrResourceLimit, failed(scanwire.ErrResourceLimit)},
+		{"result_too_large", scanwire.ErrResultTooLarge, failed(scanwire.ErrResultTooLarge)},
+		{"scanner_error", scanwire.ErrScannerError, failed(scanwire.ErrScannerError)},
+		{"no_capable_holder", ReasonNoCapableHolder, func(f *gateFix, k Key) {
+			f.addClassic("env-a", "agent-a", k)
+			hs := f.holdersOf("env-a")
+			hs[0].Connected = false
+			f.holders.set("env-a", hs...)
+		}},
+		{"agent_needs_update", ReasonAgentNeedsUpdate, func(f *gateFix, k Key) {
+			f.holders.set("env-a", classicHolder("env-a", "agent-a", k))
+		}},
+		{"disabled_by_host", ReasonDisabledByHost, func(f *gateFix, k Key) {
+			f.addClassic("env-a", "agent-a", k)
+			f.hub.mu.Lock()
+			v := f.hub.views["agent-a"]
+			v.Facts.State = wire.ScanStateDisabledByHost
+			f.hub.views["agent-a"] = v
+			f.hub.mu.Unlock()
+		}},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGateFix(t, "env-a")
+			k := storeKey(100 + i)
+			tc.setup(f, k)
+			f.named("env-a", "agent-a", gateRef)
+			f.start()
+			job, v := f.judge("env-a", gateImageOn("agent-a"))
+			if v.Outcome != stackops.GateWarned {
+				t.Fatalf("outcome = %q, want warned: with blocking off nothing is refused", v.Outcome)
+			}
+			row := oneRow(t, job)
+			if row.State != jobs.ItemDone || row.Result[rkOutcome] != stackops.GateWarned || row.Result[rkReasonCode] != tc.code ||
+				row.Result[rkPhase] != "done" {
+				t.Errorf("row = %s %v, want done, warned, reasonCode %s", row.State, row.Result, tc.code)
+			}
+			if job.State != jobs.JobDone {
+				t.Errorf("job = %s, want done so the switch goes on", job.State)
+			}
+		})
+	}
+}
+
+func TestGateCancelCancelsOnlyItsWait(t *testing.T) {
+	const ref1, ref2 = "ghcr.io/acme/one:1", "ghcr.io/acme/two:1"
+	f := newGateFix(t, "env-a", "env-b")
+	k1, k2 := storeKey(6), storeKey(7)
+	f.addClassic("env-a", "agent-1", k1)
+	f.named("env-a", "agent-1", ref1)
+	f.addClassic("env-a", "agent-2", k2)
+	f.named("env-a", "agent-2", ref2)
+	f.addClassic("env-b", "agent-3", k2)
+	f.named("env-b", "agent-3", ref2)
+	image := func(ref string, node string) stackops.GateImage {
+		return stackops.GateImage{Service: "svc", Ref: ref, Nodes: []string{node}}
+	}
+
+	// The service is not running, so every request waits in the queue.
+	j1 := f.startJudge("env-a", image(ref1, "agent-1"))
+	j2 := f.startJudge("env-a", image(ref2, "agent-2"))
+	j3 := f.startJudge("env-b", image(ref2, "agent-3"))
+	for _, c := range []struct {
+		id  string
+		ref string
+	}{{j1.id, ref1}, {j2.id, ref2}, {j3.id, ref2}} {
+		f.awaitRow(c.id, "scan:"+c.ref, func(jobs.Item) bool { return true })
+	}
+	if live := f.svc.Live("env-a"); len(live) != 2 {
+		t.Fatalf("queue = %+v, want two items for env-a", live)
+	}
+
+	// Cancelling the request that alone wants k1 takes its item out of the queue.
+	if err := f.jh.Cancel(j1.id); err != nil {
+		t.Fatal(err)
+	}
+	if v := testsupport.Await(t, "the cancelled gate to return", j1.verdict); v.Outcome != stackops.GateCancelled {
+		t.Fatalf("outcome = %q, want cancelled", v.Outcome)
+	}
+	live := f.svc.Live("env-a")
+	if len(live) != 1 || live[0].Target.Key == nil || *live[0].Target.Key != k2 {
+		t.Fatalf("queue = %+v, want only the item of k2 left", live)
+	}
+
+	// Cancelling one of the two requests that want k2 leaves the item for the other.
+	if err := f.jh.Cancel(j2.id); err != nil {
+		t.Fatal(err)
+	}
+	if v := testsupport.Await(t, "the cancelled gate to return", j2.verdict); v.Outcome != stackops.GateCancelled {
+		t.Fatalf("outcome = %q, want cancelled", v.Outcome)
+	}
+	if live := f.svc.Live("env-b"); len(live) != 1 || live[0].Target.Key == nil || *live[0].Target.Key != k2 {
+		t.Fatalf("queue = %+v, want the item of k2 kept for the request that did not cancel", live)
+	}
+
+	f.hub.script("agent-3", answer(criticalOutcome(k2), nil))
+	f.start()
+	job, v := f.finish(j3)
+	if v.Outcome != stackops.GateWarned || oneRow(t, job).Result[rkBlockCount] != "1" {
+		t.Fatalf("outcome = %q, row %v; want the remaining request to receive its outcome", v.Outcome, oneRow(t, job).Result)
+	}
+	if n := len(f.hub.requests()); n != 1 {
+		t.Errorf("%d scans ran, want one (k2): k1 was cancelled before it started", n)
+	}
+	j1job, err := f.jh.Wait(testsupport.Context(t), j1.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := oneRow(t, j1job); row.State == jobs.ItemWaiting || row.State == jobs.ItemRunning {
+		t.Errorf("the cancelled call left its sub-row %s, want it ended", row.State)
 	}
 }
