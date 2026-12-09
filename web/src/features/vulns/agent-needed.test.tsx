@@ -6,7 +6,12 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
-import { AgentNeededAlert } from "@/features/vulns/agent-needed";
+import {
+  AgentNeededAlert,
+  AgentNeededNotice,
+  AgentNeededSentence,
+  AgentNeededStrip,
+} from "@/features/vulns/agent-needed";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { splitPermissions } from "@/test-permissions";
@@ -73,5 +78,69 @@ describe("AgentNeededAlert", () => {
     await settled(client);
     expect(screen.getByText(TITLE)).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Add an agent" })).toBeNull();
+  });
+});
+
+describe("AgentNeededStrip", () => {
+  it("is one line with Add an agent as a link", async () => {
+    show(<AgentNeededStrip envId="e1" />);
+    expect(screen.getByText("Scanning needs an agent on this host.")).toBeTruthy();
+    const link = await screen.findByRole("link", { name: "Add an agent" });
+    expect(link.getAttribute("href")).toBe("/environments?add=1");
+  });
+});
+
+describe("AgentNeededNotice", () => {
+  const envs = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ envId: `e${i + 1}`, envName: `host-${i + 1}` }));
+
+  it("reads the singular title for one environment and names it as a mono link", async () => {
+    show(<AgentNeededNotice environments={envs(1)} />);
+    expect(screen.getByText("Scanning needs an agent on 1 environment")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "host-1" });
+    expect(link.getAttribute("href")).toBe("/env/e1");
+    expect(link.className).toContain("font-mono");
+    expect(
+      screen.getByText(
+        "TierPlan reaches these through its own Docker socket and can't scan their images.",
+      ),
+    ).toBeTruthy();
+    await settled(client);
+  });
+
+  it("reads the plural title for three", async () => {
+    show(<AgentNeededNotice environments={envs(3)} />);
+    expect(screen.getByText("Scanning needs an agent on 3 environments")).toBeTruthy();
+    expect(screen.queryByText(/and \d+ more/)).toBeNull();
+    await settled(client);
+  });
+
+  it("names the first five and says 'and 2 more' for seven", async () => {
+    show(<AgentNeededNotice environments={envs(7)} />);
+    expect(screen.getByText("Scanning needs an agent on 7 environments")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: /^host-/ })).toHaveLength(5);
+    expect(screen.queryByRole("link", { name: "host-6" })).toBeNull();
+    expect(screen.getByText("and 2 more")).toBeTruthy();
+    await settled(client);
+  });
+
+  it("draws nothing when no environment needs an agent", async () => {
+    show(<AgentNeededNotice environments={[]} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await settled(client);
+  });
+});
+
+describe("AgentNeededSentence", () => {
+  it("is the environment card's sentence and no control", async () => {
+    show(<AgentNeededSentence />);
+    expect(
+      screen.getByText(
+        "Scanning needs an agent on this host. There is nothing to set until one is added.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    await settled(client);
   });
 });
