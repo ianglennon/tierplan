@@ -203,7 +203,7 @@ func runImageUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, env *
 		return runContainerUpdate(ctx, d, p, env, in)
 	case "stack":
 		// An update of a whole stack never retries a failed version, whatever the request says (D-14).
-		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{Stack: in.Body.Name})
+		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{Stack: in.Body.Name, VulnOverride: in.Body.VulnOverride.gate()})
 	case "service":
 		stackID, err := d.Applier.ManagedStackOf(ctx, env.ID, in.Body.Name)
 		switch {
@@ -212,7 +212,7 @@ func runImageUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, env *
 		case err != nil:
 			return UpdateRunBody{}, updateRunProblem(d, env, err)
 		case stackID != "":
-			return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: stackID, Services: []string{strings.TrimPrefix(in.Body.Name, "/")}, Force: in.Body.Force})
+			return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: stackID, Services: []string{strings.TrimPrefix(in.Body.Name, "/")}, Force: in.Body.Force, VulnOverride: in.Body.VulnOverride.gate()})
 		}
 	}
 	jobID, err := d.Applier.Start(ctx, updates.Request{
@@ -262,7 +262,7 @@ func runContainerUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, e
 		case serr != nil:
 			return UpdateRunBody{}, stackLookupProblem(d.Stacks, env.ID, serr)
 		}
-		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: c.StackID, Services: []string{c.Service}, Force: in.Body.Force})
+		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: c.StackID, Services: []string{c.Service}, Force: in.Body.Force, VulnOverride: in.Body.VulnOverride.gate()})
 	}
 	jobID, err := d.Applier.Start(ctx, updates.Request{
 		EnvID: env.ID, EnvName: env.Name, Kind: "container", Name: in.Body.Name, Expect: in.Body.Expect, Force: in.Body.Force,
