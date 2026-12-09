@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  VulnOverrideDialog,
+  type VulnOverrideDialogProps,
+} from "@/features/vulns/vuln-override-dialog";
+import "@/i18n";
+
+// The override dialog (plan 35-20, D-14 to D-16, S4): a reason for exactly the refused keys.
+
+afterEach(cleanup);
+
+const blocked = [
+  {
+    key: "aaa_linux_amd64",
+    image: "docker.io/library/nginx:1.27",
+    platform: "linux/amd64",
+    breakdown: "2 Critical · 1 High",
+  },
+  { key: "bbb_linux_amd64", image: "redis:7", breakdown: "1 Critical" },
+];
+
+function mount(over: Partial<VulnOverrideDialogProps> = {}) {
+  const props: VulnOverrideDialogProps = {
+    open: true,
+    onOpenChange: vi.fn(),
+    kind: "deploy",
+    envName: "Production",
+    threshold: 9,
+    keys: blocked,
+    onConfirm: vi.fn(async () => {}),
+    ...over,
+  };
+  render(
+    <TooltipProvider>
+      <VulnOverrideDialog {...props} />
+    </TooltipProvider>,
+  );
+  return props;
+}
+
+// Typing is one change event carrying the whole text, as a paste is.
+const type = (value: string) => fireEvent.change(reasonField(), { target: { value } });
+
+const confirm = () => screen.getByRole("button", { name: /^(Deploy|Update) anyway$|^Starting…$/ });
+const reasonField = () => screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement;
+
+describe("VulnOverrideDialog", () => {
+  it("lists every key it will send and titles a blocked deploy", () => {
+    mount();
+    expect(screen.getByRole("dialog", { name: "Deploy with known vulnerabilities?" })).toBeTruthy();
+    const list = screen.getByRole("list", { name: "Images this reason covers" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("docker.io/library/nginx:1.27");
+    expect(rows[0].textContent).toContain("linux/amd64");
+    expect(rows[0].textContent).toContain("2 Critical · 1 High");
+    expect(rows[1].textContent).toContain("redis:7");
+    // A chip names a platform only when the row has one.
+    expect(within(rows[1]).queryByText(/linux\//)).toBeNull();
+    expect(
+      screen.getByText(
+        "Production blocks images with findings at or above Critical (9.0). The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this deploy.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("words one key in the singular", () => {
+    mount({ keys: [blocked[0]] });
+    expect(screen.getByText(/The image below would be refused\./)).toBeTruthy();
+  });
+
+  it("keeps Confirm aria-disabled until a reason is typed", () => {
+    const props = mount();
+    expect(confirm().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+    type("Patched in the next sprint");
+    expect(confirm().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("shows a linked error for a reason of only spaces and keeps Confirm disabled", async () => {
+    const props = mount();
+    type("   ");
+    const error = screen.getByText("Say why, in 1 to 500 characters.");
+    expect(reasonField().getAttribute("aria-describedby")).toContain(error.id);
+    expect(reasonField().getAttribute("aria-invalid")).toBe("true");
+    expect(confirm().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("stops typing at 500 characters and counts them", () => {
+    mount();
+    expect(screen.getByText("0/500")).toBeTruthy();
+    fireEvent.change(reasonField(), { target: { value: "x".repeat(600) } });
+    expect(reasonField().value).toHaveLength(500);
+    expect(screen.getByText("500/500")).toBeTruthy();
+    expect(confirm().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("sends the trimmed reason and exactly the listed keys", async () => {
+    const props = mount();
+    type("  Accepted for the demo  ");
+    fireEvent.click(confirm());
+    await waitFor(() => expect(props.onConfirm).toHaveBeenCalledTimes(1));
+    expect(props.onConfirm).toHaveBeenCalledWith("Accepted for the demo", [
+      "aaa_linux_amd64",
+      "bbb_linux_amd64",
+    ]);
+    await waitFor(() => expect(props.onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("shows Starting…, ignores a second press and does not close on an outside click while pending", async () => {
+    let release: () => void = () => {};
+    const onConfirm = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+    const props = mount({ onConfirm });
+    type("Needed now");
+    fireEvent.click(confirm());
+    const pending = await screen.findByRole("button", { name: "Starting…" });
+    expect(pending.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(pending);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    // An outside click and Escape leave it open.
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]');
+    if (overlay) fireEvent.click(overlay);
+    expect(props.onOpenChange).not.toHaveBeenCalled();
+    release();
+    await waitFor(() => expect(props.onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("says why a start was refused and keeps the typed reason", async () => {
+    const onConfirm = vi.fn(async () => {
+      throw Object.assign(new Error("refused"), { status: 409, type: "vuln_override_not_allowed" });
+    });
+    const props = mount({ onConfirm });
+    type("Needed now");
+    fireEvent.click(confirm());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Overrides were turned off in Production while you were typing.",
+    );
+    expect(reasonField().value).toBe("Needed now");
+    expect(props.onOpenChange).not.toHaveBeenCalled();
+    // The dialog is usable again.
+    expect(confirm().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it.each([
+    ["vuln_override_forbidden", "You no longer have permission to override a block."],
+    [
+      "vuln_override_keys",
+      "The image changed since the review, so this reason no longer covers it. Review it again.",
+    ],
+    [
+      "operation_locked",
+      "Another stack operation started on Production just now. Try again when it finishes.",
+    ],
+    ["something_else", "TierPlan couldn't start the deploy. Try again."],
+  ])("words the start failure %s", async (type, sentence) => {
+    mount({
+      onConfirm: vi.fn(async () => {
+        throw Object.assign(new Error("x"), { status: 409, type });
+      }),
+    });
+    type("Needed now");
+    fireEvent.click(confirm());
+    expect((await screen.findByRole("alert")).textContent).toBe(sentence);
+  });
+
+  it("words an error with no code as the generic sentence", async () => {
+    mount({
+      kind: "update",
+      onConfirm: vi.fn(async () => {
+        throw new Error("network down: secret detail");
+      }),
+    });
+    type("Needed now");
+    fireEvent.click(confirm());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("TierPlan couldn't start the update. Try again.");
+    expect(alert.textContent).not.toContain("secret detail");
+  });
+
+  it("titles unverified-only keys as a deploy without a finished scan, and words their reason", () => {
+    mount({
+      keys: [{ key: "ccc_linux_amd64", image: "redis:7", reason: "db_missing" }],
+    });
+    expect(screen.getByRole("dialog", { name: "Deploy without a finished scan?" })).toBeTruthy();
+    expect(
+      screen.getByText("Couldn't be checked: the vulnerability database is not on the host yet"),
+    ).toBeTruthy();
+  });
+
+  it("words an update dialog with Update anyway", () => {
+    mount({ kind: "update" });
+    expect(screen.getByRole("dialog", { name: "Update with known vulnerabilities?" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update anyway" })).toBeTruthy();
+    expect(screen.getByText(/it covers only this update\./)).toBeTruthy();
+  });
+
+  it("keeps the covered list scrolling inside the body, with the reason and buttons outside it", () => {
+    mount();
+    const list = screen.getByRole("list", { name: "Images this reason covers" });
+    expect(list.className).toContain("overflow-y-auto");
+    expect(list.contains(reasonField())).toBe(false);
+    expect(screen.getByRole("dialog").className).toContain("max-h-[90svh]");
+  });
+
+  it("takes focus in the reason field when it opens", () => {
+    mount();
+    expect(document.activeElement).toBe(reasonField());
+  });
+
+  it("draws nothing while closed", () => {
+    mount({ open: false });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
