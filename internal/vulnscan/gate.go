@@ -320,7 +320,9 @@ func (run *gateRun) judge(parent context.Context) stackops.GateVerdict {
 		}
 	}()
 
-	holders, err := run.g.Holders.Holders(ctx, run.env)
+	// An image the caller has already put on its nodes (an update's own pull, a standalone deploy's pre-pull) may be
+	// newer than a cached snapshot, so it is read from the nodes themselves.
+	holders, err := run.holdersOf(ctx, slices.ContainsFunc(run.req.Images, func(img stackops.GateImage) bool { return len(img.Nodes) > 0 }))
 	if err != nil {
 		if parent.Err() == nil && !run.timedOut.Load() {
 			run.g.log().Warn("the scan gate could not list the holders of an environment", "environment_id", run.env, "err", err)
@@ -656,10 +658,20 @@ func (run *gateRun) pullOn(ctx context.Context, img stackops.GateImage, nodes []
 			return false
 		}
 	}
-	if fresh, err := run.g.Holders.Holders(ctx, run.env); err == nil {
+	// A pull just put the image on the nodes, so the nodes are asked again and a cached snapshot is not reused.
+	if fresh, err := run.holdersOf(ctx, true); err == nil {
 		run.holders = fresh
 	}
 	return true
+}
+
+// holdersOf lists the holders of the environment: from the nodes themselves when fresh and the source can, else as the
+// source answers.
+func (run *gateRun) holdersOf(ctx context.Context, fresh bool) ([]Holder, error) {
+	if f, ok := run.g.Holders.(FreshHolderLister); ok && fresh {
+		return f.HoldersFresh(ctx, run.env)
+	}
+	return run.g.Holders.Holders(ctx, run.env)
 }
 
 // namesOfHolders are the names of the holders, for the repositories an ignore of a repository is matched against.

@@ -40,9 +40,17 @@ type HolderLister interface {
 	Holders(ctx context.Context, envID string) ([]Holder, error)
 }
 
+// FreshHolderLister is a HolderLister that can also list the holders after asking the nodes again now; *HolderSource is
+// one. The gate reads through it once the deploy or the update has put its image on the nodes.
+type FreshHolderLister interface {
+	HolderLister
+	HoldersFresh(ctx context.Context, envID string) ([]Holder, error)
+}
+
 var (
 	_ ScanHub              = (*tunnel.Hub)(nil)
 	_ HolderLister         = (*HolderSource)(nil)
+	_ FreshHolderLister    = (*HolderSource)(nil)
 	_ CompleteHolderLister = (*HolderSource)(nil)
 )
 

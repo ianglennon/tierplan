@@ -24,6 +24,12 @@ type Snapshotter interface {
 	Snapshot(ctx context.Context, envID string) (envs.Aggregate, envs.Health, error)
 }
 
+// FreshSnapshotter is a Snapshotter that can drop what it has cached and ask the nodes again now; *envs.Aggregator is
+// one.
+type FreshSnapshotter interface {
+	FreshSnapshot(ctx context.Context, envID string) (envs.Aggregate, envs.Health, error)
+}
+
 // EnvInputs reads what an environment's rollup decides from: its agents and the live
 // view of each; *envs.Service is one.
 type EnvInputs interface {
@@ -36,8 +42,9 @@ type IdentityReader interface {
 }
 
 var (
-	_ Snapshotter = (*envs.Aggregator)(nil)
-	_ EnvInputs   = (*envs.Service)(nil)
+	_ Snapshotter      = (*envs.Aggregator)(nil)
+	_ FreshSnapshotter = (*envs.Aggregator)(nil)
+	_ EnvInputs        = (*envs.Service)(nil)
 )
 
 // Bounds of the identity reads (T-32-20): at most four engines are asked at once, each
@@ -119,6 +126,17 @@ const swarmServiceLabel = "com.docker.swarm.service.name"
 func (s *HolderSource) Holders(ctx context.Context, envID string) ([]Holder, error) {
 	hs, _, err := s.HoldersComplete(ctx, envID)
 	return hs, err
+}
+
+// HoldersFresh is Holders after the nodes were asked again now, when the snapshotter can, so an image a pull just put on a
+// node is listed and not missed because a snapshot a few seconds old was reused. When the nodes cannot be asked it reads as
+// Holders does.
+func (s *HolderSource) HoldersFresh(ctx context.Context, envID string) ([]Holder, error) {
+	if f, ok := s.Snaps.(FreshSnapshotter); ok {
+		// Its error is not needed: Holders reads the snapshot again and reports what it cannot read.
+		_, _, _ = f.FreshSnapshot(ctx, envID)
+	}
+	return s.Holders(ctx, envID)
 }
 
 // HoldersComplete is Holders and also says whether the holder set is complete: true means

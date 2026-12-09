@@ -279,7 +279,7 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
 		return
 	}
-	gatePulled, refused, cancelled := a.scanStep(ctx, r, req, t, stackops.GateImage{Service: t.name, Ref: t.ref, Nodes: []string{t.nodeID}}, nil)
+	gatePulled, refused, cancelled := a.scanStep(ctx, r, req, t, stackops.GateImage{Service: t.name, Ref: t.ref, Nodes: []string{t.nodeID}}, a.gatePull(t))
 	ledger = append(ledger, gatePulled...)
 	if cancelled {
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)

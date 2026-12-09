@@ -168,7 +168,9 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		return
 	}
 	img := stackops.GateImage{Service: t.name, Ref: t.ref}
-	var pull func(context.Context, string, string) (bool, error)
+	// The gate is always given the pull: where a node lists the image it does nothing, and where a snapshot missed the update's
+	// own pull it puts the image there instead of ending the image as having no holder.
+	pull := a.gatePull(t)
 	if len(nodes) > 0 {
 		for _, n := range nodes {
 			img.Nodes = append(img.Nodes, n.id)
@@ -177,7 +179,6 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		// No task node to pull on: the gate places the image as for a deploy, by the service's constraints, and pulls it with the
 		// credential this update resolved (Open Question 2, D-13).
 		img.Constraints = a.serviceConstraints(ctx, t)
-		pull = a.gatePull(t)
 	}
 	gatePulled, refused, cancelled := a.scanStep(ctx, r, req, t, img, pull)
 	ledger = append(ledger, gatePulled...)

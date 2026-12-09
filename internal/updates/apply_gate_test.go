@@ -134,6 +134,10 @@ func TestGateServiceUpdateJudgesNewImage(t *testing.T) {
 	if img.Service != "web" || img.Ref != "registry.test/team/web:1@"+dg('b') || !slices.Equal(img.Nodes, []string{r.envID}) {
 		t.Errorf("image = %+v, want web at the pinned new reference on the task node", img)
 	}
+	// The gate can pull where a snapshot missed the update's own pull, though the nodes are named.
+	if req.Pull == nil {
+		t.Error("the request carries no Pull, so a node a stale snapshot does not list the image on ends with no holder")
+	}
 	// The sent write is the one the gate was told about: the digest scanned is the digest deployed.
 	if sent := r.fake.ServiceUpdates(); len(sent) != 1 || sent[0].Spec.TaskTemplate.ContainerSpec.Image != img.Ref {
 		t.Errorf("service updates = %+v, want one with the reference the gate was given", sent)
@@ -180,6 +184,9 @@ func TestGateContainerUpdateJudgesNewImage(t *testing.T) {
 	img := req.Images[0]
 	if img.Ref != pinnedApp(dg('b')) || len(img.Nodes) != 1 || img.Nodes[0] == "" {
 		t.Errorf("image = %+v, want the pinned new reference on the container's node", img)
+	}
+	if req.Pull == nil {
+		t.Error("the request carries no Pull, so a node a stale snapshot does not list the image on ends with no holder")
 	}
 	if creates := r.fake.ContainerCreates(); len(creates) != 1 || creates[0].Config.Image != img.Ref {
 		t.Errorf("container creates = %+v, want one with the reference the gate was given", creates)
