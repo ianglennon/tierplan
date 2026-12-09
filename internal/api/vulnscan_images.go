@@ -13,6 +13,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
@@ -349,13 +350,30 @@ type VulnRollupBody struct {
 	ScannedAt *time.Time       `json:"scannedAt,omitempty" doc:"The oldest scan time among the images that have a verdict. Absent when none has"`
 }
 
+// VulnRunningScanBody is a vulnerability scan of the environment that has not ended: what the page shows as scanning, with its progress.
+type VulnRunningScanBody struct {
+	JobID    string `json:"jobId" doc:"The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream"`
+	State    string `json:"state" enum:"running" doc:"running: a job that has ended is not listed"`
+	Scope    string `json:"scope" enum:"image,stack,environment" doc:"What was asked to be scanned"`
+	Image    string `json:"image" doc:"The image asked for, empty unless the scope is image"`
+	Platform string `json:"platform" doc:"The platform asked for, empty for every platform"`
+	Stack    string `json:"stack" doc:"The stack asked for, empty unless the scope is stack"`
+	Done     int    `json:"done" minimum:"0" doc:"How many of the job's images have ended"`
+	Total    int    `json:"total" minimum:"0" doc:"How many images the job holds"`
+}
+
 // VulnSummaryBody is the answer of the summary route.
 type VulnSummaryBody struct {
-	NotifyMin  float64          `json:"notifyMin" doc:"The environment's notify threshold, as a score"`
-	BlockMin   float64          `json:"blockMin" doc:"The environment's block threshold, as a score"`
-	Stacks     []VulnRollupBody `json:"stacks" doc:"One roll-up for each stack that uses an image of the environment, ordered by name"`
-	Services   []VulnRollupBody `json:"services" doc:"One roll-up for each swarm service whose containers use an image, ordered by name"`
-	Containers []VulnRollupBody `json:"containers" doc:"One roll-up for each live container, ordered by name and then ID"`
+	NotifyMin   float64               `json:"notifyMin" doc:"The environment's notify threshold, as a score"`
+	BlockMin    float64               `json:"blockMin" doc:"The environment's block threshold, as a score"`
+	Environment VulnRollupBody        `json:"environment" doc:"The environment's own roll-up over the distinct images at least one container uses, so its verdict.notify is the count the bell and the dashboard tile show. Its state is agent_needed for a local environment, and not_scanned when no container uses an image"`
+	Local       bool                  `json:"local" doc:"Whether the environment is the server's own local socket, which is scanned only through an agent"`
+	ScanOn      bool                  `json:"scanOn" doc:"Whether scanning is on for the environment: its own setting over the instance default. False too when the server holds no scan policy"`
+	LastScanAt  *time.Time            `json:"lastScanAt,omitempty" doc:"The newest time any of the environment's images was scanned. Absent when none was"`
+	Scans       []VulnRunningScanBody `json:"scans" doc:"The environment's vulnerability scans that have not ended, newest first. Empty when none runs or the server keeps no scan jobs"`
+	Stacks      []VulnRollupBody      `json:"stacks" doc:"One roll-up for each stack that uses an image of the environment, ordered by name"`
+	Services    []VulnRollupBody      `json:"services" doc:"One roll-up for each swarm service whose containers use an image, ordered by name"`
+	Containers  []VulnRollupBody      `json:"containers" doc:"One roll-up for each live container, ordered by name and then ID"`
 }
 
 // VulnSummaryOutput wraps VulnSummaryBody for huma.
@@ -399,6 +417,21 @@ func (d VulnScanDeps) envIsLocal(ctx context.Context, envID string) (bool, error
 		return false, err
 	}
 	return e.Kind == envs.KindLocal, nil
+}
+
+// runningScans are the environment's vulnerability scan jobs that have not ended, newest first, never nil.
+func (d VulnScanDeps) runningScans(envID string) []VulnRunningScanBody {
+	out := []VulnRunningScanBody{}
+	if d.Jobs == nil {
+		return out
+	}
+	for _, j := range d.Jobs.List(func(j jobs.Job) bool { return vulnScanJobOf(j, envID) && !j.Finished() }) {
+		b := vulnScanJobBody(j)
+		out = append(out, VulnRunningScanBody{
+			JobID: b.ID, State: b.State, Scope: b.Scope, Image: b.Image, Platform: b.Platform, Stack: b.Stack, Done: b.Done, Total: b.Total,
+		})
+	}
+	return out
 }
 
 func vulnImagesUnavailable() error {
@@ -486,6 +519,7 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 			"A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. " +
 			"Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no verdict (never scanned) is counted in unscanned and adds no findings. An image whose source was revoked keeps its findings in the sums, as in the image list, and is counted in coverage.revoked; for the state it counts as not scanned, so its group is never clean. " +
 			"Each roll-up says its badge state (agent_needed, unscannable, vulnerable, failed, scanning, queued, stale_db, not_scanned or clean, in that order of precedence), the coverage gaps behind it, the failure code and next retry of a failed image, the DB's staleness and the oldest scan time, so a page draws a state and works none out. Every group of a local environment is agent_needed. " +
+			"The environment's own roll-up (environment) covers the images containers use, so its notify count is the bell's; local says whether the environment is the server's own socket, scanOn whether scanning is on, lastScanAt when an image was last scanned, and scans lists the vulnerability scans that have not ended with their progress. " +
 			"Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.",
 		Tags: []string{"images"},
 	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
@@ -506,8 +540,18 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 				return nil, vulnScanFailure(d, "sum the findings", err)
 			}
 			t := roll.Thresholds
+			scanOn := false
+			if d.Policy != nil {
+				pol, err := d.Policy.Effective(ctx, env.ID)
+				if err != nil {
+					return nil, vulnScanFailure(d, "read the scanning policy", err)
+				}
+				scanOn = pol.Enabled
+			}
 			return &VulnSummaryOutput{CacheControl: "no-store", Body: VulnSummaryBody{
 				NotifyMin: float64(t.NotifyMin) / 10, BlockMin: float64(t.BlockMin) / 10,
+				Environment: vulnRollupBody(roll.Environment, t), Local: local, ScanOn: scanOn, LastScanAt: instantPtr(roll.LastScanAt),
+				Scans:  d.runningScans(env.ID),
 				Stacks: vulnRollupBodies(roll.Stacks, t), Services: vulnRollupBodies(roll.Services, t), Containers: vulnRollupBodies(roll.Containers, t),
 			}}, nil
 		})

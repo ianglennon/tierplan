@@ -4621,7 +4621,7 @@ export interface paths {
         };
         /**
          * Sum the environment's findings by stack, service and container
-         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no verdict (never scanned) is counted in unscanned and adds no findings. An image whose source was revoked keeps its findings in the sums, as in the image list, and is counted in coverage.revoked; for the state it counts as not scanned, so its group is never clean. Each roll-up says its badge state (agent_needed, unscannable, vulnerable, failed, scanning, queued, stale_db, not_scanned or clean, in that order of precedence), the coverage gaps behind it, the failure code and next retry of a failed image, the DB's staleness and the oldest scan time, so a page draws a state and works none out. Every group of a local environment is agent_needed. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
+         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no verdict (never scanned) is counted in unscanned and adds no findings. An image whose source was revoked keeps its findings in the sums, as in the image list, and is counted in coverage.revoked; for the state it counts as not scanned, so its group is never clean. Each roll-up says its badge state (agent_needed, unscannable, vulnerable, failed, scanning, queued, stale_db, not_scanned or clean, in that order of precedence), the coverage gaps behind it, the failure code and next retry of a failed image, the DB's staleness and the oldest scan time, so a page draws a state and works none out. Every group of a local environment is agent_needed. The environment's own roll-up (environment) covers the images containers use, so its notify count is the bell's; local says whether the environment is the server's own socket, scanOn whether scanning is on, lastScanAt when an image was last scanned, and scans lists the vulnerability scans that have not ended with their progress. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
          */
         get: operations["getVulnSummary"];
         put?: never;
@@ -19605,6 +19605,36 @@ export interface components {
             /** @description The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image whose source was revoked keeps its findings here, as in the image list; an image with no verdict adds nothing */
             verdict: components["schemas"]["VulnVerdictBody"];
         };
+        VulnRunningScanBody: {
+            /**
+             * Format: int64
+             * @description How many of the job's images have ended
+             */
+            done: number;
+            /** @description The image asked for, empty unless the scope is image */
+            image: string;
+            /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
+            jobId: string;
+            /** @description The platform asked for, empty for every platform */
+            platform: string;
+            /**
+             * @description What was asked to be scanned
+             * @enum {string}
+             */
+            scope: "image" | "stack" | "environment";
+            /** @description The stack asked for, empty unless the scope is stack */
+            stack: string;
+            /**
+             * @description running: a job that has ended is not listed
+             * @enum {string}
+             */
+            state: "running";
+            /**
+             * Format: int64
+             * @description How many images the job holds
+             */
+            total: number;
+        };
         VulnScanCancelBody: {
             /** @description The scan that is being stopped: follow it at GET .../vulns/scan/jobs/{jobId} or its stream until it reads cancelled */
             jobId: string;
@@ -19937,11 +19967,24 @@ export interface components {
             blockMin: number;
             /** @description One roll-up for each live container, ordered by name and then ID */
             containers: components["schemas"]["VulnRollupBody"][] | null;
+            /** @description The environment's own roll-up over the distinct images at least one container uses, so its verdict.notify is the count the bell and the dashboard tile show. Its state is agent_needed for a local environment, and not_scanned when no container uses an image */
+            environment: components["schemas"]["VulnRollupBody"];
+            /**
+             * Format: date-time
+             * @description The newest time any of the environment's images was scanned. Absent when none was
+             */
+            lastScanAt?: string;
+            /** @description Whether the environment is the server's own local socket, which is scanned only through an agent */
+            local: boolean;
             /**
              * Format: double
              * @description The environment's notify threshold, as a score
              */
             notifyMin: number;
+            /** @description Whether scanning is on for the environment: its own setting over the instance default. False too when the server holds no scan policy */
+            scanOn: boolean;
+            /** @description The environment's vulnerability scans that have not ended, newest first. Empty when none runs or the server keeps no scan jobs */
+            scans: components["schemas"]["VulnRunningScanBody"][] | null;
             /** @description One roll-up for each swarm service whose containers use an image, ordered by name */
             services: components["schemas"]["VulnRollupBody"][] | null;
             /** @description One roll-up for each stack that uses an image of the environment, ordered by name */

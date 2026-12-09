@@ -17,6 +17,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/scanwire"
@@ -919,16 +920,19 @@ type summaryStates struct {
 	Local       bool           `json:"local"`
 	ScanOn      bool           `json:"scanOn"`
 	LastScanAt  *string        `json:"lastScanAt"`
-	Scans       []struct {
-		JobID    string `json:"jobId"`
-		State    string `json:"state"`
-		Scope    string `json:"scope"`
-		Image    string `json:"image"`
-		Platform string `json:"platform"`
-		Stack    string `json:"stack"`
-		Done     int    `json:"done"`
-		Total    int    `json:"total"`
-	} `json:"scans"`
+	Scans       []runningScan  `json:"scans"`
+}
+
+// runningScan is one entry of the summary's scans.
+type runningScan struct {
+	JobID    string `json:"jobId"`
+	State    string `json:"state"`
+	Scope    string `json:"scope"`
+	Image    string `json:"image"`
+	Platform string `json:"platform"`
+	Stack    string `json:"stack"`
+	Done     int    `json:"done"`
+	Total    int    `json:"total"`
 }
 
 func (f *scanImagesFix) summaryStates(t *testing.T, who, envID string) summaryStates {
@@ -1012,6 +1016,110 @@ func (f *scanImagesFix) rawSummary(t *testing.T, who, envID string) string {
 	t.Helper()
 	c := f.cookies[who]
 	return f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + envID + "/vulns/summary", cookie: c[0]}).Body.String()
+}
+
+// setScanning turns scanning on or off for one environment, over the instance default.
+func (f *scanImagesFix) setScanning(t *testing.T, envID string, on bool) {
+	t.Helper()
+	ctx := testsupport.Context(t)
+	tx, err := f.st.Write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write}
+	if _, err := ps.SetEnv(ctx, f.st.Q.WithTx(tx), envID, vulnscan.Overrides{Enabled: &on}, 0, "admin", scanImagesAt); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVulnSummaryEnvironmentBlock(t *testing.T) {
+	t.Parallel()
+	images := &fakeImages{views: map[string][]vulnscan.ImageState{}}
+	f := newScanImagesFix(t, images)
+
+	two := judged(1, f.envA, "web.1", vulns.Summary{High: 2, Notify: 2, WorstTenths: 75})
+	newer := judged(2, f.envA, "db", vulns.Summary{})
+	newer.ScannedAt = scanImagesAt.Add(time.Hour)
+	// A third image no container uses: its findings are not the environment's.
+	unused := judged(3, f.envA, "none", vulns.Summary{Critical: 4, Notify: 4, WorstTenths: 99})
+	unused.Containers = nil
+	images.views[f.envA] = []vulnscan.ImageState{two, newer, unused}
+	images.views[f.envB] = []vulnscan.ImageState{judged(1, f.envA, "web.1", vulns.Summary{})}
+
+	got := f.summaryStates(t, "viewer", f.envA)
+	if got.Environment.State != "vulnerable" || got.Environment.Verdict.Notify != 2 || got.Local || got.ScanOn {
+		t.Errorf("environment = %+v local %v scanOn %v, want vulnerable with the two images' notify and scanning off by default", got.Environment, got.Local, got.ScanOn)
+	}
+	if got.LastScanAt == nil || *got.LastScanAt != "2026-12-07T04:30:00Z" {
+		t.Errorf("lastScanAt = %v, want the newest scan time", got.LastScanAt)
+	}
+	f.setScanning(t, f.envA, true)
+	if got := f.summaryStates(t, "viewer", f.envA); !got.ScanOn {
+		t.Errorf("scanOn = false after the environment turned scanning on, want true")
+	}
+
+	// A local environment is agent_needed whatever the shared result says.
+	f.makeLocal(t, f.envB)
+	local := f.summaryStates(t, "admin", f.envB)
+	if !local.Local || local.Environment.State != "agent_needed" || local.Environment.Reason != "local_socket_only" || local.Stacks[0].State != "agent_needed" || local.Containers[0].State != "agent_needed" {
+		t.Errorf("local environment = %+v, want agent_needed in every roll-up", local)
+	}
+
+	// No scanned image: no last scan time, and nothing is clean.
+	images.views[f.envA] = []vulnscan.ImageState{{
+		State: vulnscan.ImageNotScanned, Stacks: []string{"shop"}, Containers: []vulnscan.HolderContainer{{ID: "id-x", Name: "x", NodeID: "node-1"}},
+	}}
+	if raw := f.rawSummary(t, "viewer", f.envA); strings.Contains(raw, "lastScanAt") || !strings.Contains(raw, `"scans":[]`) {
+		t.Errorf("summary = %s, want no lastScanAt and an empty scans list", raw)
+	}
+	if got := f.summaryStates(t, "viewer", f.envA); got.Environment.State != "not_scanned" {
+		t.Errorf("environment = %+v, want not_scanned", got.Environment)
+	}
+}
+
+func TestVulnSummaryRunningScans(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	release, half := make(chan struct{}), make(chan struct{})
+	f.starter.items = 2
+	f.starter.run = func(ctx context.Context, r *jobs.Reporter) {
+		r.Finish("1", jobs.ItemDone, "", "", map[string]string{"critical": "0"})
+		close(half)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return
+		}
+		r.Finish("2", jobs.ItemDone, "", "", map[string]string{"critical": "0"})
+	}
+	code, started, body := f.start(t, "operator", f.envA, `{"stack":"shop"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("start = %d %s", code, body)
+	}
+	<-half
+
+	scans := func(envID string) []runningScan { return f.summaryStates(t, "admin", envID).Scans }
+	got := scans(f.envA)
+	if len(got) != 1 || got[0].JobID != started.JobID || got[0].Scope != "stack" || got[0].Stack != "shop" || got[0].Done != 1 || got[0].Total != 2 || got[0].State != "running" {
+		t.Fatalf("scans = %+v, want the running stack scan with one of two images done", got)
+	}
+	// A job of another environment is not listed.
+	if other := scans(f.envB); len(other) != 0 {
+		t.Errorf("scans of the other environment = %+v, want none", other)
+	}
+
+	// A finished job is gone.
+	close(release)
+	if _, err := f.hub.Wait(testsupport.Context(t), started.JobID); err != nil {
+		t.Fatal(err)
+	}
+	if got := scans(f.envA); len(got) != 0 {
+		t.Errorf("scans after the job ended = %+v, want none", got)
+	}
 }
 
 func TestVulnImagesNotifyBandsAtMidBandThreshold(t *testing.T) {
