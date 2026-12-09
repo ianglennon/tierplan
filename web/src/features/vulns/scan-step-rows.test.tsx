@@ -419,3 +419,75 @@ describe("a blocked scan sub-row", () => {
     expect(within(sub).getByRole("link", { name: "and 2 more" })).toBeTruthy();
   });
 });
+
+describe("an unverified or overridden scan sub-row", () => {
+  const sub = () => screen.getByText("nginx@sha256:aaa").closest("li") as HTMLElement;
+
+  it("words an image that could not be checked with blocking on as refused", () => {
+    drawRows([
+      row(
+        { phase: "done", outcome: "unverified", badge: "failed", reasonCode: "db_missing" },
+        { state: "failed" },
+      ),
+    ]);
+    expect(
+      within(sub()).getByText(
+        "Couldn't check this image: the vulnerability database is not on the host yet. Blocking is on, so the switch is refused.",
+      ),
+    ).toBeTruthy();
+    expect(sub().querySelector("span svg")?.getAttribute("class")).toContain("lucide-circle-x");
+  });
+
+  it("words a timeout as the sentence it is when blocking is on", () => {
+    drawRows([
+      row({ phase: "done", outcome: "unverified", badge: "failed", reasonCode: "gate_timeout" }),
+    ]);
+    expect(
+      screen.getByText(
+        "The scan didn't finish within 15 minutes. It keeps running, and its result will show on the Vulnerabilities page. Blocking is on, so the switch is refused.",
+      ),
+    ).toBeTruthy();
+    expect(sub().querySelector("span svg")?.getAttribute("class")).toContain("lucide-circle-x");
+  });
+
+  it("words an overridden block with the warning mark", () => {
+    drawRows([
+      row({
+        phase: "done",
+        outcome: "overridden",
+        badge: "vulnerable",
+        blockCount: "2",
+        threshold: "9.0",
+        verdict: verdictJson(),
+      }),
+    ]);
+    expect(within(sub()).getByText("Overridden: 2 at or above Critical (9.0).")).toBeTruthy();
+    const mark = sub().querySelector("span svg");
+    expect(mark?.getAttribute("class")).toContain("lucide-triangle-alert");
+    expect(mark?.getAttribute("class")).toContain("text-status-warning-text");
+  });
+
+  it("words an overridden image that was never scanned to the end", () => {
+    drawRows([
+      row({ phase: "done", outcome: "overridden", badge: "failed", reasonCode: "db_missing" }),
+    ]);
+    expect(within(sub()).getByText("Overridden without a finished scan.")).toBeTruthy();
+    expect(sub().querySelector("span svg")?.getAttribute("class")).toContain(
+      "lucide-triangle-alert",
+    );
+  });
+
+  it("never draws the typed reason", () => {
+    drawRows([
+      row({
+        phase: "done",
+        outcome: "overridden",
+        badge: "vulnerable",
+        blockCount: "1",
+        threshold: "9.0",
+        reason: "my secret reason",
+      }),
+    ]);
+    expect(screen.queryByText(/my secret reason/)).toBeNull();
+  });
+});

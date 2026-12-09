@@ -112,4 +112,106 @@ describe("ScanRefusalAlert", () => {
     await screen.findByRole("alert");
     expect(screen.queryByRole("button")).toBeNull();
   });
+
+  it("says overrides are off and names the environment, with the settings link only for vulns.policy", async () => {
+    me = makeMe({ envs: { [ENV]: "admin" } });
+    mount({ overrideAllowed: false });
+    expect(
+      await screen.findByText(
+        "Overrides are turned off in Production. An Admin can turn them on in the environment's settings.",
+      ),
+    ).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "Open scanning settings" })).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    cleanup();
+    client.clear();
+    client.setQueryData(environmentsQuery.queryKey, {
+      items: [{ id: ENV, name: "Production" }],
+    } as never);
+    me = makeMe({ envs: { [ENV]: "operator" }, extras: { [ENV]: ["vulns.override"] } });
+    mount({ overrideAllowed: false });
+    expect(
+      await screen.findByText(
+        "Overrides are turned off in Production. An Admin can turn them on in the environment's settings.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open scanning settings" })).toBeNull();
+  });
+
+  it("names the permission for someone without it and draws no button", async () => {
+    me = makeMe({ envs: { [ENV]: "operator" } });
+    mount();
+    expect(
+      await screen.findByText(
+        "You can't override a vulnerability block. Ask an administrator for the permission \u201cOverride a vulnerability block\u201d.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("draws exactly one action case at a time", async () => {
+    mount({ automatic: true, overrideAllowed: false });
+    await screen.findByRole("alert");
+    expect(screen.getByText(/This ran on its own/)).toBeTruthy();
+    expect(screen.queryByText(/Overrides are turned off/)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("words an update refused for a block with the workload's name", () => {
+    mount({ kind: "update", name: "web_app" });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "TierPlan stopped before changing web_app. It is still running the version it had.",
+    );
+  });
+
+  it("words an unverified update with the reason", () => {
+    mount({
+      kind: "update",
+      code: "vuln_unverified",
+      name: "web_app",
+      refusedImages: [refusedImage({ reasonCode: "db_missing" })],
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Update stopped: couldn't check for vulnerabilities");
+    expect(alert.textContent).toContain(
+      "TierPlan couldn't scan the new image: the vulnerability database is not on the host yet. web_app is still running the version it had.",
+    );
+  });
+
+  it("words an unverified deploy of one image, and of two", () => {
+    mount({
+      code: "vuln_unverified",
+      refusedImages: [refusedImage({ image: "redis:7", reasonCode: "db_missing" })],
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Deploy stopped: couldn't check for vulnerabilities");
+    expect(alert.textContent).toContain(
+      "TierPlan couldn't scan redis:7: the vulnerability database is not on the host yet. Blocking is on, so nothing was changed.",
+    );
+    cleanup();
+    mount({
+      code: "vuln_unverified",
+      refusedImages: [
+        refusedImage({ reasonCode: "db_missing" }),
+        refusedImage({ image: "redis:7" }),
+      ],
+    });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "TierPlan couldn't scan 2 images. Blocking is on, so nothing was changed.",
+    );
+  });
+
+  it("never draws the scanner's own text for a code it has no words for", () => {
+    mount({
+      code: "vuln_unverified",
+      refusedImages: [refusedImage({ reasonCode: "<img src=x onerror=alert(1)>" })],
+    });
+    expect(screen.getByRole("alert").textContent).toContain("the scanner gave no reason");
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("draws nothing when blocking was off", () => {
+    mount({ blocking: false });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
