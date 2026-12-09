@@ -7,13 +7,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/vulns"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // The cross-environment findings route (Phase 34, D-01, FIND-01): GET /api/vulns/findings.
@@ -409,5 +412,354 @@ func TestVulnFindingsHoldersAndMuted(t *testing.T) {
 	_, _, after := f.findings(t, "viewer", nil)
 	if !after.Groups[0].Images[0].Muted || after.Groups[0].Images[1].Muted {
 		t.Errorf("rows = %+v, want nginx muted and redis not", after.Groups[0].Images)
+	}
+}
+
+// unscoredFinding has no CVSS score and no usable severity, so it has no effective score.
+func unscoredFinding(id, pkg string) scanwire.Finding {
+	return scanwire.Finding{ID: id, Pkg: pkg, PkgType: "os", Installed: "1.0", Severity: "UNKNOWN"}
+}
+
+// rowNames are the first names of the rows of a group, in order.
+func rowNames(rows []findingRowAnswer) []string {
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.Names[0])
+	}
+	return out
+}
+
+// countLines is how many lines the rows of every group hold in their counts.
+func (a findingsAnswer) lines() (n int) {
+	for _, g := range a.Groups {
+		for _, r := range g.Images {
+			n += r.Counts.Critical + r.Counts.High + r.Counts.Medium + r.Counts.Low
+		}
+	}
+	return n
+}
+
+func TestVulnFindingsSeverityInclusive(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, namedHolder(f.envA, k, "docker.io/library/nginx:1.27"))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "a", "", 9.8), nvdFinding("CVE-2024-0002", "b", "", 7.0), nvdFinding("CVE-2024-0003", "c", "", 6.9),
+		nvdFinding("CVE-2024-0004", "d", "", 0.1))
+	f.scanningOn(t, f.envA)
+
+	_, _, high := f.findings(t, "viewer", url.Values{"severity": {"high"}})
+	if r := high.Groups[0].Images[0]; r.Counts.Critical != 1 || r.Counts.High != 1 || r.Counts.Medium != 0 || r.Counts.Low != 0 || r.WorstScore != 9.8 {
+		t.Errorf("severity=high row = %+v, want 9.8 and 7.0 kept and 6.9 dropped", r)
+	}
+	_, _, low := f.findings(t, "viewer", url.Values{"severity": {"low"}})
+	_, _, none := f.findings(t, "viewer", nil)
+	if low.lines() != 4 || low.lines() != none.lines() || low.Total != none.Total {
+		t.Errorf("severity=low gave %d lines, no severity %d, want the same four", low.lines(), none.lines())
+	}
+	// A band floor is inclusive: a finding at exactly 9.0 is critical.
+	_, _, crit := f.findings(t, "viewer", url.Values{"severity": {"critical"}})
+	if r := crit.Groups[0].Images[0]; r.Counts.Critical != 1 || r.Counts.High != 0 {
+		t.Errorf("severity=critical row = %+v, want the 9.8 only", r)
+	}
+}
+
+func TestVulnFindingsChipsIgnoreSeverity(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, namedHolder(f.envA, k, "docker.io/library/nginx:1.27"))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "a", "", 9.8), nvdFinding("CVE-2024-0002", "b", "", 7.0), nvdFinding("CVE-2024-0003", "c", "", 4.0),
+		nvdFinding("CVE-2024-0004", "d", "", 2.0))
+	f.scanningOn(t, f.envA)
+
+	_, _, none := f.findings(t, "viewer", nil)
+	_, _, crit := f.findings(t, "viewer", url.Values{"severity": {"critical"}})
+	want := struct{ All, Medium, High, Critical int }{All: 4, Medium: 3, High: 2, Critical: 1}
+	if none.Chips != want || crit.Chips != want {
+		t.Errorf("chips = %+v without a severity and %+v with critical, want %+v for both", none.Chips, crit.Chips, want)
+	}
+	if crit.lines() != 1 {
+		t.Errorf("severity=critical kept %d lines, want 1", crit.lines())
+	}
+	// The other filters do narrow the chips.
+	if _, _, q := f.findings(t, "viewer", url.Values{"q": {"CVE-2024-0003"}}); q.Chips.All != 1 || q.Chips.Medium != 1 || q.Chips.High != 0 {
+		t.Errorf("chips with q = %+v, want the one matching line", q.Chips)
+	}
+}
+
+func TestVulnFindingsUnscoredSeparated(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	mixed, only := imageKey(1), imageKey(2)
+	holders.set(f.envA, namedHolder(f.envA, mixed, "docker.io/library/nginx:1.27"), namedHolder(f.envA, only, "docker.io/library/redis:7"))
+	saveResult(t, store, mixed, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "a", "", 9.8), unscoredFinding("CVE-2024-0002", "b"))
+	saveResult(t, store, only, vulnscan.ScopeShared, f.envA, unscoredFinding("CVE-2024-0003", "c"), unscoredFinding("CVE-2024-0004", "d"))
+	f.scanningOn(t, f.envA)
+
+	check := func(label string, q url.Values) {
+		t.Helper()
+		_, body, got := f.findings(t, "viewer", q)
+		if len(got.Groups) != 1 || len(got.Groups[0].Images) != 1 || got.Groups[0].Images[0].Names[0] != "docker.io/library/nginx:1.27" {
+			t.Fatalf("%s: groups = %s, want the scored image only", label, body)
+		}
+		if r := got.Groups[0].Images[0]; r.Unscored != 0 || r.WorstScore != 9.8 || r.Counts.Critical != 1 {
+			t.Errorf("%s: scored row = %+v, want its one scored line, no unscored and worst 9.8", label, r)
+		}
+		if got.Chips.All != 1 || got.Total != 1 {
+			t.Errorf("%s: chips = %+v total %d, want the scored line only", label, got.Chips, got.Total)
+		}
+		if got.Unscored.Total != 2 || len(got.Unscored.Images) != 2 || got.Unscored.Truncated {
+			t.Fatalf("%s: unscored = %+v, want both images", label, got.Unscored)
+		}
+		if u := got.Unscored.Images[0]; u.Names[0] != "docker.io/library/nginx:1.27" || u.Unscored != 1 || u.WorstScore != 0 || u.Counts.Critical != 0 {
+			t.Errorf("%s: unscored row = %+v, want one unscored line and no score", label, u)
+		}
+		if u := got.Unscored.Images[1]; u.Names[0] != "docker.io/library/redis:7" || u.Unscored != 2 || u.EnvID != f.envA || u.EnvName != "Home swarm" {
+			t.Errorf("%s: unscored row = %+v, want the second image's two lines with its environment", label, u)
+		}
+	}
+	check("no filter", nil)
+	check("severity critical", url.Values{"severity": {"critical"}})
+	// Every other filter applies to the unscored section.
+	_, _, q := f.findings(t, "viewer", url.Values{"q": {"redis"}})
+	if q.Unscored.Total != 1 || q.Unscored.Images[0].Names[0] != "docker.io/library/redis:7" || q.Total != 0 {
+		t.Errorf("q = redis: unscored %+v total %d, want the redis image only and no scored row", q.Unscored, q.Total)
+	}
+}
+
+func TestVulnFindingsFixableIgnoredAndQuery(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, namedHolder(f.envA, k, "docker.io/library/nginx:1.27"))
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "3.0.2", 9.8), nvdFinding("CVE-2024-0002", "zlib", "", 8.0), nvdFinding("CVE-2024-0003", "libc", "2.1", 5.0))
+	f.scanningOn(t, f.envA)
+	ig := f.ignores
+	f.vulnscan.Ignores = &ig
+	f.h = f.build(t)
+
+	_, _, nofix := f.findings(t, "viewer", url.Values{"fixable": {"nofix"}})
+	if r := nofix.Groups[0].Images[0]; r.Counts.High != 1 || r.Counts.Critical != 0 || r.Fixable != 0 {
+		t.Errorf("fixable=nofix row = %+v, want the one line with no fixed version", r)
+	}
+	_, _, fixable := f.findings(t, "viewer", url.Values{"fixable": {"fixable"}})
+	if r := fixable.Groups[0].Images[0]; r.Counts.Critical != 1 || r.Counts.Medium != 1 || r.Counts.High != 0 || r.Fixable != 2 {
+		t.Errorf("fixable=fixable row = %+v, want the two lines with a fixed version", r)
+	}
+
+	// Ignore the zlib finding in this environment.
+	c := f.cookies["admin"]
+	rec := f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + f.envA + "/vulns/ignores", cookie: c[0], csrf: c[1],
+		body: `{"vulnId":"CVE-2024-0002","pkg":"","repository":"","category":"accepted_risk","reason":"not reachable","expiresAt":null}`})
+	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("ignore = %d %s", rec.Code, rec.Body)
+	}
+	_, _, hidden := f.findings(t, "viewer", nil)
+	if hidden.lines() != 2 || hidden.Chips.All != 2 {
+		t.Errorf("answer without showIgnored has %d lines and chips %+v, want the ignored one left out", hidden.lines(), hidden.Chips)
+	}
+	_, _, shown := f.findings(t, "viewer", url.Values{"showIgnored": {"true"}})
+	if shown.lines() != 3 || shown.Chips.All != 3 {
+		t.Errorf("answer with showIgnored has %d lines and chips %+v, want all three", shown.lines(), shown.Chips)
+	}
+	_, _, lines := f.findings(t, "viewer", url.Values{"showIgnored": {"true"}, "env": {f.envA}, "key": {k.Token()}})
+	var ignored *findingLineAnswer
+	for i, l := range lines.Groups[0].Images[0].Findings {
+		if l.Ignored {
+			ignored = &lines.Groups[0].Images[0].Findings[i]
+		}
+	}
+	if ignored == nil || ignored.VulnID != "CVE-2024-0002" || ignored.Ignore == nil || ignored.Ignore.Category != "accepted_risk" ||
+		ignored.Ignore.CreatedBy == "" || ignored.Ignore.CreatedAt == "" {
+		t.Errorf("ignored line = %+v, want the ignore with who made it and when", ignored)
+	}
+
+	for _, q := range []string{"cve-2024-0003", "OPENSSL", "LIBRARY/NGINX"} {
+		_, _, got := f.findings(t, "viewer", url.Values{"q": {q}, "showIgnored": {"true"}})
+		if got.Total != 1 {
+			t.Errorf("q = %q total %d, want the image", q, got.Total)
+		}
+	}
+	if _, _, got := f.findings(t, "viewer", url.Values{"q": {"nothing-like-this"}}); got.Total != 0 || len(got.Groups) != 0 {
+		t.Errorf("q matching nothing = %+v, want no row", got.Groups)
+	}
+	// A search is a plain substring, never a pattern.
+	if _, _, got := f.findings(t, "viewer", url.Values{"q": {".*"}}); got.Total != 0 {
+		t.Errorf("q = .* total %d, want no match: it is not a pattern", got.Total)
+	}
+	if code, _, _ := f.findings(t, "viewer", url.Values{"q": {strings.Repeat("a", 201)}}); code != http.StatusUnprocessableEntity {
+		t.Errorf("a 201 character q = %d, want 422", code)
+	}
+}
+
+// tableFindings is a reader over a table, for the cap and the order, which need more images than a database fixture holds.
+type tableFindings struct {
+	images   map[string][]vulnscan.HeldImage
+	findings map[int64][]scanwire.Finding
+}
+
+func (r *tableFindings) Held(_ context.Context, envID string) (vulnscan.Held, error) {
+	return vulnscan.Held{Images: r.images[envID], Complete: true}, nil
+}
+
+func (r *tableFindings) Rules(_ context.Context, envID string) (vulnscan.Rules, error) {
+	return vulnscan.Rules{EnvID: envID, Thresholds: vulns.DefaultThresholds()}, nil
+}
+
+func (r *tableFindings) Evaluate(_ context.Context, img vulnscan.HeldImage, rules vulnscan.Rules) (vulns.Evaluation, []scanwire.Finding, error) {
+	fs := r.findings[img.ResultID]
+	return vulns.Evaluate(fs, vulns.Input{Thresholds: rules.Thresholds, Repositories: img.Repositories}), fs, nil
+}
+
+// tableImage is a held image with a result n, named name, whose one finding scores score.
+func (r *tableFindings) add(envID string, n int, name string, score float64) {
+	k := imageKey(n)
+	r.images[envID] = append(r.images[envID], vulnscan.HeldImage{
+		ImageState: vulnscan.ImageState{
+			Key: &k, Platform: k.Platform, Names: []string{name}, Repositories: []string{strings.SplitN(name, ":", 2)[0]},
+			State: vulnscan.ImageScanned, HasResult: true, ScannedAt: scanImagesAt, Containers: []vulnscan.HolderContainer{},
+		},
+		ResultID: int64(n), Usable: true,
+	})
+	r.findings[int64(n)] = []scanwire.Finding{nvdFinding(fmt.Sprintf("CVE-2024-%04d", n), "pkg", "", score)}
+}
+
+func newTableFindings() *tableFindings {
+	return &tableFindings{images: map[string][]vulnscan.HeldImage{}, findings: map[int64][]scanwire.Finding{}}
+}
+
+func (f *scanImagesFix) useFindings(t *testing.T, r api.VulnFindingsReader, envIDs ...string) {
+	t.Helper()
+	f.vulnscan.Findings = r
+	f.h = f.build(t)
+	f.scanningOn(t, envIDs...)
+}
+
+func TestVulnFindingsCapAt500(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		n         int
+		truncated bool
+	}{{500, false}, {501, true}} {
+		f := newScanImagesFix(t, nil)
+		table := newTableFindings()
+		for i := 1; i <= tc.n; i++ {
+			table.add(f.envA, i, fmt.Sprintf("registry.example/app-%03d:1", i), 5.0)
+		}
+		f.useFindings(t, table, f.envA)
+
+		code, _, got := f.findings(t, "admin", nil)
+		if code != http.StatusOK {
+			t.Fatalf("%d images: get = %d", tc.n, code)
+		}
+		rows := got.Groups[0].Images
+		if len(rows) != 500 || got.Total != tc.n || got.Truncated != tc.truncated {
+			t.Errorf("%d images: %d rows, total %d, truncated %v, want 500 rows, total %d and truncated %v", tc.n, len(rows), got.Total, got.Truncated, tc.n, tc.truncated)
+		}
+		if last := rows[len(rows)-1].Names[0]; last != "registry.example/app-500:1" {
+			t.Errorf("%d images: last row = %s, want the 500th in the order: the row dropped is the last", tc.n, last)
+		}
+		// The chips count every line, not the rows kept.
+		if got.Chips.All != tc.n {
+			t.Errorf("%d images: chips.all = %d, want every line", tc.n, got.Chips.All)
+		}
+	}
+}
+
+func TestVulnFindingsOrderDeterministic(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	table := newTableFindings()
+	// Inserted in the wrong order: ties on 7.0 break by name, then content key, and a higher score comes first.
+	table.add(f.envA, 4, "registry.example/b:1", 7.0)
+	table.add(f.envA, 3, "registry.example/a:1", 7.0)
+	table.add(f.envA, 2, "registry.example/a:1", 7.0)
+	table.add(f.envA, 5, "registry.example/z:1", 9.0)
+	table.add(f.envB, 6, "registry.example/a:1", 7.0)
+	table.add(f.envB, 2, "registry.example/a:1", 7.0)
+	f.useFindings(t, table, f.envA, f.envB)
+
+	var first string
+	for i := 0; i < 3; i++ {
+		code, body, got := f.findings(t, "admin", nil)
+		if code != http.StatusOK || len(got.Groups) != 2 {
+			t.Fatalf("get = %d %s", code, body)
+		}
+		if i == 0 {
+			first = body
+		} else if body != first {
+			t.Fatalf("answer %d differs from the first:\n%s\n%s", i, body, first)
+		}
+	}
+	_, _, got := f.findings(t, "admin", nil)
+	home := got.Groups[0].Images
+	if names := rowNames(home); len(names) != 4 || names[0] != "registry.example/z:1" || names[1] != "registry.example/a:1" || names[2] != "registry.example/a:1" || names[3] != "registry.example/b:1" {
+		t.Errorf("first environment = %v, want the 9.0 first, then a, a and b", names)
+	}
+	if home[1].Key != imageKey(2).Token() || home[2].Key != imageKey(3).Token() {
+		t.Errorf("tied rows = %s then %s, want the lower content key first", home[1].Key, home[2].Key)
+	}
+	if lab := got.Groups[1].Images; len(lab) != 2 || lab[0].Key != imageKey(2).Token() || lab[1].Key != imageKey(6).Token() {
+		t.Errorf("second environment = %+v, want its two rows by content key", lab)
+	}
+}
+
+func TestVulnFindingsKeyLines(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	nginx, redis := imageKey(1), imageKey(2)
+	holders.set(f.envA, namedHolder(f.envA, nginx, "docker.io/library/nginx:1.27"), namedHolder(f.envA, redis, "docker.io/library/redis:7"))
+	saveResult(t, store, nginx, vulnscan.ScopeShared, f.envA,
+		nvdFinding("CVE-2024-0001", "openssl", "3.0.2", 9.8), nvdFinding("CVE-2024-0002", "zlib", "", 7.0), nvdFinding("CVE-2024-0003", "libc", "2.1", 5.0),
+		unscoredFinding("CVE-2024-0004", "odd"))
+	saveResult(t, store, redis, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0005", "libx", "", 8.0))
+	f.scanningOn(t, f.envA, f.envB)
+
+	code, body, got := f.findings(t, "viewer", url.Values{"env": {f.envA}, "key": {nginx.Token()}, "severity": {"high"}})
+	if code != http.StatusOK || len(got.Groups) != 1 || len(got.Groups[0].Images) != 1 {
+		t.Fatalf("get = %d %s, want nginx's row only", code, body)
+	}
+	row := got.Groups[0].Images[0]
+	if row.Key != nginx.Token() || len(row.Findings) != 2 || row.Findings[0].VulnID != "CVE-2024-0001" || row.Findings[1].VulnID != "CVE-2024-0002" {
+		t.Fatalf("findings = %+v, want the 9.8 then the 7.0 and not the 5.0", row.Findings)
+	}
+	if l := row.Findings[0]; l.Effective.Score != 9.8 || l.Effective.Version != "3.x" || l.Effective.Source != "nvd" || l.Band != "critical" || !l.Fixable || l.Fixed != "3.0.2" {
+		t.Errorf("line = %+v, want the finding's score, band and fix", l)
+	}
+	if len(got.Unscored.Images) != 1 || len(got.Unscored.Images[0].UnscoredFindings) != 1 || got.Unscored.Images[0].UnscoredFindings[0].VulnID != "CVE-2024-0004" {
+		t.Errorf("unscored = %+v, want the unscored line of the image", got.Unscored)
+	}
+	if len(row.UnscoredFindings) != 1 {
+		t.Errorf("row unscoredFindings = %+v, want the unscored line on the row too", row.UnscoredFindings)
+	}
+
+	// Without a key the rows carry no lines.
+	if _, body, plain := f.findings(t, "viewer", url.Values{"env": {f.envA}}); len(plain.Groups[0].Images) != 2 || strings.Contains(body, `"findings"`) {
+		t.Errorf("answer without a key = %s, want two rows and no lines", body)
+	}
+	// A key needs exactly one environment.
+	for label, q := range map[string]url.Values{
+		"no environment":   {"key": {nginx.Token()}},
+		"two environments": {"key": {nginx.Token()}, "env": {f.envA + "," + f.envB}},
+	} {
+		if code, _, _ := f.findings(t, "admin", q); code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: get = %d, want 422", label, code)
+		}
+	}
+	if code, _, _ := f.findings(t, "admin", url.Values{"key": {"nope"}, "env": {f.envA}}); code != http.StatusUnprocessableEntity {
+		t.Errorf("a key that is not an image key = %d, want 422", code)
+	}
+	// A key of an environment the caller cannot read is answered like one that does not exist.
+	if code, body, other := f.findings(t, "viewer", url.Values{"env": {f.envB}, "key": {nginx.Token()}}); code != http.StatusOK || len(other.Groups) != 0 || strings.Contains(body, f.envB) {
+		t.Errorf("a key in an unreadable environment = %d %s, want 200 and nothing", code, body)
 	}
 }
