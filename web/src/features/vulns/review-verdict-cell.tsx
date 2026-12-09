@@ -12,7 +12,7 @@ import { useT } from "@/i18n/use-t";
 export type ReviewVuln = NonNullable<StackReviewImage["vuln"]>;
 
 interface ReviewVerdictCellProps {
-  // The row's stored verdict. Absent when scanning is off or the API gave none: the cell is empty.
+  // The row's stored verdict. Absent when scanning is off or the API gave none: the cell says Not checked.
   vuln?: ReviewVuln;
   // The environment the badge links to and reads permissions in.
   envId: string;
@@ -43,7 +43,11 @@ export function ReviewVerdictCell({ vuln, envId, loading }: ReviewVerdictCellPro
   const t = useT();
   const perms = useBadgePermissions(envId);
   if (loading) return <Skeleton aria-hidden="true" className="h-4 w-16" />;
-  if (!vuln) return null;
+  if (!vuln) {
+    return (
+      <span className="text-xs text-muted-foreground">{t("vulnsGate.review.notChecked")}</span>
+    );
+  }
   if (vuln.state === "unchanged") {
     return <span className="text-xs text-muted-foreground">{t("vulnsGate.review.unchanged")}</span>;
   }

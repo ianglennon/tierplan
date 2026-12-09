@@ -142,10 +142,9 @@ export function ImagePinTable({
   envId = "",
 }: ImagePinTableProps) {
   const t = useT();
-  // The Vulnerabilities column is for the modes that are gated (S5), and shows when the server answered
-  // with a stored verdict for any row: with scanning off there is nothing to say.
-  const gated = mode === "deploy" || mode === "update";
-  const vulns = gated && (images ?? []).some((row) => row.vuln !== undefined);
+  // The Vulnerabilities column is for the modes that are gated (S5). It stays with scanning off, where a
+  // row with no stored verdict says Not checked, so the card keeps one shape.
+  const vulns = mode === "deploy" || mode === "update";
   return (
     <SettingsCard title={t("stackReview.images.title")}>
       {git ? (

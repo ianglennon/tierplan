@@ -30,6 +30,7 @@
     },
     "review": {
       "unchanged": "No change",
+      "notChecked": "Not checked",
       "notScanned": "Will be scanned before the switch.",
       "agentNeeded": "Scanning needs an agent here, so this image is not checked before the switch.",
       "couldntScan": "Couldn't be scanned. TierPlan tries again before the switch."
