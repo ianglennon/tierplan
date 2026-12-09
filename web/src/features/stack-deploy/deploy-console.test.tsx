@@ -2179,6 +2179,46 @@ describe("cancelling a deploy", () => {
     expect(screen.queryByText("Cancelling…")).toBeNull();
   });
 
+  // While the scan step is the one running, a cancel also removes what the scan pulled (D-09, D-18).
+  describe("during the scan", () => {
+    const scanStep = (state: Item["state"]): Item => ({
+      id: "scan",
+      label: "Scan images",
+      state,
+    });
+    const note = "Images pulled only for the scan are removed again.";
+
+    it("adds that images pulled only for the scan are removed again", async () => {
+      role = "operator";
+      await mountLive(jobBody({ items: [check, scanStep("running"), services] }));
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel deploy" }));
+      expect(within(dialog()).getByText(note)).toBeTruthy();
+      // The rest of the dialog reads as it always does.
+      expect(
+        within(dialog()).getByText(
+          "TierPlan stops at the step it has reached. Services already updated stay updated, and objects created for this deploy that nothing uses are removed.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("does not say it once the scan is done", async () => {
+      role = "operator";
+      await mountLive(
+        jobBody({ items: [check, scanStep("done"), services, row("api", "running")] }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel deploy" }));
+      expect(within(dialog()).getByText("Cancel this deploy?")).toBeTruthy();
+      expect(within(dialog()).queryByText(note)).toBeNull();
+    });
+
+    it("does not say it while another step runs, or when the job has no scan step", async () => {
+      role = "operator";
+      await mountLive(jobBody({ items: [check, lookup, services] }));
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel deploy" }));
+      expect(within(dialog()).queryByText(note)).toBeNull();
+    });
+  });
+
   it("goes back to the job as it is when the deploy had already ended", async () => {
     role = "operator";
     cancelStatus = 409;
