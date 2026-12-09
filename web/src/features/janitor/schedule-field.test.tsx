@@ -19,11 +19,14 @@ const ENV = "e1";
 // What the stubbed server answers to schedule-preview, and how often it was asked and about what.
 let answer: Record<string, unknown>;
 let asked: string[];
+// The routes the field asked, whatever the scope.
+let routes: string[];
 let client: QueryClient;
 
 beforeEach(() => {
   setCsrfToken(null);
   asked = [];
+  routes = [];
   answer = {
     valid: true,
     problem: "",
@@ -35,7 +38,13 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (req: Request) => {
       const url = new URL(req.url);
-      if (url.pathname === `/api/env/${ENV}/janitor/schedule-preview`) {
+      const previewRoutes = [
+        `/api/env/${ENV}/janitor/schedule-preview`,
+        `/api/env/${ENV}/updates/schedule-preview`,
+        `/api/env/${ENV}/vulns/scan/schedule-preview`,
+      ];
+      if (previewRoutes.includes(url.pathname)) {
+        routes.push(url.pathname);
         asked.push(((await req.json()) as { schedule: string }).schedule);
         return Response.json(answer);
       }
@@ -57,16 +66,21 @@ function Harness({
   initial = daily,
   locked,
   problem,
+  scope,
+  envId = ENV,
 }: {
   initial?: ScheduleDraft;
   locked?: string;
   problem?: ScheduleProblem | null;
+  scope?: "janitor" | "updates" | "vulns";
+  envId?: string;
 }) {
   const [value, setValue] = useState(initial);
   return (
     <>
       <ScheduleField
-        envId={ENV}
+        envId={envId}
+        scope={scope}
         id="sched"
         value={value}
         onChange={setValue}
@@ -271,5 +285,85 @@ describe("ScheduleFieldReadOnly", () => {
     // A read-only input ignores typing in a browser; the field is not asked to change here.
     expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
     expect(within(document.body).getAllByText(reason)[0]).toBeTruthy();
+  });
+});
+
+describe("ScheduleFieldVulnsScope", () => {
+  it("is called Scan, with the scan schedule helper and the zone, and offers the same presets", async () => {
+    mount({ scope: "vulns" });
+    expect(screen.getByRole("combobox", { name: "Scan" }).textContent).toBe("Daily");
+    expect(
+      screen.getByText(
+        "Images are scanned again on this schedule, and when the database changes. Server time (Europe/London).",
+      ),
+    ).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Scan" }), { key: "Enter" });
+    const names = (await screen.findAllByRole("option")).map((o) => o.textContent);
+    expect(names).toEqual(["Hourly", "Every 6 hours", "Daily", "Weekly", "Custom (cron)"]);
+  });
+
+  it("asks the vulnerability scan preview for a custom expression, and no other route", async () => {
+    vi.useFakeTimers();
+    mount({ scope: "vulns", initial: scheduleDraftOf("0 3 * * *", "custom") });
+    await waitUnderFakeClock(() => expect(asked).toEqual(["0 3 * * *"]));
+    expect(routes).toEqual([`/api/env/${ENV}/vulns/scan/schedule-preview`]);
+    const line = await waitUnderFakeClock(() => {
+      const status = screen.getByRole("status");
+      expect(status.textContent).toContain("Next scans:");
+      return status;
+    });
+    const times = ["2026-11-04T03:07:12Z", "2026-11-05T03:07:12Z", "2026-11-06T03:07:12Z"]
+      .map((at) => formatServerTime(at, "Europe/London"))
+      .join("; ");
+    expect(line.textContent).toBe(`Next scans: ${times}.`);
+  });
+
+  it("says an expression is too frequent in the scan words (once an hour)", async () => {
+    vi.useFakeTimers();
+    answer = { valid: false, problem: "too_frequent", nextRuns: null, timezone: "Europe/London" };
+    mount({ scope: "vulns", initial: scheduleDraftOf("* * * * *", "custom") });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCHEDULE_DEBOUNCE_MS);
+    });
+    await waitUnderFakeClock(() =>
+      expect(screen.getByRole("status").textContent).toBe("Scans can be at most once an hour."),
+    );
+  });
+
+  it("asks nothing without an environment, so a custom expression is checked on save", async () => {
+    vi.useFakeTimers();
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <ScheduleField
+            scope="vulns"
+            id="sched"
+            value={scheduleDraftOf("0 3 * * *", "custom")}
+            onChange={() => {}}
+            timezone="Europe/London"
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SCHEDULE_DEBOUNCE_MS * 3);
+    });
+    expect(routes).toEqual([]);
+  });
+
+  it("keeps the janitor and updates scopes on their own routes and words", async () => {
+    vi.useFakeTimers();
+    mount({ scope: "updates", initial: scheduleDraftOf("0 3 * * *", "custom") });
+    await waitUnderFakeClock(() =>
+      expect(routes).toEqual([`/api/env/${ENV}/updates/schedule-preview`]),
+    );
+    expect(screen.getByRole("combobox", { name: "Check" })).toBeTruthy();
+    cleanup();
+    routes.length = 0;
+    mount({ initial: scheduleDraftOf("0 3 * * *", "custom") });
+    await waitUnderFakeClock(() =>
+      expect(routes).toEqual([`/api/env/${ENV}/janitor/schedule-preview`]),
+    );
+    expect(screen.getByRole("combobox", { name: "Run" })).toBeTruthy();
   });
 });
