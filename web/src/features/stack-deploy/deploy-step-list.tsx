@@ -293,7 +293,11 @@ export function DeployStepList({ items, envId }: DeployStepListProps) {
             <StepMark
               state={item.state}
               skip={item.id === SCAN_STEP && Boolean(item.result?.skip)}
-              warn={item.id === SCAN_STEP && item.result?.outcome === "warned"}
+              // A deploy the gate let through with findings (blocking off, or overridden) is the amber mark.
+              warn={
+                item.id === SCAN_STEP &&
+                (item.result?.outcome === "warned" || item.result?.outcome === "overridden")
+              }
             />
             <span className="min-w-0 break-words">{stepLabel(t, item, standalone)}</span>
             <span className="text-muted-foreground">

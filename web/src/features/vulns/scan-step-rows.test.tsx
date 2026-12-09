@@ -267,6 +267,26 @@ describe("a finished scan sub-row", () => {
     expect(container.querySelector(".lucide-circle-x")).toBeNull();
   });
 
+  it("marks the step of an overridden deploy with the warning triangle, not the check", () => {
+    drawRows(
+      [
+        row({
+          phase: "done",
+          source: "new",
+          badge: "vulnerable",
+          outcome: "overridden",
+          blockCount: "2",
+          threshold: "9.0",
+          verdict: verdictJson(),
+        }),
+      ],
+      { state: "done", result: { outcome: "overridden" } },
+    );
+    const mark = line("Check for vulnerabilities").querySelector("span svg");
+    expect(mark?.getAttribute("class")).toContain("lucide-triangle-alert");
+    expect(mark?.getAttribute("class")).not.toContain("lucide-check");
+  });
+
   it("words a check that failed with the reason the server's code maps to", () => {
     drawRows([
       row({ phase: "done", outcome: "warned", badge: "failed", reasonCode: "db_missing" }),
