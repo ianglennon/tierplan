@@ -4,7 +4,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDown, CircleArrowUp } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { StackGitPullError, usePullStackGit } from "@/api/stack-git";
 import {
@@ -13,6 +13,7 @@ import {
   type StackState,
   useStartStack,
 } from "@/api/stacks";
+import { useVulnSummary, type VulnSummary } from "@/api/vulns";
 import { copyText } from "@/components/copyable-code";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,8 @@ import { StopStackDialog } from "@/features/stacks/stop-stack-dialog";
 import { StoppedAlert } from "@/features/stacks/stopped-alert";
 import { UpdateImagesDialog } from "@/features/stacks/update-images-dialog";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
+import { ScanNowItem } from "@/features/vulns/scan-now";
+import { usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastSuccess } from "@/lib/toast";
@@ -223,6 +226,15 @@ export function StackActions({ stack }: StackActionsProps) {
   );
 }
 
+// What the stack's menu reads from the environment's vulnerability summary: whether this environment can be
+// scanned at all (never a local socket, never with scanning off) and the running scan of this stack, if any.
+function scanOf(name: string) {
+  return (summary: VulnSummary) => ({
+    scannable: !summary.local && summary.scanOn,
+    jobId: (summary.scans ?? []).find((j) => j.scope === "stack" && j.stack === name)?.jobId,
+  });
+}
+
 // StackMoreMenu is the header's More menu (UI-SPEC "Stack page"): Copy stack name, a separator and Remove… in
 // the destructive text colour. Remove… is for an Env Admin: below that it is off with the role it takes, and
 // for a user whose permissions are not known yet it is not there. It is off, too, while an operation is under
@@ -236,6 +248,11 @@ export function StackMoreMenu({ stack }: StackActionsProps) {
   const canConnect = gitNeeds.allowed && (stack.source === "inline" || stack.source === "adopted");
   const [removing, setRemoving] = useState(false);
   const operating = isOperating(stack.state);
+  // Scan now needs the environment's summary to know it can run and whether it already does; someone who
+  // may not read it still sees the item, off with the reason, as the server decides either way.
+  const canRead = usePermission("images.read", stack.envId);
+  const pick = useMemo(() => scanOf(stack.name), [stack.name]);
+  const scan = useVulnSummary(stack.envId, pick, { enabled: canRead }).data;
   async function copy() {
     if (await copyText(stack.name))
       toastSuccess(t("stackRemove.actions.copied", { name: stack.name }));
@@ -272,6 +289,13 @@ export function StackMoreMenu({ stack }: StackActionsProps) {
               {t("gitSource.convert.action")}
             </DropdownMenuItem>
           ) : null}
+          {scan?.scannable === false ? null : (
+            <ScanNowItem
+              envId={stack.envId}
+              target={{ kind: "stack", stack: stack.name }}
+              runningJobId={scan?.jobId}
+            />
+          )}
           {needs.allowed || needs.reason ? <DropdownMenuSeparator /> : null}
           {needs.allowed ? (
             <DropdownMenuItem
