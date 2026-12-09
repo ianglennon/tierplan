@@ -11,6 +11,7 @@ import { ReviewPage } from "@/features/stack-review/review-page";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
+import { reviewVuln, vulnVerdict } from "@/test-vulns";
 
 // The Review step (plan 07-15, STK-06, D-10, D-11): what a deploy would change and the images it
 // would run, then the deploy of exactly that. The server is a stubbed fetch; the router, the
@@ -395,6 +396,59 @@ describe("the Images card", () => {
       );
     mount();
     expect(await screen.findByText("No tag, so it can move.")).toBeTruthy();
+  });
+
+  it("shows each incoming image's stored verdict in a Vulnerabilities column after Digest", async () => {
+    review = () =>
+      Response.json(
+        reviewBody({
+          images: [
+            {
+              service: "web",
+              image: "nginx:1.27",
+              digest: D2,
+              current: D1,
+              state: "new",
+              note: "",
+              vuln: reviewVuln({
+                badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+                verdict: vulnVerdict({ notifyHigh: 2 }),
+              }),
+            },
+          ],
+        }),
+      );
+    mount({ mode: "update", services: ["web"] });
+    expect(await screen.findByText("2 High")).toBeTruthy();
+    const heads = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(heads.slice(heads.indexOf("Digest"), heads.indexOf("Digest") + 3)).toEqual([
+      "Digest",
+      "Vulnerabilities",
+      "Note",
+    ]);
+  });
+
+  it("has no Vulnerabilities column in rollback mode, whatever the rows carry", async () => {
+    review = () =>
+      Response.json(
+        reviewBody({
+          images: [
+            {
+              service: "web",
+              image: "nginx:1.27",
+              digest: D1,
+              current: D1,
+              state: "pinned",
+              note: "",
+              vuln: reviewVuln(),
+            },
+          ],
+        }),
+      );
+    mount({ mode: "rollback", revision: 1 });
+    await screen.findByRole("table", { name: "Summary of changes" });
+    await screen.findByText("nginx:1.27");
+    expect(screen.queryByRole("columnheader", { name: "Vulnerabilities" })).toBeNull();
   });
 
   it("draws an image reference with markup in it as text, and wraps a long one", async () => {

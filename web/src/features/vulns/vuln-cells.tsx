@@ -28,7 +28,7 @@ function LoadingBadge() {
 
 // What a badge needs from the person looking at it: whether they may read Settings (the link in a stale
 // database tooltip) and scan the environment (the hint under Not scanned). The server checks both again.
-function useBadgePermissions(envId: string) {
+export function useBadgePermissions(envId: string) {
   return {
     canReadSettings: usePermission("settings.read"),
     canScan: usePermission("vulns.scan", envId),

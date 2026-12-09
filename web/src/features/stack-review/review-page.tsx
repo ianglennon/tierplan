@@ -583,6 +583,7 @@ export function ReviewPage({
             mode={mode}
             revision={seq}
             git={!!gitReview}
+            envId={envId}
           />
           {unchanged ? (
             <Empty className="border">

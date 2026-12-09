@@ -27,6 +27,12 @@
       "system": "TierPlan's own services are not scanned.",
       "scanning_off": "Scanning is off in {{environment}}, so images are not checked before the switch.",
       "agent_needed": "Scanning needs an agent on this host, so images here are not checked before the switch."
+    },
+    "review": {
+      "unchanged": "No change",
+      "notScanned": "Will be scanned before the switch.",
+      "agentNeeded": "Scanning needs an agent here, so this image is not checked before the switch.",
+      "couldntScan": "Couldn't be scanned. TierPlan tries again before the switch."
     }
   }
 }

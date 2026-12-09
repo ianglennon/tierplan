@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import type { StackJobItem } from "@/api/stacks";
+import type { StackJobItem, StackReviewImage } from "@/api/stacks";
 import type {
   VulnFinding,
   VulnFindingAffected,
@@ -269,5 +269,22 @@ export function scanSubRow(over: Partial<StackJobItem> = {}): StackJobItem {
     unit: "",
     ...over,
     result: { phase: "waiting", image: "nginx@sha256:aaa", repository: "nginx", ...over.result },
+  };
+}
+
+// The stored verdict of a review row: a clean, scanned image at the default thresholds. A test sets the
+// state, the badge and the verdict it wants to see. Rows that are not scanned carry the badge the server
+// gives them (not_scanned, agent_needed, ...).
+export function reviewVuln(
+  over: Partial<NonNullable<StackReviewImage["vuln"]>> = {},
+): NonNullable<StackReviewImage["vuln"]> {
+  return {
+    badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "clean" },
+    keys: ["aaa_linux_amd64"],
+    scannedAt: "2026-12-09T10:00:00Z",
+    state: "verdict",
+    verdict: vulnVerdict(),
+    wouldBlock: false,
+    ...over,
   };
 }
