@@ -21,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/vulns"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
 // The scan-before-switch gate (phase 35): the vulnscan side of stackops.ScanGate. It says whether an environment is
@@ -186,6 +187,11 @@ type gateRun struct {
 	share  bool
 	rows   []*gateRow
 	pulled []stackops.PulledImage
+	// progress and outcomes carry what the scan service tells the waiters, from every wait to the one loop that follows
+	// them. A progress frame that finds progress full is dropped, as the next one says the same and more; an outcome is
+	// never dropped: outcomes has room for one from every wait.
+	progress chan gateProgress
+	outcomes chan gateOutcome
 	// nodeNames maps a node ID, as WriteOnNode takes it, to the node's name; read once, nil when it cannot be.
 	nodeNames map[string]string
 	namesRead bool
@@ -197,7 +203,7 @@ type gateRow struct {
 	names               []string
 	waits               []*gateWait
 	res                 map[string]string
-	ended               bool
+	ended, added        bool
 	// outcome is how the row ended: stackops.GatePassed or GateWarned.
 	outcome string
 }
@@ -213,6 +219,21 @@ type gateWait struct {
 	// code is why the wait ended without a result, empty when it has one.
 	code  string
 	ended bool
+	// qid and wid name the queue item and this wait's waiter on it, for the cancel. submitted is true once the request
+	// is in the queue.
+	qid       ItemID
+	wid       uint64
+	submitted bool
+}
+
+type gateProgress struct {
+	w *gateWait
+	p Progress
+}
+
+type gateOutcome struct {
+	w *gateWait
+	o Outcome
 }
 
 // Judge is stackops.ScanGate.Judge: it ends every sub-row it adds and returns the worst outcome across them.
@@ -230,12 +251,194 @@ func (run *gateRun) judge(ctx context.Context) stackops.GateVerdict {
 	}
 	for _, img := range run.req.Images {
 		if ctx.Err() != nil {
-			break
+			return run.cancelled()
 		}
 		run.image(ctx, img, holders)
 	}
-	run.settle(ctx)
+	pending := run.submit()
+	run.addRows(ctx)
+	if !run.await(ctx, pending) {
+		return run.cancelled()
+	}
 	return run.verdict()
+}
+
+// submit queues a gate-priority full scan for every wait that has no current stored result, and returns how many
+// there are. A request for a key that is already queued or running joins that item and raises its priority, so two
+// deploys that need the same content share one scan (single-flight).
+func (run *gateRun) submit() int {
+	pending := 0
+	for _, row := range run.rows {
+		for _, w := range row.waits {
+			if !w.ended {
+				pending++
+			}
+		}
+	}
+	run.progress = make(chan gateProgress, 256)
+	run.outcomes = make(chan gateOutcome, pending+8)
+	scope := ScopeShared
+	if !run.share {
+		scope = Scope(run.env)
+	}
+	for _, row := range run.rows {
+		for _, w := range row.waits {
+			if w.ended {
+				continue
+			}
+			req := Request{
+				Target: w.target, Scope: scope, EnvID: run.env, Priority: PriorityGate, Mode: ModeScan,
+				Waiter: Waiter{EnvID: run.env, Notify: run.notifier(w)},
+			}
+			w.qid = ItemIDOf(req)
+			w.wid = run.g.Service.Submit(req)
+			w.submitted = true
+		}
+	}
+	return pending
+}
+
+// notifier is the waiter of a wait. It never blocks the scan service.
+func (run *gateRun) notifier(w *gateWait) func(Event) {
+	return func(e Event) {
+		switch e.Kind {
+		case EventProgress:
+			select {
+			case run.progress <- gateProgress{w: w, p: e.Progress}:
+			default:
+			}
+		case EventOutcome:
+			select {
+			case run.outcomes <- gateOutcome{w: w, o: e.Outcome}:
+			default:
+			}
+		}
+	}
+}
+
+// addRows adds the sub-rows to the job, after the requests are queued, and ends the ones a stored result answered.
+func (run *gateRun) addRows(ctx context.Context) {
+	for _, row := range run.rows {
+		if row.added {
+			continue
+		}
+		row.added = true
+		run.r.Add(jobs.ItemSpec{ID: row.id, Label: row.image, Parent: stackops.ItemScan, Kind: stackops.KindStep})
+		run.push(row)
+	}
+	for _, row := range run.rows {
+		if !row.ended && row.settled() {
+			run.finishRow(ctx, row)
+		}
+	}
+}
+
+// settled reports whether every wait of the row has an answer.
+func (row *gateRow) settled() bool {
+	for _, w := range row.waits {
+		if !w.ended {
+			return false
+		}
+	}
+	return true
+}
+
+// await follows the queue items until every wait has ended. It returns false when the job was cancelled first.
+func (run *gateRun) await(ctx context.Context, pending int) bool {
+	for pending > 0 {
+		select {
+		case gp := <-run.progress:
+			run.onProgress(ctx, gp.w, gp.p)
+		case oc := <-run.outcomes:
+			pending--
+			run.onOutcome(ctx, oc.w, oc.o)
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
+}
+
+// onProgress shows where a wait's scan is on its row (D-09): queued with what it waits behind, then scanning on a node
+// since a time. Only the states the protocol names are shown, and a negative position reads as zero.
+func (run *gateRun) onProgress(ctx context.Context, w *gateWait, p Progress) {
+	row := w.row
+	if row.ended {
+		return
+	}
+	switch p.State {
+	case ViewQueued:
+		row.res[rkPhase] = gatePhaseQueued
+		row.res[rkQueuedBehind] = strconv.Itoa(max(p.QueuePosition, 0))
+		delete(row.res, rkNode)
+		delete(row.res, rkStartedAt)
+	case ProgressAssigned, scanwire.StateExporting, scanwire.StateScanning:
+		row.res[rkPhase] = gatePhaseScanning
+		delete(row.res, rkQueuedBehind)
+		if name := run.nodeName(ctx, p.NodeID); name != "" {
+			row.res[rkNode] = name
+		}
+		if row.res[rkStartedAt] == "" {
+			row.res[rkStartedAt] = run.now().UTC().Format(time.RFC3339)
+		}
+	default:
+		return
+	}
+	res := maps.Clone(row.res)
+	running := row.res[rkPhase] == gatePhaseScanning
+	run.r.Update(row.id, func(x *jobs.Item) {
+		if running {
+			x.State = jobs.ItemRunning
+		}
+		x.Result = res
+	})
+}
+
+// onOutcome takes the end of a wait's queue item, and ends the row when it was the last one.
+func (run *gateRun) onOutcome(ctx context.Context, w *gateWait, o Outcome) {
+	if w.ended {
+		return
+	}
+	w.ended = true
+	switch o.State {
+	case StateScanned:
+		keys := o.Keys
+		if len(keys) == 0 && o.Key != nil {
+			keys = []Key{*o.Key}
+		}
+		if len(keys) == 0 {
+			w.code = codeNoResult
+		}
+		w.keys = keys
+	default:
+		// A failed scan, an unscannable image and anything else that is not a result are only unverified: the gate is
+		// advisory, so the row says why and the deploy goes on (D-04).
+		w.code = o.Code
+		if w.code == "" {
+			w.code = o.State
+		}
+	}
+	if w.row.settled() && !w.row.ended {
+		run.finishRow(ctx, w.row)
+	}
+}
+
+// cancelled takes this call's own waiters off the queue while their items wait there, ends the rows that did not end,
+// and answers cancelled. A scan that already runs finishes and stores its result: the person cancelled the deploy, not
+// the scan (D-20).
+func (run *gateRun) cancelled() stackops.GateVerdict {
+	for _, row := range run.rows {
+		for _, w := range row.waits {
+			if w.submitted && !w.ended {
+				run.g.Service.CancelWaiting(w.qid, w.wid)
+			}
+		}
+		if !row.ended {
+			row.ended = true
+			run.r.Finish(row.id, jobs.ItemCancelled, jobs.CodeCancelled, messageOf(jobs.CodeCancelled), nil)
+		}
+	}
+	return stackops.GateVerdict{Outcome: stackops.GateCancelled, Automatic: run.req.Automatic, Pulled: run.pulled}
 }
 
 // nodesOf are the nodes the image is on: the ones the deploy put it on.
@@ -280,8 +483,6 @@ func (run *gateRun) image(ctx context.Context, img stackops.GateImage, holders [
 		}
 		row.names = append(row.names, img.Ref)
 		run.rows = append(run.rows, row)
-		run.r.Add(jobs.ItemSpec{ID: row.id, Label: img.Ref, Parent: stackops.ItemScan, Kind: stackops.KindStep})
-		run.push(row)
 		for _, w := range row.waits {
 			run.reuse(ctx, w)
 		}
@@ -315,6 +516,7 @@ func (run *gateRun) newRow(img stackops.GateImage, platform string, multi bool) 
 func (run *gateRun) endImage(img stackops.GateImage, platform, code string) {
 	row := run.newRow(img, platform, false)
 	run.rows = append(run.rows, row)
+	row.added = true
 	run.r.Add(jobs.ItemSpec{ID: row.id, Label: img.Ref, Parent: stackops.ItemScan, Kind: stackops.KindStep})
 	run.fail(row, code)
 }
@@ -338,28 +540,6 @@ func (run *gateRun) reuse(ctx context.Context, w *gateWait) {
 		w.reused, w.keys, w.ended = true, []Key{*w.target.Key}, true
 	}
 }
-
-// settle ends every row whose waits all have an answer, and the ones that still wait for a scan.
-func (run *gateRun) settle(ctx context.Context) {
-	for _, row := range run.rows {
-		if row.ended {
-			continue
-		}
-		done := true
-		for _, w := range row.waits {
-			done = done && w.ended
-		}
-		if done {
-			run.finishRow(ctx, row)
-			continue
-		}
-		// The scan of the rest is added by the gate-priority submission.
-		run.fail(row, codeScanPending)
-	}
-}
-
-// codeScanPending marks a sub-row whose key has no current stored result and was not submitted.
-const codeScanPending = "scan_pending"
 
 // verdict is the worst outcome across the rows, and what the gate pulled for the deploy's cleanup.
 func (run *gateRun) verdict() stackops.GateVerdict {

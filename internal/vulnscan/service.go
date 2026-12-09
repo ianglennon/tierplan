@@ -705,7 +705,7 @@ type verdict struct {
 func (s *Service) work(ctx context.Context, step Step, h Holder) {
 	defer s.wg.Done()
 	defer s.kickNow()
-	notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ProgressAssigned}})
+	notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ProgressAssigned, NodeID: step.Assignment.NodeID}})
 	v := s.execute(ctx, step, h)
 	defer func() {
 		for _, req := range v.after {
@@ -858,7 +858,7 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		call.Request.Image, call.Request.Platform = a.Image, a.Platform
 	}
 	call.Progress = func(p scanwire.ScanProgress) {
-		notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: p.State, QueuePosition: p.QueuePosition, Bytes: p.Bytes}})
+		notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: p.State, QueuePosition: p.QueuePosition, Bytes: p.Bytes, NodeID: a.NodeID}})
 	}
 
 	// The hard deadline is on the injected clock: the budget and two minutes, and no longer (D-14, T-32-26).

@@ -137,7 +137,8 @@ func (t Target) Content() string {
 // Priority orders the queue. A higher value is served first.
 type Priority int
 
-// The priorities (D-13). Gate is reserved for Phase 35 and nothing enqueues it yet.
+// The priorities (D-13). Gate is the priority of a scan a deploy waits for: the scan-before-switch gate enqueues it, so
+// it is served ahead of every other scan (Phase 35).
 const (
 	PriorityRematch Priority = iota + 1
 	PriorityPeriodic
