@@ -239,7 +239,7 @@ func (run *gateRun) place(ctx context.Context, img stackops.GateImage, match fun
 
 	inFlight := map[string]int{}
 	if g.Service != nil {
-		_ = g.Service.scansInFlight
+		inFlight = g.Service.scansInFlight()
 	}
 	if run.placedOn == nil {
 		run.placedOn = map[string]int{}
@@ -258,8 +258,6 @@ func (run *gateRun) place(ctx context.Context, img stackops.GateImage, match fun
 		platforms = append(platforms, p)
 	}
 	slices.Sort(platforms)
-	// One platform: the first. Every allowed platform is the next task.
-	platforms = platforms[:1]
 	plan := make([]placement, 0, len(platforms))
 	for _, platform := range platforms {
 		var capable []envs.NodeRef

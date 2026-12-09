@@ -205,16 +205,17 @@ func TestGatePlacePullFailureWarns(t *testing.T) {
 	}
 }
 
-// occupy puts n scans of agent in flight, as the queue's own bookkeeping has them.
+// occupy puts n scans of agent in flight for another environment, as the queue's own bookkeeping has them: the
+// environment's own cap is not what the test is about.
 func (f *placeFix) occupy(agent string, n int) {
 	f.t.Helper()
 	for i := range n {
 		k := storeKey(500 + i)
-		if _, err := f.svc.queue.Add(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-a", Priority: PriorityPeriodic, Mode: ModeScan, Waiter: Waiter{ID: uint64(900 + i)}}); err != nil {
+		if _, err := f.svc.queue.Add(Request{Target: Target{Key: &k}, Scope: ScopeShared, EnvID: "env-other", Priority: PriorityPeriodic, Mode: ModeScan, Waiter: Waiter{ID: uint64(900 + i)}}); err != nil {
 			f.t.Fatal(err)
 		}
 		if _, ok := f.svc.queue.Next(func(*Item, Load) Decision {
-			return Decision{Assign: &Assignment{AgentID: agent, EnvID: "env-a", AgentCap: n}}
+			return Decision{Assign: &Assignment{AgentID: agent, EnvID: "env-other", AgentCap: n}}
 		}); !ok {
 			f.t.Fatal("the queue did not start the item")
 		}
