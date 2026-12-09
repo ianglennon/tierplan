@@ -704,8 +704,10 @@ export type UpdateJobView = StackJob &
     "workload" | "fromDigest" | "toDigest" | "kind" | "runId" | "runState" | "runReason"
   >;
 
+// The update job's own request (an UpdateRunRequest, kept so a refused update can be sent again with an override) is not the stack
+// job's request (a StackDeployRequest), so it is left off the view; a console that resends it reads it from the update job.
 function asStackJob(job: UpdateJob): UpdateJobView {
-  return { ...job, mode: "update", stackId: "" };
+  return { ...job, request: undefined, mode: "update", stackId: "" };
 }
 
 // isUpdateJobGone says whether the server answered that the job is not listed: a finished job stays for
