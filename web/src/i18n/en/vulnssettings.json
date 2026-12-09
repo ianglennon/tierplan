@@ -115,6 +115,13 @@
         "message": "{{user}} changed these settings while you were editing. Reload to see their changes.",
         "messageAnon": "These settings were changed while you were editing. Reload to see the changes.",
         "reload": "Reload settings"
+      },
+      "useGlobalFor": "Use global for {{field}}",
+      "loading": "Loading the scanning settings",
+      "loadFailed": {
+        "title": "Couldn't load the scanning settings.",
+        "body": "Check the connection and try again.",
+        "retry": "Retry loading settings"
       }
     },
     "db": {

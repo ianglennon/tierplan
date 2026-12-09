@@ -292,8 +292,18 @@ describe("/settings/environments/$envId", () => {
       "Agent updates",
       "Restart-loop detection",
       "Image update checks",
+      "Vulnerability scanning",
       "Remove environment",
     ]);
+  });
+
+  it("draws Vulnerability scanning right after Image update checks and reads the environment's own policy", async () => {
+    renderAt("/settings/environments/e2");
+    const card = await screen.findByRole("heading", { level: 3, name: "Vulnerability scanning" });
+    const list = headings();
+    expect(list.indexOf("Vulnerability scanning")).toBe(list.indexOf("Image update checks") + 1);
+    expect(card.closest("section")?.id).toBe("vulnerability-scanning");
+    await waitFor(() => expect(seen).toContain("GET /api/env/e2/vulns/scan/policy"));
   });
 
   it("puts Default stack subnets after Image update checks for someone who holds networks.read", async () => {
@@ -302,7 +312,8 @@ describe("/settings/environments/$envId", () => {
     await screen.findByRole("heading", { level: 3, name: "Default stack subnets" });
     const list = headings();
     expect(list.indexOf("Image update checks")).toBe(list.indexOf("Restart-loop detection") + 1);
-    expect(list.indexOf("Default stack subnets")).toBe(list.indexOf("Image update checks") + 1);
+    expect(list.indexOf("Vulnerability scanning")).toBe(list.indexOf("Image update checks") + 1);
+    expect(list.indexOf("Default stack subnets")).toBe(list.indexOf("Vulnerability scanning") + 1);
     expect(list.indexOf("Remove environment")).toBe(list.indexOf("Default stack subnets") + 1);
     expect(
       screen.getByRole("heading", { level: 3, name: "Default stack subnets" }).closest("section")
@@ -421,6 +432,7 @@ describe("/settings/environments/$envId", () => {
       "Agent updates",
       "Restart-loop detection",
       "Image update checks",
+      "Vulnerability scanning",
       "Default stack subnets",
     ]);
     // The token is never read, the settings page's URL is left out, and the node table acts.
@@ -559,6 +571,7 @@ describe("/settings/environments/$envId", () => {
       "Agent updates",
       "Restart-loop detection",
       "Image update checks",
+      "Vulnerability scanning",
     ]);
     expect(seen).not.toContain("GET /api/environments/e2/token");
   });
@@ -631,6 +644,7 @@ describe("/settings/environments/$envId", () => {
       "Nodes and agents",
       "Restart-loop detection",
       "Image update checks",
+      "Vulnerability scanning",
       "Remove environment",
     ]);
     expect(screen.queryByText("Connects to")).toBeNull();
@@ -667,6 +681,7 @@ describe("/settings/environments/$envId", () => {
       "Agent updates",
       "Restart-loop detection",
       "Image update checks",
+      "Vulnerability scanning",
       "Local host",
       "Remove environment",
     ]);

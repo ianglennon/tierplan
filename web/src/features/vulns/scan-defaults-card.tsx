@@ -51,7 +51,7 @@ const sameForm = (a: Form, b: Form) =>
   a.blockMin === b.blockMin;
 
 // What the server last refused or could not do, drawn where the person can act on it.
-type Failure =
+export type Failure =
   | { kind: "conflict"; by: string }
   | { kind: "schedule"; problem: ScheduleProblem }
   | { kind: "threshold"; field: "notify" | "block" }
@@ -60,7 +60,7 @@ type Failure =
 // failureOf reads which field a refused save names. The threshold refusal names its field in the
 // sentence the server words ("the notify threshold must be ..."); one that names neither is the
 // general failure.
-function failureOf(e: unknown): Failure {
+export function failureOf(e: unknown): Failure {
   if (!(e instanceof VulnPolicyError)) return { kind: "failed" };
   switch (e.type) {
     case "settings_changed":
