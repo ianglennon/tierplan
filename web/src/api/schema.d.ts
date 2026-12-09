@@ -19418,7 +19418,28 @@ export interface components {
             /** @description The ignores, active and expired, by vulnerability ID, package, repository, the environment's own before those of every environment, then creation time and ID */
             ignores: components["schemas"]["VulnIgnoreBody"][] | null;
         };
+        VulnImageBadgeBody: {
+            /**
+             * Format: int64
+             * @description The age of that DB in whole days. 0 when dbLevel is none
+             */
+            dbAgeDays: number;
+            /**
+             * @description How old the vulnerability DB the result was matched against is: none with no result or in a local environment, then current, stale or escalated
+             * @enum {string}
+             */
+            dbLevel: "none" | "current" | "stale" | "escalated";
+            /** @description Why the image cannot be scanned, for agent_needed and unscannable. Empty otherwise */
+            reason: string;
+            /**
+             * @description What the image's badge says. agent_needed for every image of a local environment and for one only the local socket holds, then unscannable, then vulnerable when a finding counts for notify, then failed, scanning, queued, stale_db and not_scanned, and clean only for a scanned result with a current DB and nothing that counts for notify. An image with no result is never clean
+             * @enum {string}
+             */
+            state: "agent_needed" | "unscannable" | "vulnerable" | "failed" | "scanning" | "queued" | "stale_db" | "not_scanned" | "clean";
+        };
         VulnImageBody: {
+            /** @description The badge state the page draws for the image: the server's answer to how far the image is covered, which takes the environment's kind and the DB's age into account */
+            badge: components["schemas"]["VulnImageBadgeBody"];
             /** @description The failure code of a failed image. Empty otherwise */
             code: string;
             /** @description The findings by severity. All zero with hasResult false means not scanned, not clean */

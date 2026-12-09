@@ -49,26 +49,36 @@ type VulnCountsBody struct {
 	Unknown  int `json:"unknown" minimum:"0" doc:"Findings the scanner gave no severity"`
 }
 
+// VulnImageBadgeBody is the badge state of one image, decided by the server (Phase 34, D-07): the browser draws it and never
+// works it out again.
+type VulnImageBadgeBody struct {
+	State     string `json:"state" enum:"agent_needed,unscannable,vulnerable,failed,scanning,queued,stale_db,not_scanned,clean" doc:"What the image's badge says. agent_needed for every image of a local environment and for one only the local socket holds, then unscannable, then vulnerable when a finding counts for notify, then failed, scanning, queued, stale_db and not_scanned, and clean only for a scanned result with a current DB and nothing that counts for notify. An image with no result is never clean"`
+	Reason    string `json:"reason" doc:"Why the image cannot be scanned, for agent_needed and unscannable. Empty otherwise"`
+	DBLevel   string `json:"dbLevel" enum:"none,current,stale,escalated" doc:"How old the vulnerability DB the result was matched against is: none with no result or in a local environment, then current, stale or escalated"`
+	DBAgeDays int    `json:"dbAgeDays" minimum:"0" doc:"The age of that DB in whole days. 0 when dbLevel is none"`
+}
+
 // VulnImageBody is one image the environment holds now, with its scan state (D-22).
 type VulnImageBody struct {
-	Key       string          `json:"key" doc:"The content key in the form the details route takes: the config digest hex, then the platform parts joined with underscores. Empty while the image's content key is not known yet"`
-	Platform  string          `json:"platform" doc:"The image's platform, os/arch or os/arch/variant. Empty when its identity could not be read"`
-	Names     []string        `json:"names" doc:"The image's tags and digests, sorted"`
-	ImageIDs  []string        `json:"imageIds" doc:"The IDs the environment's engines list for the image, sorted"`
-	Stacks    []string        `json:"stacks" doc:"The stacks whose containers use the image, sorted"`
-	Nodes     int             `json:"nodes" minimum:"0" doc:"How many nodes of the environment hold the image"`
-	Used      bool            `json:"used" doc:"Whether a container that is not dead uses the image"`
-	State     string          `json:"state" enum:"not_scanned,queued,scanning,scanned,failed,unscannable,stale_db,source_revoked" doc:"Where the image is. queued and scanning still carry the last result; stale_db and source_revoked are results that are due to be replaced; unscannable says why in reason"`
-	Code      string          `json:"code" doc:"The failure code of a failed image. Empty otherwise"`
-	Reason    string          `json:"reason" doc:"Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise"`
-	NextRetry *time.Time      `json:"nextRetry,omitempty" doc:"The earliest the scan of a failed image is tried again. Absent when it is tried at the next pass"`
-	Counts    VulnCountsBody  `json:"counts" doc:"The findings by severity. All zero with hasResult false means not scanned, not clean"`
-	HasResult bool            `json:"hasResult" doc:"Whether a stored scan result is behind the counts"`
-	DBSchema  int             `json:"dbSchema" minimum:"0" doc:"The schema of the vulnerability DB the result was matched against. 0 with no result"`
-	DBBuiltAt *time.Time      `json:"dbBuiltAt,omitempty" doc:"The build time of the vulnerability DB the result was matched against. Absent with no result"`
-	ScannedAt *time.Time      `json:"scannedAt,omitempty" doc:"When the result was produced. Absent with no result"`
-	Via       string          `json:"via" enum:"full,rematch," doc:"full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result"`
-	Source    *VulnSourceBody `json:"source,omitempty" doc:"Where the result came from. Absent with no result"`
+	Key       string             `json:"key" doc:"The content key in the form the details route takes: the config digest hex, then the platform parts joined with underscores. Empty while the image's content key is not known yet"`
+	Platform  string             `json:"platform" doc:"The image's platform, os/arch or os/arch/variant. Empty when its identity could not be read"`
+	Names     []string           `json:"names" doc:"The image's tags and digests, sorted"`
+	ImageIDs  []string           `json:"imageIds" doc:"The IDs the environment's engines list for the image, sorted"`
+	Stacks    []string           `json:"stacks" doc:"The stacks whose containers use the image, sorted"`
+	Nodes     int                `json:"nodes" minimum:"0" doc:"How many nodes of the environment hold the image"`
+	Used      bool               `json:"used" doc:"Whether a container that is not dead uses the image"`
+	State     string             `json:"state" enum:"not_scanned,queued,scanning,scanned,failed,unscannable,stale_db,source_revoked" doc:"Where the image is. queued and scanning still carry the last result; stale_db and source_revoked are results that are due to be replaced; unscannable says why in reason"`
+	Badge     VulnImageBadgeBody `json:"badge" doc:"The badge state the page draws for the image: the server's answer to how far the image is covered, which takes the environment's kind and the DB's age into account"`
+	Code      string             `json:"code" doc:"The failure code of a failed image. Empty otherwise"`
+	Reason    string             `json:"reason" doc:"Why an unscannable image cannot be scanned, for example local_socket_only, agent_needs_update or disabled_by_host. Empty otherwise"`
+	NextRetry *time.Time         `json:"nextRetry,omitempty" doc:"The earliest the scan of a failed image is tried again. Absent when it is tried at the next pass"`
+	Counts    VulnCountsBody     `json:"counts" doc:"The findings by severity. All zero with hasResult false means not scanned, not clean"`
+	HasResult bool               `json:"hasResult" doc:"Whether a stored scan result is behind the counts"`
+	DBSchema  int                `json:"dbSchema" minimum:"0" doc:"The schema of the vulnerability DB the result was matched against. 0 with no result"`
+	DBBuiltAt *time.Time         `json:"dbBuiltAt,omitempty" doc:"The build time of the vulnerability DB the result was matched against. Absent with no result"`
+	ScannedAt *time.Time         `json:"scannedAt,omitempty" doc:"When the result was produced. Absent with no result"`
+	Via       string             `json:"via" enum:"full,rematch," doc:"full for a scan of the image, rematch for a re-evaluation of its stored package list against a newer DB. Empty with no result"`
+	Source    *VulnSourceBody    `json:"source,omitempty" doc:"Where the result came from. Absent with no result"`
 	// Verdict and Repositories are the policy's view of the image (D-19, D-10).
 	Verdict      *VulnVerdictBody `json:"verdict,omitempty" doc:"How the environment's thresholds and active ignores judge the image's findings: the thresholds, the findings by band, the unscored, estimated, ignored, fixable and not fixable ones, how many count for notify and for block, and the worst score. Ignored findings are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. Absent when the image has no scanned result"`
 	Repositories []string         `json:"repositories" doc:"The repositories of the image's names, sorted, in the form an ignore of a repository takes"`
@@ -243,9 +253,12 @@ func (n *sourceNamer) of(src vulnscan.SourceView) *VulnSourceBody {
 	return b
 }
 
-// vulnImageBody maps one image's state to its body.
-func vulnImageBody(s vulnscan.ImageState, names *sourceNamer) VulnImageBody {
+// vulnImageBody maps one image's state to its body. local is whether the environment is a local one, whose images are all
+// agent_needed, and at the moment the badge's DB age is measured at.
+func vulnImageBody(s vulnscan.ImageState, names *sourceNamer, local bool, at time.Time) VulnImageBody {
+	badge := vulnscan.ImageBadge(s, local, at)
 	b := VulnImageBody{
+		Badge:    VulnImageBadgeBody{State: badge.State, Reason: badge.Reason, DBLevel: badge.DBLevel, DBAgeDays: badge.DBAgeDays},
 		Platform: s.Platform, Names: nonNil(s.Names), ImageIDs: nonNil(s.ImageIDs), Stacks: nonNil(s.Stacks), Nodes: s.Nodes, Used: s.Used,
 		State: s.State, Code: s.Code, Reason: s.Reason, NextRetry: instantPtr(s.NextRetry),
 		Counts:    VulnCountsBody{Critical: s.Counts.Critical, High: s.Counts.High, Medium: s.Counts.Medium, Low: s.Counts.Low, Unknown: s.Counts.Unknown},
@@ -345,6 +358,16 @@ const (
 	problemVulnImageBadKey   = "invalid_vuln_image_key"
 )
 
+// envIsLocal reports whether the environment is the server's own socket, whose images are all agent_needed (D-10). httpx.Env has
+// no kind, so it is read from the environments service.
+func (d VulnScanDeps) envIsLocal(ctx context.Context, envID string) (bool, error) {
+	e, err := d.Envs.Get(ctx, envID)
+	if err != nil {
+		return false, err
+	}
+	return e.Kind == envs.KindLocal, nil
+}
+
 func vulnImagesUnavailable() error {
 	return httpx.Problem(http.StatusServiceUnavailable, "vulnscan_unavailable", "Vulnerability scanning is not running on this server.")
 }
@@ -370,14 +393,18 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 			if env == nil || d.Images == nil || d.Checker == nil || d.Envs == nil {
 				return nil, vulnImagesUnavailable()
 			}
+			local, err := d.envIsLocal(ctx, env.ID)
+			if err != nil {
+				return nil, vulnScanFailure(d, "read the environment", err)
+			}
 			states, err := d.Images.View(ctx, env.ID)
 			if err != nil {
 				return nil, vulnScanFailure(d, "list the images", err)
 			}
-			names := newSourceNamer(ctx, d, p)
+			names, at := newSourceNamer(ctx, d, p), d.now()
 			body := VulnImageListBody{Images: make([]VulnImageBody, 0, len(states))}
 			for _, s := range states {
-				body.Images = append(body.Images, vulnImageBody(s, names))
+				body.Images = append(body.Images, vulnImageBody(s, names, local, at))
 			}
 			return &VulnImageListOutput{CacheControl: "no-store", Body: body}, nil
 		})
@@ -404,6 +431,10 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 				return nil, httpx.Problem(http.StatusUnprocessableEntity, problemVulnImageBadKey,
 					"That is not an image key. Use the key the list of images gives: the digest's 64 hex digits, then the platform parts, joined with underscores.")
 			}
+			local, err := d.envIsLocal(ctx, env.ID)
+			if err != nil {
+				return nil, vulnScanFailure(d, "read the environment", err)
+			}
 			state, findings, verdicts, held, err := d.Images.DetailVerdicts(ctx, env.ID, k)
 			if err != nil {
 				return nil, vulnScanFailure(d, "read the image", err)
@@ -412,7 +443,7 @@ func registerVulnScanImages(r *httpx.Router, d VulnScanDeps) {
 				return nil, httpx.Problem(http.StatusNotFound, problemVulnImageNotFound, "This environment does not hold that image.")
 			}
 			return &VulnImageDetailOutput{CacheControl: "no-store", Body: VulnImageDetailBody{
-				Image: vulnImageBody(state, newSourceNamer(ctx, d, p)), Findings: vulnFindingBodies(findings, verdicts, in.ShowIgnored),
+				Image: vulnImageBody(state, newSourceNamer(ctx, d, p), local, d.now()), Findings: vulnFindingBodies(findings, verdicts, in.ShowIgnored),
 			}}, nil
 		})
 	httpx.Register(r, huma.Operation{

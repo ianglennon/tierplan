@@ -45,18 +45,24 @@ func (f *fakeImages) DetailVerdicts(context.Context, string, vulnscan.Key) (vuln
 // vulnImagesBody is the answer of the list route.
 type vulnImagesBody struct {
 	Images []struct {
-		Key       string   `json:"key"`
-		Platform  string   `json:"platform"`
-		Names     []string `json:"names"`
-		State     string   `json:"state"`
-		Code      string   `json:"code"`
-		Reason    string   `json:"reason"`
-		NextRetry string   `json:"nextRetry"`
-		HasResult bool     `json:"hasResult"`
-		Via       string   `json:"via"`
-		DBSchema  int      `json:"dbSchema"`
-		DBBuiltAt string   `json:"dbBuiltAt"`
-		ScannedAt string   `json:"scannedAt"`
+		Key      string   `json:"key"`
+		Platform string   `json:"platform"`
+		Names    []string `json:"names"`
+		State    string   `json:"state"`
+		Badge    struct {
+			State     string `json:"state"`
+			Reason    string `json:"reason"`
+			DBLevel   string `json:"dbLevel"`
+			DBAgeDays int    `json:"dbAgeDays"`
+		} `json:"badge"`
+		Code      string `json:"code"`
+		Reason    string `json:"reason"`
+		NextRetry string `json:"nextRetry"`
+		HasResult bool   `json:"hasResult"`
+		Via       string `json:"via"`
+		DBSchema  int    `json:"dbSchema"`
+		DBBuiltAt string `json:"dbBuiltAt"`
+		ScannedAt string `json:"scannedAt"`
 		Counts    struct {
 			Critical, High, Medium, Low, Unknown int
 		} `json:"counts"`
@@ -225,6 +231,47 @@ func TestVulnImagesSource(t *testing.T) {
 	}
 	if s := a[key(3)]; s.EnvName != "a removed environment" || s.AgentID != "" {
 		t.Errorf("admin, removed environment: %+v, want a removed environment with no IDs", s)
+	}
+}
+
+// makeLocal turns an environment of the fixture into the server's own local one, as the opt-in does.
+func (f *scanImagesFix) makeLocal(t *testing.T, envID string) {
+	t.Helper()
+	if _, err := f.st.Write.Exec(`UPDATE environments SET kind = 'local', socket_path = '/var/run/docker.sock' WHERE id = ?`, envID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// T-34-07: an install-wide result can exist for a local environment's image, and the environment still says agent_needed.
+func TestVulnImagesLocalEnvironmentIsAgentNeeded(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	holders.set(f.envA, localHolder(f.envA, k))
+	holders.set(f.envB, localHolder(f.envB, k))
+	// One low finding: below the notify threshold, so the image is clean wherever it is read, and shared with every environment.
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "zlib", "", 3.0))
+	f.makeLocal(t, f.envB)
+
+	code, agent := f.get(t, "admin", f.envA)
+	if code != http.StatusOK || len(agent.Images) != 1 {
+		t.Fatalf("agent environment = %d %+v, want one image", code, agent)
+	}
+	if i := agent.Images[0]; i.State != "scanned" || i.Badge.State != "clean" || i.Badge.DBLevel != "current" {
+		t.Errorf("agent environment image = %+v, want a clean badge on the scanned result", i)
+	}
+
+	code, local := f.get(t, "admin", f.envB)
+	if code != http.StatusOK || len(local.Images) != 1 {
+		t.Fatalf("local environment = %d %+v, want one image", code, local)
+	}
+	if i := local.Images[0]; i.State != "scanned" || i.Badge.State != "agent_needed" || i.Badge.DBLevel != "none" {
+		t.Errorf("local environment image = %+v, want the shared result there and agent_needed on the badge", i)
+	}
+	rec := f.getImage(t, "admin", f.envB, k.Token())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"agent_needed"`) {
+		t.Errorf("local environment detail = %d %s, want an agent_needed badge", rec.Code, rec.Body)
 	}
 }
 
