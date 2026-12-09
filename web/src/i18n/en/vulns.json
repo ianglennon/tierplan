@@ -1,0 +1,132 @@
+{
+  "vulns": {
+    "severity": {
+      "critical": "Critical",
+      "high": "High",
+      "medium": "Medium",
+      "low": "Low",
+      "unscored": "Unscored"
+    },
+    "badge": {
+      "vulnerable": {
+        "label": "{{breakdown}}",
+        "band": "{{count, number}} {{severity}}",
+        "join": " · ",
+        "more": "+{{count, number}}",
+        "short": "{{count, number}}",
+        "tooltip_one": "{{count, number}} finding at or above {{threshold}}: {{breakdown}}. Scanned {{when}}.",
+        "tooltip_other": "{{count, number}} findings at or above {{threshold}}: {{breakdown}}. Scanned {{when}}."
+      },
+      "clean": {
+        "label": "None found",
+        "tooltip": "Nothing at or above {{threshold}}. Scanned {{when}}."
+      },
+      "not_scanned": {
+        "label": "Not scanned",
+        "tooltip": "No scan has finished for this image yet.",
+        "tooltipStack_one": "{{count, number}} image has not been scanned yet.",
+        "tooltipStack_other": "{{count, number}} images have not been scanned yet."
+      },
+      "queued": {
+        "label": "Queued",
+        "tooltip": "A scan is waiting to start."
+      },
+      "scanning": {
+        "label": "Scanning…",
+        "tooltip": "A scan is running."
+      },
+      "failed": {
+        "label": "Scan failed",
+        "tooltip": "The last scan failed: {{reason}}. TierPlan tries again {{next}}.",
+        "tooltipNoRetry": "The last scan failed: {{reason}}. TierPlan won't retry on its own."
+      },
+      "stale_db": {
+        "label": "DB out of date",
+        "tooltipStale_one": "The vulnerability database is {{count, number}} day old, so new vulnerabilities may be missing. TierPlan will refresh it.",
+        "tooltipStale_other": "The vulnerability database is {{count, number}} days old, so new vulnerabilities may be missing. TierPlan will refresh it.",
+        "tooltipEscalated_one": "The vulnerability database is {{count, number}} day old. Results may miss recent vulnerabilities.",
+        "tooltipEscalated_other": "The vulnerability database is {{count, number}} days old. Results may miss recent vulnerabilities.",
+        "checkSettings": "Check the database status in Settings."
+      },
+      "unscannable": {
+        "label": "Can't scan",
+        "tooltipAgentNeedsUpdate": "This host's agent is too old to scan. Update the agent to scan it.",
+        "tooltipDisabledByHost": "Scanning is turned off on this host.",
+        "tooltipOther": "This image can't be scanned."
+      },
+      "agent_needed": {
+        "label": "Agent needed",
+        "tooltip": "Scanning needs an agent on this host. TierPlan reaches this environment through its own Docker socket, and the scanner runs beside an agent."
+      },
+      "unavailable": {
+        "label": "Unavailable",
+        "tooltip": "TierPlan couldn't read vulnerability data just now. It tries again on its own."
+      },
+      "lines": {
+        "block_one": "{{count, number}} at or above the blocking threshold.",
+        "block_other": "{{count, number}} at or above the blocking threshold.",
+        "unscored_one": "{{count, number}} unscored finding is not counted.",
+        "unscored_other": "{{count, number}} unscored findings are not counted.",
+        "scanning_one": "{{count, number}} image is still scanning.",
+        "scanning_other": "{{count, number}} images are still scanning.",
+        "failedCounts": "The last scan failed. These counts are from {{when}}.",
+        "staleDb_one": "Scanned with a database that is {{count, number}} day old.",
+        "staleDb_other": "Scanned with a database that is {{count, number}} days old.",
+        "notScanned_one": "{{count, number}} image has not been scanned yet.",
+        "notScanned_other": "{{count, number}} images have not been scanned yet.",
+        "across_one": "Across {{count, number}} image.",
+        "across_other": "Across {{count, number}} images.",
+        "scanHint": "Scan now from the actions menu."
+      },
+      "threshold": {
+        "band": "{{band}} ({{score}})",
+        "custom": "{{score}}"
+      }
+    },
+    "column": "Vulnerabilities",
+    "tile": {
+      "label": "Vulnerabilities",
+      "noneFound": "None found",
+      "agentNeeded": "Agent needed",
+      "scanOff": "Scanning is off",
+      "nothingScanned": "Nothing scanned yet",
+      "scanFailed": "Scan failed",
+      "error": "Couldn't read this.",
+      "subline": "{{first}}",
+      "sublineTwo": "{{first}} · {{second}}"
+    },
+    "score": {
+      "est": "est.",
+      "estTooltip": "TierPlan estimated this score from the severity word because no CVSS score was published.",
+      "line": "{{score}} · v{{version}} · {{source}}",
+      "estimated": "{{score}} est."
+    },
+    "failReason": {
+      "resource_limit": "the scanner ran out of memory or CPU",
+      "timeout": "the scan took too long",
+      "too_large": "the image is too large to scan",
+      "no_space": "the host has no space left for the scan",
+      "image_gone": "the image was removed before the scan",
+      "db_missing": "the vulnerability database is not on the host yet",
+      "db_schema": "the host's scanner needs a newer vulnerability database",
+      "busy": "the host was busy",
+      "scanner_error": "the scanner reported an error",
+      "result_too_large": "the result is too large to keep",
+      "scanner_digest_mismatch": "the scanner on the host is not the one TierPlan expects",
+      "scanner_unavailable": "the scanner is not available on the host",
+      "disabled_by_host": "scanning is turned off on the host",
+      "host_too_small": "the host is too small to run the scanner",
+      "sandbox_mismatch": "the scanner's sandbox does not match what TierPlan expects",
+      "invalid_request": "the scan request was not valid",
+      "insecure_session": "the connection to the agent is not secure",
+      "stopped": "the scan was stopped",
+      "agent_gone": "the agent disconnected during the scan",
+      "bad_report": "the scan report was refused",
+      "store_error": "TierPlan couldn't save the result",
+      "stale_db": "the database was older than the last result",
+      "source_revoked": "the earlier result can't be trusted, so a full scan is needed",
+      "unknown": "the scanner gave no reason"
+    },
+    "docsLink": "How scanning works"
+  }
+}
