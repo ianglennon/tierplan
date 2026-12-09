@@ -108,7 +108,13 @@ const ENV_TARGET = { kind: "environment" } as const;
 // right, which give way to the progress line and Cancel scan while a scan of the environment runs. A
 // scan the environment's summary lists runs on after a reload. Nothing is offered for an environment
 // the summary says is local or has scanning off, as the scan would only be refused (D-14).
-function GroupHeader({ group, captionTip }: { group: VulnFindingsGroup; captionTip: boolean }) {
+export function GroupHeader({
+  group,
+  captionTip,
+}: {
+  group: VulnFindingsGroup;
+  captionTip: boolean;
+}) {
   const { envId } = group;
   const readable = usePermission("images.read", envId);
   const summary = useVulnSummary(envId, undefined, { enabled: readable });

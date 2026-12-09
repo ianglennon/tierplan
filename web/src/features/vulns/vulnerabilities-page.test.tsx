@@ -575,6 +575,8 @@ describe("Empty states", () => {
     expect(await screen.findByText("Nothing has been scanned yet")).toBeTruthy();
     const header = screen.getByRole("region", { name: "e5" });
     expect(within(header).getByText("Not scanned yet")).toBeTruthy();
+    // The body points at a scan from the environment below, so the header has the Scan now to start it.
+    expect(within(header).getByRole("button", { name: "Scan now" })).toBeTruthy();
     expect(screen.queryByText(NONE_FOUND)).toBeNull();
     expect(screen.queryByTestId("vuln-icon-ShieldCheck")).toBeNull();
   });

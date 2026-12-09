@@ -22,7 +22,7 @@ import {
   type FindingsSearch,
   type FindingsSearchPatch,
 } from "@/features/vulns/findings-search";
-import { EnvironmentHeader } from "@/features/vulns/image-findings-list";
+import { GroupHeader } from "@/features/vulns/image-findings-list";
 import { hasAnyEnvironmentPermission, hasPermission, useMe } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
@@ -242,7 +242,7 @@ export function FindingsEmpty({ answer, search, onChange, onRetry, retrying }: F
     );
   }
 
-  // Nothing has finished a scan: the environments with images are listed below, each ready for a scan.
+  // Nothing has finished a scan: the environments with images are listed below, each with its Scan now.
   return (
     <div className="flex flex-col gap-4">
       <Empty>
@@ -262,7 +262,10 @@ export function FindingsEmpty({ answer, search, onChange, onRetry, retrying }: F
       </Empty>
       {notScanned.map((e) => (
         <section key={e.envId} aria-label={e.envName} className="overflow-hidden rounded-md border">
-          <EnvironmentHeader envId={e.envId} envName={e.envName} />
+          <GroupHeader
+            group={{ envId: e.envId, envName: e.envName, images: [] }}
+            captionTip={false}
+          />
         </section>
       ))}
     </div>
