@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/distribution/reference"
 	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -259,8 +261,15 @@ func RemovePulled(ctx context.Context, agg *envs.Aggregator, envID string, pulle
 			if e != nil {
 				return e
 			}
-			names := append(slices.Clone(det.RepoTags), det.RepoDigests...)
-			return c.ImageRemove(rctx, det.ID, names)
+			// Only the name the pull added goes. An image that has other names was there before the pull (loaded,
+			// built, or pulled under another tag): it keeps them and stays, with only the pulled name off it.
+			mine := pulledName(p.Ref)
+			for _, n := range slices.Concat(det.RepoTags, det.RepoDigests) {
+				if !noName(n) && pulledName(n) != mine {
+					return c.ImageUntagOnly(rctx, det.ID, mine)
+				}
+			}
+			return c.ImageRemove(rctx, det.ID, []string{mine})
 		})
 		if err == nil || dockerx.IsNotFound(err) {
 			removed++
@@ -271,6 +280,26 @@ func RemovePulled(ctx context.Context, agg *envs.Aggregator, envID string, pulle
 	}
 	return removed, left
 }
+
+// pulledName is the name a pull of ref puts on an image. A digest reference names the digest alone, repo@digest: the
+// tag is only how it was written, and an engine drops it. A tag reference names repo:tag. A name that does not parse
+// stands as it is.
+func pulledName(ref string) string {
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return ref
+	}
+	if c, ok := named.(reference.Canonical); ok {
+		if d, err := reference.WithDigest(reference.TrimNamed(c), c.Digest()); err == nil {
+			return d.String()
+		}
+		return ref
+	}
+	return reference.TagNameOnly(named).String()
+}
+
+// noName says an engine's word for "no name" ("<none>:<none>", "<none>@<none>") is not a name an image has.
+func noName(n string) bool { return strings.HasPrefix(n, "<none>") }
 
 // ScanPulledResult is how the cleanup item says what became of the images a gate pulled: how many were removed,
 // and the ones that stayed, each as its image and the node's name (the node's ID when the name is unknown).
