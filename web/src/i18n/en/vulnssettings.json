@@ -11,8 +11,7 @@
           "help": "New environments and environments set to use the default start with this."
         },
         "schedule": {
-          "label": "Scan schedule",
-          "help": "Images are scanned again on this schedule, and when the database changes."
+          "label": "Scan schedule"
         },
         "notify": {
           "label": "Notify at",
@@ -25,7 +24,45 @@
         "save": "Save scanning defaults",
         "saving": "Saving…",
         "saved": "Scanning defaults saved.",
-        "failed": "TierPlan couldn't save the scanning defaults. Try again."
+        "failed": "TierPlan couldn't save the scanning defaults. Try again.",
+        "on": "On",
+        "off": "Off",
+        "unsaved": "Unsaved changes",
+        "loading": "Loading the scanning defaults",
+        "loadFailed": {
+          "title": "Couldn't load the scanning defaults.",
+          "body": "Check the connection and try again.",
+          "retry": "Retry loading settings"
+        }
+      },
+      "schedule": {
+        "run": "Scan",
+        "at": "At",
+        "on": "On",
+        "cron": "Cron expression",
+        "cronPlaceholder": "30 3 * * *",
+        "helper": "Images are scanned again on this schedule, and when the database changes. Server time ({{timezone}}).",
+        "presets": {
+          "hourly": "Hourly",
+          "every_6h": "Every 6 hours",
+          "daily": "Daily",
+          "weekly": "Weekly",
+          "custom": "Custom (cron)"
+        },
+        "weekdays": {
+          "1": "Monday",
+          "2": "Tuesday",
+          "3": "Wednesday",
+          "4": "Thursday",
+          "5": "Friday",
+          "6": "Saturday",
+          "0": "Sunday"
+        },
+        "checking": "Checking the schedule…",
+        "nextRuns": "Next scans: {{times}}.",
+        "invalid": "Enter a cron expression like 30 3 * * * (minute hour day month weekday).",
+        "tooFrequent": "Scans can be at most once an hour.",
+        "timeMissing": "Pick a time of day."
       },
       "threshold": {
         "critical": "Critical (9.0 and above)",

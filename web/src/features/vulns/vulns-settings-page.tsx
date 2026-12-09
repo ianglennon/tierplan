@@ -3,6 +3,7 @@
 
 import { AboutScannerCard } from "@/features/vulns/about-scanner-card";
 import { AllIgnoresCard } from "@/features/vulns/all-ignores-card";
+import { ScanDefaultsCard } from "@/features/vulns/scan-defaults-card";
 import { VulnDBCard } from "@/features/vulns/vuln-db-card";
 
 // VulnsSettingsPage is the card stack of Settings > Vulnerabilities (UI-SPEC S5), 24px apart and
@@ -16,6 +17,7 @@ import { VulnDBCard } from "@/features/vulns/vuln-db-card";
 export function VulnsSettingsPage() {
   return (
     <div className="flex flex-col gap-4 md:gap-6">
+      <ScanDefaultsCard />
       <VulnDBCard />
       <AllIgnoresCard />
       <AboutScannerCard />
