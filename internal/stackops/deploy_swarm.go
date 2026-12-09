@@ -675,8 +675,29 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 	return res
 }
 
-// swarmGateImages are the images of a swarm deploy the gate is asked about: the pins whose action is not PinKeep, in
-// service-name order, each with the reference the service is then written with.
+// digestOfRef is the digest an image reference names, empty when it names none.
+func digestOfRef(ref string) string {
+	if i := strings.LastIndex(ref, "@"); i >= 0 {
+		return ref[i+1:]
+	}
+	return ""
+}
+
+// sameImageNow reports whether a service that runs the image running is already on the pin: both name the same digest, or
+// the pin names none (an image ID) and the references are equal.
+func sameImageNow(ref, running string) bool {
+	if running == "" {
+		return false
+	}
+	if d := digestOfRef(ref); d != "" {
+		return d == digestOfRef(running)
+	}
+	return ref == running
+}
+
+// swarmGateImages are the images of a swarm deploy the gate is asked about (D-20): the pins whose action is not PinKeep and
+// whose digest is not the one the service runs now, and every service the swarm does not run yet. They are in service-name
+// order, each with the reference the service is then written with.
 func swarmGateImages(pins map[string]Pin, planned convert.Plan, running map[string]dockerx.ServiceDetail) []GateImage {
 	constraints := make(map[string][]string, len(planned.Services))
 	for _, sp := range planned.Services {
@@ -695,6 +716,9 @@ func swarmGateImages(pins map[string]Pin, planned convert.Plan, running map[stri
 		if p.Action == stacks.PinKeep || p.Ref == "" {
 			continue
 		}
+		if live, ok := running[name]; ok && sameImageNow(p.Ref, live.Image) {
+			continue
+		}
 		img := GateImage{Service: name, Ref: p.Ref, Local: p.Action == stacks.PinLocal, Constraints: constraints[name]}
 		for _, pl := range p.Platforms {
 			img.Platforms = append(img.Platforms, platformText(pl))
@@ -704,19 +728,38 @@ func swarmGateImages(pins map[string]Pin, planned convert.Plan, running map[stri
 	return out
 }
 
-// swarmScanStep is the scan step of a swarm deploy: it runs after the lookup has pinned every image and before the
-// first network, secret, config or service is written. It asks the gate about the images the deploy will switch to and
-// ends the step with the gate's answer. It returns what the gate pulled, for the cleanup when the deploy then does not
-// switch, and whether the deploy was cancelled at the gate. The gate never refuses yet (D-26): whatever its verdict, the
-// deploy goes on.
+// swarmScanStep is the scan step of a swarm deploy: it runs after the lookup has pinned every image and before the first
+// network, secret, config or service is written. The exemptions are decided here and from the call path alone (D-21): a
+// rollback is exempt because the server sets SwarmDeployInput.Rollback, and nothing a client sends reaches it. Every step that
+// does no work ends done with the reason as its result, never skipped, because a job settles as done only when every item is.
+//
+// It returns what the gate pulled, for the cleanup when the deploy then does not switch, and whether the deploy was cancelled
+// at the gate. The gate never refuses yet (D-26): whatever its verdict, the deploy goes on.
 func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Reporter, pinned PinOutcome, planned convert.Plan, running map[string]dockerx.ServiceDetail) (pulled []PulledImage, cancelled bool) {
 	r.Update(ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+	if in.Rollback {
+		FinishScanSkip(r, SkipRollback)
+		return nil, false
+	}
 	if d.Scan == nil {
 		FinishScanSkip(r, SkipGateOff)
 		return nil, false
 	}
+	if pol := d.Scan.Policy(ctx, in.EnvID); !pol.Gated {
+		skip := pol.Skip
+		if skip == "" {
+			skip = SkipScanningOff
+		}
+		FinishScanSkip(r, skip)
+		return nil, false
+	}
+	images := swarmGateImages(pinned.Pins, planned, running)
+	if len(images) == 0 {
+		FinishScanSkip(r, SkipNoImageChanges)
+		return nil, false
+	}
 	v := d.Scan.Judge(ctx, GateRequest{
-		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: swarmGateImages(pinned.Pins, planned, running),
+		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: images,
 		Caller: in.Caller,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
