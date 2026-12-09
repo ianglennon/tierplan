@@ -406,6 +406,11 @@
         "bodyNoReason": "Open {{name}} to see what it runs now.",
         "restarted": "TierPlan restarted during this update."
       },
+      "cleanup": {
+        "scanRemoved_one": "The {{count}} image pulled only for the scan was removed again.",
+        "scanRemoved_other": "The {{count}} images pulled only for the scan were removed again.",
+        "scanLeft": "TierPlan couldn't remove {{list}} from {{node}}. Remove it under Images."
+      },
       "cancelled": {
         "title": "The update was cancelled",
         "body": "Open {{name}} to see what it runs now."

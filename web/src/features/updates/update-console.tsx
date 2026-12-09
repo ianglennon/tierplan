@@ -27,6 +27,7 @@ import { durationText } from "@/features/janitor/preview-summary";
 import { useEnvName } from "@/features/resources/use-env-name";
 import { Elapsed } from "@/features/stack-deploy/deploy-console";
 import { DeployOutput } from "@/features/stack-deploy/deploy-output";
+import { scanCleanupOf } from "@/features/stack-deploy/deploy-result";
 import { DeployServiceRow } from "@/features/stack-deploy/deploy-service-row";
 import { DeployStepList } from "@/features/stack-deploy/deploy-step-list";
 import { shortDigest } from "@/features/tags/platform-chips";
@@ -443,6 +444,30 @@ function FailureActions({ envId, job }: { envId: string; job: UpdateJobView }) {
   );
 }
 
+// ScanCleanup is what a stopped update did about the images it pulled only for the scan (D-18): how many
+// it removed again, and the ones it could not remove, by node. The server keeps the ledger and puts it
+// on the item the run ended on; scanCleanupOf is the deploy console's one parser of it, so this draws
+// nothing of its own accord and never throws on a value it cannot read.
+function ScanCleanup({ job }: { job: UpdateJobView }) {
+  const t = useT();
+  const { removed, left } = scanCleanupOf(job.items ?? []);
+  if (removed === 0 && left.length === 0) return null;
+  return (
+    <>
+      {removed > 0 ? (
+        <span className="break-words">
+          {t("updates.console.cleanup.scanRemoved", { count: removed })}
+        </span>
+      ) : null}
+      {left.map((l) => (
+        <span key={l.node} className="break-words">
+          {t("updates.console.cleanup.scanLeft", { list: l.images.join(", "), node: l.node })}
+        </span>
+      ))}
+    </>
+  );
+}
+
 // Result is how the update ended: the success Alert, or the failure with what TierPlan did about it. A
 // running update has none. A reason is always TierPlan's own words for the code of the step, never the
 // engine's message; the one text taken from the server is the step's own sentence for a failure that
@@ -482,6 +507,7 @@ function Result({
         <AlertTitle>{t("updates.console.cancelled.title")}</AlertTitle>
         <AlertDescription className="flex flex-col items-start gap-2">
           <span className="break-all">{t("updates.console.cancelled.body", { name })}</span>
+          <ScanCleanup job={job} />
           <OpenService envId={envId} job={job} />
         </AlertDescription>
       </Alert>
@@ -500,6 +526,7 @@ function Result({
               ? t("updates.console.pullFailed.body", { name, old })
               : t("updates.console.pullFailed.bodyNoDigest", { name })}
           </span>
+          <ScanCleanup job={job} />
           <FailureActions envId={envId} job={job} />
         </AlertDescription>
       </Alert>
@@ -562,6 +589,7 @@ function Result({
             ? t("updates.console.failed.body", { reason, name })
             : t("updates.console.failed.bodyNoReason", { name })}
         </span>
+        <ScanCleanup job={job} />
         <OpenService envId={envId} job={job} />
       </AlertDescription>
     </Alert>
