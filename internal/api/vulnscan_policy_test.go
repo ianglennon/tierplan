@@ -1191,3 +1191,47 @@ func TestVulnSchedulePreviewNeedsEnvironmentsRead(t *testing.T) {
 		}
 	}
 }
+// With no Location the routes answer UTC, and a PUT that carries a timezone neither refuses it nor stores it.
+func TestVulnScanPolicyTimezone(t *testing.T) {
+	t.Parallel()
+	london, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		t.Skipf("no tz database: %v", err)
+	}
+	for _, c := range []struct {
+		name string
+		loc  *time.Location
+		want string
+	}{{"no location answers UTC", nil, "UTC"}, {"the scheduler's zone", london, "Europe/London"}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newScanEnvFix(t)
+			f.vulnscan.Location = c.loc
+			f.h = f.build(t)
+			cookie, csrf := f.signIn(t, "admin", false)
+			f.cookies["admin"] = [2]string{cookie, csrf}
+
+			rec := f.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: cookie})
+			var def struct {
+				Timezone string `json:"timezone"`
+				Version  int64  `json:"version"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &def) != nil || def.Timezone != c.want {
+				t.Fatalf("defaults = %d %s, want timezone %s", rec.Code, rec.Body, c.want)
+			}
+			code, env := f.get(t, "viewer")
+			if code != http.StatusOK || string(env.raw["timezone"]) != `"`+c.want+`"` {
+				t.Fatalf("environment policy = %d timezone %s, want %s", code, env.raw["timezone"], c.want)
+			}
+			// A PUT of the defaults carrying a timezone is not refused, and the zone is not stored.
+			put := f.call(t, authReq{method: http.MethodPut, path: "/api/settings/vulns/scan", cookie: cookie, csrf: csrf,
+				body: scanDefaultsBody(def.Version, map[string]any{"timezone": "Asia/Tokyo"})})
+			var after struct {
+				Timezone string `json:"timezone"`
+			}
+			if put.Code != http.StatusOK || json.Unmarshal(put.Body.Bytes(), &after) != nil || after.Timezone != c.want {
+				t.Fatalf("put with a timezone = %d %s, want 200 and timezone %s", put.Code, put.Body, c.want)
+			}
+		})
+	}
+}
