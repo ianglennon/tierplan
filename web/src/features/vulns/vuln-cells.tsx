@@ -127,10 +127,14 @@ function ImageBadge({
   envId,
   image,
   form,
+  linkClean,
+  q,
 }: {
   envId: string;
   image: VulnImage | null;
   form: "long" | "short";
+  linkClean?: boolean;
+  q?: string;
 }) {
   const perms = useBadgePermissions(envId);
   if (!image) return <VulnBadge state="not_scanned" form={form} {...perms} />;
@@ -145,7 +149,9 @@ function ImageBadge({
       dbAgeDays={image.badge.dbAgeDays}
       scannedAt={image.scannedAt}
       envId={envId}
+      q={q}
       form={form}
+      linkClean={linkClean}
       {...perms}
     />
   );
@@ -157,10 +163,15 @@ export function VulnImageCell({
   envId,
   imageId,
   form = "long",
+  linkClean,
+  q,
 }: {
   envId: string;
   imageId: string;
   form?: "long" | "short";
+  // Make a clean badge a link too, as the detail header does, and the search text the page opens with.
+  linkClean?: boolean;
+  q?: string;
 }) {
   const allowed = usePermission("images.read", envId);
   const select = useMemo(() => imageSelector(imageId), [imageId]);
@@ -168,5 +179,7 @@ export function VulnImageCell({
   if (!allowed) return <span className="text-muted-foreground">{DASH}</span>;
   if (images.isError) return <VulnBadge state="unavailable" />;
   if (!images.data) return <LoadingBadge />;
-  return <ImageBadge envId={envId} image={images.data.image} form={form} />;
+  return (
+    <ImageBadge envId={envId} image={images.data.image} form={form} linkClean={linkClean} q={q} />
+  );
 }

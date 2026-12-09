@@ -4,7 +4,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
 import { ChevronDown, Download, Layers } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import {
   type ImageDetail,
@@ -14,6 +14,13 @@ import {
   isImageGone,
 } from "@/api/images";
 import { allReadOnly, pullTargetsQuery } from "@/api/pulls";
+import {
+  imageSelector,
+  useVulnImages,
+  useVulnSummary,
+  type VulnImage,
+  type VulnSummary,
+} from "@/api/vulns";
 import { copyText } from "@/components/copyable-code";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -44,7 +51,9 @@ import { usedWhat } from "@/features/images/used-by";
 import { PullDialog } from "@/features/pulls/pull-dialog";
 import { useEnvIsSwarm } from "@/features/resources/swarm-lists";
 import { useEnvName } from "@/features/resources/use-env-name";
-import { useDocumentTitle } from "@/hooks/use-me";
+import { ScanNowItem } from "@/features/vulns/scan-now";
+import { VulnImageCell } from "@/features/vulns/vuln-cells";
+import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastSuccess } from "@/lib/toast";
@@ -121,6 +130,30 @@ function Gone({ envId, name }: { envId: string; name: string | undefined }) {
   );
 }
 
+// useImageVulns reads this image's row of the environment's one image list (the badge cells share its
+// request), for its platform, its repository and the names a running scan may carry. Someone who may not
+// read images on the environment asks for nothing.
+function useImageVulns(envId: string, imageId: string): VulnImage | null {
+  const allowed = usePermission("images.read", envId);
+  const select = useMemo(() => imageSelector(imageId), [imageId]);
+  return useVulnImages(envId, select, { enabled: allowed }).data?.image ?? null;
+}
+
+// HeaderVulnBadge is the image's own badge in the header, the long form. A vulnerable image links to its
+// findings, a clean one too, with the search set to the image's repository (D-14, UI-SPEC S2).
+function HeaderVulnBadge({ envId, imageId }: { envId: string; imageId: string }) {
+  const row = useImageVulns(envId, imageId);
+  return (
+    <VulnImageCell
+      envId={envId}
+      imageId={imageId}
+      form="long"
+      linkClean
+      q={row?.repositories?.[0]}
+    />
+  );
+}
+
 // HeaderActions are the buttons in an image page's header, outline only: Pull… opens the
 // pull form with the image's first tag, and More holds Copy image ID. Pull… is shown to
 // everyone and unavailable, with the reason, to a caller who may not pull or on a host
@@ -145,6 +178,20 @@ function HeaderActions({
   const remove = useNeeds("images.delete", envId);
   const [open, setOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const vulnRow = useImageVulns(envId, detail.id);
+  // The scan asks for this image by its engine ID, on the platform the list gives it: the server takes an
+  // image ID or a reference, and a platform narrows it to the one copy this page is about.
+  const platform = vulnRow?.platform || undefined;
+  const allowedToRead = usePermission("images.read", envId);
+  const runningSelect = useMemo(() => {
+    const ids = new Set([detail.id, ...(vulnRow?.imageIds ?? []), ...(vulnRow?.names ?? [])]);
+    return (summary: VulnSummary) =>
+      (summary.scans ?? []).find(
+        (s) =>
+          s.scope === "image" && ids.has(s.image) && (s.platform === "" || s.platform === platform),
+      )?.jobId ?? "";
+  }, [detail.id, vulnRow, platform]);
+  const runningJobId = useVulnSummary(envId, runningSelect, { enabled: allowedToRead }).data;
   const holders = (detail.nodes ?? []).filter((n) => n.present);
   const removeReason =
     // Who may comes first, then whether the host lets anything change (D-30), then whether
@@ -208,6 +255,11 @@ function HeaderActions({
           <DropdownMenuItem className="max-md:min-h-11" onSelect={() => void copyId()}>
             {t("images.detail.actions.copyId")}
           </DropdownMenuItem>
+          <ScanNowItem
+            envId={envId}
+            target={{ kind: "image", image: detail.id, platform }}
+            runningJobId={runningJobId || undefined}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
       {remove.allowed ? (
@@ -315,6 +367,7 @@ export function ImageDetailLayout({ envId, imageId, node }: ImageDetailLayoutPro
                   {t("images.detail.header.onNodes", { present, total })}
                 </Badge>
               ) : null}
+              <HeaderVulnBadge envId={envId} imageId={data.id} />
             </div>
             <HeaderActions envId={envId} detail={data} title={title} usage={usage} />
           </div>

@@ -467,6 +467,7 @@ describe("image page vulnerabilities", () => {
       "/vulnerabilities?env=e1&q=docker.io/library/nginx",
     );
     cleanup();
+    queryClient.clear();
     vulnImagesAnswer = () => Response.json({ images: [] });
     renderAt();
     expect((await screen.findByTestId("vuln-badge")).textContent).toContain("Not scanned");
