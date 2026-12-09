@@ -86,6 +86,7 @@ import { MAX_LIST_STATS, useListStats } from "@/features/stats/list-stats";
 import { CpuCell, MemoryCell, NetworkCell } from "@/features/stats/stats-cells";
 import { StatsToggle } from "@/features/stats/stats-toggle";
 import { UpdateBadge } from "@/features/updates/update-badge";
+import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastInfo } from "@/lib/toast";
@@ -530,6 +531,14 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         ) : (
           <span>{missing}</span>
         ),
+    },
+    {
+      id: "vulns",
+      header: t("vulns.column"),
+      className: "w-36 min-w-36",
+      // The server's state for the container, from the environment's one summary: loading is a Skeleton, a
+      // failed read says unavailable, and only the server's clean state reads "None found".
+      cell: (c) => <VulnRollupCell envId={envId} kind="container" id={c.id} form="short" />,
     },
     {
       id: "image",
