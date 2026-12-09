@@ -319,10 +319,10 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		}
 	}
 	body.UnscannedImages = totalImages - scannedImages
-	switch {
-	case scannedImages == 0:
+	switch scannedImages {
+	case 0:
 		body.Coverage = "none"
-	case scannedImages == totalImages:
+	case totalImages:
 		body.Coverage = "complete"
 	default:
 		body.Coverage = "partial"
