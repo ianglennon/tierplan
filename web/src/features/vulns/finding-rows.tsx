@@ -1,7 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import { EllipsisVertical } from "lucide-react";
+import { useRef, useState } from "react";
+
 import type { VulnFinding } from "@/api/vuln-findings";
+import type { VulnIgnore } from "@/api/vuln-ignores";
+import { NeedsTooltip } from "@/components/needs-tooltip";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Item, ItemGroup } from "@/components/ui/item";
 import {
   Table,
@@ -12,8 +24,12 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useEnvName } from "@/features/resources/use-env-name";
+import { IgnoreDialog } from "@/features/vulns/ignore-dialog";
+import { RemoveIgnoreDialog } from "@/features/vulns/remove-ignore-dialog";
 import { IgnoredMarker, ScoreText, SeverityMark } from "@/features/vulns/score";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -55,16 +71,125 @@ function FixedText({ line }: { line: VulnFinding }) {
   );
 }
 
+// The image a line belongs to, which an ignore is made from: its environment and its repository, as
+// the findings route sends them.
+export interface FindingContext {
+  envId: string;
+  repository: string;
+}
+
+// ignoreOf is the ignore a finding line says applies, in the form the remove confirmation and the
+// DELETE take. The line carries only what the page shows, and the confirmation needs the ID, the
+// vulnerability and the environment the ignore is kept in (none for one of every environment).
+function ignoreOf(line: VulnFinding, envId: string): VulnIgnore | null {
+  const ignore = line.ignore;
+  if (!ignore) return null;
+  return {
+    category: ignore.category as VulnIgnore["category"],
+    createdAt: ignore.createdAt ?? "",
+    createdBy: ignore.createdBy ?? "",
+    envId: ignore.scope === "all" ? null : envId,
+    expired: false,
+    expiresAt: ignore.expiresAt,
+    id: ignore.id,
+    pkg: line.pkg,
+    reason: ignore.reason,
+    repository: "",
+    scope: ignore.scope,
+    updatedAt: ignore.createdAt ?? "",
+    updatedBy: ignore.createdBy ?? "",
+    vulnId: line.vulnId,
+  };
+}
+
+// FindingActions is the "Actions for {{vulnerability ID}}" menu of a scored finding line (D-15): "Ignore…"
+// opens the ignore dialog filled in from the line, and under Show ignored an ignored line offers "Remove
+// ignore" in its place. The permission is checked on the line's own environment (an ignore of every
+// environment is the instance admin's to remove). Without it the item is unavailable with the reason,
+// and with nothing that could grant it the menu is not drawn. The server decides either way, and the
+// line only leaves the list through the refetch.
+export function FindingActions({ line, context }: { line: VulnFinding; context: FindingContext }) {
+  const t = useT();
+  const { envId, repository } = context;
+  const envName = useEnvName(envId);
+  const here = useNeeds("vulns.ignore", envId);
+  const everywhere = useNeeds("vulns.ignore_all");
+  const [ignoring, setIgnoring] = useState(false);
+  const [removing, setRemoving] = useState<VulnIgnore | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  const removeFrom = line.ignored ? ignoreOf(line, envId) : null;
+  const needs = removeFrom && removeFrom.envId === null ? everywhere : here;
+  if (!needs.allowed && !needs.reason) return null;
+  const reason = needs.reason
+    ? removeFrom
+      ? t("vulns.page.removeIgnoreNeeds", { needs: needs.reason })
+      : t("vulns.page.ignoreNeeds", { needs: needs.reason, environment: envName })
+    : undefined;
+  const focusTrigger = () => trigger.current?.focus();
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            ref={trigger}
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="max-md:size-11"
+            aria-label={t("vulns.page.actionsFor", { name: line.vulnId })}
+          >
+            <EllipsisVertical aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <NeedsTooltip reason={reason}>
+            <DropdownMenuItem
+              className="max-md:min-h-11"
+              onSelect={() => {
+                if (!needs.allowed) return;
+                if (removeFrom) setRemoving(removeFrom);
+                else setIgnoring(true);
+              }}
+            >
+              {removeFrom ? t("vulns.ignore.remove") : t("vulns.page.ignoreAction")}
+            </DropdownMenuItem>
+          </NeedsTooltip>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {ignoring ? (
+        <IgnoreDialog
+          mode="finding"
+          open
+          onOpenChange={(open) => !open && setIgnoring(false)}
+          onClosed={focusTrigger}
+          finding={{ vulnId: line.vulnId, pkg: line.pkg, repository, envId }}
+        />
+      ) : null}
+      <RemoveIgnoreDialog
+        ignore={removing}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        onClosed={focusTrigger}
+      />
+    </>
+  );
+}
+
 // FindingRows draws the finding lines of one image: a table from 768px, stacked cards below it. A line
 // is drawn as the server sent it; an ignored one is dimmed, with its marker, and keeps its score. Long
 // values wrap in a card and truncate in the table, so nothing scrolls sideways.
 export function FindingRows({
   lines,
   unscored,
+  context,
 }: {
   lines: readonly VulnFinding[];
   // In the Unscored section the score slot holds the severity word the source gave.
   unscored?: boolean;
+  // The image the lines belong to. With it every line has its actions menu; the Unscored section has
+  // none, as an unscored finding has no score to act on.
+  context?: FindingContext;
 }) {
   const t = useT();
   const mobile = useIsMobile();
@@ -81,9 +206,12 @@ export function FindingRows({
               line.ignored && "text-muted-foreground",
             )}
           >
-            <div className="flex flex-wrap items-center gap-x-2 text-sm">
-              <SeverityMark band={line.band} />
-              <ScoreSlot line={line} unscored={unscored} />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 text-sm">
+                <SeverityMark band={line.band} />
+                <ScoreSlot line={line} unscored={unscored} />
+              </div>
+              {context && !unscored ? <FindingActions line={line} context={context} /> : null}
             </div>
             <span className="font-mono text-sm font-semibold break-all">{line.vulnId}</span>
             <span className="font-mono text-sm break-all">{`${line.pkg} ${line.installed}`}</span>
@@ -113,6 +241,11 @@ export function FindingRows({
           <TableHead className="min-w-48">{t("vulns.page.columns.package")}</TableHead>
           <TableHead className="w-32">{t("vulns.page.columns.installed")}</TableHead>
           <TableHead className="w-32">{t("vulns.page.columns.fixed")}</TableHead>
+          {context && !unscored ? (
+            <TableHead className="w-12">
+              <span className="sr-only">{t("vulns.page.columns.actions")}</span>
+            </TableHead>
+          ) : null}
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -137,6 +270,11 @@ export function FindingRows({
             <TableCell>
               <FixedText line={line} />
             </TableCell>
+            {context && !unscored ? (
+              <TableCell className="text-end">
+                <FindingActions line={line} context={context} />
+              </TableCell>
+            ) : null}
           </TableRow>
         ))}
       </TableBody>

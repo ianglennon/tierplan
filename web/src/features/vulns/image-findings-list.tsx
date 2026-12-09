@@ -334,7 +334,9 @@ function ImageLines({ image, search }: { image: VulnFindingsImage; search: Findi
   if (lines.length === 0) {
     return <p className="p-3 text-sm text-muted-foreground">{t("vulns.page.lines.empty")}</p>;
   }
-  return <FindingRows lines={lines} />;
+  return (
+    <FindingRows lines={lines} context={{ envId: image.envId, repository: image.repository }} />
+  );
 }
 
 interface ImageRowProps {

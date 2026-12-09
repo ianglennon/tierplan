@@ -423,7 +423,7 @@ describe("Ignore and Remove ignore on finding lines", () => {
     me = makeMe({ envs: { e1: "admin" } });
     linesAnswer = withLines([vulnFinding()]);
     mount();
-    const table = await openNginx();
+    await openNginx();
     await openMenu("Actions for CVE-2026-0001");
     fireEvent.click(
       await waitUnderFakeClock(() => screen.getByRole("menuitem", { name: "Ignore…" })),
@@ -449,7 +449,10 @@ describe("Ignore and Remove ignore on finding lines", () => {
       body: { vulnId: "CVE-2026-0001", pkg: "openssl", repository: "nginx" },
     });
     // The line is gone only because the refetch said so.
-    await waitUnderFakeClock(() => expect(within(table).queryByText("CVE-2026-0001")).toBeNull());
+    await waitUnderFakeClock(() =>
+      expect(screen.getByText("No findings match these filters.")).toBeTruthy(),
+    );
+    expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("offers Remove ignore on an ignored line and sends the DELETE once confirmed", async () => {

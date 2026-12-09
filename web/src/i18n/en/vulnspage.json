@@ -133,6 +133,9 @@
       "notScannedYet": "Not scanned yet",
       "captionTooltip": "Alerts count only images a container uses. This list shows every scanned image.",
       "actionsFor": "Actions for {{name}}",
+      "ignoreAction": "Ignore…",
+      "ignoreNeeds": "{{needs}} to ignore findings in {{environment}}.",
+      "removeIgnoreNeeds": "{{needs}} to remove this ignore.",
       "lines": {
         "error": "Couldn't load the findings of this image.",
         "retry": "Retry",
