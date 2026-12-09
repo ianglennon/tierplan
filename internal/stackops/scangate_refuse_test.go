@@ -11,6 +11,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 )
 
 // A refused verdict of the gate ends a deploy at the scan step, through the deploy's own failure path, with nothing written
@@ -101,5 +102,60 @@ func TestGateSwarmRefusalCleansPulls(t *testing.T) {
 	cleanup := itemByID(t, job, stackops.ItemCleanup)
 	if cleanup.Result["scanPulledRemoved"] != "1" || cleanup.Result["scanPulledLeft"] != "" {
 		t.Errorf("cleanup result = %v, want scanPulledRemoved=1 and none left", cleanup.Result)
+	}
+}
+
+func TestGateStandaloneRefusalFailsBeforeUp(t *testing.T) {
+	t.Parallel()
+	rig := newStandaloneRig(t)
+	stand := &upStandIn{}
+	rig.deps.Up = stand.up
+	gate := stackopstest.NewFakeScanGate()
+	gate.Verdict = refusedVerdict(stackops.CodeVulnBlocked)
+	rig.deps.Scan = gate
+	in := standaloneInput("demo", gateStandaloneApp)
+	in.Reviewed = appPins()
+
+	res, job := rig.deployStandalone(t, in)
+
+	if res.OK() || res.Code != stackops.CodeVulnBlocked || res.Wrote || stand.callCount() != 0 {
+		t.Fatalf("result = %+v after %d runs, want vuln_blocked with no Compose up and nothing written", res, stand.callCount())
+	}
+	checkRefusedScan(t, job, stackops.CodeVulnBlocked)
+	got := itemStates(job)
+	for _, id := range []string{stackops.ItemNetworks, stackops.ItemVolumes, stackops.ItemServices} {
+		if got[id] != "skipped:not_run" {
+			t.Errorf("item %s = %s, want not run", id, got[id])
+		}
+	}
+	for _, w := range rig.fake.Writes() {
+		if strings.Contains(w, "/containers/create") {
+			t.Errorf("write %q, want no container created", w)
+		}
+	}
+}
+
+func TestGateStandaloneRefusalCleansPrePull(t *testing.T) {
+	t.Parallel()
+	rig := newStandaloneRig(t)
+	stand := &upStandIn{}
+	rig.deps.Up = stand.up
+	gate := stackopstest.NewFakeScanGate()
+	gate.Verdict = refusedVerdict(stackops.CodeVulnBlocked)
+	rig.deps.Scan = gate
+	in := standaloneInput("demo", gateStandaloneApp)
+	in.Reviewed = appPins()
+
+	res, job := rig.deployStandalone(t, in)
+
+	if res.Code != stackops.CodeVulnBlocked || res.Wrote {
+		t.Fatalf("result = %+v, want vuln_blocked with nothing written", res)
+	}
+	removals := imageRemovals(rig)
+	if len(removals) != 1 || !strings.Contains(removals[0], digestOf("b")) || strings.Contains(removals[0], "force") {
+		t.Fatalf("image removals = %v, want exactly the image the pre-pull put there, never forced", removals)
+	}
+	if got := itemByID(t, job, stackops.ItemCleanup).Result["scanPulledRemoved"]; got != "1" {
+		t.Errorf("cleanup result = %v, want scanPulledRemoved=1", itemByID(t, job, stackops.ItemCleanup).Result)
 	}
 }
