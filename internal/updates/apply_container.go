@@ -183,12 +183,25 @@ func (a *Applier) isSelf(id string) bool {
 func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Request, run Run, t target, end endFunc) {
 	// order is the steps that exist and are still to come, so a failure can end the rest as skipped.
 	order := []string{ItemPull, stackops.ItemScan, ItemCreate, ItemSwap, ItemStart}
+	// ledger is what the update put on the node that it lacked before (the pull's own and the gate's), and wrote says the create of
+	// the replacement has been sent. A failure before it removes the ledger again (GATE-06, D-18); the result of that goes on the
+	// item the failure ends with. An update that wrote keeps the image: the replacement uses it.
+	var (
+		ledger []stackops.PulledImage
+		wrote  bool
+		result map[string]string
+	)
 	endState := RunFailed
 	// cause is why the update failed when the run ends rollback_failed, which keeps restore_failed as its reason.
 	cause := ""
 	fail := func(item, code, reason string) {
 		if cause == "" {
 			cause = reason
+		}
+		// Before the lock is freed, so no other operation meets the image being removed.
+		if !wrote && len(ledger) > 0 {
+			removed, left := stackops.RemovePulled(ctx, a.Aggregator, t.envID, ledger, a.log())
+			result = a.pulledResult(ctx, t, removed, left)
 		}
 		end(endState, reason, cause)
 		msg := itemMessages[code]
@@ -198,7 +211,7 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 		if m := stackops.CodeMessage(code); m != "" {
 			msg = m
 		}
-		r.Finish(item, jobs.ItemFailed, code, msg, nil)
+		r.Finish(item, jobs.ItemFailed, code, msg, result)
 		skip := false
 		for _, id := range order {
 			if id == item {
@@ -242,7 +255,11 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 		fail(ItemPull, stackops.CodeRegistryUnresolved, ReasonPullFailed)
 		return
 	}
-	if code, reason := a.pullOn(ctx, r, t, taskNode{id: t.nodeID, name: "its node"}, header, used, map[string]int{}); code != "" {
+	code, reason, fresh := a.pullOn(ctx, r, t, taskNode{id: t.nodeID, name: "its node"}, header, used, map[string]int{})
+	if fresh {
+		ledger = append(ledger, stackops.PulledImage{NodeID: t.nodeID, Ref: t.pullRef})
+	}
+	if code != "" {
 		fail(ItemPull, code, reason)
 		return
 	}
@@ -254,7 +271,8 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
 		return
 	}
-	_, cancelled := a.scanStep(ctx, r, req, t, stackops.GateImage{Service: t.name, Ref: t.ref, Nodes: []string{t.nodeID}}, nil)
+	gatePulled, cancelled := a.scanStep(ctx, r, req, t, stackops.GateImage{Service: t.name, Ref: t.ref, Nodes: []string{t.nodeID}}, nil)
+	ledger = append(ledger, gatePulled...)
 	if cancelled {
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
 		return
@@ -305,6 +323,7 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 
 	// The replacement is created beside the old container, which keeps running: a refusal here changes nothing.
 	var newID string
+	wrote = true
 	if err := timed(containerWriteTimeout, func(cctx context.Context) error {
 		return write(cctx, func(c *dockerx.Client) error {
 			var e error

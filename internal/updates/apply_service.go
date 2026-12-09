@@ -91,6 +91,14 @@ const (
 func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Request, run Run, t target, end endFunc) {
 	// order is the steps still to come, so a failure can end the rest as skipped.
 	order := []string{ItemPull, stackops.ItemScan, ItemUpdate, ItemWait}
+	// ledger is what the update put on the nodes that they lacked before (the pull's own and the gate's), and wrote says the
+	// write of the service has been sent. A failure before the write removes the ledger again (GATE-06, D-18); the result of that
+	// goes on the item the failure ends with.
+	var (
+		ledger []stackops.PulledImage
+		wrote  bool
+		result map[string]string
+	)
 	// finish ends the failing step and skips the rest, without ending the run.
 	finish := func(item, code, reason string) {
 		msg := itemMessages[code]
@@ -100,7 +108,7 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		if m := stackops.CodeMessage(code); m != "" {
 			msg = m
 		}
-		r.Finish(item, jobs.ItemFailed, code, msg, nil)
+		r.Finish(item, jobs.ItemFailed, code, msg, result)
 		skip := false
 		for _, id := range append(order, ItemHealth) {
 			if id == item {
@@ -113,6 +121,11 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		}
 	}
 	fail := func(item, code, reason string) {
+		// Before the lock is freed, so no other operation meets the images being removed. An update that wrote keeps them.
+		if !wrote && len(ledger) > 0 {
+			removed, left := stackops.RemovePulled(ctx, a.Aggregator, t.envID, ledger, a.log())
+			result = a.pulledResult(ctx, t, removed, left)
+		}
 		if reason == ReasonCancelled && jobs.Closing(ctx) {
 			// The server is stopping, nobody cancelled: the run is left for recovery to find.
 			end(runLeftOpen, "", "")
@@ -128,7 +141,8 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 
 	// The pull, on the nodes the service's tasks run on.
 	r.Update(ItemPull, func(it *jobs.Item) { it.State = jobs.ItemRunning })
-	code, reason, nodes := a.pullOnTaskNodes(ctx, r, t)
+	code, reason, nodes, added := a.pullOnTaskNodes(ctx, r, t)
+	ledger = append(ledger, added...)
 	if code != "" {
 		fail(ItemPull, code, reason)
 		return
@@ -151,7 +165,8 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		img.Constraints = a.serviceConstraints(ctx, t)
 		pull = a.gatePull(t)
 	}
-	_, cancelled := a.scanStep(ctx, r, req, t, img, pull)
+	gatePulled, cancelled := a.scanStep(ctx, r, req, t, img, pull)
+	ledger = append(ledger, gatePulled...)
 	if cancelled {
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
 		return
@@ -218,6 +233,7 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		fail(ItemUpdate, CodeNotRecorded, ReasonEngine)
 		return
 	}
+	wrote = true
 	werr := a.Aggregator.WriteOnManager(context.WithoutCancel(ctx), t.envID, func(c *dockerx.Client) error {
 		var e error
 		if auth == "" {
@@ -578,47 +594,66 @@ func (a *Applier) noteCredential(ctx context.Context, used *registry.Candidate, 
 // credential the environment resolves for it. It answers the code of the step and the reason of the run when a pull failed, and
 // empty strings when every pull worked or there was nothing to pull on: a node nothing reaches is left to the swarm, which pulls
 // the image itself where the task lands. Nothing is retried. It also answers the nodes it pulled on, which the gate then checks
-// the image on.
-func (a *Applier) pullOnTaskNodes(ctx context.Context, r *jobs.Reporter, t target) (code, reason string, nodes []taskNode) {
+// the image on, and the images the pull added: each (node, image) the node lacked before, also when a later node failed, so the
+// caller can remove exactly those if the update stops before it writes.
+func (a *Applier) pullOnTaskNodes(ctx context.Context, r *jobs.Reporter, t target) (code, reason string, nodes []taskNode, added []stackops.PulledImage) {
 	nodes, err := a.taskNodes(ctx, t)
 	if err != nil {
 		a.log().Warn("could not find the nodes a service runs on to pull its new image there", "environment", t.envID, "service", t.name, "error", err)
 		// The swarm pulls the image itself where the tasks land, so the step is not run and the update goes on.
 		r.Finish(ItemPull, jobs.ItemSkipped, stackops.CodeNotRun, "", nil)
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	if len(nodes) == 0 {
 		r.Finish(ItemPull, jobs.ItemDone, "", "", map[string]string{"nodes": "0"})
-		return "", "", nil
+		return "", "", nil, nil
 	}
 	header, used, aerr := a.authFor(ctx, t)
 	if aerr != nil {
 		a.log().Error("could not resolve the registry credential of a service image", "environment", t.envID, "service", t.name, "error", aerr)
-		return stackops.CodeRegistryUnresolved, ReasonPullFailed, nodes
+		return stackops.CodeRegistryUnresolved, ReasonPullFailed, nodes, nil
 	}
 	index := map[string]int{}
-	for _, node := range nodes {
-		if code, reason := a.pullOn(ctx, r, t, node, header, used, index); code != "" {
-			return code, reason, nodes
-		}
+	added, code, reason = pullEach(nodes, t.pullRef, func(node taskNode) (string, string, bool) {
+		return a.pullOn(ctx, r, t, node, header, used, index)
+	})
+	if code != "" {
+		return code, reason, nodes, added
 	}
 	a.noteCredential(ctx, used, "")
 	r.Finish(ItemPull, jobs.ItemDone, "", "", map[string]string{"nodes": strconv.Itoa(len(nodes))})
-	return "", "", nodes
+	return "", "", nodes, added
+}
+
+// pullEach runs the pull on each node in order and stops at the first failure. It answers the images the pulls added, one for each
+// node that lacked ref and got it, including those of the nodes before the one that failed, and the code and reason of that
+// failure, empty strings when every pull worked.
+func pullEach(nodes []taskNode, ref string, pull func(taskNode) (code, reason string, fresh bool)) (added []stackops.PulledImage, code, reason string) {
+	for _, node := range nodes {
+		code, reason, fresh := pull(node)
+		if fresh {
+			added = append(added, stackops.PulledImage{NodeID: node.id, Ref: ref})
+		}
+		if code != "" {
+			return added, code, reason
+		}
+	}
+	return added, "", ""
 }
 
 // pullOn pulls the new image on one node with the header the credential made, reporting its progress on the pull item (index maps a
-// layer to its place in the item and belongs to the one step). It answers
-// the code of the step and the reason of the run when the pull failed, empty strings when it worked. Nothing is retried.
-func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node taskNode, header string, used *registry.Candidate, index map[string]int) (code, reason string) {
+// layer to its place in the item and belongs to the one step). It answers the code of the step and the reason of the run when the
+// pull failed, empty strings when it worked, and fresh when the image was not on the node before and the pull put it there.
+// Nothing is retried.
+func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node taskNode, header string, used *registry.Candidate, index map[string]int) (code, reason string, fresh bool) {
 	r.Output("Pull " + t.image + " on " + node.name)
 	pctx, cancel := context.WithTimeout(ctx, pullTimeout)
 	defer cancel()
-	_, err := a.pullRefOn(pctx, t, node.id, header, true, func(ev dockerx.PullEvent) {
+	absent, err := a.pullRefOn(pctx, t, node.id, header, true, func(ev dockerx.PullEvent) {
 		r.Update(ItemPull, func(it *jobs.Item) { stackops.ApplyPullEvent(it, index, ev) })
 	})
 	if err == nil {
-		return "", ""
+		return "", "", absent
 	}
 	c := stackops.PullErrorCode(err)
 	if c == dockerx.PullCodeFailed || c == stackops.CodeNodeUnreachable {
@@ -626,9 +661,9 @@ func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node t
 	}
 	a.noteCredential(ctx, used, c)
 	if c == dockerx.PullCodeCancelled || ctx.Err() != nil {
-		return ReasonCancelled, ReasonCancelled
+		return ReasonCancelled, ReasonCancelled, false
 	}
-	return c, ReasonPullFailed
+	return c, ReasonPullFailed, false
 }
 
 // pullRefOn is the one pull of the update's image on a node, with the header the credential made: it asks the node whether it
@@ -720,6 +755,16 @@ func (a *Applier) serviceConstraints(ctx context.Context, t target) []string {
 		return nil
 	}
 	return slices.Clone(spec.TaskTemplate.Placement.Constraints)
+}
+
+// pulledResult is the result keys of the item a failure ends with when the update removed the images its pulls added: how many
+// went and the ones that stayed, with the nodes' names.
+func (a *Applier) pulledResult(ctx context.Context, t target, removed int, left []stackops.PulledImage) map[string]string {
+	var names func(string) string
+	if targets, err := a.Aggregator.SwarmNodeTargets(context.WithoutCancel(ctx), t.envID); err == nil {
+		names = func(id string) string { return targets[id].Name }
+	}
+	return stackops.ScanPulledResult(removed, left, names)
 }
 
 // taskNode is a node the service has a task on that TierPlan can reach.
