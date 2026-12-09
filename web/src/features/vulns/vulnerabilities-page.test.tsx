@@ -323,6 +323,7 @@ describe("An image row's finding lines", () => {
                 name: `web_${x}.1`,
                 nodeId: "n1",
                 service: `web_${x}`,
+                stack: "web",
               })),
             }),
           ],
@@ -336,6 +337,42 @@ describe("An image row's finding lines", () => {
     fireEvent.click(screen.getByRole("button", { name: "and 2 more" }));
     expect(await screen.findByRole("link", { name: "web_d" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "web_e" })).toBeTruthy();
+  });
+
+  it("places a container in the stack the server names, never one the browser guesses", async () => {
+    answer = vulnFindings({
+      groups: [
+        vulnFindingsGroup({
+          images: [
+            vulnFindingsImage({
+              // Two stacks, one named like the other's prefix: a service name cannot tell them apart.
+              stacks: ["web", "web_app"],
+              services: ["web_app_api"],
+              containers: [
+                {
+                  id: "c1",
+                  name: "web_app_api.1",
+                  nodeId: "n1",
+                  service: "web_app_api",
+                  stack: "web_app",
+                },
+                // A standalone container that is in no stack.
+                { id: "c2", name: "loner", nodeId: "n1", service: "", stack: "" },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+    mount();
+    const row = await screen.findByRole("button", { name: /^nginx:1\.27/ });
+    const where = row.closest("[data-slot='collapsible']") as HTMLElement;
+    const stackLinks = within(where).getAllByRole("link", { name: /^web/ });
+    expect(stackLinks.map((l) => l.getAttribute("href"))).toContain("/env/e1/stacks?q=web_app");
+    expect(within(where).queryByRole("link", { name: "web" })).toBeNull();
+    // Exactly one stack is named: the loner is not placed in a stack because the image has two.
+    expect(within(where).getAllByText(/Stack/)).toHaveLength(1);
+    expect(within(where).getByRole("link", { name: "loner" })).toBeTruthy();
   });
 
   it("says Not used by a container for an image nothing runs", async () => {

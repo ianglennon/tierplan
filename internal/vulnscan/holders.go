@@ -150,11 +150,11 @@ func (s *HolderSource) HoldersComplete(ctx context.Context, envID string) ([]Hol
 		}
 		k := nodeImage{c.NodeID, c.ImageID}
 		used[k] = true
-		boxes[k] = append(boxes[k], HolderContainer{ID: c.ID, Name: c.Name, Service: c.Labels[swarmServiceLabel], NodeID: c.NodeID})
 		name := c.Labels[stacks.LabelSwarmNamespace]
 		if name == "" {
 			name = c.Labels[stacks.LabelComposeProject]
 		}
+		boxes[k] = append(boxes[k], HolderContainer{ID: c.ID, Name: c.Name, Service: c.Labels[swarmServiceLabel], Stack: name, NodeID: c.NodeID})
 		if name != "" {
 			if stackSets[k] == nil {
 				stackSets[k] = map[string]bool{}

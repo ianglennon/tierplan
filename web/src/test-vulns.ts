@@ -145,7 +145,7 @@ export function vulnFinding(over: Partial<VulnFinding> = {}): VulnFinding {
 // three of them fixable, run by one container of the stack web.
 export function vulnFindingsImage(over: Partial<VulnFindingsImage> = {}): VulnFindingsImage {
   return {
-    containers: [{ id: "c1", name: "web_app.1", nodeId: "n1", service: "web_app" }],
+    containers: [{ id: "c1", name: "web_app.1", nodeId: "n1", service: "web_app", stack: "web" }],
     counts: { critical: 2, high: 1, low: 0, medium: 0 },
     envId: "e1",
     envName: "e1",

@@ -19520,6 +19520,8 @@ export interface components {
             nodeId: string;
             /** @description The swarm service it belongs to. Empty for a standalone container */
             service: string;
+            /** @description The stack it belongs to: its swarm stack namespace or compose project. Empty for a container in no stack */
+            stack: string;
         };
         VulnFindingsGroupBody: {
             /** @description The environment */

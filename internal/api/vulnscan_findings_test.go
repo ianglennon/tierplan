@@ -66,6 +66,7 @@ type findingRowAnswer struct {
 		ID      string `json:"id"`
 		Name    string `json:"name"`
 		Service string `json:"service"`
+		Stack   string `json:"stack"`
 		NodeID  string `json:"nodeId"`
 	} `json:"containers"`
 	Used             bool                `json:"used"`
@@ -379,8 +380,8 @@ func TestVulnFindingsHoldersAndMuted(t *testing.T) {
 	used := namedHolder(f.envA, nginx, "docker.io/library/nginx:1.27")
 	used.Used, used.Stacks = true, []string{"web"}
 	used.Containers = []vulnscan.HolderContainer{
-		{ID: "c2", Name: "web_app.2", Service: "web_app", NodeID: "n1"},
-		{ID: "c1", Name: "web_app.1", Service: "web_app", NodeID: "n1"},
+		{ID: "c2", Name: "web_app.2", Service: "web_app", Stack: "web", NodeID: "n1"},
+		{ID: "c1", Name: "web_app.1", Service: "web_app", Stack: "web", NodeID: "n1"},
 	}
 	unused := namedHolder(f.envA, redis, "docker.io/library/redis:7")
 	unused.Used, unused.Stacks, unused.Containers = false, nil, nil
@@ -400,7 +401,8 @@ func TestVulnFindingsHoldersAndMuted(t *testing.T) {
 		t.Errorf("nginx = %+v, want its repository, not muted, used and its scan time", n)
 	}
 	if len(n.Stacks) != 1 || n.Stacks[0] != "web" || len(n.Services) != 1 || n.Services[0] != "web_app" ||
-		len(n.Containers) != 2 || n.Containers[0].Name != "web_app.1" || n.Containers[1].ID != "c2" || n.Containers[0].NodeID != "n1" {
+		len(n.Containers) != 2 || n.Containers[0].Name != "web_app.1" || n.Containers[1].ID != "c2" || n.Containers[0].NodeID != "n1" ||
+		n.Containers[0].Stack != "web" || n.Containers[1].Stack != "web" {
 		t.Errorf("nginx holders = %+v, want its stack, service and two containers by name", n)
 	}
 	if r := before.Groups[0].Images[1]; r.Used || len(r.Containers) != 0 || len(r.Stacks) != 0 || len(r.Services) != 0 {

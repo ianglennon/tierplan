@@ -30759,12 +30759,17 @@
           "service": {
             "description": "The swarm service it belongs to. Empty for a standalone container",
             "type": "string"
+          },
+          "stack": {
+            "description": "The stack it belongs to: its swarm stack namespace or compose project. Empty for a container in no stack",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "service",
+          "stack",
           "nodeId"
         ],
         "type": "object"

@@ -70,6 +70,7 @@ type VulnFindingsContainerBody struct {
 	ID      string `json:"id" doc:"The container's ID"`
 	Name    string `json:"name" doc:"The container's name"`
 	Service string `json:"service" doc:"The swarm service it belongs to. Empty for a standalone container"`
+	Stack   string `json:"stack" doc:"The stack it belongs to: its swarm stack namespace or compose project. Empty for a container in no stack"`
 	NodeID  string `json:"nodeId" doc:"The node it runs on"`
 }
 
@@ -702,7 +703,7 @@ func firstName(names []string) string {
 func findingsContainers(cs []vulnscan.HolderContainer) []VulnFindingsContainerBody {
 	out := make([]VulnFindingsContainerBody, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, VulnFindingsContainerBody{ID: c.ID, Name: c.Name, Service: c.Service, NodeID: c.NodeID})
+		out = append(out, VulnFindingsContainerBody{ID: c.ID, Name: c.Name, Service: c.Service, Stack: c.Stack, NodeID: c.NodeID})
 	}
 	slices.SortStableFunc(out, func(a, b VulnFindingsContainerBody) int {
 		return cmp.Or(compareText(a.Name, b.Name), cmp.Compare(a.ID, b.ID))

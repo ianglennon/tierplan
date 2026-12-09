@@ -177,28 +177,24 @@ interface Holder {
 }
 
 // holdersOf reads the places the image runs from the row's containers: one for each swarm service and one
-// for each standalone container. A swarm service belongs to the stack whose name starts its own
-// ("web" for "web_app"); with a single stack the others belong to it. The browser only names what the
-// server listed.
+// for each standalone container, each with the stack the server says its container belongs to. The browser
+// only names what the server listed. An image with stacks but no live container lists the stacks.
 function holdersOf(image: VulnFindingsImage): Holder[] {
-  const stacks = image.stacks ?? [];
-  const stackOf = (service?: string): string | undefined =>
-    (service ? stacks.find((s) => service.startsWith(`${s}_`)) : undefined) ??
-    (stacks.length === 1 ? stacks[0] : undefined);
   const out: Holder[] = [];
   const seen = new Set<string>();
   for (const c of image.containers ?? []) {
     const key = c.service ? `s|${c.service}` : `c|${c.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const stack = c.stack || undefined;
     out.push(
       c.service
-        ? { key, stack: stackOf(c.service), service: c.service }
-        : { key, stack: stackOf(), container: { id: c.id, name: c.name } },
+        ? { key, stack, service: c.service }
+        : { key, stack, container: { id: c.id, name: c.name } },
     );
   }
   if (out.length === 0) {
-    for (const stack of stacks) out.push({ key: `t|${stack}`, stack });
+    for (const stack of image.stacks ?? []) out.push({ key: `t|${stack}`, stack });
   }
   return out;
 }
