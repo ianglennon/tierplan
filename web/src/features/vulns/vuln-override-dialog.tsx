@@ -114,10 +114,13 @@ function CoveredRow({ item }: { item: OverrideKey }) {
 
 function OverrideForm({
   props,
+  unverifiedOnly,
   onClose,
   onPendingChange,
 }: {
   props: VulnOverrideDialogProps;
+  // Every key is an image that could not be checked, so there is no threshold to name.
+  unverifiedOnly: boolean;
   onClose: () => void;
   onPendingChange: (pending: boolean) => void;
 }) {
@@ -162,7 +165,7 @@ function OverrideForm({
   return (
     <form noValidate onSubmit={submit} className="flex min-h-0 flex-col gap-4">
       <p className="text-sm break-words text-muted-foreground">
-        {t(`vulnsGate.override.description.${kind}`, {
+        {t(`vulnsGate.override.description${unverifiedOnly ? "Unverified" : ""}.${kind}`, {
           count: keys.length,
           environment: envName,
           threshold: thresholdText(t, threshold),
@@ -271,6 +274,7 @@ export function VulnOverrideDialog(props: VulnOverrideDialogProps) {
         </DialogHeader>
         <OverrideForm
           props={props}
+          unverifiedOnly={unverifiedOnly}
           onClose={() => onOpenChange(false)}
           onPendingChange={setPending}
         />

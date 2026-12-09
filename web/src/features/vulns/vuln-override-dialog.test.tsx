@@ -199,6 +199,31 @@ describe("VulnOverrideDialog", () => {
     ).toBeTruthy();
   });
 
+  it("names no threshold when every key is an image that could not be checked", () => {
+    mount({
+      threshold: undefined,
+      keys: [{ key: "ccc_linux_amd64", image: "redis:7", reason: "gate_timeout" }],
+    });
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain(
+      "Production refuses a switch when an image can't be checked. The image below couldn't be checked.",
+    );
+    expect(dialog.textContent).not.toContain("at or above");
+    expect(dialog.textContent).not.toContain("—");
+  });
+
+  it("keeps the threshold sentence when a key is blocked", () => {
+    mount({
+      keys: [
+        { key: "ccc_linux_amd64", image: "redis:7", reason: "gate_timeout" },
+        { key: "aaa_linux_amd64", image: "nginx:1.27", breakdown: "2 at or above Critical (9.0)" },
+      ],
+    });
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Production blocks images with findings at or above Critical (9.0).",
+    );
+  });
+
   it("words an update dialog with Update anyway", () => {
     mount({ kind: "update" });
     expect(screen.getByRole("dialog", { name: "Update with known vulnerabilities?" })).toBeTruthy();

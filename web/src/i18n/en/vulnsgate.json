@@ -100,6 +100,12 @@
         "update_one": "{{environment}} blocks images with findings at or above {{threshold}}. The image below would be refused. Your reason is saved in the audit log with your name, and it covers only this update.",
         "update_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this update."
       },
+      "descriptionUnverified": {
+        "deploy_one": "{{environment}} refuses a switch when an image can't be checked. The image below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this deploy.",
+        "deploy_other": "{{environment}} refuses a switch when an image can't be checked. The images below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this deploy.",
+        "update_one": "{{environment}} refuses a switch when an image can't be checked. The image below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this update.",
+        "update_other": "{{environment}} refuses a switch when an image can't be checked. The images below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this update."
+      },
       "coveredLabel": "Images this reason covers",
       "couldntCheck": "Couldn't be checked: {{reason}}",
       "reason": {
