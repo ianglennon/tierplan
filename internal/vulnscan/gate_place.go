@@ -124,7 +124,8 @@ func (run *gateRun) placed(ctx context.Context, img stackops.GateImage) {
 }
 
 // placeOne pulls the image on the platform's node when it must be, then finds its content there and gives the platform's
-// row its waits. The row names the node before the pull and shows it as pulling.
+// row its waits. The row names the node before the pull and shows it as pulling. A pull that fails ends the row warned
+// with pull_failed and adds nothing to the ledger.
 func (run *gateRun) placeOne(ctx context.Context, img stackops.GateImage, match func(Holder) bool, pl placement, multi bool) {
 	row := run.newRow(img, pl.platform, multi)
 	run.rows = append(run.rows, row)
