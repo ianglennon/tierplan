@@ -199,6 +199,38 @@ function mount() {
 
 const stream = () => FakeEventSource.instances[0];
 
+// The console in a router that can follow the resend to its job, as the app's route does.
+function mountRouted() {
+  function ConsoleRoute() {
+    const { envId, jobId } = useParams({ strict: false }) as { envId: string; jobId: string };
+    return <UpdateConsole key={jobId} envId={envId} jobId={jobId} />;
+  }
+  const root = createRootRoute();
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({
+        getParentRoute: () => root,
+        path: "/env/$envId/update-jobs/$jobId",
+        component: ConsoleRoute,
+      }),
+      createRoute({ getParentRoute: () => root, path: "/env/$envId/services" }),
+      createRoute({
+        getParentRoute: () => root,
+        path: "/env/$envId/stacks/$stackId/deploys/$jobId",
+      }),
+    ]),
+    history: createMemoryHistory({ initialEntries: [`/env/${ENV}/update-jobs/j1`] }),
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <RouterProvider router={router} />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
 describe("UpdateConsole: a running update", () => {
   it("re-attaches to a running job: the title, the breadcrumb and the steps as they stand", async () => {
     mount();
@@ -975,38 +1007,6 @@ describe("UpdateConsole: an update the scan gate refused", () => {
   ];
   const request = { kind: "service", name: "web", expect: { web: B } };
 
-  // The console in a router that can follow the resend to its job, as the app's route does.
-  function mountRouted() {
-    function ConsoleRoute() {
-      const { envId, jobId } = useParams({ strict: false }) as { envId: string; jobId: string };
-      return <UpdateConsole key={jobId} envId={envId} jobId={jobId} />;
-    }
-    const root = createRootRoute();
-    const router = createRouter({
-      routeTree: root.addChildren([
-        createRoute({
-          getParentRoute: () => root,
-          path: "/env/$envId/update-jobs/$jobId",
-          component: ConsoleRoute,
-        }),
-        createRoute({ getParentRoute: () => root, path: "/env/$envId/services" }),
-        createRoute({
-          getParentRoute: () => root,
-          path: "/env/$envId/stacks/$stackId/deploys/$jobId",
-        }),
-      ]),
-      history: createMemoryHistory({ initialEntries: [`/env/${ENV}/update-jobs/j1`] }),
-    });
-    render(
-      <QueryClientProvider client={client}>
-        <TooltipProvider>
-          <RouterProvider router={router} />
-        </TooltipProvider>
-      </QueryClientProvider>,
-    );
-    return router;
-  }
-
   beforeEach(() => {
     state = "failed";
     role = "operator";
@@ -1525,7 +1525,12 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
   );
   // The refused item of a bulk job: its own request in its result (plan 15), its scan step and its refused
   // sub-row under it, with the item's id in front.
-  const refused = (id: string, name: string, code = "vuln_blocked"): Item[] => [
+  const refused = (
+    id: string,
+    name: string,
+    code = "vuln_blocked",
+    over: { keys?: string[]; overrideAllowed?: string } = {},
+  ): Item[] => [
     top(id, `Update ${name}`, "failed", {
       code,
       result: { kind: "service", name, expect: JSON.stringify({ [name]: B }) },
@@ -1536,9 +1541,9 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
       result: {
         outcome: "refused",
         image: "nginx:1.27",
-        keys: JSON.stringify([KEY]),
+        keys: JSON.stringify(over.keys ?? [KEY]),
         blocking: "true",
-        overrideAllowed: "true",
+        overrideAllowed: over.overrideAllowed ?? "true",
         automatic: "false",
       },
     }),
@@ -1710,5 +1715,113 @@ describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
     expect(title.closest("[role=alert]")?.textContent).toContain(
       "Updated 0 of 1. 1 blocked by vulnerabilities.",
     );
+  });
+
+  // "Override and update…" on a blocked row (D-24): one single update with the override, never the whole bulk.
+  describe("Override and update… on a blocked row", () => {
+    const blockedBulk = (rows: Item[]) =>
+      bulk(
+        [
+          ...rows,
+          top("i9", "Update api", "done"),
+          top("summary", "Summary", "done", {
+            result: {
+              done: "1",
+              total: String(rows.length / 3 + 1),
+              blocked: String(rows.length / 3),
+            },
+          }),
+        ],
+        "failed",
+      );
+
+    it("starts one update from the row's own request, with the typed reason and the refused keys", async () => {
+      meExtras = ["vulns.override"];
+      blockedBulk(refused("i0", "web"));
+      const router = mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      fireEvent.click(await within(row).findByRole("button", { name: "Override and update…" }));
+      const dialog = await screen.findByRole("dialog", {
+        name: "Update with known vulnerabilities?",
+      });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+        target: { value: "patched next week" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+      await waitFor(() => expect(runBodies).toHaveLength(1));
+      expect(runBodies[0]).toEqual({
+        kind: "service",
+        name: "web",
+        expect: { web: B },
+        vulnOverride: { reason: "patched next week", keys: [KEY] },
+      });
+      await waitFor(() => expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j2"));
+      // The bulk console stays in history: Back returns to it.
+      expect(router.history.canGoBack()).toBe(true);
+    });
+
+    it("overrides only the row it was pressed on when two are blocked", async () => {
+      meExtras = ["vulns.override"];
+      const KEY2 = "sha256:ccc linux/amd64";
+      blockedBulk([
+        ...refused("i0", "web"),
+        ...refused("i1", "cache", "vuln_blocked", { keys: [KEY2] }),
+      ]);
+      mountRouted();
+      const row = await waitFor(() => rowOf("cache"));
+      expect(screen.getAllByRole("button", { name: "Override and update…" })).toHaveLength(2);
+      fireEvent.click(await within(row).findByRole("button", { name: "Override and update…" }));
+      const dialog = await screen.findByRole("dialog", {
+        name: "Update with known vulnerabilities?",
+      });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+        target: { value: "cache only" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+      await waitFor(() => expect(runBodies).toHaveLength(1));
+      expect(runBodies[0]).toEqual({
+        kind: "service",
+        name: "cache",
+        expect: { cache: B },
+        vulnOverride: { reason: "cache only", keys: [KEY2] },
+      });
+    });
+
+    it("offers no override without vulns.override", async () => {
+      meExtras = [];
+      blockedBulk(refused("i0", "web"));
+      mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(row).queryByRole("button")).toBeNull();
+    });
+
+    it("offers no override where overrides are off", async () => {
+      meExtras = ["vulns.override"];
+      blockedBulk(refused("i0", "web", "vuln_blocked", { overrideAllowed: "false" }));
+      mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(row).queryByRole("button")).toBeNull();
+    });
+
+    it("offers no override for a refusal that names no key", async () => {
+      meExtras = ["vulns.override"];
+      blockedBulk(refused("i0", "web", "vuln_blocked", { keys: [] }));
+      mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(row).queryByRole("button")).toBeNull();
+    });
+
+    it("offers no override for a row that was not blocked, and none for the whole bulk", async () => {
+      meExtras = ["vulns.override"];
+      blockedBulk(refused("i0", "web"));
+      mountRouted();
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(rowOf("api")).queryByRole("button")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Override all/ })).toBeNull();
+      expect(screen.getAllByRole("button", { name: /Override/ })).toHaveLength(1);
+    });
   });
 });
