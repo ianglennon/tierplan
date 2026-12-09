@@ -115,7 +115,7 @@ var defaultRegistry = Registry{
 	{Name: PermEnvironmentsAccess, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "See and change who has access to an environment"},
 	{Name: PermEnvironmentsAudit, Scope: ScopeEnvironment, MinRole: RoleAdmin, Description: "Read the audit log for an environment"},
 	{Name: PermContainersRead, Scope: ScopeEnvironment, MinRole: RoleViewer, Description: "View containers"},
-	{Name: PermImagesRead, Scope: ScopeEnvironment, MinRole: RoleViewer, Description: "View images"},
+	{Name: PermImagesRead, Scope: ScopeEnvironment, MinRole: RoleViewer, Description: "View images and their vulnerability findings"},
 	{Name: PermVolumesRead, Scope: ScopeEnvironment, MinRole: RoleViewer, Description: "View volumes"},
 	{Name: PermNetworksRead, Scope: ScopeEnvironment, MinRole: RoleViewer, Description: "View networks"},
 	{Name: PermContainersControl, Scope: ScopeEnvironment, MinRole: RoleOperator, Description: "Start, stop, restart, kill, pause and unpause containers"},
