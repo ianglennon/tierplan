@@ -4,6 +4,11 @@
 package stackops_test
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The scan-before-switch gate of a swarm deploy (phase 35, GATE-01): a step between the image lookup and the first
@@ -291,5 +297,249 @@ func TestGateSwarmSkipsWhenNotGated(t *testing.T) {
 			}
 			scanDone(t, job, tc.skip)
 		})
+	}
+}
+
+// What the gate pulls (D-13) and what is removed again when the deploy stops before it switches (GATE-06, D-18).
+
+const (
+	gateAppCompose = "services:\n  app:\n    image: " + appImage + "\n  web:\n    image: nginx:1.27\n"
+	// gateAppExternal is a stack whose external network does not exist, so the deploy stops at its networks step, before
+	// anything is written.
+	gateAppExternal = "services:\n  app:\n    image: " + appImage + "\n    networks: [shared]\nnetworks:\n  shared:\n    external: true\n    name: org_shared\n"
+)
+
+// gatePulls pulls every image of the request on the node the way the gate does, and records the ones the node lacked as the
+// ledger the verdict carries. A request that carries no Pull is a failure of the seam.
+func gatePulls(t *testing.T, ctx context.Context, rig *swarmRig, g *stackopstest.FakeScanGate, req stackops.GateRequest) {
+	t.Helper()
+	if req.Pull == nil {
+		t.Error("the request carries no Pull for the gate to pull with")
+		return
+	}
+	for _, img := range req.Images {
+		pulled, err := req.Pull(ctx, rig.envID, img.Ref)
+		if err != nil {
+			t.Errorf("Pull(%s) = %v", img.Ref, err)
+			continue
+		}
+		if pulled {
+			g.Verdict.Pulled = append(g.Verdict.Pulled, stackops.PulledImage{NodeID: rig.envID, Ref: img.Ref})
+		}
+	}
+}
+
+// imageRemovals are the removals of an image the fake engine received, as they were sent.
+func imageRemovals(rig *swarmRig) []string {
+	var out []string
+	for _, w := range rig.fake.Writes() {
+		if strings.HasPrefix(w, "DELETE /images/") {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// deployUnder runs DeploySwarm as a job on a context the test owns, so the test can cancel it from inside the gate.
+func (r *swarmRig) deployUnder(t *testing.T, ctx context.Context, in stackops.SwarmDeployInput) (stackops.DeployResult, jobs.Job) {
+	t.Helper()
+	in = r.asCaller(t, in)
+	var res stackops.DeployResult
+	done := make(chan struct{})
+	job, err := r.hub.Start(jobs.Spec{Kind: "stack_deploy", EnvID: r.envID, Owner: "user:test", Items: deployItems()},
+		func(_ context.Context, rep *jobs.Reporter) {
+			defer close(done)
+			res = r.deps.DeploySwarm(ctx, in, rep)
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := r.hub.Wait(testsupport.Context(t), job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testsupport.Await(t, "the deploy function to return", done)
+	return res, ended
+}
+
+// gateRig is a swarm rig whose registry knows both images of gateAppCompose, with a stored credential for acme/ and a
+// scripted gate that pulls what it is asked to.
+func gateRig(t *testing.T, tune func(*dockertest.FakeConfig)) (*swarmRig, *stackopstest.FakeScanGate) {
+	t.Helper()
+	rig := newSwarmRig(t, tune)
+	withCredential(t, rig)
+	rig.fake.SetDistributionDigest("ghcr.io/acme/app:1", digestOf("b"))
+	rig.fake.SetDistributionDigest("docker.io/library/nginx:1.27", digestOf("c"))
+	gate := stackopstest.NewFakeScanGate()
+	rig.deps.Scan = gate
+	return rig, gate
+}
+
+// gateAppRef is the reference the deploy pins the app image to.
+func gateAppRef() string { return appImage + "@" + digestOf("b") }
+
+// gateImageID is the ID the fake engine gives an image the gate pulled by that digest reference: the fake derives it from
+// the full name it stores.
+func gateImageID(name, digest string) string {
+	sum := sha256.Sum256([]byte("image:" + name + "@" + digest))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func TestGateSwarmPullUsesDeployCredential(t *testing.T) {
+	t.Parallel()
+	rig, gate := gateRig(t, nil)
+	ctx := testsupport.Context(t)
+	var again bool
+	var againErr error
+	gate.OnJudge = func(req stackops.GateRequest) {
+		gatePulls(t, ctx, rig, gate, req)
+		if req.Pull != nil {
+			again, againErr = req.Pull(ctx, rig.envID, gateAppRef())
+		}
+	}
+	_, in := stackInput(t, "site", gateAppCompose, nil)
+
+	res, job := rig.deploy(t, in)
+	if !res.OK() || job.State != jobs.JobDone {
+		t.Fatalf("deploy = %+v job %s %v", res, job.State, itemStates(job))
+	}
+	headers := rig.fake.PullAuth()
+	// Both images are pulled once, the private one with the stored credential and the public one anonymously; the second
+	// ask for an image the node now has pulls nothing.
+	if len(headers) != 2 {
+		t.Fatalf("pulls carried %d headers, want 2 (one per image, none for the repeat): %q", len(headers), headers)
+	}
+	var withAuth, anonymous int
+	for _, header := range headers {
+		if header == "" {
+			anonymous++
+			continue
+		}
+		raw, err := base64.URLEncoding.DecodeString(header)
+		var got struct{ Username, Password string }
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.Username != "bot" || got.Password != prePullSecret {
+			t.Errorf("a pull was sent %q, want the ghcr credential", header)
+		}
+		withAuth++
+	}
+	if withAuth != 1 || anonymous != 1 {
+		t.Errorf("pulls with a credential %d, anonymous %d, want one of each", withAuth, anonymous)
+	}
+	if againErr != nil || again {
+		t.Errorf("a second Pull of an image the node has = (%v, %v), want (false, nil)", again, againErr)
+	}
+	if got := len(gate.Verdict.Pulled); got != 2 {
+		t.Errorf("the gate's ledger holds %d images, want both it pulled", got)
+	}
+	// The credential is in no item and no line of the job.
+	raw, _ := json.Marshal(job)
+	out, _ := rig.hub.Output(job.ID)
+	for _, header := range headers {
+		if header != "" && (strings.Contains(string(raw), header) || strings.Contains(outputText(out), header)) {
+			t.Error("the job holds the registry header")
+		}
+	}
+	if strings.Contains(string(raw), prePullSecret) || strings.Contains(outputText(out), prePullSecret) {
+		t.Error("the job holds the secret of the credential")
+	}
+}
+
+func TestGateCleanupSwarmOnCancel(t *testing.T) {
+	t.Parallel()
+	rig, gate := gateRig(t, nil)
+	ctx, cancel := context.WithCancel(testsupport.Context(t))
+	gate.Verdict.Outcome = stackops.GateCancelled
+	gate.OnJudge = func(req stackops.GateRequest) {
+		gatePulls(t, context.Background(), rig, gate, req)
+		cancel()
+	}
+	_, in := stackInput(t, "site", pinCompose(appImage), nil)
+
+	res, job := rig.deployUnder(t, ctx, in)
+	if res.Code != stackops.CodeCancelled || res.Wrote {
+		t.Fatalf("result = %+v, want cancelled with nothing written", res)
+	}
+	if got := itemStates(job); got[stackops.ItemScan] != "cancelled:cancelled" || got[stackops.ItemNetworks] != "cancelled:not_run" && got[stackops.ItemNetworks] != "cancelled:cancelled" {
+		t.Errorf("items = %v, want the scan step cancelled and the rest not run", got)
+	}
+	removals := imageRemovals(rig)
+	if len(removals) != 1 || !strings.Contains(removals[0], digestOf("b")) || strings.Contains(removals[0], "force") {
+		t.Fatalf("image removals = %v, want exactly one, for the app image, without force", removals)
+	}
+	if got := itemByID(t, job, stackops.ItemCleanup).Result["scanPulledRemoved"]; got != "1" {
+		t.Errorf("cleanup result = %v, want scanPulledRemoved=1", itemByID(t, job, stackops.ItemCleanup).Result)
+	}
+}
+
+func TestGateCleanupSwarmFailureBeforeWrite(t *testing.T) {
+	t.Parallel()
+	rig, gate := gateRig(t, func(c *dockertest.FakeConfig) {
+		c.Images = []dockertest.FakeImage{{ID: localImageID, RepoTags: []string{"keepme:1"}}}
+	})
+	ctx := testsupport.Context(t)
+	gate.OnJudge = func(req stackops.GateRequest) { gatePulls(t, ctx, rig, gate, req) }
+	_, in := stackInput(t, "site", gateAppExternal, nil)
+
+	res, job := rig.deploy(t, in)
+	if res.Code != stackops.CodeExternalMissing || res.Wrote {
+		t.Fatalf("result = %+v, want the network failure's code with nothing written", res)
+	}
+	if got := itemStates(job); got[stackops.ItemNetworks] != "failed:"+stackops.CodeExternalMissing {
+		t.Errorf("items = %v, want the networks step to stop the deploy", got)
+	}
+	removals := imageRemovals(rig)
+	if len(removals) != 1 || !strings.Contains(removals[0], digestOf("b")) || strings.Contains(removals[0], "force") {
+		t.Fatalf("image removals = %v, want exactly one, for the app image the gate pulled, never forced, never another image", removals)
+	}
+	cleanup := itemByID(t, job, stackops.ItemCleanup)
+	if cleanup.Result["scanPulledRemoved"] != "1" || cleanup.Result["scanPulledLeft"] != "" {
+		t.Errorf("cleanup result = %v, want one image removed and none left", cleanup.Result)
+	}
+}
+
+func TestGateNoCleanupWhenDeployProceeds(t *testing.T) {
+	t.Parallel()
+	rig, gate := gateRig(t, nil)
+	ctx := testsupport.Context(t)
+	gate.OnJudge = func(req stackops.GateRequest) { gatePulls(t, ctx, rig, gate, req) }
+	_, in := stackInput(t, "site", gateAppCompose, nil)
+
+	res, job := rig.deploy(t, in)
+	if !res.OK() || job.State != jobs.JobDone {
+		t.Fatalf("deploy = %+v job %s %v", res, job.State, itemStates(job))
+	}
+	if len(gate.Verdict.Pulled) == 0 {
+		t.Fatal("the gate pulled nothing, so the test proves nothing")
+	}
+	if got := imageRemovals(rig); len(got) != 0 {
+		t.Errorf("image removals = %v, want none: the deploy switched to what the gate pulled", got)
+	}
+	if got := itemByID(t, job, stackops.ItemCleanup).Result; got["scanPulledRemoved"] != "" {
+		t.Errorf("cleanup result = %v, want nothing about gate pulls", got)
+	}
+}
+
+func TestGateCleanupKeepsUsedImage(t *testing.T) {
+	t.Parallel()
+	busy := gateImageID("ghcr.io/acme/app", digestOf("b"))
+	rig, gate := gateRig(t, func(c *dockertest.FakeConfig) { c.BusyImages = []string{busy} })
+	ctx := testsupport.Context(t)
+	gate.OnJudge = func(req stackops.GateRequest) { gatePulls(t, ctx, rig, gate, req) }
+	_, in := stackInput(t, "site", gateAppExternal, nil)
+
+	res, job := rig.deploy(t, in)
+	if res.Code != stackops.CodeExternalMissing || res.Wrote {
+		t.Fatalf("result = %+v, want the original failure, unchanged by the cleanup", res)
+	}
+	if got := itemStates(job); got[stackops.ItemNetworks] != "failed:"+stackops.CodeExternalMissing || got[stackops.ItemCleanup] != "skipped:not_run" {
+		t.Errorf("items = %v, want the same states as without a cleanup problem", got)
+	}
+	cleanup := itemByID(t, job, stackops.ItemCleanup)
+	if cleanup.Result["scanPulledRemoved"] != "0" {
+		t.Errorf("cleanup result = %v, want scanPulledRemoved=0", cleanup.Result)
+	}
+	var left []struct{ Image, Node string }
+	if err := json.Unmarshal([]byte(cleanup.Result["scanPulledLeft"]), &left); err != nil || len(left) != 1 || left[0].Image != appImage || left[0].Node == "" {
+		t.Errorf("scanPulledLeft = %q, want the app image and the node it stayed on", cleanup.Result["scanPulledLeft"])
 	}
 }

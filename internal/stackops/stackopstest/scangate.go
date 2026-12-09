@@ -21,12 +21,11 @@ type FakeScanGate struct {
 	// Verdict is what Judge returns. An empty Outcome is stackops.GatePassed.
 	Verdict stackops.GateVerdict
 	// OnJudge, when set, runs inside Judge with the request, before it answers, so a test can look at the engine at that
-	// exact point, call req.Pull, or cancel the deploy's context.
+	// exact point, call req.Pull, set Verdict from what it pulled, or cancel the deploy's context.
 	OnJudge func(stackops.GateRequest)
 
 	mu       sync.Mutex
 	requests []stackops.GateRequest
-	policies int
 }
 
 // NewFakeScanGate is a gate that gates the environment and passes whatever it is asked.
@@ -40,7 +39,6 @@ var _ stackops.ScanGate = (*FakeScanGate)(nil)
 func (f *FakeScanGate) Policy(_ context.Context, _ string) stackops.GatePolicy {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.policies++
 	return f.PolicyAnswer
 }
 
@@ -48,11 +46,15 @@ func (f *FakeScanGate) Policy(_ context.Context, _ string) stackops.GatePolicy {
 func (f *FakeScanGate) Judge(_ context.Context, req stackops.GateRequest, _ *jobs.Reporter) stackops.GateVerdict {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
-	hook, v := f.OnJudge, f.Verdict
+	hook := f.OnJudge
 	f.mu.Unlock()
+	// The hook runs before the verdict is read, so it may set Verdict (the images it pulled, say) for this very answer.
 	if hook != nil {
 		hook(req)
 	}
+	f.mu.Lock()
+	v := f.Verdict
+	f.mu.Unlock()
 	if v.Outcome == "" {
 		v.Outcome = stackops.GatePassed
 	}
