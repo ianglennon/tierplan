@@ -78,7 +78,11 @@ func shownImage(ref string) string {
 // image_not_found, rate_limited, registry_tls ...) and its sentence, never the registry's own words, the steps
 // after it end skipped, and the error returned is a *prePullError. Nothing is retried. The credential is a
 // header: it goes to the pull and nowhere else.
-func (d Deps) prePull(ctx context.Context, envID, nodeID string, pins map[string]string, r *jobs.Reporter) error {
+//
+// It returns the ledger of what it pulled: each image the host lacked before and has now, on the node, in the order they were
+// pulled, also when a later image fails. It is what a deploy that stops before its up removes again (GATE-06, D-18); an
+// image the host had before is never in it.
+func (d Deps) prePull(ctx context.Context, envID, nodeID string, pins map[string]string, r *jobs.Reporter) ([]PulledImage, error) {
 	type image struct{ ref, service string }
 	services := make([]string, 0, len(pins))
 	for svc := range pins {
@@ -96,7 +100,7 @@ func (d Deps) prePull(ctx context.Context, envID, nodeID string, pins map[string
 		wanted = append(wanted, image{ref: ref, service: svc})
 	}
 	if len(wanted) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	// Which of them the host lacks. The engine finds an image by the digest of the reference, whatever tag
@@ -116,11 +120,12 @@ func (d Deps) prePull(ctx context.Context, envID, nodeID string, pins map[string
 	})
 	if err != nil {
 		d.log().Warn("could not look for the images of a standalone deploy on the host", "environment", envID, "error", err)
-		return &prePullError{Service: wanted[0].service, Image: wanted[0].ref, Code: PullErrorCode(err), Err: err}
+		return nil, &prePullError{Service: wanted[0].service, Image: wanted[0].ref, Code: PullErrorCode(err), Err: err}
 	}
 	if len(missing) == 0 {
-		return nil
+		return nil, nil
 	}
+	var pulled []PulledImage
 
 	for _, m := range missing {
 		r.Add(jobs.ItemSpec{ID: idPull + m.ref, Label: "Pull " + shownImage(m.ref), Parent: ItemLookup, Kind: KindStep})
@@ -144,7 +149,7 @@ func (d Deps) prePull(ctx context.Context, envID, nodeID string, pins map[string
 			d.log().Error("could not resolve the registry credential of a stack image", "environment", envID, "image", m.ref, "error", aerr)
 			r.Finish(id, jobs.ItemFailed, CodeRegistryUnresolved, CodeMessage(CodeRegistryUnresolved), result)
 			finishRest(i+1, jobs.ItemSkipped, CodeNotRun)
-			return &prePullError{Service: m.service, Image: m.ref, Code: CodeRegistryUnresolved, Err: aerr}
+			return pulled, &prePullError{Service: m.service, Image: m.ref, Code: CodeRegistryUnresolved, Err: aerr}
 		}
 		used := target.used
 		if target.parsedOK {
@@ -178,9 +183,10 @@ func (d Deps) prePull(ctx context.Context, envID, nodeID string, pins map[string
 			}
 			r.Finish(id, state, code, CodeMessage(code), result)
 			finishRest(i+1, later, CodeNotRun)
-			return &prePullError{Service: m.service, Image: m.ref, Code: code, Err: err}
+			return pulled, &prePullError{Service: m.service, Image: m.ref, Code: code, Err: err}
 		}
 		d.noteCredential(ctx, used, "", cleared)
+		pulled = append(pulled, PulledImage{NodeID: nodeID, Ref: m.ref})
 		result["digest"], result["upToDate"] = res.Digest, strconv.FormatBool(res.UpToDate)
 		r.Update(id, func(it *jobs.Item) {
 			it.Done = it.Count
@@ -190,7 +196,7 @@ func (d Deps) prePull(ctx context.Context, envID, nodeID string, pins map[string
 		})
 		r.Finish(id, jobs.ItemDone, "", "", result)
 	}
-	return nil
+	return pulled, nil
 }
 
 // pullTarget is one image ready to be pulled: the reference the engine is sent and the registry header chosen for it,

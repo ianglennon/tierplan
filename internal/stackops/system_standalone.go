@@ -46,6 +46,7 @@ func SystemItemSpecs() []jobs.ItemSpec {
 	return []jobs.ItemSpec{
 		{ID: ItemCheck, Label: "Check the host", Kind: KindStep},
 		{ID: ItemLookup, Label: "Look up the proxy image", Kind: KindStep},
+		{ID: ItemScan, Label: "Check for vulnerabilities", Kind: KindStep},
 		{ID: ItemNetworks, Label: "Network", Kind: KindGroup},
 		{ID: ItemVolumes, Label: "Volume", Kind: KindGroup},
 		{ID: ItemServices, Label: "Start the proxy", Kind: KindStep},
@@ -337,6 +338,8 @@ func (d Deps) DeploySystem(ctx context.Context, in SystemDeployInput, r *jobs.Re
 	return d.standaloneTail(ctx, j, standaloneTail{
 		EnvID: in.EnvID, NodeID: in.NodeID, Name: ingress.ProjectName,
 		Project: project, Live: live, Diff: diff, Pinned: pinned, Pins: pins, NoWait: in.NoWait,
+		// TierPlan's own proxy is never checked, whatever its image (D-21).
+		Scan: standaloneScan{Skip: SkipSystem},
 		Cleanup: func(created []string) {
 			d.cleanupStandalone(ctx, in.EnvID, in.NodeID, own, live.Containers, created, &res, j.prog)
 		},

@@ -6,6 +6,7 @@ package stackops
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -35,7 +36,7 @@ const (
 
 // StandaloneDeployItems are the items of a standalone deploy job in the order they run.
 func StandaloneDeployItems() []string {
-	return []string{ItemCheck, ItemLookup, ItemNetworks, ItemVolumes, ItemServices, ItemCleanup}
+	return []string{ItemCheck, ItemLookup, ItemScan, ItemNetworks, ItemVolumes, ItemServices, ItemCleanup}
 }
 
 // StandaloneItemSpecs are the items a standalone deploy job starts with, in run order, with the words the
@@ -45,6 +46,7 @@ func StandaloneItemSpecs() []jobs.ItemSpec {
 	return []jobs.ItemSpec{
 		{ID: ItemCheck, Label: "Check the stack", Kind: KindStep},
 		{ID: ItemLookup, Label: "Look up images", Kind: KindStep},
+		{ID: ItemScan, Label: "Check for vulnerabilities", Kind: KindStep},
 		{ID: ItemNetworks, Label: "Networks", Kind: KindGroup},
 		{ID: ItemVolumes, Label: "Volumes", Kind: KindGroup},
 		{ID: ItemServices, Label: "Deploy services", Kind: KindStep},
@@ -52,9 +54,10 @@ func StandaloneItemSpecs() []jobs.ItemSpec {
 	}
 }
 
-// standaloneOrder is where a step is in the run: ItemPull sits between the lookup and the networks.
+// standaloneOrder is where a step is in the run: ItemPull sits between the lookup and the scan, and the scan before the
+// networks (the gate runs on images the pre-pull has put on the host and before the up creates anything).
 func standaloneOrder(item string) int {
-	order := []string{ItemCheck, ItemLookup, ItemPull, ItemNetworks, ItemVolumes, ItemServices, ItemCleanup}
+	order := []string{ItemCheck, ItemLookup, ItemPull, ItemScan, ItemNetworks, ItemVolumes, ItemServices, ItemCleanup}
 	for i, id := range order {
 		if id == item {
 			return i
@@ -136,6 +139,17 @@ func (d Deps) DeployStandalone(ctx context.Context, in StandaloneDeployInput, r 
 			if err := d.revertClaims(ctx, in.EnvID, in.Stack.ID, in.Ingress.Actor, in.Ingress.CanView, claims.Prior); err != nil {
 				noteClaimsRevertFailed(&res, prog, &j.final)
 			}
+		}
+		// A deploy that stopped before its up left no image the pre-pull put on the host for it: the images it pulled
+		// that the host lacked before are removed again, without force, never one the host had or one a container
+		// uses. A removal that fails is said on the cleanup item and changes neither the code nor the state of the
+		// deploy (GATE-06, D-18). A deploy whose up ran keeps them: the containers use them.
+		if len(j.pulled) > 0 && !res.OK() && !res.Wrote {
+			removed, left := d.removeGatePulls(ctx, in.EnvID, j.pulled)
+			if j.final.result == nil {
+				j.final.result = map[string]string{}
+			}
+			maps.Copy(j.final.result, ScanPulledResult(removed, left, d.nodeNamer(ctx, in.EnvID)))
 		}
 		if in.OnDone != nil {
 			in.OnDone(res)
@@ -322,9 +336,16 @@ func (d Deps) DeployStandalone(ctx context.Context, in StandaloneDeployInput, r 
 			return failErr(ItemLookup, codeOf(ctx, err), "", err)
 		}
 	}
+	// The gate's exemption is decided here, from the call path: a roll back restores a revision that ran. Nothing a request
+	// sends reaches it (D-21).
+	scanSkip := ""
+	if in.Rollback {
+		scanSkip = SkipRollback
+	}
 	return d.standaloneTail(ctx, j, standaloneTail{
 		EnvID: in.EnvID, NodeID: in.NodeID, Name: in.Stack.Name,
 		Project: project, Live: live, Diff: diff, Pinned: pinned, Pins: standalonePins(items, pinned),
+		Scan: standaloneScan{Skip: scanSkip, Subject: in.Stack.Name, Caller: in.Caller},
 		Cleanup: func(created []string) {
 			d.cleanupStandalone(ctx, in.EnvID, in.NodeID, in.Stack, live.Containers, created, &res, prog)
 		},
@@ -351,6 +372,9 @@ type standaloneJob struct {
 	events *composeEvents
 	// cleanup, once the SDK's up has begun, removes what it left behind when the deploy stops.
 	cleanup func()
+	// pulled is every image the deploy put on the host before its up that the host lacked: the pre-pull's ledger and
+	// what the gate pulled. DeployStandalone removes them when the deploy stops before the up (GATE-06).
+	pulled []PulledImage
 }
 
 func newStandaloneJob(r *jobs.Reporter, m stacks.Masker, res *DeployResult) *standaloneJob {
@@ -380,7 +404,7 @@ func (j *standaloneJob) failWith(item, code, name, message string) DeployResult 
 	if j.events != nil && !cancelled {
 		j.events.endFailedRows()
 	}
-	matched := item != ItemCheck && item != ItemLookup && prog.failed(item, name, state, code, message, j.detail)
+	matched := item != ItemCheck && item != ItemLookup && item != ItemScan && prog.failed(item, name, state, code, message, j.detail)
 	if !matched && j.detail != "" {
 		prog.detail(item, j.detail)
 		prog.line("Failed: " + j.detail)
@@ -452,6 +476,19 @@ type standaloneTail struct {
 	// Mask, when set, hides the project's secret values in what is logged of the up's error. The job's text is masked by
 	// its progress already.
 	Mask func(string) string
+	// Scan is how the scan-before-switch gate treats this deploy. The call path decides it, never a request: see
+	// standaloneScan.
+	Scan standaloneScan
+}
+
+// standaloneScan is what the call path says about the gate for a standalone deploy (D-21). Skip is the exemption: the
+// code the scan step ends with when the deploy is never checked, empty for a deploy that is. DeployStandalone sets
+// SkipRollback for a roll back and DeploySystem sets SkipSystem; nothing a client sends is read into it. Subject is the
+// stack's name and Caller who asks, for the gate.
+type standaloneScan struct {
+	Skip    string
+	Subject string
+	Caller  Caller
 }
 
 // standaloneTail runs the end of a standalone deploy: the rows of what will be created, the pre-pull of the
@@ -490,12 +527,23 @@ func (d Deps) standaloneTail(ctx context.Context, j *standaloneJob, t standalone
 	// 2b. Pull the images the services that will be created or recreated need and the host lacks, with the
 	// stored credential. A service whose container stays is not pulled for: its image text did not change,
 	// and a deploy never moves it (STK-09). The SDK finds the images on the host and needs no credential.
-	if err := d.prePull(ctx, t.EnvID, t.NodeID, pullPins(project, diff, t.Pins), r); err != nil {
+	pulled, err := d.prePull(ctx, t.EnvID, t.NodeID, pullPins(project, diff, t.Pins), r)
+	j.pulled = append(j.pulled, pulled...)
+	if err != nil {
 		var pe *prePullError
 		if !errors.As(err, &pe) {
 			return j.failErr(ItemPull, codeOf(ctx, err), "", err)
 		}
 		return j.fail(ItemPull, pe.Code, pe.Service)
+	}
+
+	// 2c. Scan: ask the vulnerability gate about the images the up will switch to, which the pre-pull has put on the host and
+	// no container uses yet. It never refuses yet (D-26); a cancel at the gate takes the ordinary cancel path, before
+	// anything is created.
+	gatePulled, cancelled := d.standaloneScanStep(ctx, t, r)
+	j.pulled = append(j.pulled, gatePulled...)
+	if cancelled {
+		return j.fail(ItemScan, CodeCancelled, "")
 	}
 
 	// 3. The SDK's up creates the networks and volumes, then the services, in one call. The networks and
@@ -523,7 +571,7 @@ func (d Deps) standaloneTail(ctx context.Context, j *standaloneJob, t standalone
 	}
 	// The SDK's up may change containers as soon as it begins, so a deploy that fails once up is called may have written. A
 	// host that cannot be reached or is read-only now is refused before the callback runs: nothing was sent, nothing changed.
-	err := d.Aggregator.WriteOnNode(ctx, t.EnvID, t.NodeID, func(c *dockerx.Client) error {
+	err = d.Aggregator.WriteOnNode(ctx, t.EnvID, t.NodeID, func(c *dockerx.Client) error {
 		res.Wrote = true
 		return d.up(ctx, c, project, dockerx.ComposeUpOptions{WaitTimeout: timeout, ForceRecreate: diff.Forced, NoWait: t.NoWait}, events.on)
 	})
@@ -988,4 +1036,74 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// standaloneScanStep is the scan step of a standalone deploy: it runs after the pre-pull has put the incoming images on the host
+// and before the SDK's up creates anything. The exemptions are decided in this order and from the call path alone (D-21):
+// the deploy's own (SkipRollback, SkipSystem), no gate wired, an environment that is not gated, and nothing incoming. Every
+// step that does no work ends done with the reason as its result, never skipped, because a job settles as done only when
+// every item is.
+//
+// It returns what the gate pulled, for the cleanup when the deploy then does not reach its up, and whether the deploy was
+// cancelled at the gate. The gate never refuses yet (D-26): whatever its verdict, the deploy goes on.
+func (d Deps) standaloneScanStep(ctx context.Context, t standaloneTail, r *jobs.Reporter) (pulled []PulledImage, cancelled bool) {
+	r.Update(ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+	if t.Scan.Skip != "" {
+		FinishScanSkip(r, t.Scan.Skip)
+		return nil, false
+	}
+	if d.Scan == nil {
+		FinishScanSkip(r, SkipGateOff)
+		return nil, false
+	}
+	if pol := d.Scan.Policy(ctx, t.EnvID); !pol.Gated {
+		skip := pol.Skip
+		if skip == "" {
+			skip = SkipScanningOff
+		}
+		FinishScanSkip(r, skip)
+		return nil, false
+	}
+	images := standaloneGateImages(t)
+	if len(images) == 0 {
+		FinishScanSkip(r, SkipNoImageChanges)
+		return nil, false
+	}
+	v := d.Scan.Judge(ctx, GateRequest{
+		EnvID: t.EnvID, Subject: t.Scan.Subject, SubjectKind: "stack", Images: images,
+		Pull: d.gatePull(t.EnvID), Caller: t.Scan.Caller,
+	}, r)
+	if v.Outcome == GateCancelled || ctx.Err() != nil {
+		return v.Pulled, true
+	}
+	FinishScanOutcome(r, v)
+	return v.Pulled, false
+}
+
+// standaloneGateImages are the images of a standalone deploy the gate is asked about (D-20): the services whose pinned image
+// differs from the image their running container runs, and the services the host does not run yet. A service whose
+// container the up leaves alone, or whose image is the one it runs, is not sent. One image is sent once, whatever number of
+// services share it, in service-name order. Each carries the node the pre-pull put it on and the reference the up then uses,
+// so the digest scanned is the digest deployed.
+func standaloneGateImages(t standaloneTail) []GateImage {
+	running := standaloneCurrent(t.Live.Containers)
+	seen := map[string]bool{}
+	var out []GateImage
+	for _, name := range t.Project.ServiceNames() {
+		ref := t.Pins[name]
+		if ref == "" || t.Project.Services[name].Image == "" || seen[ref] {
+			continue
+		}
+		if run, ok := running[name]; ok && (standaloneAction(t.Diff, name) == "unchanged" || sameImageNow(ref, run)) {
+			continue
+		}
+		seen[ref] = true
+		pin := t.Pinned.Pins[name]
+		img := GateImage{Service: name, Ref: ref, Local: pin.Action == stacks.PinLocal || imageIDRe.MatchString(ref), Nodes: []string{t.NodeID}}
+		for _, pl := range pin.Platforms {
+			img.Platforms = append(img.Platforms, platformText(pl))
+		}
+		out = append(out, img)
+	}
+	return out
 }
