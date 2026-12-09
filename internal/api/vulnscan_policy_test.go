@@ -1219,8 +1219,12 @@ func TestVulnScanEnvPolicyBlockingNeedsScanning(t *testing.T) {
 	if code, got := f.put(t, "envadmin", `{"version":0,"blockEnabled":true}`); code != http.StatusOK || !got.Effective.Blocking {
 		t.Errorf("blocking with scanning on by default = %d %+v, want 200 and blocking", code, got)
 	}
-	// An environment that turns scanning off itself, with blocking in the same save, is refused.
-	if code, typ := f.putRefused(t, "envadmin", `{"version":1,"enabled":false,"blockEnabled":true}`); code != http.StatusUnprocessableEntity || typ != "blocking_needs_scanning" {
+	// An environment that turns scanning off itself, with blocking turned on in the same save, is refused.
+	g := newScanEnvFix(t)
+	if code, _ := g.putDefaultsEnabled(t, true); code != http.StatusOK {
+		t.Fatalf("turning the default on = %d", code)
+	}
+	if code, typ := g.putRefused(t, "envadmin", `{"version":0,"enabled":false,"blockEnabled":true}`); code != http.StatusUnprocessableEntity || typ != "blocking_needs_scanning" {
 		t.Errorf("blocking with scanning set off in the same save = %d %q, want 422 blocking_needs_scanning", code, typ)
 	}
 }

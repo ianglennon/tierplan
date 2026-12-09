@@ -29,6 +29,12 @@ import (
 // overrides with share_results. Every save is validated, versioned, permission-checked per field and audited on the
 // transaction that writes it, and a committed change is pushed to the running service through VulnScanDeps.Changed.
 
+// The two refusals of a save that turns blocking on where it could not run (D-02, D-03).
+const (
+	problemBlockingNeedsScanning = "blocking_needs_scanning"
+	problemBlockingNeedsAgent    = "blocking_needs_agent"
+)
+
 // targetVulnScan is the audit target of a change of the instance defaults.
 const targetVulnScan = "vulnscan"
 
@@ -48,6 +54,8 @@ type VulnScanDefaultsBody struct {
 	RematchConcurrency int     `json:"rematchConcurrency" minimum:"1" maximum:"8" doc:"How many re-matches against a newer vulnerability DB run at once, 1 to 8"`
 	NotifyMin          float64 `json:"notifyMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding raises the bell, 0.1 to 10.0 with one decimal. A finding counts at this score and above. An environment follows it until it sets its own"`
 	BlockMin           float64 `json:"blockMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding blocks a deploy, 0.1 to 10.0 with one decimal. A finding counts at this score and above. It does not depend on notifyMin"`
+	BlockEnabled       bool    `json:"blockEnabled" doc:"Whether a finding at or above blockMin refuses a deploy or an update in an environment that does not set this itself. Off by default. It only applies where scanning is on and the environment has an agent"`
+	OverrideAllowed    bool    `json:"overrideAllowed" doc:"Whether a person with vulns.override may deploy or update anyway with a reason in an environment that does not set this itself. On by default"`
 	Version            int64   `json:"version" minimum:"1" doc:"How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed"`
 	Timezone           string  `json:"timezone,omitempty" readOnly:"true" doc:"The server's time zone, which the periodic scans and the schedule are read in. Read only: a save ignores it"`
 }
@@ -88,7 +96,8 @@ func (b VulnScanDefaultsBody) defaults() (vulnscan.Defaults, error) {
 		Enabled: b.Enabled, Schedule: b.Schedule, Preset: b.SchedulePreset,
 		Limits: vulnscan.Limits{MemoryBytes: b.MemoryBytes, NanoCPUs: b.NanoCPUs, MaxImageBytes: b.MaxImageBytes, BudgetSeconds: b.BudgetSeconds},
 		EnvCap: b.EnvCap, GlobalCap: b.GlobalCap, RematchConcurrency: b.RematchConcurrency,
-		Thresholds: vulns.Thresholds{NotifyMin: notify, BlockMin: block},
+		Thresholds:   vulns.Thresholds{NotifyMin: notify, BlockMin: block},
+		BlockEnabled: b.BlockEnabled, OverrideAllowed: b.OverrideAllowed,
 	}, nil
 }
 
@@ -98,6 +107,7 @@ func vulnScanDefaultsBody(d vulnscan.Defaults, version int64) VulnScanDefaultsBo
 		MemoryBytes: d.Limits.MemoryBytes, NanoCPUs: d.Limits.NanoCPUs, MaxImageBytes: d.Limits.MaxImageBytes, BudgetSeconds: d.Limits.BudgetSeconds,
 		EnvCap: d.EnvCap, GlobalCap: d.GlobalCap, RematchConcurrency: d.RematchConcurrency, Version: version,
 		NotifyMin: float64(d.Thresholds.NotifyMin) / 10, BlockMin: float64(d.Thresholds.BlockMin) / 10,
+		BlockEnabled: d.BlockEnabled, OverrideAllowed: d.OverrideAllowed,
 	}
 }
 
@@ -154,7 +164,7 @@ func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 		OperationID: "getVulnScanDefaults", Method: http.MethodGet, Path: "/api/settings/vulns/scan",
 		Summary: "Read the instance-wide scan defaults",
 		Description: "The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), " +
-			"the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once), the notify and block thresholds (notifyMin and blockMin, CVSS scores) and the version a save must send back. Needs settings.read, which is the instance admin's.",
+			"the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once), the notify and block thresholds (notifyMin and blockMin, CVSS scores), the gate switches (blockEnabled and overrideAllowed) and the version a save must send back. Needs settings.read, which is the instance admin's.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal},
 		func(ctx context.Context, _ *struct{}) (*VulnScanDefaultsOutput, error) {
@@ -178,6 +188,7 @@ func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 			"A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. " +
 			"notifyMin and blockMin are CVSS scores from 0.1 to 10.0 with one decimal (422 policy_out_of_range); a finding counts at its score and above, and the two do not depend on each other. " +
 			"Both are required since this release, like every other field of this full replace: a client built before them that leaves them out gets 422, which is a breaking change of the 0.x API, because a default threshold silently reset by an old client would be worse. " +
+			"blockEnabled (off by default) and overrideAllowed (on by default) are the gate switches every environment follows until it sets its own; they are required for the same reason, and a change of either is in the vuln.scan_defaults_changed row as block_enabled and override_allowed with the old and new value. " +
 			"Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed with the old and new score; a save that changes both writes both.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal},
@@ -214,9 +225,6 @@ func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal,
 	if err != nil {
 		return VulnScanDefaultsBody{}, vulnScanFailure(d, "read the defaults", err)
 	}
-	// The body does not carry the gate switches yet, so a save keeps the stored ones; the zero value of the body would
-	// otherwise turn overrides off.
-	want.BlockEnabled, want.OverrideAllowed = old.BlockEnabled, old.OverrideAllowed
 	changed, err := d.Policy.SetDefaults(ctx, q, want, in.Body.Version, p.ID, d.now())
 	switch {
 	case errors.Is(err, vulnscan.ErrVersionChanged):
@@ -263,7 +271,7 @@ func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal,
 }
 
 // changedVulnScanDefaults is the audit details of a change of the defaults: <field>_from and <field>_to for each field
-// that differs, with the same keys the environment's row uses and env_cap, global_cap and rematch_concurrency.
+// that differs, with the same keys the environment's row uses and env_cap, global_cap, rematch_concurrency, block_enabled and override_allowed.
 func changedVulnScanDefaults(old, now vulnscan.Defaults) map[string]string {
 	out := map[string]string{}
 	str := func(name, from, to string) {
@@ -284,6 +292,8 @@ func changedVulnScanDefaults(old, now vulnscan.Defaults) map[string]string {
 	num("env_cap", int64(old.EnvCap), int64(now.EnvCap))
 	num("global_cap", int64(old.GlobalCap), int64(now.GlobalCap))
 	num("rematch_concurrency", int64(old.RematchConcurrency), int64(now.RematchConcurrency))
+	str("block_enabled", strconv.FormatBool(old.BlockEnabled), strconv.FormatBool(now.BlockEnabled))
+	str("override_allowed", strconv.FormatBool(old.OverrideAllowed), strconv.FormatBool(now.OverrideAllowed))
 	return out
 }
 
@@ -634,6 +644,7 @@ func registerVulnScanEnvPolicy(r *httpx.Router, d VulnScanDeps) {
 			"schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), notifyMin, blockMin, blockEnabled and overrideAllowed need vulns.policy on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. " +
 			"A refusal names the fields in the order of this list, the scan fields first, then notifyMin and blockMin, then blockEnabled and overrideAllowed. " +
 			"A threshold is a CVSS score from 0.1 to 10.0 with one decimal (422 policy_out_of_range); null or left out follows the instance default again. " +
+			"A save that turns blockEnabled on is refused 422 blocking_needs_scanning when scanning would be off in this environment after the save, and 422 blocking_needs_agent for the local-socket environment, and stores nothing; turning scanning off while blockEnabled is on is allowed, blockEnabled is kept and effective.blocking reads false. " +
 			"The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). " +
 			"version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. " +
 			"A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. " +
@@ -705,6 +716,9 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 	if len(refused) > 0 {
 		return VulnScanEnvPolicyBody{}, vulnScanEnvForbidden(refused)
 	}
+	if err := refuseBlockingThatCannotRun(ctx, d, q, envID, old, want); err != nil {
+		return VulnScanEnvPolicyBody{}, err
+	}
 	changed, err := d.Policy.SetEnv(ctx, q, envID, want, in.Body.Version, p.ID, d.now())
 	switch {
 	case errors.Is(err, vulnscan.ErrVersionChanged):
@@ -750,6 +764,34 @@ func setVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, p *rbac.Principal
 		return VulnScanEnvPolicyBody{}, vulnScanFailure(d, "read the environment policy", err)
 	}
 	return body, nil
+}
+
+// refuseBlockingThatCannotRun is the 422 of a save that turns blocking on for an environment where it could not run
+// (D-02, D-03): scanning would be off after the save (blocking_needs_scanning), or the environment is the local-socket one
+// (blocking_needs_agent). Only a save that turns blockEnabled to true is judged; one that keeps it on while scanning is
+// turned off is allowed, the stored switch stays and the effective blocking reads false.
+func refuseBlockingThatCannotRun(ctx context.Context, d VulnScanDeps, q *sqlc.Queries, envID string, old, want vulnscan.Overrides) error {
+	if want.BlockEnabled == nil || !*want.BlockEnabled || (old.BlockEnabled != nil && *old.BlockEnabled) {
+		return nil
+	}
+	def, _, err := d.Policy.DefaultsOn(ctx, q)
+	if err != nil {
+		return vulnScanFailure(d, "read the defaults", err)
+	}
+	if !vulnscan.Effective(def, want).Enabled {
+		return httpx.Problem(http.StatusUnprocessableEntity, problemBlockingNeedsScanning, "Blocking needs scanning: turn scanning on for this environment first.")
+	}
+	if d.Envs == nil {
+		return vulnScanUnavailable()
+	}
+	env, err := d.Envs.Get(ctx, envID)
+	if err != nil {
+		return vulnScanFailure(d, "read the environment", err)
+	}
+	if env.Kind == envs.KindLocal {
+		return httpx.Problem(http.StatusUnprocessableEntity, problemBlockingNeedsAgent, "Blocking needs an agent: this environment reaches Docker through the server's own socket.")
+	}
+	return nil
 }
 
 // mayEditVulnScanEnvPolicy reports whether the caller holds a permission to change some field of the environment's
