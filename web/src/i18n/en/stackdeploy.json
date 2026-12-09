@@ -101,6 +101,7 @@
       "pending": "Cancelling…",
       "title": "Cancel this deploy?",
       "body": "TierPlan stops at the step it has reached. Services already updated stay updated, and objects created for this deploy that nothing uses are removed.",
+      "scanNote": "Images pulled only for the scan are removed again.",
       "keep": "Keep deploying",
       "confirm": "Cancel deploy",
       "finished": "This deploy has already ended.",

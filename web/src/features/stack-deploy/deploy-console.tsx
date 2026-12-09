@@ -347,6 +347,9 @@ export function DeployConsole({ envId, stackId, jobId }: DeployConsoleProps) {
   }
 
   const ended = job.state !== "running";
+  // The scan step is running: a cancel now also removes what the scan pulled. The server says which
+  // step runs; the console only reads it.
+  const scanning = (job.items ?? []).some((it) => it.id === "scan" && it.state === "running");
   const chip =
     !ended && !follow.finished && (follow.status === "live" || follow.status === "reconnecting")
       ? follow.status
@@ -397,7 +400,12 @@ export function DeployConsole({ envId, stackId, jobId }: DeployConsoleProps) {
           <Elapsed job={job} />
         </p>
       </div>
-      <CancelDeployDialog open={asking} onOpenChange={setAsking} onConfirm={confirmCancel} />
+      <CancelDeployDialog
+        open={asking}
+        onOpenChange={setAsking}
+        onConfirm={confirmCancel}
+        scanning={scanning}
+      />
       <DeployProgress job={job} />
       <DeployStepList items={job.items ?? []} envId={envId} />
       <DeployOutput
