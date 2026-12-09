@@ -171,9 +171,11 @@ describe("ReviewVerdictCell", () => {
     expect(screen.queryByTestId("vuln-badge")).toBeNull();
   });
 
-  it("draws nothing for a row with no stored verdict", () => {
-    const { container } = mount(<ReviewVerdictCell envId={ENV} />);
-    expect(container.textContent).toBe("");
+  it("says Not checked, muted and with no badge, for a row with no stored verdict", () => {
+    mount(<ReviewVerdictCell envId={ENV} />);
+    const text = screen.getByText("Not checked");
+    expect(text.className).toContain("text-muted-foreground");
+    expect(screen.queryByTestId("vuln-badge")).toBeNull();
   });
 
   it("lets a long caption wrap inside the cell", async () => {

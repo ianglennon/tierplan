@@ -428,6 +428,27 @@ describe("the Images card", () => {
     ]);
   });
 
+  it("keeps the Vulnerabilities column in deploy mode when no row has a stored verdict", async () => {
+    review = () =>
+      Response.json(
+        reviewBody({
+          images: [
+            {
+              service: "web",
+              image: "nginx:1.27",
+              digest: D2,
+              current: D1,
+              state: "new",
+              note: "",
+            },
+          ],
+        }),
+      );
+    mount();
+    expect(await screen.findByRole("columnheader", { name: "Vulnerabilities" })).toBeTruthy();
+    expect(screen.getByText("Not checked")).toBeTruthy();
+  });
+
   it("has no Vulnerabilities column in rollback mode, whatever the rows carry", async () => {
     review = () =>
       Response.json(
