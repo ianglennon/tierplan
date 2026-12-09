@@ -5,7 +5,9 @@ package updates_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -290,5 +293,131 @@ func TestBulkStackServiceNeedsTheStackDeployPermission(t *testing.T) {
 		if u.Spec.Name == "managed" {
 			t.Errorf("a service of a managed stack was written as a plain one")
 		}
+	}
+}
+
+// A bulk update whose items the vulnerability gate refuses (phase 35, GATE-03, D-23, D-24): a refused item ends failed with the
+// gate's code, is counted as blocked and not as failed, names the update that would override it, and never stops the other items.
+
+// refuseOnly makes the gate refuse the subjects named, with the code, and pass the rest.
+func refuseOnly(r *applyRig, code string, names ...string) *stackopstest.FakeScanGate {
+	gate := stackopstest.NewFakeScanGate()
+	gate.OnJudge = func(req stackops.GateRequest) {
+		if slices.Contains(names, req.Subject) {
+			gate.Verdict = stackops.GateVerdict{
+				Outcome: stackops.GateRefused, Code: code, Image: req.Images[0].Ref, Message: req.Subject + " is refused.",
+				Keys: []string{"k-" + req.Subject}, Blocking: true, OverrideAllowed: true,
+			}
+			return
+		}
+		gate.Verdict = stackops.GateVerdict{}
+	}
+	r.applier.Scan = gate
+	return gate
+}
+
+func TestBulkBlockedCountedApart(t *testing.T) {
+	t.Parallel()
+	r := newApplyRig(t, nil, swarmService("web", 'a'), swarmService("api", 'a'), swarmService("db", 'a'))
+	r.bulkThree()
+	refuseOnly(r, stackops.CodeVulnBlocked, "api")
+
+	job, _ := r.runBulk(t, r.bulkRequest(dg('b'), "web", "api", "db"))
+
+	// The other items went on.
+	var written []string
+	for _, u := range r.fake.ServiceUpdates() {
+		written = append(written, u.Spec.Name)
+	}
+	if !slices.Equal(written, []string{"web", "db"}) {
+		t.Errorf("services written = %v, want web and db: the refused api is never written and does not stop db", written)
+	}
+	var blocked jobs.Item
+	for _, it := range job.Items {
+		if it.Parent == "" && it.Code == updates.ReasonVulnBlocked {
+			blocked = it
+		}
+	}
+	if blocked.ID == "" || blocked.State != jobs.ItemFailed || blocked.Code != "vuln_blocked" {
+		t.Fatalf("items = %+v, want one failed with code vuln_blocked", job.Items)
+	}
+	done := 0
+	for _, it := range job.Items {
+		if it.Parent == "" && it.State == jobs.ItemDone && it.ID != updates.ItemSummary {
+			done++
+		}
+	}
+	if done != 2 {
+		t.Errorf("%d items done, want 2 (web and db)", done)
+	}
+	if out, _ := r.hub.Output(job.ID); !strings.Contains(fmt.Sprint(out), "Updated 2 of 3. 1 blocked.") || strings.Contains(fmt.Sprint(out), "failed.") {
+		t.Errorf("output = %v, want \"Updated 2 of 3. 1 blocked.\" and nothing failed", out)
+	}
+	sum := itemOf(t, job, updates.ItemSummary)
+	if sum.Result["blocked"] != "1" || sum.Result["done"] != "2" || sum.Result["total"] != "3" {
+		t.Errorf("summary result = %v, want blocked 1, done 2 of 3", sum.Result)
+	}
+	if f := sum.Result["failed"]; f != "" && f != "0" {
+		t.Errorf("summary failed = %q, want none: a blocked item is not a failure", f)
+	}
+	rows := r.audits(t, "image.bulk_updated")
+	if len(rows) != 1 || rows[0]["blocked"] != "1" || rows[0]["done"] != "2" {
+		t.Errorf("image.bulk_updated rows = %+v, want one with blocked 1", rows)
+	}
+	// The refused run is failed with the gate's reason, and nothing is remembered as a failed version.
+	if all, err := r.failures.ForEnv(context.Background(), r.envID); err != nil || len(all) != 0 {
+		t.Errorf("remembered failures = %+v (err %v), want none", all, err)
+	}
+}
+
+func TestBulkUnverifiedCountedBlocked(t *testing.T) {
+	t.Parallel()
+	r := newApplyRig(t, nil, swarmService("web", 'a'), swarmService("api", 'a'), swarmService("db", 'a'))
+	r.bulkThree()
+	refuseOnly(r, stackops.CodeVulnUnverified, "web")
+
+	job, _ := r.runBulk(t, r.bulkRequest(dg('b'), "web", "api", "db"))
+
+	var item jobs.Item
+	for _, it := range job.Items {
+		if it.Parent == "" && it.Code == updates.ReasonVulnUnverified {
+			item = it
+		}
+	}
+	if item.ID == "" || item.State != jobs.ItemFailed {
+		t.Fatalf("items = %+v, want one failed with code vuln_unverified", job.Items)
+	}
+	if out, _ := r.hub.Output(job.ID); !strings.Contains(fmt.Sprint(out), "Updated 2 of 3. 1 blocked.") {
+		t.Errorf("output = %v, want the unverified item counted as blocked", out)
+	}
+	if sum := itemOf(t, job, updates.ItemSummary); sum.Result["blocked"] != "1" {
+		t.Errorf("summary result = %v, want blocked 1", sum.Result)
+	}
+}
+
+func TestBulkBlockedItemNamesItsUpdate(t *testing.T) {
+	t.Parallel()
+	r := newApplyRig(t, nil, swarmService("web", 'a'), swarmService("api", 'a'))
+	r.offer("web", dg('b'))
+	r.offer("api", dg('b'))
+	refuseOnly(r, stackops.CodeVulnBlocked, "api")
+
+	job, _ := r.runBulk(t, r.bulkRequest(dg('b'), "web", "api"))
+
+	var item jobs.Item
+	for _, it := range job.Items {
+		if it.Parent == "" && it.Code == updates.ReasonVulnBlocked {
+			item = it
+		}
+	}
+	if item.ID == "" {
+		t.Fatalf("items = %+v, want one blocked", job.Items)
+	}
+	var expect map[string]string
+	if err := json.Unmarshal([]byte(item.Result["expect"]), &expect); err != nil || expect["api"] != dg('b') {
+		t.Errorf("expect = %q (%v), want the digest the confirm showed for api", item.Result["expect"], err)
+	}
+	if item.Result["kind"] != "service" || item.Result["name"] != "api" {
+		t.Errorf("result = %v, want kind service and name api: the one update the override starts", item.Result)
 	}
 }
