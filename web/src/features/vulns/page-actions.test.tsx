@@ -297,7 +297,7 @@ describe("An image row's actions menu", () => {
     me = makeMe({ envs: { e1: "admin" } });
     mount();
     const row = await waitUnderFakeClock(() =>
-      screen.getByRole("button", { name: /nginx:1\.27/, expanded: false }),
+      screen.getByRole("button", { name: /^nginx:1\.27/, expanded: false }),
     );
     expect(within(row).queryByText("Muted")).toBeNull();
 
@@ -320,7 +320,7 @@ describe("An image row's actions menu", () => {
 });
 
 describe("The change highlight", () => {
-  const rowOf = () => screen.getByRole("button", { name: /nginx:1\.27/ });
+  const rowOf = () => screen.getByRole("button", { name: /^nginx:1\.27/ });
   const highlighted = () => (rowOf().closest("[data-slot='collapsible']") as HTMLElement).className;
 
   async function refetch() {
@@ -363,7 +363,7 @@ describe("The change highlight", () => {
     await refetch();
     await waitUnderFakeClock(() => expect(highlighted()).toContain("motion-safe:bg-muted"));
     const redis = screen
-      .getByRole("button", { name: /redis:7/ })
+      .getByRole("button", { name: /^redis:7/ })
       .closest("[data-slot='collapsible']");
     expect(redis?.className).not.toContain("motion-safe:bg-muted");
 

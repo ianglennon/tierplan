@@ -124,7 +124,9 @@ describe("By image list", () => {
     expect(within(prod).getByText(/^Last scan/)).toBeTruthy();
     expect(within(staging).getByText("Not scanned yet")).toBeTruthy();
 
-    const rows = within(prod).getAllByRole("button", { expanded: false });
+    const rows = within(prod)
+      .getAllByRole("button", { expanded: false })
+      .filter((b) => !b.hasAttribute("aria-haspopup"));
     expect(rows.map((r) => within(r).getByText(/:/).textContent)).toEqual([
       "nginx:1.27",
       "redis:7",
@@ -212,7 +214,7 @@ function withLines(findings: VulnFinding[], over: Partial<VulnFindingsImage> = {
 
 async function openNginx() {
   mount();
-  const row = await screen.findByRole("button", { name: /nginx:1\.27/ });
+  const row = await screen.findByRole("button", { name: /^nginx:1\.27/ });
   fireEvent.click(row);
   return row;
 }
@@ -232,7 +234,7 @@ describe("An image row's finding lines", () => {
       }),
     ]);
     mount({ group: "image", severity: "high", q: "ssl" });
-    const row = await screen.findByRole("button", { name: /nginx:1\.27/ });
+    const row = await screen.findByRole("button", { name: /^nginx:1\.27/ });
     expect(row.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(row);
     expect(row.getAttribute("aria-expanded")).toBe("true");
@@ -293,7 +295,7 @@ describe("An image row's finding lines", () => {
 
   it("names where the image runs with links, three holders and a Popover for the rest", async () => {
     mount();
-    const row = await screen.findByRole("button", { name: /nginx:1\.27/ });
+    const row = await screen.findByRole("button", { name: /^nginx:1\.27/ });
     const where = row.closest("[data-slot='collapsible']") as HTMLElement;
     expect(within(where).getByText(/Stack/).textContent).toContain("Stack web");
     expect(within(where).getByRole("link", { name: "web" }).getAttribute("href")).toBe(
@@ -326,7 +328,7 @@ describe("An image row's finding lines", () => {
       ],
     });
     mount();
-    await screen.findByRole("button", { name: /nginx:1\.27/ });
+    await screen.findByRole("button", { name: /^nginx:1\.27/ });
     expect(screen.getByRole("link", { name: "web_c" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "web_d" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "and 2 more" }));
@@ -343,7 +345,7 @@ describe("An image row's finding lines", () => {
       ],
     });
     mount();
-    await screen.findByRole("button", { name: /nginx:1\.27/ });
+    await screen.findByRole("button", { name: /^nginx:1\.27/ });
     expect(screen.getByText("Not used by a container")).toBeTruthy();
   });
 
@@ -359,7 +361,7 @@ describe("An image row's finding lines", () => {
         </TestRouter>
       </QueryClientProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: /nginx:1\.27/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^nginx:1\.27/ }));
     const pkg = await screen.findByText(/a-very-long-package-name-with-no-break/);
     expect(pkg.className).toContain("break-all");
     expect(screen.queryByRole("table")).toBeNull();
@@ -371,14 +373,14 @@ describe("An image row's finding lines", () => {
   it("keeps a row open across a refetch and closes it when the filters change", async () => {
     linesAnswer = withLines([vulnFinding()]);
     const view = mount();
-    const row = await screen.findByRole("button", { name: /nginx:1\.27/ });
+    const row = await screen.findByRole("button", { name: /^nginx:1\.27/ });
     fireEvent.click(row);
     await screen.findByRole("table");
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["vulns", "findings"] });
     });
     await waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(4));
-    expect(screen.getByRole("button", { name: /nginx:1\.27/ }).getAttribute("aria-expanded")).toBe(
+    expect(screen.getByRole("button", { name: /^nginx:1\.27/ }).getAttribute("aria-expanded")).toBe(
       "true",
     );
     expect(screen.getByRole("table")).toBeTruthy();
@@ -386,7 +388,7 @@ describe("An image row's finding lines", () => {
     view.rerender({ group: "image", severity: "high" });
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: /nginx:1\.27/ }).getAttribute("aria-expanded"),
+        screen.getByRole("button", { name: /^nginx:1\.27/ }).getAttribute("aria-expanded"),
       ).toBe("false"),
     );
     expect(screen.queryByRole("table")).toBeNull();
@@ -409,7 +411,7 @@ describe("Notices", () => {
     const list = screen.getByRole("region", { name: "e1" });
     expect(alert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The other environments' rows still render.
-    expect(within(list).getByRole("button", { name: /nginx:1\.27/ })).toBeTruthy();
+    expect(within(list).getByRole("button", { name: /^nginx:1\.27/ })).toBeTruthy();
     fireEvent.click(within(alert).getByRole("button", { name: "Retry environment" }));
     await waitFor(() => expect(requests).toHaveLength(2));
   });
@@ -587,6 +589,9 @@ describe("Truncation footer", () => {
     expect(
       await screen.findByText("Showing the first 500 of 501. Narrow the filters to see the rest."),
     ).toBeTruthy();
-    expect(screen.getAllByRole("button", { expanded: false }).length).toBeLessThanOrEqual(502);
+    const rowButtons = screen
+      .getAllByRole("button", { expanded: false })
+      .filter((b) => !b.hasAttribute("aria-haspopup"));
+    expect(rowButtons.length).toBeLessThanOrEqual(502);
   }, 30_000);
 });

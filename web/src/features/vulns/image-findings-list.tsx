@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Info } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { ChevronRight, EllipsisVertical, Info } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import {
   linesOf,
@@ -17,12 +17,19 @@ import { useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { CHANGED_MS } from "@/features/resources/frozen-rows";
 import { FindingRows } from "@/features/vulns/finding-rows";
 import type { FindingsSearch } from "@/features/vulns/findings-search";
-import { ScanNowButton, ScanProgress } from "@/features/vulns/scan-now";
+import { MutedMarker, MuteItem } from "@/features/vulns/mute-item";
+import { ScanNowButton, ScanNowItem, ScanProgress } from "@/features/vulns/scan-now";
 import { BAND_STYLE, BANDS, type Band, worstBand } from "@/features/vulns/severity";
 import { useScanJob } from "@/features/vulns/use-scan-job";
 import { usePermission } from "@/hooks/use-me";
@@ -335,52 +342,171 @@ interface ImageRowProps {
   search: FindingsSearch;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  // The row's content changed on a refetch a moment ago: it is muted for CHANGED_MS.
+  changed: boolean;
+}
+
+// ImageActions is the row's actions menu (D-14, D-16): Scan now for this image on its platform, and
+// Mute alerts or Unmute alerts for its repository. It sits beside the row's button, not inside it. A
+// scan the environment's summary lists for the image shows as running in the item, also after a reload.
+function ImageActions({ image, name }: { image: VulnFindingsImage; name: string }) {
+  const t = useT();
+  const readable = usePermission("images.read", image.envId);
+  const runningJobId = useVulnSummary(
+    image.envId,
+    (summary) =>
+      (summary.scans ?? []).find(
+        (s) =>
+          s.scope === "image" &&
+          (s.image === image.key || (image.names ?? []).includes(s.image)) &&
+          (s.platform === "" || s.platform === image.platform),
+      )?.jobId ?? "",
+    { enabled: readable },
+  ).data;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="me-2 shrink-0 max-md:size-11"
+          aria-label={t("vulns.page.actionsFor", { name })}
+        >
+          <EllipsisVertical aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <ScanNowItem
+          envId={image.envId}
+          target={{ kind: "image", image: image.key, platform: image.platform || undefined }}
+          runningJobId={runningJobId || undefined}
+        />
+        <MuteItem envId={image.envId} repository={image.repository} muted={image.muted} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 // ImageRow is one image: a button that opens its findings, with the name, the worst score and the
-// counts. The name truncates, with the whole of it in a tooltip.
-function ImageRow({ image, search, open, onOpenChange }: ImageRowProps) {
+// counts, and the row's actions menu beside it. The name truncates, with the whole of it in a tooltip;
+// the Muted marker is kept whole, so the name gives way first and the score never wraps.
+function ImageRow({ image, search, open, onOpenChange, changed }: ImageRowProps) {
   const name = (image.names ?? [])[0] ?? image.key;
   const all = (image.names ?? []).join(", ") || image.key;
   const worst = worstBand(image.counts);
   const style = worst ? BAND_STYLE[worst] : undefined;
   const Icon = style?.icon;
   return (
-    <Collapsible open={open} onOpenChange={onOpenChange} className="border-b last:border-b-0">
-      <CollapsibleTrigger asChild>
-        <button
-          type="button"
-          aria-expanded={open}
-          className="flex min-h-14 w-full items-center gap-2 px-3 py-2 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:flex-wrap"
-        >
-          <ChevronRight
-            className={cn(
-              "size-4 shrink-0 transition-transform motion-reduce:transition-none",
-              open && "rotate-90",
-            )}
-            aria-hidden="true"
-          />
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="min-w-0 flex-1 truncate font-mono text-sm max-md:break-all max-md:whitespace-normal">
-                {name}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent className="break-all">{all}</TooltipContent>
-          </Tooltip>
-          <span className="flex shrink-0 items-center gap-1 font-mono text-sm font-semibold">
-            {Icon ? <Icon className={style?.tone} aria-hidden="true" /> : null}
-            {image.worstScore.toFixed(1)}
-          </span>
-          <CountPills image={image} />
-        </button>
-      </CollapsibleTrigger>
+    <Collapsible
+      open={open}
+      onOpenChange={onOpenChange}
+      data-changed={changed || undefined}
+      className={cn(
+        "border-b transition-colors last:border-b-0 motion-reduce:transition-none",
+        changed && "motion-safe:bg-muted",
+      )}
+    >
+      <div className="flex items-center">
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            aria-expanded={open}
+            className="flex min-h-14 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-start focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 max-md:flex-wrap"
+          >
+            <ChevronRight
+              className={cn(
+                "size-4 shrink-0 transition-transform motion-reduce:transition-none",
+                open && "rotate-90",
+              )}
+              aria-hidden="true"
+            />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="min-w-0 flex-1 truncate font-mono text-sm max-md:break-all max-md:whitespace-normal">
+                  {name}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent className="break-all">{all}</TooltipContent>
+            </Tooltip>
+            {image.muted ? <MutedMarker /> : null}
+            <span className="flex shrink-0 items-center gap-1 font-mono text-sm font-semibold">
+              {Icon ? <Icon className={style?.tone} aria-hidden="true" /> : null}
+              {image.worstScore.toFixed(1)}
+            </span>
+            <CountPills image={image} />
+          </button>
+        </CollapsibleTrigger>
+        <ImageActions image={image} name={name} />
+      </div>
       <WhereItRuns image={image} />
       <CollapsibleContent className="border-t">
         <ImageLines image={image} search={search} />
       </CollapsibleContent>
     </Collapsible>
   );
+}
+
+// What a row shows, as one string: when it differs after a refetch the row has changed.
+function fingerprintOf(image: VulnFindingsImage): string {
+  return JSON.stringify([
+    image.counts,
+    image.worstScore,
+    image.fixable,
+    image.unscored,
+    image.muted,
+    image.used,
+  ]);
+}
+
+// useChangedRows names the rows whose content changed from one answer to the next, for CHANGED_MS. A
+// first answer, and the first one after the filters change, flags nothing. It marks and never moves
+// anything: the order and the members are the server's (UI-SPEC S1c).
+function useChangedRows(
+  groups: readonly VulnFindingsGroup[],
+  resetKey: string,
+): ReadonlySet<string> {
+  const previous = useRef<{ resetKey: string; prints: Map<string, string> } | null>(null);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set());
+
+  useEffect(() => {
+    const prints = new Map<string, string>();
+    for (const group of groups) {
+      for (const image of group.images ?? []) prints.set(rowKey(image), fingerprintOf(image));
+    }
+    const before = previous.current;
+    previous.current = { resetKey, prints };
+    if (!before || before.resetKey !== resetKey) {
+      setChanged(new Set());
+      return;
+    }
+    const now = new Set<string>();
+    for (const [key, print] of prints) {
+      const old = before.prints.get(key);
+      if (old !== undefined && old !== print) now.add(key);
+    }
+    if (now.size === 0) return;
+    setChanged((prev) => new Set([...prev, ...now]));
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      setChanged((prev) => {
+        const out = new Set(prev);
+        for (const key of now) out.delete(key);
+        return out;
+      });
+    }, CHANGED_MS);
+    timers.current.add(timer);
+  }, [groups, resetKey]);
+
+  useEffect(() => {
+    const held = timers.current;
+    return () => {
+      for (const timer of held) clearTimeout(timer);
+    };
+  }, []);
+
+  return changed;
 }
 
 interface ImageFindingsListProps {
@@ -398,6 +524,7 @@ export function ImageFindingsList({ answer, search }: ImageFindingsListProps) {
   useEffect(() => setOpen(new Set()), [searchKey]);
 
   const groups: VulnFindingsGroup[] = answer.groups ?? [];
+  const changedRows = useChangedRows(groups, searchKey);
   return (
     <div className="flex flex-col gap-4">
       {groups.map((group, index) => (
@@ -415,6 +542,7 @@ export function ImageFindingsList({ answer, search }: ImageFindingsListProps) {
                 image={image}
                 search={search}
                 open={open.has(key)}
+                changed={changedRows.has(key)}
                 onOpenChange={(next) =>
                   setOpen((prev) => {
                     const out = new Set(prev);
