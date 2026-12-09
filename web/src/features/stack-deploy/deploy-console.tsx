@@ -241,6 +241,9 @@ function RefusedResult({
   const request = job.request;
   const updateRequest = job.request ? undefined : job.updateRequest;
   const resendable = Boolean(request || updateRequest);
+  // What the person started: a stack update from the review's update mode, or one the update route started,
+  // is worded as an update; the job is a stack job either way.
+  const kind = job.mode === "update" || updateRequest ? "update" : "deploy";
 
   async function resend(reason: string, keys: string[]) {
     const vulnOverride = { reason, keys };
@@ -277,7 +280,7 @@ function RefusedResult({
   return (
     <>
       <ScanRefusalAlert
-        kind="deploy"
+        kind={kind}
         code={refusal.code}
         refusedImages={refusal.images}
         threshold={refusal.threshold}
@@ -308,7 +311,7 @@ function RefusedResult({
         <VulnOverrideDialog
           open={overriding}
           onOpenChange={setOverriding}
-          kind="deploy"
+          kind={kind}
           envName={envName}
           threshold={refusal.threshold}
           keys={overrideKeysOf(t, refusal)}

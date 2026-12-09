@@ -3018,10 +3018,12 @@ describe("a deploy the scan gate refused", () => {
     jobExtra = { updateRequest };
     updateAnswer = { status: 202, stackId: STACK };
     const router = mountRouted();
-    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
-    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Update with known vulnerabilities?",
+    });
     typeReason("patched next week");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
     await waitFor(() => expect(updateBodies).toHaveLength(1));
     expect(updateBodies[0]).toEqual({
       ...updateRequest,
@@ -3033,5 +3035,14 @@ describe("a deploy the scan gate refused", () => {
       expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j4"),
     );
     expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("words a job started as an update as an update, not a deploy", async () => {
+    jobMode = "update";
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Update blocked by vulnerabilities")).toBeTruthy();
+    expect(await within(alert).findByRole("button", { name: "Override and update…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Override and deploy…" })).toBeNull();
   });
 });
