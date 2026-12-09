@@ -27,8 +27,9 @@ interface GatePolicyRowsProps {
   // the server would take.
   threshold: number | null;
   // True while scanning is off where these rows apply (the environment's draft). Blocking needs a
-  // scan, so the block switch is held shut then; a stored On stays shown, paused. The global card
-  // passes false: its switches stay editable whatever the default scanning is.
+  // scan, so the block switch can't be turned on then; a stored On stays shown, paused, and can still
+  // be switched off. The global card passes false: its switches stay editable whatever the default
+  // scanning is.
   scanningOff?: boolean;
   block: GateSwitch & {
     // What the server refused a save for (blocking turned on where it cannot run), drawn under the
@@ -58,8 +59,10 @@ export function GatePolicyRows({
   const blockLabel = t("vulns.settings.gate.block.label");
   const overrideLabel = t("vulns.settings.gate.override.label");
   // The permission's reason comes first: it is the one that does not go away by changing the draft.
+  // With scanning off only turning blocking on is held: a stored On can always be switched off.
   const blockLocked =
-    block.locked ?? (scanningOff ? t("vulns.settings.gate.block.needsScanning") : undefined);
+    block.locked ??
+    (scanningOff && !block.checked ? t("vulns.settings.gate.block.needsScanning") : undefined);
   const paused = block.checked && scanningOff;
   const ids = rowIds(blockId);
   const describedBy = [
