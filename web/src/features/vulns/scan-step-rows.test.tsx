@@ -3,7 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { environmentsQuery } from "@/api/environments";
 import type { StackJobItem } from "@/api/stacks";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -12,7 +12,10 @@ import "@/i18n";
 import { TestRouter } from "@/test-router";
 import { scanStepItem, scanSubRow } from "@/test-vulns";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const ENV = "e1";
 
@@ -98,5 +101,283 @@ describe("the scan step of the deploy console", () => {
     expect(within(step).getByText("nginx@sha256:aaa")).toBeTruthy();
     expect(within(step).getByText("Waiting")).toBeTruthy();
     expect(lines.filter((li) => li.parentElement?.tagName === "OL")).toHaveLength(4);
+  });
+});
+
+// A running scan step with the one sub-row a test gives it, drawn the way the console draws it.
+function drawRows(rows: StackJobItem[], step: Partial<StackJobItem> = {}) {
+  return draw([scanStepItem({ state: "running", ...step }), ...rows]);
+}
+
+const HOUR = 3_600_000;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+const row = (result: Record<string, string>, over: Partial<StackJobItem> = {}) =>
+  scanSubRow({ ...over, result: { node: "node-a", ...result } });
+const finding = (n: number) => ({
+  id: `CVE-2026-000${n}`,
+  package: "openssl",
+  installed: `3.0.${n}`,
+  score: 9.8,
+});
+const verdictJson = (over = {}) =>
+  JSON.stringify({
+    block: 2,
+    blockMin: 9,
+    critical: 2,
+    estimated: 0,
+    fixable: 0,
+    high: 0,
+    ignored: 0,
+    low: 0,
+    medium: 0,
+    noFix: 0,
+    notify: 2,
+    notifyCritical: 2,
+    notifyHigh: 0,
+    notifyLow: 0,
+    notifyMedium: 0,
+    notifyMin: 4,
+    unscored: 0,
+    worstScore: 9.8,
+    ...over,
+  });
+
+describe("the phases of a scan sub-row", () => {
+  it("words a queue behind other scans with the count", () => {
+    drawRows([row({ phase: "queued", queuedBehind: "1" })]);
+    expect(screen.getByText("Queued behind 1 scan")).toBeTruthy();
+    cleanup();
+    drawRows([row({ phase: "queued", queuedBehind: "3" })]);
+    expect(screen.getByText("Queued behind 3 scans")).toBeTruthy();
+  });
+
+  it("says it waits for a scanner when nothing is ahead", () => {
+    drawRows([row({ phase: "queued", queuedBehind: "0" })]);
+    expect(screen.getByText("Waiting for a free scanner on node-a.")).toBeTruthy();
+  });
+
+  it("names the node while pulling, with the byte progress", () => {
+    drawRows([row({ phase: "pulling" }, { state: "running", current: 524_288, total: 1_048_576 })]);
+    const li = screen.getByText("Pulling on node-a").closest("li") as HTMLElement;
+    expect(li.textContent).toMatch(/of/);
+  });
+
+  it("counts the scan clock from the server's startedAt", () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-09T12:00:00Z") });
+    drawRows([row({ phase: "scanning", startedAt: "2026-12-09T11:58:45Z" }, { state: "running" })]);
+    const clock = screen.getByText("Scanning on node-a · 01:15");
+    expect(clock.className).toContain("tabular-nums");
+    // A reopened page continues from startedAt, and the clock ticks each second.
+    vi.advanceTimersByTime(5000);
+    expect(screen.getByText("Scanning on node-a · 01:20")).toBeTruthy();
+  });
+
+  it("says a new scan was just now and a reused one when it ran", () => {
+    drawRows([row({ phase: "done", source: "new", badge: "clean", outcome: "passed" })]);
+    expect(screen.getByText("Scanned just now on node-a.")).toBeTruthy();
+    cleanup();
+    drawRows([
+      row({
+        phase: "done",
+        source: "reused",
+        scannedAt: ago(2 * HOUR),
+        badge: "clean",
+        outcome: "passed",
+      }),
+    ]);
+    expect(screen.getByText("Scanned 2 h ago on node-a.")).toBeTruthy();
+  });
+});
+
+describe("a finished scan sub-row", () => {
+  it("draws the badge from the server's fields and the clean sentence", () => {
+    drawRows([
+      row(
+        {
+          phase: "done",
+          source: "new",
+          badge: "clean",
+          outcome: "passed",
+          blockCount: "0",
+          threshold: "9.0",
+          verdict: verdictJson({ block: 0, notify: 0, notifyCritical: 0, worstScore: 0 }),
+        },
+        { state: "done" },
+      ),
+    ]);
+    expect(screen.getByTestId("vuln-badge")).toBeTruthy();
+    expect(screen.getByText("Nothing at or above Critical (9.0).")).toBeTruthy();
+  });
+
+  it("words findings the deploy goes on past, and marks the step with the warning triangle", () => {
+    const { container } = drawRows(
+      [
+        row(
+          {
+            phase: "done",
+            source: "new",
+            badge: "vulnerable",
+            outcome: "warned",
+            blockCount: "2",
+            threshold: "9.0",
+            verdict: verdictJson(),
+          },
+          { state: "done" },
+        ),
+      ],
+      { state: "done", result: { outcome: "warned" } },
+    );
+    expect(
+      screen.getByText(
+        "2 findings at or above Critical (9.0). Blocking is off, so the deploy goes on.",
+      ),
+    ).toBeTruthy();
+    const mark = line("Check for vulnerabilities").querySelector("span svg");
+    expect(mark?.getAttribute("class")).toContain("lucide-triangle-alert");
+    expect(mark?.getAttribute("class")).toContain("text-status-warning-text");
+    expect(container.querySelector(".lucide-circle-x")).toBeNull();
+  });
+
+  it("words a check that failed with the reason the server's code maps to", () => {
+    drawRows([
+      row({ phase: "done", outcome: "warned", badge: "failed", reasonCode: "db_missing" }),
+    ]);
+    expect(
+      screen.getByText(
+        "Couldn't check this image: the vulnerability database is not on the host yet. Blocking is off, so the deploy goes on.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("words a timeout and a missing scanner as the sentences they are", () => {
+    drawRows([
+      row({ phase: "done", outcome: "warned", badge: "failed", reasonCode: "gate_timeout" }),
+    ]);
+    expect(
+      screen.getByText(
+        "The scan didn't finish within 15 minutes. It keeps running, and its result will show on the Vulnerabilities page. Blocking is off, so the deploy goes on.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    drawRows([
+      row({
+        phase: "done",
+        outcome: "warned",
+        badge: "failed",
+        reasonCode: "no_capable_holder",
+        platform: "linux/arm64",
+      }),
+    ]);
+    expect(
+      screen.getByText(
+        "No agent that can scan linux/arm64 was available. Blocking is off, so the deploy goes on.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("never draws the scanner's own text for a code it has no words for", () => {
+    drawRows([
+      row({
+        phase: "done",
+        outcome: "warned",
+        badge: "failed",
+        reasonCode: "<img src=x onerror=alert(1)>",
+      }),
+    ]);
+    expect(
+      screen.getByText(
+        "Couldn't check this image: the scanner gave no reason. Blocking is off, so the deploy goes on.",
+      ),
+    ).toBeTruthy();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("is not clean when the scan failed", () => {
+    drawRows([row({ phase: "done", outcome: "warned", badge: "failed", reasonCode: "timeout" })]);
+    expect(screen.queryByText(/None found/)).toBeNull();
+    expect(screen.queryByText(/Nothing at or above/)).toBeNull();
+  });
+
+  it("draws bad JSON as if it were absent", () => {
+    drawRows([
+      row({ phase: "done", outcome: "passed", badge: "clean", verdict: "{nope", findings: "[" }),
+    ]);
+    expect(screen.getByText("Scanned just now on node-a.")).toBeTruthy();
+  });
+
+  it("opens at most five findings and links to the rest", () => {
+    drawRows([
+      row({
+        phase: "done",
+        outcome: "warned",
+        badge: "vulnerable",
+        blockCount: "7",
+        threshold: "9.0",
+        verdict: verdictJson({ block: 7 }),
+        findings: JSON.stringify([1, 2, 3, 4, 5].map(finding)),
+        findingsTotal: "7",
+        repository: "nginx",
+      }),
+    ]);
+    const list = screen.getByRole("list", { name: "Findings" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    expect(list.textContent).toContain("CVE-2026-0001");
+    expect(list.textContent).toContain("openssl 3.0.1");
+    expect(list.textContent).toContain("9.8");
+    const more = screen.getByRole("link", { name: "and 2 more" });
+    expect(more.getAttribute("href")).toContain("/vulnerabilities");
+    expect(more.getAttribute("href")).toContain("env=e1");
+    expect(more.getAttribute("href")).toContain("q=nginx");
+  });
+
+  it("shows no list and no link when nothing was found", () => {
+    drawRows([row({ phase: "done", outcome: "passed", badge: "clean", blockCount: "0" })]);
+    expect(screen.queryByRole("list", { name: "Findings" })).toBeNull();
+    expect(screen.queryByText(/and \d+ more/)).toBeNull();
+  });
+
+  it("draws the platform chip only when an image has more than one platform", () => {
+    drawRows([
+      row({ platform: "linux/amd64" }, { id: "scan:nginx@sha256:aaa|linux/amd64" }),
+      row({ platform: "linux/arm64" }, { id: "scan:nginx@sha256:aaa|linux/arm64" }),
+    ]);
+    expect(screen.getByText("linux/amd64")).toBeTruthy();
+    expect(screen.getByText("linux/arm64")).toBeTruthy();
+    cleanup();
+    drawRows([row({ platform: "linux/amd64" })]);
+    expect(screen.queryByText("linux/amd64")).toBeNull();
+  });
+
+  it("adds the stale database line without changing the mark to a refusal", () => {
+    const { container } = drawRows([
+      row({
+        phase: "done",
+        outcome: "passed",
+        badge: "clean",
+        blockCount: "0",
+        threshold: "9.0",
+        dbLevel: "stale",
+        dbAgeDays: "3",
+      }),
+    ]);
+    const stale = screen.getByText(/The vulnerability database is 3 days old/);
+    expect(stale.closest("p")?.className ?? "").toContain("text-status-warning-text");
+    expect(container.querySelector(".lucide-history")).toBeTruthy();
+    expect(container.querySelector(".lucide-circle-x")).toBeNull();
+    expect(container.querySelector(".lucide-check")).toBeTruthy();
+  });
+
+  it("marks an escalated database red", () => {
+    drawRows([
+      row({
+        phase: "done",
+        outcome: "passed",
+        badge: "clean",
+        dbLevel: "escalated",
+        dbAgeDays: "7",
+      }),
+    ]);
+    const stale = screen.getByText(/The vulnerability database is 7 days old/);
+    expect(stale.closest("p")?.className ?? "").toContain("text-status-offline-text");
   });
 });
