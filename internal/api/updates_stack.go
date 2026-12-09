@@ -569,6 +569,8 @@ func rememberStackFailures(ctx context.Context, d StacksDeps, ap *updates.Applie
 				EnvID: st.EnvID, Kind: kind, Workload: name, Digest: t.To, Reason: updates.ReasonPullFailed, RunID: run.ID,
 			})
 		default:
+			// Also a refusal by the vulnerability gate (vuln_blocked, vuln_unverified): it says nothing about the version being broken,
+			// so the badge keeps offering the update and a person may override the refusal (D-17).
 			continue
 		}
 		if err != nil {
@@ -599,6 +601,11 @@ func updateFailureReason(code string) string {
 		return updates.ReasonRejected
 	case stackops.CodeServiceChanged:
 		return updates.ReasonServiceChanged
+	case stackops.CodeVulnBlocked:
+		// A refusal by the vulnerability gate: nothing was written, so no rollback asks for this; the run keeps the gate's own reason.
+		return updates.ReasonVulnBlocked
+	case stackops.CodeVulnUnverified:
+		return updates.ReasonVulnUnverified
 	case updates.ReasonServerRestarted:
 		// Not a deploy's code: startup recovery (RecoverStackUpdate) rolls back an update a restart interrupted.
 		return updates.ReasonServerRestarted
