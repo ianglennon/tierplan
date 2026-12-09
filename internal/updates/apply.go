@@ -91,6 +91,10 @@ const (
 	ReasonHostReadOnly     = "host_read_only"
 	ReasonContainerChanged = "container_changed"
 	ReasonRestoreFailed    = "restore_failed"
+	// The reasons of an update the vulnerability gate refused at the scan step (phase 35, D-17). They equal the stackops codes
+	// CodeVulnBlocked and CodeVulnUnverified, which the scan item carries as its code. Nothing was changed.
+	ReasonVulnBlocked    = "vuln_blocked"
+	ReasonVulnUnverified = "vuln_unverified"
 )
 
 // The codes of a NotUpdatableError.

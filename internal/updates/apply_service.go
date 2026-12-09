@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,11 @@ var itemMessages = map[string]string{
 	ReasonEngine:         "The swarm could not be reached.",
 	ReasonCancelled:      "The update was cancelled.",
 	"network_full":       "A network the service needs has no free address left.",
+
+	// The reasons of an update the vulnerability gate refused. The scan item shows the gate's own sentence, which names the image;
+	// these are the general words for the run.
+	ReasonVulnBlocked:    "The new version has vulnerabilities at or above the blocking threshold. Nothing was changed.",
+	ReasonVulnUnverified: "The new version could not be checked for vulnerabilities. Nothing was changed.",
 
 	// The reasons and codes of a container's update (plan 12-20).
 	ReasonCreateRefused:    "The new container could not be created, so nothing was changed.",
@@ -98,6 +104,9 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		ledger []stackops.PulledImage
 		wrote  bool
 		result map[string]string
+		// refusal is the gate's verdict when it refused the image: its sentence is the message of the scan item that fails, and its
+		// result (the refused keys and the policy flags) stays on that item next to what the cleanup removed.
+		refusal *stackops.GateVerdict
 	)
 	// finish ends the failing step and skips the rest, without ending the run.
 	finish := func(item, code, reason string) {
@@ -108,7 +117,12 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		if m := stackops.CodeMessage(code); m != "" {
 			msg = m
 		}
-		r.Finish(item, jobs.ItemFailed, code, msg, result)
+		res := result
+		if item == stackops.ItemScan && refusal != nil {
+			msg = refusal.Message
+			res = mergeResult(stackops.ScanVerdictResult(*refusal), result)
+		}
+		r.Finish(item, jobs.ItemFailed, code, msg, res)
 		skip := false
 		for _, id := range append(order, ItemHealth) {
 			if id == item {
@@ -165,10 +179,17 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		img.Constraints = a.serviceConstraints(ctx, t)
 		pull = a.gatePull(t)
 	}
-	gatePulled, cancelled := a.scanStep(ctx, r, req, t, img, pull)
+	gatePulled, refused, cancelled := a.scanStep(ctx, r, req, t, img, pull)
 	ledger = append(ledger, gatePulled...)
 	if cancelled {
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
+		return
+	}
+	if refused != nil {
+		// The gate refused the image: the run ends failed with the gate's code as its reason, before the service is touched, and the
+		// pulls are removed by fail (nothing was written). It is not remembered as a failed version (rememberFailure).
+		refusal = refused
+		fail(stackops.ItemScan, refused.Code, refused.Code)
 		return
 	}
 
@@ -495,7 +516,8 @@ func (a *Applier) recordWriteVersion(ctx context.Context, run Run, version uint6
 // workload had. A rolled-back or rollback-failed update, and one whose pull failed (the digest could not even be fetched), remember
 // the digest that failed, so the badge says so and stops offering it until the tag points at another. An update that was cancelled
 // says nothing about the version, and one that was refused before anything changed, other than by its pull, is not remembered
-// either. A failed write is logged and changes nothing else.
+// either. That includes a refusal by the vulnerability gate (vuln_blocked, vuln_unverified): it falls in the default branch, so the
+// badge keeps offering the update and a person may override the refusal (D-17). A failed write is logged and changes nothing else.
 func (a *Applier) rememberFailure(ctx context.Context, run Run, t target, st RunState, cause string) {
 	if a.Failures == nil {
 		return
@@ -710,14 +732,15 @@ func (a *Applier) gatePull(t target) func(ctx context.Context, nodeID, ref strin
 
 // scanStep is the scan step of an update, for both kinds of workload so their skips and outcomes cannot drift: with no gate, or an
 // environment that is not gated, it ends done with the reason as its result; else it asks the gate about img and ends done with
-// the verdict. The gate is advisory (D-26), so every verdict goes on; cancelled says the update was cancelled at the gate. gatePulled
-// is what the gate pulled, for the cleanup when the update then does not write. When the step is cancelled it is left running, for
-// the caller's failure path to end.
-func (a *Applier) scanStep(ctx context.Context, r *jobs.Reporter, req Request, t target, img stackops.GateImage, pull func(context.Context, string, string) (bool, error)) (gatePulled []stackops.PulledImage, cancelled bool) {
+// the verdict. Every verdict but a refusal goes on (with blocking off none is a refusal, D-26); cancelled says the update was
+// cancelled at the gate, and refused is a refusal, whose result is put on the scan item here. gatePulled is what the gate pulled, for
+// the cleanup when the update then does not write. When the step is cancelled or refused it is left running, for the caller's
+// failure path to end it failed, with the verdict's code and message (D-17), before anything is written.
+func (a *Applier) scanStep(ctx context.Context, r *jobs.Reporter, req Request, t target, img stackops.GateImage, pull func(context.Context, string, string) (bool, error)) (gatePulled []stackops.PulledImage, refused *stackops.GateVerdict, cancelled bool) {
 	r.Update(stackops.ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
 	if a.Scan == nil {
 		stackops.FinishScanSkip(r, stackops.SkipGateOff)
-		return nil, false
+		return nil, nil, false
 	}
 	if pol := a.Scan.Policy(ctx, t.envID); !pol.Gated {
 		skip := pol.Skip
@@ -725,17 +748,24 @@ func (a *Applier) scanStep(ctx context.Context, r *jobs.Reporter, req Request, t
 			skip = stackops.SkipScanningOff
 		}
 		stackops.FinishScanSkip(r, skip)
-		return nil, false
+		return nil, nil, false
 	}
 	v := a.Scan.Judge(ctx, stackops.GateRequest{
 		EnvID: t.envID, Subject: t.name, SubjectKind: t.kind, Images: []stackops.GateImage{img}, Pull: pull,
 		Caller: stackops.Caller{Actor: req.Actor.Name},
 	}, r)
 	if v.Outcome == stackops.GateCancelled || ctx.Err() != nil {
-		return v.Pulled, true
+		return v.Pulled, nil, true
+	}
+	if v.Outcome == stackops.GateRefused {
+		// The refused keys, blocking, overrideAllowed and automatic stay on the item for the console's override (D-16). Finish with
+		// no result keeps them.
+		res := stackops.ScanVerdictResult(v)
+		r.Update(stackops.ItemScan, func(it *jobs.Item) { it.Result = res })
+		return v.Pulled, &v, false
 	}
 	stackops.FinishScanOutcome(r, v)
-	return v.Pulled, false
+	return v.Pulled, nil, false
 }
 
 // serviceConstraints are the placement constraints of the service as it is now, which say where its new image will run. A service
@@ -755,6 +785,16 @@ func (a *Applier) serviceConstraints(ctx context.Context, t target) []string {
 		return nil
 	}
 	return slices.Clone(spec.TaskTemplate.Placement.Constraints)
+}
+
+// mergeResult is base with the keys of more added, which win. Neither is changed.
+func mergeResult(base, more map[string]string) map[string]string {
+	out := maps.Clone(base)
+	if out == nil {
+		out = map[string]string{}
+	}
+	maps.Copy(out, more)
+	return out
 }
 
 // pulledResult is the result keys of the item a failure ends with when the update removed the images its pulls added: how many

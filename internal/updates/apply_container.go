@@ -190,6 +190,9 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 		ledger []stackops.PulledImage
 		wrote  bool
 		result map[string]string
+		// refusal is the gate's verdict when it refused the image: its sentence is the message of the scan item that fails, and its
+		// result (the refused keys and the policy flags) stays on that item next to what the cleanup removed.
+		refusal *stackops.GateVerdict
 	)
 	endState := RunFailed
 	// cause is why the update failed when the run ends rollback_failed, which keeps restore_failed as its reason.
@@ -211,7 +214,12 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 		if m := stackops.CodeMessage(code); m != "" {
 			msg = m
 		}
-		r.Finish(item, jobs.ItemFailed, code, msg, result)
+		res := result
+		if item == stackops.ItemScan && refusal != nil {
+			msg = refusal.Message
+			res = mergeResult(stackops.ScanVerdictResult(*refusal), result)
+		}
+		r.Finish(item, jobs.ItemFailed, code, msg, res)
 		skip := false
 		for _, id := range order {
 			if id == item {
@@ -271,10 +279,16 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
 		return
 	}
-	gatePulled, cancelled := a.scanStep(ctx, r, req, t, stackops.GateImage{Service: t.name, Ref: t.ref, Nodes: []string{t.nodeID}}, nil)
+	gatePulled, refused, cancelled := a.scanStep(ctx, r, req, t, stackops.GateImage{Service: t.name, Ref: t.ref, Nodes: []string{t.nodeID}}, nil)
 	ledger = append(ledger, gatePulled...)
 	if cancelled {
 		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
+		return
+	}
+	if refused != nil {
+		// The gate refused the image: nothing is created, the pulls are removed by fail, and the run ends failed with the gate's code.
+		refusal = refused
+		fail(stackops.ItemScan, refused.Code, refused.Code)
 		return
 	}
 

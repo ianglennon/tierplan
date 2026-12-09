@@ -448,3 +448,122 @@ func TestGateNoCleanupAfterServiceWrite(t *testing.T) {
 		t.Errorf("image removals = %v, want none: the update wrote", got)
 	}
 }
+
+// A refused update (phase 35, GATE-02, GATE-03, GATE-06, D-17, D-18): it ends at the scan step, writes nothing, takes its pulls
+// back, and is not remembered as a broken version.
+
+// refuseGate is a gate that refuses what it is asked with the code, the sentence and the keys.
+func refuseGate(r *applyRig, code, message string, keys ...string) *stackopstest.FakeScanGate {
+	gate := stackopstest.NewFakeScanGate()
+	gate.Verdict = stackops.GateVerdict{
+		Outcome: stackops.GateRefused, Code: code, Image: "registry.test/team/web:1", Message: message, Keys: keys,
+		Blocking: true, OverrideAllowed: true,
+	}
+	r.applier.Scan = gate
+	return gate
+}
+
+func TestGateServiceUpdateRefused(t *testing.T) {
+	t.Parallel()
+	r := newApplyRig(t, nil, swarmService("web", 'a'))
+	r.offer("web", dg('b'))
+	const sentence = "registry.test/team/web:1 has 2 findings at or above 9.0."
+	refuseGate(r, stackops.CodeVulnBlocked, sentence, "sha256:k1 linux/amd64")
+
+	job := r.run(t, r.request("web", dg('b')))
+
+	if job.State == jobs.JobDone {
+		t.Fatalf("job = %s %+v, want it not done", job.State, job.Items)
+	}
+	scan := itemOf(t, job, stackops.ItemScan)
+	if scan.State != jobs.ItemFailed || scan.Code != "vuln_blocked" || scan.Message != sentence {
+		t.Errorf("scan = %s %q %q, want failed vuln_blocked with the gate's sentence", scan.State, scan.Code, scan.Message)
+	}
+	if scan.Result["keys"] != `["sha256:k1 linux/amd64"]` || scan.Result["blocking"] != "true" || scan.Result["overrideAllowed"] != "true" || scan.Result["automatic"] != "false" {
+		t.Errorf("scan result = %v, want the keys and the policy flags for the override", scan.Result)
+	}
+	if st := stepStates(job); st["update"] != jobs.ItemSkipped || st["wait"] != jobs.ItemSkipped {
+		t.Errorf("steps = %v, want the update and the wait not run", st)
+	}
+	if n := len(r.fake.ServiceUpdates()); n != 0 {
+		t.Errorf("service updates = %d, want none: a refused update never changes the service", n)
+	}
+	run := r.runRow(t, job)
+	if run.State != updates.RunFailed || run.Reason != updates.ReasonVulnBlocked {
+		t.Errorf("run = %s %q, want failed with reason vuln_blocked", run.State, run.Reason)
+	}
+	// It is not a broken version: the badge keeps offering it, so a person may override the refusal.
+	if all, err := r.failures.ForEnv(testsupport.Context(t), r.envID); err != nil || len(all) != 0 {
+		t.Errorf("remembered failures = %+v (err %v), want none", all, err)
+	}
+}
+
+func TestGateContainerUpdateRefused(t *testing.T) {
+	t.Parallel()
+	r := containerRig(t, nil, appContainer("running"))
+	r.offer("app", dg('b'))
+	const sentence = "registry.test/team/app:1 could not be checked."
+	refuseGate(r, stackops.CodeVulnUnverified, sentence, "sha256:k2 linux/amd64")
+
+	job := r.run(t, r.containerRequest("app", dg('b')))
+
+	if job.State == jobs.JobDone {
+		t.Fatalf("job = %s %+v, want it not done", job.State, job.Items)
+	}
+	scan := itemOf(t, job, stackops.ItemScan)
+	if scan.State != jobs.ItemFailed || scan.Code != "vuln_unverified" || scan.Message != sentence {
+		t.Errorf("scan = %s %q %q, want failed vuln_unverified with the gate's sentence", scan.State, scan.Code, scan.Message)
+	}
+	if scan.Result["keys"] != `["sha256:k2 linux/amd64"]` {
+		t.Errorf("scan result = %v, want the refused keys", scan.Result)
+	}
+	if st := stepStates(job); st["create"] != jobs.ItemSkipped || st["swap"] != jobs.ItemSkipped || st["start"] != jobs.ItemSkipped {
+		t.Errorf("steps = %v, want create, swap and start not run", st)
+	}
+	if creates := r.fake.ContainerCreates(); len(creates) != 0 {
+		t.Errorf("container creates = %+v, want none: a refused update never changes the container", creates)
+	}
+	run := r.runRow(t, job)
+	if run.State != updates.RunFailed || run.Reason != updates.ReasonVulnUnverified {
+		t.Errorf("run = %s %q, want failed with reason vuln_unverified", run.State, run.Reason)
+	}
+	if _, ok := r.containerFailureOf(t, "app"); ok {
+		t.Errorf("a failure was remembered for a refused update, want none")
+	}
+}
+
+func TestGateRefusedUpdateCleansPull(t *testing.T) {
+	t.Parallel()
+	t.Run("service", func(t *testing.T) {
+		t.Parallel()
+		r := newApplyRig(t, nil, swarmService("web", 'a'))
+		r.offer("web", dg('b'))
+		refuseGate(r, stackops.CodeVulnBlocked, "blocked", "k")
+
+		job := r.run(t, r.request("web", dg('b')))
+
+		removals := imageRemovals(r)
+		if len(removals) != 1 || strings.Contains(removals[0], "force") {
+			t.Fatalf("image removals = %v, want the pulled image removed once, without force", removals)
+		}
+		scan := itemOf(t, job, stackops.ItemScan)
+		if scan.Result["scanPulledRemoved"] != "1" || scan.Result["keys"] == "" {
+			t.Errorf("scan result = %v, want scanPulledRemoved=1 next to the refused keys", scan.Result)
+		}
+	})
+	t.Run("container", func(t *testing.T) {
+		t.Parallel()
+		r := containerRig(t, nil, appContainer("running"))
+		r.offer("app", dg('b'))
+		refuseGate(r, stackops.CodeVulnBlocked, "blocked", "k")
+
+		job := r.run(t, r.containerRequest("app", dg('b')))
+
+		if removals := imageRemovals(r); len(removals) != 1 {
+			t.Fatalf("image removals = %v, want the pulled image removed once", removals)
+		}
+		if got := itemOf(t, job, stackops.ItemScan).Result["scanPulledRemoved"]; got != "1" {
+			t.Errorf("scan result = %v, want scanPulledRemoved=1", itemOf(t, job, stackops.ItemScan).Result)
+		}
+	})
+}
