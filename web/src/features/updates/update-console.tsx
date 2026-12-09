@@ -44,8 +44,14 @@ import {
   rollbackReasonText,
 } from "@/features/updates/reasons";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
-import { overrideKeysOf, scanRefusalOf } from "@/features/vulns/scan-refusal";
+import {
+  overrideKeysOf,
+  scanRefusalOf,
+  VULN_BLOCKED,
+  VULN_UNVERIFIED,
+} from "@/features/vulns/scan-refusal";
 import { ScanRefusalAlert } from "@/features/vulns/scan-refusal-alert";
+import { FindingsList, findingsOf, numberOf } from "@/features/vulns/scan-step-rows";
 import { VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
 import { useNeeds } from "@/hooks/use-needs";
 import { keyExists, useT } from "@/i18n/use-t";
@@ -708,8 +714,13 @@ type BulkItemOutcome =
   | "done"
   | "rolledBack"
   | "failed"
+  | "blocked"
+  | "unverified"
   | "skipped"
   | "cancelled";
+
+// How many findings a blocked row lists before it says "and n more" (UI-SPEC: 3 per row in a bulk console).
+const BULK_FINDINGS_SHOWN = 3;
 
 // The codes of an item that was not updated because of what it was, or what had changed, when its turn
 // came. Nothing was written for them.
@@ -734,6 +745,9 @@ const BULK_TONE: Record<BulkItemOutcome, HealthState> = {
   done: "online",
   rolledBack: "degraded",
   failed: "offline",
+  // A refusal is a policy outcome with nothing changed, so it is amber and not red.
+  blocked: "degraded",
+  unverified: "degraded",
   skipped: "unknown",
   cancelled: "unknown",
 };
@@ -759,6 +773,9 @@ export function bulkOutcomeOf(job: UpdateJobView, item: StackJobItem): BulkItemO
     case "skipped":
       return "skipped";
     default: {
+      // The gate refused the image before anything was written: not a failure, and nothing was rolled back.
+      if (item.code === VULN_BLOCKED) return "blocked";
+      if (item.code === VULN_UNVERIFIED) return "unverified";
       if (SKIP_CODES.has(item.code)) return "skipped";
       if (item.code === "pull_failed") return "failed";
       const rolled =
@@ -772,6 +789,8 @@ export function bulkOutcomeOf(job: UpdateJobView, item: StackJobItem): BulkItemO
 interface BulkCounts {
   done: number;
   total: number;
+  // The images the scan gate refused or could not check: nothing was changed for them.
+  blocked: number;
   rolledBack: number;
   skipped: number;
   failed: number;
@@ -787,12 +806,14 @@ export function bulkCountsOf(job: UpdateJobView): BulkCounts {
     const done = Number(r.done) || 0;
     const rolledBack = Number(r.rolled_back) || 0;
     const skipped = Number(r.skipped) || 0;
+    const blocked = Number(r.blocked) || 0;
     return {
       done,
       total,
+      blocked,
       rolledBack,
       skipped,
-      failed: Math.max(0, total - done - rolledBack - skipped),
+      failed: Math.max(0, total - done - blocked - rolledBack - skipped),
     };
   }
   const items = bulkItemsOf(job);
@@ -801,23 +822,29 @@ export function bulkCountsOf(job: UpdateJobView): BulkCounts {
   return {
     done: count("done"),
     total: items.length,
+    blocked: count("blocked") + count("unverified"),
     rolledBack: count("rolledBack"),
     skipped: count("skipped") + count("cancelled"),
     failed: count("failed"),
   };
 }
 
-// bulkSentence is "Updated {done} of {total}. {rolled} were rolled back and {skipped} were skipped."
+// bulkSentence is "Updated {done} of {total}. {blocked} blocked by vulnerabilities. {rolled} were rolled back
+// and {skipped} were skipped." A clause that is zero is left out; the blocked one is a sentence of its own
+// right after the updated count.
 function bulkSentence(t: Translate, c: BulkCounts): string {
+  const blocked =
+    c.blocked > 0 ? `${t("updates.console.bulk.partial.blocked", { count: c.blocked })}.` : "";
   const clauses = [
     c.rolledBack > 0 ? t("updates.console.bulk.partial.rolledBack", { count: c.rolledBack }) : "",
     c.failed > 0 ? t("updates.console.bulk.partial.failed", { count: c.failed }) : "",
     c.skipped > 0 ? t("updates.console.bulk.partial.skipped", { count: c.skipped }) : "",
   ].filter(Boolean);
   const updated = t("updates.console.bulk.partial.updated", { done: c.done, total: c.total });
-  if (clauses.length === 0) return updated;
+  const head = blocked ? `${updated} ${blocked}` : updated;
+  if (clauses.length === 0) return head;
   const list = new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(clauses);
-  return `${updated} ${list}.`;
+  return `${head} ${list}.`;
 }
 
 type BulkEnd = "done" | "partial" | "none" | "cancelled";
@@ -838,6 +865,9 @@ function bulkReasonText(t: Translate, job: UpdateJobView, item: StackJobItem): s
       const key = `updates.console.bulk.reason.${item.code}`;
       return keyExists(key) ? t(key, { name }) : t("updates.console.bulk.reason.other", { name });
     }
+    case "blocked":
+    case "unverified":
+      return t("updates.console.bulk.blockedReason", { name });
     case "rolledBack":
       return t("updates.console.bulk.rolledBackReason", {
         reason: rollbackReasonText(t, item.code, { subject: name }),
@@ -851,10 +881,55 @@ function bulkReasonText(t: Translate, job: UpdateJobView, item: StackJobItem): s
   }
 }
 
-function BulkItemRow({ job, item }: { job: UpdateJobView; item: StackJobItem }) {
+// itemStepsOf are the steps of one item of a bulk job, with the item's own prefix taken off their ids, so the
+// readers written for the single update's steps (scanRefusalOf and the scan sub-rows) read them as they are.
+function itemStepsOf(job: UpdateJobView, item: StackJobItem): StackJobItem[] {
+  const prefix = `${item.id}/`;
+  return (job.items ?? [])
+    .filter((i) => i.id.startsWith(prefix))
+    .map((i) => ({
+      ...i,
+      id: i.id.slice(prefix.length),
+      parent: i.parent.startsWith(prefix) ? i.parent.slice(prefix.length) : i.parent,
+    }));
+}
+
+// BlockedFindings are the worst findings of a refused row, at most three, then "and n more" as the single
+// console words it. They are the findings the server put on the refused sub-rows of the item's own scan.
+function BlockedFindings({ rows, envId }: { rows: readonly StackJobItem[]; envId: string }) {
+  const all = rows.flatMap((r) => findingsOf(r.result?.findings));
+  if (all.length === 0) return null;
+  const total = rows.reduce(
+    (sum, r) => sum + (numberOf(r.result?.findingsTotal) ?? findingsOf(r.result?.findings).length),
+    0,
+  );
+  const shown = all.slice(0, BULK_FINDINGS_SHOWN);
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <FindingsList
+        findings={shown}
+        total={total}
+        envId={envId}
+        repository={rows[0]?.result?.repository ?? ""}
+      />
+    </div>
+  );
+}
+
+function BulkItemRow({
+  envId,
+  job,
+  item,
+}: {
+  envId: string;
+  job: UpdateJobView;
+  item: StackJobItem;
+}) {
   const t = useT();
   const outcome = bulkOutcomeOf(job, item);
   const reason = bulkReasonText(t, job, item);
+  const refused = outcome === "blocked" || outcome === "unverified";
+  const refusal = refused ? scanRefusalOf(itemStepsOf(job, item)) : undefined;
   return (
     <li
       data-slot="bulk-item"
@@ -865,6 +940,7 @@ function BulkItemRow({ job, item }: { job: UpdateJobView; item: StackJobItem }) 
         <StatusDot state={BULK_TONE[outcome]} label={t(`updates.console.bulk.state.${outcome}`)} />
       </span>
       {reason ? <span className="text-xs break-words text-muted-foreground">{reason}</span> : null}
+      {refusal ? <BlockedFindings rows={refusal.rows} envId={envId} /> : null}
     </li>
   );
 }
@@ -1004,7 +1080,7 @@ function BulkConsole({
       </div>
       <ul aria-label={t("updates.console.bulk.itemsLabel")} className="flex flex-col">
         {items.map((item) => (
-          <BulkItemRow key={item.id} job={job} item={item} />
+          <BulkItemRow key={item.id} envId={envId} job={job} item={item} />
         ))}
       </ul>
       <DeployOutput lines={follow.output} failed={job.state === "failed"} />

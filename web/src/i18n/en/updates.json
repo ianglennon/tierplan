@@ -481,7 +481,9 @@
           "rolledBack": "Rolled back",
           "failed": "Failed",
           "skipped": "Skipped",
-          "cancelled": "Cancelled"
+          "cancelled": "Cancelled",
+          "blocked": "Blocked by vulnerabilities",
+          "unverified": "Couldn't be checked"
         },
         "reason": {
           "moved": "A newer version appeared since you confirmed, so {{name}} was skipped.",
@@ -509,7 +511,9 @@
           "failed_one": "{{count, number}} failed",
           "failed_other": "{{count, number}} failed",
           "skipped_one": "{{count, number}} was skipped",
-          "skipped_other": "{{count, number}} were skipped"
+          "skipped_other": "{{count, number}} were skipped",
+          "blocked_one": "{{count, number}} blocked by vulnerabilities",
+          "blocked_other": "{{count, number}} blocked by vulnerabilities"
         },
         "success": {
           "title": "Updated",
@@ -525,7 +529,8 @@
           "text_other": "{{done}} of {{count}} items done"
         },
         "started": "Started by {{user}} {{time}} as part of an update of {{count, number}} items.",
-        "startedAnon": "Started {{time}} as part of an update of {{count, number}} items."
+        "startedAnon": "Started {{time}} as part of an update of {{count, number}} items.",
+        "blockedReason": "TierPlan stopped before changing {{name}}."
       }
     },
     "rollbackReason": {

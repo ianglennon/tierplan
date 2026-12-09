@@ -1504,3 +1504,211 @@ describe("UpdateConsole: a bulk update", () => {
     expect(title.closest("[role=status]")?.textContent).toContain("Updated 0 of 2.");
   });
 });
+
+// A bulk update the scan gate refused one image of (35-23, D-23, S2): the blocked item is told apart, in amber,
+// with what stopped and its worst findings, and the other items keep their own outcomes.
+describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
+  const top = (id: string, label: string, st: Item["state"], over: Partial<Item> = {}): Item => ({
+    id,
+    label,
+    state: st,
+    ...over,
+  });
+  const KEY = "sha256:aaa linux/amd64";
+  const findings = JSON.stringify(
+    [9.8, 9.1, 8.7, 7.5, 7.1].map((score, n) => ({
+      id: `CVE-2026-000${n}`,
+      package: `libx${n}`,
+      installed: "1.0",
+      score,
+    })),
+  );
+  // The refused item of a bulk job: its own request in its result (plan 15), its scan step and its refused
+  // sub-row under it, with the item's id in front.
+  const refused = (id: string, name: string, code = "vuln_blocked"): Item[] => [
+    top(id, `Update ${name}`, "failed", {
+      code,
+      result: { kind: "service", name, expect: JSON.stringify({ [name]: B }) },
+    }),
+    top(`${id}/scan`, "Check for vulnerabilities", "failed", {
+      parent: id,
+      code,
+      result: {
+        outcome: "refused",
+        image: "nginx:1.27",
+        keys: JSON.stringify([KEY]),
+        blocking: "true",
+        overrideAllowed: "true",
+        automatic: "false",
+      },
+    }),
+    top(`${id}/scan:nginx:1.27|linux/amd64`, "nginx:1.27", "done", {
+      parent: `${id}/scan`,
+      result: {
+        phase: "done",
+        outcome: code === "vuln_blocked" ? "blocked" : "unverified",
+        image: "nginx:1.27",
+        repository: "nginx",
+        platform: "linux/amd64",
+        key: "aaa_linux_amd64",
+        blockCount: "5",
+        threshold: "7.0",
+        findings,
+        findingsTotal: "5",
+        node: "n1",
+      },
+    }),
+  ];
+
+  function bulk(list: Item[], end: typeof state) {
+    kind = "bulk";
+    workload = "5 workloads";
+    from = "";
+    state = end;
+    items = list;
+    lines = [];
+  }
+  const rowOf = (name: string): HTMLElement => {
+    const rows = screen.getByRole("list", { name: "Items of the update" });
+    const row = Array.from(rows.querySelectorAll<HTMLElement>("[data-slot=bulk-item]")).find((r) =>
+      r.textContent?.startsWith(name),
+    );
+    if (!row) throw new Error(`no row for ${name}`);
+    return row;
+  };
+
+  it("puts the blocked clause right after the updated count", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("i1", "Update api", "done"),
+        top("i2", "Update db", "done"),
+        top("i3", "Update cache", "done"),
+        top("i4", "Update queue", "failed", { code: "engine_error" }),
+        top("summary", "Summary", "done", {
+          result: { done: "3", total: "5", blocked: "1", rolled_back: "0", skipped: "0" },
+        }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+    expect(title.closest("[role=status]")?.textContent).toContain(
+      "Updated 3 of 5. 1 blocked by vulnerabilities. 1 failed.",
+    );
+  });
+
+  it("leaves the blocked clause out when nothing was blocked", async () => {
+    bulk(
+      [
+        top("i0", "Update web", "done"),
+        top("i1", "Update api", "failed", { code: "engine_error" }),
+        top("summary", "Summary", "done", { result: { done: "1", total: "2", blocked: "0" } }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+    const text = title.closest("[role=status]")?.textContent ?? "";
+    expect(text).toContain("Updated 1 of 2. 1 failed.");
+    expect(text).not.toContain("blocked");
+  });
+
+  it("shows the blocked item in amber with what stopped and its three worst findings", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("i1", "Update api", "done"),
+        top("summary", "Summary", "done", {
+          result: { done: "1", total: "2", blocked: "1" },
+        }),
+      ],
+      "failed",
+    );
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    const row = rowOf("web");
+    expect(within(row).getByText("Blocked by vulnerabilities")).toBeTruthy();
+    expect(within(row).getByText("TierPlan stopped before changing web.")).toBeTruthy();
+    const list = within(row).getByRole("list", { name: "Findings" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    expect(list.textContent).toContain("CVE-2026-0000");
+    expect(list.textContent).toContain("CVE-2026-0002");
+    expect(list.textContent).not.toContain("CVE-2026-0003");
+    expect(within(row).getByText("and 2 more")).toBeTruthy();
+    // The other item keeps its own outcome and has no findings.
+    const other = rowOf("api");
+    expect(within(other).getByText("Updated")).toBeTruthy();
+    expect(within(other).queryByText("Blocked by vulnerabilities")).toBeNull();
+    // Amber, not red: the state dot is the degraded tone.
+    expect(
+      within(row).getByText("Blocked by vulnerabilities").previousElementSibling?.className,
+    ).toContain("bg-status-warning");
+  });
+
+  it("says an image that could not be checked couldn't be checked", async () => {
+    bulk(
+      [
+        ...refused("i0", "web", "vuln_unverified"),
+        top("i1", "Update api", "done"),
+        top("summary", "Summary", "done", { result: { done: "1", total: "2", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    const row = rowOf("web");
+    expect(within(row).getByText("Couldn't be checked")).toBeTruthy();
+    expect(within(row).getByText("TierPlan stopped before changing web.")).toBeTruthy();
+  });
+
+  it("counts the blocked items from the rows before the summary has arrived", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("i1", "Update api", "running"),
+        top("summary", "Summary", "waiting"),
+      ],
+      "running",
+    );
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    expect(within(rowOf("web")).getByText("Blocked by vulnerabilities")).toBeTruthy();
+    expect(screen.queryByText("Partly done")).toBeNull();
+  });
+
+  it("ends with Partly done when some were updated and some blocked", async () => {
+    bulk(
+      [
+        top("i0", "Update web", "done"),
+        top("i1", "Update api", "done"),
+        ...refused("i2", "cache"),
+        top("summary", "Summary", "done", { result: { done: "2", total: "3", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+    expect(title.closest("[role=status]")?.textContent).toContain(
+      "Updated 2 of 3. 1 blocked by vulnerabilities.",
+    );
+    expect(screen.queryByText("Nothing was updated")).toBeNull();
+  });
+
+  it("keeps the destructive alert when nothing was updated", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("summary", "Summary", "done", { result: { done: "0", total: "1", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Nothing was updated", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[role=alert]")?.textContent).toContain(
+      "Updated 0 of 1. 1 blocked by vulnerabilities.",
+    );
+  });
+});

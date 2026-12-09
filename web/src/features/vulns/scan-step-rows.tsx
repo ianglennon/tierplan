@@ -100,7 +100,7 @@ interface Finding {
 }
 
 // findingsOf are the finding lines the server sent, at most the five it caps them at, in its order.
-function findingsOf(raw: string | undefined): Finding[] {
+export function findingsOf(raw: string | undefined): Finding[] {
   const value = parseJson(raw);
   if (!Array.isArray(value)) return [];
   const out: Finding[] = [];
@@ -119,7 +119,7 @@ function findingsOf(raw: string | undefined): Finding[] {
 }
 
 // Whole numbers a result holds as text, or undefined when it is missing or not a number.
-function numberOf(raw: string | undefined): number | undefined {
+export function numberOf(raw: string | undefined): number | undefined {
   if (raw === undefined || raw === "") return undefined;
   const n = Number(raw);
   return Number.isFinite(n) ? n : undefined;
@@ -330,7 +330,7 @@ function StaleDbLine({ level, days }: { level: string; days: number }) {
 
 // FindingsList is the findings of a sub-row, open and never collapsed: up to five lines, then a link to
 // the rest on the Vulnerabilities page. A name or an ID is drawn as text and wraps; an ID never breaks.
-function FindingsList({
+export function FindingsList({
   findings,
   total,
   envId,
