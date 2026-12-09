@@ -599,8 +599,9 @@ func imageRow(im *findingsImage, mutes map[string]bool) findingsRow {
 	b.Services, b.Containers = findingsServices(im.img.Containers), findingsContainers(im.img.Containers)
 	if len(b.Repositories) > 0 {
 		b.Repository = b.Repositories[0]
-		b.Muted = mutes[b.Repository]
 	}
+	// The unnamed images' repository is "", and muting them is valid, so the lookup runs for them too.
+	b.Muted = mutes[b.Repository]
 	return row
 }
 

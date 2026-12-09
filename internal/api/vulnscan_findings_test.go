@@ -423,6 +423,34 @@ func TestVulnFindingsHoldersAndMuted(t *testing.T) {
 	}
 }
 
+// An image with no name is muted through the "-" segment, and its row says so.
+func TestVulnFindingsUnnamedImageMuted(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	k := imageKey(1)
+	unnamed := localHolder(f.envA, k)
+	unnamed.Names = nil
+	holders.set(f.envA, unnamed)
+	saveResult(t, store, k, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "3.0.2", 9.8))
+	f.scanningOn(t, f.envA)
+	f.vulnscan.Alerts = &vulnscan.AlertStore{Q: f.st.Q, W: f.st.Write}
+	f.h = f.build(t)
+
+	_, body, before := f.findings(t, "viewer", nil)
+	if len(before.Groups) != 1 || len(before.Groups[0].Images) != 1 || before.Groups[0].Images[0].Muted || before.Groups[0].Images[0].Repository != "" {
+		t.Fatalf("answer = %s, want one unnamed row that is not muted", body)
+	}
+	c := f.cookies["admin"]
+	rec := f.call(t, authReq{method: http.MethodPut, path: "/api/env/" + f.envA + "/vulns/alerts/mutes/-", cookie: c[0], csrf: c[1]})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mute = %d %s", rec.Code, rec.Body)
+	}
+	if _, body, after := f.findings(t, "viewer", nil); len(after.Groups) != 1 || !after.Groups[0].Images[0].Muted {
+		t.Errorf("answer = %s, want the unnamed row muted", body)
+	}
+}
+
 // unscoredFinding has no CVSS score and no usable severity, so it has no effective score.
 func unscoredFinding(id, pkg string) scanwire.Finding {
 	return scanwire.Finding{ID: id, Pkg: pkg, PkgType: "os", Installed: "1.0", Severity: "UNKNOWN"}
