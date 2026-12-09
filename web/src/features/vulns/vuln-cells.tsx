@@ -3,7 +3,14 @@
 
 import { useMemo } from "react";
 
-import { rollupSelector, useVulnSummary, type VulnRollup } from "@/api/vulns";
+import {
+  imageSelector,
+  rollupSelector,
+  useVulnImages,
+  useVulnSummary,
+  type VulnImage,
+  type VulnRollup,
+} from "@/api/vulns";
 import { Skeleton } from "@/components/ui/skeleton";
 import { VulnBadge } from "@/features/vulns/vuln-badge";
 import { usePermission } from "@/hooks/use-me";
@@ -82,4 +89,72 @@ export function VulnRollupCell({ envId, kind, name, id, form = "long" }: VulnRol
   if (summary.isError) return <VulnBadge state="unavailable" />;
   if (!summary.data) return <LoadingBadge />;
   return <RollupBadge envId={envId} row={summary.data.row} form={form} />;
+}
+
+// The environment's own badge, from the same summary the rows read: the dashboard's tile and the page
+// headers mount it. The roll-up covers the images containers use.
+export function VulnEnvironmentBadge({
+  envId,
+  form = "long",
+}: {
+  envId: string;
+  form?: "long" | "short";
+}) {
+  const allowed = usePermission("images.read", envId);
+  const select = useMemo(() => rollupSelector("environment"), []);
+  const summary = useVulnSummary(envId, select, { enabled: allowed });
+  if (!allowed) return <span className="text-muted-foreground">{DASH}</span>;
+  if (summary.isError) return <VulnBadge state="unavailable" />;
+  if (!summary.data) return <LoadingBadge />;
+  return <RollupBadge envId={envId} row={summary.data.row} form={form} />;
+}
+
+// ImageBadge draws an image of the list: its badge state and the fields the server gave it. An image the
+// list does not hold reads not scanned.
+function ImageBadge({
+  envId,
+  image,
+  form,
+}: {
+  envId: string;
+  image: VulnImage | null;
+  form: "long" | "short";
+}) {
+  const perms = useBadgePermissions(envId);
+  if (!image) return <VulnBadge state="not_scanned" form={form} {...perms} />;
+  return (
+    <VulnBadge
+      state={image.badge.state}
+      reason={image.badge.reason || image.reason}
+      verdict={image.verdict}
+      failCode={image.code}
+      nextRetry={image.nextRetry}
+      dbLevel={image.badge.dbLevel}
+      dbAgeDays={image.badge.dbAgeDays}
+      scannedAt={image.scannedAt}
+      envId={envId}
+      form={form}
+      {...perms}
+    />
+  );
+}
+
+// VulnImageCell is the badge of a row of the image list: the image whose engine IDs include imageId,
+// picked from the environment's one list of images. Every row of the list shares that request.
+export function VulnImageCell({
+  envId,
+  imageId,
+  form = "long",
+}: {
+  envId: string;
+  imageId: string;
+  form?: "long" | "short";
+}) {
+  const allowed = usePermission("images.read", envId);
+  const select = useMemo(() => imageSelector(imageId), [imageId]);
+  const images = useVulnImages(envId, select, { enabled: allowed });
+  if (!allowed) return <span className="text-muted-foreground">{DASH}</span>;
+  if (images.isError) return <VulnBadge state="unavailable" />;
+  if (!images.data) return <LoadingBadge />;
+  return <ImageBadge envId={envId} image={images.data.image} form={form} />;
 }

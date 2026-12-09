@@ -84,7 +84,8 @@ describe("VulnEnvironmentBadge", () => {
       }),
     });
     mount(<VulnEnvironmentBadge envId={ENV} form="long" />);
-    expect(screen.getByTestId("vuln-badge-loading")).toBeTruthy();
+    // The signed-in user is read first, then the summary: the Skeleton stands in until it answers.
+    expect(await screen.findByTestId("vuln-badge-loading")).toBeTruthy();
     const link = await screen.findByRole("link", { name: "2 High" });
     expect(link.getAttribute("href")).toBe("/vulnerabilities?env=e1");
     expect(summaryRequests).toBe(1);
