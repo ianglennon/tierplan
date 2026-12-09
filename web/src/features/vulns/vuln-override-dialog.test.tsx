@@ -233,6 +233,15 @@ describe("VulnOverrideDialog", () => {
     );
   });
 
+  it("words a whole-sentence reason as a clause after Couldn't be checked", () => {
+    mount({
+      keys: [{ key: "ccc_linux_amd64", image: "redis:7", reason: "gate_timeout" }],
+    });
+    expect(
+      screen.getByText("Couldn't be checked: the scan didn't finish within 15 minutes"),
+    ).toBeTruthy();
+  });
+
   it("words an update dialog with Update anyway", () => {
     mount({ kind: "update" });
     expect(screen.getByRole("dialog", { name: "Update with known vulnerabilities?" })).toBeTruthy();

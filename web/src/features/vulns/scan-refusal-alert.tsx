@@ -6,7 +6,7 @@ import { CircleX } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { reasonText } from "@/features/vulns/scan-step-rows";
+import { reasonClause } from "@/features/vulns/scan-step-rows";
 import { thresholdText } from "@/features/vulns/vuln-badge";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -72,9 +72,7 @@ export function ScanRefusalAlert({
   const count = refusedImages.length;
   // The scanner's own text is never drawn: the code maps to TierPlan's words, and a sentence loses its stop
   // so it reads inside this one.
-  const reason = unverified
-    ? reasonText(t, first?.reasonCode, first?.platform ?? "").replace(/\.$/, "")
-    : "";
+  const reason = unverified ? reasonClause(t, first?.reasonCode, first?.platform ?? "") : "";
   const body = unverified
     ? kind === "deploy"
       ? t("vulnsGate.refusal.deploy.unverified.body", { count, image: first?.image ?? "", reason })

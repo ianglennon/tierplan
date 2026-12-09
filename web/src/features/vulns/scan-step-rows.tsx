@@ -173,6 +173,18 @@ export function reasonText(t: Translate, code: string | undefined, platform: str
   });
 }
 
+// reasonClause is the reason as a clause to put after a colon ("Couldn't check this image: ..."): the words
+// of reasonText, except that a reason that is a whole sentence reads in its clause form, so it never puts a
+// capital letter and a second sentence after the colon.
+export function reasonClause(t: Translate, code: string | undefined, platform: string): string {
+  if (code !== undefined && SENTENCE_REASONS.has(code)) {
+    return t(`vulns.failClause.${code}`, {
+      platform: platform || t("vulnsGate.step.platformFallback"),
+    });
+  }
+  return reasonText(t, code, platform).replace(/\.$/, "");
+}
+
 // Mark is the mark of one sub-row, from the phase and outcome the server reports.
 function Mark({ phase, state, outcome }: { phase: string; state: string; outcome: string }) {
   if (state === "failed") {

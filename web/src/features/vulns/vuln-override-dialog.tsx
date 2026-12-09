@@ -16,7 +16,7 @@ import {
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { reasonText } from "@/features/vulns/scan-step-rows";
+import { reasonClause } from "@/features/vulns/scan-step-rows";
 import { thresholdText } from "@/features/vulns/vuln-badge";
 import { useT } from "@/i18n/use-t";
 
@@ -113,7 +113,7 @@ function CoveredRow({ item }: { item: OverrideKey }) {
       ) : item.reason ? (
         <span className="text-xs text-muted-foreground break-words">
           {t("vulnsGate.override.couldntCheck", {
-            reason: reasonText(t, item.reason, item.platform ?? "").replace(/\.$/, ""),
+            reason: reasonClause(t, item.reason, item.platform ?? ""),
           })}
         </span>
       ) : null}

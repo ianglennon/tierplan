@@ -209,6 +209,42 @@ describe("ScanRefusalAlert", () => {
     );
   });
 
+  it("words a reason that is a whole sentence as a clause after the colon", () => {
+    mount({
+      kind: "update",
+      code: "vuln_unverified",
+      name: "web_app",
+      refusedImages: [refusedImage({ reasonCode: "gate_timeout" })],
+    });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "TierPlan couldn't scan the new image: the scan didn't finish within 15 minutes. web_app is still running the version it had.",
+    );
+    cleanup();
+    mount({
+      code: "vuln_unverified",
+      refusedImages: [
+        refusedImage({
+          image: "redis:7",
+          platform: "linux/arm64",
+          reasonCode: "no_capable_holder",
+        }),
+      ],
+    });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "TierPlan couldn't scan redis:7: no agent that can scan linux/arm64 was available. Blocking is on, so nothing was changed.",
+    );
+  });
+
+  it("has words for a scan that ended with no result", () => {
+    mount({
+      code: "vuln_unverified",
+      refusedImages: [refusedImage({ image: "redis:7", reasonCode: "no_result" })],
+    });
+    const text = screen.getByRole("alert").textContent ?? "";
+    expect(text).toContain("the scan ended without a result TierPlan could read");
+    expect(text).not.toContain("the scanner gave no reason");
+  });
+
   it("never draws the scanner's own text for a code it has no words for", () => {
     mount({
       code: "vuln_unverified",
