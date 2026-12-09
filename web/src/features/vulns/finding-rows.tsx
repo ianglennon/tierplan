@@ -251,9 +251,11 @@ export function FindingRows({
           <TableHead className="w-32">{t("vulns.page.columns.severity")}</TableHead>
           <TableHead className="w-44">{t("vulns.page.columns.score")}</TableHead>
           <TableHead className="w-40">{t("vulns.page.columns.vulnerability")}</TableHead>
-          <TableHead className="min-w-48">{t("vulns.page.columns.package")}</TableHead>
-          <TableHead className="w-32">{t("vulns.page.columns.installed")}</TableHead>
-          <TableHead className="w-32">{t("vulns.page.columns.fixed")}</TableHead>
+          {/* Package has a set width, and Installed and Fixed share what is left: distro versions are
+              long, and the part that differs between them is at the end. */}
+          <TableHead className="w-48">{t("vulns.page.columns.package")}</TableHead>
+          <TableHead>{t("vulns.page.columns.installed")}</TableHead>
+          <TableHead>{t("vulns.page.columns.fixed")}</TableHead>
           {context && !unscored ? (
             <TableHead className="w-12">
               <span className="sr-only">{t("vulns.page.columns.actions")}</span>
