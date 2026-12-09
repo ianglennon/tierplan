@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import type { EnvironmentItem } from "@/api/environments";
+import { useEnvVulnIgnores, type VulnIgnore } from "@/api/vuln-ignores";
 import {
   useSaveVulnScanEnvPolicy,
   useVulnScanDefaults,
@@ -14,6 +15,7 @@ import {
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -22,6 +24,9 @@ import { cronOf, type ScheduleDraft, scheduleDraftOf } from "@/features/janitor/
 import { PolicyRow, rowIds } from "@/features/janitor/policy-row";
 import { ScheduleField, type ScheduleProblem } from "@/features/janitor/schedule-field";
 import { AgentNeededSentence } from "@/features/vulns/agent-needed";
+import { IgnoreDialog } from "@/features/vulns/ignore-dialog";
+import { IgnoreList } from "@/features/vulns/ignore-list";
+import { MutedList } from "@/features/vulns/muted-list";
 import { type Failure, failureOf } from "@/features/vulns/scan-defaults-card";
 import { ThresholdField } from "@/features/vulns/threshold-field";
 import { usePermission } from "@/hooks/use-me";
@@ -225,6 +230,101 @@ function Origin({ overridden, field, onReset, locked }: OriginProps) {
   );
 }
 
+// The dialog this card has open: adding an ignore in this environment, or changing one.
+type OpenIgnore = { mode: "add" } | { mode: "edit"; ignore: VulnIgnore };
+
+interface IgnoresSectionProps {
+  env: EnvironmentItem;
+  // Why the person may not change ignores here (vulns.ignore); absent when they may.
+  locked?: string;
+}
+
+// IgnoresSection is "Ignores for this environment" (D-12, D-13): the environment's own ignores, with
+// Add ignore, edit and remove, each acting at once. The ignores of every environment that apply here
+// follow under a Separator, read-only: they change only on Settings > Vulnerabilities. The lists grow
+// with the page and have no scroll area of their own.
+function IgnoresSection({ env, locked }: IgnoresSectionProps) {
+  const t = useT();
+  const ignores = useEnvVulnIgnores(env.id);
+  const [open, setOpen] = useState<OpenIgnore | null>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const own = (ignores.data ?? []).filter((i) => i.envId === env.id);
+  const everywhere = (ignores.data ?? []).filter((i) => !i.envId);
+
+  const add = (
+    <Button
+      ref={addRef}
+      type="button"
+      variant="outline"
+      size="sm"
+      className="w-fit max-md:h-11"
+      onClick={() => setOpen({ mode: "add" })}
+    >
+      {t("vulns.envCard.ignoresAdd")}
+    </Button>
+  );
+
+  return (
+    <div className="flex flex-col gap-3">
+      <h4 className="text-sm font-semibold">{t("vulns.envCard.ignoresTitle")}</h4>
+      {locked === undefined ? add : <NeedsTooltip reason={locked}>{add}</NeedsTooltip>}
+
+      {ignores.isPending ? (
+        <div className="flex flex-col gap-2" aria-busy="true">
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-9 w-full" />
+        </div>
+      ) : ignores.isError ? (
+        <p role="alert" className="text-sm text-status-offline-text">
+          {t("vulns.settings.ignores.loadFailed")}
+        </p>
+      ) : (
+        <>
+          <IgnoreList
+            ignores={own}
+            emptyText={t("vulns.settings.ignores.empty")}
+            canEdit={locked === undefined}
+            needsReason={locked}
+            environmentName={env.name}
+            onEdit={(ignore) => setOpen({ mode: "edit", ignore })}
+          />
+          {everywhere.length > 0 ? (
+            <>
+              <Separator />
+              <p className="text-sm font-medium">{t("vulns.envCard.appliesToAll")}</p>
+              <IgnoreList
+                ignores={everywhere}
+                emptyText=""
+                canEdit={false}
+                readOnly
+                environmentName={env.name}
+              />
+            </>
+          ) : null}
+        </>
+      )}
+
+      {open?.mode === "add" ? (
+        <IgnoreDialog
+          mode="add"
+          envId={env.id}
+          open
+          onOpenChange={(next) => (next ? undefined : setOpen(null))}
+          onClosed={() => addRef.current?.focus()}
+        />
+      ) : null}
+      {open?.mode === "edit" ? (
+        <IgnoreDialog
+          mode="edit"
+          ignore={open.ignore}
+          open
+          onOpenChange={(next) => (next ? undefined : setOpen(null))}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 interface EnvVulnsCardProps {
   env: EnvironmentItem;
 }
@@ -252,6 +352,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
           needs: needs.reason ?? t("needs.role.admin"),
           environment: env.name,
         });
+  const ignoreLocked = lockOf(useNeeds("vulns.ignore", env.id));
   const locks: Record<FieldName, string | undefined> = {
     enabled: lockOf(toggle),
     schedule: lockOf(scheduling),
@@ -536,6 +637,13 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
           </div>
         </div>
       )}
+
+      <IgnoresSection env={env} locked={ignoreLocked} />
+
+      <div className="flex flex-col gap-3">
+        <h4 className="text-sm font-semibold">{t("vulns.envCard.mutedTitle")}</h4>
+        <MutedList envId={env.id} />
+      </div>
     </SettingsCard>
   );
 }

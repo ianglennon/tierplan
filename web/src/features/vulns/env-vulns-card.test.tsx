@@ -396,7 +396,7 @@ describe("EnvVulnsCard ignores and muted alerts", () => {
   it("lists the environment's ignores, then the all-environment ones read-only under a separator", async () => {
     ignores = [
       ignore(),
-      ignore({ id: "ig2", vulnId: "CVE-2026-0002", envId: null, scope: "global", repository: "" }),
+      ignore({ id: "ig2", vulnId: "CVE-2026-0002", envId: null, scope: "all", repository: "" }),
     ];
     mount();
     const own = await screen.findByRole("heading", { name: "Ignores for this environment" });
@@ -404,7 +404,7 @@ describe("EnvVulnsCard ignores and muted alerts", () => {
     expect(await screen.findByText("CVE-2026-0001")).toBeTruthy();
     expect(screen.getByText("CVE-2026-0002")).toBeTruthy();
     expect(screen.getByText("Applies to all environments")).toBeTruthy();
-    expect(screen.getByRole("separator")).toBeTruthy();
+    expect(document.querySelector('[data-slot="separator"]')).not.toBeNull();
     // Only the environment's own ignore has an actions menu.
     expect(screen.getAllByRole("button", { name: /^Actions for / })).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Actions for CVE-2026-0001" })).toBeTruthy();
@@ -420,20 +420,33 @@ describe("EnvVulnsCard ignores and muted alerts", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText("Applies to all environments")).toBeNull();
-    expect(screen.queryByRole("separator")).toBeNull();
+    expect(document.querySelector('[data-slot="separator"]')).toBeNull();
   });
 
   it("opens the add dialog for this environment from Add ignore", async () => {
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Add ignore" }));
-    expect(await screen.findByRole("dialog", { name: "Add an ignore" })).toBeTruthy();
+    // The button is shut until /api/me has said what the caller holds.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Add ignore" }).getAttribute("aria-disabled"),
+      ).toBeNull(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add ignore" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Add an ignore");
   });
 
   it("unmutes a repository at once, with no Save", async () => {
     mutes = [mute(NGINX)];
     mount();
     expect(await screen.findByRole("heading", { name: "Muted alerts" })).toBeTruthy();
-    fireEvent.click(await screen.findByRole("button", { name: `Unmute alerts for ${NGINX}` }));
+    const unmuteName = `Unmute alerts for ${NGINX}`;
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: unmuteName }).getAttribute("aria-disabled"),
+      ).toBeNull(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: unmuteName }));
     await waitFor(() =>
       expect(seen).toContain(
         `DELETE /api/env/${ENV}/vulns/alerts/mutes/${encodeURIComponent(NGINX)}`,
