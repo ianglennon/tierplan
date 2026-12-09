@@ -107,7 +107,26 @@
         "none": "No database yet",
         "agentNeeded": "Agent needed"
       },
-      "empty": "No environment has a database yet."
+      "empty": "No environment has a database yet.",
+      "neverBuilt": "No database built yet",
+      "builtLabel": "Build time",
+      "refreshedLabel": "Last refresh",
+      "statusFailed": "TierPlan couldn't read the database status.",
+      "rowFailed": "Couldn't read",
+      "tableLabel": "Database age in each environment",
+      "errors": {
+        "fetch_failed": "TierPlan couldn't download the database from its source.",
+        "digest_mismatch": "The download didn't match its checksum, so it was thrown away.",
+        "truncated": "The download ended early, so it was thrown away.",
+        "bad_layout": "The download wasn't laid out the way the scanner expects.",
+        "size_out_of_band": "The download was a size the scanner doesn't expect, so it was thrown away.",
+        "wrong_schema": "The source offered a database for a different scanner version.",
+        "older_build": "The source only offered a database older than the one already held.",
+        "bad_db_file": "The downloaded database file couldn't be opened.",
+        "signature_invalid": "The download's signature didn't check out, so it was thrown away.",
+        "no_space": "There wasn't enough disk space to store the database.",
+        "unknown": "The last refresh failed."
+      }
     },
     "about": {
       "title": "About the scanner",

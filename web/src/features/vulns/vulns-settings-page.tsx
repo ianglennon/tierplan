@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { AboutScannerCard } from "@/features/vulns/about-scanner-card";
+import { VulnDBCard } from "@/features/vulns/vuln-db-card";
 
 // VulnsSettingsPage is the card stack of Settings > Vulnerabilities (UI-SPEC S5), 24px apart and
 // 16px under 768px. The cards sit in this order, and a later plan inserts its card at its place and
@@ -14,6 +15,7 @@ import { AboutScannerCard } from "@/features/vulns/about-scanner-card";
 export function VulnsSettingsPage() {
   return (
     <div className="flex flex-col gap-4 md:gap-6">
+      <VulnDBCard />
       <AboutScannerCard />
     </div>
   );
