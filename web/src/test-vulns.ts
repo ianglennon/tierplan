@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import type {
+  VulnFinding,
+  VulnFindings,
+  VulnFindingsGroup,
+  VulnFindingsImage,
+} from "@/api/vuln-findings";
 import type { VulnCoverage, VulnImage, VulnRollup, VulnSummary, VulnVerdict } from "@/api/vulns";
 
 // A verdict with nothing in it, at the default thresholds (notify at Medium, block at Critical). A test
@@ -108,6 +114,85 @@ export function vulnImage(over: Partial<VulnImage> = {}): VulnImage {
     used: true,
     verdict: vulnVerdict(),
     via: "full",
+    ...over,
+  };
+}
+
+// One finding line of an image: a scored critical finding with a fix, by default.
+export function vulnFinding(over: Partial<VulnFinding> = {}): VulnFinding {
+  return {
+    band: "critical",
+    block: false,
+    dataSource: "nvd",
+    effective: { kind: "scored", score: 9.8, source: "nvd", version: "3.x" },
+    fixable: true,
+    fixed: "3.0.2",
+    ignored: false,
+    installed: "3.0.1",
+    notify: true,
+    pkg: "openssl",
+    pkgType: "os",
+    severity: "CRITICAL",
+    status: "fixed",
+    vulnId: "CVE-2026-0001",
+    ...over,
+  };
+}
+
+// One image row of the findings answer: nginx in environment e1 with two critical and one high line,
+// three of them fixable, run by one container of the stack web.
+export function vulnFindingsImage(over: Partial<VulnFindingsImage> = {}): VulnFindingsImage {
+  return {
+    containers: [{ id: "c1", name: "web_app.1", nodeId: "n1", service: "web_app" }],
+    counts: { critical: 2, high: 1, low: 0, medium: 0 },
+    envId: "e1",
+    envName: "e1",
+    fixable: 3,
+    key: "aaa_linux_amd64",
+    muted: false,
+    names: ["nginx:1.27"],
+    platform: "linux/amd64",
+    repositories: ["nginx"],
+    repository: "nginx",
+    scannedAt: "2026-12-09T10:00:00Z",
+    services: ["web_app"],
+    stacks: ["web"],
+    unscored: 0,
+    used: true,
+    worstScore: 9.8,
+    ...over,
+  };
+}
+
+// One environment group of the findings answer, holding the images it is given.
+export function vulnFindingsGroup(over: Partial<VulnFindingsGroup> = {}): VulnFindingsGroup {
+  return {
+    envId: "e1",
+    envName: "e1",
+    images: [vulnFindingsImage()],
+    lastScanAt: "2026-12-09T10:00:00Z",
+    ...over,
+  };
+}
+
+// The answer of the findings route: one environment with one vulnerable image, scanning complete and no
+// notice. A test sets the groups, notices and coverage it wants to see.
+export function vulnFindings(over: Partial<VulnFindings> = {}): VulnFindings {
+  const groups = over.groups ?? [vulnFindingsGroup()];
+  const images = groups.reduce((n, g) => n + (g.images?.length ?? 0), 0);
+  return {
+    agentNeeded: [],
+    chips: { all: 3, critical: 2, high: 3, medium: 3 },
+    coverage: "complete",
+    cves: [],
+    failedEnvironments: [],
+    groups,
+    notScanned: [],
+    scanOff: [],
+    total: images,
+    truncated: false,
+    unscannedImages: 0,
+    unscored: { cves: [], images: [], total: 0, truncated: false },
     ...over,
   };
 }
