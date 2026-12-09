@@ -10,6 +10,7 @@
       "marker": "Muted",
       "markerTooltip": "Alerts are muted for this image. Badges still show its findings.",
       "emptyList": "No repositories are muted. Mute one from a row on the Vulnerabilities page.",
+      "noName": "an image with no name",
       "failed": "TierPlan couldn't change the mute. Try again."
     }
   }
