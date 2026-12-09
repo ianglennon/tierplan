@@ -442,11 +442,21 @@ export function ReviewPage({
   const wouldBlock = gateOn ? images.filter((i) => i.vuln?.wouldBlock) : [];
   const unscannable = gateOn ? images.filter((i) => i.vuln?.state === "unscannable") : [];
   const overrideKeys = overrideKeysOf(t, wouldBlock, unscannable, gate?.threshold);
+  // Deploy anyway is offered only to someone who may use it, and never in place of a Deploy held back for
+  // another reason: that keeps its label, its tooltip and aria-disabled.
   const anyway =
     wouldBlock.length > 0 &&
     gate?.overrideAllowed === true &&
     mayOverride &&
-    overrideKeys.length > 0;
+    overrideKeys.length > 0 &&
+    !blocked;
+  // How the summary Alert ends: what this person can do about it.
+  const overrideSentence =
+    gate?.overrideAllowed !== true
+      ? t("vulnsGate.review.overridesOff", { environment: envName })
+      : !mayOverride
+        ? t("vulnsGate.review.askPermission", { permission: t("grants.extra.vulnsOverride.label") })
+        : t(update ? "vulnsGate.review.canOverrideUpdate" : "vulnsGate.review.canOverride");
   const problems = (data?.problems ?? []).filter((p) => p.code !== OPERATION_LOCKED);
   const changed = data?.services ?? [];
   const unchanged = data !== undefined && noChange(data);
@@ -657,7 +667,7 @@ export function ReviewPage({
               </AlertTitle>
               <AlertDescription>
                 {t("vulnsGate.review.blockedBody", { threshold: thresholdText(t, gate.threshold) })}{" "}
-                {t(update ? "vulnsGate.review.canOverrideUpdate" : "vulnsGate.review.canOverride")}
+                {overrideSentence}
               </AlertDescription>
             </Alert>
           ) : null}

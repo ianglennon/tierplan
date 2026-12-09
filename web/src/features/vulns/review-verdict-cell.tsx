@@ -68,14 +68,16 @@ function WouldBlockMarker({ threshold }: { threshold?: number }) {
 
 // The caption under the badge, by the server's state: what will happen at the switch. A verdict, a stale
 // database and an unavailable read have no caption of their own (the badge's words and tooltip say it).
-function captionKey(state: ReviewVuln["state"]): string | undefined {
+function captionKey(state: ReviewVuln["state"], blocking: boolean): string | undefined {
   switch (state) {
     case "not_scanned":
       return "vulnsGate.review.notScanned";
     case "agent_needed":
       return "vulnsGate.review.agentNeeded";
-    case "failed":
     case "unscannable":
+      // With blocking on the switch is refused unless overridden; with it off the deploy tries again.
+      return blocking ? "vulnsGate.review.couldntScanBlocking" : "vulnsGate.review.couldntScan";
+    case "failed":
       return "vulnsGate.review.couldntScan";
     default:
       return undefined;
@@ -103,7 +105,7 @@ export function ReviewVerdictCell({
   if (vuln.state === "unchanged") {
     return <span className="text-xs text-muted-foreground">{t("vulnsGate.review.unchanged")}</span>;
   }
-  const key = captionKey(vuln.state);
+  const key = captionKey(vuln.state, blocking === true);
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-1">

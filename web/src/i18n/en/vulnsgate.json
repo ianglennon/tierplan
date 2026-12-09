@@ -78,7 +78,10 @@
       "canOverride": "You can deploy anyway and give a reason.",
       "canOverrideUpdate": "You can update anyway and give a reason.",
       "deployAnyway": "Deploy anyway…",
-      "updateAnyway": "Update anyway…"
+      "updateAnyway": "Update anyway…",
+      "couldntScanBlocking": "Couldn't be scanned. With blocking on, the switch is refused unless overridden.",
+      "overridesOff": "Overrides are turned off in {{environment}}.",
+      "askPermission": "Ask an administrator for the permission “{{permission}}”."
     },
     "override": {
       "title": {
