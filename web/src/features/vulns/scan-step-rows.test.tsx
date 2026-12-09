@@ -361,6 +361,22 @@ describe("a finished scan sub-row", () => {
     expect(screen.getByText(/Couldn't check this image/)).toBeTruthy();
   });
 
+  it("gives the badge of an unscannable image the reason the server named", () => {
+    drawRows([
+      row({
+        phase: "done",
+        outcome: "unverified",
+        badge: "unscannable",
+        reasonCode: "agent_needs_update",
+      }),
+    ]);
+    const badge = screen.getByTestId("vuln-badge");
+    const id = badge.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(id)?.textContent).toBe(
+      "This host's agent is too old to scan. Update the agent to scan it.",
+    );
+  });
+
   it("is not clean when the scan failed", () => {
     drawRows([row({ phase: "done", outcome: "warned", badge: "failed", reasonCode: "timeout" })]);
     expect(screen.queryByText(/None found/)).toBeNull();

@@ -440,6 +440,8 @@ function SubRow({
                   envId={envId}
                   q={result.repository || undefined}
                   failCode={result.reasonCode}
+                  // An unscannable image words its tooltip from the reason; the badge reads the code as both.
+                  reason={result.reasonCode}
                   form="long"
                 />
               ) : null}
