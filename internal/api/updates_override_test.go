@@ -4,7 +4,10 @@
 package api_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -238,5 +241,105 @@ func TestBulkRejectsOverride(t *testing.T) {
 				t.Errorf("jobs = %+v, want none", started)
 			}
 		})
+	}
+}
+
+// getUpdateJobMap reads an update job as the console does, as a generic object so that a field that must be absent can be seen to be.
+func (f *envFix) getUpdateJobMap(t *testing.T, e envBody, jobID string) map[string]any {
+	t.Helper()
+	rec := f.req(t, http.MethodGet, "/api/env/"+e.ID+"/update-jobs/"+jobID, "")
+	if rec.code != http.StatusOK {
+		t.Fatalf("GET update job: %d %s", rec.code, rec.body)
+	}
+	return decode[map[string]any](t, rec)
+}
+
+// D-16 b: an update job a person started answers the request it was started with, so the console can send it again, and never the
+// override, whether it was sent with one or not.
+func TestUpdateJobEchoesRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		extra string
+	}{
+		{"without an override", ""},
+		{"with an override", `"vulnOverride":` + overrideJSON("CVE not reachable here", overrideKey)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := newUpdateOverrideFix(t, true)
+
+			extra := `"force":true`
+			if tc.extra != "" {
+				extra += "," + tc.extra
+			}
+			rec := o.override.do(http.MethodPost, "updates/run", serviceUpdateJSON(extra))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("update: %d %s", rec.Code, rec.Body)
+			}
+			jobID := answerOf[updateRunAnswer](t, rec).JobID
+			o.f.awaitUpdate(t, jobID)
+
+			job := o.f.getUpdateJobMap(t, o.e, jobID)
+			want := map[string]any{"kind": "service", "name": "web", "expect": map[string]any{"web": updDigest('b')}, "force": true}
+			if got, ok := job["request"].(map[string]any); !ok || !reflect.DeepEqual(got, want) {
+				t.Errorf("request = %v, want %v and no vulnOverride", job["request"], want)
+			}
+			raw, _ := json.Marshal(job)
+			if strings.Contains(string(raw), "vulnOverride") || strings.Contains(string(raw), "CVE not reachable here") {
+				t.Errorf("the job answers an override: %s", raw)
+			}
+		})
+	}
+}
+
+// The job of a bulk update is nobody's single request: it carries none.
+func TestBulkJobHasNoRequest(t *testing.T) {
+	t.Parallel()
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+	f, e := bulkSwarm(t, heads, nil, plainService("web", 'a'))
+
+	rec := f.bulkRun(t, bulkItem(e.ID, "service", "web", map[string]string{"web": updDigest('b')}))
+	if rec.code != http.StatusOK {
+		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
+	}
+	jobID := decode[bulkAnswer](t, rec).jobOf(t, e.ID)
+	f.awaitUpdate(t, jobID)
+	if job := f.getUpdateJobMap(t, e, jobID); job["request"] != nil {
+		t.Errorf("request = %v, want none for a bulk job", job["request"])
+	}
+}
+
+// A stack update the update route started keeps its request on the stack's own job, as updateRequest and never as request (which is
+// the deploy route's), without the override.
+func TestStackUpdateJobEchoesUpdateRequest(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	gate.PolicyAnswer.Blocking, gate.PolicyAnswer.OverrideAllowed = true, true
+	s := newShopWith(t, func(f *envFix) { f.scanGate = gate }, "web", "api")
+	s.move(t, "web", 'b')
+	c := s.f.overrideCaller(t, s.e, "overrider-1")
+
+	rec := c.do(http.MethodPost, "updates/run", `{"kind":"stack","name":"shop","vulnOverride":`+overrideJSON("CVE not reachable here", overrideKey)+`}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", rec.Code, rec.Body)
+	}
+	jobID := answerOf[stackRunAnswer](t, rec).JobID
+	s.f.awaitDeploy(t, jobID)
+
+	got := c.do(http.MethodGet, "stacks/"+s.st.ID+"/deploys/"+jobID, "")
+	if got.Code != http.StatusOK {
+		t.Fatalf("GET stack job: %d %s", got.Code, got.Body)
+	}
+	job := answerOf[map[string]any](t, got)
+	want := map[string]any{"kind": "stack", "name": "shop"}
+	if r, ok := job["updateRequest"].(map[string]any); !ok || !reflect.DeepEqual(r, want) {
+		t.Errorf("updateRequest = %v, want %v and no vulnOverride", job["updateRequest"], want)
+	}
+	if job["request"] != nil {
+		t.Errorf("request = %v, want none: the update did not come through the deploy route", job["request"])
+	}
+	if strings.Contains(got.Body.String(), "vulnOverride") || strings.Contains(got.Body.String(), "CVE not reachable here") {
+		t.Errorf("the stack job answers an override: %s", got.Body)
 	}
 }
