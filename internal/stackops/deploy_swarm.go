@@ -180,6 +180,9 @@ type SwarmDeployInput struct {
 	// Automatic is set only by the server, for a deploy no person started (a poll or a webhook of a git stack). The gate
 	// then never honours an override (D-19). A request cannot set it: it is not read from one.
 	Automatic bool
+	// VulnOverride is the reasoned override a person sent with the deploy, for the gate to judge again at the lock (D-14,
+	// D-15). It is nil for an automatic deploy and for one that sent none, and is kept nowhere (RESEARCH Pitfall 6).
+	VulnOverride *GateOverride
 	// OnDone, when set, is called once with the result before the job's last item is finished,
 	// so a job that reads as finished has already been recorded by the caller.
 	OnDone func(DeployResult)
@@ -799,7 +802,7 @@ func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Re
 	}
 	v := d.Scan.Judge(ctx, GateRequest{
 		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: images,
-		Pull: d.gatePull(in.EnvID), Caller: in.Caller, Automatic: in.Automatic,
+		Pull: d.gatePull(in.EnvID), Caller: in.Caller, Automatic: in.Automatic, Override: in.VulnOverride,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
 		return v.Pulled, nil, true

@@ -110,6 +110,9 @@ type StandaloneDeployInput struct {
 	// Automatic is set only by the server, for a deploy no person started (a poll or a webhook of a git stack). The gate
 	// then never honours an override (D-19). A request cannot set it: it is not read from one.
 	Automatic bool
+	// VulnOverride is the reasoned override a person sent with the deploy, for the gate to judge again at the lock (D-14,
+	// D-15). It is nil for an automatic deploy and for one that sent none, and is kept nowhere (RESEARCH Pitfall 6).
+	VulnOverride *GateOverride
 	// OnDone, when set, is called once with the result before the job's last item is finished.
 	OnDone func(DeployResult)
 }
@@ -348,7 +351,7 @@ func (d Deps) DeployStandalone(ctx context.Context, in StandaloneDeployInput, r 
 	return d.standaloneTail(ctx, j, standaloneTail{
 		EnvID: in.EnvID, NodeID: in.NodeID, Name: in.Stack.Name,
 		Project: project, Live: live, Diff: diff, Pinned: pinned, Pins: standalonePins(items, pinned),
-		Scan: standaloneScan{Skip: scanSkip, Subject: in.Stack.Name, Caller: in.Caller, Automatic: in.Automatic},
+		Scan: standaloneScan{Skip: scanSkip, Subject: in.Stack.Name, Caller: in.Caller, Automatic: in.Automatic, Override: in.VulnOverride},
 		Cleanup: func(created []string) {
 			d.cleanupStandalone(ctx, in.EnvID, in.NodeID, in.Stack, live.Containers, created, &res, prog)
 		},
@@ -493,6 +496,8 @@ type standaloneScan struct {
 	Subject   string
 	Caller    Caller
 	Automatic bool
+	// Override is the person's reasoned override, passed to the gate as it was sent.
+	Override *GateOverride
 }
 
 // standaloneTail runs the end of a standalone deploy: the rows of what will be created, the pre-pull of the
@@ -1081,7 +1086,7 @@ func (d Deps) standaloneScanStep(ctx context.Context, t standaloneTail, r *jobs.
 	}
 	v := d.Scan.Judge(ctx, GateRequest{
 		EnvID: t.EnvID, Subject: t.Scan.Subject, SubjectKind: "stack", Images: images,
-		Pull: d.gatePull(t.EnvID), Caller: t.Scan.Caller, Automatic: t.Scan.Automatic,
+		Pull: d.gatePull(t.EnvID), Caller: t.Scan.Caller, Automatic: t.Scan.Automatic, Override: t.Scan.Override,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
 		return v.Pulled, nil, true

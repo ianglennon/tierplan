@@ -72,6 +72,8 @@ type StackDeployRequest struct {
 	Services     []string          `json:"services,omitempty" maxItems:"200" doc:"For mode update: the services to move, by the name in the compose file or by the swarm name"`
 	// AcknowledgeConcurrent says the person saw what changed since the draft was started.
 	AcknowledgeConcurrent bool `json:"acknowledgeConcurrent,omitempty" doc:"Set when the review answered concurrent and the person has seen what changed and wants to deploy the draft over it. Without it, a draft that started from an older revision than the newest good one is 409 concurrent_unacknowledged and nothing is deployed"`
+	// VulnOverride is the person's reason to deploy images the vulnerability gate refuses.
+	VulnOverride *VulnOverrideBody `json:"vulnOverride,omitempty" doc:"A reasoned override of a vulnerability refusal, for this deploy only: the reason and the content keys it covers. Refused before anything starts with 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where the environment turns overrides off, 422 vuln_override_reason for a reason that is blank or over 500 characters once trimmed and 422 vuln_override_keys for a key that does not parse or none. The gate decides again when the deploy holds the lock. Never carried by an automatic deploy and never stored"`
 }
 
 // StackDeployInput is the path and body of the deploy route.
@@ -389,6 +391,15 @@ type deployOpts struct {
 	Escalating *bool
 }
 
+// override is the override a deploy of this body may carry to the gate: the person's own, and none for a deploy a poll or
+// a webhook started (D-19), however the body came to hold one.
+func (o deployOpts) override(body StackDeployRequest) *stackops.GateOverride {
+	if o.Trigger != "" {
+		return nil
+	}
+	return body.VulnOverride.gate()
+}
+
 // noteHostAccess tells o.Escalating whether the stack asks for host access, judged without a role (stackops.HostAccess),
 // so an Admin's deploy of it is known for what it is. A stack that can't be read for it counts as escalating: the owner
 // is then held to the stricter rule.
@@ -612,6 +623,8 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 		Ingress: claims,
 		// Only a deploy a poll or a webhook started is automatic: no request field maps to it (D-19, T-35-30).
 		Automatic: o.Trigger != "",
+		// An automatic deploy carries no override, whatever the body says (D-19, T-35-37).
+		VulnOverride: o.override(body),
 	}
 	out, err := launchStackDeploy(ctx, d, launch{
 		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,
@@ -792,6 +805,8 @@ func deployStandaloneStack(ctx context.Context, d StacksDeps, p, viewer *rbac.Pr
 		Ingress:       claims,
 		// Only a deploy a poll or a webhook started is automatic: no request field maps to it (D-19, T-35-30).
 		Automatic: o.Trigger != "",
+		// An automatic deploy carries no override, whatever the body says (D-19, T-35-37).
+		VulnOverride: o.override(body),
 	}
 	return launchStackDeploy(ctx, d, launch{
 		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,

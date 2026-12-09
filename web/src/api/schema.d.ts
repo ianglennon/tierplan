@@ -15900,6 +15900,8 @@ export interface components {
             };
             /** @description For mode update: the services to move, by the name in the compose file or by the swarm name */
             services?: string[] | null;
+            /** @description A reasoned override of a vulnerability refusal, for this deploy only: the reason and the content keys it covers. Refused before anything starts with 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where the environment turns overrides off, 422 vuln_override_reason for a reason that is blank or over 500 characters once trimmed and 422 vuln_override_keys for a key that does not parse or none. The gate decides again when the deploy holds the lock. Never carried by an automatic deploy and never stored */
+            vulnOverride?: components["schemas"]["VulnOverrideBody"];
         };
         StackDetail: {
             /** @description Left out unless the stack was adopted (source adopted): whether its first deploy is still to come */
@@ -19867,6 +19869,12 @@ export interface components {
         VulnImageListBody: {
             /** @description Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key */
             images: components["schemas"]["VulnImageBody"][] | null;
+        };
+        VulnOverrideBody: {
+            /** @description The content keys the review or the refusal showed as blocked or unverified, each a digest and a platform as "sha256:<64 hex> os/arch[/variant]" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named, and a key that does not parse is 422 vuln_override_keys */
+            keys: string[] | null;
+            /** @description Why the person accepts the risk, 1 to 500 characters once trimmed (422 vuln_override_reason otherwise). Stored in the audit log with their name */
+            reason: string;
         };
         VulnRollupBody: {
             /** @description The images behind the group by what keeps them from a clean answer, for the badge's tooltip */
