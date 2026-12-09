@@ -131,6 +131,7 @@ type VulnFindingCVERow struct {
 // VulnFindingsUnscoredBody is the findings that have no score and no usable severity, which are in no chip, count or worst score.
 type VulnFindingsUnscoredBody struct {
 	Images    []VulnFindingsImageBody `json:"images" doc:"With group image: the images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID. Empty with group cve"`
+	Cves      []VulnFindingCVERow     `json:"cves" doc:"With group cve: the vulnerabilities with an unscored line that passes the filters other than the severity, by vulnerability ID, at most 500. Empty with group image"`
 	Total     int                     `json:"total" minimum:"0" doc:"How many such images (group image) or vulnerabilities (group cve) match, whatever the cap"`
 	Truncated bool                    `json:"truncated" doc:"True when total is more than the rows returned"`
 }
@@ -267,11 +268,11 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 
 	body := VulnFindingsBody{
 		Groups: []VulnFindingsGroupBody{}, Cves: []VulnFindingCVERow{}, Coverage: "none",
-		Unscored:    VulnFindingsUnscoredBody{Images: []VulnFindingsImageBody{}},
+		Unscored:    VulnFindingsUnscoredBody{Images: []VulnFindingsImageBody{}, Cves: []VulnFindingCVERow{}},
 		AgentNeeded: []FailedEnvironmentBody{}, ScanOff: []FailedEnvironmentBody{}, NotScanned: []FailedEnvironmentBody{}, FailedEnvironments: []FailedEnvironmentBody{},
 	}
 	byCVE := in.Group == "cve"
-	cves := cveSet{}
+	cves, unscoredCVEs := cveSet{}, cveSet{}
 	var rows, unscoredRows []findingsRow
 	lastScan := map[string]time.Time{}
 	totalImages, scannedImages := 0, 0
@@ -303,8 +304,9 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 				continue
 			}
 			if byCVE {
-				scoredLines, _ := flt.split(im, &body.Chips)
+				scoredLines, unscoredLines := flt.split(im, &body.Chips)
 				cves.add(im, scoredLines)
+				unscoredCVEs.add(im, unscoredLines)
 				continue
 			}
 			scored, unscored := flt.rowsOf(im, r.Val.mutes, &body.Chips)
@@ -326,8 +328,10 @@ func listVulnFindings(ctx context.Context, d VulnScanDeps, in *VulnFindingsInput
 		body.Coverage = "partial"
 	}
 	if byCVE {
-		body.Cves = cves.rows()
-		body.Total = len(body.Cves)
+		all, unscoredAll := cves.rows(), unscoredCVEs.rows()
+		body.Total, body.Unscored.Total = len(all), len(unscoredAll)
+		body.Truncated, body.Unscored.Truncated = len(all) > maxListRows, len(unscoredAll) > maxListRows
+		body.Cves, body.Unscored.Cves = all[:min(len(all), maxListRows)], unscoredAll[:min(len(unscoredAll), maxListRows)]
 		return &VulnFindingsOutput{CacheControl: "no-store", Body: sortedNotices(body)}, nil
 	}
 	slices.SortStableFunc(rows, compareFindingsRows)
@@ -769,13 +773,19 @@ func (s cveSet) add(im *findingsImage, lines []findingLine) {
 	}
 }
 
-// rows are the vulnerability rows in the order of their IDs.
+// maxCVEAffected is how many affected images one vulnerability row lists; moreAffected counts the rest.
+const maxCVEAffected = 50
+
+// rows are the vulnerability rows in the answer's order: the worst score first, then the vulnerability ID, so the order never depends
+// on how the environments answered. The unscored rows all score 0, so they are by ID.
 func (s cveSet) rows() []VulnFindingCVERow {
 	out := make([]VulnFindingCVERow, 0, len(s))
 	for _, a := range s {
 		out = append(out, a.row())
 	}
-	slices.SortStableFunc(out, func(a, b VulnFindingCVERow) int { return cmp.Compare(a.VulnID, b.VulnID) })
+	slices.SortStableFunc(out, func(a, b VulnFindingCVERow) int {
+		return cmp.Or(cmp.Compare(b.WorstScore, a.WorstScore), cmp.Compare(a.VulnID, b.VulnID))
+	})
 	return out
 }
 
@@ -797,9 +807,10 @@ func (a *cveAgg) row() VulnFindingCVERow {
 	})
 	row := VulnFindingCVERow{
 		VulnID: a.id, WorstScore: float64(a.worst) / 10, Band: string(a.band), Fixable: a.fixable,
-		Images: len(entries), Environments: len(envSet), Affected: make([]VulnFindingAffectedBody, 0, len(entries)),
+		Images: len(entries), Environments: len(envSet), Affected: make([]VulnFindingAffectedBody, 0, min(len(entries), maxCVEAffected)),
+		MoreAffected: max(0, len(entries)-maxCVEAffected),
 	}
-	for _, e := range entries {
+	for _, e := range entries[:min(len(entries), maxCVEAffected)] {
 		row.Affected = append(row.Affected, e.body())
 	}
 	return row

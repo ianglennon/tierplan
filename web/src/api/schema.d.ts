@@ -19565,6 +19565,8 @@ export interface components {
             worstScore: number;
         };
         VulnFindingsUnscoredBody: {
+            /** @description With group cve: the vulnerabilities with an unscored line that passes the filters other than the severity, by vulnerability ID, at most 500. Empty with group image */
+            cves: components["schemas"]["VulnFindingCVERow"][] | null;
             /** @description With group image: the images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID. Empty with group cve */
             images: components["schemas"]["VulnFindingsImageBody"][] | null;
             /**

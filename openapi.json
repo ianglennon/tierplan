@@ -30943,6 +30943,16 @@
       "VulnFindingsUnscoredBody": {
         "additionalProperties": false,
         "properties": {
+          "cves": {
+            "description": "With group cve: the vulnerabilities with an unscored line that passes the filters other than the severity, by vulnerability ID, at most 500. Empty with group image",
+            "items": {
+              "$ref": "#/components/schemas/VulnFindingCVERow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "images": {
             "description": "With group image: the images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID. Empty with group cve",
             "items": {
@@ -30966,6 +30976,7 @@
         },
         "required": [
           "images",
+          "cves",
           "total",
           "truncated"
         ],

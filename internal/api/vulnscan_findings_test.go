@@ -974,7 +974,8 @@ func TestVulnFindingsByCVEOrderAndCap(t *testing.T) {
 	for i := 1; i <= 500; i++ {
 		table2.add(f.envA, i, fmt.Sprintf("registry.example/app-%03d:1", i), 5.0)
 	}
-	f.useFindings(t, table2, f.envA)
+	f.vulnscan.Findings = table2
+	f.h = f.build(t)
 	if _, _, at := f.cves(t, "admin", nil); len(at.Cves) != 500 || at.Total != 500 || at.Truncated {
 		t.Errorf("500 CVEs: %d rows, total %d, truncated %v, want all of them and not truncated", len(at.Cves), at.Total, at.Truncated)
 	}
