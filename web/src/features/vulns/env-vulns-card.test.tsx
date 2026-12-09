@@ -137,6 +137,8 @@ function applied(body: Record<string, unknown>): VulnScanEnvPolicy {
     schedulePreset: (body.schedulePreset as VulnScanEnvPolicy["schedulePreset"]) ?? null,
     notifyMin: (body.notifyMin as number | undefined) ?? null,
     blockMin: (body.blockMin as number | undefined) ?? null,
+    blockEnabled: (body.blockEnabled as boolean | undefined) ?? null,
+    overrideAllowed: (body.overrideAllowed as boolean | undefined) ?? null,
   });
   next.effective = {
     ...next.effective,
@@ -145,6 +147,11 @@ function applied(body: Record<string, unknown>): VulnScanEnvPolicy {
     notifyMinOrigin: next.notifyMin === null ? "global" : "environment",
     blockMin: next.blockMin ?? 9,
     blockMinOrigin: next.blockMin === null ? "global" : "environment",
+    blockEnabled: next.blockEnabled ?? false,
+    blockEnabledOrigin: next.blockEnabled === null ? "global" : "environment",
+    overrideAllowed: next.overrideAllowed ?? true,
+    overrideAllowedOrigin: next.overrideAllowed === null ? "global" : "environment",
+    blocking: (next.blockEnabled ?? false) && (next.enabled ?? next.effective.enabled),
   };
   return next;
 }
@@ -276,14 +283,88 @@ describe("EnvVulnsCard overrides", () => {
     });
   });
 
-  it("offers no blocking switch and no resource fields, and says Block at is stored only", async () => {
+  it("says what Block at does, and offers no resource fields", async () => {
     mount();
     const block = await row("Block at");
     expect(
-      block.getByText("Stored for blocking, which is off. Nothing is stopped by this yet."),
+      block.getByText(
+        "Images with a finding at or above this score are blocked when blocking is on.",
+      ),
     ).toBeTruthy();
-    expect(screen.queryByRole("switch", { name: /block/i })).toBeNull();
     expect(screen.queryByText(/memory|CPU|largest image|share/i)).toBeNull();
+  });
+});
+
+describe("EnvVulnsCard gate switches", () => {
+  it("shows Block vulnerable images Off and Allow overrides On after Block at, following the global default", async () => {
+    mount();
+    const blocking = await row("Block vulnerable images");
+    expect(blocking.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+    expect(blocking.getByText("Inherited from global")).toBeTruthy();
+    expect(
+      blocking.getByText(
+        "Refuse a deploy or update when an image has a finding at or above Critical (9.0). Rollbacks are never blocked.",
+      ),
+    ).toBeTruthy();
+    const overrides = await row("Allow overrides");
+    expect(overrides.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+    expect(overrides.getByText(/^Let people with the permission/)).toBeTruthy();
+    expect(overrides.getByText(/This only matters while blocking is on\.$/)).toBeTruthy();
+    // After Block at, in that order.
+    const rows = ["Block at", "Block vulnerable images", "Allow overrides"].map((name) =>
+      screen.getByRole("group", { name }),
+    );
+    expect(rows[0]?.compareDocumentPosition(rows[1] as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(rows[1]?.compareDocumentPosition(rows[2] as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it("turns blocking on, saves blockEnabled true with the version and shows On as set for this environment", async () => {
+    mount();
+    const blocking = await row("Block vulnerable images");
+    fireEvent.click(blocking.getByRole("switch"));
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ blockEnabled: true, version: 3 });
+    const after = await row("Block vulnerable images");
+    await waitFor(() =>
+      expect(after.getByRole("switch").getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(after.getByText("Set for this environment")).toBeTruthy();
+    expect(
+      after.getByRole("button", { name: /Use global for Block vulnerable images/ }),
+    ).toBeTruthy();
+    // With blocking on, the override helper no longer says it matters only then.
+    const overrides = await row("Allow overrides");
+    expect(overrides.queryByText(/This only matters while blocking is on\./)).toBeNull();
+  });
+
+  it("sends null for a gate switch set back with Use global, and carries one it does not edit", async () => {
+    held = policy({
+      overrideAllowed: false,
+      blockEnabled: true,
+      effective: {
+        ...policy().effective,
+        blockEnabled: true,
+        blockEnabledOrigin: "environment",
+        overrideAllowed: false,
+        overrideAllowedOrigin: "environment",
+        blocking: true,
+      },
+    });
+    mount();
+    const overrides = await row("Allow overrides");
+    expect(overrides.getByText("Set for this environment")).toBeTruthy();
+    fireEvent.click(overrides.getByRole("button", { name: /Use global for Allow overrides/ }));
+    // The caller cannot read the defaults, so the row keeps its value and says it follows them.
+    await waitFor(() => expect(overrides.getByText("Inherited from global")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ blockEnabled: true, overrideAllowed: null, version: 3 });
   });
 });
 

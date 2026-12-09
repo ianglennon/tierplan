@@ -24,6 +24,7 @@ import { cronOf, type ScheduleDraft, scheduleDraftOf } from "@/features/janitor/
 import { PolicyRow, rowIds } from "@/features/janitor/policy-row";
 import { ScheduleField, type ScheduleProblem } from "@/features/janitor/schedule-field";
 import { AgentNeededSentence } from "@/features/vulns/agent-needed";
+import { GatePolicyRows } from "@/features/vulns/gate-policy-rows";
 import { IgnoreDialog } from "@/features/vulns/ignore-dialog";
 import { IgnoreList } from "@/features/vulns/ignore-list";
 import { MutedList } from "@/features/vulns/muted-list";
@@ -38,13 +39,15 @@ import { toastSuccess } from "@/lib/toast";
 // instance default ("Use global"). A field with no edit is as saved.
 type Edit<T> = { reset: true } | { set: T };
 
-// The four fields this card edits. A threshold is null while the score typed is not one the server
+// The six fields this card edits. A threshold is null while the score typed is not one the server
 // would take.
 interface Draft {
   enabled?: Edit<boolean>;
   schedule?: Edit<ScheduleDraft>;
   notifyMin?: Edit<number | null>;
   blockMin?: Edit<number | null>;
+  blockEnabled?: Edit<boolean>;
+  overrideAllowed?: Edit<boolean>;
 }
 type FieldName = keyof Draft;
 
@@ -59,6 +62,8 @@ interface View {
   schedule: FieldView<ScheduleDraft>;
   notifyMin: FieldView<number | null>;
   blockMin: FieldView<number | null>;
+  blockEnabled: FieldView<boolean>;
+  overrideAllowed: FieldView<boolean>;
 }
 
 // The instance defaults as far as the person may read them (settings.read). Without them a field
@@ -68,6 +73,8 @@ interface KnownDefaults {
   schedule: ScheduleDraft;
   notifyMin: number;
   blockMin: number;
+  blockEnabled: boolean;
+  overrideAllowed: boolean;
 }
 
 const isDirty = (draft: Draft) => Object.keys(draft).length > 0;
@@ -112,6 +119,22 @@ function viewOf(data: VulnScanEnvPolicy, defaults: KnownDefaults | undefined, dr
       draft.blockMin,
       { value: data.blockMin ?? eff.blockMin, overridden: data.blockMin !== null },
       defaults?.blockMin,
+    ),
+    blockEnabled: fieldOf(
+      draft.blockEnabled,
+      {
+        value: data.blockEnabled ?? eff.blockEnabled,
+        overridden: data.blockEnabled !== null,
+      },
+      defaults?.blockEnabled,
+    ),
+    overrideAllowed: fieldOf(
+      draft.overrideAllowed,
+      {
+        value: data.overrideAllowed ?? eff.overrideAllowed,
+        overridden: data.overrideAllowed !== null,
+      },
+      defaults?.overrideAllowed,
     ),
   };
 }
@@ -162,6 +185,8 @@ function requestOf(data: VulnScanEnvPolicy, draft: Draft): VulnScanEnvPolicyRequ
     schedulePreset,
     notifyMin,
     blockMin,
+    blockEnabled,
+    overrideAllowed,
     version,
     ...others
   } = data;
@@ -170,7 +195,7 @@ function requestOf(data: VulnScanEnvPolicy, draft: Draft): VulnScanEnvPolicyRequ
 
   const pick = <T,>(edit: Edit<T> | undefined, saved: T | null): T | null =>
     edit === undefined ? saved : "reset" in edit ? null : edit.set;
-  const set = <K extends "enabled" | "notifyMin" | "blockMin">(
+  const set = <K extends "enabled" | "notifyMin" | "blockMin" | "blockEnabled" | "overrideAllowed">(
     key: K,
     value: VulnScanEnvPolicyRequest[K] | null,
     touched: boolean,
@@ -180,6 +205,12 @@ function requestOf(data: VulnScanEnvPolicy, draft: Draft): VulnScanEnvPolicyRequ
   set("enabled", pick(draft.enabled, enabled), draft.enabled !== undefined);
   set("notifyMin", pick(draft.notifyMin, notifyMin), draft.notifyMin !== undefined);
   set("blockMin", pick(draft.blockMin, blockMin), draft.blockMin !== undefined);
+  set("blockEnabled", pick(draft.blockEnabled, blockEnabled), draft.blockEnabled !== undefined);
+  set(
+    "overrideAllowed",
+    pick(draft.overrideAllowed, overrideAllowed),
+    draft.overrideAllowed !== undefined,
+  );
 
   if (draft.schedule === undefined) {
     if (schedule !== null) body.schedule = schedule;
@@ -358,6 +389,8 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
     schedule: lockOf(scheduling),
     notifyMin: lockOf(policyNeeds),
     blockMin: lockOf(policyNeeds),
+    blockEnabled: lockOf(policyNeeds),
+    overrideAllowed: lockOf(policyNeeds),
   };
   // Save is open while any one field may be changed; otherwise it says what the first one needs.
   const saveLocked = Object.values(locks).every((l) => l !== undefined) ? locks.enabled : undefined;
@@ -372,6 +405,8 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
         schedule: scheduleDraftOf(instance.schedule, instance.schedulePreset),
         notifyMin: instance.notifyMin,
         blockMin: instance.blockMin,
+        blockEnabled: instance.blockEnabled,
+        overrideAllowed: instance.overrideAllowed,
       }
     : undefined;
 
@@ -397,6 +432,8 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
       schedule: `${rowId("schedule")}-field-preset`,
       notifyMin: `${rowId("notify")}-field-band`,
       blockMin: `${rowId("block")}-field-band`,
+      blockEnabled: `${rowId("gate")}-block-gate-switch`,
+      overrideAllowed: `${rowId("gate")}-override-switch`,
     })[field];
   useEffect(() => {
     if (!focusField) return;
@@ -482,6 +519,8 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
   const scheduleLabel = t("vulns.envCard.rows.schedule");
   const notifyLabel = t("vulns.envCard.rows.notify");
   const blockLabel = t("vulns.envCard.rows.block");
+  const blockEnabledLabel = t("vulns.settings.gate.block.label");
+  const overrideLabel = t("vulns.settings.gate.override.label");
 
   return (
     <SettingsCard id="vulnerability-scanning" title={t("vulns.envCard.title")}>
@@ -495,7 +534,7 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
           aria-busy="true"
           className="flex flex-col gap-4"
         >
-          {[0, 1, 2, 3].map((i) => (
+          {[0, 1, 2, 3, 4, 5].map((i) => (
             <Skeleton key={i} className="h-12 w-full" aria-hidden="true" />
           ))}
         </div>
@@ -598,6 +637,37 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
                 onReset={() => reset("blockMin")}
               />
             </PolicyRow>
+
+            <GatePolicyRows
+              id={rowId("gate")}
+              threshold={view.blockMin.value}
+              block={{
+                checked: view.blockEnabled.value,
+                onChange: (on) => edit("blockEnabled", { set: on }),
+                locked: locks.blockEnabled,
+                origin: (
+                  <Origin
+                    overridden={view.blockEnabled.overridden}
+                    field={blockEnabledLabel}
+                    locked={locks.blockEnabled}
+                    onReset={() => reset("blockEnabled")}
+                  />
+                ),
+              }}
+              override={{
+                checked: view.overrideAllowed.value,
+                onChange: (on) => edit("overrideAllowed", { set: on }),
+                locked: locks.overrideAllowed,
+                origin: (
+                  <Origin
+                    overridden={view.overrideAllowed.overridden}
+                    field={overrideLabel}
+                    locked={locks.overrideAllowed}
+                    onReset={() => reset("overrideAllowed")}
+                  />
+                ),
+              }}
+            />
           </div>
 
           <div className="flex flex-col gap-3">
