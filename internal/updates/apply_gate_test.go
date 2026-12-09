@@ -262,6 +262,10 @@ func TestGateServiceUpdateWithNoTasksGivesConstraints(t *testing.T) {
 			}
 		}
 	}
+	// What the gate pulled is removed again with the cancel.
+	if got := imageRemovals(r); len(got) != 1 {
+		t.Errorf("image removals = %v, want the image the gate pulled removed", got)
+	}
 }
 
 func TestGateUpdateSkipsWhenNotGated(t *testing.T) {
@@ -316,5 +320,131 @@ func TestGateUpdateSkipsWhenNotGated(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The images an update's pull added are removed when it stops before it writes (GATE-06, D-18).
+
+func cancelGate(r *applyRig) *stackopstest.FakeScanGate {
+	gate := stackopstest.NewFakeScanGate()
+	gate.Verdict.Outcome = stackops.GateCancelled
+	r.applier.Scan = gate
+	return gate
+}
+
+func TestGateCleanupServiceUpdateOnCancel(t *testing.T) {
+	t.Parallel()
+	r := newApplyRig(t, nil, swarmService("web", 'a'))
+	r.offer("web", dg('b'))
+	cancelGate(r)
+
+	job := r.run(t, r.request("web", dg('b')))
+
+	if n := len(r.fake.ServiceUpdates()); n != 0 {
+		t.Fatalf("service updates = %d, want none after a cancel at the gate", n)
+	}
+	removals := imageRemovals(r)
+	if len(removals) != 1 || strings.Contains(removals[0], "force") {
+		t.Fatalf("image removals = %v, want the pulled image removed once, without force", removals)
+	}
+	scan := itemOf(t, job, stackops.ItemScan)
+	if scan.Result["scanPulledRemoved"] != "1" {
+		t.Errorf("scan = %s %v, want scanPulledRemoved=1", scan.State, scan.Result)
+	}
+	run := r.runRow(t, job)
+	if run.State != updates.RunFailed || run.Reason != updates.ReasonCancelled {
+		t.Errorf("run = %s %q, want cancelled and not rolled back", run.State, run.Reason)
+	}
+	if st := stepStates(job); st["update"] != jobs.ItemSkipped || st["wait"] != jobs.ItemSkipped {
+		t.Errorf("steps = %v, want the update and the wait skipped", st)
+	}
+}
+
+func TestGateCleanupContainerUpdateOnCancel(t *testing.T) {
+	t.Parallel()
+	r := containerRig(t, nil, appContainer("running"))
+	r.offer("app", dg('b'))
+	cancelGate(r)
+
+	job := r.run(t, r.containerRequest("app", dg('b')))
+
+	if creates := r.fake.ContainerCreates(); len(creates) != 0 {
+		t.Fatalf("container creates = %+v, want none after a cancel at the gate", creates)
+	}
+	removals := imageRemovals(r)
+	if len(removals) != 1 || strings.Contains(removals[0], "force") {
+		t.Fatalf("image removals = %v, want the pulled image removed once, without force", removals)
+	}
+	if got := itemOf(t, job, stackops.ItemScan).Result["scanPulledRemoved"]; got != "1" {
+		t.Errorf("scan result = %v, want scanPulledRemoved=1", itemOf(t, job, stackops.ItemScan).Result)
+	}
+	if run := r.runRow(t, job); run.State != updates.RunFailed || run.Reason != updates.ReasonCancelled {
+		t.Errorf("run = %s %q, want cancelled", run.State, run.Reason)
+	}
+}
+
+func TestGateCleanupKeepsPresentImageOnUpdate(t *testing.T) {
+	t.Parallel()
+	t.Run("service", func(t *testing.T) {
+		t.Parallel()
+		r := newApplyRig(t, func(c *dockertest.FakeConfig) {
+			c.Images = []dockertest.FakeImage{{ID: imgID('2'), RepoTags: []string{"registry.test/team/web:1@" + dg('b')}}}
+		}, swarmService("web", 'a'))
+		r.offer("web", dg('b'))
+		cancelGate(r)
+
+		job := r.run(t, r.request("web", dg('b')))
+
+		if run := r.runRow(t, job); run.Reason != updates.ReasonCancelled {
+			t.Fatalf("run = %s %q, want cancelled", run.State, run.Reason)
+		}
+		if got := imageRemovals(r); len(got) != 0 {
+			t.Errorf("image removals = %v, want none: the node had the image before", got)
+		}
+		if got := itemOf(t, job, stackops.ItemScan).Result; got["scanPulledRemoved"] != "" {
+			t.Errorf("scan result = %v, want nothing about pulls", got)
+		}
+	})
+	t.Run("container", func(t *testing.T) {
+		t.Parallel()
+		r := containerRig(t, func(c *dockertest.FakeConfig) {
+			c.Images = append(c.Images, dockertest.FakeImage{ID: imgID('2'), RepoTags: []string{pinnedApp(dg('b'))}})
+		}, appContainer("running"))
+		r.offer("app", dg('b'))
+		cancelGate(r)
+
+		job := r.run(t, r.containerRequest("app", dg('b')))
+
+		if run := r.runRow(t, job); run.Reason != updates.ReasonCancelled {
+			t.Fatalf("run = %s %q, want cancelled", run.State, run.Reason)
+		}
+		if got := imageRemovals(r); len(got) != 0 {
+			t.Errorf("image removals = %v, want none: the node had the image before", got)
+		}
+	})
+}
+
+func TestGateNoCleanupAfterServiceWrite(t *testing.T) {
+	t.Parallel()
+	r := newApplyRig(t, nil, swarmService("web", 'a'))
+	r.offer("web", dg('b'))
+	r.applier.Scan = stackopstest.NewFakeScanGate()
+	// The new tasks are rejected: the update wrote, then rolls back.
+	var script []dockertest.FakeServiceTask
+	for slot := 1; slot <= 3; slot++ {
+		script = append(script, dockertest.FakeServiceTask{Slot: slot, State: "rejected", Desired: "shutdown", Err: "No such image"})
+	}
+	r.fake.SetServiceTasksWhileImage("web", dg('b'), script...)
+
+	job := r.run(t, r.request("web", dg('b')))
+
+	if run := r.runRow(t, job); run.State != updates.RunRolledBack {
+		t.Fatalf("run = %s %q, want rolled_back", run.State, run.Reason)
+	}
+	if imagePulls(r) != 1 {
+		t.Fatalf("image pulls = %d, want the update's own", imagePulls(r))
+	}
+	if got := imageRemovals(r); len(got) != 0 {
+		t.Errorf("image removals = %v, want none: the update wrote", got)
 	}
 }
