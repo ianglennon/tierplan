@@ -3,6 +3,8 @@
 
 import type {
   VulnFinding,
+  VulnFindingAffected,
+  VulnFindingCve,
   VulnFindings,
   VulnFindingsGroup,
   VulnFindingsImage,
@@ -193,6 +195,36 @@ export function vulnFindings(over: Partial<VulnFindings> = {}): VulnFindings {
     truncated: false,
     unscannedImages: 0,
     unscored: { cves: [], images: [], total: 0, truncated: false },
+    ...over,
+  };
+}
+
+// One image a vulnerability is found in: nginx in environment e1 with one line, in the openssl package.
+export function vulnAffected(over: Partial<VulnFindingAffected> = {}): VulnFindingAffected {
+  return {
+    envId: "e1",
+    envName: "e1",
+    findings: [vulnFinding()],
+    key: "aaa_linux_amd64",
+    names: ["nginx:1.27"],
+    platform: "linux/amd64",
+    repositories: ["nginx"],
+    worstScore: 9.8,
+    ...over,
+  };
+}
+
+// One vulnerability row of the By CVE answer: found in one image of one environment.
+export function vulnCveRow(over: Partial<VulnFindingCve> = {}): VulnFindingCve {
+  return {
+    affected: [vulnAffected()],
+    band: "critical",
+    environments: 1,
+    fixable: 1,
+    images: 1,
+    moreAffected: 0,
+    vulnId: "CVE-2026-0001",
+    worstScore: 9.8,
     ...over,
   };
 }

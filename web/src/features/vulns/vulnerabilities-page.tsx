@@ -4,6 +4,7 @@
 import { useVulnFindings } from "@/api/vuln-findings";
 import { NoAccessState } from "@/components/no-access-state";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CveFindingsList } from "@/features/vulns/cve-findings-list";
 import { VulnsDocsLink } from "@/features/vulns/docs-link";
 import {
   FindingsEmpty,
@@ -36,8 +37,12 @@ export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPagePro
   const findings = useVulnFindings(search);
   const { refetch } = findings;
   const retry = () => void refetch();
-  // How many image rows the answer holds, which the footer compares with the total the server counted.
-  const drawn = (findings.data?.groups ?? []).reduce((n, g) => n + (g.images?.length ?? 0), 0);
+  // How many rows the answer holds (image rows, or vulnerability rows with group cve), which the footer
+  // compares with the total the server counted.
+  const drawn =
+    search.group === "cve"
+      ? (findings.data?.cves?.length ?? 0)
+      : (findings.data?.groups ?? []).reduce((n, g) => n + (g.images?.length ?? 0), 0);
 
   // A user who may read the images of no environment is told who to ask, as on the home page (D-08).
   if (!allowed) return <NoAccessState administrators={me?.administrators} />;
@@ -56,24 +61,26 @@ export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPagePro
       ) : (
         <>
           <FindingsNotices answer={findings.data} onRetry={retry} retrying={findings.isFetching} />
-          {search.group === "image" ? (
-            drawn > 0 ? (
-              <>
+          {drawn > 0 ? (
+            <>
+              {search.group === "cve" ? (
+                <CveFindingsList answer={findings.data} search={search} />
+              ) : (
                 <ImageFindingsList answer={findings.data} search={search} />
-                {findings.data.truncated ? (
-                  <TruncationFooter shown={drawn} total={findings.data.total} />
-                ) : null}
-              </>
-            ) : (
-              <FindingsEmpty
-                answer={findings.data}
-                search={search}
-                onChange={onChange}
-                onRetry={retry}
-                retrying={findings.isFetching}
-              />
-            )
-          ) : null}
+              )}
+              {findings.data.truncated ? (
+                <TruncationFooter shown={drawn} total={findings.data.total} />
+              ) : null}
+            </>
+          ) : (
+            <FindingsEmpty
+              answer={findings.data}
+              search={search}
+              onChange={onChange}
+              onRetry={retry}
+              retrying={findings.isFetching}
+            />
+          )}
         </>
       )}
     </div>

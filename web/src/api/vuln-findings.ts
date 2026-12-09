@@ -16,6 +16,8 @@ export type VulnFindingsImage = components["schemas"]["VulnFindingsImageBody"];
 export type VulnFinding = components["schemas"]["VulnFindingBody"];
 export type VulnFindingIgnore = components["schemas"]["VulnFindingIgnoreBody"];
 export type VulnFindingEffective = components["schemas"]["VulnEffectiveBody"];
+export type VulnFindingCve = components["schemas"]["VulnFindingCVERow"];
+export type VulnFindingAffected = components["schemas"]["VulnFindingAffectedBody"];
 export type VulnFindingsNotice = components["schemas"]["FailedEnvironmentBody"];
 
 type FindingsParams = NonNullable<paths["/api/vulns/findings"]["get"]["parameters"]["query"]>;
@@ -84,4 +86,12 @@ export function linesOf(answer: VulnFindings | undefined, envId: string, key: st
     .flatMap((g) => g.images ?? [])
     .find((i) => i.envId === envId && i.key === key);
   return image?.findings ?? [];
+}
+
+// unscoredLinesOf picks the unscored finding lines of the image out of the answer to a key request.
+export function unscoredLinesOf(answer: VulnFindings | undefined, envId: string, key: string) {
+  const image = (answer?.groups ?? [])
+    .flatMap((g) => g.images ?? [])
+    .find((i) => i.envId === envId && i.key === key);
+  return image?.unscoredFindings ?? [];
 }
