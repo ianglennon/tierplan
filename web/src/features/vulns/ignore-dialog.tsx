@@ -57,6 +57,11 @@ const CATEGORY_KEY: Record<IgnoreCategory, string> = {
   mitigated: "mitigated",
 };
 
+// categoryLabelKey is the i18n key of a category's name ("Not affected"), for the lists.
+export function categoryLabelKey(category: IgnoreCategory): string {
+  return `vulns.ignore.category.${CATEGORY_KEY[category]}.label`;
+}
+
 // The finding an ignore is made from: the row's vulnerability, package, image repository and
 // environment.
 export interface IgnoreFinding {
