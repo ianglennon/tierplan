@@ -38,7 +38,7 @@
       "failed": {
         "label": "Scan failed",
         "tooltip": "The last scan failed: {{reason}}. TierPlan tries again {{next}}.",
-        "tooltipNoRetry": "The last scan failed: {{reason}}. TierPlan won't retry on its own."
+        "tooltipWhenChanged": "The last scan failed: {{reason}}. TierPlan tries again when something changes, such as a newer vulnerability database or scanner."
       },
       "stale_db": {
         "label": "DB out of date",

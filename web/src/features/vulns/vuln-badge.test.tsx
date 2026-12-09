@@ -382,10 +382,10 @@ describe("VulnBadge tooltips of the other states", () => {
     expect(text).not.toContain("raw");
   });
 
-  it("says TierPlan won't retry on its own when no retry is due", () => {
+  it("says TierPlan tries again when something changes when no retry time is due", () => {
     draw({ state: "failed", failCode: "too_large" });
     expect(described(badge())).toBe(
-      "The last scan failed: the image is too large to scan. TierPlan won't retry on its own.",
+      "The last scan failed: the image is too large to scan. TierPlan tries again when something changes, such as a newer vulnerability database or scanner.",
     );
   });
 

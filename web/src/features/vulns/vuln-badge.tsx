@@ -252,7 +252,7 @@ function viewOf(t: Translate, p: VulnBadgeProps, now: number): View {
       return plain(STATES.failed, "failed", [
         p.nextRetry
           ? t("vulns.badge.failed.tooltip", { reason, next: retryText(t, p.nextRetry, now) })
-          : t("vulns.badge.failed.tooltipNoRetry", { reason }),
+          : t("vulns.badge.failed.tooltipWhenChanged", { reason }),
       ]);
     }
     case "stale_db": {
