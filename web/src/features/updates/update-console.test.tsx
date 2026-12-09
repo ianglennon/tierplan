@@ -2,13 +2,21 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  useParams,
+} from "@tanstack/react-router";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
-import { HealthWait, UpdateConsole } from "@/features/updates/update-console";
+import { HealthWait, outcomeOf, UpdateConsole } from "@/features/updates/update-console";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
@@ -77,6 +85,12 @@ let from: string;
 let runState: string | undefined;
 let runReason: string | undefined;
 let client: QueryClient;
+// For the scan gate's refusal (35-21): the permissions beyond the role, the request the job answers, what the
+// server answers an update that carries an override with, and the bodies it was sent.
+let meExtras: string[];
+let jobRequest: Record<string, unknown> | undefined;
+let runAnswer: { status: number; type?: string; stackId?: string };
+let runBodies: unknown[];
 
 function jobBody() {
   return {
@@ -94,6 +108,7 @@ function jobBody() {
     output: lines.map((text, i) => ({ seq: i + 1, at: "2026-11-04T12:00:01Z", text })),
     ...(runState ? { runState } : {}),
     ...(runReason ? { runReason } : {}),
+    ...(jobRequest ? { request: jobRequest } : {}),
   };
 }
 
@@ -108,6 +123,10 @@ beforeEach(() => {
   from = A;
   runState = undefined;
   runReason = undefined;
+  meExtras = [];
+  jobRequest = undefined;
+  runAnswer = { status: 202 };
+  runBodies = [];
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
@@ -116,7 +135,25 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
-      if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: role } }));
+      if (path === "/api/me") {
+        return Response.json(makeMe({ envs: { [ENV]: role }, extras: { [ENV]: meExtras } }));
+      }
+      if (path === `/api/env/${ENV}/updates/run` && req.method === "POST") {
+        runBodies.push(await req.json());
+        if (runAnswer.status === 202) {
+          return Response.json(
+            { jobId: "j2", ...(runAnswer.stackId ? { stackId: runAnswer.stackId } : {}) },
+            { status: 202 },
+          );
+        }
+        return Response.json(
+          { type: runAnswer.type, title: "x", status: runAnswer.status, detail: "d" },
+          { status: runAnswer.status },
+        );
+      }
+      if (path === `/api/env/${ENV}/update-jobs/j2`) {
+        return Response.json({ ...jobBody(), id: "j2", state: "running", items: [] });
+      }
       if (path === "/api/environments") {
         return Response.json({ items: [{ id: ENV, name: "Prod", envType: "swarm" }] });
       }
@@ -870,6 +907,195 @@ describe("UpdateConsole: the scan step of an update (GATE-01, S2)", () => {
         selector: "[data-slot=alert-title]",
       }),
     ).toBeTruthy();
+  });
+});
+
+// The scan gate's refusal of an update (plan 35-21, GATE-02, GATE-03, GATE-04, S2, D-16 b).
+describe("UpdateConsole: an update the scan gate refused", () => {
+  const KEY = "sha256:aaa linux/amd64";
+  const scanStep = (code: string, over: Partial<Item> = {}): Item => ({
+    id: "scan",
+    label: "the server's words",
+    state: "failed",
+    code,
+    message: "nginx:1.27 has 1 finding at or above 9.0.",
+    result: {
+      outcome: "refused",
+      code,
+      image: "nginx:1.27",
+      keys: JSON.stringify([KEY]),
+      blocking: "true",
+      overrideAllowed: "true",
+      automatic: "false",
+    },
+    ...over,
+  });
+  const blockedRow: Item = {
+    id: "scan:nginx:1.27|linux/amd64",
+    label: "nginx:1.27",
+    state: "done",
+    parent: "scan",
+    result: {
+      phase: "done",
+      outcome: "blocked",
+      image: "nginx:1.27",
+      platform: "linux/amd64",
+      key: "aaa_linux_amd64",
+      blockCount: "1",
+      threshold: "9.0",
+      source: "new",
+      node: "n1",
+    },
+  };
+  const unverifiedRow: Item = {
+    ...blockedRow,
+    result: {
+      phase: "done",
+      outcome: "unverified",
+      image: "nginx:1.27",
+      platform: "linux/amd64",
+      key: "aaa_linux_amd64",
+      reasonCode: "timeout",
+      threshold: "9.0",
+      node: "n1",
+    },
+  };
+  const skippedRest = (): Item[] => [
+    { id: "update", label: "Update web", state: "skipped", code: "not_run" },
+    { id: "wait", label: "Wait", state: "skipped", code: "not_run" },
+  ];
+  const request = { kind: "service", name: "web", expect: { web: B } };
+
+  // The console in a router that can follow the resend to its job, as the app's route does.
+  function mountRouted() {
+    function ConsoleRoute() {
+      const { envId, jobId } = useParams({ strict: false }) as { envId: string; jobId: string };
+      return <UpdateConsole key={jobId} envId={envId} jobId={jobId} />;
+    }
+    const root = createRootRoute();
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({
+          getParentRoute: () => root,
+          path: "/env/$envId/update-jobs/$jobId",
+          component: ConsoleRoute,
+        }),
+        createRoute({ getParentRoute: () => root, path: "/env/$envId/services" }),
+        createRoute({
+          getParentRoute: () => root,
+          path: "/env/$envId/stacks/$stackId/deploys/$jobId",
+        }),
+      ]),
+      history: createMemoryHistory({ initialEntries: [`/env/${ENV}/update-jobs/j1`] }),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <RouterProvider router={router} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    return router;
+  }
+
+  beforeEach(() => {
+    state = "failed";
+    role = "operator";
+    meExtras = ["vulns.override"];
+    jobRequest = request;
+    runState = "failed";
+    items = [check, pull, scanStep("vuln_blocked"), blockedRow, ...skippedRest()];
+  });
+
+  it("reads a failed scan step with a vuln code as a refused update, not a failed one", () => {
+    const view = (over: Partial<Item>[] = []) =>
+      ({
+        state: "failed",
+        runState: "failed",
+        kind: "service",
+        workload: "web",
+        items: [check, pull, scanStep("vuln_blocked", ...over)].map(item),
+      }) as unknown as Parameters<typeof outcomeOf>[0];
+    expect(outcomeOf(view())).toBe("vuln_refused");
+    expect(outcomeOf({ ...view(), runState: undefined } as Parameters<typeof outcomeOf>[0])).toBe(
+      "vuln_refused",
+    );
+  });
+
+  it("shows Update blocked by vulnerabilities with the workload, and no Update anyway", async () => {
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Update blocked by vulnerabilities")).toBeTruthy();
+    expect(within(alert).getByText(/stopped before changing web/)).toBeTruthy();
+    expect(within(alert).getByRole("button", { name: "Override and update…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update anyway…" })).toBeNull();
+    expect(screen.queryByText("The update failed")).toBeNull();
+    // The title line reads a refusal, not a failure.
+    expect(screen.getByText("Refused")).toBeTruthy();
+    expect(screen.queryByText("Failed")).toBeNull();
+  });
+
+  it("says why a check could not be made when it is unverified", async () => {
+    items = [check, pull, scanStep("vuln_unverified"), unverifiedRow, ...skippedRest()];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Update stopped: couldn't check for vulnerabilities"),
+    ).toBeTruthy();
+    expect(within(alert).getByText(/the scan took too long/)).toBeTruthy();
+  });
+
+  it("resends the job's request with the override and opens the new job with replace", async () => {
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Update with known vulnerabilities?",
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "patched next week" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() => expect(runBodies).toHaveLength(1));
+    expect(runBodies[0]).toEqual({
+      ...request,
+      vulnOverride: { reason: "patched next week", keys: [KEY] },
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j2"));
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("announces the refusal once, by the image", async () => {
+    state = "running";
+    runState = undefined;
+    items = [check, pull, { id: "scan", label: "x", state: "running" }, update("waiting"), wait()];
+    mount();
+    await screen.findByRole("heading", { name: "Update of web" });
+    await act(async () => stream()?.sendFrame("snapshot", jobBody(), "1"));
+    state = "failed";
+    runState = "failed";
+    items = [check, pull, scanStep("vuln_blocked"), blockedRow, ...skippedRest()];
+    await act(async () => stream()?.sendFrame("snapshot", jobBody(), "2"));
+    await screen.findByText("Update blocked by vulnerabilities");
+    const spoken = Array.from(document.querySelectorAll('[data-slot="update-announcer"] p')).map(
+      (p) => p.textContent,
+    );
+    expect(spoken).toEqual(["nginx:1.27 is blocked by vulnerabilities"]);
+  });
+
+  it("still reads an update whose scan only warned as updated", async () => {
+    state = "done";
+    runState = undefined;
+    items = [
+      check,
+      pull,
+      { id: "scan", label: "x", state: "done", result: { outcome: "warned" } },
+      update("done"),
+      wait("done"),
+      { id: "health", label: "x", state: "done" },
+    ];
+    mount();
+    expect(await screen.findByText("Updated", { selector: "span" })).toBeTruthy();
+    expect(screen.queryByText("Refused")).toBeNull();
   });
 });
 
