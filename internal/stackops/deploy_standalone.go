@@ -538,12 +538,16 @@ func (d Deps) standaloneTail(ctx context.Context, j *standaloneJob, t standalone
 	}
 
 	// 2c. Scan: ask the vulnerability gate about the images the up will switch to, which the pre-pull has put on the host and
-	// no container uses yet. It never refuses yet (D-26); a cancel at the gate takes the ordinary cancel path, before
-	// anything is created.
-	gatePulled, cancelled := d.standaloneScanStep(ctx, t, r)
+	// no container uses yet. A refusal ends the deploy here through the ordinary failure path, before the up, so nothing is
+	// created, and the deferred end removes the pre-pull's images (D-17, D-18); a cancel at the gate takes the ordinary
+	// cancel path.
+	gatePulled, refused, cancelled := d.standaloneScanStep(ctx, t, r)
 	j.pulled = append(j.pulled, gatePulled...)
 	if cancelled {
 		return j.fail(ItemScan, CodeCancelled, "")
+	}
+	if refused != nil {
+		return j.failWith(ItemScan, refused.Code, refused.Image, refused.Message)
 	}
 
 	// 3. The SDK's up creates the networks and volumes, then the services, in one call. The networks and
@@ -1044,17 +1048,18 @@ func sortedKeys[V any](m map[string]V) []string {
 // step that does no work ends done with the reason as its result, never skipped, because a job settles as done only when
 // every item is.
 //
-// It returns what the gate pulled, for the cleanup when the deploy then does not reach its up, and whether the deploy was
-// cancelled at the gate. The gate never refuses yet (D-26): whatever its verdict, the deploy goes on.
-func (d Deps) standaloneScanStep(ctx context.Context, t standaloneTail, r *jobs.Reporter) (pulled []PulledImage, cancelled bool) {
+// It returns what the gate pulled, for the cleanup when the deploy then does not reach its up, the verdict when the gate refused
+// (the scan item then holds the refusal's result and the caller ends the deploy through its failure path, D-17), and whether the
+// deploy was cancelled at the gate. With blocking off the gate never refuses (D-26).
+func (d Deps) standaloneScanStep(ctx context.Context, t standaloneTail, r *jobs.Reporter) (pulled []PulledImage, refused *GateVerdict, cancelled bool) {
 	r.Update(ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
 	if t.Scan.Skip != "" {
 		FinishScanSkip(r, t.Scan.Skip)
-		return nil, false
+		return nil, nil, false
 	}
 	if d.Scan == nil {
 		FinishScanSkip(r, SkipGateOff)
-		return nil, false
+		return nil, nil, false
 	}
 	if pol := d.Scan.Policy(ctx, t.EnvID); !pol.Gated {
 		skip := pol.Skip
@@ -1062,22 +1067,26 @@ func (d Deps) standaloneScanStep(ctx context.Context, t standaloneTail, r *jobs.
 			skip = SkipScanningOff
 		}
 		FinishScanSkip(r, skip)
-		return nil, false
+		return nil, nil, false
 	}
 	images := standaloneGateImages(t)
 	if len(images) == 0 {
 		FinishScanSkip(r, SkipNoImageChanges)
-		return nil, false
+		return nil, nil, false
 	}
 	v := d.Scan.Judge(ctx, GateRequest{
 		EnvID: t.EnvID, Subject: t.Scan.Subject, SubjectKind: "stack", Images: images,
 		Pull: d.gatePull(t.EnvID), Caller: t.Scan.Caller,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
-		return v.Pulled, true
+		return v.Pulled, nil, true
+	}
+	if v.Outcome == GateRefused {
+		holdRefusal(r, v)
+		return v.Pulled, &v, false
 	}
 	FinishScanOutcome(r, v)
-	return v.Pulled, false
+	return v.Pulled, nil, false
 }
 
 // standaloneGateImages are the images of a standalone deploy the gate is asked about (D-20): the services whose pinned image
