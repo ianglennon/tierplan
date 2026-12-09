@@ -136,13 +136,82 @@ describe("ScanDefaultsCard", () => {
     expect(screen.getByText("Scan schedule")).toBeTruthy();
   });
 
-  it("says that Block at is only stored, and draws no blocking switch", async () => {
+  it("says what Block at does", async () => {
     mount();
     await screen.findByRole("switch", { name: "Scan images for vulnerabilities" });
     expect(
-      screen.getByText("Stored for blocking, which is off. Nothing is stopped by this yet."),
+      screen.getByText(
+        "Images with a finding at or above this score are blocked when blocking is on.",
+      ),
     ).toBeTruthy();
-    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    expect(screen.queryByText(/Stored for blocking/)).toBeNull();
+  });
+
+  it("shows Block vulnerable images Off and Allow overrides On after Block at, with no origin line", async () => {
+    mount();
+    const blocking = await screen.findByRole("switch", { name: "Block vulnerable images" });
+    const overrides = screen.getByRole("switch", { name: "Allow overrides" });
+    expect(blocking.getAttribute("aria-checked")).toBe("false");
+    expect(overrides.getAttribute("aria-checked")).toBe("true");
+    expect(blocking.getAttribute("aria-disabled")).toBeNull();
+    expect(overrides.getAttribute("aria-disabled")).toBeNull();
+    const followsBlockAt = (el: HTMLElement) =>
+      screen.getByRole("combobox", { name: "Block at" }).compareDocumentPosition(el) ===
+      Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(followsBlockAt(blocking)).toBe(true);
+    expect(followsBlockAt(overrides)).toBe(true);
+    expect(
+      screen.getByText(
+        "Refuse a deploy or update when an image has a finding at or above Critical (9.0). Rollbacks are never blocked.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/This only matters while blocking is on\.$/)).toBeTruthy();
+    expect(screen.queryByText(/Inherited from global|Set for this environment/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Use global/ })).toBeNull();
+  });
+
+  it("keeps the gate switches editable while scanning is off by default", async () => {
+    held = defaults({ enabled: false });
+    mount();
+    const blocking = await screen.findByRole("switch", { name: "Block vulnerable images" });
+    expect(blocking.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(blocking);
+    expect(blocking.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByText("Blocking is paused while scanning is off.")).toBeNull();
+  });
+
+  it("saves blockEnabled true and overrideAllowed false with the version it read", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("switch", { name: "Block vulnerable images" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Allow overrides" }));
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]).toMatchObject({
+      version: 4,
+      blockEnabled: true,
+      overrideAllowed: false,
+      enabled: true,
+      notifyMin: 7,
+      blockMin: 9,
+    });
+    await waitFor(() => expect(toasts.success).toHaveBeenCalledWith("Scanning defaults saved."));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("switch", { name: "Block vulnerable images" })
+          .getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+  });
+
+  it("sends both switches on every save, even one that edits something else", async () => {
+    held = defaults({ blockEnabled: true, overrideAllowed: false });
+    mount();
+    fireEvent.click(await screen.findByRole("switch", { name: "Scan images for vulnerabilities" }));
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]).toMatchObject({ blockEnabled: true, overrideAllowed: false });
   });
 
   it("saves the switch off and a custom 5.5 with the version it read, then says so", async () => {
@@ -329,6 +398,13 @@ describe("ScanDefaultsCardReadOnly", () => {
     expect(reason).toBeTruthy();
     for (const name of ["Scan", "Notify at", "Block at"]) {
       expect(reasonOf(screen.getByRole("combobox", { name }))).toBe(reason);
+    }
+    for (const name of ["Block vulnerable images", "Allow overrides"]) {
+      const gate = screen.getByRole("switch", { name });
+      expect(gate.getAttribute("aria-disabled")).toBe("true");
+      expect(reasonOf(gate)).toBe(reason);
+      fireEvent.click(gate);
+      expect(gate.getAttribute("aria-checked")).toBe(name === "Allow overrides" ? "true" : "false");
     }
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-checked")).toBe("true");
