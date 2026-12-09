@@ -78,7 +78,18 @@ type Policy struct {
 	// (D-05, D-07); NotifyOrigin and BlockOrigin say which (OriginGlobal or OriginEnvironment).
 	Thresholds                vulns.Thresholds
 	NotifyOrigin, BlockOrigin string
+	// BlockEnabled says whether a finding at or above the block threshold refuses a deploy or an update, and
+	// OverrideAllowed whether a person with the permission may deploy it anyway with a reason (D-01); each is the
+	// environment's own or the default's, and BlockingOrigin and OverrideOrigin say which. BlockEnabled is the stored
+	// switch: whether the environment blocks is Blocking.
+	BlockEnabled, OverrideAllowed  bool
+	BlockingOrigin, OverrideOrigin string
 }
+
+// Blocking says whether the environment blocks: blocking is on and scanning is on (D-02). An environment whose
+// scanning is off never blocks, whatever its block_enabled says, and the stored value is kept so that turning scanning
+// back on restores it.
+func (p Policy) Blocking() bool { return p.Enabled && p.BlockEnabled }
 
 // Where a threshold of an effective policy came from (D-07).
 const (
@@ -98,16 +109,20 @@ type Defaults struct {
 	// Thresholds are the instance notify and block scores in tenths (D-05, D-06). They are independent: a
 	// notify threshold above the block threshold is allowed.
 	Thresholds vulns.Thresholds
+	// BlockEnabled and OverrideAllowed are the instance gate switches (D-01): blocking is off and overrides are
+	// allowed until a person changes them (D-26).
+	BlockEnabled, OverrideAllowed bool
 }
 
 // DefaultPolicy is the instance defaults of a fresh database: scanning off, daily at 03:30, no limits
-// below the agent's ceiling, caps 2 and 4, re-match concurrency 2. It is what the migration seeds, and a
+// below the agent's ceiling, caps 2 and 4, re-match concurrency 2, blocking off and overrides allowed. It is what the migration seeds, and a
 // test holds the two together.
 func DefaultPolicy() Defaults {
 	return Defaults{
 		Schedule: DefaultSchedule, Preset: DefaultSchedulePreset,
 		EnvCap: DefaultEnvCap, GlobalCap: DefaultGlobalCap, RematchConcurrency: DefaultRematchConcurrency,
-		Thresholds: vulns.DefaultThresholds(),
+		Thresholds:   vulns.DefaultThresholds(),
+		BlockEnabled: false, OverrideAllowed: true,
 	}
 }
 
@@ -120,6 +135,8 @@ type Overrides struct {
 	MemoryBytes, NanoCPUs, MaxImageBytes, BudgetSeconds *int64
 	// NotifyMin and BlockMin are the environment's own thresholds in tenths; nil follows the default (D-07).
 	NotifyMin, BlockMin *int
+	// BlockEnabled and OverrideAllowed are the environment's own gate switches; nil follows the default (D-01).
+	BlockEnabled, OverrideAllowed *bool
 }
 
 // Effective is the policy of an environment: each field of its overrides, or the default where the
@@ -127,7 +144,8 @@ type Overrides struct {
 // without a schedule is ignored, so the two always describe one schedule.
 func Effective(d Defaults, env Overrides) Policy {
 	p := Policy{Enabled: d.Enabled, Schedule: d.Schedule, Preset: d.Preset, ShareResults: true, Limits: d.Limits,
-		Thresholds: d.Thresholds, NotifyOrigin: OriginGlobal, BlockOrigin: OriginGlobal}
+		Thresholds: d.Thresholds, NotifyOrigin: OriginGlobal, BlockOrigin: OriginGlobal,
+		BlockEnabled: d.BlockEnabled, OverrideAllowed: d.OverrideAllowed, BlockingOrigin: OriginGlobal, OverrideOrigin: OriginGlobal}
 	if env.Enabled != nil {
 		p.Enabled = *env.Enabled
 	}
@@ -158,6 +176,12 @@ func Effective(d Defaults, env Overrides) Policy {
 	}
 	if env.BlockMin != nil {
 		p.Thresholds.BlockMin, p.BlockOrigin = *env.BlockMin, OriginEnvironment
+	}
+	if env.BlockEnabled != nil {
+		p.BlockEnabled, p.BlockingOrigin = *env.BlockEnabled, OriginEnvironment
+	}
+	if env.OverrideAllowed != nil {
+		p.OverrideAllowed, p.OverrideOrigin = *env.OverrideAllowed, OriginEnvironment
 	}
 	return p
 }
@@ -322,7 +346,8 @@ func readDefaults(ctx context.Context, q *sqlc.Queries) (Defaults, int64, error)
 		Enabled: row.Enabled != 0, Schedule: row.Schedule, Preset: row.SchedulePreset,
 		Limits: Limits{MemoryBytes: row.MemoryBytes, NanoCPUs: row.NanoCpus, MaxImageBytes: row.MaxImageBytes, BudgetSeconds: row.BudgetSeconds},
 		EnvCap: int(row.EnvCap), GlobalCap: int(row.GlobalCap), RematchConcurrency: int(row.RematchConcurrency),
-		Thresholds: vulns.Thresholds{NotifyMin: int(row.NotifyMin), BlockMin: int(row.BlockMin)},
+		Thresholds:   vulns.Thresholds{NotifyMin: int(row.NotifyMin), BlockMin: int(row.BlockMin)},
+		BlockEnabled: row.BlockEnabled != 0, OverrideAllowed: row.OverrideAllowed != 0,
 	}, row.Version, nil
 }
 
@@ -355,6 +380,7 @@ func fromRow(row sqlc.VulnScanEnvPolicy) Overrides {
 		MemoryBytes:  intPtr(row.MemoryBytes), NanoCPUs: intPtr(row.NanoCpus),
 		MaxImageBytes: intPtr(row.MaxImageBytes), BudgetSeconds: intPtr(row.BudgetSeconds),
 		NotifyMin: smallPtr(row.NotifyMin), BlockMin: smallPtr(row.BlockMin),
+		BlockEnabled: boolPtr(row.BlockEnabled), OverrideAllowed: boolPtr(row.OverrideAllowed),
 	}
 }
 
@@ -410,13 +436,15 @@ func (p PolicyStore) SetEnv(ctx context.Context, q *sqlc.Queries, envID string, 
 		n, err = q.InsertVulnScanEnvPolicy(ctx, sqlc.InsertVulnScanEnvPolicyParams{
 			EnvID: envID, Enabled: want.enabled, Schedule: want.schedule, SchedulePreset: want.preset,
 			ShareResults: want.share, MemoryBytes: want.memory, NanoCpus: want.cpus, MaxImageBytes: want.image,
-			BudgetSeconds: want.budget, NotifyMin: want.notify, BlockMin: want.block, UpdatedBy: by, UpdatedAt: at,
+			BudgetSeconds: want.budget, NotifyMin: want.notify, BlockMin: want.block,
+			BlockEnabled: want.blockOn, OverrideAllowed: want.override, UpdatedBy: by, UpdatedAt: at,
 		})
 	} else {
 		n, err = q.UpdateVulnScanEnvPolicy(ctx, sqlc.UpdateVulnScanEnvPolicyParams{
 			Enabled: want.enabled, Schedule: want.schedule, SchedulePreset: want.preset,
 			ShareResults: want.share, MemoryBytes: want.memory, NanoCpus: want.cpus, MaxImageBytes: want.image,
 			BudgetSeconds: want.budget, NotifyMin: want.notify, BlockMin: want.block,
+			BlockEnabled: want.blockOn, OverrideAllowed: want.override,
 			UpdatedBy: by, UpdatedAt: at, EnvID: envID, Version: version,
 		})
 	}
@@ -453,6 +481,7 @@ func (p PolicyStore) SetDefaults(ctx context.Context, q *sqlc.Queries, d Default
 		BudgetSeconds: d.Limits.BudgetSeconds,
 		EnvCap:        int64(d.EnvCap), GlobalCap: int64(d.GlobalCap), RematchConcurrency: int64(d.RematchConcurrency),
 		NotifyMin: int64(d.Thresholds.NotifyMin), BlockMin: int64(d.Thresholds.BlockMin),
+		BlockEnabled: b2i(d.BlockEnabled), OverrideAllowed: b2i(d.OverrideAllowed),
 		UpdatedBy: by, UpdatedAt: now.UTC().UnixNano(), Version: version,
 	})
 	if err != nil {
@@ -466,8 +495,8 @@ func (p PolicyStore) SetDefaults(ctx context.Context, q *sqlc.Queries, d Default
 
 // envRow is Overrides as the columns store them, comparable so that "nothing changed" is one ==.
 type envRow struct {
-	enabled, share, memory, cpus, image, budget, notify, block sql.NullInt64
-	schedule, preset                                           sql.NullString
+	enabled, share, memory, cpus, image, budget, notify, block, blockOn, override sql.NullInt64
+	schedule, preset                                                              sql.NullString
 }
 
 func toRow(o Overrides) envRow {
@@ -475,6 +504,7 @@ func toRow(o Overrides) envRow {
 		enabled: nullBool(o.Enabled), share: nullBool(o.ShareResults),
 		memory: nullInt(o.MemoryBytes), cpus: nullInt(o.NanoCPUs), image: nullInt(o.MaxImageBytes), budget: nullInt(o.BudgetSeconds),
 		notify: nullSmall(o.NotifyMin), block: nullSmall(o.BlockMin),
+		blockOn: nullBool(o.BlockEnabled), override: nullBool(o.OverrideAllowed),
 	}
 	if o.Schedule != nil {
 		r.schedule = sql.NullString{String: *o.Schedule, Valid: true}

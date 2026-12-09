@@ -157,7 +157,9 @@ func (g *Gate) policy(envID string) Policy {
 
 // Policy says whether the environment is gated (D-02, D-03). Scanning off is checked first: an environment that has it
 // off is not gated whatever it is. A local-socket environment cannot scan without an agent, so it is not gated either.
-// Blocking is false and OverrideAllowed false until blocking exists (D-26); BlockMin is the effective threshold as a score.
+// Blocking is the effective blocking (scanning on and block_enabled on, D-02) and OverrideAllowed the effective
+// override_allowed, both only for a gated environment: the scanning-off and local answers carry neither (D-03).
+// BlockMin is the effective threshold as a score.
 func (g *Gate) Policy(ctx context.Context, envID string) stackops.GatePolicy {
 	pol := g.policy(envID)
 	if !pol.Enabled {
@@ -174,7 +176,10 @@ func (g *Gate) Policy(ctx context.Context, envID string) stackops.GatePolicy {
 			return stackops.GatePolicy{Skip: stackops.SkipAgentNeeded}
 		}
 	}
-	return stackops.GatePolicy{Gated: true, BlockMin: float64(pol.Thresholds.BlockMin) / 10}
+	return stackops.GatePolicy{
+		Gated: true, Blocking: pol.Blocking(), OverrideAllowed: pol.OverrideAllowed,
+		BlockMin: float64(pol.Thresholds.BlockMin) / 10,
+	}
 }
 
 // gateRun is one Judge call.

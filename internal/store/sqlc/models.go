@@ -1119,21 +1119,25 @@ type VulnScanDefault struct {
 	UpdatedAt          int64
 	NotifyMin          int64
 	BlockMin           int64
+	BlockEnabled       int64
+	OverrideAllowed    int64
 }
 
 type VulnScanEnvPolicy struct {
-	EnvID          string
-	Enabled        sql.NullInt64
-	Schedule       sql.NullString
-	SchedulePreset sql.NullString
-	ShareResults   sql.NullInt64
-	MemoryBytes    sql.NullInt64
-	NanoCpus       sql.NullInt64
-	MaxImageBytes  sql.NullInt64
-	BudgetSeconds  sql.NullInt64
-	Version        int64
-	UpdatedBy      string
-	UpdatedAt      int64
-	NotifyMin      sql.NullInt64
-	BlockMin       sql.NullInt64
+	EnvID           string
+	Enabled         sql.NullInt64
+	Schedule        sql.NullString
+	SchedulePreset  sql.NullString
+	ShareResults    sql.NullInt64
+	MemoryBytes     sql.NullInt64
+	NanoCpus        sql.NullInt64
+	MaxImageBytes   sql.NullInt64
+	BudgetSeconds   sql.NullInt64
+	Version         int64
+	UpdatedBy       string
+	UpdatedAt       int64
+	NotifyMin       sql.NullInt64
+	BlockMin        sql.NullInt64
+	BlockEnabled    sql.NullInt64
+	OverrideAllowed sql.NullInt64
 }

@@ -320,7 +320,8 @@ const getVulnScanDefaults = `-- name: GetVulnScanDefaults :one
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT enabled, schedule, schedule_preset, memory_bytes, nano_cpus, max_image_bytes, budget_seconds,
-       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at, notify_min, block_min
+       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at, notify_min, block_min,
+       block_enabled, override_allowed
 FROM vuln_scan_defaults WHERE id = 1
 `
 
@@ -340,6 +341,8 @@ type GetVulnScanDefaultsRow struct {
 	UpdatedAt          int64
 	NotifyMin          int64
 	BlockMin           int64
+	BlockEnabled       int64
+	OverrideAllowed    int64
 }
 
 // The instance defaults of the scan service: the one row the migration seeds.
@@ -362,13 +365,15 @@ func (q *Queries) GetVulnScanDefaults(ctx context.Context) (GetVulnScanDefaultsR
 		&i.UpdatedAt,
 		&i.NotifyMin,
 		&i.BlockMin,
+		&i.BlockEnabled,
+		&i.OverrideAllowed,
 	)
 	return i, err
 }
 
 const getVulnScanEnvPolicy = `-- name: GetVulnScanEnvPolicy :one
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at, notify_min, block_min
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min, block_enabled, override_allowed
 FROM vuln_scan_env_policy WHERE env_id = ?
 `
 
@@ -391,6 +396,8 @@ func (q *Queries) GetVulnScanEnvPolicy(ctx context.Context, envID string) (VulnS
 		&i.UpdatedAt,
 		&i.NotifyMin,
 		&i.BlockMin,
+		&i.BlockEnabled,
+		&i.OverrideAllowed,
 	)
 	return i, err
 }
@@ -409,25 +416,27 @@ func (q *Queries) HasVulnInventory(ctx context.Context, resultID int64) (bool, e
 
 const insertVulnScanEnvPolicy = `-- name: InsertVulnScanEnvPolicy :execrows
 INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
-    nano_cpus, max_image_bytes, budget_seconds, notify_min, block_min, version, updated_by, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    nano_cpus, max_image_bytes, budget_seconds, notify_min, block_min, block_enabled, override_allowed, version, updated_by, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 ON CONFLICT (env_id) DO NOTHING
 `
 
 type InsertVulnScanEnvPolicyParams struct {
-	EnvID          string
-	Enabled        sql.NullInt64
-	Schedule       sql.NullString
-	SchedulePreset sql.NullString
-	ShareResults   sql.NullInt64
-	MemoryBytes    sql.NullInt64
-	NanoCpus       sql.NullInt64
-	MaxImageBytes  sql.NullInt64
-	BudgetSeconds  sql.NullInt64
-	NotifyMin      sql.NullInt64
-	BlockMin       sql.NullInt64
-	UpdatedBy      string
-	UpdatedAt      int64
+	EnvID           string
+	Enabled         sql.NullInt64
+	Schedule        sql.NullString
+	SchedulePreset  sql.NullString
+	ShareResults    sql.NullInt64
+	MemoryBytes     sql.NullInt64
+	NanoCpus        sql.NullInt64
+	MaxImageBytes   sql.NullInt64
+	BudgetSeconds   sql.NullInt64
+	NotifyMin       sql.NullInt64
+	BlockMin        sql.NullInt64
+	BlockEnabled    sql.NullInt64
+	OverrideAllowed sql.NullInt64
+	UpdatedBy       string
+	UpdatedAt       int64
 }
 
 // Saves an environment's first overrides (NULL for every field it follows) at version 1. An existing row
@@ -445,6 +454,8 @@ func (q *Queries) InsertVulnScanEnvPolicy(ctx context.Context, arg InsertVulnSca
 		arg.BudgetSeconds,
 		arg.NotifyMin,
 		arg.BlockMin,
+		arg.BlockEnabled,
+		arg.OverrideAllowed,
 		arg.UpdatedBy,
 		arg.UpdatedAt,
 	)
@@ -583,7 +594,7 @@ func (q *Queries) ListVulnResultsDueRematch(ctx context.Context, arg ListVulnRes
 
 const listVulnScanEnvPolicies = `-- name: ListVulnScanEnvPolicies :many
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at, notify_min, block_min
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min, block_enabled, override_allowed
 FROM vuln_scan_env_policy ORDER BY env_id
 `
 
@@ -611,6 +622,8 @@ func (q *Queries) ListVulnScanEnvPolicies(ctx context.Context) ([]VulnScanEnvPol
 			&i.UpdatedAt,
 			&i.NotifyMin,
 			&i.BlockMin,
+			&i.BlockEnabled,
+			&i.OverrideAllowed,
 		); err != nil {
 			return nil, err
 		}
@@ -805,6 +818,7 @@ const setVulnScanDefaults = `-- name: SetVulnScanDefaults :execrows
 UPDATE vuln_scan_defaults
 SET enabled = ?, schedule = ?, schedule_preset = ?, memory_bytes = ?, nano_cpus = ?, max_image_bytes = ?,
     budget_seconds = ?, env_cap = ?, global_cap = ?, rematch_concurrency = ?, notify_min = ?, block_min = ?,
+    block_enabled = ?, override_allowed = ?,
     version = version + 1, updated_by = ?, updated_at = ?
 WHERE id = 1 AND version = ?
 `
@@ -822,6 +836,8 @@ type SetVulnScanDefaultsParams struct {
 	RematchConcurrency int64
 	NotifyMin          int64
 	BlockMin           int64
+	BlockEnabled       int64
+	OverrideAllowed    int64
 	UpdatedBy          string
 	UpdatedAt          int64
 	Version            int64
@@ -843,6 +859,8 @@ func (q *Queries) SetVulnScanDefaults(ctx context.Context, arg SetVulnScanDefaul
 		arg.RematchConcurrency,
 		arg.NotifyMin,
 		arg.BlockMin,
+		arg.BlockEnabled,
+		arg.OverrideAllowed,
 		arg.UpdatedBy,
 		arg.UpdatedAt,
 		arg.Version,
@@ -919,25 +937,27 @@ func (q *Queries) TouchVulnResultSeen(ctx context.Context, arg TouchVulnResultSe
 const updateVulnScanEnvPolicy = `-- name: UpdateVulnScanEnvPolicy :execrows
 UPDATE vuln_scan_env_policy
 SET enabled = ?, schedule = ?, schedule_preset = ?, share_results = ?, memory_bytes = ?, nano_cpus = ?,
-    max_image_bytes = ?, budget_seconds = ?, notify_min = ?, block_min = ?, version = version + 1, updated_by = ?, updated_at = ?
+    max_image_bytes = ?, budget_seconds = ?, notify_min = ?, block_min = ?, block_enabled = ?, override_allowed = ?, version = version + 1, updated_by = ?, updated_at = ?
 WHERE env_id = ? AND version = ?
 `
 
 type UpdateVulnScanEnvPolicyParams struct {
-	Enabled        sql.NullInt64
-	Schedule       sql.NullString
-	SchedulePreset sql.NullString
-	ShareResults   sql.NullInt64
-	MemoryBytes    sql.NullInt64
-	NanoCpus       sql.NullInt64
-	MaxImageBytes  sql.NullInt64
-	BudgetSeconds  sql.NullInt64
-	NotifyMin      sql.NullInt64
-	BlockMin       sql.NullInt64
-	UpdatedBy      string
-	UpdatedAt      int64
-	EnvID          string
-	Version        int64
+	Enabled         sql.NullInt64
+	Schedule        sql.NullString
+	SchedulePreset  sql.NullString
+	ShareResults    sql.NullInt64
+	MemoryBytes     sql.NullInt64
+	NanoCpus        sql.NullInt64
+	MaxImageBytes   sql.NullInt64
+	BudgetSeconds   sql.NullInt64
+	NotifyMin       sql.NullInt64
+	BlockMin        sql.NullInt64
+	BlockEnabled    sql.NullInt64
+	OverrideAllowed sql.NullInt64
+	UpdatedBy       string
+	UpdatedAt       int64
+	EnvID           string
+	Version         int64
 }
 
 // Saves an environment's overrides only when the stored version is the one the caller read; zero rows
@@ -954,6 +974,8 @@ func (q *Queries) UpdateVulnScanEnvPolicy(ctx context.Context, arg UpdateVulnSca
 		arg.BudgetSeconds,
 		arg.NotifyMin,
 		arg.BlockMin,
+		arg.BlockEnabled,
+		arg.OverrideAllowed,
 		arg.UpdatedBy,
 		arg.UpdatedAt,
 		arg.EnvID,

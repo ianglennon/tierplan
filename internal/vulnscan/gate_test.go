@@ -250,11 +250,60 @@ func TestGatePolicy(t *testing.T) {
 	if got := f.gate.Policy(ctx, "env-off"); got.Skip != stackops.SkipScanningOff {
 		t.Errorf("a local environment with scanning off: skip = %q, want scanning_off first", got.Skip)
 	}
-	if got := f.gate.Policy(ctx, "env-agent"); got != (stackops.GatePolicy{Gated: true, BlockMin: 9.0}) {
-		t.Errorf("agent environment: %+v, want gated, not blocking, BlockMin 9.0", got)
+	if got := f.gate.Policy(ctx, "env-agent"); got != (stackops.GatePolicy{Gated: true, OverrideAllowed: true, BlockMin: 9.0}) {
+		t.Errorf("agent environment: %+v, want gated, not blocking, overrides allowed, BlockMin 9.0", got)
 	}
-	if got := f.gate.Policy(ctx, "env-strict"); !got.Gated || got.Blocking || got.OverrideAllowed || got.BlockMin != 7.5 {
-		t.Errorf("an environment with its own threshold: %+v, want gated, not blocking, BlockMin 7.5", got)
+	if got := f.gate.Policy(ctx, "env-strict"); !got.Gated || got.Blocking || !got.OverrideAllowed || got.BlockMin != 7.5 {
+		t.Errorf("an environment with its own threshold: %+v, want gated, not blocking, overrides allowed, BlockMin 7.5", got)
+	}
+}
+
+// The gate's Policy reports the effective blocking (scanning on and block_enabled on, D-02) and the effective
+// override_allowed; scanning off and a local socket answer neither, whatever is stored (D-03).
+func TestGatePolicyReportsSwitches(t *testing.T) {
+	f := newGateFix(t, "env-block", "env-noover", "env-off", "env-local", "env-default")
+	f.setPolicy("env-block", Overrides{Enabled: ptr(true), BlockEnabled: ptr(true), BlockMin: ptr(80)})
+	f.setPolicy("env-noover", Overrides{Enabled: ptr(true), BlockEnabled: ptr(true), OverrideAllowed: ptr(false)})
+	f.setPolicy("env-off", Overrides{Enabled: ptr(false), BlockEnabled: ptr(true)})
+	f.setPolicy("env-local", Overrides{Enabled: ptr(true), BlockEnabled: ptr(true)})
+	f.setPolicy("env-default", Overrides{Enabled: ptr(true)})
+	f.setKind("env-local", envs.KindLocal)
+	ctx := testsupport.Context(t)
+
+	if got := f.gate.Policy(ctx, "env-block"); got != (stackops.GatePolicy{Gated: true, Blocking: true, OverrideAllowed: true, BlockMin: 8.0}) {
+		t.Errorf("scanning on and blocking on: %+v, want gated and blocking with overrides allowed", got)
+	}
+	if got := f.gate.Policy(ctx, "env-noover"); !got.Gated || !got.Blocking || got.OverrideAllowed {
+		t.Errorf("overrides off: %+v, want gated, blocking, no overrides", got)
+	}
+	if got := f.gate.Policy(ctx, "env-off"); got != (stackops.GatePolicy{Skip: stackops.SkipScanningOff}) {
+		t.Errorf("scanning off with block_enabled on: %+v, want not gated and not blocking", got)
+	}
+	if got := f.gate.Policy(ctx, "env-local"); got != (stackops.GatePolicy{Skip: stackops.SkipAgentNeeded}) {
+		t.Errorf("a local socket with block_enabled on: %+v, want not gated and not blocking", got)
+	}
+	if got := f.gate.Policy(ctx, "env-default"); got.Blocking || !got.OverrideAllowed {
+		t.Errorf("an environment that follows the defaults: %+v, want not blocking, overrides allowed", got)
+	}
+	// Turning scanning back on restores the stored blocking (D-02).
+	f.setPolicy("env-off", Overrides{Enabled: ptr(true), BlockEnabled: ptr(true)})
+	if got := f.gate.Policy(ctx, "env-off"); !got.Gated || !got.Blocking {
+		t.Errorf("scanning back on: %+v, want gated and blocking again", got)
+	}
+}
+
+// Review reads the same Policy answer, so an environment that blocks reviews as blocking and one whose scanning is
+// off, whatever it stores, reviews as neither (plan 09 wrapped Review over Policy for this).
+func TestGateReviewReadsTheEffectiveBlocking(t *testing.T) {
+	f := newGateFix(t, "env-block", "env-off")
+	f.setPolicy("env-block", Overrides{Enabled: ptr(true), BlockEnabled: ptr(true), OverrideAllowed: ptr(false)})
+	f.setPolicy("env-off", Overrides{Enabled: ptr(false), BlockEnabled: ptr(true)})
+	ctx := testsupport.Context(t)
+	if got := f.gate.Review(ctx, "env-block", nil); !got.Gated || !got.Blocking || got.OverrideAllowed {
+		t.Errorf("a blocking environment reviews as %+v, want gated and blocking with no overrides", got)
+	}
+	if got := f.gate.Review(ctx, "env-off", nil); got.Gated || got.Blocking {
+		t.Errorf("an environment with scanning off reviews as %+v, want not gated and not blocking", got)
 	}
 }
 
