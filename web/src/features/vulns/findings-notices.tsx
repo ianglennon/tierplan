@@ -156,9 +156,20 @@ export function FindingsEmpty({ answer, search, onChange, onRetry, retrying }: F
   const agentNeeded = answer.agentNeeded ?? [];
   const canToggleOff = useCanToggle(scanOff);
   const canToggleAny = useCanToggle(null);
+  // An environment that failed, needs an agent, has scanning off or has nothing scanned is named in a notice
+  // above: the all-clear covers only the environments that were read.
+  const unread = failed.length + agentNeeded.length + scanOff.length + notScanned.length > 0;
   const filtered = Boolean(
     search.env || search.severity || search.fixable || search.showIgnored || search.q,
   );
+  let cleanBody: string;
+  if (filtered) {
+    cleanBody = unread
+      ? t("vulns.page.empty.cleanFiltered.bodyPartial")
+      : t("vulns.page.empty.cleanFiltered.body");
+  } else {
+    cleanBody = unread ? t("vulns.page.empty.clean.bodyPartial") : t("vulns.page.empty.clean.body");
+  }
 
   if (answer.coverage === "complete") {
     return (
@@ -173,8 +184,7 @@ export function FindingsEmpty({ answer, search, onChange, onRetry, retrying }: F
               : t("vulns.page.empty.clean.title")}
           </EmptyTitle>
           <EmptyDescription>
-            {filtered ? t("vulns.page.empty.cleanFiltered.body") : t("vulns.page.empty.clean.body")}{" "}
-            {filtered ? null : <VulnsDocsLink />}
+            {cleanBody} {filtered ? null : <VulnsDocsLink />}
           </EmptyDescription>
         </EmptyHeader>
         {filtered ? (

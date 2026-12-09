@@ -54,11 +54,13 @@
       "empty": {
         "clean": {
           "title": "No vulnerabilities found",
-          "body": "Every image in these environments has been scanned and nothing turned up. The scanner can miss some Java libraries."
+          "body": "Every image in these environments has been scanned and nothing turned up. The scanner can miss some Java libraries.",
+          "bodyPartial": "Every image in the environments that could be read has been scanned and nothing turned up. The environments named above are not part of this. The scanner can miss some Java libraries."
         },
         "cleanFiltered": {
           "title": "No vulnerabilities match these filters",
-          "body": "Every image in the environments you chose has been scanned. Change or clear the filters to see more."
+          "body": "Every image in the environments you chose has been scanned. Change or clear the filters to see more.",
+          "bodyPartial": "Every image in the environments you chose that could be read has been scanned. The environments named above are not part of this. Change or clear the filters to see more."
         },
         "nothingScanned": {
           "title": "Nothing has been scanned yet",

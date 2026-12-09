@@ -551,6 +551,16 @@ describe("Empty states", () => {
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
   });
 
+  it("limits the all-clear to the environments that were read when another is named in a notice", async () => {
+    answer = noRows({ failedEnvironments: [NOTICE_E2] });
+    mount();
+    expect(await screen.findByText("No vulnerabilities found")).toBeTruthy();
+    expect(
+      screen.getByText(/Every image in the environments that could be read has been scanned/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Every image in these environments/)).toBeNull();
+  });
+
   it("says nothing matches when a filter is on, with Clear filters that clears every filter", async () => {
     answer = noRows();
     const change = vi.fn();
