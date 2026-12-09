@@ -4612,6 +4612,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/scan/schedule-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a vulnerability scan schedule
+         * @description Checks a cron expression and answers the next three times it would scan this environment in the server's time zone, with this environment's start offset, so the page shows what a schedule does before it is saved. An expression is valid when it is five fields and no two of its next ten firings are less than an hour apart. An expression that is not valid answers 200 with valid false and the problem. It writes nothing and starts no scan. Needs environments.read on the environment.
+         */
+        post: operations["previewVulnScanSchedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/summary": {
         parameters: {
             query?: never;
@@ -4621,7 +4641,7 @@ export interface paths {
         };
         /**
          * Sum the environment's findings by stack, service and container
-         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no usable result (never scanned, or a result whose source was revoked) is counted in unscanned and adds no findings. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
+         * @description The environment's notify and block thresholds and a roll-up for each stack, each swarm service and each container that uses an image of the environment. A roll-up sums the verdicts of the distinct images its group uses, so an image three containers of a service share counts once for that service; worstScore is the highest score. Findings an active ignore applies to are in ignored only. Unscored ones are in unscored and in no band, and in fixable or noFix like every finding that is not ignored. An image with no verdict (never scanned) is counted in unscanned and adds no findings. An image whose source was revoked keeps its findings in the sums, as in the image list, and is counted in coverage.revoked; for the state it counts as not scanned, so its group is never clean. Each roll-up says its badge state (agent_needed, unscannable, vulnerable, failed, scanning, queued, stale_db, not_scanned or clean, in that order of precedence), the coverage gaps behind it, the failure code and next retry of a failed image, the DB's staleness and the oldest scan time, so a page draws a state and works none out. Every group of a local environment is agent_needed. The environment's own roll-up (environment) covers the images containers use, so its notify count is the bell's; local says whether the environment is the server's own socket, scanOn whether scanning is on, lastScanAt when an image was last scanned, and scans lists the vulnerability scans that have not ended with their progress. Every list is ordered by name and then ID, and is empty for an environment with no images. Scores are given as a number with one decimal. Needs images.read (Viewer) on the environment.
          */
         get: operations["getVulnSummary"];
         put?: never;
@@ -6792,6 +6812,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vulns/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The vulnerability findings of every environment the caller may read, by image
+         * @description One group for each environment that has images with findings, by environment name, each image with its worst effective score, its lines by band, how many are fixable and where it runs (stacks, services, containers), worst score first, then image name, content key, environment name and ID. An image held in two environments is listed once in each. It needs images.read on each environment it answers: an environment the caller does not hold images.read on is left out, and so is its name, rows, counts and failures. env chooses environments by ID; an ID the caller cannot read is ignored, as one that does not exist. Filters run on the server before the 500-row cap, with total the number of rows that matched and truncated true when more matched: severity (the band floor, inclusive: high keeps 7.0), fixable, showIgnored (ignored lines are left out by default) and q (a plain, case-insensitive substring of a vulnerability ID, a package or a repository, at most 200 characters). chips count the scored finding lines after every filter but the severity, so they do not move when a severity is chosen. Findings with no score are answered in unscored only, by image, with their own total; they obey every filter but the severity and are in no chip, count or worst score. A local environment is in agentNeeded and adds no row, chip or count; an environment with scanning off is in scanOff; one that holds images none of which has a result is in notScanned; one that could not be read is in failedEnvironments while the others are answered. coverage (none, partial or complete) and unscannedImages say how far scanning reaches over the images of the environments that were read. With key and exactly one environment in env (else 422) the answer holds that image only and its rows carry its finding lines (findings, unscoredFindings), each ignore with who made it and when. The route only reads: it never starts a scan or changes a result.
+         */
+        get: operations["listVulnFindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/vulns/ignores": {
         parameters: {
             query?: never;
@@ -8562,6 +8602,11 @@ export interface components {
             errorCode: "" | "fetch_failed" | "digest_mismatch" | "truncated" | "bad_layout" | "size_out_of_band" | "wrong_schema" | "older_build" | "bad_db_file" | "signature_invalid" | "no_space" | "busy" | "insecure_session" | "invalid_offer" | "scanner_unavailable" | "disabled_by_host" | "stopped" | "install_failed" | "protocol";
             /** @description The host the agent runs on, as it reported it */
             hostname: string;
+            /**
+             * @description How old the agent's DB is, judged server-side with the thresholds of the bell items: none when it holds no DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error
+             * @enum {string}
+             */
+            level: "none" | "current" | "stale" | "escalated";
             /** @description The swarm node the agent runs on; empty on a standalone host */
             nodeId: string;
             /**
@@ -8598,6 +8643,11 @@ export interface components {
              * @description The oldest build among the agents that hold a DB. Absent when none does
              */
             builtAt?: string;
+            /**
+             * @description How old the oldest DB among the agents is, judged server-side with the thresholds of the bell items: none when no agent holds a DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error
+             * @enum {string}
+             */
+            level: "none" | "current" | "stale" | "escalated";
             /**
              * Format: date-time
              * @description When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled
@@ -19114,6 +19164,48 @@ export interface components {
              */
             unknown: number;
         };
+        VulnCoverageBody: {
+            /**
+             * Format: int64
+             * @description Images on a host only the local socket reaches, so a scan needs an agent
+             */
+            agentNeeded: number;
+            /**
+             * Format: int64
+             * @description Images whose last scan failed
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Images that were never scanned. A revoked source is in revoked, not here
+             */
+            notScanned: number;
+            /**
+             * Format: int64
+             * @description Images waiting for a scan
+             */
+            queued: number;
+            /**
+             * Format: int64
+             * @description Images whose result came from a source that was revoked. Their findings are in the verdict, and for the state they count as not scanned
+             */
+            revoked: number;
+            /**
+             * Format: int64
+             * @description Images being scanned now
+             */
+            scanning: number;
+            /**
+             * Format: int64
+             * @description Images whose result is due to be replaced: its vulnerability DB is stale or newer ones exist
+             */
+            stale: number;
+            /**
+             * Format: int64
+             * @description Images no agent can scan, for another reason than the local socket
+             */
+            unscannable: number;
+        };
         VulnDBMirrorSchema: {
             /**
              * Format: int64
@@ -19217,6 +19309,29 @@ export interface components {
              */
             version: "3.x" | "4.0" | "2.0" | "";
         };
+        VulnFindingAffectedBody: {
+            /** @description The environment that holds the image */
+            envId: string;
+            /** @description Its name */
+            envName: string;
+            /** @description The vulnerability's lines in the image that pass the filters, one for each package, highest score first, then package and installed version */
+            findings: components["schemas"]["VulnFindingBody"][] | null;
+            /** @description The image IDs (sha256:...) its holders' engines list, sorted: what the images routes take. Empty when no holder lists one */
+            imageIds: string[] | null;
+            /** @description The image's content key, in the form the images routes take */
+            key: string;
+            /** @description The image's tags and digests, sorted */
+            names: string[] | null;
+            /** @description The image's platform. Empty when its identity could not be read */
+            platform: string;
+            /** @description The repositories of those names, sorted */
+            repositories: string[] | null;
+            /**
+             * Format: double
+             * @description The highest effective score among the lines. 0 for unscored lines
+             */
+            worstScore: number;
+        };
         VulnFindingBody: {
             /**
              * @description The band of the effective score: critical 9.0 and above, high 7.0, medium 4.0, low 0.1. Empty when the finding is unscored
@@ -19256,9 +19371,52 @@ export interface components {
             /** @description The advisory ID, for example CVE-2024-12345 */
             vulnId: string;
         };
+        VulnFindingCVERow: {
+            /** @description The images it is found in, worst line score first, then environment name, then image name, content key and environment ID. At most 50 */
+            affected: components["schemas"]["VulnFindingAffectedBody"][] | null;
+            /**
+             * @description The band of the worst score. Empty in the unscored section
+             * @enum {string}
+             */
+            band: "critical" | "high" | "medium" | "low" | "";
+            /**
+             * Format: int64
+             * @description How many environments hold those images
+             */
+            environments: number;
+            /**
+             * Format: int64
+             * @description How many of its lines have a fixed version
+             */
+            fixable: number;
+            /**
+             * Format: int64
+             * @description How many images it is found in, counting an image held in two environments twice, whatever the cap on affected
+             */
+            images: number;
+            /**
+             * Format: int64
+             * @description How many affected images are left out of affected by its cap of 50
+             */
+            moreAffected: number;
+            /** @description The advisory ID, for example CVE-2024-12345 */
+            vulnId: string;
+            /**
+             * Format: double
+             * @description The highest effective score among its lines. 0 in the unscored section
+             */
+            worstScore: number;
+        };
         VulnFindingIgnoreBody: {
             /** @description Why the vulnerability is ignored, as the person chose it */
             category: string;
+            /**
+             * Format: date-time
+             * @description When the ignore was created. Only the findings route's finding lines (key) carry it
+             */
+            createdAt?: string;
+            /** @description Display name of who created the ignore. Only the findings route's finding lines (key) carry it; empty when that person is gone */
+            createdBy?: string;
             /**
              * Format: date-time
              * @description When the ignore stops applying. Null when it never expires
@@ -19273,6 +19431,177 @@ export interface components {
              * @enum {string}
              */
             scope: "environment" | "all";
+        };
+        VulnFindingsBandsBody: {
+            /**
+             * Format: int64
+             * @description Lines scoring 9.0 or more
+             */
+            critical: number;
+            /**
+             * Format: int64
+             * @description Lines scoring from 7.0 to below 9.0
+             */
+            high: number;
+            /**
+             * Format: int64
+             * @description Lines scoring from 0.1 to below 4.0
+             */
+            low: number;
+            /**
+             * Format: int64
+             * @description Lines scoring from 4.0 to below 7.0
+             */
+            medium: number;
+        };
+        VulnFindingsBody: {
+            /** @description Local environments: they are scanned only through an agent, so they add no row, chip or count even when a shared result gives an image a verdict */
+            agentNeeded: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /** @description How many scored finding lines each severity chip counts, after every filter but the severity */
+            chips: components["schemas"]["VulnFindingsChipsBody"];
+            /**
+             * @description How far scanning reaches over the images of the environments that were read: none when no image has a result, complete when every one has, else partial
+             * @enum {string}
+             */
+            coverage: "none" | "partial" | "complete";
+            /** @description With group cve: one row for each vulnerability that has a scored line passing the filters. Empty with group image */
+            cves: components["schemas"]["VulnFindingCVERow"][] | null;
+            /** @description Environments whose images could not be read just now; the others are answered */
+            failedEnvironments: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /** @description With group image: one group for each environment that has images among the rows returned, by environment name. An environment the caller holds no images.read on is absent. Empty with group cve */
+            groups: components["schemas"]["VulnFindingsGroupBody"][] | null;
+            /** @description Environments that hold images none of which has a result yet */
+            notScanned: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /** @description Environments whose scanning is off: they add nothing */
+            scanOff: components["schemas"]["FailedEnvironmentBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many image rows (group image) or vulnerability rows (group cve) match the filters, whatever the cap
+             */
+            total: number;
+            /** @description True when total is more than the rows returned */
+            truncated: boolean;
+            /**
+             * Format: int64
+             * @description How many images of those environments have no result
+             */
+            unscannedImages: number;
+            /** @description The unscored findings, by image */
+            unscored: components["schemas"]["VulnFindingsUnscoredBody"];
+        };
+        VulnFindingsChipsBody: {
+            /**
+             * Format: int64
+             * @description Every scored finding line that passes the other filters
+             */
+            all: number;
+            /**
+             * Format: int64
+             * @description Those with an effective score of 9.0 or more
+             */
+            critical: number;
+            /**
+             * Format: int64
+             * @description Those with an effective score of 7.0 or more
+             */
+            high: number;
+            /**
+             * Format: int64
+             * @description Those with an effective score of 4.0 or more
+             */
+            medium: number;
+        };
+        VulnFindingsContainerBody: {
+            /** @description The container's ID */
+            id: string;
+            /** @description The container's name */
+            name: string;
+            /** @description The node it runs on */
+            nodeId: string;
+            /** @description The swarm service it belongs to. Empty for a standalone container */
+            service: string;
+            /** @description The stack it belongs to: its swarm stack namespace or compose project. Empty for a container in no stack */
+            stack: string;
+        };
+        VulnFindingsGroupBody: {
+            /** @description The environment */
+            envId: string;
+            /** @description Its name */
+            envName: string;
+            /** @description The environment's images among the rows returned, in the answer's order: worst score first, then image name, content key */
+            images: components["schemas"]["VulnFindingsImageBody"][] | null;
+            /**
+             * Format: date-time
+             * @description The newest time any of the environment's images was scanned
+             */
+            lastScanAt?: string;
+        };
+        VulnFindingsImageBody: {
+            /** @description The live containers that use the image, by name */
+            containers: components["schemas"]["VulnFindingsContainerBody"][] | null;
+            /** @description The scored lines by band. All zero in the unscored section */
+            counts: components["schemas"]["VulnFindingsBandsBody"];
+            /** @description The environment that holds the image */
+            envId: string;
+            /** @description Its name */
+            envName: string;
+            /** @description With key: the image's scored finding lines that pass the filters, highest score first, then by vulnerability ID and package */
+            findings?: components["schemas"]["VulnFindingBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many of the lines have a fixed version
+             */
+            fixable: number;
+            /** @description The image IDs (sha256:...) its holders' engines list, sorted: what the images routes and a scan of one image take. Empty when no holder lists one */
+            imageIds: string[] | null;
+            /** @description The image's content key, in the form the images routes take */
+            key: string;
+            /** @description Whether alerts of the image's repository are muted in this environment */
+            muted: boolean;
+            /** @description The image's tags and digests, sorted */
+            names: string[] | null;
+            /** @description The image's platform. Empty when its identity could not be read */
+            platform: string;
+            /** @description The repositories of those names, sorted */
+            repositories: string[] | null;
+            /** @description The repository Mute alerts acts on: the first of repositories. Empty for an image with no name */
+            repository: string;
+            /**
+             * Format: date-time
+             * @description When the image's result was produced
+             */
+            scannedAt?: string;
+            /** @description The swarm services whose containers use the image, sorted */
+            services: string[] | null;
+            /** @description The stacks whose containers use the image, sorted */
+            stacks: string[] | null;
+            /**
+             * Format: int64
+             * @description How many unscored lines the row holds. 0 in the scored groups: unscored findings are answered in the unscored section only
+             */
+            unscored: number;
+            /** @description With key: the image's unscored finding lines that pass the filters other than the severity */
+            unscoredFindings?: components["schemas"]["VulnFindingBody"][] | null;
+            /** @description Whether a container that is not dead uses the image */
+            used: boolean;
+            /**
+             * Format: double
+             * @description The highest effective score among the lines. 0 in the unscored section
+             */
+            worstScore: number;
+        };
+        VulnFindingsUnscoredBody: {
+            /** @description With group cve: the vulnerabilities with an unscored line that passes the filters other than the severity, by vulnerability ID, at most 500. Empty with group image */
+            cves: components["schemas"]["VulnFindingCVERow"][] | null;
+            /** @description With group image: the images with an unscored line that passes the filters other than the severity, by image name, content key, environment name and ID. Empty with group cve */
+            images: components["schemas"]["VulnFindingsImageBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many such images (group image) or vulnerabilities (group cve) match, whatever the cap
+             */
+            total: number;
+            /** @description True when total is more than the rows returned */
+            truncated: boolean;
         };
         VulnFindingsWarningBody: {
             /**
@@ -19408,7 +19737,28 @@ export interface components {
             /** @description The ignores, active and expired, by vulnerability ID, package, repository, the environment's own before those of every environment, then creation time and ID */
             ignores: components["schemas"]["VulnIgnoreBody"][] | null;
         };
+        VulnImageBadgeBody: {
+            /**
+             * Format: int64
+             * @description The age of that DB in whole days. 0 when dbLevel is none
+             */
+            dbAgeDays: number;
+            /**
+             * @description How old the vulnerability DB the result was matched against is: none with no result or in a local environment, then current, stale or escalated
+             * @enum {string}
+             */
+            dbLevel: "none" | "current" | "stale" | "escalated";
+            /** @description Why the image cannot be scanned, for agent_needed and unscannable. Empty otherwise */
+            reason: string;
+            /**
+             * @description What the image's badge says. agent_needed for every image of a local environment and for one only the local socket holds, then unscannable, then vulnerable when a finding counts for notify, then failed, scanning, queued, stale_db and not_scanned, and clean only for a scanned result with a current DB and nothing that counts for notify. An image with no result is never clean
+             * @enum {string}
+             */
+            state: "agent_needed" | "unscannable" | "vulnerable" | "failed" | "scanning" | "queued" | "stale_db" | "not_scanned" | "clean";
+        };
         VulnImageBody: {
+            /** @description The badge state the page draws for the image: the server's answer to how far the image is covered, which takes the environment's kind and the DB's age into account */
+            badge: components["schemas"]["VulnImageBadgeBody"];
             /** @description The failure code of a failed image. Empty otherwise */
             code: string;
             /** @description The findings by severity. All zero with hasResult false means not scanned, not clean */
@@ -19482,6 +19832,20 @@ export interface components {
             images: components["schemas"]["VulnImageBody"][] | null;
         };
         VulnRollupBody: {
+            /** @description The images behind the group by what keeps them from a clean answer, for the badge's tooltip */
+            coverage: components["schemas"]["VulnCoverageBody"];
+            /**
+             * Format: int64
+             * @description The largest age of those DBs in whole days. 0 when dbLevel is none
+             */
+            dbAgeDays: number;
+            /**
+             * @description The worst staleness level of the vulnerability DBs the group's results were matched against. none with no result, and in a local environment
+             * @enum {string}
+             */
+            dbLevel: "none" | "current" | "stale" | "escalated";
+            /** @description The failure code of the first failed image. Empty when none failed */
+            failCode: string;
             /** @description The container's ID. Empty for a stack or a service */
             id: string;
             /**
@@ -19489,17 +19853,64 @@ export interface components {
              * @description How many distinct images the group uses
              */
             images: number;
-            /** @description The stack or service name, or the container's name */
+            /** @description The stack or service name, or the container's name. Empty for the environment */
             name: string;
+            /**
+             * Format: date-time
+             * @description The earliest the scan of a failed image is tried again. Absent when none failed or the next pass tries it
+             */
+            nextRetry?: string;
             /** @description The node the container runs on. Empty for a stack or a service */
             nodeId: string;
+            /** @description Why the host cannot be scanned, for agent_needed and unscannable. Empty otherwise */
+            reason: string;
+            /**
+             * Format: date-time
+             * @description The oldest scan time among the images that have a verdict. Absent when none has
+             */
+            scannedAt?: string;
+            /**
+             * @description What the group's badge says, decided by the server: agent_needed when any image is, then unscannable, then vulnerable when the verdict's notify is above 0, then failed, scanning, queued, stale_db and not_scanned when any image is in that state, else clean. A group with an image that is not covered is never clean, and every group of a local environment is agent_needed
+             * @enum {string}
+             */
+            state: "agent_needed" | "unscannable" | "vulnerable" | "failed" | "scanning" | "queued" | "stale_db" | "not_scanned" | "clean";
             /**
              * Format: int64
-             * @description How many of them have no usable result: never scanned, or a result whose source was revoked
+             * @description How many of them have no verdict at all: never scanned, or unscannable with no result. An image whose source was revoked has a verdict and is counted in coverage.revoked
              */
             unscanned: number;
-            /** @description The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image with no usable result is in unscanned and adds nothing here */
+            /** @description The sum of the verdicts of the distinct images the group uses, so an image three containers share counts once. worstScore is the highest. An image whose source was revoked keeps its findings here, as in the image list; an image with no verdict adds nothing */
             verdict: components["schemas"]["VulnVerdictBody"];
+        };
+        VulnRunningScanBody: {
+            /**
+             * Format: int64
+             * @description How many of the job's images have ended
+             */
+            done: number;
+            /** @description The image asked for, empty unless the scope is image */
+            image: string;
+            /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
+            jobId: string;
+            /** @description The platform asked for, empty for every platform */
+            platform: string;
+            /**
+             * @description What was asked to be scanned
+             * @enum {string}
+             */
+            scope: "image" | "stack" | "environment";
+            /** @description The stack asked for, empty unless the scope is stack */
+            stack: string;
+            /**
+             * @description running: a job that has ended is not listed
+             * @enum {string}
+             */
+            state: "running";
+            /**
+             * Format: int64
+             * @description How many images the job holds
+             */
+            total: number;
         };
         VulnScanCancelBody: {
             /** @description The scan that is being stopped: follow it at GET .../vulns/scan/jobs/{jobId} or its stream until it reads cancelled */
@@ -19560,6 +19971,8 @@ export interface components {
              * @enum {string}
              */
             schedulePreset: "hourly" | "every_6h" | "daily" | "weekly" | "custom";
+            /** @description The server's time zone, which the periodic scans and the schedule are read in. Read only: a save ignores it */
+            readonly timezone?: string;
             /**
              * Format: int64
              * @description How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed
@@ -19665,6 +20078,8 @@ export interface components {
             schedulePreset: "hourly" | "every_6h" | "daily" | "weekly" | "custom" | null;
             /** @description The environment's own choice whether its results are shared with other environments. Null means shared */
             shareResults: boolean | null;
+            /** @description The server's time zone, which the periodic scans and the schedule are read in */
+            timezone: string;
             /**
              * Format: int64
              * @description How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed
@@ -19809,6 +20224,23 @@ export interface components {
             /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
             jobId: string;
         };
+        VulnSchedulePreviewBody: {
+            /** @description The next three scans in the server's time zone, with this environment's start offset; empty when the expression is not valid */
+            nextRuns: string[] | null;
+            /**
+             * @description Why it is not accepted: invalid when it is not a five-field cron expression scanning can use, too_frequent when two of its next ten firings are less than the minimum interval (one hour) apart. Empty when valid
+             * @enum {string}
+             */
+            problem: "" | "invalid" | "too_frequent";
+            /** @description The server's time zone the expression is read in */
+            timezone: string;
+            /** @description Whether vulnerability scanning accepts the expression */
+            valid: boolean;
+        };
+        VulnSchedulePreviewRequest: {
+            /** @description A five-field cron expression, such as 30 3 * * * */
+            schedule: string;
+        };
         VulnSourceBody: {
             /** @description The agent that ran the scan. Empty unless you may read the environment */
             agentId: string;
@@ -19833,11 +20265,24 @@ export interface components {
             blockMin: number;
             /** @description One roll-up for each live container, ordered by name and then ID */
             containers: components["schemas"]["VulnRollupBody"][] | null;
+            /** @description The environment's own roll-up over the distinct images at least one container uses, so its verdict.notify is the count the bell and the dashboard tile show. Its state is agent_needed for a local environment, and not_scanned when no container uses an image */
+            environment: components["schemas"]["VulnRollupBody"];
+            /**
+             * Format: date-time
+             * @description The newest time any of the environment's images was scanned. Absent when none was
+             */
+            lastScanAt?: string;
+            /** @description Whether the environment is the server's own local socket, which is scanned only through an agent */
+            local: boolean;
             /**
              * Format: double
              * @description The environment's notify threshold, as a score
              */
             notifyMin: number;
+            /** @description Whether scanning is on for the environment: its own setting over the instance default. False too when the server holds no scan policy */
+            scanOn: boolean;
+            /** @description The environment's vulnerability scans that have not ended, newest first. Empty when none runs or the server keeps no scan jobs */
+            scans: components["schemas"]["VulnRunningScanBody"][] | null;
             /** @description One roll-up for each swarm service whose containers use an image, ordered by name */
             services: components["schemas"]["VulnRollupBody"][] | null;
             /** @description One roll-up for each stack that uses an image of the environment, ordered by name */
@@ -19899,6 +20344,26 @@ export interface components {
              * @description Findings that count and score at or above notifyMin
              */
             notify: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score 9.0 or more
+             */
+            notifyCritical: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score from 7.0 to below 9.0
+             */
+            notifyHigh: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score from 0.1 to below 4.0. The four notify counts add up to notify
+             */
+            notifyLow: number;
+            /**
+             * Format: int64
+             * @description Findings that count for notify and score from 4.0 to below 7.0
+             */
+            notifyMedium: number;
             /**
              * Format: double
              * @description The score at and above which a finding counts for the bell and the badges
@@ -29894,6 +30359,43 @@ export interface operations {
             };
         };
     };
+    previewVulnScanSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnSchedulePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnSchedulePreviewBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getVulnSummary: {
         parameters: {
             query?: never;
@@ -34223,6 +34725,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VersionBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listVulnFindings: {
+        parameters: {
+            query?: {
+                /** @description Only these environments, by ID, comma separated. An ID the caller cannot read images on is ignored, as one that does not exist */
+                env?: string;
+                /** @description Only findings whose effective score is in this band or above: critical 9.0, high 7.0, medium 4.0, low 0.1 (low is every scored finding). Unscored findings are never filtered by it. Applied before the 500-row cap, and never to the chips */
+                severity?: "" | "critical" | "high" | "medium" | "low";
+                /** @description fixable keeps findings with a fixed version, nofix those without one. Applied before the 500-row cap */
+                fixable?: "" | "fixable" | "nofix";
+                /** @description Also list the findings an active ignore applies to, each with ignored true. They are left out by default */
+                showIgnored?: boolean;
+                /** @description How the answer is grouped: image (the default) answers groups of image rows, cve one row for each vulnerability ID in cves. Every filter, the chips and the notices are the same for both */
+                group?: "image" | "cve";
+                /** @description Search: a case-insensitive substring of a vulnerability ID, a package, or an image repository or name (tag or digest), at most 200 characters. Applied before the 500-row cap */
+                q?: string;
+                /** @description One image's content key, as the images list gives it. It needs exactly one environment in env (else 422): the answer holds that image only, and with group image its rows carry the finding lines */
+                key?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnFindingsBody"];
                 };
             };
             /** @description Error */

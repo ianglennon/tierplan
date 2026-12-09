@@ -1,0 +1,24 @@
+{
+  "vulns": {
+    "mute": {
+      "mute": "Mute alerts",
+      "unmute": "Unmute alerts",
+      "tooltip": "Alerts stop for this image. Badges and this page still show its findings.",
+      "toastMuted": "Alerts muted for {{repository}}.",
+      "toastUnmuted": "Alerts on for {{repository}}.",
+      "undo": "Undo mute",
+      "marker": "Muted",
+      "markerTooltip": "Alerts are muted for this image. Badges still show its findings.",
+      "emptyList": "No repositories are muted. Mute one from a row on the Vulnerabilities page.",
+      "noName": "an image with no name",
+      "unnamed": "Images with no name",
+      "unnamedAria": "images with no name",
+      "unmuteFor": "Unmute alerts for {{repository}}",
+      "mutedBy": "Muted by {{who}} on {{date}}",
+      "mutedOn": "Muted on {{date}}",
+      "needs": "{{needs}} to change the muted alerts in {{environment}}.",
+      "listFailed": "TierPlan couldn't read the muted repositories.",
+      "failed": "TierPlan couldn't change the mute. Try again."
+    }
+  }
+}

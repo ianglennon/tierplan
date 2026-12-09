@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { type SchedulePreset, useSchedulePreview } from "@/api/janitor";
 import { usePreviewUpdateSchedule } from "@/api/updates";
+import { usePreviewVulnSchedule } from "@/api/vuln-policy";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,6 +38,14 @@ export type ScheduleProblem = "invalid" | "too_frequent" | "time_missing";
 
 const TOUCH = "max-md:h-11";
 
+// Where each scope keeps its words: the janitor in its policy copy, the update checks in theirs and the
+// vulnerability scans in the settings copy of the vulnerabilities page.
+const COPY = {
+  janitor: "janitorPolicy.schedule",
+  updates: "updates.schedule",
+  vulns: "vulns.settings.schedule",
+} as const;
+
 interface ScheduleFieldProps {
   // The environment whose schedule-preview route is asked for the next runs of a custom expression.
   // Absent when the person may read no environment: a custom expression is then checked on save.
@@ -52,9 +61,10 @@ interface ScheduleFieldProps {
   // A refusal the card already knows of (a blank expression, or the server's answer to a save). It
   // takes the place of the live line.
   problem?: ScheduleProblem | null;
-  // Whose schedule this is: the janitor's, or the image update checks'. It picks the preview route and
-  // the words that differ (the helper, the floor, "Next runs" or "Next checks"). Absent is the janitor.
-  scope?: "janitor" | "updates";
+  // Whose schedule this is: the janitor's, the image update checks' or the vulnerability scans'. It
+  // picks the preview route and the words that differ (the helper, the floor, "Next runs", "Next
+  // checks" or "Next scans"). Absent is the janitor.
+  scope?: "janitor" | "updates" | "vulns";
 }
 
 // ScheduleField is the Schedule row's control: a preset (Hourly, Every 6 hours, Daily, Weekly) or a
@@ -73,8 +83,8 @@ export function ScheduleField({
 }: ScheduleFieldProps) {
   const t = useT();
   const custom = value.preset === "custom";
-  const copy = scope === "updates" ? "updates.schedule" : "janitorPolicy.schedule";
-  // Both hooks are called every render; only the one for the scope asks the server.
+  const copy = COPY[scope];
+  // All three hooks are called every render; only the one for the scope asks the server.
   const janitorPreview = useSchedulePreview(
     envId ?? "",
     value.cron,
@@ -85,7 +95,13 @@ export function ScheduleField({
     value.cron,
     scope === "updates" && custom && envId !== undefined,
   );
-  const preview = scope === "updates" ? updatesPreview : janitorPreview;
+  const vulnsPreview = usePreviewVulnSchedule(
+    envId ?? "",
+    value.cron,
+    scope === "vulns" && custom && envId !== undefined,
+  );
+  const preview =
+    scope === "updates" ? updatesPreview : scope === "vulns" ? vulnsPreview : janitorPreview;
   // A select that may not be changed is held shut rather than disabled, so it keeps its place in the
   // tab order and its reason opens on focus (NeedsTooltip). Radix opens it on pointer down, which
   // the tooltip's click guard does not stop.

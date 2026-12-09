@@ -67,7 +67,10 @@ type HolderContainer struct {
 	Name string
 	// Service is the swarm service name, empty for a standalone container.
 	Service string
-	NodeID  string
+	// Stack is the stack the container belongs to: its com.docker.stack.namespace label, else its
+	// com.docker.compose.project label. Empty for a container in no stack.
+	Stack  string
+	NodeID string
 }
 
 // CompleteHolderLister is a HolderLister that also says whether the holders it lists are a complete view of the

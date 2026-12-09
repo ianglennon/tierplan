@@ -47,6 +47,7 @@ import {
 import { StackStateCell } from "@/features/stacks/stack-state-cell";
 import { StackUpdateCell } from "@/features/stacks/stack-update-cell";
 import { UnmanagedBadge } from "@/features/stacks/unmanaged-badge";
+import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useDocumentTitle } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -366,7 +367,7 @@ function ManagedStackDetailLayout({ envId, stackId, children, flow, editing }: M
         {data ? (
           <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
             <div className="flex min-w-0 flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="flex flex-wrap items-center gap-2">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <h2 className="line-clamp-2 max-w-full min-w-0 break-all text-2xl font-semibold">
@@ -382,6 +383,7 @@ function ManagedStackDetailLayout({ envId, stackId, children, flow, editing }: M
                   failedService={data.lastOperation?.failedService}
                 />
                 {data.update ? <StackUpdateCell update={data.update} /> : null}
+                <VulnRollupCell envId={envId} kind="stack" name={data.name} linkClean />
                 <Badge variant="outline">{t(`stacks.target.${data.target}`)}</Badge>
                 {data.git ? (
                   <GitSourceBadge git={data.git} />

@@ -29,6 +29,7 @@ import { SelfContainerBadge } from "@/features/containers/self-container-badge";
 import { useEnvIsSwarm } from "@/features/resources/swarm-lists";
 import { RestartLoopBadge } from "@/features/restart-loop/restart-loop-badge";
 import { UpdateBadge } from "@/features/updates/update-badge";
+import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useDocumentTitle } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -190,6 +191,7 @@ export function DetailLayout({ envId, containerId, node }: DetailLayoutProps) {
                     stackId={data.tierplanStackId || undefined}
                   />
                 ) : null}
+                <VulnRollupCell envId={envId} kind="container" id={data.id} linkClean />
                 <RestartLoopBadge loop={data.restartLoop} muted={data.muted} kind="container" />
                 {isSwarm && data.node ? (
                   <Badge variant="outline" className="shrink-0">

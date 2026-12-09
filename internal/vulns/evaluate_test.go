@@ -36,7 +36,7 @@ func TestEvaluateOneFinding(t *testing.T) {
 	if v.Score.Tenths != 98 || v.Score.Kind != KindScored || v.Band != BandCritical || !v.Fixable || !v.Notify || !v.Block || v.Ignore != nil {
 		t.Errorf("verdict = %+v", v)
 	}
-	want := Summary{Critical: 1, Fixable: 1, Notify: 1, Block: 1, WorstTenths: 98}
+	want := Summary{Critical: 1, Fixable: 1, Notify: 1, NotifyCritical: 1, Block: 1, WorstTenths: 98}
 	if ev.Summary != want {
 		t.Errorf("summary = %+v, want %+v", ev.Summary, want)
 	}
@@ -118,7 +118,7 @@ func TestEvaluateSummary(t *testing.T) {
 		{ID: "CVE-7", CVSS: nvd(10.0)},
 	}
 	ev := Evaluate(findings, evalInput(Ignore{ID: "i1", VulnID: "CVE-7"}))
-	want := Summary{Critical: 2, High: 1, Medium: 1, Low: 1, Unscored: 1, Ignored: 1, Fixable: 1, NoFix: 5, Notify: 3, Block: 2, WorstTenths: 98}
+	want := Summary{Critical: 2, High: 1, Medium: 1, Low: 1, Unscored: 1, Ignored: 1, Fixable: 1, NoFix: 5, Notify: 3, NotifyCritical: 2, NotifyHigh: 1, Block: 2, WorstTenths: 98}
 	if ev.Summary != want {
 		t.Errorf("summary = %+v, want %+v", ev.Summary, want)
 	}
@@ -157,5 +157,48 @@ func TestEvaluateEmpty(t *testing.T) {
 	}
 	if ev.Summary != (Summary{}) {
 		t.Errorf("summary = %+v", ev.Summary)
+	}
+}
+
+func TestEvaluateNotifyBandsMidBand(t *testing.T) {
+	in := evalInput(Ignore{ID: "i1", VulnID: "CVE-9"})
+	in.Thresholds = Thresholds{NotifyMin: 55, BlockMin: 90}
+	findings := []scanwire.Finding{
+		{ID: "CVE-1", CVSS: nvd(9.8)},
+		{ID: "CVE-2", CVSS: nvd(7.0)},
+		{ID: "CVE-3", CVSS: nvd(5.5)},
+		{ID: "CVE-4", CVSS: nvd(5.4)},
+		{ID: "CVE-5", Severity: "UNKNOWN"},
+		{ID: "CVE-9", CVSS: nvd(9.9)},
+	}
+	ev := Evaluate(findings, in)
+	s := ev.Summary
+	if s.NotifyCritical != 1 || s.NotifyHigh != 1 || s.NotifyMedium != 1 || s.NotifyLow != 0 || s.Notify != 3 {
+		t.Errorf("notify bands = %d %d %d %d, notify %d, want 1 1 1 0, 3", s.NotifyCritical, s.NotifyHigh, s.NotifyMedium, s.NotifyLow, s.Notify)
+	}
+	// The 5.4 finding is in the Medium band count and in no notify band.
+	if s.Medium != 2 {
+		t.Errorf("medium = %d, want 2 (5.5 and 5.4)", s.Medium)
+	}
+	if ev.Verdicts[3].Notify || ev.Verdicts[3].Band != BandMedium {
+		t.Errorf("5.4 verdict = %+v", ev.Verdicts[3])
+	}
+	if sum := s.NotifyCritical + s.NotifyHigh + s.NotifyMedium + s.NotifyLow; sum != s.Notify {
+		t.Errorf("notify bands sum to %d, notify is %d", sum, s.Notify)
+	}
+
+	// A low notify_min brings the low band in.
+	in.Thresholds = Thresholds{NotifyMin: 1, BlockMin: 90}
+	low := Evaluate([]scanwire.Finding{{ID: "CVE-6", CVSS: nvd(2.0)}}, in).Summary
+	if low.NotifyLow != 1 || low.Notify != 1 {
+		t.Errorf("low summary = %+v", low)
+	}
+}
+
+func TestSummaryAddSumsNotifyBands(t *testing.T) {
+	a := Summary{Notify: 4, NotifyCritical: 1, NotifyHigh: 1, NotifyMedium: 1, NotifyLow: 1}
+	a.Add(Summary{Notify: 10, NotifyCritical: 1, NotifyHigh: 2, NotifyMedium: 3, NotifyLow: 4})
+	if a.NotifyCritical != 2 || a.NotifyHigh != 3 || a.NotifyMedium != 4 || a.NotifyLow != 5 || a.Notify != 14 {
+		t.Errorf("Add = %+v", a)
 	}
 }

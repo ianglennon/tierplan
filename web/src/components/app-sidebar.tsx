@@ -20,6 +20,7 @@ import {
   ScrollText,
   Server,
   Settings,
+  ShieldAlert,
   SquareStack,
   Waypoints,
   X,
@@ -185,6 +186,9 @@ export function AppSidebar() {
   // All stacks is global too (D-21): the stacks of every environment the user may read them on. The
   // server limits the rows it lists.
   const canAllStacks = useAnyEnvironmentPermission("stacks.read");
+  // Findings are read per environment (images.read), so the item shows for anyone who may read
+  // them somewhere and the page limits itself to those (D-02).
+  const canVulnerabilities = useAnyEnvironmentPermission("images.read");
   // Git is global too: the repositories and credentials that apply to the environments the user
   // may read them on. The server limits the rows it lists.
   const canGit = useAnyEnvironmentPermission("git.read");
@@ -221,7 +225,7 @@ export function AppSidebar() {
         ) : null}
       </SidebarHeader>
       <SidebarContent>
-        {canOverview || canRegistries || canAllStacks || canGit ? (
+        {canOverview || canRegistries || canAllStacks || canVulnerabilities || canGit ? (
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
@@ -259,6 +263,24 @@ export function AppSidebar() {
                       >
                         <SquareStack aria-hidden="true" />
                         <span>{t("shell.nav.allStacks")}</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ) : null}
+                {canVulnerabilities ? (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      asChild
+                      tooltip={t("shell.nav.vulnerabilities")}
+                      className="max-md:h-11"
+                    >
+                      <Link
+                        to="/vulnerabilities"
+                        onClick={closeMenu}
+                        activeProps={{ "aria-current": "page", "data-active": true }}
+                      >
+                        <ShieldAlert aria-hidden="true" />
+                        <span>{t("shell.nav.vulnerabilities")}</span>
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>

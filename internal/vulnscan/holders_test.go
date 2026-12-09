@@ -473,8 +473,8 @@ func TestHoldersContainers(t *testing.T) {
 	agg := envs.Aggregate{
 		Images: []envs.ImageRow{imageRow("A", "sha256:i1"), imageRow("A", "sha256:i2")},
 		Containers: []envs.ContainerRow{
-			namedContainer("c2", "zeta", "A", "sha256:i1", "exited", nil),
-			namedContainer("c1", "web.1", "A", "sha256:i1", "running", map[string]string{"com.docker.swarm.service.name": "web_app"}),
+			namedContainer("c2", "zeta", "A", "sha256:i1", "exited", map[string]string{"com.docker.compose.project": "proj"}),
+			namedContainer("c1", "web.1", "A", "sha256:i1", "running", map[string]string{"com.docker.swarm.service.name": "web_app", "com.docker.stack.namespace": "web"}),
 			namedContainer("c3", "ghost", "A", "sha256:i1", "dead", nil),
 			namedContainer("c4", "gone", "A", "sha256:i2", "dead", nil),
 		},
@@ -484,7 +484,7 @@ func TestHoldersContainers(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("Holders = %+v, %v", got, err)
 	}
-	want := []HolderContainer{{ID: "c1", Name: "web.1", Service: "web_app", NodeID: "A"}, {ID: "c2", Name: "zeta", Service: "", NodeID: "A"}}
+	want := []HolderContainer{{ID: "c1", Name: "web.1", Service: "web_app", Stack: "web", NodeID: "A"}, {ID: "c2", Name: "zeta", Service: "", Stack: "proj", NodeID: "A"}}
 	if len(got[0].Containers) != 2 || got[0].Containers[0] != want[0] || got[0].Containers[1] != want[1] {
 		t.Errorf("A/i1 containers = %+v, want %+v", got[0].Containers, want)
 	}

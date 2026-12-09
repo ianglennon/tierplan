@@ -33,6 +33,7 @@ import { RolloutProgress } from "@/features/services/rollout-progress";
 import { ServiceStateCell } from "@/features/services/service-state-cell";
 import { DigestChip } from "@/features/stacks/digest-chip";
 import { UpdateBadge } from "@/features/updates/update-badge";
+import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useDocumentTitle } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -132,6 +133,7 @@ function Header({ envId, data }: { envId: string; data: ServiceDetail }) {
               stackId={data.tierplanStackId || undefined}
             />
           ) : null}
+          <VulnRollupCell envId={envId} kind="service" name={data.name} linkClean />
           <Badge variant="outline" className="shrink-0">
             {t(modeKey)}
           </Badge>

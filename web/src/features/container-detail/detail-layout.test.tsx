@@ -14,6 +14,7 @@ import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { vulnRollup, vulnSummary, vulnVerdict } from "@/test-vulns";
 
 // The container page: header, actions that follow the state, the swarm-task
 // banner, and the states of loading, failing and being gone (plan 04-10, D-04,
@@ -80,6 +81,9 @@ let inspectAnswer: () => Response | Promise<Response>;
 let previewAnswer: () => Response | Promise<Response>;
 let runAnswer: () => Response | Promise<Response>;
 let envType: "swarm" | "standalone";
+// The environment's vulnerability summary the server answers, and its status.
+let summary: unknown;
+let summaryStatus: number;
 const defaults = queryClient.getDefaultOptions();
 
 beforeEach(() => {
@@ -93,6 +97,8 @@ beforeEach(() => {
   previewAnswer = () => Response.json({}, { status: 404 });
   runAnswer = () => Response.json({ jobId: "j1" });
   envType = "standalone";
+  summary = vulnSummary();
+  summaryStatus = 200;
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
   detailRetry.attempts = 0;
   setCsrfToken(null);
@@ -140,6 +146,11 @@ beforeEach(() => {
             ],
             total: 1,
           });
+        case `/api/env/${ENV}/vulns/summary`:
+          if (summaryStatus !== 200) {
+            return Response.json({ title: "x", status: summaryStatus }, { status: summaryStatus });
+          }
+          return Response.json(summary);
         case `/api/env/${ENV}/summary`:
           return Response.json({
             environment: {
@@ -314,6 +325,58 @@ describe("the header shows the container's update state (12-08)", () => {
     const heading = await screen.findByRole("heading", { name: "web" });
     const header = heading.parentElement as HTMLElement;
     expect(within(header).getByText("Update available")).toBeTruthy();
+  });
+
+  it("shows the long-form vulnerability badge from the container's roll-up, linking to the Vulnerabilities page", async () => {
+    summary = vulnSummary({
+      containers: [
+        vulnRollup({
+          id: "web-id",
+          name: "web",
+          state: "vulnerable",
+          verdict: vulnVerdict({ notifyHigh: 3, notifyMedium: 4 }),
+        }),
+      ],
+    });
+    renderAt();
+    const heading = await screen.findByRole("heading", { name: "web" });
+    const header = heading.parentElement as HTMLElement;
+    const badge = await within(header).findByTestId("vuln-badge");
+    expect(badge.textContent).toMatch(/3 High/);
+    expect(badge.getAttribute("href")).toContain("env=e1");
+    expect(header.className).toContain("gap-2");
+  });
+
+  it("links a clean container header badge too, and reads Agent needed when the server says so", async () => {
+    summary = vulnSummary({
+      containers: [vulnRollup({ id: "web-id", name: "web", state: "clean" })],
+    });
+    renderAt();
+    const heading = await screen.findByRole("heading", { name: "web" });
+    const header = heading.parentElement as HTMLElement;
+    const badge = await within(header).findByTestId("vuln-badge");
+    expect(badge.textContent).toContain("None found");
+    expect(badge.getAttribute("href")).toContain("env=e1");
+    cleanup();
+    summary = vulnSummary({
+      local: true,
+      containers: [vulnRollup({ id: "web-id", name: "web", state: "agent_needed" })],
+    });
+    queryClient.clear();
+    renderAt();
+    const again = (await screen.findByRole("heading", { name: "web" }))
+      .parentElement as HTMLElement;
+    await within(again).findByText("Agent needed");
+    expect(within(again).queryByText("None found")).toBeNull();
+  });
+
+  it("reads Unavailable in the container header when the summary fails, never None found", async () => {
+    summaryStatus = 500;
+    renderAt();
+    const heading = await screen.findByRole("heading", { name: "web" });
+    const header = heading.parentElement as HTMLElement;
+    await within(header).findByText("Unavailable");
+    expect(within(header).queryByText("None found")).toBeNull();
   });
 
   it("shows no badge, and never Up to date, when there is no update object", async () => {

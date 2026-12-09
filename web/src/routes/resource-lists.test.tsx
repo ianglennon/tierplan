@@ -292,6 +292,7 @@ describe("containers list", () => {
       "Name",
       "State",
       "Updates",
+      "Vulnerabilities",
       "Image",
       "Ports",
       "Created",
@@ -303,9 +304,9 @@ describe("containers list", () => {
     const first = cellsOf(rows[2] as HTMLElement).slice(1);
     expect(first[0]).toContain("tierplan");
     expect(first[1]).toBe("Running");
-    expect(first[3]).toBe("ghcr.io/ianglennon/tierplan:latest");
-    expect(first[4]).toBe("0.0.0.0:7480->7480/tcp");
-    expect(first[5]).toBe("3 h ago");
+    expect(first[4]).toBe("ghcr.io/ianglennon/tierplan:latest");
+    expect(first[5]).toBe("0.0.0.0:7480->7480/tcp");
+    expect(first[6]).toBe("3 h ago");
     const names = rows.map((r) => cellsOf(r as HTMLElement)[1]);
     expect(names[0]).toContain("db");
     expect(names[1]).toContain("old-job");
@@ -329,9 +330,9 @@ describe("containers list", () => {
     expect(cellsOf(rows[0] as HTMLElement).slice(1)[1]).toBe("Restarting");
     const last = cellsOf(rows[1] as HTMLElement).slice(1);
     expect(last[1]).toBe("Exited");
+    expect(last[6]).toBe("—");
     expect(last[5]).toBe("—");
-    expect(last[4]).toBe("—");
-    expect(cellsOf(rows[0] as HTMLElement).slice(1)[4]).toBe("5432/tcp, 5433/tcp");
+    expect(cellsOf(rows[0] as HTMLElement).slice(1)[5]).toBe("5432/tcp, 5433/tcp");
   });
 
   it("has a checkbox for each row and one for all, a link for each name, and its only other buttons are the closed row action menus (D-56, plan 04-08, 04-10)", async () => {
@@ -439,16 +440,29 @@ describe("containers list", () => {
 
 describe("images list", () => {
   it("shows Image, a short mono ID, Used by, Size and Created, with a muted Untagged and a Dangling badge for an untagged image", async () => {
+    // The vulnerability list holds none of them, so each reads Not scanned and never clean.
+    answers["/api/env/e1/vulns/images"] = () => Response.json({ images: [] });
     renderAt("/env/e1/images");
     await screen.findByText("nginx:1.27");
+    await waitFor(() => expect(screen.getAllByText("Not scanned")).toHaveLength(2));
     const headers = (await screen.findAllByRole("columnheader")).map((h) => h.textContent);
-    expect(headers).toEqual(["", "Image", "Image ID", "Used by", "Size", "Created", "Actions"]);
+    expect(headers).toEqual([
+      "",
+      "Image",
+      "Image ID",
+      "Used by",
+      "Vulnerabilities",
+      "Size",
+      "Created",
+      "Actions",
+    ]);
     const rows = screen.getAllByRole("row").slice(1);
     expect(cellsOf(rows[0] as HTMLElement)).toEqual([
       "Only dangling images can be deleted in bulk. Open an image to remove it.",
       "nginx:1.27+1",
       "0123456789ab",
       "2 containers",
+      "Not scannedNo scan has finished for this image yet.",
       "700 MiB",
       "1 min ago",
       "",
@@ -457,7 +471,7 @@ describe("images list", () => {
     expect(untagged[1]).toBe("UntaggedDangling");
     expect(untagged[2]).toBe("fedcba987654");
     expect(untagged[3]).toBe("Not in use");
-    expect(untagged[4]).toBe("1.5 KiB");
+    expect(untagged[5]).toBe("1.5 KiB");
     const none = screen.getByText("Untagged");
     expect(none.className).toContain("text-muted-foreground");
     expect(screen.getByText("0123456789ab").className).toContain("font-mono");
@@ -584,8 +598,10 @@ describe("dashboard tiles and the Resources nav group", () => {
     renderAt("/env/e1");
     await screen.findByRole("heading", { name: "Lab host" });
     const main = screen.getByRole("region", { name: "Dashboard" });
-    expect(within(main).getAllByRole("link")).toHaveLength(1);
+    // images.read unlocks the Images tile and the Vulnerabilities tile (33 D-17); nothing else links.
+    expect(within(main).getAllByRole("link")).toHaveLength(2);
     expect(within(main).getByRole("link", { name: /Images/ })).toBeTruthy();
+    expect(within(main).getByRole("link", { name: /Vulnerabilities/ })).toBeTruthy();
     // The server leaves the update count out for this person, which is not a failed read.
     expect(within(main).queryByText("Updates available")).toBeNull();
   });
@@ -687,6 +703,7 @@ describe("swarm lists", () => {
       "Node",
       "State",
       "Updates",
+      "Vulnerabilities",
       "Image",
       "Ports",
       "Created",
@@ -890,6 +907,7 @@ describe("swarm lists", () => {
       "Image ID",
       "Nodes",
       "Used by",
+      "Vulnerabilities",
       "Size",
       "Created",
       "Actions",
@@ -903,6 +921,7 @@ describe("swarm lists", () => {
       "Image ID",
       "Node",
       "Used by",
+      "Vulnerabilities",
       "Size",
       "Created",
       "Actions",

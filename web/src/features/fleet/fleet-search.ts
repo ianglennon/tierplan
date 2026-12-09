@@ -20,6 +20,9 @@ export interface FleetSearch {
   show?: Exclude<FleetShow, "updates">;
   sort?: SortKey;
   dir?: SortDir;
+  // A link from "Add an agent" asks for the Add environment dialog to be open (research G5). It is
+  // only ever true, and it is out of the address once the dialog closes.
+  add?: true;
 }
 
 // An environment ID is a UUID. Anything else in the address is somebody's typing and is dropped.
@@ -50,6 +53,7 @@ export function parseFleetSearch(search: Record<string, unknown>): FleetSearch {
     tab === "environments" && (search.dir === "asc" || search.dir === "desc")
       ? search.dir
       : undefined;
+  const add = search.add === 1 || search.add === "1" || search.add === true ? true : undefined;
   // Every key is given, undefined where it was dropped: the router keeps what the validator does
   // not mention, so a dropped parameter has to be overwritten to be gone.
   return {
@@ -58,6 +62,7 @@ export function parseFleetSearch(search: Record<string, unknown>): FleetSearch {
     show: show === "updates" ? undefined : show,
     sort,
     dir,
+    add,
   };
 }
 
@@ -71,6 +76,7 @@ export const fleetSearchSchema = z
     show: z.unknown(),
     sort: z.unknown(),
     dir: z.unknown(),
+    add: z.unknown(),
   })
   .partial()
   .catch({})

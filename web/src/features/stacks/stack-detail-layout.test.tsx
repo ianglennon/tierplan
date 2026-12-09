@@ -12,6 +12,7 @@ import { StackOverview } from "@/features/stacks/stack-overview";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
+import { vulnRollup, vulnSummary, vulnVerdict } from "@/test-vulns";
 
 const ENV = "e1";
 
@@ -20,6 +21,9 @@ let detail: Record<string, unknown>;
 let status: number;
 let client: QueryClient;
 let posts: string[];
+// The environment's vulnerability summary the server answers, and its status.
+let vulns: unknown;
+let vulnsStatus: number;
 
 beforeEach(() => {
   role = "viewer";
@@ -40,6 +44,8 @@ beforeEach(() => {
   };
   status = 200;
   posts = [];
+  vulns = vulnSummary();
+  vulnsStatus = 200;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
   vi.stubGlobal(
@@ -49,6 +55,12 @@ beforeEach(() => {
       if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: role } }));
       if (path === "/api/environments") {
         return Response.json({ items: [{ id: ENV, name: "Prod", envType: "swarm" }] });
+      }
+      if (path === `/api/env/${ENV}/vulns/summary`) {
+        if (vulnsStatus !== 200) {
+          return Response.json({ title: "x", status: vulnsStatus }, { status: vulnsStatus });
+        }
+        return Response.json(vulns);
       }
       if (path === `/api/env/${ENV}/stacks/s1`) {
         if (status === 404) {
@@ -167,6 +179,43 @@ describe("StackDetailLayout", () => {
         /^[\d,]+ updates?$|^Up to date$/,
       ),
     ).toBeNull();
+  });
+
+  it("shows the stack's long-form vulnerability badge in the header, linking to the Vulnerabilities page", async () => {
+    vulns = vulnSummary({
+      stacks: [
+        vulnRollup({
+          name: "tracer",
+          state: "vulnerable",
+          verdict: vulnVerdict({ notifyCritical: 1, notifyHigh: 4 }),
+        }),
+      ],
+    });
+    mount();
+    const heading = await screen.findByRole("heading", { name: "tracer", level: 2 });
+    const header = heading.parentElement as HTMLElement;
+    const badge = await within(header).findByTestId("vuln-badge");
+    expect(badge.textContent).toMatch(/1 Critical · 4 High/);
+    expect(badge.getAttribute("href")).toBe("/vulnerabilities?env=e1");
+    expect(header.className).toContain("gap-2");
+  });
+
+  it("links a clean stack's badge too", async () => {
+    vulns = vulnSummary({ stacks: [vulnRollup({ name: "tracer", state: "clean" })] });
+    mount();
+    const heading = await screen.findByRole("heading", { name: "tracer", level: 2 });
+    const badge = await within(heading.parentElement as HTMLElement).findByTestId("vuln-badge");
+    expect(badge.textContent).toMatch(/None found/);
+    expect(badge.getAttribute("href")).toBe("/vulnerabilities?env=e1");
+  });
+
+  it("reads Unavailable, never None found, when the summary fails", async () => {
+    vulnsStatus = 500;
+    mount();
+    const heading = await screen.findByRole("heading", { name: "tracer", level: 2 });
+    const header = heading.parentElement as HTMLElement;
+    expect(await within(header).findByText("Unavailable")).toBeTruthy();
+    expect(within(header).queryByText("None found")).toBeNull();
   });
 
   it("renders a name with markup in it as text", async () => {

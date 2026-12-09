@@ -13,6 +13,7 @@ import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { janitorStatus } from "@/test-janitor";
 import { makeMe } from "@/test-me";
+import { vulnRollup, vulnSummary, vulnVerdict } from "@/test-vulns";
 
 const ME = makeMe({
   instanceAdmin: true,
@@ -61,6 +62,7 @@ let environments: () => Response | Promise<Response>;
 let summary: () => Response | Promise<Response>;
 let recent: string[] = [];
 let me: unknown = ME;
+let vulnsSummary: () => Response | Promise<Response>;
 
 function stubApi() {
   vi.stubGlobal(
@@ -86,6 +88,7 @@ function stubApi() {
         return Response.json({ environmentIds: recent });
       }
       if (path === "/api/env/e1/summary") return summary();
+      if (path === "/api/env/e1/vulns/summary") return vulnsSummary();
       if (path === "/api/env/e1/events") return Response.json({ items: [] });
       if (path === "/api/env/e1/janitor") return Response.json(janitorStatus());
       return Response.json({}, { status: 404 });
@@ -122,6 +125,7 @@ beforeEach(() => {
   summary = () => Response.json(SUMMARY);
   recent = [];
   me = ME;
+  vulnsSummary = () => Response.json(vulnSummary());
   stubApi();
 });
 
@@ -299,6 +303,96 @@ describe("dashboard", () => {
       renderAt("/env/e1");
       await waitFor(() => expect(within(tile("Images")).getByText("12")).toBeTruthy());
       expect(screen.queryByText("Restart loops", { selector: "span" })).toBeNull();
+    });
+  });
+
+  describe("the Vulnerabilities tile and notice (plan 34-16, FIND-02, SCAN-06)", () => {
+    const READER = () =>
+      makeMe({
+        id: "u1",
+        permissions: {
+          global: [],
+          environments: { "*": ["environments.read", "containers.read", "images.read"] },
+        },
+      });
+
+    it("shows the Agent needed Alert above the tiles of a local environment, and a dash on the tile", async () => {
+      me = READER();
+      vulnsSummary = () =>
+        Response.json(
+          vulnSummary({
+            local: true,
+            environment: vulnRollup({ name: "", state: "agent_needed" }),
+          }),
+        );
+      renderAt("/env/e1");
+      const title = await screen.findByText("Scanning needs an agent on this host");
+      const tiles = screen.getByRole("region", { name: "Dashboard" });
+      // The Alert sits before the tiles in the page.
+      expect(title.compareDocumentPosition(tiles) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Scan now" })).toBeNull();
+      await waitFor(() =>
+        expect(within(tile("Vulnerabilities")).getByText("Agent needed")).toBeTruthy(),
+      );
+      expect(within(tile("Vulnerabilities")).getByText("—")).toBeTruthy();
+    });
+
+    it("keeps Agent needed when the summary is read again, and never turns it clean", async () => {
+      me = READER();
+      vulnsSummary = () =>
+        Response.json(
+          vulnSummary({
+            local: true,
+            environment: vulnRollup({ name: "", state: "agent_needed" }),
+          }),
+        );
+      renderAt("/env/e1");
+      await waitFor(() =>
+        expect(within(tile("Vulnerabilities")).getByText("Agent needed")).toBeTruthy(),
+      );
+      const before = sent.filter((p) => p === "/api/env/e1/vulns/summary").length;
+      await queryClient.refetchQueries({ queryKey: ["env", "e1", "vulns"] });
+      expect(sent.filter((p) => p === "/api/env/e1/vulns/summary").length).toBeGreaterThan(before);
+      expect(screen.getByText("Scanning needs an agent on this host")).toBeTruthy();
+      expect(within(tile("Vulnerabilities")).getByText("Agent needed")).toBeTruthy();
+      expect(screen.queryByText("None found")).toBeNull();
+    });
+
+    it("puts the Vulnerabilities tile after Updates available, with the notify count linking to the findings", async () => {
+      me = READER();
+      environments = () => Response.json({ items: [{ ...LAB, kind: "agent", isSelfHost: false }] });
+      vulnsSummary = () =>
+        Response.json(
+          vulnSummary({
+            environment: vulnRollup({
+              name: "",
+              state: "vulnerable",
+              verdict: vulnVerdict({ notifyCritical: 2, notifyHigh: 5 }),
+            }),
+          }),
+        );
+      summary = () => Response.json({ ...SUMMARY, imageUpdates: 3 });
+      renderAt("/env/e1");
+      await waitFor(() => expect(within(tile("Vulnerabilities")).getByText("7")).toBeTruthy());
+      const el = tile("Vulnerabilities");
+      expect(el.textContent).toContain("2 Critical · 5 High");
+      expect(el.getAttribute("href")).toBe("/vulnerabilities?env=e1");
+      const tiles = within(screen.getByRole("region", { name: "Dashboard" }));
+      const labels = tiles.getAllByText(/./, { selector: "span.text-xs.font-semibold" });
+      expect(labels.map((l) => l.textContent).slice(-2)).toEqual([
+        "Updates available",
+        "Vulnerabilities",
+      ]);
+      // A scannable environment offers Scan now, not the Alert.
+      expect(await screen.findByRole("button", { name: "Scan now" })).toBeTruthy();
+      expect(screen.queryByText("Scanning needs an agent on this host")).toBeNull();
+    });
+
+    it("leaves the tile out for a person who may not read images", async () => {
+      renderAt("/env/e1");
+      await screen.findByRole("heading", { name: "Lab host" });
+      expect(screen.queryByText("Vulnerabilities", { selector: "span" })).toBeNull();
+      expect(sent.filter((p) => p === "/api/env/e1/vulns/summary")).toHaveLength(0);
     });
   });
 

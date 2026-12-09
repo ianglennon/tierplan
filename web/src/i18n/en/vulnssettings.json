@@ -1,0 +1,181 @@
+{
+  "vulns": {
+    "settings": {
+      "tab": "Vulnerabilities",
+      "needs": "{{needs}} to change this.",
+      "defaults": {
+        "title": "Scanning defaults",
+        "description": "How images are scanned in every environment that uses the default.",
+        "enabled": {
+          "label": "Scan images for vulnerabilities",
+          "help": "New environments and environments set to use the default start with this."
+        },
+        "schedule": {
+          "label": "Scan schedule"
+        },
+        "notify": {
+          "label": "Notify at",
+          "help": "Alerts and badges count findings at or above this score."
+        },
+        "block": {
+          "label": "Block at",
+          "help": "Stored for blocking, which is off. Nothing is stopped by this yet."
+        },
+        "save": "Save scanning defaults",
+        "saving": "Saving…",
+        "saved": "Scanning defaults saved.",
+        "failed": "TierPlan couldn't save the scanning defaults. Try again.",
+        "on": "On",
+        "off": "Off",
+        "unsaved": "Unsaved changes",
+        "loading": "Loading the scanning defaults",
+        "loadFailed": {
+          "title": "Couldn't load the scanning defaults.",
+          "body": "Check the connection and try again.",
+          "retry": "Retry loading settings"
+        }
+      },
+      "schedule": {
+        "run": "Scan",
+        "at": "At",
+        "on": "On",
+        "cron": "Cron expression",
+        "cronPlaceholder": "30 3 * * *",
+        "helper": "Images are scanned again on this schedule, and when the database changes. Server time ({{timezone}}).",
+        "presets": {
+          "hourly": "Hourly",
+          "every_6h": "Every 6 hours",
+          "daily": "Daily",
+          "weekly": "Weekly",
+          "custom": "Custom (cron)"
+        },
+        "weekdays": {
+          "1": "Monday",
+          "2": "Tuesday",
+          "3": "Wednesday",
+          "4": "Thursday",
+          "5": "Friday",
+          "6": "Saturday",
+          "0": "Sunday"
+        },
+        "checking": "Checking the schedule…",
+        "nextRuns": "Next scans: {{times}}.",
+        "invalid": "Enter a cron expression like 30 3 * * * (minute hour day month weekday).",
+        "tooFrequent": "Scans can be at most once an hour.",
+        "timeMissing": "Pick a time of day."
+      },
+      "threshold": {
+        "critical": "Critical (9.0 and above)",
+        "high": "High (7.0 and above)",
+        "medium": "Medium (4.0 and above)",
+        "low": "Low (0.1 and above)",
+        "custom": "Custom…",
+        "customLabel": "Score",
+        "customHelp": "A number from 0.1 to 10.0 with one decimal.",
+        "error": "Enter a score from 0.1 to 10.0 with one decimal."
+      },
+      "conflict": {
+        "message": "{{user}} changed these settings while you were editing. Reload to see their changes.",
+        "messageAnon": "These settings were changed while you were editing. Reload to see the changes.",
+        "reload": "Reload settings"
+      },
+      "ignores": {
+        "title": "Ignores for all environments",
+        "empty": "No ignores yet. An ignore hides one finding from the page, badges and alerts until it expires.",
+        "add": "Add ignore",
+        "loadFailed": "TierPlan couldn't load the ignores. Reload the page to try again."
+      }
+    },
+    "envCard": {
+      "title": "Vulnerability scanning",
+      "description": "How images in this environment are scanned.",
+      "rows": {
+        "enabled": "Scan images for vulnerabilities",
+        "schedule": "Scan schedule",
+        "notify": "Notify at",
+        "block": "Block at"
+      },
+      "originInherited": "Inherited from global",
+      "originSet": "Set for this environment",
+      "useGlobal": "Use global",
+      "blockHelp": "Stored for blocking, which is off. Nothing is stopped by this yet.",
+      "save": "Save scanning settings",
+      "saving": "Saving…",
+      "saved": "Scanning settings saved.",
+      "failed": "TierPlan couldn't save the scanning settings. Try again.",
+      "needs": "{{needs}} to change this in {{environment}}.",
+      "agentNeeded": "Scanning needs an agent on this host. There is nothing to set until one is added.",
+      "ignoresTitle": "Ignores for this environment",
+      "ignoresAdd": "Add ignore",
+      "appliesToAll": "Applies to all environments",
+      "mutedTitle": "Muted alerts",
+      "mutedEmpty": "No repositories are muted. Mute one from a row on the Vulnerabilities page.",
+      "unmute": "Unmute alerts",
+      "conflict": {
+        "message": "{{user}} changed these settings while you were editing. Reload to see their changes.",
+        "messageAnon": "These settings were changed while you were editing. Reload to see the changes.",
+        "reload": "Reload settings"
+      },
+      "useGlobalFor": "Use global for {{field}}",
+      "loading": "Loading the scanning settings",
+      "loadFailed": {
+        "title": "Couldn't load the scanning settings.",
+        "body": "Check the connection and try again.",
+        "retry": "Retry loading settings"
+      }
+    },
+    "db": {
+      "title": "Vulnerability database",
+      "description": "The database the scanner matches images against, and how old it is in each environment.",
+      "built": "Built {{when}}",
+      "refreshed": "Last refreshed {{when}}",
+      "neverRefreshed": "Not refreshed yet",
+      "lastError": "Last error",
+      "noError": "None",
+      "refresh": "Refresh now",
+      "refreshing": "Refreshing…",
+      "refreshStarted": "Database refresh started.",
+      "refreshFailed": "TierPlan couldn't start the database refresh. Try again.",
+      "columns": {
+        "environment": "Environment",
+        "age": "Database age",
+        "state": "State",
+        "updated": "Updated"
+      },
+      "age_one": "{{count, number}} day",
+      "age_other": "{{count, number}} days",
+      "ageUnderDay": "Less than a day",
+      "state": {
+        "current": "Current",
+        "outOfDate": "Out of date",
+        "outOfDateLong": "Out of date for 7 days or more",
+        "none": "No database yet",
+        "agentNeeded": "Agent needed"
+      },
+      "empty": "No environment has a database yet.",
+      "neverBuilt": "No database built yet",
+      "builtLabel": "Build time",
+      "refreshedLabel": "Last refresh",
+      "statusFailed": "TierPlan couldn't read the database status.",
+      "rowFailed": "Couldn't read",
+      "tableLabel": "Database age in each environment",
+      "errors": {
+        "fetch_failed": "TierPlan couldn't download the database from its source.",
+        "digest_mismatch": "The download didn't match its checksum, so it was thrown away.",
+        "truncated": "The download ended early, so it was thrown away.",
+        "bad_layout": "The download wasn't laid out the way the scanner expects.",
+        "size_out_of_band": "The download was a size the scanner doesn't expect, so it was thrown away.",
+        "wrong_schema": "The source offered a database for a different scanner version.",
+        "older_build": "The source only offered a database older than the one already held.",
+        "bad_db_file": "The downloaded database file couldn't be opened.",
+        "signature_invalid": "The download's signature didn't check out, so it was thrown away.",
+        "no_space": "There wasn't enough disk space to store the database.",
+        "unknown": "The last refresh failed."
+      }
+    },
+    "about": {
+      "title": "About the scanner",
+      "body": "TierPlan scans images with Trivy, run in a separate container beside each agent with no network access. Offline, it can miss Java libraries that have no Maven metadata inside the jar, and libraries repackaged into another jar. A clean result does not rule those out."
+    }
+  }
+}

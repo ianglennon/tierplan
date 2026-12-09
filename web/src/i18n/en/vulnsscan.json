@@ -1,0 +1,20 @@
+{
+  "vulns": {
+    "scan": {
+      "scanNow": "Scan now",
+      "scanning": "Scanning…",
+      "progress": "Scanning {{done, number}} of {{total, number}} images…",
+      "progress_one": "Scanning {{done, number}} of {{count, number}} image…",
+      "progress_other": "Scanning {{done, number}} of {{count, number}} images…",
+      "waiting": "Waiting to start…",
+      "cancel": "Cancel scan",
+      "toastDone": "Scan finished. {{scanned, number}} scanned.",
+      "toastSomeFailed": "Scan finished. {{scanned, number}} scanned, {{failed, number}} failed.",
+      "toastCancelled": "Scan cancelled. {{scanned, number}} scanned before it stopped.",
+      "rateLimited": "A scan started a moment ago. Try again in a few seconds.",
+      "needs": "{{needs}} to scan in {{environment}}.",
+      "startFailed": "TierPlan couldn't start the scan. Try again.",
+      "cancelFailed": "TierPlan couldn't cancel the scan. Try again."
+    }
+  }
+}

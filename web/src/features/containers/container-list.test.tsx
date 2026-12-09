@@ -21,6 +21,7 @@ import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
+import { vulnRollup, vulnSummary, vulnVerdict } from "@/test-vulns";
 
 const ENV = "e1";
 
@@ -74,6 +75,12 @@ let envType: "standalone" | "swarm";
 // The writes the list sent, and what the server answers to one.
 let actionPosts: { path: string; body: { targets: { id: string }[]; [k: string]: unknown } }[];
 let actionAnswer: (req: (typeof actionPosts)[number]) => Response | Promise<Response>;
+// The environment's vulnerability summary the server answers, its status, a gate that holds the answer
+// back while a test looks at the pending list, and how many times it was asked for.
+let summary: unknown;
+let summaryStatus: number;
+let summaryGate: Promise<void> | undefined;
+let summaryRequests: number;
 
 function allDone(req: (typeof actionPosts)[number]) {
   return Response.json({
@@ -105,6 +112,10 @@ beforeEach(() => {
   changes = [];
   actionPosts = [];
   actionAnswer = allDone;
+  summary = vulnSummary();
+  summaryStatus = 200;
+  summaryGate = undefined;
+  summaryRequests = 0;
   envType = "standalone";
   answer = () => Response.json(body(ROWS));
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -120,6 +131,14 @@ beforeEach(() => {
             { id: ENV, name: "Lab host", type: envType, envType, status: { state: "online" } },
           ],
         });
+      if (url.pathname === `/api/env/${ENV}/vulns/summary`) {
+        summaryRequests += 1;
+        if (summaryGate) await summaryGate;
+        if (summaryStatus !== 200) {
+          return Response.json({ title: "x", status: summaryStatus }, { status: summaryStatus });
+        }
+        return Response.json(summary);
+      }
       if (url.pathname === `/api/env/${ENV}/summary`)
         return Response.json({ environment: { id: ENV, type: envType } });
       if (url.pathname.startsWith(`/api/env/${ENV}/containers/`) && req.method === "POST") {
@@ -636,6 +655,7 @@ describe("container list: columns and cells", () => {
       "Name",
       "State",
       "Updates",
+      "Vulnerabilities",
       "Image",
       "Ports",
       "Created",
@@ -653,6 +673,7 @@ describe("container list: columns and cells", () => {
       "Node",
       "State",
       "Updates",
+      "Vulnerabilities",
       "Image",
       "Ports",
       "Created",
@@ -723,7 +744,7 @@ describe("container list: columns and cells", () => {
     mount({ group: "none" });
     await screen.findByText("many");
     const portsOf = (name: string) =>
-      within(screen.getByText(name).closest("tr") as HTMLElement).getAllByRole("cell")[5];
+      within(screen.getByText(name).closest("tr") as HTMLElement).getAllByRole("cell")[6];
     expect(portsOf("many")?.textContent).toBe("80/tcp, 443/tcp+2");
     expect(within(portsOf("many") as HTMLElement).getByText("+2")).toBeTruthy();
     expect(portsOf("two")?.textContent).toBe("80/tcp, 443/tcp");
@@ -1571,5 +1592,65 @@ describe("container list: the Updates available filter (12-08)", () => {
     await screen.findByText("<img src=x onerror=alert(1)>");
     expect(document.querySelector("img")).toBeNull();
     expect(document.querySelector("b")).toBeNull();
+  });
+});
+
+describe("container list: the Vulnerabilities column (34-14)", () => {
+  const rowOf = (name: string) => screen.getByRole("row", { name: new RegExp(`^Select ${name}`) });
+
+  it("draws the rows at once with a Skeleton in each cell, then each container's short badge picked by ID, from one request", async () => {
+    summary = vulnSummary({
+      containers: [
+        vulnRollup({
+          id: "id-shop-web",
+          name: "shop-web",
+          state: "vulnerable",
+          verdict: vulnVerdict({ notifyHigh: 3, notifyMedium: 4 }),
+        }),
+        vulnRollup({ id: "id-blog", name: "blog", state: "clean" }),
+      ],
+    });
+    let release = () => {};
+    summaryGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mount({ group: "none" });
+    await screen.findByText("shop-web");
+    expect(screen.getByRole("columnheader", { name: "Vulnerabilities" })).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByTestId("vuln-badge-loading")).toHaveLength(4));
+    expect(screen.queryByText("None found")).toBeNull();
+    release();
+    await waitFor(() => expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0));
+    const web = within(rowOf("shop-web")).getByText("7");
+    expect(web.closest("[aria-label]")?.getAttribute("aria-label") ?? "").toMatch(/3 High/);
+    expect(within(rowOf("blog")).getByText("None found")).toBeTruthy();
+    // The server listed no row for loose: nothing is scanned behind it, and it is never clean.
+    expect(within(rowOf("loose")).getByText("Not scanned")).toBeTruthy();
+    expect(summaryRequests).toBe(1);
+  });
+
+  it("reads Agent needed for a container of a local environment whose roll-up says so", async () => {
+    summary = vulnSummary({
+      local: true,
+      containers: [
+        vulnRollup({ id: "id-shop-web", name: "shop-web", state: "agent_needed" }),
+        vulnRollup({ id: "id-blog", name: "blog", state: "agent_needed" }),
+      ],
+    });
+    mount({ group: "none" });
+    await screen.findByText("shop-web");
+    await waitFor(() => expect(within(rowOf("shop-web")).getByText("Agent needed")).toBeTruthy());
+    expect(within(rowOf("blog")).getByText("Agent needed")).toBeTruthy();
+    expect(screen.queryByText("None found")).toBeNull();
+  });
+
+  it("reads Unavailable in every cell when the summary fails, and never None found", async () => {
+    summaryStatus = 500;
+    mount({ group: "none" });
+    await screen.findByText("shop-web");
+    await waitFor(() => expect(screen.getAllByText("Unavailable")).toHaveLength(4));
+    expect(screen.queryByText("None found")).toBeNull();
+    expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0);
+    expect(summaryRequests).toBe(1);
   });
 });

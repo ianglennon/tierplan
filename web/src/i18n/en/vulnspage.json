@@ -1,0 +1,147 @@
+{
+  "vulns": {
+    "page": {
+      "title": "Vulnerabilities",
+      "loading": "Loading vulnerabilities",
+      "groupBy": "Group by",
+      "byImage": "By image",
+      "byCve": "By CVE",
+      "search": "Search ID, package or image",
+      "searchLabel": "Search vulnerabilities",
+      "environments": {
+        "heading": "Environments",
+        "all": "Environments",
+        "some_one": "{{count, number}} environment",
+        "some_other": "{{count, number}} environments",
+        "selectAll": "All environments"
+      },
+      "severity": {
+        "label": "Severity",
+        "all": "All {{n, number}}",
+        "medium": "Medium and above {{n, number}}",
+        "high": "High and above {{n, number}}",
+        "critical": "Critical {{n, number}}",
+        "none": "None found",
+        "name": {
+          "all": "All",
+          "medium": "Medium and above",
+          "high": "High and above",
+          "critical": "Critical"
+        }
+      },
+      "fix": {
+        "label": "Fix",
+        "any": "Any",
+        "available": "Fix available",
+        "none": "No fix yet"
+      },
+      "showIgnored": "Show ignored",
+      "filters": "Filters",
+      "showResults": "Show results",
+      "clearFilters": "Clear filters",
+      "pill": "{{severity}} {{count, number}}",
+      "fixable_one": "{{count, number}} fixable",
+      "fixable_other": "{{count, number}} fixable",
+      "columns": {
+        "severity": "Severity",
+        "score": "Score",
+        "vulnerability": "Vulnerability",
+        "package": "Package",
+        "installed": "Installed",
+        "fixed": "Fixed",
+        "actions": "Actions"
+      },
+      "empty": {
+        "clean": {
+          "title": "No vulnerabilities found",
+          "body": "Every image in these environments has been scanned and nothing turned up. The scanner can miss some Java libraries.",
+          "bodyPartial": "Every image in the environments that could be read has been scanned and nothing turned up. The environments named above are not part of this. The scanner can miss some Java libraries."
+        },
+        "cleanFiltered": {
+          "title": "No vulnerabilities match these filters",
+          "body": "Every image in the environments you chose has been scanned. Change or clear the filters to see more.",
+          "bodyPartial": "Every image in the environments you chose that could be read has been scanned. The environments named above are not part of this. Change or clear the filters to see more."
+        },
+        "nothingScanned": {
+          "title": "Nothing has been scanned yet",
+          "body": "No image has finished a scan. Turn scanning on in Settings, or start a scan from an environment below."
+        },
+        "scanOff": {
+          "title": "Scanning is turned off",
+          "body": "Turn it on in Settings to find vulnerable images.",
+          "askAdmin": "Ask an admin to turn it on."
+        },
+        "allFailed": {
+          "title": "Nothing to show",
+          "body": "TierPlan couldn't read any environment just now."
+        },
+        "partialNoRows": {
+          "title": "Nothing found so far",
+          "body_one": "{{count, number}} image has not finished a scan yet, so this list may grow. The images scanned so far have nothing at or above these filters.",
+          "body_other": "{{count, number}} images have not finished a scan yet, so this list may grow. The images scanned so far have nothing at or above these filters."
+        }
+      },
+      "openSettings": "Open scanning settings",
+      "retryEnvironment": "Retry environment",
+      "retryEnvironments": "Retry environments",
+      "nothingToShow": "Nothing to show",
+      "notice": {
+        "failedEnv": "{{name}} couldn't be read, so its findings aren't shown.",
+        "scanOff_one": "Scanning is off in {{count, number}} environment: {{names}}. Its images are not in this list.",
+        "scanOff_other": "Scanning is off in {{count, number}} environments: {{names}}. Their images are not in this list.",
+        "partlyScanned_one": "{{count, number}} environment has nothing scanned yet: {{names}}.",
+        "partlyScanned_other": "{{count, number}} environments have nothing scanned yet: {{names}}."
+      },
+      "truncated": "Showing the first {{shown, number}} of {{total, number}}. Narrow the filters to see the rest.",
+      "unscored": {
+        "heading": "Unscored ({{n, number}})",
+        "count_one": "{{count, number}} unscored",
+        "count_other": "{{count, number}} unscored",
+        "helper": "These findings have no CVSS score, so TierPlan can't place them in a band. They don't make a badge or an alert."
+      },
+      "where": {
+        "join": " · ",
+        "stackLabel": "Stack",
+        "serviceLabel": "Service",
+        "containerLabel": "Container"
+      },
+      "notUsed": "Not used by a container",
+      "andMore": "and {{n, number}} more",
+      "affects": {
+        "line": "Affects {{images}} in {{envs}}",
+        "images_one": "{{count, number}} image",
+        "images_other": "{{count, number}} images",
+        "envs_one": "{{count, number}} environment",
+        "envs_other": "{{count, number}} environments"
+      },
+      "noFix": "No fix yet",
+      "fixedIn": "Fixed in {{version}}",
+      "ignored": {
+        "marker": "Ignored",
+        "tooltip": "{{user}} ignored this {{when}} as {{category}}: {{reason}}. {{expiry}}.",
+        "expires": "Expires {{date}}",
+        "never": "Never expires",
+        "notAffected": "not affected",
+        "acceptedRisk": "accepted risk",
+        "mitigated": "mitigated",
+        "earlier": "earlier"
+      },
+      "lastScan": "Last scan {{when}}",
+      "notScannedYet": "Not scanned yet",
+      "captionTooltip": "Alerts count only images a container uses. This list shows every scanned image.",
+      "actionsFor": "Actions for {{name}}",
+      "ignoreAction": "Ignore…",
+      "ignoreNeeds": "{{needs}} to ignore findings in {{environment}}.",
+      "removeIgnoreNeeds": "{{needs}} to remove this ignore.",
+      "lines": {
+        "error": "Couldn't load the findings of this image.",
+        "retry": "Retry",
+        "empty": "No findings match these filters."
+      },
+      "searchClear": "Clear search",
+      "filtersActive_one": "Filters, {{count, number}} active",
+      "filtersActive_other": "Filters, {{count, number}} active",
+      "filtersHelp": "Choose what the list shows. Changes apply as you make them."
+    }
+  }
+}

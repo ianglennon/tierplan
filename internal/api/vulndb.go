@@ -18,6 +18,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -206,6 +207,7 @@ type EnvVulnDBAgent struct {
 	Schema     int        `json:"schema" minimum:"0" doc:"The DB schema the agent holds; 0 when it holds none"`
 	BuiltAt    *time.Time `json:"builtAt,omitempty" doc:"When the agent's DB was built upstream. Absent when it holds none"`
 	AgeSeconds *int64     `json:"ageSeconds,omitempty" minimum:"0" doc:"Now minus builtAt, in seconds. Absent when the agent holds no DB, never 0 for that"`
+	Level      string     `json:"level" enum:"none,current,stale,escalated" doc:"How old the agent's DB is, judged server-side with the thresholds of the bell items: none when it holds no DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error"`
 	State      string     `json:"state" enum:",current,queued,syncing,failed,retrying" doc:"The sync state. current: it holds the mirror's build. queued: waiting for a turn. syncing: bytes of total are arriving. failed: errorCode says why. retrying: the next attempt is at retryAt. Empty: nothing has been offered"`
 	Bytes      int64      `json:"bytes" minimum:"0" doc:"While syncing, the bytes received"`
 	Total      int64      `json:"total" minimum:"0" doc:"While syncing, the bytes expected"`
@@ -218,6 +220,7 @@ type EnvVulnDBBody struct {
 	Agents        []EnvVulnDBAgent `json:"agents" doc:"The live agents, by node ID and then agent ID"`
 	BuiltAt       *time.Time       `json:"builtAt,omitempty" doc:"The oldest build among the agents that hold a DB. Absent when none does"`
 	AgeSeconds    *int64           `json:"ageSeconds,omitempty" minimum:"0" doc:"Now minus builtAt, in seconds. Absent when builtAt is"`
+	Level         string           `json:"level" enum:"none,current,stale,escalated" doc:"How old the oldest DB among the agents is, judged server-side with the thresholds of the bell items: none when no agent holds a DB, current while the build is young, stale from the age at which the bell warns, escalated from the age at which it becomes an error"`
 	MirrorBuiltAt *time.Time       `json:"mirrorBuiltAt,omitempty" doc:"When the mirror's DB for the default schema was built, to compare with the agents'. Absent while the mirror has never been filled"`
 }
 
@@ -244,12 +247,13 @@ func vulnDBAgents(views []tunnel.AgentDB, now time.Time) (agents []EnvVulnDBAgen
 			db = wire.ScanDBUnknown
 		}
 		a := EnvVulnDBAgent{
-			AgentID: v.AgentID, NodeID: v.NodeID, Hostname: v.Hostname, DB: db, Schema: v.Schema, State: v.State,
+			Level: envs.VulnDBLevelNone, AgentID: v.AgentID, NodeID: v.NodeID, Hostname: v.Hostname, DB: db, Schema: v.Schema, State: v.State,
 			Bytes: v.Bytes, Total: v.Total, ErrorCode: v.ErrorCode, RetryAt: instantPtr(v.RetryAt),
 		}
 		// Only a present DB has a build time to age from; an absent or unknown one is never given 0.
 		if db == wire.ScanDBPresent {
 			a.BuiltAt, a.AgeSeconds = instantPtr(v.BuiltAt), ageSecondsPtr(v.BuiltAt, now)
+			a.Level = envs.VulnDBLevel(v.BuiltAt, now)
 			if !v.BuiltAt.IsZero() && (oldest.IsZero() || v.BuiltAt.Before(oldest)) {
 				oldest = v.BuiltAt
 			}
@@ -417,7 +421,7 @@ func RegisterVulnDB(r *httpx.Router, d VulnDBDeps) {
 		}
 		now := d.now()
 		agents, oldest := vulnDBAgents(d.Views(env.ID), now)
-		body := EnvVulnDBBody{Agents: agents, BuiltAt: instantPtr(oldest), AgeSeconds: ageSecondsPtr(oldest, now)}
+		body := EnvVulnDBBody{Agents: agents, BuiltAt: instantPtr(oldest), AgeSeconds: ageSecondsPtr(oldest, now), Level: envs.VulnDBLevel(oldest, now)}
 		if d.States != nil {
 			rows, err := d.States(ctx)
 			if err != nil {

@@ -21,6 +21,8 @@ import { NodesBanner } from "@/features/environments/nodes-banner";
 import { JanitorCard } from "@/features/janitor/janitor-card";
 import { useEnvIsSwarm } from "@/features/resources/swarm-lists";
 import { UpdatesTile } from "@/features/updates/updates-tile";
+import { EnvVulnsNotice } from "@/features/vulns/env-vulns-notice";
+import { VulnsTile } from "@/features/vulns/vulns-tile";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
@@ -118,6 +120,8 @@ function Dashboard() {
           </span>
         ) : null}
       </header>
+
+      <EnvVulnsNotice envId={envId} kind={listed?.kind} />
 
       {swarm ? <NodesBanner notReporting={data?.notReporting} /> : null}
 
@@ -222,6 +226,7 @@ function Dashboard() {
         {canContainers && (!managerTiles || canServices) ? (
           <UpdatesTile envId={envId} value={data?.imageUpdates} loading={loading} />
         ) : null}
+        {canImages ? <VulnsTile envId={envId} /> : null}
       </section>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_2fr]">

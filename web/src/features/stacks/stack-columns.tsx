@@ -36,6 +36,7 @@ import { StackUpdateCell } from "@/features/stacks/stack-update-cell";
 import { StopStackDialog } from "@/features/stacks/stop-stack-dialog";
 import { UnmanagedBadge } from "@/features/stacks/unmanaged-badge";
 import { UpdateImagesDialog } from "@/features/stacks/update-images-dialog";
+import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastError } from "@/lib/toast";
@@ -399,6 +400,14 @@ export function stackColumns(
       className: "w-36 min-w-36",
       // The server's roll-up of the stack's services; a row it sent none for shows a dash, never "Up to date".
       cell: (s) => <StackUpdateCell update={s.update} />,
+    },
+    {
+      id: "vulns",
+      header: t("vulns.column"),
+      className: "w-44 min-w-44",
+      // The server's state for the stack, from the environment's one summary: loading is a Skeleton, a failed
+      // read says unavailable, and only the server's clean state reads "None found".
+      cell: (s) => <VulnRollupCell envId={s.envId} kind="stack" name={s.name} />,
     },
     {
       id: "services",

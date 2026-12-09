@@ -22,6 +22,7 @@ import { Route as AppRegistriesRouteImport } from './routes/_app/registries'
 import { Route as AppSearchRouteImport } from './routes/_app/search'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppStacksRouteImport } from './routes/_app/stacks'
+import { Route as AppVulnerabilitiesRouteImport } from './routes/_app/vulnerabilities'
 import { Route as AppEnvEnvIdRouteImport } from './routes/_app/env/$envId'
 import { Route as AppGitCredentialsRouteImport } from './routes/_app/git_.credentials'
 import { Route as AppRegistriesBrowseRouteImport } from './routes/_app/registries_.browse'
@@ -32,6 +33,7 @@ import { Route as AppSettingsBackupRouteImport } from './routes/_app/settings/ba
 import { Route as AppSettingsEnvironmentsRouteImport } from './routes/_app/settings/environments'
 import { Route as AppSettingsGeneralRouteImport } from './routes/_app/settings/general'
 import { Route as AppSettingsHttpsRouteImport } from './routes/_app/settings/https'
+import { Route as AppSettingsVulnerabilitiesRouteImport } from './routes/_app/settings/vulnerabilities'
 import { Route as AppEnvEnvIdIndexRouteImport } from './routes/_app/env/$envId/index'
 import { Route as AppEnvEnvIdAddressSpaceRouteImport } from './routes/_app/env/$envId/address-space'
 import { Route as AppEnvEnvIdConfigsRouteImport } from './routes/_app/env/$envId/configs'
@@ -192,6 +194,11 @@ const AppStacksRoute = AppStacksRouteImport.update({
   path: '/stacks',
   getParentRoute: () => AppRoute,
 } as any)
+const AppVulnerabilitiesRoute = AppVulnerabilitiesRouteImport.update({
+  id: '/vulnerabilities',
+  path: '/vulnerabilities',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppEnvEnvIdRoute = AppEnvEnvIdRouteImport.update({
   id: '/env/$envId',
   path: '/env/$envId',
@@ -242,6 +249,12 @@ const AppSettingsHttpsRoute = AppSettingsHttpsRouteImport.update({
   path: '/https',
   getParentRoute: () => AppSettingsRoute,
 } as any)
+const AppSettingsVulnerabilitiesRoute =
+  AppSettingsVulnerabilitiesRouteImport.update({
+    id: '/vulnerabilities',
+    path: '/vulnerabilities',
+    getParentRoute: () => AppSettingsRoute,
+  } as any)
 const AppEnvEnvIdIndexRoute = AppEnvEnvIdIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -803,6 +816,7 @@ export interface FileRoutesByFullPath {
   '/search': typeof AppSearchRoute
   '/settings': typeof AppSettingsRouteWithChildren
   '/stacks': typeof AppStacksRoute
+  '/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/env/$envId': typeof AppEnvEnvIdRouteWithChildren
   '/git/credentials': typeof AppGitCredentialsRoute
   '/registries/browse': typeof AppRegistriesBrowseRoute
@@ -812,6 +826,7 @@ export interface FileRoutesByFullPath {
   '/settings/environments': typeof AppSettingsEnvironmentsRoute
   '/settings/general': typeof AppSettingsGeneralRoute
   '/settings/https': typeof AppSettingsHttpsRoute
+  '/settings/vulnerabilities': typeof AppSettingsVulnerabilitiesRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/env/$envId/address-space': typeof AppEnvEnvIdAddressSpaceRoute
   '/env/$envId/configs': typeof AppEnvEnvIdConfigsRoute
@@ -920,6 +935,7 @@ export interface FileRoutesByTo {
   '/registries': typeof AppRegistriesRoute
   '/search': typeof AppSearchRoute
   '/stacks': typeof AppStacksRoute
+  '/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/': typeof AppIndexRoute
   '/git/credentials': typeof AppGitCredentialsRoute
   '/registries/browse': typeof AppRegistriesBrowseRoute
@@ -928,6 +944,7 @@ export interface FileRoutesByTo {
   '/settings/environments': typeof AppSettingsEnvironmentsRoute
   '/settings/general': typeof AppSettingsGeneralRoute
   '/settings/https': typeof AppSettingsHttpsRoute
+  '/settings/vulnerabilities': typeof AppSettingsVulnerabilitiesRoute
   '/settings': typeof AppSettingsIndexRoute
   '/env/$envId/address-space': typeof AppEnvEnvIdAddressSpaceRoute
   '/env/$envId/configs': typeof AppEnvEnvIdConfigsRoute
@@ -1027,6 +1044,7 @@ export interface FileRoutesById {
   '/_app/search': typeof AppSearchRoute
   '/_app/settings': typeof AppSettingsRouteWithChildren
   '/_app/stacks': typeof AppStacksRoute
+  '/_app/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/_app/': typeof AppIndexRoute
   '/_app/env/$envId': typeof AppEnvEnvIdRouteWithChildren
   '/_app/git_/credentials': typeof AppGitCredentialsRoute
@@ -1037,6 +1055,7 @@ export interface FileRoutesById {
   '/_app/settings/environments': typeof AppSettingsEnvironmentsRoute
   '/_app/settings/general': typeof AppSettingsGeneralRoute
   '/_app/settings/https': typeof AppSettingsHttpsRoute
+  '/_app/settings/vulnerabilities': typeof AppSettingsVulnerabilitiesRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/env/$envId/address-space': typeof AppEnvEnvIdAddressSpaceRoute
   '/_app/env/$envId/configs': typeof AppEnvEnvIdConfigsRoute
@@ -1149,6 +1168,7 @@ export interface FileRouteTypes {
     | '/search'
     | '/settings'
     | '/stacks'
+    | '/vulnerabilities'
     | '/env/$envId'
     | '/git/credentials'
     | '/registries/browse'
@@ -1158,6 +1178,7 @@ export interface FileRouteTypes {
     | '/settings/environments'
     | '/settings/general'
     | '/settings/https'
+    | '/settings/vulnerabilities'
     | '/settings/'
     | '/env/$envId/address-space'
     | '/env/$envId/configs'
@@ -1266,6 +1287,7 @@ export interface FileRouteTypes {
     | '/registries'
     | '/search'
     | '/stacks'
+    | '/vulnerabilities'
     | '/'
     | '/git/credentials'
     | '/registries/browse'
@@ -1274,6 +1296,7 @@ export interface FileRouteTypes {
     | '/settings/environments'
     | '/settings/general'
     | '/settings/https'
+    | '/settings/vulnerabilities'
     | '/settings'
     | '/env/$envId/address-space'
     | '/env/$envId/configs'
@@ -1372,6 +1395,7 @@ export interface FileRouteTypes {
     | '/_app/search'
     | '/_app/settings'
     | '/_app/stacks'
+    | '/_app/vulnerabilities'
     | '/_app/'
     | '/_app/env/$envId'
     | '/_app/git_/credentials'
@@ -1382,6 +1406,7 @@ export interface FileRouteTypes {
     | '/_app/settings/environments'
     | '/_app/settings/general'
     | '/_app/settings/https'
+    | '/_app/settings/vulnerabilities'
     | '/_app/settings/'
     | '/_app/env/$envId/address-space'
     | '/_app/env/$envId/configs'
@@ -1585,6 +1610,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppStacksRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/vulnerabilities': {
+      id: '/_app/vulnerabilities'
+      path: '/vulnerabilities'
+      fullPath: '/vulnerabilities'
+      preLoaderRoute: typeof AppVulnerabilitiesRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/env/$envId': {
       id: '/_app/env/$envId'
       path: '/env/$envId'
@@ -1653,6 +1685,13 @@ declare module '@tanstack/react-router' {
       path: '/https'
       fullPath: '/settings/https'
       preLoaderRoute: typeof AppSettingsHttpsRouteImport
+      parentRoute: typeof AppSettingsRoute
+    }
+    '/_app/settings/vulnerabilities': {
+      id: '/_app/settings/vulnerabilities'
+      path: '/vulnerabilities'
+      fullPath: '/settings/vulnerabilities'
+      preLoaderRoute: typeof AppSettingsVulnerabilitiesRouteImport
       parentRoute: typeof AppSettingsRoute
     }
     '/_app/env/$envId/': {
@@ -2370,6 +2409,7 @@ interface AppSettingsRouteChildren {
   AppSettingsEnvironmentsRoute: typeof AppSettingsEnvironmentsRoute
   AppSettingsGeneralRoute: typeof AppSettingsGeneralRoute
   AppSettingsHttpsRoute: typeof AppSettingsHttpsRoute
+  AppSettingsVulnerabilitiesRoute: typeof AppSettingsVulnerabilitiesRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
   AppSettingsEnvironmentsEnvIdRoute: typeof AppSettingsEnvironmentsEnvIdRouteWithChildren
 }
@@ -2381,6 +2421,7 @@ const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsEnvironmentsRoute: AppSettingsEnvironmentsRoute,
   AppSettingsGeneralRoute: AppSettingsGeneralRoute,
   AppSettingsHttpsRoute: AppSettingsHttpsRoute,
+  AppSettingsVulnerabilitiesRoute: AppSettingsVulnerabilitiesRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
   AppSettingsEnvironmentsEnvIdRoute:
     AppSettingsEnvironmentsEnvIdRouteWithChildren,
@@ -2734,6 +2775,7 @@ interface AppRouteChildren {
   AppSearchRoute: typeof AppSearchRoute
   AppSettingsRoute: typeof AppSettingsRouteWithChildren
   AppStacksRoute: typeof AppStacksRoute
+  AppVulnerabilitiesRoute: typeof AppVulnerabilitiesRoute
   AppIndexRoute: typeof AppIndexRoute
   AppEnvEnvIdRoute: typeof AppEnvEnvIdRouteWithChildren
   AppGitCredentialsRoute: typeof AppGitCredentialsRoute
@@ -2748,6 +2790,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSearchRoute: AppSearchRoute,
   AppSettingsRoute: AppSettingsRouteWithChildren,
   AppStacksRoute: AppStacksRoute,
+  AppVulnerabilitiesRoute: AppVulnerabilitiesRoute,
   AppIndexRoute: AppIndexRoute,
   AppEnvEnvIdRoute: AppEnvEnvIdRouteWithChildren,
   AppGitCredentialsRoute: AppGitCredentialsRoute,

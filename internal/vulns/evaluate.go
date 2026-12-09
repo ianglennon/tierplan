@@ -31,6 +31,9 @@ type Summary struct {
 	Ignored                     int
 	Fixable, NoFix              int
 	Notify, Block               int
+	// NotifyCritical, NotifyHigh, NotifyMedium and NotifyLow split Notify by the band of the effective score of each finding
+	// that counts for notify, so their sum is always Notify. A finding that is ignored or unscored is in none of them.
+	NotifyCritical, NotifyHigh, NotifyMedium, NotifyLow int
 	// WorstTenths is the highest score in tenths among the findings that count, 0 when none does.
 	WorstTenths int
 }
@@ -47,6 +50,10 @@ func (s *Summary) Add(o Summary) {
 	s.Fixable += o.Fixable
 	s.NoFix += o.NoFix
 	s.Notify += o.Notify
+	s.NotifyCritical += o.NotifyCritical
+	s.NotifyHigh += o.NotifyHigh
+	s.NotifyMedium += o.NotifyMedium
+	s.NotifyLow += o.NotifyLow
 	s.Block += o.Block
 	if o.WorstTenths > s.WorstTenths {
 		s.WorstTenths = o.WorstTenths
@@ -107,6 +114,16 @@ func (s *Summary) count(v Verdict) {
 	}
 	if v.Notify {
 		s.Notify++
+		switch v.Band {
+		case BandCritical:
+			s.NotifyCritical++
+		case BandHigh:
+			s.NotifyHigh++
+		case BandMedium:
+			s.NotifyMedium++
+		case BandLow:
+			s.NotifyLow++
+		}
 	}
 	if v.Block {
 		s.Block++

@@ -420,7 +420,7 @@ func TestViewVerdict(t *testing.T) {
 	got := viewOf(t, v, "env-a", k)
 	want := &ImageVerdict{
 		Thresholds: vulns.Thresholds{NotifyMin: 70, BlockMin: 90},
-		Summary:    vulns.Summary{Critical: 1, High: 1, Low: 1, Notify: 2, Block: 1, Fixable: 1, NoFix: 2, WorstTenths: 98},
+		Summary:    vulns.Summary{Critical: 1, High: 1, Low: 1, Notify: 2, NotifyCritical: 1, NotifyHigh: 1, Block: 1, Fixable: 1, NoFix: 2, WorstTenths: 98},
 	}
 	if got.Verdict == nil || *got.Verdict != *want {
 		t.Fatalf("verdict = %+v, want %+v", got.Verdict, want)

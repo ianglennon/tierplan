@@ -48,7 +48,7 @@ function EnvironmentsPage() {
   const t = useT();
   useDocumentTitle(t("overview.tabTitle"));
   const navigate = Route.useNavigate();
-  const { tab, env, show, sort, dir } = Route.useSearch();
+  const { tab, env, show, sort, dir, add } = Route.useSearch();
   const { data: me } = useMe();
   const allowed = useAnyEnvironmentPermission("environments.read");
   const canCreate = usePermission("environments.create");
@@ -64,6 +64,9 @@ function EnvironmentsPage() {
   );
 
   const trigger = useRef<HTMLElement | null>(null);
+  // /environments?add=1 opens the Add environment dialog (the notice's "Add an agent" link, D-10),
+  // for someone who may create one. The server checks every step of the install again.
+  const fromAddress = add === true && canCreate && !install.open;
 
   // A user with no access to any environment is told who to ask, as on the home
   // page (D-08); other users who may not read the overview get No permission.
@@ -238,11 +241,16 @@ function EnvironmentsPage() {
       ) : null}
 
       <InstallDialog
-        open={install.open}
-        mode={install.mode}
-        envId={install.envId}
+        open={install.open || fromAddress}
+        mode={fromAddress ? "add" : install.mode}
+        envId={fromAddress ? undefined : install.envId}
         returnFocusRef={trigger}
-        onOpenChange={(open) => setInstall((current) => ({ ...current, open }))}
+        onOpenChange={(open) => {
+          setInstall((current) => ({ ...current, open }));
+          // Closing the dialog the address opened takes the parameter out of the address.
+          if (!open && add)
+            void navigate({ search: (prev) => ({ ...prev, add: undefined }), replace: true });
+        }}
       />
     </div>
   );

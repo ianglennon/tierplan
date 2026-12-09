@@ -13,6 +13,7 @@ import { StackActions } from "@/features/stacks/stack-actions";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
+import { vulnSummary } from "@/test-vulns";
 
 const toasts = vi.hoisted(() => ({
   success: vi.fn(),
@@ -38,6 +39,9 @@ let updatePreview: Record<string, unknown>;
 let runAnswer: { status: number; body: unknown };
 let runs: unknown[];
 let client: QueryClient;
+// The environment's vulnerability summary, and what Scan now was sent.
+let vulnsAnswer: unknown;
+let scans: unknown[];
 
 function stack(over: Partial<StackDetail> = {}) {
   return {
@@ -92,6 +96,8 @@ beforeEach(() => {
   };
   runAnswer = { status: 202, body: { jobId: "j9", stackId: "s1" } };
   runs = [];
+  vulnsAnswer = vulnSummary();
+  scans = [];
   toasts.success.mockReset();
   toasts.error.mockReset();
   toasts.info.mockReset();
@@ -129,6 +135,27 @@ beforeEach(() => {
       if (path === `/api/env/${ENV}/updates/run` && req.method === "POST") {
         runs.push(await req.clone().json());
         return Response.json(runAnswer.body, { status: runAnswer.status });
+      }
+      if (path === `/api/env/${ENV}/vulns/summary`) return Response.json(vulnsAnswer);
+      if (path === `/api/env/${ENV}/vulns/scan` && req.method === "POST") {
+        scans.push(await req.clone().json());
+        return Response.json({ jobId: "vj1", items: 2 }, { status: 202 });
+      }
+      if (path === `/api/env/${ENV}/vulns/scan/jobs/vj1`) {
+        return Response.json({
+          id: "vj1",
+          createdAt: "2026-12-09T10:00:00Z",
+          finishedAt: "",
+          force: false,
+          image: "",
+          platform: "",
+          scope: "stack",
+          stack: "tracer",
+          state: "running",
+          done: 0,
+          total: 2,
+          items: [],
+        });
       }
       if (path === `/api/env/${ENV}/stacks/s1/deploys/j1`) {
         return Response.json({ id: "j1", state: jobState, items: jobItems });
@@ -388,6 +415,88 @@ describe("StackActions: the More menu", () => {
 
     const remove = await screen.findByRole("menuitem", { name: "Remove…" });
     expect(remove.getAttribute("data-disabled")).not.toBeNull();
+  });
+});
+
+describe("StackActions: Scan now (plan 34-16, D-14)", () => {
+  async function openMore() {
+    const trigger = await screen.findByRole("button", { name: "More actions for tracer" });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  }
+
+  it("lists Scan now, which posts the stack's name", async () => {
+    role = "operator";
+    mount(stack());
+    await openMore();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Scan now" }));
+    await waitFor(() => expect(scans).toEqual([{ stack: "tracer" }]));
+  });
+
+  it("shows Scan now off with the reason below Operator and posts nothing", async () => {
+    role = "viewer";
+    mount(stack());
+    await openMore();
+    const item = await screen.findByRole("menuitem", { name: "Scan now" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
+    expect(toasts.info).toHaveBeenCalledWith("Needs Operator to scan in Prod.");
+    expect(scans).toEqual([]);
+  });
+
+  it("reads Scanning… while the summary lists a running scan of this stack, and presses do nothing", async () => {
+    role = "operator";
+    vulnsAnswer = vulnSummary({
+      scans: [
+        {
+          jobId: "vj1",
+          state: "running",
+          scope: "stack",
+          image: "",
+          platform: "",
+          stack: "tracer",
+          done: 0,
+          total: 2,
+        },
+      ],
+    });
+    mount(stack());
+    await openMore();
+    const item = await screen.findByRole("menuitem", { name: "Scanning…" });
+    fireEvent.click(item);
+    expect(scans).toEqual([]);
+  });
+
+  it("ignores a running scan of another stack", async () => {
+    role = "operator";
+    vulnsAnswer = vulnSummary({
+      scans: [
+        {
+          jobId: "vj1",
+          state: "running",
+          scope: "stack",
+          image: "",
+          platform: "",
+          stack: "other",
+          done: 0,
+          total: 2,
+        },
+      ],
+    });
+    mount(stack());
+    await openMore();
+    expect(await screen.findByRole("menuitem", { name: "Scan now" })).toBeTruthy();
+  });
+
+  it.each([
+    ["a local environment", { local: true }],
+    ["one with scanning off", { scanOn: false }],
+  ] as const)("leaves Scan now out for %s once the summary says so", async (_name, over) => {
+    role = "operator";
+    vulnsAnswer = vulnSummary(over);
+    mount(stack());
+    await openMore();
+    await screen.findByRole("menuitem", { name: "Copy stack name" });
+    await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Scan now" })).toBeNull());
   });
 });
 

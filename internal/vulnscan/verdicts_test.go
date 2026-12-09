@@ -143,7 +143,7 @@ func TestFindingsCacheLargeResult(t *testing.T) {
 	r.holdScanned("env-a", k, []string{"big:1"}, fs...)
 	v := r.viewer()
 
-	want := vulns.Summary{Critical: 25000, Medium: 25000, Notify: 25000, Block: 25000, Fixable: 25000, NoFix: 25000, WorstTenths: 98}
+	want := vulns.Summary{Critical: 25000, Medium: 25000, Notify: 25000, NotifyCritical: 25000, Block: 25000, Fixable: 25000, NoFix: 25000, WorstTenths: 98}
 	for range 2 {
 		got := viewOf(t, v, "env-a", k)
 		if got.Verdict == nil || got.Verdict.Summary != want {

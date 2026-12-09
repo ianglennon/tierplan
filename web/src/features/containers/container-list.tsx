@@ -86,6 +86,7 @@ import { MAX_LIST_STATS, useListStats } from "@/features/stats/list-stats";
 import { CpuCell, MemoryCell, NetworkCell } from "@/features/stats/stats-cells";
 import { StatsToggle } from "@/features/stats/stats-toggle";
 import { UpdateBadge } from "@/features/updates/update-badge";
+import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastInfo } from "@/lib/toast";
@@ -102,6 +103,8 @@ interface SearchBoxProps {
   label?: string;
   placeholder?: string;
   clearLabel?: string;
+  // How many characters may be typed; the containers list's limit unless the owner's server takes more.
+  maxLength?: number;
 }
 
 // SearchBox is the "Search containers" input, which the networks list also uses with
@@ -109,7 +112,14 @@ interface SearchBoxProps {
 // URL, and so the server, hear of it 250 ms after the last key. Clearing is
 // immediate. The text is the user's own until the URL changes by some other
 // route (Clear filters, the back button), and then the box follows it.
-export function SearchBox({ value, onCommit, label, placeholder, clearLabel }: SearchBoxProps) {
+export function SearchBox({
+  value,
+  onCommit,
+  label,
+  placeholder,
+  clearLabel,
+  maxLength = MAX_QUERY,
+}: SearchBoxProps) {
   const t = useT();
   const id = useId();
   const [text, setText] = useState(value ?? "");
@@ -156,7 +166,7 @@ export function SearchBox({ value, onCommit, label, placeholder, clearLabel }: S
           id={id}
           type="search"
           autoComplete="off"
-          maxLength={MAX_QUERY}
+          maxLength={maxLength}
           placeholder={placeholder ?? t("containers.list.search.placeholder")}
           value={text}
           onChange={(e) => change(e.target.value)}
@@ -530,6 +540,14 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         ) : (
           <span>{missing}</span>
         ),
+    },
+    {
+      id: "vulns",
+      header: t("vulns.column"),
+      className: "w-36 min-w-36",
+      // The server's state for the container, from the environment's one summary: loading is a Skeleton, a
+      // failed read says unavailable, and only the server's clean state reads "None found".
+      cell: (c) => <VulnRollupCell envId={envId} kind="container" id={c.id} form="short" />,
     },
     {
       id: "image",

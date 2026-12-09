@@ -22,6 +22,7 @@ import { makeMe } from "@/test-me";
 import { splitPermissions } from "@/test-permissions";
 import { TestRouter } from "@/test-router";
 import { waitUnderFakeClock } from "@/test-settle";
+import { vulnRollup, vulnSummary } from "@/test-vulns";
 
 const ENV = "e1";
 
@@ -34,6 +35,12 @@ let listExtra: Record<string, unknown>;
 let requests: URL[];
 // The POSTs the list sent for a stop or a start, as "METHOD path".
 let posts: string[];
+// The environment's vulnerability summary the server answers, its status, a gate that holds the answer
+// back while a test looks at the pending list, and how many times it was asked for.
+let summary: unknown;
+let summaryStatus: number;
+let summaryGate: Promise<void> | undefined;
+let summaryRequests: number;
 
 const stack = (over: Record<string, unknown> = {}) => ({
   id: "s1",
@@ -76,6 +83,10 @@ beforeEach(() => {
   listExtra = {};
   requests = [];
   posts = [];
+  summary = vulnSummary();
+  summaryStatus = 200;
+  summaryGate = undefined;
+  summaryRequests = 0;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
   vi.stubGlobal(
@@ -107,6 +118,14 @@ beforeEach(() => {
           ...(stacks as object),
           ...listExtra,
         });
+      }
+      if (path === `/api/env/${ENV}/vulns/summary`) {
+        summaryRequests += 1;
+        if (summaryGate) await summaryGate;
+        if (summaryStatus !== 200) {
+          return Response.json({ title: "x", status: summaryStatus }, { status: summaryStatus });
+        }
+        return Response.json(summary);
       }
       if (path === `/api/env/${ENV}/stacks/s1/services`) {
         return Response.json({
@@ -1109,7 +1128,7 @@ describe("StackList: flags on unmanaged stacks", () => {
     };
     mount();
     await screen.findByText("viaportainer");
-    const source = (name: string) => within(rowOfName(name)).getAllByRole("cell")[4] as HTMLElement;
+    const source = (name: string) => within(rowOfName(name)).getAllByRole("cell")[5] as HTMLElement;
     expect(within(source("viaportainer")).getByText("Portainer")).toBeTruthy();
     expect(within(source("plain")).queryByText("Portainer")).toBeNull();
     expect(source("plain").textContent).toBe("—");
@@ -1467,5 +1486,58 @@ describe("StackList: the Updates available filter (12-10)", () => {
     expect(stackListSearchSchema.parse({ updates: "" }).updates).toBeUndefined();
     expect(globalStackSearchSchema.parse({ updates: "available" }).updates).toBe("available");
     expect(globalStackSearchSchema.parse({ updates: 1 }).updates).toBeUndefined();
+  });
+});
+
+describe("StackList: the Vulnerabilities column (34-11)", () => {
+  const three = () => ({
+    items: [
+      stack({ id: "s1", name: "web" }),
+      stack({ id: "s2", name: "db" }),
+      stack({ id: "s3", name: "cache" }),
+    ],
+  });
+  const rowOf = (name: string) => {
+    const row = screen.getByRole("link", { name }).closest("tr");
+    if (!row) throw new Error(`no row for ${name}`);
+    return row;
+  };
+
+  it("draws the rows at once with a Skeleton in each cell, then each row's state, from one request", async () => {
+    stacks = three();
+    summary = vulnSummary({
+      stacks: [
+        vulnRollup({ name: "web", state: "clean" }),
+        vulnRollup({ name: "db", state: "agent_needed", reason: "local_socket_only" }),
+      ],
+    });
+    let release = () => {};
+    summaryGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mount();
+    await screen.findByRole("link", { name: "web" });
+    expect(screen.getByRole("columnheader", { name: "Vulnerabilities" })).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByTestId("vuln-badge-loading")).toHaveLength(3));
+    // While it loads, no cell says anything about the stack, and none says it is clean.
+    expect(screen.queryByText("None found")).toBeNull();
+    release();
+    await waitFor(() => expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0));
+    expect(within(rowOf("web")).getByText("None found")).toBeTruthy();
+    expect(within(rowOf("db")).getByText("Agent needed")).toBeTruthy();
+    // The server listed no row for cache: nothing is scanned behind it, and it is never clean.
+    expect(within(rowOf("cache")).getByText("Not scanned")).toBeTruthy();
+    expect(summaryRequests).toBe(1);
+  });
+
+  it("reads Unavailable in every cell when the summary fails, and never None found", async () => {
+    stacks = three();
+    summaryStatus = 500;
+    mount();
+    await screen.findByRole("link", { name: "web" });
+    await waitFor(() => expect(screen.getAllByText("Unavailable")).toHaveLength(3));
+    expect(screen.queryByText("None found")).toBeNull();
+    expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0);
+    expect(summaryRequests).toBe(1);
   });
 });

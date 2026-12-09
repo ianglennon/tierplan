@@ -690,3 +690,35 @@ describe("the fleet tiles and tabs (D-17)", () => {
     expect(screen.queryByRole("link", { name: /^Failing services/ })).toBeNull();
   });
 });
+
+describe("/environments?add=1 (Add an agent, D-10)", () => {
+  it("opens the Add environment dialog for someone who may create one, and closing it takes add out of the address", async () => {
+    const router = renderAt("/environments?add=1");
+    expect(await screen.findByRole("heading", { name: "Add environment", level: 2 })).toBeTruthy();
+    expect(screen.getByLabelText("Name (optional)")).toBeTruthy();
+    expect((router.state.location.search as Record<string, unknown>).add).toBe(true);
+    const before = router.history.length;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect((router.state.location.search as Record<string, unknown>).add).toBeUndefined(),
+    );
+    expect(router.state.location.searchStr).not.toContain("add");
+    expect(router.history.length).toBe(before);
+    expect(sent.filter((s) => s.startsWith("POST"))).toEqual([]);
+  });
+
+  it("shows the page and no dialog to someone who may not create environments", async () => {
+    me = { ...ADMIN, permissions: permissions("environments.read") };
+    renderAt("/environments?add=1");
+    await screen.findByRole("table");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("drops an add value that is not 1", async () => {
+    const router = renderAt("/environments?add=nope");
+    await screen.findByRole("table");
+    expect((router.state.location.search as Record<string, unknown>).add).toBeUndefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

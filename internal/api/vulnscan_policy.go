@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -48,6 +49,7 @@ type VulnScanDefaultsBody struct {
 	NotifyMin          float64 `json:"notifyMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding raises the bell, 0.1 to 10.0 with one decimal. A finding counts at this score and above. An environment follows it until it sets its own"`
 	BlockMin           float64 `json:"blockMin" minimum:"0.1" maximum:"10" doc:"The CVSS score from which a finding blocks a deploy, 0.1 to 10.0 with one decimal. A finding counts at this score and above. It does not depend on notifyMin"`
 	Version            int64   `json:"version" minimum:"1" doc:"How many times the defaults were saved, starting at 1. Send it back with a save: a save made against any other version is 409 settings_changed"`
+	Timezone           string  `json:"timezone,omitempty" readOnly:"true" doc:"The server's time zone, which the periodic scans and the schedule are read in. Read only: a save ignores it"`
 }
 
 // thresholdTolerance is how far a threshold in a body may be from a multiple of 0.1 and still be that multiple: it
@@ -147,6 +149,7 @@ func vulnScanPolicyProblem(err error) error {
 // registerVulnScanPolicy registers the policy routes.
 func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 	registerVulnScanEnvPolicy(r, d)
+	registerVulnSchedulePreview(r, d)
 	httpx.Register(r, huma.Operation{
 		OperationID: "getVulnScanDefaults", Method: http.MethodGet, Path: "/api/settings/vulns/scan",
 		Summary: "Read the instance-wide scan defaults",
@@ -162,7 +165,9 @@ func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 			if err != nil {
 				return nil, vulnScanFailure(d, "read the defaults", err)
 			}
-			return &VulnScanDefaultsOutput{CacheControl: "no-store", Body: vulnScanDefaultsBody(def, version)}, nil
+			body := vulnScanDefaultsBody(def, version)
+			body.Timezone = d.zoneName()
+			return &VulnScanDefaultsOutput{CacheControl: "no-store", Body: body}, nil
 		})
 	httpx.Register(r, huma.Operation{
 		OperationID: "setVulnScanDefaults", Method: http.MethodPut, Path: "/api/settings/vulns/scan",
@@ -249,7 +254,9 @@ func setVulnScanDefaults(ctx context.Context, d VulnScanDeps, p *rbac.Principal,
 	if err != nil {
 		return VulnScanDefaultsBody{}, vulnScanFailure(d, "read the defaults", err)
 	}
-	return vulnScanDefaultsBody(def, version), nil
+	body := vulnScanDefaultsBody(def, version)
+	body.Timezone = d.zoneName()
+	return body, nil
 }
 
 // changedVulnScanDefaults is the audit details of a change of the defaults: <field>_from and <field>_to for each field
@@ -332,6 +339,7 @@ type VulnScanEnvPolicyBody struct {
 	NotifyMin      *float64          `json:"notifyMin" nullable:"true" doc:"The environment's own notify threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default"`
 	BlockMin       *float64          `json:"blockMin" nullable:"true" doc:"The environment's own block threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default"`
 	Version        int64             `json:"version" minimum:"0" doc:"How many times this environment's overrides were saved, 0 while they never were. Send it back with a save: a save made against any other version is 409 settings_changed"`
+	Timezone       string            `json:"timezone" doc:"The server's time zone, which the periodic scans and the schedule are read in"`
 	Effective      VulnScanEffective `json:"effective" doc:"The policy that applies: each override, or the instance default where it is null"`
 }
 
@@ -515,6 +523,65 @@ func vulnScanEnvForbidden(fields []string) error {
 	return httpx.Problem(http.StatusForbidden, "forbidden", "You do not have permission to change "+strings.Join(fields, ", ")+" of this environment's scan policy.")
 }
 
+// VulnSchedulePreviewRequest is the body of POST /api/env/{envId}/vulns/scan/schedule-preview.
+type VulnSchedulePreviewRequest struct {
+	Schedule string `json:"schedule" maxLength:"100" doc:"A five-field cron expression, such as 30 3 * * *"`
+}
+
+// VulnSchedulePreviewInput is the request of the schedule preview.
+type VulnSchedulePreviewInput struct {
+	EnvironmentPathInput
+	Body VulnSchedulePreviewRequest
+}
+
+// VulnSchedulePreviewBody is what a scan schedule would do.
+type VulnSchedulePreviewBody struct {
+	Valid    bool        `json:"valid" doc:"Whether vulnerability scanning accepts the expression"`
+	Problem  string      `json:"problem" enum:",invalid,too_frequent" doc:"Why it is not accepted: invalid when it is not a five-field cron expression scanning can use, too_frequent when two of its next ten firings are less than the minimum interval (one hour) apart. Empty when valid"`
+	NextRuns []time.Time `json:"nextRuns" doc:"The next three scans in the server's time zone, with this environment's start offset; empty when the expression is not valid"`
+	Timezone string      `json:"timezone" doc:"The server's time zone the expression is read in"`
+}
+
+// VulnSchedulePreviewOutput wraps VulnSchedulePreviewBody for huma.
+type VulnSchedulePreviewOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnSchedulePreviewBody
+}
+
+// registerVulnSchedulePreview registers the scan schedule preview: it parses an expression and answers the next runs,
+// and stores nothing and starts no scan.
+func registerVulnSchedulePreview(r *httpx.Router, d VulnScanDeps) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "previewVulnScanSchedule", Method: http.MethodPost, Path: "/api/env/{envId}/vulns/scan/schedule-preview",
+		Summary: "Preview a vulnerability scan schedule",
+		Description: "Checks a cron expression and answers the next three times it would scan this environment in the server's time zone, with this environment's start offset, " +
+			"so the page shows what a schedule does before it is saved. An expression is valid when it is five fields and no two of its next ten firings are less than an hour apart. " +
+			"An expression that is not valid answers 200 with valid false and the problem. It writes nothing and starts no scan. Needs environments.read on the environment.",
+		Tags: []string{"environments"}, MaxBodyBytes: maxSchedulePreviewBody,
+	}, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *VulnSchedulePreviewInput) (*VulnSchedulePreviewOutput, error) {
+			env := httpx.EnvFrom(ctx)
+			if env == nil {
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			now, loc := d.now(), d.location()
+			body := VulnSchedulePreviewBody{NextRuns: []time.Time{}, Timezone: schedule.ZoneName(loc, now)}
+			runs, err := schedule.NextRuns(in.Body.Schedule, env.ID, now, loc, schedulePreviewRuns, vulnscan.MinInterval)
+			switch {
+			case errors.Is(err, schedule.ErrTooFrequent):
+				body.Problem = "too_frequent"
+			case err != nil:
+				body.Problem = "invalid"
+			default:
+				body.Valid = true
+				for _, at := range runs {
+					body.NextRuns = append(body.NextRuns, at.In(loc))
+				}
+			}
+			return &VulnSchedulePreviewOutput{CacheControl: "no-store", Body: body}, nil
+		})
+}
+
 // registerVulnScanEnvPolicy registers the environment policy routes.
 func registerVulnScanEnvPolicy(r *httpx.Router, d VulnScanDeps) {
 	httpx.Register(r, huma.Operation{
@@ -575,7 +642,9 @@ func readVulnScanEnvPolicy(ctx context.Context, d VulnScanDeps, envID string) (V
 	if err != nil {
 		return VulnScanEnvPolicyBody{}, err
 	}
-	return vulnScanEnvPolicyBody(envID, def, o, version), nil
+	body := vulnScanEnvPolicyBody(envID, def, o, version)
+	body.Timezone = d.zoneName()
+	return body, nil
 }
 
 // setVulnScanEnvPolicy saves the overrides of an environment. The stored overrides are read in the transaction that

@@ -83,6 +83,7 @@ import { IgnoreUpdatesDialog } from "@/features/updates/ignore-updates-dialog";
 import { UpdateBadge } from "@/features/updates/update-badge";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
 import { UpdateMenuItems } from "@/features/updates/update-menu-items";
+import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { usePermission } from "@/hooks/use-me";
 import { type Needs, useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -737,6 +738,14 @@ export function ServiceList({ envId, search, onSearchChange }: ServiceListProps)
         ) : (
           <span>{missing}</span>
         ),
+    },
+    {
+      id: "vulns",
+      header: t("vulns.column"),
+      className: "w-36 min-w-36",
+      // The server's state for the service, from the environment's one summary: loading is a Skeleton, a
+      // failed read says unavailable, and only the server's clean state reads "None found".
+      cell: (s) => <VulnRollupCell envId={envId} kind="service" name={s.name} form="short" />,
     },
     {
       id: "mode",
