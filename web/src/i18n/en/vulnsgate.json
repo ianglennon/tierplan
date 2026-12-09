@@ -125,7 +125,10 @@
         "update": "TierPlan couldn't start the update. Try again.",
         "notAllowed": "Overrides were turned off in {{environment}} while you were typing.",
         "forbidden": "You no longer have permission to override a block.",
-        "moved": "The image changed since the review, so this reason no longer covers it. Review it again."
+        "moved": "The image changed since the review, so this reason no longer covers it. Review it again.",
+        "updateMoved": "The image changed since you chose to update, so this reason no longer covers it. Start the update again from the list.",
+        "nothingToUpdate": "There is nothing left to update: it already runs the newest version.",
+        "previouslyFailed": "An update to this version failed before. Start the update again from the list and choose Update anyway."
       }
     }
   }

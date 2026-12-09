@@ -163,6 +163,15 @@ describe("VulnOverrideDialog", () => {
       "operation_locked",
       "Another stack operation started on Production just now. Try again when it finishes.",
     ],
+    [
+      "update_moved",
+      "The image changed since you chose to update, so this reason no longer covers it. Start the update again from the list.",
+    ],
+    ["nothing_to_update", "There is nothing left to update: it already runs the newest version."],
+    [
+      "previously_failed",
+      "An update to this version failed before. Start the update again from the list and choose Update anyway.",
+    ],
     ["something_else", "TierPlan couldn't start the deploy. Try again."],
   ])("words the start failure %s", async (type, sentence) => {
     mount({

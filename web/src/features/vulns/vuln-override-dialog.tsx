@@ -80,6 +80,15 @@ function failureKey(kind: "deploy" | "update", err: unknown): string {
     case "draft_changed":
     case "target_changed":
       return "vulnsGate.override.failed.moved";
+    // The update route's own refusals: the registry's digest is not the one the update was confirmed for, the
+    // workload is already current, or this version failed before. Retrying the same request cannot change any
+    // of them, so none reads as "Try again".
+    case "update_moved":
+      return "vulnsGate.override.failed.updateMoved";
+    case "nothing_to_update":
+      return "vulnsGate.override.failed.nothingToUpdate";
+    case "previously_failed":
+      return "vulnsGate.override.failed.previouslyFailed";
     case "operation_locked":
       return "stackConverge.lock.refused";
     default:
