@@ -55,6 +55,9 @@ export type Failure =
   | { kind: "conflict"; by: string }
   | { kind: "schedule"; problem: ScheduleProblem }
   | { kind: "threshold"; field: "notify" | "block" }
+  // Blocking turned on where it cannot run: scanning is off there, or the environment is the local
+  // socket and has no agent.
+  | { kind: "blocking"; needs: "scanning" | "agent" }
   | { kind: "failed" };
 
 // failureOf reads which field a refused save names. The threshold refusal names its field in the
@@ -69,6 +72,10 @@ export function failureOf(e: unknown): Failure {
       return { kind: "schedule", problem: "invalid" };
     case "schedule_too_frequent":
       return { kind: "schedule", problem: "too_frequent" };
+    case "blocking_needs_scanning":
+      return { kind: "blocking", needs: "scanning" };
+    case "blocking_needs_agent":
+      return { kind: "blocking", needs: "agent" };
     case "policy_out_of_range": {
       const detail = (e.detail ?? "").toLowerCase();
       if (detail.includes("notify")) return { kind: "threshold", field: "notify" };

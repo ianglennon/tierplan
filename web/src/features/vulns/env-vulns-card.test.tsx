@@ -400,13 +400,18 @@ describe("EnvVulnsCard where blocking cannot run", () => {
 
   it("holds the block switch shut as soon as the draft turns scanning off, and opens it when scanning is on again", async () => {
     mount();
+    // The switch is drawn again when it is held, so it is read afresh each time.
+    const blockSwitch = async () => (await row("Block vulnerable images")).getByRole("switch");
     const scanning = (await row("Scan images for vulnerabilities")).getByRole("switch");
-    const sw = (await row("Block vulnerable images")).getByRole("switch");
-    expect(sw.getAttribute("aria-disabled")).toBeNull();
+    expect((await blockSwitch()).getAttribute("aria-disabled")).toBeNull();
     fireEvent.click(scanning);
-    await waitFor(() => expect(sw.getAttribute("aria-disabled")).toBe("true"));
-    fireEvent.click(scanning);
-    await waitFor(() => expect(sw.getAttribute("aria-disabled")).toBeNull());
+    await waitFor(async () =>
+      expect((await blockSwitch()).getAttribute("aria-disabled")).toBe("true"),
+    );
+    fireEvent.click((await row("Scan images for vulnerabilities")).getByRole("switch"));
+    await waitFor(async () =>
+      expect((await blockSwitch()).getAttribute("aria-disabled")).toBeNull(),
+    );
   });
 
   it("keeps a stored On shown and says blocking is paused while scanning is off", async () => {

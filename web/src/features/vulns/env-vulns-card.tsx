@@ -641,7 +641,14 @@ export function EnvVulnsCard({ env }: EnvVulnsCardProps) {
             <GatePolicyRows
               id={rowId("gate")}
               threshold={view.blockMin.value}
+              scanningOff={!view.enabled.value}
               block={{
+                error:
+                  failure?.kind === "blocking"
+                    ? failure.needs === "scanning"
+                      ? t("vulns.settings.gate.block.refusedScanning", { environment: env.name })
+                      : t("vulns.agent.settingsSentence")
+                    : undefined,
                 checked: view.blockEnabled.value,
                 onChange: (on) => edit("blockEnabled", { set: on }),
                 locked: locks.blockEnabled,
