@@ -598,8 +598,10 @@ describe("dashboard tiles and the Resources nav group", () => {
     renderAt("/env/e1");
     await screen.findByRole("heading", { name: "Lab host" });
     const main = screen.getByRole("region", { name: "Dashboard" });
-    expect(within(main).getAllByRole("link")).toHaveLength(1);
+    // images.read unlocks the Images tile and the Vulnerabilities tile (33 D-17); nothing else links.
+    expect(within(main).getAllByRole("link")).toHaveLength(2);
     expect(within(main).getByRole("link", { name: /Images/ })).toBeTruthy();
+    expect(within(main).getByRole("link", { name: /Vulnerabilities/ })).toBeTruthy();
     // The server leaves the update count out for this person, which is not a failed read.
     expect(within(main).queryByText("Updates available")).toBeNull();
   });
