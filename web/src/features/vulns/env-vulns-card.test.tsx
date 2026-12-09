@@ -378,6 +378,117 @@ function holding(...names: string[]) {
 const reasonOf = (el: HTMLElement) =>
   document.getElementById(el.getAttribute("aria-describedby")?.split(" ").pop() ?? "")?.textContent;
 
+describe("EnvVulnsCard where blocking cannot run", () => {
+  const SCANNING_OFF = {
+    enabled: false,
+    effective: { ...policy().effective, enabled: false },
+  } as const;
+
+  it("holds the block switch shut with the reason while scanning is off, and leaves Allow overrides editable", async () => {
+    held = policy(SCANNING_OFF);
+    mount();
+    const sw = (await row("Block vulnerable images")).getByRole("switch");
+    expect(sw.getAttribute("aria-disabled")).toBe("true");
+    expect(reasonOf(sw)).toBe("Turn on scanning first. Blocking needs a scan.");
+    fireEvent.click(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    const overrides = (await row("Allow overrides")).getByRole("switch");
+    expect(overrides.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(overrides);
+    expect(overrides.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("holds the block switch shut as soon as the draft turns scanning off, and opens it when scanning is on again", async () => {
+    mount();
+    const scanning = (await row("Scan images for vulnerabilities")).getByRole("switch");
+    const sw = (await row("Block vulnerable images")).getByRole("switch");
+    expect(sw.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(scanning);
+    await waitFor(() => expect(sw.getAttribute("aria-disabled")).toBe("true"));
+    fireEvent.click(scanning);
+    await waitFor(() => expect(sw.getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it("keeps a stored On shown and says blocking is paused while scanning is off", async () => {
+    held = policy({
+      ...SCANNING_OFF,
+      blockEnabled: true,
+      effective: {
+        ...SCANNING_OFF.effective,
+        blockEnabled: true,
+        blockEnabledOrigin: "environment",
+        blocking: false,
+      },
+    });
+    mount();
+    const blocking = await row("Block vulnerable images");
+    expect(blocking.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+    expect(blocking.getByText("Blocking is paused while scanning is off.")).toBeTruthy();
+  });
+
+  it("says nothing is paused while scanning is on, or while blocking is off", async () => {
+    held = policy(SCANNING_OFF);
+    mount();
+    await row("Block vulnerable images");
+    expect(screen.queryByText("Blocking is paused while scanning is off.")).toBeNull();
+  });
+
+  it("offers neither gate switch on a local environment", async () => {
+    mount({ ...AGENT_ENV, kind: "local" } as EnvironmentItem);
+    await screen.findByText(/^Scanning needs an agent on this host\./);
+    expect(screen.queryByText("Block vulnerable images")).toBeNull();
+    expect(screen.queryByText("Allow overrides")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("shows the server's refusal under the switch, linked to it, and keeps the draft", async () => {
+    saveAnswer = () =>
+      problem(
+        "blocking_needs_scanning",
+        422,
+        "scanning would be off in this environment after the save",
+      );
+    mount({ ...AGENT_ENV, name: "Production" } as EnvironmentItem);
+    const blocking = await row("Block vulnerable images");
+    fireEvent.click(blocking.getByRole("switch"));
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    const message = await screen.findByText(
+      "Turn on scanning for Production before turning on blocking.",
+    );
+    expect(message.className).toContain("text-destructive");
+    const sw = (await row("Block vulnerable images")).getByRole("switch");
+    expect(sw.getAttribute("aria-describedby")?.split(" ")).toContain(message.id);
+    expect(message.id).not.toBe("");
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(
+      screen.queryByText("TierPlan couldn't save the scanning settings. Try again."),
+    ).toBeNull();
+    expect(toasts.success).not.toHaveBeenCalled();
+    // Changing the switch again lifts the refusal.
+    fireEvent.click(sw);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Turn on scanning for Production before turning on blocking."),
+      ).toBeNull(),
+    );
+  });
+
+  it("holds both gate switches shut with the permission reason without vulns.policy", async () => {
+    me = holding("vulns.toggle");
+    mount();
+    for (const name of ["Block vulnerable images", "Allow overrides"]) {
+      const sw = (await row(name)).getByRole("switch");
+      expect(sw.getAttribute("aria-disabled")).toBe("true");
+      expect(reasonOf(sw)).toBe("Needs Admin to change this in e1.");
+      const before = sw.getAttribute("aria-checked");
+      fireEvent.click(sw);
+      expect(sw.getAttribute("aria-checked")).toBe(before);
+    }
+    expect(puts).toHaveLength(0);
+  });
+});
+
 describe("EnvVulnsCard permissions, local environments and failures", () => {
   it("lets vulns.policy change the thresholds while the switch and schedule say what they need, and saves only those", async () => {
     me = holding("vulns.policy");
