@@ -16,6 +16,10 @@
         "any": "Any package",
         "optional": "Package (optional)"
       },
+      "repository": {
+        "optional": "Image repository (optional)",
+        "help": "For example docker.io/library/nginx. Leave empty to ignore it in every image."
+      },
       "images": {
         "legend": "Images",
         "this": "This image ({{repository}})",

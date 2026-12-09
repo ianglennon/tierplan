@@ -2,17 +2,21 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useId, useRef, useState } from "react";
+import { CalendarDays } from "lucide-react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 
 import {
   IGNORE_CATEGORIES,
   type IgnoreCategory,
   useCreateVulnIgnore,
+  useUpdateVulnIgnore,
+  type VulnIgnore,
   type VulnIgnoreCreate,
 } from "@/api/vuln-ignores";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Calendar } from "@/components/ui/calendar";
 import {
   Dialog,
   DialogContent,
@@ -28,7 +32,9 @@ import {
   FieldLegend,
   FieldSet,
 } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
@@ -67,37 +73,94 @@ interface IgnoreDialogBase {
   onClosed?: () => void;
 }
 
-export type IgnoreDialogProps = IgnoreDialogBase & { mode: "finding"; finding: IgnoreFinding };
+export type IgnoreDialogProps = IgnoreDialogBase &
+  // Ignore a finding: everything but the reason, category and expiry comes from the row.
+  (
+    | { mode: "finding"; finding: IgnoreFinding }
+    // Add an ignore from a settings list. With an envId it is the environment's list, whose ignore
+    // may still be made for every environment; without one it is the list of every environment.
+    | { mode: "add"; envId?: string }
+    // Change an ignore's category, reason and expiry. Its scope is shown and never changes.
+    | { mode: "edit"; ignore: VulnIgnore }
+  );
 
 // Validation here is UX only: the server checks every field again (T-34-17). The messages are i18n
 // keys, read through t where they are shown.
-const ignoreSchema = z.object({
-  category: z.string().refine((v) => IGNORE_CATEGORIES.includes(v as IgnoreCategory), {
-    message: "vulns.ignore.category.required",
-  }),
-  reason: z
-    .string()
-    .trim()
-    .min(1, { message: "vulns.ignore.reason.error" })
-    .max(REASON_MAX, { message: "vulns.ignore.reason.error" }),
-});
-type Values = z.input<typeof ignoreSchema>;
+function schemaFor(requireId: boolean) {
+  return z.object({
+    vulnId: requireId
+      ? z
+          .string()
+          .trim()
+          .min(1, { message: "vulns.ignore.vulnId.error" })
+          .max(128, { message: "vulns.ignore.vulnId.error" })
+      : z.string(),
+    pkg: z.string().max(256),
+    repository: z.string().max(512),
+    category: z.string().refine((v) => IGNORE_CATEGORIES.includes(v as IgnoreCategory), {
+      message: "vulns.ignore.category.required",
+    }),
+    reason: z
+      .string()
+      .trim()
+      .min(1, { message: "vulns.ignore.reason.error" })
+      .max(REASON_MAX, { message: "vulns.ignore.reason.error" }),
+  });
+}
+const addSchema = schemaFor(true);
+const plainSchema = schemaFor(false);
+type Values = z.input<typeof plainSchema>;
 
-type Preset = "d30" | "d90" | "never";
+type Preset = "d30" | "d90" | "never" | "custom";
 
-// expiryOf is the instant an expiry preset means, counted from now: null never expires.
-function expiryOf(preset: Preset, now: number): string | null {
+function startOfDay(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+function endOfDay(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+}
+
+interface Expiry {
+  // The instant to send, null for never. Undefined while the choice is not a valid expiry.
+  expiresAt: string | null | undefined;
+  // Set when the chosen date is not after today.
+  pastError: boolean;
+}
+
+// resolveExpiry is the instant an expiry choice means, counted from now. A preset counts days from
+// now; a picked date runs to the end of that day in the browser's time zone and must be after today;
+// an edit that left the ignore's own date alone sends that date as it was.
+function resolveExpiry(
+  preset: Preset,
+  picked: Date | undefined,
+  original: string | null | undefined,
+  now: number,
+): Expiry {
   switch (preset) {
     case "d30":
-      return new Date(now + 30 * DAY_MS).toISOString();
+      return { expiresAt: new Date(now + 30 * DAY_MS).toISOString(), pastError: false };
     case "d90":
-      return new Date(now + 90 * DAY_MS).toISOString();
+      return { expiresAt: new Date(now + 90 * DAY_MS).toISOString(), pastError: false };
+    case "never":
+      return { expiresAt: null, pastError: false };
     default:
-      return null;
+      if (picked) {
+        const past = startOfDay(picked) <= startOfDay(new Date(now));
+        return { expiresAt: past ? undefined : endOfDay(picked).toISOString(), pastError: past };
+      }
+      if (original) {
+        const past = new Date(original).getTime() <= now;
+        return { expiresAt: past ? undefined : original, pastError: past };
+      }
+      return { expiresAt: undefined, pastError: false };
   }
 }
 
-// OptionRow is one radio choice with its label and, when it has one, a line of explanation.
+const dateFormat = () => new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
+// OptionRow is one radio choice with its label and, when it has one, a line of explanation. A
+// trailing element sits at the end of the row, outside the label.
 function OptionRow({
   id,
   value,
@@ -105,6 +168,7 @@ function OptionRow({
   description,
   disabled,
   describedBy,
+  trailing,
 }: {
   id: string;
   value: string;
@@ -112,6 +176,7 @@ function OptionRow({
   description?: string;
   disabled?: boolean;
   describedBy?: string;
+  trailing?: ReactNode;
 }) {
   return (
     <div
@@ -125,7 +190,7 @@ function OptionRow({
         value={value}
         id={id}
         disabled={disabled}
-        aria-describedby={describedBy}
+        aria-describedby={description ? describedBy : undefined}
         className={description ? "mt-0.5" : undefined}
       />
       <Label htmlFor={id} className="flex min-w-0 flex-col items-start gap-0.5">
@@ -136,77 +201,245 @@ function OptionRow({
           </span>
         ) : null}
       </Label>
+      {trailing ? <div className="ml-auto shrink-0 text-muted-foreground">{trailing}</div> : null}
     </div>
   );
 }
 
-function IgnoreFindingForm({
-  finding,
+// ExpiryField is "Ignore for": 30 days, 90 days, never, or until a picked date. A preset shows the
+// date it comes to.
+function ExpiryField({
+  uid,
+  preset,
+  onPreset,
+  picked,
+  onPick,
+  pastError,
+  now,
+}: {
+  uid: string;
+  preset: Preset;
+  onPreset: (preset: Preset) => void;
+  picked: Date | undefined;
+  onPick: (date: Date | undefined) => void;
+  pastError: boolean;
+  now: number;
+}) {
+  const t = useT();
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const day = dateFormat();
+  const errorId = `${uid}-exp-error`;
+  return (
+    <FieldSet>
+      <FieldLegend variant="label">{t("vulns.ignore.expiry.legend")}</FieldLegend>
+      <RadioGroup
+        value={preset}
+        onValueChange={(v) => onPreset(v as Preset)}
+        aria-describedby={pastError ? errorId : undefined}
+      >
+        <OptionRow
+          id={`${uid}-exp-d30`}
+          value="d30"
+          label={t("vulns.ignore.expiry.days30")}
+          trailing={<span className="text-xs">{day.format(new Date(now + 30 * DAY_MS))}</span>}
+        />
+        <OptionRow
+          id={`${uid}-exp-d90`}
+          value="d90"
+          label={t("vulns.ignore.expiry.days90")}
+          trailing={<span className="text-xs">{day.format(new Date(now + 90 * DAY_MS))}</span>}
+        />
+        <OptionRow id={`${uid}-exp-never`} value="never" label={t("vulns.ignore.expiry.never")} />
+        <OptionRow
+          id={`${uid}-exp-custom`}
+          value="custom"
+          label={t("vulns.ignore.expiry.custom")}
+          trailing={
+            <Popover
+              open={calendarOpen}
+              onOpenChange={(next) => {
+                setCalendarOpen(next);
+                if (next) onPreset("custom");
+              }}
+            >
+              <PopoverTrigger asChild>
+                <Button type="button" variant="outline" size="sm" className="max-md:h-11">
+                  <CalendarDays aria-hidden="true" />
+                  {picked ? day.format(picked) : t("vulns.ignore.expiry.pickDate")}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-auto p-0">
+                <Calendar
+                  mode="single"
+                  selected={picked}
+                  defaultMonth={picked}
+                  onSelect={(date) => {
+                    onPick(date);
+                    onPreset("custom");
+                    if (date) setCalendarOpen(false);
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
+          }
+        />
+      </RadioGroup>
+      {pastError ? (
+        <FieldError id={errorId}>{t("vulns.ignore.expiry.pastError")}</FieldError>
+      ) : null}
+    </FieldSet>
+  );
+}
+
+// ReadOnlyScope is the scope of an ignore being edited: shown, never changed.
+function ReadOnlyScope({ ignore }: { ignore: VulnIgnore }) {
+  const t = useT();
+  const envName = useEnvName(ignore.envId ?? "");
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border bg-muted/40 p-3 text-sm">
+      <p className="break-all">
+        <span className="text-muted-foreground">{t("vulns.ignore.package.legend")}: </span>
+        {ignore.pkg || t("vulns.ignore.anyPackage")}
+      </p>
+      <p className="break-all">
+        <span className="text-muted-foreground">{t("vulns.ignore.columns.scope")}: </span>
+        {t("vulns.ignore.scope", {
+          images: ignore.repository || t("vulns.ignore.allImages"),
+          environments: ignore.envId ? envName : t("vulns.ignore.allEnvironments"),
+        })}
+      </p>
+      <p className="text-xs text-muted-foreground">{t("vulns.ignore.scopeFixed")}</p>
+    </div>
+  );
+}
+
+type Scope = "this" | "any";
+
+function IgnoreForm({
+  props,
   onClose,
   onPendingChange,
 }: {
-  finding: IgnoreFinding;
+  props: IgnoreDialogProps;
   onClose: () => void;
   onPendingChange: (pending: boolean) => void;
 }) {
   const t = useT();
   const uid = useId();
   const create = useCreateVulnIgnore();
-  const envName = useEnvName(finding.envId);
+  const update = useUpdateVulnIgnore();
   const ignoreAll = useNeeds("vulns.ignore_all");
   // A second press can land before the pending state has rendered.
   const submitting = useRef(false);
 
-  const [pkgScope, setPkgScope] = useState<"this" | "any">("this");
+  const finding = props.mode === "finding" ? props.finding : undefined;
+  const editing = props.mode === "edit" ? props.ignore : undefined;
+  // The environment the ignore is made in: the finding's, the list's, or none for the list of every
+  // environment.
+  const envId = finding ? finding.envId : props.mode === "add" ? props.envId : undefined;
+  const envName = useEnvName(envId ?? "");
+
+  const [pkgScope, setPkgScope] = useState<Scope>("this");
   const [imagesScope, setImagesScope] = useState<"this" | "all">(
-    finding.repository ? "this" : "all",
+    finding?.repository ? "this" : "all",
   );
   const [envScope, setEnvScope] = useState<"this" | "all">("this");
-  const [preset, setPreset] = useState<Preset>("d90");
+  const originalExpiry = editing ? editing.expiresAt : undefined;
+  const [preset, setPreset] = useState<Preset>(
+    editing ? (editing.expiresAt ? "custom" : "never") : "d90",
+  );
+  const [picked, setPicked] = useState<Date | undefined>(undefined);
 
   const form = useForm<Values>({
-    resolver: zodResolver(ignoreSchema),
-    defaultValues: { category: "", reason: "" },
+    resolver: zodResolver(props.mode === "add" ? addSchema : plainSchema),
+    defaultValues: {
+      vulnId: "",
+      pkg: "",
+      repository: "",
+      category: editing?.category ?? "",
+      reason: editing?.reason ?? "",
+    },
     mode: "onChange",
   });
-  const category = form.watch("category");
-  const reason = form.watch("reason");
-  // Validity is read from the schema itself, so the button and the described field cannot disagree.
-  const checked = ignoreSchema.safeParse({ category, reason });
-  const reasonIssue = checked.success
-    ? undefined
-    : checked.error.issues.find((i) => i.path[0] === "reason");
-  const reasonError =
-    form.formState.touchedFields.reason && reasonIssue ? t(reasonIssue.message) : undefined;
-  const reasonField = form.register("reason");
-  const pending = create.isPending;
+  const values = form.watch();
+  const { category, reason } = values;
+  const touched = form.formState.touchedFields;
 
-  function submit(values: Values) {
-    if (submitting.current || create.isPending) return;
+  // Validity is read from the schema itself, so the button and the described fields cannot disagree.
+  const checked = (props.mode === "add" ? addSchema : plainSchema).safeParse(values);
+  const issueOf = (field: string) =>
+    checked.success ? undefined : checked.error.issues.find((i) => i.path[0] === field);
+  const reasonIssue = issueOf("reason");
+  const reasonError = touched.reason && reasonIssue ? t(reasonIssue.message) : undefined;
+  const idIssue = issueOf("vulnId");
+  const idError = touched.vulnId && idIssue ? t(idIssue.message) : undefined;
+  // A category is never an error until the person has moved on to the reason.
+  const categoryError =
+    !category && touched.reason ? t("vulns.ignore.category.required") : undefined;
+
+  const now = Date.now();
+  const expiry = resolveExpiry(preset, picked, originalExpiry, now);
+
+  const reasonField = form.register("reason");
+  const idField = form.register("vulnId");
+  const pkgField = form.register("pkg");
+  const repositoryField = form.register("repository");
+
+  const active = editing ? update : create;
+  const pending = active.isPending;
+  const failure = active.error;
+
+  function submit(v: Values) {
+    if (submitting.current || pending || expiry.expiresAt === undefined) return;
     submitting.current = true;
     onPendingChange(true);
-    const body: VulnIgnoreCreate = {
-      vulnId: finding.vulnId,
-      pkg: pkgScope === "this" ? finding.pkg : "",
-      repository: imagesScope === "this" ? finding.repository : "",
-      category: values.category as IgnoreCategory,
-      reason: values.reason.trim(),
-      expiresAt: expiryOf(preset, Date.now()),
-    };
-    create.mutate(
-      { envId: envScope === "this" ? finding.envId : null, body },
-      {
-        onSuccess: () => onClose(),
-        onSettled: () => {
-          submitting.current = false;
-          onPendingChange(false);
-        },
+    const settle = {
+      onSuccess: () => onClose(),
+      onSettled: () => {
+        submitting.current = false;
+        onPendingChange(false);
       },
-    );
+    };
+    const common = {
+      category: v.category as IgnoreCategory,
+      reason: v.reason.trim(),
+      expiresAt: expiry.expiresAt,
+    };
+    if (editing) {
+      update.mutate({ ignore: editing, body: common }, settle);
+      return;
+    }
+    const body: VulnIgnoreCreate = finding
+      ? {
+          vulnId: finding.vulnId,
+          pkg: pkgScope === "this" ? finding.pkg : "",
+          repository: imagesScope === "this" ? finding.repository : "",
+          ...common,
+        }
+      : { vulnId: v.vulnId.trim(), pkg: v.pkg.trim(), repository: v.repository.trim(), ...common };
+    create.mutate({ envId: envId && envScope === "this" ? envId : null, body }, settle);
   }
 
-  const failure = create.error;
-  const wide = imagesScope === "all" || envScope === "all";
+  // The wide-scope note: a finding's ignore for every image or every environment, or an ignore that
+  // names no image.
+  const noteId = finding ? finding.vulnId : values.vulnId.trim();
+  const allImages = finding ? imagesScope === "all" : values.repository.trim() === "";
+  const allEnvs = !envId || envScope === "all";
+  const note = !editing && noteId !== "" && (allImages || allEnvs);
+
+  const mustPickDate = preset === "custom" && expiry.expiresAt === undefined && !expiry.pastError;
+  const canSubmit = checked.success && expiry.expiresAt !== undefined && !mustPickDate && !pending;
+
+  const primary = editing
+    ? t("vulns.ignore.save")
+    : props.mode === "add"
+      ? t("vulns.ignore.add")
+      : t("vulns.ignore.submit");
+  const dismiss = editing
+    ? t("vulns.ignore.discardChanges")
+    : props.mode === "add"
+      ? t("vulns.ignore.discard")
+      : t("vulns.ignore.cancel");
 
   return (
     <form noValidate onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-4">
@@ -219,62 +452,126 @@ function IgnoreFindingForm({
         </Alert>
       ) : null}
       <fieldset disabled={pending} className="contents">
-        <FieldSet>
-          <FieldLegend variant="label">{t("vulns.ignore.package.legend")}</FieldLegend>
-          <RadioGroup value={pkgScope} onValueChange={(v) => setPkgScope(v as "this" | "any")}>
-            <OptionRow
-              id={`${uid}-pkg-this`}
-              value="this"
-              label={t("vulns.ignore.package.this", { name: finding.pkg })}
-            />
-            <OptionRow id={`${uid}-pkg-any`} value="any" label={t("vulns.ignore.package.any")} />
-          </RadioGroup>
-        </FieldSet>
-
-        <FieldSet>
-          <FieldLegend variant="label">{t("vulns.ignore.images.legend")}</FieldLegend>
-          <RadioGroup
-            value={imagesScope}
-            onValueChange={(v) => setImagesScope(v as "this" | "all")}
-          >
-            {finding.repository ? (
-              <OptionRow
-                id={`${uid}-img-this`}
-                value="this"
-                label={t("vulns.ignore.images.this", { repository: finding.repository })}
+        {props.mode === "add" ? (
+          <>
+            <Field data-invalid={idError ? true : undefined}>
+              <FieldLabel htmlFor={`${uid}-id`}>{t("vulns.ignore.vulnId.label")}</FieldLabel>
+              <Input
+                id={`${uid}-id`}
+                {...idField}
+                maxLength={128}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={t("vulns.ignore.vulnId.placeholder")}
+                className={`${TOUCH_HEIGHT} font-mono`}
+                aria-invalid={Boolean(idError)}
+                aria-describedby={idError ? `${uid}-id-help ${uid}-id-error` : `${uid}-id-help`}
               />
-            ) : null}
-            <OptionRow id={`${uid}-img-all`} value="all" label={t("vulns.ignore.images.all")} />
-          </RadioGroup>
-        </FieldSet>
+              <FieldDescription id={`${uid}-id-help`}>
+                {t("vulns.ignore.vulnId.help")}
+              </FieldDescription>
+              {idError ? <FieldError id={`${uid}-id-error`}>{idError}</FieldError> : null}
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${uid}-pkg`}>{t("vulns.ignore.package.optional")}</FieldLabel>
+              <Input
+                id={`${uid}-pkg`}
+                {...pkgField}
+                maxLength={256}
+                autoComplete="off"
+                spellCheck={false}
+                className={`${TOUCH_HEIGHT} font-mono`}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${uid}-repo`}>
+                {t("vulns.ignore.repository.optional")}
+              </FieldLabel>
+              <Input
+                id={`${uid}-repo`}
+                {...repositoryField}
+                maxLength={512}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="docker.io/library/nginx"
+                className={`${TOUCH_HEIGHT} font-mono`}
+                aria-describedby={`${uid}-repo-help`}
+              />
+              <FieldDescription id={`${uid}-repo-help`}>
+                {t("vulns.ignore.repository.help")}
+              </FieldDescription>
+            </Field>
+          </>
+        ) : null}
 
-        <FieldSet>
-          <FieldLegend variant="label">{t("vulns.ignore.environments.legend")}</FieldLegend>
-          <RadioGroup value={envScope} onValueChange={(v) => setEnvScope(v as "this" | "all")}>
-            <OptionRow
-              id={`${uid}-env-this`}
-              value="this"
-              label={t("vulns.ignore.environments.this", { name: envName })}
-            />
-            <OptionRow
-              id={`${uid}-env-all`}
-              value="all"
-              label={t("vulns.ignore.environments.all")}
-              disabled={!ignoreAll.allowed}
-              description={
-                ignoreAll.allowed
-                  ? undefined
-                  : t("vulns.ignore.environments.needs", { needs: ignoreAll.reason ?? "" })
-              }
-              describedBy={`${uid}-env-all-needs`}
-            />
-          </RadioGroup>
-        </FieldSet>
+        {finding ? (
+          <>
+            <FieldSet>
+              <FieldLegend variant="label">{t("vulns.ignore.package.legend")}</FieldLegend>
+              <RadioGroup value={pkgScope} onValueChange={(v) => setPkgScope(v as Scope)}>
+                <OptionRow
+                  id={`${uid}-pkg-this`}
+                  value="this"
+                  label={t("vulns.ignore.package.this", { name: finding.pkg })}
+                />
+                <OptionRow
+                  id={`${uid}-pkg-any`}
+                  value="any"
+                  label={t("vulns.ignore.package.any")}
+                />
+              </RadioGroup>
+            </FieldSet>
+            <FieldSet>
+              <FieldLegend variant="label">{t("vulns.ignore.images.legend")}</FieldLegend>
+              <RadioGroup
+                value={imagesScope}
+                onValueChange={(v) => setImagesScope(v as "this" | "all")}
+              >
+                {finding.repository ? (
+                  <OptionRow
+                    id={`${uid}-img-this`}
+                    value="this"
+                    label={t("vulns.ignore.images.this", { repository: finding.repository })}
+                  />
+                ) : null}
+                <OptionRow id={`${uid}-img-all`} value="all" label={t("vulns.ignore.images.all")} />
+              </RadioGroup>
+            </FieldSet>
+          </>
+        ) : null}
+
+        {editing ? <ReadOnlyScope ignore={editing} /> : null}
+
+        {envId ? (
+          <FieldSet>
+            <FieldLegend variant="label">{t("vulns.ignore.environments.legend")}</FieldLegend>
+            <RadioGroup value={envScope} onValueChange={(v) => setEnvScope(v as "this" | "all")}>
+              <OptionRow
+                id={`${uid}-env-this`}
+                value="this"
+                label={t("vulns.ignore.environments.this", { name: envName })}
+              />
+              <OptionRow
+                id={`${uid}-env-all`}
+                value="all"
+                label={t("vulns.ignore.environments.all")}
+                disabled={!ignoreAll.allowed}
+                description={
+                  ignoreAll.allowed
+                    ? undefined
+                    : t("vulns.ignore.environments.needs", { needs: ignoreAll.reason ?? "" })
+                }
+                describedBy={`${uid}-env-all-needs`}
+              />
+            </RadioGroup>
+          </FieldSet>
+        ) : null}
 
         <FieldSet>
           <FieldLegend variant="label">{t("vulns.ignore.category.legend")}</FieldLegend>
           <RadioGroup
             value={category}
+            aria-describedby={categoryError ? `${uid}-cat-error` : undefined}
             onValueChange={(v) =>
               form.setValue("category", v, { shouldValidate: true, shouldTouch: true })
             }
@@ -290,6 +587,7 @@ function IgnoreFindingForm({
               />
             ))}
           </RadioGroup>
+          {categoryError ? <FieldError id={`${uid}-cat-error`}>{categoryError}</FieldError> : null}
         </FieldSet>
 
         <Field data-invalid={reasonError ? true : undefined}>
@@ -300,6 +598,7 @@ function IgnoreFindingForm({
             maxLength={REASON_MAX}
             rows={3}
             autoComplete="off"
+            className="break-words"
             aria-invalid={Boolean(reasonError)}
             aria-describedby={
               reasonError ? `${uid}-reason-help ${uid}-reason-error` : `${uid}-reason-help`
@@ -322,47 +621,40 @@ function IgnoreFindingForm({
           {reasonError ? <FieldError id={`${uid}-reason-error`}>{reasonError}</FieldError> : null}
         </Field>
 
-        <FieldSet>
-          <FieldLegend variant="label">{t("vulns.ignore.expiry.legend")}</FieldLegend>
-          <RadioGroup value={preset} onValueChange={(v) => setPreset(v as Preset)}>
-            <OptionRow id={`${uid}-exp-d30`} value="d30" label={t("vulns.ignore.expiry.days30")} />
-            <OptionRow id={`${uid}-exp-d90`} value="d90" label={t("vulns.ignore.expiry.days90")} />
-            <OptionRow
-              id={`${uid}-exp-never`}
-              value="never"
-              label={t("vulns.ignore.expiry.never")}
-            />
-          </RadioGroup>
-        </FieldSet>
+        <ExpiryField
+          uid={uid}
+          preset={preset}
+          onPreset={setPreset}
+          picked={picked}
+          onPick={setPicked}
+          pastError={expiry.pastError}
+          now={now}
+        />
 
-        {wide ? (
+        {note ? (
           <p className="text-xs text-muted-foreground">
             {t("vulns.ignore.wideScope", {
-              id: finding.vulnId,
-              images:
-                imagesScope === "all"
-                  ? t("vulns.ignore.wideImages.all")
-                  : t("vulns.ignore.wideImages.repository"),
-              envs:
-                envScope === "all"
-                  ? t("vulns.ignore.wideEnvs.all")
-                  : t("vulns.ignore.wideEnvs.this"),
+              id: noteId,
+              images: allImages
+                ? t("vulns.ignore.wideImages.all")
+                : t("vulns.ignore.wideImages.repository"),
+              envs: allEnvs ? t("vulns.ignore.wideEnvs.all") : t("vulns.ignore.wideEnvs.this"),
             })}
           </p>
         ) : null}
 
         <DialogFooter>
           <Button type="button" variant="outline" className={TOUCH_HEIGHT} onClick={onClose}>
-            {t("vulns.ignore.cancel")}
+            {dismiss}
           </Button>
-          <Button type="submit" className={TOUCH_HEIGHT} disabled={!checked.success || pending}>
+          <Button type="submit" className={TOUCH_HEIGHT} disabled={!canSubmit}>
             {pending ? (
               <>
                 <Spinner aria-hidden="true" />
                 {t("vulns.ignore.pending")}
               </>
             ) : (
-              t("vulns.ignore.submit")
+              primary
             )}
           </Button>
         </DialogFooter>
@@ -371,15 +663,23 @@ function IgnoreFindingForm({
   );
 }
 
-// IgnoreDialog is "Ignore {{id}}" (D-15): the scope, the reason and the expiry of an ignore. Nothing
-// is sent until the one accent button is pressed, and it stays disabled until a category is chosen
-// and the reason is 1 to 500 characters. It cannot be dismissed while the request is in flight, it
-// closes when the server has accepted the ignore, and it stays open with the input kept when the
-// server has not.
+// IgnoreDialog is "Ignore {{id}}" (D-15): the scope, the reason and the expiry of an ignore, from a
+// finding's row or added or edited from a settings list. Nothing is sent until the one accent button
+// is pressed, and it stays disabled until a category is chosen, the reason is 1 to 500 characters and
+// the expiry is a date after today. It cannot be dismissed while the request is in flight, it closes
+// when the server has accepted the ignore, and it stays open with the input kept when the server has
+// not.
 export function IgnoreDialog(props: IgnoreDialogProps) {
   const t = useT();
   const { open, onOpenChange, onClosed } = props;
   const [pending, setPending] = useState(false);
+
+  const title =
+    props.mode === "finding"
+      ? t("vulns.ignore.title", { id: props.finding.vulnId })
+      : props.mode === "edit"
+        ? t("vulns.ignore.titleEdit", { id: props.ignore.vulnId })
+        : t("vulns.ignore.titleAdd");
 
   return (
     <Dialog
@@ -397,12 +697,10 @@ export function IgnoreDialog(props: IgnoreDialogProps) {
         }}
       >
         <DialogHeader>
-          <DialogTitle className="break-all">
-            {t("vulns.ignore.title", { id: props.finding.vulnId })}
-          </DialogTitle>
+          <DialogTitle className="break-all">{title}</DialogTitle>
         </DialogHeader>
-        <IgnoreFindingForm
-          finding={props.finding}
+        <IgnoreForm
+          props={props}
           onClose={() => onOpenChange(false)}
           onPendingChange={setPending}
         />
