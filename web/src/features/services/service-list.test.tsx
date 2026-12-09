@@ -17,6 +17,7 @@ import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 import { waitUnderFakeClock } from "@/test-settle";
+import { vulnRollup, vulnSummary, vulnVerdict } from "@/test-vulns";
 
 const ENV = "e1";
 
@@ -64,6 +65,12 @@ let listExtra: Record<string, unknown>;
 let answerList: ((url: URL) => Response | Promise<Response>) | undefined;
 // The changes the list asked its owner to make to the search.
 let changes: ServiceSearchPatch[];
+// The environment's vulnerability summary the server answers, its status, a gate that holds the answer
+// back while a test looks at the pending list, and how many times it was asked for.
+let summary: unknown;
+let summaryStatus: number;
+let summaryGate: Promise<void> | undefined;
+let summaryRequests: number;
 
 function listBody(rows: ServiceItem[], extra: Record<string, unknown> = {}) {
   return {
@@ -99,6 +106,10 @@ beforeEach(() => {
   listExtra = {};
   answerList = undefined;
   changes = [];
+  summary = vulnSummary();
+  summaryStatus = 200;
+  summaryGate = undefined;
+  summaryRequests = 0;
   items = [
     svc(),
     svc({
@@ -140,6 +151,14 @@ beforeEach(() => {
       if (path === "/api/me") return Response.json(me);
       if (path === `/api/env/${ENV}/services` && req.method === "GET") {
         return answerList ? answerList(url) : Response.json(listBody(items, listExtra));
+      }
+      if (path === `/api/env/${ENV}/vulns/summary`) {
+        summaryRequests += 1;
+        if (summaryGate) await summaryGate;
+        if (summaryStatus !== 200) {
+          return Response.json({ title: "x", status: summaryStatus }, { status: summaryStatus });
+        }
+        return Response.json(summary);
       }
       if (path === `/api/env/${ENV}/services/scale` && req.method === "POST") return answerScale();
       if (path === `/api/env/${ENV}/updates/check` && req.method === "POST") return answerCheck();
@@ -514,7 +533,7 @@ describe("the State column", () => {
     await screen.findByText("web");
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
     // The checkbox column has no title.
-    expect(headers.slice(1, 5)).toEqual(["Name", "State", "Updates", "Mode"]);
+    expect(headers.slice(1, 5)).toEqual(["Name", "State", "Updates", "Vulnerabilities"]);
     const stateOf = (name: RegExp) => within(screen.getByRole("row", { name })).getByText;
     expect(stateOf(/^Select web/)("Running")).toBeTruthy();
     expect(stateOf(/^Select degraded-svc/)("Degraded")).toBeTruthy();
@@ -547,11 +566,11 @@ describe("the State column", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const row = screen.getByRole("row", { name: /^Select web/ });
     const cells = within(row).getAllByRole("cell");
-    // Select, Name, State, Updates, Mode, Replicas
+    // Select, Name, State, Updates, Vulnerabilities, Mode, Replicas
     expect(within(cells[2] as HTMLElement).getByText("Scaling…")).toBeTruthy();
     expect(within(cells[2] as HTMLElement).queryByText("Running")).toBeNull();
-    expect(cells[5]?.textContent).toBe("2/5");
-    expect(within(cells[5] as HTMLElement).queryByText("Scaling…")).toBeNull();
+    expect(cells[6]?.textContent).toBe("2/5");
+    expect(within(cells[6] as HTMLElement).queryByText("Scaling…")).toBeNull();
   });
 });
 
@@ -1636,5 +1655,51 @@ describe("service list: the Updates available filter (12-10)", () => {
     expect(
       await screen.findByRole("heading", { name: "No services match these filters." }),
     ).toBeTruthy();
+  });
+});
+
+describe("the services list: the Vulnerabilities column (34-14)", () => {
+  const rowOf = (name: string) => screen.getByRole("row", { name: new RegExp(`^Select ${name}`) });
+
+  it("draws the rows at once with a Skeleton in each cell, then each service's short badge, from one request", async () => {
+    summary = vulnSummary({
+      services: [
+        vulnRollup({
+          name: "web",
+          state: "vulnerable",
+          verdict: vulnVerdict({ notifyHigh: 3, notifyMedium: 4 }),
+        }),
+        vulnRollup({ name: "backup", state: "clean" }),
+      ],
+    });
+    let release = () => {};
+    summaryGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mount();
+    await screen.findByText("web");
+    expect(screen.getByRole("columnheader", { name: "Vulnerabilities" })).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByTestId("vuln-badge-loading")).toHaveLength(3));
+    // While it loads no cell says anything about the service, and none says it is clean.
+    expect(screen.queryByText("None found")).toBeNull();
+    release();
+    await waitFor(() => expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0));
+    // The short form is the sum of the notify counts, named by the long words.
+    const web = within(rowOf("web")).getByText("7");
+    expect(web.closest("[aria-label]")?.getAttribute("aria-label") ?? "").toMatch(/3 High/);
+    expect(within(rowOf("backup")).getByText("None found")).toBeTruthy();
+    // The server listed no row for the agent service: nothing is scanned behind it, never clean.
+    expect(within(rowOf("tierplan-agent")).getByText("Not scanned")).toBeTruthy();
+    expect(summaryRequests).toBe(1);
+  });
+
+  it("reads Unavailable in every cell when the summary fails, and never None found", async () => {
+    summaryStatus = 500;
+    mount();
+    await screen.findByText("web");
+    await waitFor(() => expect(screen.getAllByText("Unavailable")).toHaveLength(3));
+    expect(screen.queryByText("None found")).toBeNull();
+    expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0);
+    expect(summaryRequests).toBe(1);
   });
 });
