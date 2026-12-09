@@ -27,6 +27,8 @@ let status: number;
 let requests: URL[];
 let release: (() => void) | undefined;
 let hold: Promise<void> | undefined;
+// The environments the stub lists; when unset, the list is not answered.
+let environmentItems: { id: string; name: string; envType: string }[] | undefined;
 
 const SEARCH: FindingsSearch = { group: "image", severity: undefined };
 
@@ -39,6 +41,7 @@ beforeEach(() => {
   requests = [];
   release = undefined;
   hold = undefined;
+  environmentItems = undefined;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
   vi.stubGlobal(
@@ -46,6 +49,9 @@ beforeEach(() => {
     vi.fn(async (req: Request) => {
       const url = new URL(req.url);
       if (url.pathname === "/api/me") return Response.json(me);
+      if (url.pathname === "/api/environments" && environmentItems) {
+        return Response.json({ items: environmentItems });
+      }
       if (url.pathname === "/api/vulns/findings") {
         requests.push(url);
         if (hold) await hold;
@@ -83,6 +89,22 @@ function mount(
 }
 
 describe("By image list", () => {
+  it("drops an environment ID in the address that is not readable, and asks for every environment", async () => {
+    environmentItems = [{ id: "e1", name: "Prod", envType: "swarm" }];
+    mount({ group: "image", severity: undefined, env: "gone,e1" });
+    await screen.findByRole("button", { name: /^nginx:1\.27/ });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.searchParams.get("env")).toBe("e1");
+
+    cleanup();
+    client.clear();
+    requests = [];
+    mount({ group: "image", severity: undefined, env: "gone" });
+    await screen.findByRole("button", { name: /^nginx:1\.27/ });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.searchParams.has("env")).toBe(false);
+  });
+
   it("draws each environment's header and its image rows in the answer's order", async () => {
     answer = vulnFindings({
       groups: [

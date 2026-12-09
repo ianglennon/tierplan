@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+
+import { environmentsQuery } from "@/api/environments";
 import { useVulnFindings } from "@/api/vuln-findings";
 import { NoAccessState } from "@/components/no-access-state";
 import { Skeleton } from "@/components/ui/skeleton";
+import { envList, envParam } from "@/features/stacks/list-search";
 import { CveFindingsList } from "@/features/vulns/cve-findings-list";
 import { VulnsDocsLink } from "@/features/vulns/docs-link";
 import {
@@ -16,7 +21,7 @@ import type { FindingsSearch, FindingsSearchPatch } from "@/features/vulns/findi
 import { type FindingsChangeOptions, FindingsToolbar } from "@/features/vulns/findings-toolbar";
 import { ImageFindingsList } from "@/features/vulns/image-findings-list";
 import { UnscoredSection } from "@/features/vulns/unscored-section";
-import { useAnyEnvironmentPermission, useMe } from "@/hooks/use-me";
+import { hasPermission, useAnyEnvironmentPermission, useMe } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
 export type { FindingsChangeOptions };
@@ -28,6 +33,27 @@ export interface VulnerabilitiesPageProps {
   onChange: (patch: FindingsSearchPatch, options?: FindingsChangeOptions) => void;
 }
 
+// useReadableSearch is the search the findings request is made with. The environment picker takes an ID
+// in the address that the person may not read, or that no longer exists (a bookmark of a removed
+// environment), as "all environments". The server would read none of them and say nothing has been
+// scanned, so the IDs that are not readable are dropped first, and no ID left means every environment.
+// The request waits for the environments and the person's permissions, as the IDs cannot be judged before.
+function useReadableSearch(search: FindingsSearch): { search: FindingsSearch; ready: boolean } {
+  const { data: me } = useMe();
+  const environments = useQuery({ ...environmentsQuery, enabled: Boolean(search.env) });
+  const items = environments.data?.items;
+  const ready = !search.env || environments.isError || (items !== undefined && me !== undefined);
+  const effective = useMemo(() => {
+    if (!search.env || !items) return search;
+    const readable = new Set(
+      items.filter((e) => hasPermission(me, "images.read", e.id)).map((e) => e.id),
+    );
+    const env = envParam(envList(search.env).filter((id) => readable.has(id)));
+    return env === search.env ? search : { ...search, env };
+  }, [search, items, me]);
+  return { search: effective, ready };
+}
+
 // VulnerabilitiesPage is the page of every image's findings (D-02). The order, top to bottom, is
 // the title and the docs link, the toolbar, the notices, the list, the truncation footer and the
 // Unscored section; the later page plans insert theirs in that order.
@@ -35,7 +61,8 @@ export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPagePro
   const t = useT();
   const { data: me } = useMe();
   const allowed = useAnyEnvironmentPermission("images.read");
-  const findings = useVulnFindings(search);
+  const request = useReadableSearch(search);
+  const findings = useVulnFindings(request.search, { enabled: request.ready });
   const { refetch } = findings;
   const retry = () => void refetch();
   // How many rows the answer holds (image rows, or vulnerability rows with group cve), which the footer

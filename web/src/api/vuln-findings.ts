@@ -54,8 +54,8 @@ export function findingsQuery(search: FindingsSearch) {
   });
 }
 
-export function useVulnFindings(search: FindingsSearch) {
-  return useQuery(findingsQuery(search));
+export function useVulnFindings(search: FindingsSearch, options: { enabled?: boolean } = {}) {
+  return useQuery({ ...findingsQuery(search), enabled: options.enabled ?? true });
 }
 
 // The finding lines of one image: the same route asked for one environment and one image key, with the
