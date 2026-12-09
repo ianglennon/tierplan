@@ -190,10 +190,10 @@ function Mark({ phase, state, outcome }: { phase: string; state: string; outcome
     case "done":
       // A refused image is the red mark, a switch the gate let through with findings or a failed check the
       // amber one (UI-SPEC "Scan step marks and tones").
-      if (outcome === "blocked") {
+      if (outcome === "blocked" || outcome === "unverified") {
         return <CircleX aria-hidden="true" className="size-4 text-destructive" />;
       }
-      return outcome === "warned" ? (
+      return outcome === "warned" || outcome === "overridden" ? (
         <TriangleAlert aria-hidden="true" className="size-4 text-status-warning-text" />
       ) : (
         <Check aria-hidden="true" className="size-4 text-status-online-text" />
@@ -280,6 +280,24 @@ function VerdictSentence({ row }: { row: StackJobItem }) {
       <span>
         {t("vulnsGate.step.warnFindings", { count: blockCount, threshold: thresholdWords })}
       </span>
+    );
+  }
+  if (outcome === "unverified") {
+    const reason = reasonText(t, result.reasonCode, result.platform ?? "");
+    return (
+      <span>
+        {result.reasonCode && SENTENCE_REASONS.has(result.reasonCode)
+          ? t("vulnsGate.step.unverifiedSentence", { reason })
+          : t("vulnsGate.step.unverified", { reason })}
+      </span>
+    );
+  }
+  if (outcome === "overridden") {
+    // The typed reason is in the audit log only; it is never drawn back here (D-16).
+    return blockCount !== undefined && blockCount > 0 && thresholdWords ? (
+      <span>{t("vulnsGate.step.overridden", { n: blockCount, threshold: thresholdWords })}</span>
+    ) : (
+      <span>{t("vulnsGate.step.overriddenUnverified")}</span>
     );
   }
   if (outcome === "blocked" && blockCount !== undefined && thresholdWords) {

@@ -20,7 +20,11 @@
       "blocked": "{{n}} at or above {{threshold}}. This image is blocked.",
       "platformFallback": "this platform",
       "findingsLabel": "Findings",
-      "more": "and {{n}} more"
+      "more": "and {{n}} more",
+      "unverified": "Couldn't check this image: {{reason}}. Blocking is on, so the switch is refused.",
+      "unverifiedSentence": "{{reason}} Blocking is on, so the switch is refused.",
+      "overridden": "Overridden: {{n}} at or above {{threshold}}.",
+      "overriddenUnverified": "Overridden without a finished scan."
     },
     "skip": {
       "no_image_changes": "No image changes, so nothing needs a scan.",
@@ -35,17 +39,29 @@
           "title": "Deploy blocked by vulnerabilities",
           "body_one": "TierPlan stopped before changing anything. {{image}} has findings at or above {{threshold}}.",
           "body_other": "TierPlan stopped before changing anything. {{count}} images have findings at or above {{threshold}}, starting with {{image}}."
+        },
+        "unverified": {
+          "title": "Deploy stopped: couldn't check for vulnerabilities",
+          "body_one": "TierPlan couldn't scan {{image}}: {{reason}}. Blocking is on, so nothing was changed.",
+          "body_other": "TierPlan couldn't scan {{count}} images. Blocking is on, so nothing was changed."
         }
       },
       "update": {
         "blocked": {
           "title": "Update blocked by vulnerabilities",
           "body": "TierPlan stopped before changing {{name}}. It is still running the version it had."
+        },
+        "unverified": {
+          "title": "Update stopped: couldn't check for vulnerabilities",
+          "body": "TierPlan couldn't scan the new image: {{reason}}. {{name}} is still running the version it had."
         }
       },
       "overrideDeploy": "Override and deploy…",
       "overrideUpdate": "Override and update…",
-      "automatic": "This ran on its own, so it can't be overridden. Open the stack to deploy it by hand."
+      "automatic": "This ran on its own, so it can't be overridden. Open the stack to deploy it by hand.",
+      "overridesOff": "Overrides are turned off in {{environment}}. An Admin can turn them on in the environment's settings.",
+      "openSettings": "Open scanning settings",
+      "noPermission": "You can't override a vulnerability block. Ask an administrator for the permission “{{permission}}”."
     },
     "review": {
       "unchanged": "No change",

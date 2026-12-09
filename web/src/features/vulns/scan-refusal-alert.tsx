@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import { Link } from "@tanstack/react-router";
 import { CircleX } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { reasonText } from "@/features/vulns/scan-step-rows";
 import { thresholdText } from "@/features/vulns/vuln-badge";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -52,33 +54,66 @@ export function ScanRefusalAlert({
   overrideAllowed,
   automatic,
   envId,
+  envName,
   name,
   onOverride,
 }: ScanRefusalAlertProps) {
   const t = useT();
   const mayOverride = usePermission("vulns.override", envId);
+  const mayChangePolicy = usePermission("vulns.policy", envId);
   // Without blocking nothing was refused: there is no refusal to draw.
   if (!blocking) return null;
-  const first = refusedImages[0]?.image ?? "";
+  const unverified = code === "vuln_unverified";
+  const first = refusedImages[0];
   const count = refusedImages.length;
-  const thresholdWords = thresholdText(t, threshold);
-  const showOverride = mayOverride && overrideAllowed && !automatic;
+  // The scanner's own text is never drawn: the code maps to TierPlan's words, and a sentence loses its stop
+  // so it reads inside this one.
+  const reason = unverified
+    ? reasonText(t, first?.reasonCode, first?.platform ?? "").replace(/\.$/, "")
+    : "";
+  const body = unverified
+    ? kind === "deploy"
+      ? t("vulnsGate.refusal.deploy.unverified.body", { count, image: first?.image ?? "", reason })
+      : t("vulnsGate.refusal.update.unverified.body", { name, reason })
+    : kind === "deploy"
+      ? t("vulnsGate.refusal.deploy.blocked.body", {
+          count,
+          image: first?.image ?? "",
+          threshold: thresholdText(t, threshold),
+        })
+      : t("vulnsGate.refusal.update.blocked.body", { name });
   return (
     <Alert variant="destructive" role="alert" className="break-words">
       <CircleX aria-hidden="true" />
-      <AlertTitle>{t(`vulnsGate.refusal.${kind}.${bodyCase(code)}.title`)}</AlertTitle>
+      <AlertTitle>
+        {t(`vulnsGate.refusal.${kind}.${unverified ? "unverified" : "blocked"}.title`)}
+      </AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
-        <p>
-          {kind === "deploy"
-            ? t("vulnsGate.refusal.deploy.blocked.body", {
-                count,
-                image: first,
-                threshold: thresholdWords,
-              })
-            : t("vulnsGate.refusal.update.blocked.body", { name })}
-        </p>
-        {automatic ? <p>{t("vulnsGate.refusal.automatic")}</p> : null}
-        {showOverride ? (
+        <p>{body}</p>
+        {/* Exactly one action case: an automatic job is never overridden, then overrides off for the
+            environment, then the permission, and only then the button. */}
+        {automatic ? (
+          <p>{t("vulnsGate.refusal.automatic")}</p>
+        ) : !overrideAllowed ? (
+          <>
+            <p>{t("vulnsGate.refusal.overridesOff", { environment: envName })}</p>
+            {mayChangePolicy ? (
+              <Link
+                to="/settings/environments/$envId"
+                params={{ envId }}
+                className="w-fit rounded-sm text-accent-ink underline underline-offset-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                {t("vulnsGate.refusal.openSettings")}
+              </Link>
+            ) : null}
+          </>
+        ) : !mayOverride ? (
+          <p>
+            {t("vulnsGate.refusal.noPermission", {
+              permission: t("grants.extra.vulnsOverride.label"),
+            })}
+          </p>
+        ) : (
           <div>
             <Button type="button" variant="outline" className="max-md:h-11" onClick={onOverride}>
               {t(
@@ -88,14 +123,8 @@ export function ScanRefusalAlert({
               )}
             </Button>
           </div>
-        ) : null}
+        )}
       </AlertDescription>
     </Alert>
   );
-}
-
-// bodyCase is the key segment of the refusal's words: unverified for the code of an image that could not be
-// checked, and blocked for everything else.
-function bodyCase(code: string): "blocked" | "unverified" {
-  return code === "vuln_unverified" ? "unverified" : "blocked";
 }
