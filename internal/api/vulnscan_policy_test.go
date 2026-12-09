@@ -33,6 +33,7 @@ func attachVulnScan(t *testing.T, f *authFixture) *vulnScanFix {
 	v := &vulnScanFix{authFixture: f}
 	f.vulnscan = &api.VulnScanDeps{
 		Policy:  &vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write},
+		Envs:    f.envSvc,
 		Changed: func(context.Context) { v.changed++ },
 		Now:     f.clk.now,
 	}
@@ -86,6 +87,8 @@ type scanDefaultsResp struct {
 	RematchConcurrency int     `json:"rematchConcurrency"`
 	NotifyMin          float64 `json:"notifyMin"`
 	BlockMin           float64 `json:"blockMin"`
+	BlockEnabled       bool    `json:"blockEnabled"`
+	OverrideAllowed    bool    `json:"overrideAllowed"`
 	Version            int64   `json:"version"`
 }
 
@@ -94,7 +97,7 @@ func scanDefaultsBody(version int64, over map[string]any) string {
 	body := map[string]any{
 		"enabled": false, "schedule": "30 3 * * *", "schedulePreset": "daily", "memoryBytes": 0, "nanoCpus": 0,
 		"maxImageBytes": 0, "budgetSeconds": 0, "envCap": 2, "globalCap": 4, "rematchConcurrency": 2, "version": version,
-		"notifyMin": 7.0, "blockMin": 9.0,
+		"notifyMin": 7.0, "blockMin": 9.0, "blockEnabled": false, "overrideAllowed": true,
 	}
 	for k, v := range over {
 		body[k] = v
@@ -132,7 +135,7 @@ func TestVulnScanDefaults(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		want := scanDefaultsResp{Schedule: "30 3 * * *", SchedulePreset: "daily", EnvCap: 2, GlobalCap: 4, RematchConcurrency: 2, NotifyMin: 7, BlockMin: 9, Version: 1}
+		want := scanDefaultsResp{Schedule: "30 3 * * *", SchedulePreset: "daily", EnvCap: 2, GlobalCap: 4, RematchConcurrency: 2, NotifyMin: 7, BlockMin: 9, OverrideAllowed: true, Version: 1}
 		if got != want {
 			t.Fatalf("defaults = %+v, want %+v", got, want)
 		}
@@ -1171,6 +1174,197 @@ func TestVulnScanEnvPolicyBlockEnabled(t *testing.T) {
 	}
 	if n := len(f.scanAudits(t, "vuln.scan_policy_changed")); n != 2 {
 		t.Errorf("audit rows = %d, want a save that changes nothing to write none", n)
+	}
+}
+
+// problemTypeOf is the problem type of an error answer.
+func problemTypeOf(body []byte) string {
+	var p struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(body, &p)
+	return p.Type
+}
+
+// putRefused saves body as who and returns the status and the problem type, for a save that is refused.
+func (f *scanEnvFix) putRefused(t *testing.T, who, body string) (int, string) {
+	t.Helper()
+	c := f.cookies[who]
+	rec := f.call(t, authReq{method: http.MethodPut, path: f.path(), cookie: c[0], csrf: c[1], body: body})
+	return rec.Code, problemTypeOf(rec.Body.Bytes())
+}
+
+// makeLocal turns the fixture's environment into the local-socket one, which reaches Docker without an agent.
+func (f *scanEnvFix) makeLocal(t *testing.T) {
+	t.Helper()
+	if _, err := f.st.Write.Exec(`UPDATE environments SET kind = 'local' WHERE id = ?`, f.envID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// D-02 and D-03: blocking is never stored on where it could not run at the time of the save.
+func TestVulnScanEnvPolicyBlockingNeedsScanning(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	if code, typ := f.putRefused(t, "envadmin", `{"version":0,"blockEnabled":true}`); code != http.StatusUnprocessableEntity || typ != "blocking_needs_scanning" {
+		t.Fatalf("blocking with scanning off = %d %q, want 422 blocking_needs_scanning", code, typ)
+	}
+	if f.stored(t) != 0 || f.changed != 0 || len(f.scanAudits(t, "vuln.scan_policy_changed")) != 0 {
+		t.Errorf("stored = %d, Changed calls = %d, want nothing stored, told or audited", f.stored(t), f.changed)
+	}
+	// Scanning on at the instance level counts: the effective scanning after the save is what is judged.
+	if code, _ := f.putDefaultsEnabled(t, true); code != http.StatusOK {
+		t.Fatalf("turning the default on = %d", code)
+	}
+	if code, got := f.put(t, "envadmin", `{"version":0,"blockEnabled":true}`); code != http.StatusOK || !got.Effective.Blocking {
+		t.Errorf("blocking with scanning on by default = %d %+v, want 200 and blocking", code, got)
+	}
+	// An environment that turns scanning off itself, with blocking in the same save, is refused.
+	if code, typ := f.putRefused(t, "envadmin", `{"version":1,"enabled":false,"blockEnabled":true}`); code != http.StatusUnprocessableEntity || typ != "blocking_needs_scanning" {
+		t.Errorf("blocking with scanning set off in the same save = %d %q, want 422 blocking_needs_scanning", code, typ)
+	}
+}
+
+// putDefaultsEnabled turns the instance default of scanning on or off as the instance admin.
+func (f *scanEnvFix) putDefaultsEnabled(t *testing.T, on bool) (int, scanDefaultsResp) {
+	t.Helper()
+	c := f.cookies["admin"]
+	var cur scanDefaultsResp
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: c[0]})
+	if err := json.Unmarshal(rec.Body.Bytes(), &cur); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	return f.putDefaults(t, c[0], c[1], scanDefaultsBody(cur.Version, map[string]any{"enabled": on}))
+}
+
+func TestVulnScanEnvPolicyBlockingNeedsAgent(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	f.makeLocal(t)
+	if code, typ := f.putRefused(t, "envadmin", `{"version":0,"enabled":true,"blockEnabled":true}`); code != http.StatusUnprocessableEntity || typ != "blocking_needs_agent" {
+		t.Fatalf("blocking on a local environment = %d %q, want 422 blocking_needs_agent", code, typ)
+	}
+	if f.stored(t) != 0 || f.changed != 0 || len(f.scanAudits(t, "vuln.scan_policy_changed")) != 0 {
+		t.Errorf("stored = %d, Changed calls = %d, want nothing stored, told or audited", f.stored(t), f.changed)
+	}
+	if code, got := f.put(t, "envadmin", `{"version":0,"overrideAllowed":false}`); code != http.StatusOK || got.OverrideAllowed == nil || *got.OverrideAllowed {
+		t.Errorf("overrides on a local environment = %d %+v, want 200 with overrideAllowed false", code, got)
+	}
+	// Turning blocking off, or leaving it as it follows the default, is not judged.
+	if code, _ := f.put(t, "envadmin", `{"version":1,"overrideAllowed":false,"blockEnabled":false}`); code != http.StatusOK {
+		t.Errorf("blockEnabled false on a local environment = %d, want 200", code)
+	}
+}
+
+// D-02 second half: scanning can be turned off under blocking; the stored switch stays and blocking reads false.
+func TestVulnScanEnvPolicyScanningOffKeepsBlock(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	if code, got := f.put(t, "envadmin", `{"version":0,"enabled":true,"blockEnabled":true}`); code != http.StatusOK || !got.Effective.Blocking {
+		t.Fatalf("setup = %d %+v, want blocking on", code, got)
+	}
+	code, got := f.put(t, "envadmin", `{"version":1,"enabled":false,"blockEnabled":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("scanning off under blocking = %d, want 200", code)
+	}
+	if got.BlockEnabled == nil || !*got.BlockEnabled || !got.Effective.BlockEnabled || got.Effective.Enabled || got.Effective.Blocking {
+		t.Errorf("answer = %+v, want blockEnabled kept on, scanning off and blocking false", got)
+	}
+	// Saving the same unrelated field while scanning stays off does not trip the refusal either.
+	if code, _ := f.put(t, "envadmin", `{"version":2,"enabled":false,"blockEnabled":true,"overrideAllowed":false}`); code != http.StatusOK {
+		t.Errorf("a save that keeps blocking under scanning off = %d, want 200", code)
+	}
+}
+
+func TestVulnScanDefaultsGateFields(t *testing.T) {
+	t.Parallel()
+	v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+	cookie, csrf := v.signIn(t, "admin", false)
+	rec := v.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: cookie})
+	var fresh scanDefaultsResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.BlockEnabled || !fresh.OverrideAllowed {
+		t.Fatalf("fresh defaults = %+v, want blocking off and overrides allowed", fresh)
+	}
+	code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(fresh.Version, map[string]any{"blockEnabled": true, "overrideAllowed": false}))
+	if code != http.StatusOK || !got.BlockEnabled || got.OverrideAllowed || got.Version != fresh.Version+1 {
+		t.Fatalf("put = %d %+v, want both switches saved", code, got)
+	}
+	rows := v.scanAudits(t, "vuln.scan_defaults_changed")
+	if len(rows) != 1 {
+		t.Fatalf("audit rows = %+v, want one", rows)
+	}
+	for k, want := range map[string]string{"block_enabled_from": "false", "block_enabled_to": "true", "override_allowed_from": "true", "override_allowed_to": "false"} {
+		if rows[0].Details[k] != want {
+			t.Errorf("details[%s] = %q, want %q (all: %v)", k, rows[0].Details[k], want, rows[0].Details)
+		}
+	}
+	if len(rows[0].Details) != 4 {
+		t.Errorf("details = %v, want only the two switches", rows[0].Details)
+	}
+	// The same values again change nothing.
+	if code, got := v.putDefaults(t, cookie, csrf, scanDefaultsBody(got.Version, map[string]any{"blockEnabled": true, "overrideAllowed": false})); code != http.StatusOK || got.Version != fresh.Version+1 {
+		t.Errorf("repeat put = %d %+v, want 200 at the same version", code, got)
+	}
+	// A body without them is refused: they are part of this full replace.
+	body := scanDefaultsBody(got.Version, nil)
+	var m map[string]any
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatal(err)
+	}
+	delete(m, "blockEnabled")
+	b, _ := json.Marshal(m)
+	if code, _ := v.putDefaults(t, cookie, csrf, string(b)); code != http.StatusUnprocessableEntity {
+		t.Errorf("a save without blockEnabled = %d, want 422", code)
+	}
+}
+
+func TestVulnScanDefaultsGateFieldsNeedSettingsWrite(t *testing.T) {
+	t.Parallel()
+	v := attachVulnScan(t, newAuthFixture(t, config.Config{}))
+	v.addUser(t, "plain", false)
+	cookie, csrf := v.signIn(t, "plain", false)
+	if code, _ := v.putDefaults(t, cookie, csrf, scanDefaultsBody(1, map[string]any{"blockEnabled": true})); code != http.StatusForbidden {
+		t.Errorf("a caller without settings.write = %d, want 403", code)
+	}
+	adminCookie, _ := v.signIn(t, "admin", false)
+	rec := v.call(t, authReq{method: http.MethodGet, path: "/api/settings/vulns/scan", cookie: adminCookie})
+	var got scanDefaultsResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.BlockEnabled || got.Version != 1 {
+		t.Errorf("defaults = %+v, want the refused save to have stored nothing", got)
+	}
+}
+
+// T-35-24: both switches need vulns.policy, an Env Admin permission. The Operator holds neither it nor vulns.toggle, so
+// the refusal names the field, in the field table's order, and stores nothing.
+func TestVulnScanEnvPolicyGateFieldsNeedPolicyPermission(t *testing.T) {
+	t.Parallel()
+	f := newScanEnvFix(t)
+	detail := f.putForbidden(t, "operator", `{"version":0,"blockEnabled":true}`)
+	if !strings.Contains(detail, "blockEnabled") || strings.Contains(detail, "overrideAllowed") {
+		t.Errorf("detail = %q, want it to name blockEnabled only", detail)
+	}
+	detail = f.putForbidden(t, "operator", `{"version":0,"overrideAllowed":false,"blockEnabled":true,"blockMin":8,"enabled":true}`)
+	if !strings.Contains(detail, "enabled, blockMin, blockEnabled, overrideAllowed") {
+		t.Errorf("detail = %q, want the fields as \"enabled, blockMin, blockEnabled, overrideAllowed\"", detail)
+	}
+	if f.stored(t) != 0 || f.changed != 0 || len(f.scanAudits(t, "vuln.scan_policy_changed")) != 0 {
+		t.Errorf("stored = %d, Changed calls = %d, want nothing stored, told or audited", f.stored(t), f.changed)
+	}
+	if code, _ := f.put(t, "viewer", `{"version":0,"overrideAllowed":false}`); code != http.StatusForbidden {
+		t.Errorf("a viewer changing overrideAllowed = %d, want 403", code)
+	}
+	// Sending a stored value unchanged is not a change.
+	if code, _ := f.put(t, "envadmin", `{"version":0,"blockMin":8,"overrideAllowed":false}`); code != http.StatusOK {
+		t.Fatalf("admin save = %d", code)
+	}
+	if code, _ := f.put(t, "operator", `{"version":1,"blockMin":8,"overrideAllowed":false}`); code != http.StatusOK {
+		t.Errorf("an operator repeating the stored values = %d, want 200", code)
 	}
 }
 
