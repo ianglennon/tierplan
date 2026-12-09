@@ -495,7 +495,10 @@ describe("Empty states", () => {
     const change = vi.fn();
     mount({ group: "image", severity: "high", q: "ssl" }, change);
     expect(await screen.findByText("No vulnerabilities match these filters")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    // The toolbar has a Clear filters too, above the empty state; this one is the empty state's.
+    const buttons = screen.getAllByRole("button", { name: "Clear filters" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1] as HTMLElement);
     expect(change).toHaveBeenCalledWith({
       env: undefined,
       severity: undefined,

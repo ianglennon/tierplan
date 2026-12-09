@@ -135,7 +135,8 @@
         "error": "Couldn't load the findings of this image.",
         "retry": "Retry",
         "empty": "No findings match these filters."
-      }
+      },
+      "searchClear": "Clear search"
     }
   }
 }

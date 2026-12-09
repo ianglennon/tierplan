@@ -292,7 +292,7 @@ describe("the environments", () => {
     readsThreeOfFour();
     mount({ env: "e2,e4" });
     const trigger = await openEnvironments();
-    expect(trigger.textContent).toBe("Staging");
+    await waitFor(() => expect(trigger.textContent).toBe("Staging"));
     expect(screen.getByRole("checkbox", { name: "Staging" }).getAttribute("aria-checked")).toBe(
       "true",
     );
