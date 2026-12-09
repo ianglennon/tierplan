@@ -73,6 +73,16 @@ let rollbackJob: { state: string; items: Item[] };
 // For a roll back to a chosen revision, the revision it restores and the one it was recorded as (0 is none).
 let jobRevision: number;
 let jobRecorded: number;
+// For the scan gate's refusal (35-21): what the person may do beyond their role, extra fields of the job the
+// server answers (request, updateRequest, trigger), the answers to a deploy and an update that carry an
+// override, the bodies they were sent, and the jobs those start (j3 for a deploy, j4 for an update).
+let meExtras: string[];
+let jobExtra: Record<string, unknown>;
+let deployAnswer: { status: number; type?: string };
+let updateAnswer: { status: number; type?: string; stackId?: string };
+let deployBodies: unknown[];
+let updateBodies: unknown[];
+let resentJob: { state: string; items: Item[] };
 
 const item = (over: Item): Record<string, unknown> => ({
   code: "",
@@ -101,6 +111,7 @@ function jobBody(over: Partial<{ state: string; items: Item[]; id: string; mode:
     finishedAt: j.state === "running" ? "" : "2026-10-19T12:00:09Z",
     items: j.items.map(item),
     output,
+    ...(over.id === undefined ? jobExtra : {}),
   };
 }
 
@@ -131,6 +142,13 @@ beforeEach(() => {
   rollbackJob = { state: "running", items: [check, services] };
   jobRevision = 0;
   jobRecorded = 0;
+  meExtras = [];
+  jobExtra = {};
+  deployAnswer = { status: 202 };
+  updateAnswer = { status: 202 };
+  deployBodies = [];
+  updateBodies = [];
+  resentJob = { state: "running", items: [check, lookup, services] };
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   // The job query keeps its own retry rule; a zero delay makes its three tries instant.
@@ -140,7 +158,9 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
-      if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: role } }));
+      if (path === "/api/me") {
+        return Response.json(makeMe({ envs: { [ENV]: role }, extras: { [ENV]: meExtras } }));
+      }
       if (path === "/api/environments") {
         return Response.json({ items: [{ id: ENV, name: "Prod", envType: "swarm" }] });
       }
@@ -176,6 +196,33 @@ beforeEach(() => {
           },
           { status: rollbackAnswer.status },
         );
+      }
+      if (path === `/api/env/${ENV}/stacks/${STACK}/deploys` && req.method === "POST") {
+        deployBodies.push(await req.json());
+        if (deployAnswer.status === 202) return Response.json({ jobId: "j3" }, { status: 202 });
+        return Response.json(
+          { type: deployAnswer.type, title: "x", status: deployAnswer.status, detail: "d" },
+          { status: deployAnswer.status },
+        );
+      }
+      if (path === `/api/env/${ENV}/updates/run` && req.method === "POST") {
+        updateBodies.push(await req.json());
+        if (updateAnswer.status === 202) {
+          return Response.json(
+            { jobId: "j4", ...(updateAnswer.stackId ? { stackId: updateAnswer.stackId } : {}) },
+            { status: 202 },
+          );
+        }
+        return Response.json(
+          { type: updateAnswer.type, title: "x", status: updateAnswer.status, detail: "d" },
+          { status: updateAnswer.status },
+        );
+      }
+      if (
+        path === `/api/env/${ENV}/stacks/${STACK}/deploys/j3` ||
+        path === `/api/env/${ENV}/stacks/${STACK}/deploys/j4`
+      ) {
+        return Response.json(jobBody({ ...resentJob, id: path.endsWith("j3") ? "j3" : "j4" }));
       }
       if (path === `/api/env/${ENV}/stacks/${STACK}/deploys/j2`) {
         return Response.json(jobBody({ ...rollbackJob, id: "j2", mode: "rollback" }));
@@ -2682,5 +2729,149 @@ describe("a restore of the deployed revision", () => {
       mode: "restore",
       revision: 5,
     });
+  });
+});
+
+// The scan gate's refusal in the console (plan 35-21, GATE-02, GATE-03, GATE-04, S3, D-16 b): the refusal Alert
+// in place of the generic failure, and the override that sends the job's own request again.
+describe("a deploy the scan gate refused", () => {
+  const KEY = "sha256:aaa linux/amd64";
+  const scanStep = (over: Partial<Item> = {}): Item => ({
+    id: "scan",
+    label: "Check for vulnerabilities",
+    state: "failed",
+    code: "vuln_blocked",
+    message: "nginx:1.27 has 1 finding at or above 9.0.",
+    result: {
+      outcome: "refused",
+      code: "vuln_blocked",
+      image: "nginx:1.27",
+      keys: JSON.stringify([KEY]),
+      blocking: "true",
+      overrideAllowed: "true",
+      automatic: "false",
+    },
+    ...over,
+  });
+  const blockedRow = (over: Partial<Item> = {}): Item => ({
+    id: "scan:nginx:1.27|linux/amd64",
+    label: "nginx:1.27",
+    state: "done",
+    parent: "scan",
+    kind: "scan",
+    result: {
+      phase: "done",
+      outcome: "blocked",
+      image: "nginx:1.27",
+      platform: "linux/amd64",
+      key: "aaa_linux_amd64",
+      blockCount: "1",
+      threshold: "9.0",
+      source: "new",
+      node: "n1",
+    },
+    ...over,
+  });
+  const notRun = (id: string, label: string): Item => ({
+    id,
+    label,
+    state: "skipped",
+    code: "not_run",
+  });
+  const refusedItems = (step: Partial<Item> = {}, sub: Item[] = [blockedRow()]): Item[] => [
+    check,
+    scanStep(step),
+    ...sub,
+    notRun("services", "Deploy services"),
+  ];
+  const request = { draftVersion: 4, pins: [{ service: "web", image: "nginx:1.27" }] };
+
+  // The console in a router that can follow the resend to its job, as the app's routes do.
+  function mountRouted() {
+    function ConsoleRoute() {
+      const { envId, stackId, jobId } = useParams({ strict: false }) as {
+        envId: string;
+        stackId: string;
+        jobId: string;
+      };
+      return <DeployConsole key={jobId} envId={envId} stackId={stackId} jobId={jobId} />;
+    }
+    const root = createRootRoute();
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({
+          getParentRoute: () => root,
+          path: "/env/$envId/stacks/$stackId/deploys/$jobId",
+          component: ConsoleRoute,
+        }),
+        createRoute({ getParentRoute: () => root, path: "/env/$envId/update-jobs/$jobId" }),
+        createRoute({ getParentRoute: () => root, path: "/env/$envId/stacks/$stackId/editor" }),
+        createRoute({ getParentRoute: () => root, path: "/env/$envId/stacks/$stackId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: [`/env/${ENV}/stacks/${STACK}/deploys/j1`] }),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <RouterProvider router={router} />
+          <Toaster />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    return router;
+  }
+
+  const typeReason = (value: string) =>
+    fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), { target: { value } });
+
+  beforeEach(() => {
+    role = "operator";
+    meExtras = ["vulns.override"];
+    jobExtra = { request };
+    job = { state: "failed", items: refusedItems() };
+  });
+
+  it("shows the refusal in place of the generic failure and keeps the ways on", async () => {
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Deploy blocked by vulnerabilities")).toBeTruthy();
+    expect(within(alert).getByRole("button", { name: "Override and deploy…" })).toBeTruthy();
+    expect(screen.queryByText("Deploy failed")).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to editing" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open stack" })).toBeTruthy();
+    // The way back stays offered after a refusal.
+    expect(screen.getByRole("button", { name: "Roll back to previous version" })).toBeTruthy();
+  });
+
+  it("opens the dialog with every refused key, sends the job's own request with the override, and replaces the console", async () => {
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Deploy with known vulnerabilities?",
+    });
+    expect(within(dialog).getByText("nginx:1.27")).toBeTruthy();
+    typeReason(" accepted until the patch ships ");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(deployBodies).toHaveLength(1));
+    // The server's copy of the request, unchanged, with only the override added.
+    expect(deployBodies[0]).toEqual({
+      ...request,
+      vulnOverride: { reason: "accepted until the patch ships", keys: [KEY] },
+    });
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j3"),
+    );
+    // Replaced, not pushed: Back leaves the console and does not return to the refused one.
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("announces the refusal once, by the image, when the job ends in front of the person", async () => {
+    await mountLive(jobBody({ state: "running", items: [check, lookup, services] }));
+    act(() => source().sendFrame("snapshot", jobBody({ state: "failed", items: refusedItems() })));
+    await screen.findByText("Deploy blocked by vulnerabilities");
+    const spoken = Array.from(document.querySelectorAll('[data-slot="deploy-announcer"] p')).map(
+      (p) => p.textContent,
+    );
+    expect(spoken).toEqual(["nginx:1.27 is blocked by vulnerabilities"]);
   });
 });

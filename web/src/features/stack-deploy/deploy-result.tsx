@@ -312,7 +312,13 @@ interface DeployResultProps {
 // words the first part itself and shows only the second. The images pulled only for the scan are
 // reported in both modes, since the cancel's own words do not cover them (D-18); a removal that
 // failed is reported here and does not change how the outcome reads. Image and node names are text.
-function CleanupReport({ cleanup, stuckOnly = false }: { cleanup: Cleanup; stuckOnly?: boolean }) {
+export function CleanupReport({
+  cleanup,
+  stuckOnly = false,
+}: {
+  cleanup: Cleanup;
+  stuckOnly?: boolean;
+}) {
   const t = useT();
   return (
     <>

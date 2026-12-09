@@ -94,7 +94,9 @@
       "running": "{{service}} is running",
       "failed": "{{service}} failed: {{reason}}",
       "complete": "Deploy complete",
-      "cancelled": "Deploy cancelled"
+      "cancelled": "Deploy cancelled",
+      "vulnBlocked": "{{image}} is blocked by vulnerabilities",
+      "vulnUnverified": "{{image}} couldn't be checked"
     },
     "cancel": {
       "action": "Cancel deploy",
