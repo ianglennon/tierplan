@@ -175,6 +175,8 @@
         "needs_admin": "The stack uses host access that needs Admin.",
         "policy_unavailable": "The host-access policy could not be applied.",
         "image_unresolved": "An image could not be looked up.",
+        "vuln_blocked": "An image has vulnerabilities at or above the blocking threshold, so nothing was changed.",
+        "vuln_unverified": "TierPlan couldn't check an image for vulnerabilities, so nothing was changed.",
         "registry_unreachable": "A registry could not be reached.",
         "pull_denied": "The registry refused the pull.",
         "pull_unauthorized": "The registry asked for a sign-in the pull did not have.",
