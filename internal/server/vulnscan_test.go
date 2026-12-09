@@ -1029,3 +1029,37 @@ func TestVulnScanHolderLeavesAndReturnsRaisesAgain(t *testing.T) {
 		})
 	}
 }
+
+// noNodes is the gate's node reader for a test that only looks at what the wiring builds.
+type noNodes struct{}
+
+func (noNodes) SwarmNodeTargets(context.Context, string) (map[string]envs.NodeRef, error) {
+	return nil, nil
+}
+
+func (noNodes) ManagerNodeID(context.Context, string) (string, error) { return "", nil }
+
+// Phase 35, D-22: the gate wire builds is the one the stack operations and the image updates are given, and the absence
+// of one reaches them as a nil interface, never a typed nil that their nil checks would read as a gate.
+func TestVulnScanGateWired(t *testing.T) {
+	t.Parallel()
+	vs := buildVulnScan(vulnScanInputs{Store: storetest.New(t), Log: slog.New(slog.DiscardHandler)})
+	if got := scanGateOf(vs); got != nil {
+		t.Fatalf("scanGateOf before wire = %#v, want a nil interface", got)
+	}
+	vs.wire(vulnScanWiring{})
+	if got := scanGateOf(vs); got != nil {
+		t.Fatalf("scanGateOf of a wire with no nodes = %#v, want a nil interface", got)
+	}
+	vs.wire(vulnScanWiring{Nodes: noNodes{}})
+	got := scanGateOf(vs)
+	if got == nil {
+		t.Fatal("scanGateOf after wire with nodes = nil, want the gate")
+	}
+	if g, ok := got.(*vulnscan.Gate); !ok || g != vs.gate || g.Service == nil || g.Viewer == nil || g.Store == nil {
+		t.Fatalf("scanGateOf = %#v, want the vulnScan's own gate built from its service, store and viewer", got)
+	}
+	if scanGateOf(nil) != nil {
+		t.Fatal("scanGateOf(nil) is not a nil interface")
+	}
+}

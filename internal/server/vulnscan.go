@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/tunnel"
@@ -96,6 +97,12 @@ type vulnScan struct {
 	holderWatch *vulnscan.HolderWatch
 	sweep       vulnscan.AlertSweepDeps
 
+	// holders and clock are what the gate is built from in wire; gate is the scan-before-switch gate (phase 35), nil until
+	// wire is given the parts it needs.
+	holders vulnscan.HolderLister
+	clock   stackops.Clock
+	gate    *vulnscan.Gate
+
 	hub    *tunnel.Hub
 	jobs   *jobs.Hub
 	policy *vulnscan.PolicyCache
@@ -147,6 +154,7 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 		revoker: &vulnscan.Revoker{Store: st, Service: service, Policy: in.Policy, Audit: sink, Clock: in.Clock, Log: in.Log},
 		gc:      vulnscan.GCDeps{Store: st, Clock: in.Clock, Log: in.Log},
 		hub:     in.Hub, jobs: in.Jobs, policy: in.Policy, log: log,
+		holders: in.Holders, clock: in.Clock,
 		ignores: ignores, alerts: alerts,
 	}
 	// The ledger reconciler's first pass is the scheduler's, so an upgraded install whose holder set is incomplete at
@@ -180,6 +188,15 @@ type vulnScanWiring struct {
 	Janitor *janitor.Runner
 	// Busy says whether a janitor run or an update check of the environment is going on (D-18).
 	Busy func(envID string) bool
+
+	// The scan-before-switch gate's server-side inputs (phase 35). The gate is built only when Nodes is set.
+	// Nodes places and reads the environment's nodes, Clusters reads the swarm for an image that is on no node yet, Kind
+	// answers the kind of an environment, Checker and Audit are used by the blocking plans.
+	Nodes    vulnscan.GateNodes
+	Clusters vulnscan.GateClusters
+	Kind     func(ctx context.Context, envID string) (string, error)
+	Checker  *rbac.Checker
+	Audit    *audit.Writer
 }
 
 // wire sets every hook that joins the scan service to the rest of the server, before any loop starts.
@@ -201,6 +218,23 @@ func (v *vulnScan) wire(w vulnScanWiring) {
 		w.Janitor.Exporting = v.service.InFlight()
 	}
 	v.periodic.Busy = w.Busy
+	if w.Nodes != nil {
+		// A nil *audit.Writer or *rbac.Checker is kept as it is: the gate reads them only when it records or checks.
+		v.gate = &vulnscan.Gate{
+			Service: v.service, Store: v.store, Holders: v.holders, Policies: v.policy, Viewer: v.viewer,
+			Nodes: w.Nodes, Clusters: w.Clusters, Kind: w.Kind, Audit: w.Audit, Checker: w.Checker,
+			Clock: v.clock, Log: v.log,
+		}
+	}
+}
+
+// scanGateOf is the gate as the stack operations and the image updates take it. It answers an interface that is nil, and
+// not one holding a nil *vulnscan.Gate, when there is no gate, so a deploy's nil check sees that there is none.
+func scanGateOf(v *vulnScan) stackops.ScanGate {
+	if v == nil || v.gate == nil {
+		return nil
+	}
+	return v.gate
 }
 
 // chainPromote calls each hook with the schema, in the order given. A nil hook is skipped.

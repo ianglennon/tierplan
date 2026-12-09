@@ -116,6 +116,9 @@ type StacksDeps struct {
 	Checker  *rbac.Checker
 	// Jobs holds the deploys in progress. Nil answers 503 jobs_unavailable.
 	Jobs *jobs.Hub
+	// Scan is the scan-before-switch gate (phase 35) every stack deploy, stack update, git auto-deploy and webhook deploy asks
+	// through ops(). Nil means no gate: the deploy's scan step ends skipped.
+	Scan stackops.ScanGate
 	// Store and Vault hold the stored stacks and seal their secret values.
 	Store *store.Store
 	Vault *vault.Vault
@@ -256,7 +259,7 @@ func (d StacksDeps) ops() stackops.Deps {
 	return stackops.Deps{
 		Aggregator: d.Aggregator, Clusters: d.Clusters, Resolver: d.Resolver, Checker: d.Checker,
 		Clock: d.Clock, ConvergeTimeout: d.ConvergeTimeout, Platforms: d.Platforms, AddressSpaces: d.AddressSpaces, Up: d.Up, StopProject: d.StopProject, StartProject: d.StartProject, DownProject: d.DownProject, Log: d.Log,
-		Ingress: d.ingressOps(),
+		Ingress: d.ingressOps(), Scan: d.Scan,
 	}
 }
 

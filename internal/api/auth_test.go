@@ -172,6 +172,9 @@ type authFixture struct {
 	// updateApplier, when set, changes the applier of image updates the routes are built with (plan 12-15): a test
 	// sets its clock, its convergence timeout or the stacks it reads as managed.
 	updateApplier func(*updates.Applier)
+	// scanGate, when set, is the scan-before-switch gate the stack routes, the deployers and the image update applier are
+	// built with (plan 35-08); nil means no gate.
+	scanGate stackops.ScanGate
 	// snaps, when set with envSvc, is the snapshot cache behind the summary and
 	// list routes (plan 18); agg is the aggregator over it that the routes read
 	// through (plan 02-11).
@@ -646,6 +649,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 				Aggregator: f.agg, Resolver: registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)), Audit: f.aud,
 				ManagedStack: api.NewManagedStackLookup(stackops.Repo{Store: f.st, Vault: f.v}), Failures: failures, Log: log,
 			}
+			applier.Scan = f.scanGate
 			if f.updateApplier != nil {
 				f.updateApplier(applier)
 			}
@@ -698,6 +702,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			f.stackLocks = stackops.NewLocks()
 		}
 		stackDeps.Locks, stackDeps.Envs = f.stackLocks, f.envSvc
+		stackDeps.Scan = f.scanGate
 		if f.stackBeforeLock != nil {
 			stackDeps.Locks = beforeLock{Locks: f.stackLocks, before: f.stackBeforeLock}
 		}
