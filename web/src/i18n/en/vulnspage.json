@@ -94,7 +94,10 @@
         "stack": "Stack {{name}}",
         "service": "Service {{name}}",
         "containerName": "Container {{name}}",
-        "join": " · "
+        "join": " · ",
+        "stackLabel": "Stack",
+        "serviceLabel": "Service",
+        "containerLabel": "Container"
       },
       "notUsed": "Not used by a container",
       "andMore": "and {{n, number}} more",
@@ -114,12 +117,18 @@
         "never": "Never expires",
         "notAffected": "not affected",
         "acceptedRisk": "accepted risk",
-        "mitigated": "mitigated"
+        "mitigated": "mitigated",
+        "earlier": "earlier"
       },
       "lastScan": "Last scan {{when}}",
       "notScannedYet": "Not scanned yet",
       "captionTooltip": "Alerts count only images a container uses. This list shows every scanned image.",
-      "actionsFor": "Actions for {{name}}"
+      "actionsFor": "Actions for {{name}}",
+      "lines": {
+        "error": "Couldn't load the findings of this image.",
+        "retry": "Retry",
+        "empty": "No findings match these filters."
+      }
     }
   }
 }

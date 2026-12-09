@@ -113,7 +113,11 @@ describe("By image list", () => {
 
     const prod = await screen.findByRole("region", { name: "Prod" });
     const staging = screen.getByRole("region", { name: "Staging" });
-    expect(within(prod).getByRole("link", { name: "Prod" }).getAttribute("href")).toBe("/env/e1");
+    expect(
+      within(within(prod).getByRole("heading", { level: 2 }))
+        .getByRole("link", { name: "Prod" })
+        .getAttribute("href"),
+    ).toBe("/env/e1");
     expect(within(prod).getByText(/^Last scan/)).toBeTruthy();
     expect(within(staging).getByText("Not scanned yet")).toBeTruthy();
 

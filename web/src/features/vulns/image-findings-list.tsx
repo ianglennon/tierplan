@@ -5,11 +5,21 @@ import { Link } from "@tanstack/react-router";
 import { ChevronRight, Info } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
-import type { VulnFindings, VulnFindingsGroup, VulnFindingsImage } from "@/api/vuln-findings";
+import {
+  linesOf,
+  useVulnFindingLines,
+  type VulnFindings,
+  type VulnFindingsGroup,
+  type VulnFindingsImage,
+} from "@/api/vuln-findings";
 import { useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { FindingRows } from "@/features/vulns/finding-rows";
 import type { FindingsSearch } from "@/features/vulns/findings-search";
 import { BAND_STYLE, BANDS, type Band, worstBand } from "@/features/vulns/severity";
 import { useT } from "@/i18n/use-t";
@@ -110,15 +120,185 @@ function CountPills({ image }: { image: VulnFindingsImage }) {
   );
 }
 
+// One place the image runs: a swarm service (with its stack), or a standalone container.
+interface Holder {
+  key: string;
+  stack?: string;
+  service?: string;
+  container?: { id: string; name: string };
+}
+
+// holdersOf reads the places the image runs from the row's containers: one for each swarm service and one
+// for each standalone container. A swarm service belongs to the stack whose name starts its own
+// ("web" for "web_app"); with a single stack the others belong to it. The browser only names what the
+// server listed.
+function holdersOf(image: VulnFindingsImage): Holder[] {
+  const stacks = image.stacks ?? [];
+  const stackOf = (service?: string): string | undefined =>
+    (service ? stacks.find((s) => service.startsWith(`${s}_`)) : undefined) ??
+    (stacks.length === 1 ? stacks[0] : undefined);
+  const out: Holder[] = [];
+  const seen = new Set<string>();
+  for (const c of image.containers ?? []) {
+    const key = c.service ? `s|${c.service}` : `c|${c.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(
+      c.service
+        ? { key, stack: stackOf(c.service), service: c.service }
+        : { key, stack: stackOf(), container: { id: c.id, name: c.name } },
+    );
+  }
+  if (out.length === 0) {
+    for (const stack of stacks) out.push({ key: `t|${stack}`, stack });
+  }
+  return out;
+}
+
+const HOLDERS_SHOWN = 3;
+
+// HolderLine is "{{env}} · Stack {{stack}} · Service {{service}}" with each name a link.
+function HolderLine({
+  envId,
+  envName,
+  holder,
+}: {
+  envId: string;
+  envName: string;
+  holder: Holder;
+}) {
+  const t = useT();
+  const join = t("vulns.page.where.join");
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1 break-all">
+      <Link to="/env/$envId" params={{ envId }} className={LINK_CLASS}>
+        {envName}
+      </Link>
+      {holder.stack ? (
+        <span>
+          {join}
+          {t("vulns.page.where.stackLabel")}{" "}
+          <Link
+            to="/env/$envId/stacks/$stackId"
+            params={{ envId, stackId: holder.stack }}
+            className={LINK_CLASS}
+          >
+            {holder.stack}
+          </Link>
+        </span>
+      ) : null}
+      {holder.service ? (
+        <span>
+          {join}
+          {t("vulns.page.where.serviceLabel")}{" "}
+          <Link
+            to="/env/$envId/services/$serviceId"
+            params={{ envId, serviceId: holder.service }}
+            className={LINK_CLASS}
+          >
+            {holder.service}
+          </Link>
+        </span>
+      ) : null}
+      {holder.container ? (
+        <span>
+          {join}
+          {t("vulns.page.where.containerLabel")}{" "}
+          <Link
+            to="/env/$envId/containers/$containerId"
+            params={{ envId, containerId: holder.container.id }}
+            className={`font-mono ${LINK_CLASS}`}
+          >
+            {holder.container.name}
+          </Link>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+// WhereItRuns says where the image runs: the first three places, then "and N more" opening the rest,
+// or that no container uses it. It sits beside the row's button and not inside it, as it holds links.
+function WhereItRuns({ image }: { image: VulnFindingsImage }) {
+  const t = useT();
+  const holders = holdersOf(image);
+  const shown = holders.slice(0, HOLDERS_SHOWN);
+  const more = holders.slice(HOLDERS_SHOWN);
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 pe-3 ps-9 pb-2 text-xs text-muted-foreground">
+      {holders.length === 0 ? (
+        <span>{t("vulns.page.notUsed")}</span>
+      ) : (
+        shown.map((holder, index) => (
+          <span key={holder.key}>
+            {index > 0 ? ", " : null}
+            <HolderLine envId={image.envId} envName={image.envName} holder={holder} />
+          </span>
+        ))
+      )}
+      {more.length > 0 ? (
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="link" size="sm" className="h-auto p-0 text-xs max-md:min-h-11">
+              {t("vulns.page.andMore", { n: more.length })}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="flex w-80 flex-col gap-2 text-xs">
+            {more.map((holder) => (
+              <HolderLine
+                key={holder.key}
+                envId={image.envId}
+                envName={image.envName}
+                holder={holder}
+              />
+            ))}
+          </PopoverContent>
+        </Popover>
+      ) : null}
+    </div>
+  );
+}
+
+// ImageLines loads the finding lines of one open row, with the page's filters, and draws them.
+function ImageLines({ image, search }: { image: VulnFindingsImage; search: FindingsSearch }) {
+  const t = useT();
+  const query = useVulnFindingLines(image.envId, image.key, search, true);
+  if (query.isPending) {
+    return (
+      <div aria-busy="true" className="flex flex-col gap-2 p-3">
+        {[0, 1, 2].map((n) => (
+          <Skeleton key={n} className="h-8 w-full" />
+        ))}
+      </div>
+    );
+  }
+  if (query.isError) {
+    return (
+      <div role="alert" className="flex flex-wrap items-center gap-3 p-3 text-sm">
+        <span>{t("vulns.page.lines.error")}</span>
+        <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+          {t("vulns.page.lines.retry")}
+        </Button>
+      </div>
+    );
+  }
+  const lines = linesOf(query.data, image.envId, image.key);
+  if (lines.length === 0) {
+    return <p className="p-3 text-sm text-muted-foreground">{t("vulns.page.lines.empty")}</p>;
+  }
+  return <FindingRows lines={lines} />;
+}
+
 interface ImageRowProps {
   image: VulnFindingsImage;
+  search: FindingsSearch;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 // ImageRow is one image: a button that opens its findings, with the name, the worst score and the
 // counts. The name truncates, with the whole of it in a tooltip.
-function ImageRow({ image, open, onOpenChange }: ImageRowProps) {
+function ImageRow({ image, search, open, onOpenChange }: ImageRowProps) {
   const name = (image.names ?? [])[0] ?? image.key;
   const all = (image.names ?? []).join(", ") || image.key;
   const worst = worstBand(image.counts);
@@ -154,7 +334,10 @@ function ImageRow({ image, open, onOpenChange }: ImageRowProps) {
           <CountPills image={image} />
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent />
+      <WhereItRuns image={image} />
+      <CollapsibleContent className="border-t">
+        <ImageLines image={image} search={search} />
+      </CollapsibleContent>
     </Collapsible>
   );
 }
@@ -194,6 +377,7 @@ export function ImageFindingsList({ answer, search }: ImageFindingsListProps) {
               <ImageRow
                 key={key}
                 image={image}
+                search={search}
                 open={open.has(key)}
                 onOpenChange={(next) =>
                   setOpen((prev) => {
