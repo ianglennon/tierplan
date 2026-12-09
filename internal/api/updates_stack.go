@@ -81,7 +81,7 @@ func runStackUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, env *
 	case err != nil:
 		return UpdateRunBody{}, stackLookupProblem(d.Stacks, env.ID, err)
 	}
-	out, err := updateStackImages(ctx, d.Stacks, d.Applier, p, env, st, run.Services, in.Body.Expect, run.Force, run.VulnOverride, p.AuditActor(), "", in.UserAgent)
+	out, err := updateStackImages(ctx, d.Stacks, d.Applier, p, env, st, run.Services, in.Body.Expect, run.Force, run.VulnOverride, updateEcho(in.Body), p.AuditActor(), "", in.UserAgent)
 	if err != nil {
 		return UpdateRunBody{}, plainProblem(err)
 	}
@@ -116,7 +116,8 @@ func managedStackByName(ctx context.Context, repo stackops.Repo, envID, name str
 }
 
 // updateStackImages updates services of a stack TierPlan manages to the digests the registry has now, as a revision of the
-// stack. override is the person's reasoned override of the vulnerability gate, nil for none; a bulk update has none. services limits it to those services (by the name the stack's pins use); none means every service with an update
+// stack. override is the person's reasoned override of the vulnerability gate, nil for none; a bulk update has none. echo is the
+// JSON of the person's request without the override, which the stack's job answers as updateRequest. services limits it to those services (by the name the stack's pins use); none means every service with an update
 // available, leaving out the skipped and ignored ones. expect is what the confirm showed, refused with 409 update_moved when
 // the registry says otherwise. force is a person's choice to try again a version of the one service named in services that failed
 // before; it means nothing for any other request. The digests deployed are the ones the server read, never one from the request.
@@ -125,12 +126,12 @@ func managedStackByName(ctx context.Context, repo stackops.Repo, envID, name str
 // newest good one (Repo.NewUpdateRevision, so it reads as an update and never as a roll back), and the deploy is the stack's own
 // job through launchStackDeploy, in the stack's console. The images are the revision's own, but for the chosen services, whose
 // pins carry the new digest and which the deploy checks like a reviewed deploy does (ReviewedPins).
-func updateStackImages(ctx context.Context, d StacksDeps, ap *updates.Applier, p *rbac.Principal, env *httpx.Env, st stackops.Stack, services []string, expect map[string]string, force bool, override *stackops.GateOverride, actor audit.Actor, bulk, userAgent string) (*StackDeployOutput, error) {
+func updateStackImages(ctx context.Context, d StacksDeps, ap *updates.Applier, p *rbac.Principal, env *httpx.Env, st stackops.Stack, services []string, expect map[string]string, force bool, override *stackops.GateOverride, echo string, actor audit.Actor, bulk, userAgent string) (*StackDeployOutput, error) {
 	su, err := judgeStackUpdate(ctx, d, ap, p, env, st, services, expect, force, false)
 	if err != nil {
 		return nil, err
 	}
-	su.override = override
+	su.override, su.echo = override, echo
 	release, held, taken := d.Locks.TryAcquire(env.ID, stackops.Holder{
 		StackID: st.ID, StackName: st.Name, Kind: deployModeUpdate, By: p.Name, Started: time.Now().UTC(),
 	})
@@ -208,6 +209,9 @@ type stackUpdate struct {
 	// override is the person's reasoned override of the vulnerability gate (D-14), nil for none and always nil in a bulk update (D-24). It
 	// is put on the deploy's input and never on the automatic rollback's.
 	override *stackops.GateOverride
+	// echo is the JSON of the person's update request, without the override, kept on the stack's job as metaUpdateRequest; empty for a
+	// bulk update.
+	echo string
 	// ingress is the policy the update was judged with (nil when the revision names no ingress label), which the standalone job's own check applies again.
 	ingress *stacks.IngressPolicy
 }
@@ -370,7 +374,7 @@ func (su *stackUpdate) revise(ctx context.Context, actor audit.Actor, bulk, user
 	extra := deployOpts{}.auditExtras(p)
 	l := launch{
 		p: p, env: env, st: st, rev: rev, mode: deployModeUpdate, kind: stackops.DeployKindDeploy, userAgent: userAgent,
-		rendering: rendering,
+		rendering: rendering, updateRequest: su.echo,
 	}
 	// The stack's own record of the end of a deploy runs first, so the revision's outcome is stored; then the run, the audit
 	// rows and the draft. All of it is before the lock is freed and the job reads as finished.

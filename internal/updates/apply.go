@@ -44,6 +44,9 @@ const (
 	MetaFrom     = "fromDigest"
 	MetaTo       = "toDigest"
 	MetaBulk     = "bulk"
+	// MetaRequest is the JSON of the request a person started the update with, without any override, so the console can send it
+	// again (D-16 b). Only a person's single update has it, never a bulk one.
+	MetaRequest = "request"
 	// MetaEnvName is the environment's name when the update started, for the header's list of jobs.
 	MetaEnvName = "envName"
 )
@@ -214,6 +217,9 @@ type Request struct {
 	// or the memory of a failed version.
 	VulnOverride *stackops.GateOverride
 	Principal    *rbac.Principal
+	// Echo is the JSON of the person's request as the update route received it, with no override in it; Start keeps it in the
+	// job's meta as MetaRequest. Only the update route sets it.
+	Echo string
 }
 
 // Applier updates workloads to the newer image their check found.
@@ -328,6 +334,9 @@ func (a *Applier) Start(ctx context.Context, req Request) (string, error) {
 	}
 	if req.BulkID != "" {
 		meta[MetaBulk] = req.BulkID
+	}
+	if req.Echo != "" {
+		meta[MetaRequest] = req.Echo
 	}
 
 	// The job needs the run to be on record first, and the run records the job: the job waits on ready until the row is

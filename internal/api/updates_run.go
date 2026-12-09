@@ -6,7 +6,9 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -77,6 +79,7 @@ type UpdateJobPathInput struct {
 type UpdateJobBody struct {
 	ID         string               `json:"id" doc:"The job ID"`
 	RunID      string               `json:"runId" doc:"The update's run, kept after the job leaves the server's history"`
+	Request    *UpdateRunRequest    `json:"request,omitempty" doc:"Left out unless set: the request a person started this update with, without any override. Send it again with vulnOverride to override a vulnerability refusal. A bulk update, and a service or stack the update deployed as a revision of its stack (see updateRequest on that stack's deploy job), have none"`
 	Kind       string               `json:"kind" enum:"service,container,stack,bulk" doc:"What is updated; bulk for the job of a bulk update of several workloads of the environment, whose items are those workloads in order and a summary (see POST /api/fleet/updates/run)"`
 	Workload   string               `json:"workload" doc:"The service's, container's or stack's name"`
 	FromDigest string               `json:"fromDigest" doc:"The digest it ran"`
@@ -218,7 +221,7 @@ func runImageUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, env *
 	jobID, err := d.Applier.Start(ctx, updates.Request{
 		EnvID: env.ID, EnvName: env.Name, Kind: in.Body.Kind, Name: in.Body.Name, Expect: in.Body.Expect, Force: in.Body.Force,
 		Actor: p.AuditActor(), IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Owner: stackJobOwner(p),
-		VulnOverride: in.Body.VulnOverride.gate(), Principal: p,
+		VulnOverride: in.Body.VulnOverride.gate(), Principal: p, Echo: updateEcho(in.Body),
 	})
 	if err != nil {
 		return UpdateRunBody{}, updateRunProblem(d, env, err)
@@ -267,7 +270,7 @@ func runContainerUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, e
 	jobID, err := d.Applier.Start(ctx, updates.Request{
 		EnvID: env.ID, EnvName: env.Name, Kind: "container", Name: in.Body.Name, Expect: in.Body.Expect, Force: in.Body.Force,
 		Actor: p.AuditActor(), IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Owner: stackJobOwner(p),
-		VulnOverride: in.Body.VulnOverride.gate(), Principal: p,
+		VulnOverride: in.Body.VulnOverride.gate(), Principal: p, Echo: updateEcho(in.Body),
 	})
 	if errors.Is(err, updates.ErrWorkloadGone) {
 		return UpdateRunBody{}, workloadGone("container")
@@ -377,6 +380,7 @@ func updateJobBody(j jobs.Job, output []jobs.Output) UpdateJobBody {
 		Bulk: j.Meta[updates.MetaBulk], State: j.State, CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt),
 		Items: make([]StackJobItemBody, 0, len(j.Items)), Output: make([]StackJobOutputLine, 0, len(output)),
 	}
+	b.Request = decodeUpdateRequest(j.ID, j.Meta[updates.MetaRequest])
 	for _, it := range j.Items {
 		b.Items = append(b.Items, stackJobItemBody(it))
 	}
@@ -384,6 +388,33 @@ func updateJobBody(j jobs.Job, output []jobs.Output) UpdateJobBody {
 		b.Output = append(b.Output, stackJobOutputLine(o))
 	}
 	return b
+}
+
+// updateEcho is the request a job keeps so that a person can send it again: the body as it was sent, without the override
+// (an override is request scoped and is stored with no job, run or memory of a failed version). A request that does not encode is
+// left out.
+func updateEcho(body UpdateRunRequest) string {
+	body.VulnOverride = nil
+	b, err := json.Marshal(body)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// decodeUpdateRequest reads a job's kept request back. An empty value, and one that does not decode, answer nil (the latter is
+// logged at debug); an override that somehow is there is not answered either.
+func decodeUpdateRequest(jobID, raw string) *UpdateRunRequest {
+	if raw == "" {
+		return nil
+	}
+	var req UpdateRunRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		slog.Debug("an update job's request does not decode and is left out", "job", jobID, "error", err)
+		return nil
+	}
+	req.VulnOverride = nil
+	return &req
 }
 
 // serveUpdateJobStream follows one update through the shared job stream: the job as it stands, a frame for each change and a

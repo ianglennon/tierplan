@@ -51,6 +51,9 @@ const (
 	// metaRequest is the JSON of the request a person started a deploy with, without its override, so the console can send
 	// it again with one (D-16 b). An automatic deploy and every operation but a deploy through the route have none.
 	metaRequest = "request"
+	// metaUpdateRequest is the same for an update the image update route started: the JSON of the person's UpdateRunRequest, without
+	// its override (D-16 b).
+	metaUpdateRequest = "updateRequest"
 
 	deployModeDeploy   = "deploy"
 	deployModeUpdate   = "update"
@@ -149,21 +152,22 @@ type StackJobOutputLine struct {
 
 // StackJobBody is a deploy job.
 type StackJobBody struct {
-	ID         string               `json:"id" doc:"The job ID"`
-	StackID    string               `json:"stackId" doc:"The stack being deployed"`
-	Mode       string               `json:"mode" enum:"deploy,update,rollback,restore,stop,start,remove" doc:"What the operation is: a deploy of the draft, an update of images, a roll back to a revision that ran well, a restore of the deployed revision, a stop or a start of the stack, or its removal"`
-	Revision   int64                `json:"revision,omitempty" doc:"Left out unless set: for a roll back or a restore, the number of the revision it restores"`
-	Recorded   int64                `json:"recordedRevision,omitempty" doc:"Left out unless set: the number of the revision the operation was recorded as, the one a deploy took from the draft or a roll back's copy of the revision it restores. A stop, a start and a removal take none"`
-	StartedBy  string               `json:"startedBy" doc:"Who started the deploy, as a name"`
-	Trigger    string               `json:"trigger,omitempty" enum:"poll,webhook" doc:"Left out unless set: what started an automatic deploy of a git stack, a poll check or a webhook. A deploy a person started has none"`
-	OnBehalfOf string               `json:"onBehalfOf,omitempty" doc:"Left out unless set: for an automatic deploy, the name of the user it ran for (the one who turned auto-deploy on), at most 64 characters"`
-	Commit     string               `json:"commit,omitempty" doc:"Left out unless set: for a deploy of a git stack, the first 7 characters of the commit it deploys"`
-	Request    *StackDeployRequest  `json:"request,omitempty" doc:"Left out unless set: the request a person started this deploy with, without any override. Send it again with vulnOverride to override a vulnerability refusal. An automatic deploy and any operation other than a deploy or an update through the deploy route have none"`
-	State      string               `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
-	CreatedAt  string               `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
-	FinishedAt string               `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
-	Items      []StackJobItemBody   `json:"items" doc:"The steps and services, in the order they were added. Read the steps in run order by following parent: a top-level step, then its children"`
-	Output     []StackJobOutputLine `json:"output" doc:"The output log, oldest first: the newest 2,000 lines"`
+	ID            string               `json:"id" doc:"The job ID"`
+	StackID       string               `json:"stackId" doc:"The stack being deployed"`
+	Mode          string               `json:"mode" enum:"deploy,update,rollback,restore,stop,start,remove" doc:"What the operation is: a deploy of the draft, an update of images, a roll back to a revision that ran well, a restore of the deployed revision, a stop or a start of the stack, or its removal"`
+	Revision      int64                `json:"revision,omitempty" doc:"Left out unless set: for a roll back or a restore, the number of the revision it restores"`
+	Recorded      int64                `json:"recordedRevision,omitempty" doc:"Left out unless set: the number of the revision the operation was recorded as, the one a deploy took from the draft or a roll back's copy of the revision it restores. A stop, a start and a removal take none"`
+	StartedBy     string               `json:"startedBy" doc:"Who started the deploy, as a name"`
+	Trigger       string               `json:"trigger,omitempty" enum:"poll,webhook" doc:"Left out unless set: what started an automatic deploy of a git stack, a poll check or a webhook. A deploy a person started has none"`
+	OnBehalfOf    string               `json:"onBehalfOf,omitempty" doc:"Left out unless set: for an automatic deploy, the name of the user it ran for (the one who turned auto-deploy on), at most 64 characters"`
+	Commit        string               `json:"commit,omitempty" doc:"Left out unless set: for a deploy of a git stack, the first 7 characters of the commit it deploys"`
+	UpdateRequest *UpdateRunRequest    `json:"updateRequest,omitempty" doc:"Left out unless set: the request a person started this update with through POST /api/env/{envId}/updates/run, without any override. Send it again there with vulnOverride to override a vulnerability refusal. Any other job, and a bulk update's, has none"`
+	Request       *StackDeployRequest  `json:"request,omitempty" doc:"Left out unless set: the request a person started this deploy with, without any override. Send it again with vulnOverride to override a vulnerability refusal. An automatic deploy and any operation other than a deploy or an update through the deploy route have none"`
+	State         string               `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
+	CreatedAt     string               `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
+	FinishedAt    string               `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
+	Items         []StackJobItemBody   `json:"items" doc:"The steps and services, in the order they were added. Read the steps in run order by following parent: a top-level step, then its children"`
+	Output        []StackJobOutputLine `json:"output" doc:"The output log, oldest first: the newest 2,000 lines"`
 }
 
 // StackJobOutput wraps StackJobBody for huma.
@@ -1105,6 +1109,8 @@ type launch struct {
 	// request is the JSON of the request a person started the deploy with, with no override; it is stored in the job's meta
 	// (metaRequest). Empty for an automatic deploy and for an operation that is not the deploy route's.
 	request string
+	// updateRequest is the same for an update the image update route started (metaUpdateRequest); empty for any other operation.
+	updateRequest string
 	// jobKind is the Kind of the job in the hub; empty is a deploy's.
 	jobKind string
 	// restores is the revision a roll back restores, 0 for any other operation.
@@ -1213,6 +1219,9 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 	}
 	if l.request != "" {
 		meta[metaRequest] = l.request
+	}
+	if l.updateRequest != "" {
+		meta[metaUpdateRequest] = l.updateRequest
 	}
 	if l.p.OnBehalfOf != "" {
 		meta[metaOnBehalfOf] = clipName(ownerName(ctx, &repo, l.p.OnBehalfOf))
@@ -1683,6 +1692,7 @@ func stackJobBody(j jobs.Job, output []jobs.Output) StackJobBody {
 			b.Request = &req
 		}
 	}
+	b.UpdateRequest = decodeUpdateRequest(j.ID, j.Meta[metaUpdateRequest])
 	for _, it := range j.Items {
 		b.Items = append(b.Items, stackJobItemBody(it))
 	}

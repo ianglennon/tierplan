@@ -16670,6 +16670,8 @@ export interface components {
              * @enum {string}
              */
             trigger?: "poll" | "webhook";
+            /** @description Left out unless set: the request a person started this update with through POST /api/env/{envId}/updates/run, without any override. Send it again there with vulnOverride to override a vulnerability refusal. Any other job, and a bulk update's, has none */
+            updateRequest?: components["schemas"]["UpdateRunRequest"];
         };
         StackJobItemBody: {
             /** @description A stable word for how an item failed or was not run, empty otherwise */
@@ -18548,6 +18550,8 @@ export interface components {
             kind: "service" | "container" | "stack" | "bulk";
             /** @description The output log, oldest first */
             output: components["schemas"]["StackJobOutputLine"][] | null;
+            /** @description Left out unless set: the request a person started this update with, without any override. Send it again with vulnOverride to override a vulnerability refusal. A bulk update, and a service or stack the update deployed as a revision of its stack (see updateRequest on that stack's deploy job), have none */
+            request?: components["schemas"]["UpdateRunRequest"];
             /** @description The update's run, kept after the job leaves the server's history */
             runId: string;
             /** @description Left out unless set: why the run ended as it did, in TierPlan's codes (for example server_restarted) */

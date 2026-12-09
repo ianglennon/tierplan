@@ -23924,6 +23924,10 @@
               "webhook"
             ],
             "type": "string"
+          },
+          "updateRequest": {
+            "$ref": "#/components/schemas/UpdateRunRequest",
+            "description": "Left out unless set: the request a person started this update with through POST /api/env/{envId}/updates/run, without any override. Send it again there with vulnOverride to override a vulnerability refusal. Any other job, and a bulk update's, has none"
           }
         },
         "required": [
@@ -28419,6 +28423,10 @@
               "array",
               "null"
             ]
+          },
+          "request": {
+            "$ref": "#/components/schemas/UpdateRunRequest",
+            "description": "Left out unless set: the request a person started this update with, without any override. Send it again with vulnOverride to override a vulnerability refusal. A bulk update, and a service or stack the update deployed as a revision of its stack (see updateRequest on that stack's deploy job), have none"
           },
           "runId": {
             "description": "The update's run, kept after the job leaves the server's history",
