@@ -288,3 +288,10 @@ export function reviewVuln(
     ...over,
   };
 }
+
+// One image a switch was refused for, as ScanRefusalAlert is given it: a blocked nginx by default.
+export function refusedImage(
+  over: Partial<{ image: string; platform: string; reasonCode: string }> = {},
+): { image: string; platform?: string; reasonCode?: string } {
+  return { image: "docker.io/library/nginx:1.27", ...over };
+}

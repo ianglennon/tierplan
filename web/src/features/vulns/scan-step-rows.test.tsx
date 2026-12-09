@@ -383,3 +383,39 @@ describe("a finished scan sub-row", () => {
     expect(stale.closest("p")?.className ?? "").toContain("text-status-offline-text");
   });
 });
+
+describe("a blocked scan sub-row", () => {
+  it("draws the refused mark, the blocked words and the findings, with the rest linked", () => {
+    drawRows(
+      [
+        row(
+          {
+            phase: "done",
+            source: "new",
+            badge: "vulnerable",
+            outcome: "blocked",
+            blockCount: "7",
+            threshold: "9.0",
+            verdict: verdictJson({ block: 7 }),
+            findings: JSON.stringify([1, 2, 3, 4, 5].map(finding)),
+            findingsTotal: "7",
+            repository: "nginx",
+          },
+          { state: "failed" },
+        ),
+      ],
+      { state: "failed" },
+    );
+    const sub = screen.getByText("nginx@sha256:aaa").closest("li") as HTMLElement;
+    expect(
+      within(sub).getByText("7 at or above Critical (9.0). This image is blocked."),
+    ).toBeTruthy();
+    const mark = sub.querySelector("span svg");
+    expect(mark?.getAttribute("class")).toContain("lucide-circle-x");
+    expect(mark?.getAttribute("class")).toContain("text-destructive");
+    expect(
+      within(within(sub).getByRole("list", { name: "Findings" })).getAllByRole("listitem"),
+    ).toHaveLength(5);
+    expect(within(sub).getByRole("link", { name: "and 2 more" })).toBeTruthy();
+  });
+});

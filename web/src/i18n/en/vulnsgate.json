@@ -17,6 +17,7 @@
       "warnFindings_other": "{{count}} findings at or above {{threshold}}. Blocking is off, so the deploy goes on.",
       "warnReason": "Couldn't check this image: {{reason}}. Blocking is off, so the deploy goes on.",
       "warnSentence": "{{reason}} Blocking is off, so the deploy goes on.",
+      "blocked": "{{n}} at or above {{threshold}}. This image is blocked.",
       "platformFallback": "this platform",
       "findingsLabel": "Findings",
       "more": "and {{n}} more"
@@ -27,6 +28,24 @@
       "system": "TierPlan's own services are not scanned.",
       "scanning_off": "Scanning is off in {{environment}}, so images are not checked before the switch.",
       "agent_needed": "Scanning needs an agent on this host, so images here are not checked before the switch."
+    },
+    "refusal": {
+      "deploy": {
+        "blocked": {
+          "title": "Deploy blocked by vulnerabilities",
+          "body_one": "TierPlan stopped before changing anything. {{image}} has findings at or above {{threshold}}.",
+          "body_other": "TierPlan stopped before changing anything. {{count}} images have findings at or above {{threshold}}, starting with {{image}}."
+        }
+      },
+      "update": {
+        "blocked": {
+          "title": "Update blocked by vulnerabilities",
+          "body": "TierPlan stopped before changing {{name}}. It is still running the version it had."
+        }
+      },
+      "overrideDeploy": "Override and deploy…",
+      "overrideUpdate": "Override and update…",
+      "automatic": "This ran on its own, so it can't be overridden. Open the stack to deploy it by hand."
     },
     "review": {
       "unchanged": "No change",

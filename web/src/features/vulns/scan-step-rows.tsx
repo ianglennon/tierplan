@@ -165,7 +165,7 @@ function ScanClock({ node, startedAt }: { node: string; startedAt: string | unde
 
 // reasonText maps the server's failure code to TierPlan's own words. The scanner's text is never drawn:
 // a code this build has no words for reads as "the scanner gave no reason".
-function reasonText(t: Translate, code: string | undefined, platform: string): string {
+export function reasonText(t: Translate, code: string | undefined, platform: string): string {
   const known =
     code !== undefined && /^[a-z_]+$/.test(code) && keyExists(`vulns.failReason.${code}`);
   return t(`vulns.failReason.${known ? code : "unknown"}`, {
@@ -188,7 +188,12 @@ function Mark({ phase, state, outcome }: { phase: string; state: string; outcome
     case "scanning":
       return <Spinner aria-hidden="true" />;
     case "done":
-      return outcome === "warned" || outcome === "unverified" ? (
+      // A refused image is the red mark, a switch the gate let through with findings or a failed check the
+      // amber one (UI-SPEC "Scan step marks and tones").
+      if (outcome === "blocked") {
+        return <CircleX aria-hidden="true" className="size-4 text-destructive" />;
+      }
+      return outcome === "warned" ? (
         <TriangleAlert aria-hidden="true" className="size-4 text-status-warning-text" />
       ) : (
         <Check aria-hidden="true" className="size-4 text-status-online-text" />
@@ -252,8 +257,7 @@ function PhaseSentence({ row, phase }: { row: StackJobItem; phase: string }) {
 }
 
 // VerdictSentence is the sentence after the badge of a finished sub-row: nothing at or above the
-// threshold, the findings the deploy went on past, or the reason a check could not be made. Only the
-// advisory words are here; the refused and overridden words come with blocking.
+// threshold, the findings the deploy went on past, the reason a check could not be made, or the refusal.
 function VerdictSentence({ row }: { row: StackJobItem }) {
   const t = useT();
   const result = row.result ?? {};
@@ -277,6 +281,9 @@ function VerdictSentence({ row }: { row: StackJobItem }) {
         {t("vulnsGate.step.warnFindings", { count: blockCount, threshold: thresholdWords })}
       </span>
     );
+  }
+  if (outcome === "blocked" && blockCount !== undefined && thresholdWords) {
+    return <span>{t("vulnsGate.step.blocked", { n: blockCount, threshold: thresholdWords })}</span>;
   }
   if (outcome === "passed" && (blockCount ?? 0) === 0 && thresholdWords) {
     return <span>{t("vulnsGate.step.clean", { threshold: thresholdWords })}</span>;
@@ -368,7 +375,9 @@ function SubRow({
   const now = useNow();
   const result = row.result ?? {};
   const phase = phaseOf(row);
-  const done = phase === "done" && row.state !== "failed";
+  // A refused image keeps its words even when the failed job has marked its item failed.
+  const refused = result.outcome === "blocked" || result.outcome === "unverified";
+  const done = phase === "done" && (row.state !== "failed" || refused);
   const node = result.node || t("vulnsGate.step.nodeFallback");
   const verdict = verdictOf(result.verdict);
   const findings = done ? findingsOf(result.findings) : [];
