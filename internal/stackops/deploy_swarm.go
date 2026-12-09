@@ -109,6 +109,8 @@ var codeMessages = map[string]string{
 	CodeNoFreeSubnet:        "A network of the stack can't get a small subnet: no block of the size chosen for this environment is free. Free up space, or choose a smaller size in this environment's settings.",
 	CodePinsInvalid:         "The images in the request don't match what the deploy would use. Review the stack again.",
 	CodeIngressRefused:      "A hostname this stack asks for is taken or not allowed. Nothing was changed.",
+	CodeVulnBlocked:         "An image has vulnerabilities at or above the blocking threshold, so nothing was changed.",
+	CodeVulnUnverified:      "TierPlan couldn't check an image for vulnerabilities, so nothing was changed.",
 }
 
 // CodeMessage is the sentence for a deploy code, empty for a code it does not know. A pull failure code
@@ -535,12 +537,17 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 	}
 	r.Finish(ItemLookup, jobs.ItemDone, "", "", map[string]string{"images": strconv.Itoa(len(pinned.Pins))})
 
-	// 2b. Scan: ask the vulnerability gate about the images whose digest changes, before anything is written. It never
-	// refuses yet (D-26); a cancel at the gate takes the ordinary cancel path.
+	// 2b. Scan: ask the vulnerability gate about the images whose digest changes, before anything is written. A refusal
+	// ends the deploy here through the ordinary failure path, so no network, secret, config or service is written (D-17);
+	// a cancel at the gate takes the ordinary cancel path.
 	var scanCancelled bool
-	gatePulled, scanCancelled = d.swarmScanStep(ctx, in, r, pinned, planned, byName)
+	var scanRefused *GateVerdict
+	gatePulled, scanRefused, scanCancelled = d.swarmScanStep(ctx, in, r, pinned, planned, byName)
 	if scanCancelled {
 		return fail(ItemScan, CodeCancelled, "")
+	}
+	if scanRefused != nil {
+		return failWith(ItemScan, scanRefused.Code, scanRefused.Image, scanRefused.Message)
 	}
 
 	// 3. Networks: create each one the stack uses that does not exist yet, and check that the
@@ -750,17 +757,18 @@ func swarmGateImages(pins map[string]Pin, planned convert.Plan, running map[stri
 // rollback is exempt because the server sets SwarmDeployInput.Rollback, and nothing a client sends reaches it. Every step that
 // does no work ends done with the reason as its result, never skipped, because a job settles as done only when every item is.
 //
-// It returns what the gate pulled, for the cleanup when the deploy then does not switch, and whether the deploy was cancelled
-// at the gate. The gate never refuses yet (D-26): whatever its verdict, the deploy goes on.
-func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Reporter, pinned PinOutcome, planned convert.Plan, running map[string]dockerx.ServiceDetail) (pulled []PulledImage, cancelled bool) {
+// It returns what the gate pulled, for the cleanup when the deploy then does not switch, the verdict when the gate refused (the
+// scan item then holds the refusal's result and the caller ends the deploy through its failure path, D-17), and whether the
+// deploy was cancelled at the gate. With blocking off the gate never refuses (D-26).
+func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Reporter, pinned PinOutcome, planned convert.Plan, running map[string]dockerx.ServiceDetail) (pulled []PulledImage, refused *GateVerdict, cancelled bool) {
 	r.Update(ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
 	if in.Rollback {
 		FinishScanSkip(r, SkipRollback)
-		return nil, false
+		return nil, nil, false
 	}
 	if d.Scan == nil {
 		FinishScanSkip(r, SkipGateOff)
-		return nil, false
+		return nil, nil, false
 	}
 	if pol := d.Scan.Policy(ctx, in.EnvID); !pol.Gated {
 		skip := pol.Skip
@@ -768,22 +776,34 @@ func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Re
 			skip = SkipScanningOff
 		}
 		FinishScanSkip(r, skip)
-		return nil, false
+		return nil, nil, false
 	}
 	images := swarmGateImages(pinned.Pins, planned, running)
 	if len(images) == 0 {
 		FinishScanSkip(r, SkipNoImageChanges)
-		return nil, false
+		return nil, nil, false
 	}
 	v := d.Scan.Judge(ctx, GateRequest{
 		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: images,
 		Pull: d.gatePull(in.EnvID), Caller: in.Caller,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
-		return v.Pulled, true
+		return v.Pulled, nil, true
+	}
+	if v.Outcome == GateRefused {
+		holdRefusal(r, v)
+		return v.Pulled, &v, false
 	}
 	FinishScanOutcome(r, v)
-	return v.Pulled, false
+	return v.Pulled, nil, false
+}
+
+// holdRefusal puts a refused verdict's result on the scan item, which the caller then ends failed through its own failure
+// path: the refused keys, blocking, overrideAllowed and automatic are there for the console to offer the override (D-16).
+// Finish with no result keeps it.
+func holdRefusal(r *jobs.Reporter, v GateVerdict) {
+	res := ScanVerdictResult(v)
+	r.Update(ItemScan, func(it *jobs.Item) { it.Result = res })
 }
 
 // policyWords says what the policy refused, for the check step that failed: each setting and where it
