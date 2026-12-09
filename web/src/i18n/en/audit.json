@@ -455,7 +455,9 @@
         "ignore_removed": "Vulnerability ignore removed",
         "ignore_expired": "Vulnerability ignore expired",
         "alerts_muted": "Vulnerability alerts muted",
-        "alerts_unmuted": "Vulnerability alerts unmuted"
+        "alerts_unmuted": "Vulnerability alerts unmuted",
+        "override_used": "Vulnerability block overridden",
+        "block_recorded": "Deploy or update blocked by vulnerabilities"
       }
     },
     "coalesced": {

@@ -811,7 +811,7 @@ func TestEveryPhase33ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) 
 		"vuln.ignore_expired":     audit.ActionVulnIgnoreExpired,
 		"vuln.alerts_muted":       audit.ActionVulnAlertsMuted,
 		"vuln.alerts_unmuted":     audit.ActionVulnAlertsUnmuted,
-		// Reserved for Phase 35 (D-21): defined, never written in Phase 33.
+		// Written by the scan gate (Phase 35, D-21).
 		"vuln.override_used":  audit.ActionVulnOverrideUsed,
 		"vuln.block_recorded": audit.ActionVulnBlockRecorded,
 	} {
@@ -1237,13 +1237,7 @@ func TestEveryDefinedActionIsLabelledAndFilterableOnTheAuditPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Defined for Phase 35 (D-21) and written by nothing yet, so the page has neither a label nor a filter entry for
-	// them. Phase 35 removes its two names from this set when it writes them.
-	reserved := map[string]bool{audit.ActionVulnOverrideUsed: true, audit.ActionVulnBlockRecorded: true}
 	for _, action := range actions {
-		if reserved[action] {
-			continue
-		}
 		area, name, _ := strings.Cut(action, ".")
 		if !known[action] {
 			t.Errorf("%s is not in KNOWN_ACTIONS (web/src/features/audit/filters.ts)", action)
