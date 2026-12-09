@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
+	"github.com/ianglennon/tierplan/internal/stacks"
 )
 
 // The scan-before-switch gate of a swarm deploy (phase 35, GATE-01): a step between the image lookup and the first
@@ -89,5 +91,205 @@ func TestGateSwarmJudgesChangedPin(t *testing.T) {
 	}
 	if res.Wrote != true {
 		t.Errorf("Wrote = false, want true after the service was updated")
+	}
+}
+
+// siteSvc is a service of the stack named site as a swarm holds it after a deploy: it runs image, which the compose file
+// wrote as written.
+func siteSvc(short, image, written string) dockertest.FakeService {
+	owned := map[string]string{"com.docker.stack.namespace": "site", "tierplan.stack.id": "stack-site", stacks.LabelSwarmImage: written}
+	return dockertest.FakeService{ID: "svc-" + short, Name: "site_" + short, Mode: "replicated", Image: image, Version: 3, Labels: owned, Desired: 1, Running: 1}
+}
+
+// gateImagesOf are the services the gate was asked about, by swarm service name.
+func gateImagesOf(g *stackopstest.FakeScanGate) map[string]stackops.GateImage {
+	out := map[string]stackops.GateImage{}
+	for _, req := range g.Requests() {
+		for _, img := range req.Images {
+			out[img.Service] = img
+		}
+	}
+	return out
+}
+
+// TestGateSwarmIncomingSet (D-20, D-11): only the images whose digest changes reach the gate. One stack holds a service of
+// each kind.
+func TestGateSwarmIncomingSet(t *testing.T) {
+	t.Parallel()
+	const compose = `services:
+  keep:
+    image: nginx:1.25
+  same:
+    image: nginx:1.26
+  moved:
+    image: nginx:1.27
+  written:
+    image: nginx:1.24@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  writtensame:
+    image: nginx:1.23@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+  local:
+    image: myapp:1
+  fresh:
+    image: nginx:1.28
+    deploy:
+      placement:
+        constraints: [node.role == worker]
+`
+	rig := newSwarmRig(t, func(c *dockertest.FakeConfig) {
+		c.Images = []dockertest.FakeImage{{ID: localImageID, RepoTags: []string{localImageRef}}}
+	},
+		siteSvc("keep", "nginx:1.25@"+digestOf("a"), "nginx:1.25"),
+		siteSvc("same", "nginx:1.26@"+digestOf("c"), "nginx:1.26"),
+		siteSvc("moved", "nginx:1.27@"+digestOf("a"), "nginx:1.27"),
+		siteSvc("written", "nginx:1.24@"+digestOf("f"), "nginx:1.24@"+digestOf("f")),
+		siteSvc("writtensame", "nginx:1.23@"+digestOf("e"), "nginx:1.23@"+digestOf("e")),
+	)
+	rig.fake.SetDistributionDigest("docker.io/library/nginx:1.26", digestOf("c"))
+	rig.fake.SetDistributionDigest("docker.io/library/nginx:1.27", digestOf("b"))
+	rig.fake.SetDistributionDigest("docker.io/library/nginx:1.28", digestOf("d"))
+	rig.fake.SetDistributionFailure("docker.io/library/myapp:1", 404, "pull access denied for myapp")
+	gate := stackopstest.NewFakeScanGate()
+	rig.deps.Scan = gate
+	_, in := stackInput(t, "site", compose, nil)
+	in.Update = map[string]bool{"same": true, "moved": true}
+
+	res, job := rig.deploy(t, in)
+	if !res.OK() || job.State != jobs.JobDone {
+		t.Fatalf("deploy = %+v, job = %s %v", res, job.State, itemStates(job))
+	}
+	got := gateImagesOf(gate)
+	names := make([]string, 0, len(got))
+	for n := range got {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	if want := []string{"site_fresh", "site_local", "site_moved", "site_written"}; !slices.Equal(names, want) {
+		t.Fatalf("the gate was asked about %v, want %v: a kept digest, one that resolves to the digest it runs and a digest written the same are not sent", names, want)
+	}
+	if img := got["site_moved"]; img.Ref != "nginx:1.27@"+digestOf("b") || img.Local {
+		t.Errorf("moved = %+v, want the new digest", img)
+	}
+	if img := got["site_written"]; img.Ref != "nginx:1.24@"+digestOf("e") {
+		t.Errorf("written = %+v, want the digest as written", img)
+	}
+	if img := got["site_local"]; !img.Local || img.Ref != localImageID {
+		t.Errorf("local = %+v, want the image ID marked local", img)
+	}
+	fresh := got["site_fresh"]
+	if fresh.Ref != "nginx:1.28@"+digestOf("d") || !slices.Equal(fresh.Constraints, []string{"node.role == worker"}) {
+		t.Errorf("fresh = %+v, want a new service carrying its placement constraint", fresh)
+	}
+	if want := []string{"linux/amd64", "linux/arm64"}; !slices.Equal(fresh.Platforms, want) {
+		t.Errorf("fresh platforms = %v, want %v", fresh.Platforms, want)
+	}
+	if len(fresh.Nodes) != 0 {
+		t.Errorf("fresh nodes = %v, want none for a swarm deploy", fresh.Nodes)
+	}
+}
+
+// scanDone asserts the scan item ended done with the skip code and the job ended done.
+func scanDone(t *testing.T, job jobs.Job, skip string) {
+	t.Helper()
+	scan := itemByID(t, job, stackops.ItemScan)
+	if scan.State != jobs.ItemDone || scan.Result["skip"] != skip {
+		t.Errorf("scan item = %s %v, want done with skip=%s (never skipped: the job would not read done)", scan.State, scan.Result, skip)
+	}
+	if job.State != jobs.JobDone {
+		t.Errorf("job = %s %v, want done", job.State, itemStates(job))
+	}
+}
+
+// TestGateExemptSwarmRollback (D-21): a deploy that restores a revision is exempt, whatever changes, and the exemption
+// comes from the call path alone.
+func TestGateExemptSwarmRollback(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, nil)
+	rig.fake.SetDistributionDigest("docker.io/library/nginx:1.27", digestOf("b"))
+	_, in := stackInput(t, "site", pinCompose("nginx:1.27"), nil)
+	in.Pins, in.RevisionID = &memPins{}, "rev-2"
+	if res, job := rig.deploy(t, in); !res.OK() || job.State != jobs.JobDone {
+		t.Fatalf("deploy of revision 2 = %+v job %s %v", res, job.State, itemStates(job))
+	}
+	gate := stackopstest.NewFakeScanGate()
+	rig.deps.Scan = gate
+	in.RevisionID, in.Rollback = "rev-3", true
+	in.Reviewed = map[string]string{"site_web": "nginx:1.27@" + digestOf("a")}
+
+	res, job := rig.deploy(t, in)
+	if !res.OK() {
+		t.Fatalf("roll back = %+v job %s %v", res, job.State, itemStates(job))
+	}
+	if n := gate.Judged(); n != 0 {
+		t.Errorf("the gate was asked %d times for a roll back, want never", n)
+	}
+	scanDone(t, job, stackops.SkipRollback)
+}
+
+// TestGateExemptSwarmKeepOnly (D-20, GATE-01): a redeploy that keeps every running digest has nothing to check, pulls
+// nothing, and still ends done.
+func TestGateExemptSwarmKeepOnly(t *testing.T) {
+	t.Parallel()
+	rig := newSwarmRig(t, nil)
+	rig.fake.SetDistributionDigest("docker.io/library/nginx:1.27", digestOf("a"))
+	_, in := stackInput(t, "site", pinCompose("nginx:1.27"), nil)
+	if res, job := rig.deploy(t, in); !res.OK() || job.State != jobs.JobDone {
+		t.Fatalf("first deploy = %+v job %s %v", res, job.State, itemStates(job))
+	}
+	gate := stackopstest.NewFakeScanGate()
+	rig.deps.Scan = gate
+	// The tag moves in the registry; nothing in the file changes, so the deploy keeps what runs.
+	rig.fake.SetDistributionDigest("docker.io/library/nginx:1.27", digestOf("b"))
+	before := len(pulls(rig))
+
+	res, job := rig.deploy(t, in)
+	if !res.OK() {
+		t.Fatalf("redeploy = %+v job %s %v", res, job.State, itemStates(job))
+	}
+	if n := gate.Judged(); n != 0 {
+		t.Errorf("the gate was asked %d times for a deploy that moves no digest, want never", n)
+	}
+	if after := len(pulls(rig)); after != before {
+		t.Errorf("pulls went from %d to %d, want none", before, after)
+	}
+	scanDone(t, job, stackops.SkipNoImageChanges)
+}
+
+// TestGateSwarmSkipsWhenNotGated (D-02, D-03): an environment that is not gated, or a server with no gate, shows the step
+// as done with the reason, and the deploy goes on.
+func TestGateSwarmSkipsWhenNotGated(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		gate func() stackops.ScanGate
+		skip string
+	}{
+		{"scanning off", func() stackops.ScanGate {
+			g := stackopstest.NewFakeScanGate()
+			g.PolicyAnswer = stackops.GatePolicy{Skip: stackops.SkipScanningOff}
+			return g
+		}, stackops.SkipScanningOff},
+		{"agent needed", func() stackops.ScanGate {
+			g := stackopstest.NewFakeScanGate()
+			g.PolicyAnswer = stackops.GatePolicy{Skip: stackops.SkipAgentNeeded}
+			return g
+		}, stackops.SkipAgentNeeded},
+		{"no gate", func() stackops.ScanGate { return nil }, stackops.SkipGateOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSwarmRig(t, nil)
+			rig.fake.SetDistributionDigest("docker.io/library/nginx:1.27", digestOf("a"))
+			rig.deps.Scan = tc.gate()
+			_, in := stackInput(t, "site", pinCompose("nginx:1.27"), nil)
+
+			res, job := rig.deploy(t, in)
+			if !res.OK() {
+				t.Fatalf("deploy = %+v job %s %v", res, job.State, itemStates(job))
+			}
+			if g, ok := rig.deps.Scan.(*stackopstest.FakeScanGate); ok && g.Judged() != 0 {
+				t.Errorf("the gate was asked %d times, want never", g.Judged())
+			}
+			scanDone(t, job, tc.skip)
+		})
 	}
 }
