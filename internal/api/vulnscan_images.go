@@ -77,20 +77,24 @@ type VulnImageBody struct {
 // VulnVerdictBody is the verdict of one image, or the sum of the verdicts of the images a stack, service or container uses
 // (D-19). Every score is the stored tenths divided by ten, so 98 tenths is 9.8.
 type VulnVerdictBody struct {
-	NotifyMin  float64 `json:"notifyMin" doc:"The score at and above which a finding counts for the bell and the badges"`
-	BlockMin   float64 `json:"blockMin" doc:"The score at and above which a finding counts for the deploy gate"`
-	Critical   int     `json:"critical" minimum:"0" doc:"Findings that count and score 9.0 or more"`
-	High       int     `json:"high" minimum:"0" doc:"Findings that count and score from 7.0 to below 9.0"`
-	Medium     int     `json:"medium" minimum:"0" doc:"Findings that count and score from 4.0 to below 7.0"`
-	Low        int     `json:"low" minimum:"0" doc:"Findings that count and score from 0.1 to below 4.0"`
-	Unscored   int     `json:"unscored" minimum:"0" doc:"Findings that count and have no score and no usable severity. They are in no band and never in notify or block"`
-	Estimated  int     `json:"estimated" minimum:"0" doc:"Findings in a band whose score is the floor of the scanner's severity word, not a score from a source"`
-	Ignored    int     `json:"ignored" minimum:"0" doc:"Findings an active ignore applies to. They are in no other count"`
-	Fixable    int     `json:"fixable" minimum:"0" doc:"Findings that are not ignored, unscored ones included, and have a fixed version"`
-	NoFix      int     `json:"noFix" minimum:"0" doc:"Findings that are not ignored, unscored ones included, and have no fixed version"`
-	Notify     int     `json:"notify" minimum:"0" doc:"Findings that count and score at or above notifyMin"`
-	Block      int     `json:"block" minimum:"0" doc:"Findings that count and score at or above blockMin, fixed version or not"`
-	WorstScore float64 `json:"worstScore" doc:"The highest score among the findings that count, 0 when none does"`
+	NotifyMin      float64 `json:"notifyMin" doc:"The score at and above which a finding counts for the bell and the badges"`
+	BlockMin       float64 `json:"blockMin" doc:"The score at and above which a finding counts for the deploy gate"`
+	Critical       int     `json:"critical" minimum:"0" doc:"Findings that count and score 9.0 or more"`
+	High           int     `json:"high" minimum:"0" doc:"Findings that count and score from 7.0 to below 9.0"`
+	Medium         int     `json:"medium" minimum:"0" doc:"Findings that count and score from 4.0 to below 7.0"`
+	Low            int     `json:"low" minimum:"0" doc:"Findings that count and score from 0.1 to below 4.0"`
+	Unscored       int     `json:"unscored" minimum:"0" doc:"Findings that count and have no score and no usable severity. They are in no band and never in notify or block"`
+	Estimated      int     `json:"estimated" minimum:"0" doc:"Findings in a band whose score is the floor of the scanner's severity word, not a score from a source"`
+	Ignored        int     `json:"ignored" minimum:"0" doc:"Findings an active ignore applies to. They are in no other count"`
+	Fixable        int     `json:"fixable" minimum:"0" doc:"Findings that are not ignored, unscored ones included, and have a fixed version"`
+	NoFix          int     `json:"noFix" minimum:"0" doc:"Findings that are not ignored, unscored ones included, and have no fixed version"`
+	Notify         int     `json:"notify" minimum:"0" doc:"Findings that count and score at or above notifyMin"`
+	NotifyCritical int     `json:"notifyCritical" minimum:"0" doc:"Findings that count for notify and score 9.0 or more"`
+	NotifyHigh     int     `json:"notifyHigh" minimum:"0" doc:"Findings that count for notify and score from 7.0 to below 9.0"`
+	NotifyMedium   int     `json:"notifyMedium" minimum:"0" doc:"Findings that count for notify and score from 4.0 to below 7.0"`
+	NotifyLow      int     `json:"notifyLow" minimum:"0" doc:"Findings that count for notify and score from 0.1 to below 4.0. The four notify counts add up to notify"`
+	Block          int     `json:"block" minimum:"0" doc:"Findings that count and score at or above blockMin, fixed version or not"`
+	WorstScore     float64 `json:"worstScore" doc:"The highest score among the findings that count, 0 when none does"`
 }
 
 // vulnVerdictBody maps a summary and the thresholds it was judged by.
@@ -98,7 +102,9 @@ func vulnVerdictBody(t vulns.Thresholds, s vulns.Summary) VulnVerdictBody {
 	return VulnVerdictBody{
 		NotifyMin: float64(t.NotifyMin) / 10, BlockMin: float64(t.BlockMin) / 10,
 		Critical: s.Critical, High: s.High, Medium: s.Medium, Low: s.Low, Unscored: s.Unscored, Estimated: s.Estimated,
-		Ignored: s.Ignored, Fixable: s.Fixable, NoFix: s.NoFix, Notify: s.Notify, Block: s.Block, WorstScore: float64(s.WorstTenths) / 10,
+		Ignored: s.Ignored, Fixable: s.Fixable, NoFix: s.NoFix, Notify: s.Notify, Block: s.Block,
+		NotifyCritical: s.NotifyCritical, NotifyHigh: s.NotifyHigh, NotifyMedium: s.NotifyMedium, NotifyLow: s.NotifyLow,
+		WorstScore: float64(s.WorstTenths) / 10,
 	}
 }
 

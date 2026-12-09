@@ -135,7 +135,7 @@ func TestViewerRollups(t *testing.T) {
 		t.Fatal(err)
 	}
 	web := rollByName(got.Services, "web")
-	want := vulns.Summary{Critical: 1, High: 1, Low: 1, Notify: 2, Block: 1, Fixable: 1, NoFix: 2, WorstTenths: 98}
+	want := vulns.Summary{Critical: 1, High: 1, Low: 1, Notify: 2, NotifyCritical: 1, NotifyHigh: 1, Block: 1, Fixable: 1, NoFix: 2, WorstTenths: 98}
 	if web.Summary != want || got.Thresholds != rollThresholds {
 		t.Errorf("rollups = %+v, want service web with %+v", got, want)
 	}

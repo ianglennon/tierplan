@@ -504,6 +504,11 @@ type verdictBody struct {
 	Notify     int     `json:"notify"`
 	Block      int     `json:"block"`
 	WorstScore float64 `json:"worstScore"`
+
+	NotifyCritical int `json:"notifyCritical"`
+	NotifyHigh     int `json:"notifyHigh"`
+	NotifyMedium   int `json:"notifyMedium"`
+	NotifyLow      int `json:"notifyLow"`
 }
 
 // verdictDetail is the detail route's answer with its verdicts.
@@ -835,5 +840,54 @@ func TestVulnImageSummaryRoute(t *testing.T) {
 	_, empty, _ := get("admin", f.envB)
 	if !strings.Contains(empty, `"stacks":[]`) || !strings.Contains(empty, `"services":[]`) || !strings.Contains(empty, `"containers":[]`) {
 		t.Errorf("empty summary = %s, want three empty lists", empty)
+	}
+}
+
+func TestVulnImagesNotifyBandsAtMidBandThreshold(t *testing.T) {
+	t.Parallel()
+	f := newScanImagesFix(t, nil)
+	store, holders := f.realImages(t)
+	f.setThresholds(t, f.envA, 55, 90)
+	atBound, below := imageKey(1), imageKey(2)
+	holders.set(f.envA, localHolder(f.envA, atBound), localHolder(f.envA, below))
+	saveResult(t, store, atBound, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0001", "openssl", "1.2", 5.5), nvdFinding("CVE-2024-0003", "zlib", "", 9.1))
+	saveResult(t, store, below, vulnscan.ScopeShared, f.envA, nvdFinding("CVE-2024-0002", "openssl", "1.2", 5.4))
+
+	sumOK := func(v *verdictBody) bool {
+		return v.NotifyCritical+v.NotifyHigh+v.NotifyMedium+v.NotifyLow == v.Notify
+	}
+
+	// The detail route.
+	d := f.detail(t, "viewer", f.envA, atBound.Token(), "")
+	if v := d.Image.Verdict; v == nil || v.NotifyMedium != 1 || v.NotifyCritical != 1 || v.NotifyHigh != 0 || v.NotifyLow != 0 || v.Notify != 2 || !sumOK(v) {
+		t.Errorf("5.5 image verdict = %+v, want notifyMedium 1 and notifyCritical 1 summing to notify 2", v)
+	}
+	d = f.detail(t, "viewer", f.envA, below.Token(), "")
+	if v := d.Image.Verdict; v == nil || v.NotifyMedium != 0 || v.Medium != 1 || v.Notify != 0 || !sumOK(v) {
+		t.Errorf("5.4 image verdict = %+v, want medium 1 and no notify band", v)
+	}
+
+	// The list route.
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/env/" + f.envA + "/vulns/images", cookie: f.cookies["viewer"][0]})
+	var list struct {
+		Images []struct {
+			Key     string       `json:"key"`
+			Verdict *verdictBody `json:"verdict"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || rec.Code != http.StatusOK || len(list.Images) != 2 {
+		t.Fatalf("list = %d %s %v", rec.Code, rec.Body, err)
+	}
+	for _, i := range list.Images {
+		if i.Verdict == nil || !sumOK(i.Verdict) {
+			t.Fatalf("image %s verdict = %+v", i.Key, i.Verdict)
+		}
+		want := 0
+		if i.Key == atBound.Token() {
+			want = 1
+		}
+		if i.Verdict.NotifyMedium != want {
+			t.Errorf("image %s notifyMedium = %d, want %d", i.Key, i.Verdict.NotifyMedium, want)
+		}
 	}
 }
