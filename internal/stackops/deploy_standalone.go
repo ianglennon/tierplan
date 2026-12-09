@@ -107,6 +107,9 @@ type StandaloneDeployInput struct {
 	// Ingress, when not nil, is how the deploy stores the stack's hostname claims, and puts them back when it does not
 	// end well, exactly as a swarm deploy does (D-13, D-15, D-16). Nil writes and reverts nothing (D-17).
 	Ingress *ClaimWrite
+	// Automatic is set only by the server, for a deploy no person started (a poll or a webhook of a git stack). The gate
+	// then never honours an override (D-19). A request cannot set it: it is not read from one.
+	Automatic bool
 	// OnDone, when set, is called once with the result before the job's last item is finished.
 	OnDone func(DeployResult)
 }
@@ -345,7 +348,7 @@ func (d Deps) DeployStandalone(ctx context.Context, in StandaloneDeployInput, r 
 	return d.standaloneTail(ctx, j, standaloneTail{
 		EnvID: in.EnvID, NodeID: in.NodeID, Name: in.Stack.Name,
 		Project: project, Live: live, Diff: diff, Pinned: pinned, Pins: standalonePins(items, pinned),
-		Scan: standaloneScan{Skip: scanSkip, Subject: in.Stack.Name, Caller: in.Caller},
+		Scan: standaloneScan{Skip: scanSkip, Subject: in.Stack.Name, Caller: in.Caller, Automatic: in.Automatic},
 		Cleanup: func(created []string) {
 			d.cleanupStandalone(ctx, in.EnvID, in.NodeID, in.Stack, live.Containers, created, &res, prog)
 		},
@@ -486,9 +489,10 @@ type standaloneTail struct {
 // SkipRollback for a roll back and DeploySystem sets SkipSystem; nothing a client sends is read into it. Subject is the
 // stack's name and Caller who asks, for the gate.
 type standaloneScan struct {
-	Skip    string
-	Subject string
-	Caller  Caller
+	Skip      string
+	Subject   string
+	Caller    Caller
+	Automatic bool
 }
 
 // standaloneTail runs the end of a standalone deploy: the rows of what will be created, the pre-pull of the
@@ -547,6 +551,7 @@ func (d Deps) standaloneTail(ctx context.Context, j *standaloneJob, t standalone
 		return j.fail(ItemScan, CodeCancelled, "")
 	}
 	if refused != nil {
+		res.RefusalMessage = refused.Message
 		return j.failWith(ItemScan, refused.Code, refused.Image, refused.Message)
 	}
 
@@ -1076,7 +1081,7 @@ func (d Deps) standaloneScanStep(ctx context.Context, t standaloneTail, r *jobs.
 	}
 	v := d.Scan.Judge(ctx, GateRequest{
 		EnvID: t.EnvID, Subject: t.Scan.Subject, SubjectKind: "stack", Images: images,
-		Pull: d.gatePull(t.EnvID), Caller: t.Scan.Caller,
+		Pull: d.gatePull(t.EnvID), Caller: t.Scan.Caller, Automatic: t.Scan.Automatic,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
 		return v.Pulled, nil, true

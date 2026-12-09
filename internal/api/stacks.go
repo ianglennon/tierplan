@@ -189,10 +189,10 @@ type StacksDeps struct {
 	// a git stack whose automatic deploys are on pauses them and the repository head is not deployed over the restored
 	// revision (gitsync.Service.RolledBack). It does nothing for a stack that is not from a repository.
 	GitRolledBack func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, actor audit.Actor)
-	// GitDeployFailed, when set, is told that the deploy of a revision ended failed, with the service that failed, so
+	// GitDeployFailed, when set, is told that the deploy of a revision ended failed, with the service, code and message, so
 	// that a git stack whose revision an automatic deploy made goes to error (gitsync.Service.DeployFailed). It does
 	// nothing for a revision a person deployed.
-	GitDeployFailed func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, failedService string)
+	GitDeployFailed func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, failure stackops.DeployFailure)
 	// Envs resolves the environment of a deploy that has no request (StackDeployer); the routes get theirs from the
 	// router. Nil makes such a deploy refuse with environment_not_found.
 	Envs httpx.EnvResolver

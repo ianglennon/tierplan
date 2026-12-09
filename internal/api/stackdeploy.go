@@ -610,6 +610,8 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 		Caller: caller, Masker: rendering.masker,
 		Pins: repo, Subnets: repo, RevisionID: rev.ID, Update: update, Reviewed: body.Pins,
 		Ingress: claims,
+		// Only a deploy a poll or a webhook started is automatic: no request field maps to it (D-19, T-35-30).
+		Automatic: o.Trigger != "",
 	}
 	out, err := launchStackDeploy(ctx, d, launch{
 		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,
@@ -788,6 +790,8 @@ func deployStandaloneStack(ctx context.Context, d StacksDeps, p, viewer *rbac.Pr
 		// The job's own check refuses what this request refused (D-18).
 		IngressPolicy: pol,
 		Ingress:       claims,
+		// Only a deploy a poll or a webhook started is automatic: no request field maps to it (D-19, T-35-30).
+		Automatic: o.Trigger != "",
 	}
 	return launchStackDeploy(ctx, d, launch{
 		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,
@@ -1302,7 +1306,11 @@ func recordDeployEnd(ctx context.Context, d StacksDeps, actor audit.Actor, userA
 	}
 	// A revision an automatic deploy made that failed puts the stack in error; a cancelled one does not, a person did it.
 	if state == stackops.DeployFailed && d.GitDeployFailed != nil && rev.Git.Commit != "" && rev.SyncTrigger != "" {
-		d.GitDeployFailed(wctx, st, rev, res.FailedService)
+		msg := res.RefusalMessage
+		if msg == "" {
+			msg = stackops.CodeMessage(res.Code)
+		}
+		d.GitDeployFailed(wctx, st, rev, stackops.DeployFailure{Service: res.FailedService, Code: res.Code, Message: msg})
 	}
 	// The outcome is stored, so this revision is no longer pending and the deployed one is the newest good: prune
 	// the stack to the instance's limit (D-01). A failure is logged and never fails the record.

@@ -95,11 +95,12 @@ func (s *Service) Deployed(ctx context.Context, stackID string, rev stackops.Sna
 }
 
 // DeployFailed is told that the deploy of a revision ended failed. For a revision an automatic deploy made it puts the
-// stack in error auto_deploy_failed naming the service that failed, and records the commit as pending so a commit that
+// stack in error auto_deploy_failed naming the service that failed (or, for a refusal by the vulnerability check, the
+// refusal and what it found), and records the commit as pending so a commit that
 // failed is not deployed again in a loop; the last good version keeps running and nothing is rolled back (P7 D-14). The
 // next commit that changes the folder is tried as usual. A revision a person deployed, or one that is not from a
 // repository, changes nothing. A failure is logged and never fails the deploy that is over.
-func (s *Service) DeployFailed(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, failedService string) {
+func (s *Service) DeployFailed(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, failure stackops.DeployFailure) {
 	if rev.Git.Commit == "" || rev.SyncTrigger == "" {
 		return
 	}
@@ -110,8 +111,14 @@ func (s *Service) DeployFailed(ctx context.Context, st stackops.Stack, rev stack
 		return
 	}
 	detail := "The automatic deploy failed."
-	if failedService != "" {
-		detail = "The automatic deploy failed at the service " + failedService + "."
+	switch {
+	case failure.Code == stackops.CodeVulnBlocked || failure.Code == stackops.CodeVulnUnverified:
+		detail = "The automatic deploy was refused by the vulnerability check: " + failure.Message
+		if failure.Message == "" {
+			detail = "The automatic deploy was refused by the vulnerability check."
+		}
+	case failure.Service != "":
+		detail = "The automatic deploy failed at the service " + failure.Service + "."
 	}
 	now := s.now().UTC()
 	next := prev

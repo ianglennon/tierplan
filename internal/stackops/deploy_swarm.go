@@ -177,6 +177,9 @@ type SwarmDeployInput struct {
 	// before the engine is touched, and put back as the last good revision declared them when the deploy does not end
 	// well (D-16). Nil writes and reverts nothing (D-17).
 	Ingress *ClaimWrite
+	// Automatic is set only by the server, for a deploy no person started (a poll or a webhook of a git stack). The gate
+	// then never honours an override (D-19). A request cannot set it: it is not read from one.
+	Automatic bool
 	// OnDone, when set, is called once with the result before the job's last item is finished,
 	// so a job that reads as finished has already been recorded by the caller.
 	OnDone func(DeployResult)
@@ -215,6 +218,16 @@ type DeployResult struct {
 	// ClaimsRevertFailed says the deploy failed and the hostname claims it had stored could not be put back, so they
 	// are still held (WR-11). It is not a failure code: the deploy's own Code stands.
 	ClaimsRevertFailed bool
+	// RefusalMessage is the sentence of the vulnerability gate's refusal when the deploy ended at the scan step with
+	// CodeVulnBlocked or CodeVulnUnverified, and empty otherwise.
+	RefusalMessage string
+}
+
+// DeployFailure is how a deploy that ended failed: the service, network, secret or config the failure is about, its
+// code, and for a refusal by the vulnerability gate the sentence that says what was found. A git stack's sync state
+// words an automatic deploy's failure from it.
+type DeployFailure struct {
+	Service, Code, Message string
 }
 
 // PinStore keeps the digests a stack ran with. Repo is the one implementation.
@@ -547,6 +560,7 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 		return fail(ItemScan, CodeCancelled, "")
 	}
 	if scanRefused != nil {
+		res.RefusalMessage = scanRefused.Message
 		return failWith(ItemScan, scanRefused.Code, scanRefused.Image, scanRefused.Message)
 	}
 
@@ -785,7 +799,7 @@ func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Re
 	}
 	v := d.Scan.Judge(ctx, GateRequest{
 		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: images,
-		Pull: d.gatePull(in.EnvID), Caller: in.Caller,
+		Pull: d.gatePull(in.EnvID), Caller: in.Caller, Automatic: in.Automatic,
 	}, r)
 	if v.Outcome == GateCancelled || ctx.Err() != nil {
 		return v.Pulled, nil, true
