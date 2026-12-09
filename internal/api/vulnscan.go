@@ -57,6 +57,8 @@ type VulnScanDeps struct {
 	// at PolicyCache.Load): turning scanning off cancels the queued items and turning it on starts a first pass.
 	// Nil means nothing is told.
 	Changed func(ctx context.Context)
+	// Location is the time zone the periodic scans run in, which the schedule preview and the policy bodies name. Nil means UTC.
+	Location *time.Location
 	// Now is the clock changes are stamped with. Nil means time.Now.
 	Now func() time.Time
 	// Log receives server-side failures. Nil means slog.Default().
@@ -68,6 +70,14 @@ func (d VulnScanDeps) now() time.Time {
 		return d.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// location is the zone the periodic scans run in; UTC when none is wired.
+func (d VulnScanDeps) location() *time.Location {
+	if d.Location != nil {
+		return d.Location
+	}
+	return time.UTC
 }
 
 func (d VulnScanDeps) log() *slog.Logger {

@@ -111,6 +111,9 @@ func (p *Periodic) clock() stackops.Clock {
 	return stackops.RealClock()
 }
 
+// Location is the time zone the schedules are read in, which the API names beside a schedule it previews.
+func (p *Periodic) Location() *time.Location { return p.loc() }
+
 func (p *Periodic) loc() *time.Location {
 	if p.Loc != nil {
 		return p.Loc

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -147,6 +148,7 @@ func vulnScanPolicyProblem(err error) error {
 // registerVulnScanPolicy registers the policy routes.
 func registerVulnScanPolicy(r *httpx.Router, d VulnScanDeps) {
 	registerVulnScanEnvPolicy(r, d)
+	registerVulnSchedulePreview(r, d)
 	httpx.Register(r, huma.Operation{
 		OperationID: "getVulnScanDefaults", Method: http.MethodGet, Path: "/api/settings/vulns/scan",
 		Summary: "Read the instance-wide scan defaults",
@@ -513,6 +515,65 @@ func changedVulnScanEnv(fields []scanEnvField, old, now vulnscan.Overrides) map[
 
 func vulnScanEnvForbidden(fields []string) error {
 	return httpx.Problem(http.StatusForbidden, "forbidden", "You do not have permission to change "+strings.Join(fields, ", ")+" of this environment's scan policy.")
+}
+
+// VulnSchedulePreviewRequest is the body of POST /api/env/{envId}/vulns/scan/schedule-preview.
+type VulnSchedulePreviewRequest struct {
+	Schedule string `json:"schedule" maxLength:"100" doc:"A five-field cron expression, such as 30 3 * * *"`
+}
+
+// VulnSchedulePreviewInput is the request of the schedule preview.
+type VulnSchedulePreviewInput struct {
+	EnvironmentPathInput
+	Body VulnSchedulePreviewRequest
+}
+
+// VulnSchedulePreviewBody is what a scan schedule would do.
+type VulnSchedulePreviewBody struct {
+	Valid    bool        `json:"valid" doc:"Whether vulnerability scanning accepts the expression"`
+	Problem  string      `json:"problem" enum:",invalid,too_frequent" doc:"Why it is not accepted: invalid when it is not a five-field cron expression scanning can use, too_frequent when two of its next ten firings are less than the minimum interval (one hour) apart. Empty when valid"`
+	NextRuns []time.Time `json:"nextRuns" doc:"The next three scans in the server's time zone, with this environment's start offset; empty when the expression is not valid"`
+	Timezone string      `json:"timezone" doc:"The server's time zone the expression is read in"`
+}
+
+// VulnSchedulePreviewOutput wraps VulnSchedulePreviewBody for huma.
+type VulnSchedulePreviewOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         VulnSchedulePreviewBody
+}
+
+// registerVulnSchedulePreview registers the scan schedule preview: it parses an expression and answers the next runs,
+// and stores nothing and starts no scan.
+func registerVulnSchedulePreview(r *httpx.Router, d VulnScanDeps) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "previewVulnScanSchedule", Method: http.MethodPost, Path: "/api/env/{envId}/vulns/scan/schedule-preview",
+		Summary: "Preview a vulnerability scan schedule",
+		Description: "Checks a cron expression and answers the next three times it would scan this environment in the server's time zone, with this environment's start offset, " +
+			"so the page shows what a schedule does before it is saved. An expression is valid when it is five fields and no two of its next ten firings are less than an hour apart. " +
+			"An expression that is not valid answers 200 with valid false and the problem. It writes nothing and starts no scan. Needs environments.read on the environment.",
+		Tags: []string{"environments"}, MaxBodyBytes: maxSchedulePreviewBody,
+	}, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *VulnSchedulePreviewInput) (*VulnSchedulePreviewOutput, error) {
+			env := httpx.EnvFrom(ctx)
+			if env == nil {
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			now, loc := d.now(), d.location()
+			body := VulnSchedulePreviewBody{NextRuns: []time.Time{}, Timezone: schedule.ZoneName(loc, now)}
+			runs, err := schedule.NextRuns(in.Body.Schedule, env.ID, now, loc, schedulePreviewRuns, vulnscan.MinInterval)
+			switch {
+			case errors.Is(err, schedule.ErrTooFrequent):
+				body.Problem = "too_frequent"
+			case err != nil:
+				body.Problem = "invalid"
+			default:
+				body.Valid = true
+				for _, at := range runs {
+					body.NextRuns = append(body.NextRuns, at.In(loc))
+				}
+			}
+			return &VulnSchedulePreviewOutput{CacheControl: "no-store", Body: body}, nil
+		})
 }
 
 // registerVulnScanEnvPolicy registers the environment policy routes.

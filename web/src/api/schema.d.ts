@@ -4612,6 +4612,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/vulns/scan/schedule-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a vulnerability scan schedule
+         * @description Checks a cron expression and answers the next three times it would scan this environment in the server's time zone, with this environment's start offset, so the page shows what a schedule does before it is saved. An expression is valid when it is five fields and no two of its next ten firings are less than an hour apart. An expression that is not valid answers 200 with valid false and the problem. It writes nothing and starts no scan. Needs environments.read on the environment.
+         */
+        post: operations["previewVulnScanSchedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/vulns/summary": {
         parameters: {
             query?: never;
@@ -20194,6 +20214,23 @@ export interface components {
             /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
             jobId: string;
         };
+        VulnSchedulePreviewBody: {
+            /** @description The next three scans in the server's time zone, with this environment's start offset; empty when the expression is not valid */
+            nextRuns: string[] | null;
+            /**
+             * @description Why it is not accepted: invalid when it is not a five-field cron expression scanning can use, too_frequent when two of its next ten firings are less than the minimum interval (one hour) apart. Empty when valid
+             * @enum {string}
+             */
+            problem: "" | "invalid" | "too_frequent";
+            /** @description The server's time zone the expression is read in */
+            timezone: string;
+            /** @description Whether vulnerability scanning accepts the expression */
+            valid: boolean;
+        };
+        VulnSchedulePreviewRequest: {
+            /** @description A five-field cron expression, such as 30 3 * * * */
+            schedule: string;
+        };
         VulnSourceBody: {
             /** @description The agent that ran the scan. Empty unless you may read the environment */
             agentId: string;
@@ -30299,6 +30336,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnScanEnvPolicyBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    previewVulnScanSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VulnSchedulePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnSchedulePreviewBody"];
                 };
             };
             /** @description Error */

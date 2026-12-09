@@ -295,6 +295,7 @@ func (v *vulnScan) apiDeps(base api.VulnScanDeps) api.VulnScanDeps {
 	base.Ignores = v.ignores
 	base.Alerts = v.alerts
 	base.AlertsChanged = v.alertsChanged
+	base.Location = v.periodic.Location()
 	return base
 }
 
