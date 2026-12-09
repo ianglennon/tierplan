@@ -310,6 +310,10 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	q := r.URL.Query()
 	from, tag := q.Get("fromImage"), q.Get("tag")
 	name := normaliseImage(from)
+	if st, ok := cfg.PullStatusFor[name]; ok && st.Code != 0 {
+		writeJSON(w, st.Code, map[string]string{"message": st.Message})
+		return true
+	}
 	sep := ":"
 	if strings.HasPrefix(tag, "sha256:") {
 		sep = "@"
