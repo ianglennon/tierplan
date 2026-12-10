@@ -204,3 +204,28 @@ func (a *Aggregator) SwarmNodeTargets(ctx context.Context, envID string) (map[st
 	}
 	return out, nil
 }
+
+// NodeNames maps the ID of every node of the environment, as WriteOnNode takes it, to the node's name, for people to
+// read: a swarm node and a standalone host alike (SwarmNodeTargets leaves a standalone host out, as it has no swarm
+// node ID). An agent that is down or revoked is named too, so a row it scanned for keeps its name.
+func (a *Aggregator) NodeNames(ctx context.Context, envID string) (map[string]string, error) {
+	in, err := a.svc.Input(ctx, envID, a.now())
+	if err != nil {
+		return nil, err
+	}
+	return nodeNamesOf(in), nil
+}
+
+// nodeNamesOf is NodeNames over an input already read: the local socket is named by its environment's ID and every
+// agent, including the host folded into a swarm environment, by its own ID.
+func nodeNamesOf(in RollupInput) map[string]string {
+	out := map[string]string{}
+	if in.Kind == KindLocal {
+		out[in.EnvID] = nodeOf(in, in.EnvID, in.Local).Name
+		return out
+	}
+	for _, ag := range in.Agents {
+		out[ag.ID] = nodeName(ag)
+	}
+	return out
+}

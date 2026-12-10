@@ -99,6 +99,8 @@ const verdictReadTimeout = readTimeout
 type GateNodes interface {
 	// SwarmNodeTargets maps each reachable swarm node ID to the node ID WriteOnNode takes, with its name.
 	SwarmNodeTargets(ctx context.Context, envID string) (map[string]envs.NodeRef, error)
+	// NodeNames maps the ID of every node, as WriteOnNode takes it, to its name: a swarm node or a standalone host.
+	NodeNames(ctx context.Context, envID string) (map[string]string, error)
 	// ManagerNodeID is the node WriteOnManager would use now.
 	ManagerNodeID(ctx context.Context, envID string) (string, error)
 }
@@ -220,7 +222,8 @@ type gateRun struct {
 	timedOut atomic.Bool
 	// hit is closed when the budget runs out.
 	hit chan struct{}
-	// nodeNames maps a node ID, as WriteOnNode takes it, to the node's name; read once, nil when it cannot be.
+	// nodeNames maps a node ID, as WriteOnNode takes it, to the node's name, swarm node or standalone host alike; read
+	// once, nil when it cannot be.
 	nodeNames map[string]string
 	namesRead bool
 	// placedOn counts the platforms this call has already put on each node (by the ID WriteOnNode takes), so two platforms
@@ -1305,12 +1308,8 @@ func (run *gateRun) nodeName(ctx context.Context, nodeID string) string {
 	if !run.namesRead {
 		run.namesRead = true
 		if run.g.Nodes != nil {
-			targets, err := run.g.Nodes.SwarmNodeTargets(context.WithoutCancel(ctx), run.env)
-			if err == nil {
-				run.nodeNames = map[string]string{}
-				for _, ref := range targets {
-					run.nodeNames[ref.ID] = ref.Name
-				}
+			if names, err := run.g.Nodes.NodeNames(context.WithoutCancel(ctx), run.env); err == nil {
+				run.nodeNames = names
 			}
 		}
 	}
