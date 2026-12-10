@@ -6,7 +6,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"reflect"
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -47,7 +49,8 @@ type ServiceCreateInput struct {
 
 // ServiceCreateBody is what a create made.
 type ServiceCreateBody struct {
-	ID       string                 `json:"id" doc:"The ID the swarm gave the new service"`
+	JobID    string                 `json:"jobId,omitempty" doc:"Left out unless set. Set, with the answer 202, when the image is checked for vulnerabilities first: the create then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been made yet, id is empty, image, digest and pinned say what the job will create, and steps and cleanup are empty"`
+	ID       string                 `json:"id" doc:"The ID the swarm gave the new service; empty while a job has yet to make it"`
 	Name     string                 `json:"name" doc:"The service's name"`
 	Image    string                 `json:"image" doc:"The image the service was created with: tag@sha256:digest when the tag was resolved"`
 	Digest   string                 `json:"digest" doc:"The digest the image is pinned to; empty when it names none"`
@@ -57,8 +60,10 @@ type ServiceCreateBody struct {
 	Cleanup  ServiceCleanupBody     `json:"cleanup" doc:"Empty after a successful create. A failed create answers a problem whose errors carry the same lists"`
 }
 
-// ServiceCreateOutput wraps ServiceCreateBody for huma.
+// ServiceCreateOutput wraps ServiceCreateBody for huma: 201 for a service made at once, 202 for a create that runs as a job
+// because the image is checked for vulnerabilities first. Never cached.
 type ServiceCreateOutput struct {
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         ServiceCreateBody
 }
@@ -102,8 +107,25 @@ func registerServiceCreate(r *httpx.Router, d ServicesDeps) {
 			"Also 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, 422 spec_rejected, with Docker's words, for a spec Docker refuses, 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already, and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage for a kind it would create. " + problems +
 			"No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. " +
 			"Needs services.manage (Env Admin) on the environment. Every attempt is audited as service.created, with result failure and the code when it was refused. " +
-			"A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects.",
+			"A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. " +
+			"In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a create answers 202 with jobId and nothing made yet: it runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then makes the objects and the service with that same pinned reference; the job writes the service.created row. Every refusal above that is read before anything is made is still answered here. An environment that is not checked and a server with no gate answer 201 as before, with no jobId.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusCreated, MaxBodyBytes: maxApplyBody,
+		Responses: map[string]*huma.Response{
+			"202": {
+				Description: "The image is checked for vulnerabilities first: the create runs as a job (jobId)",
+				Headers:     map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: "string"}}},
+				Content: map[string]*huma.MediaType{"application/json": {
+					Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[ServiceCreateBody](), true, "ServiceCreateBody"),
+				}},
+			},
+			// Two success answers make huma leave out the default error answer it adds for one, so it is stated here.
+			"default": {
+				Description: "Error",
+				Content: map[string]*huma.MediaType{"application/problem+json": {
+					Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "ErrorModel"),
+				}},
+			},
+		},
 	}, rbac.Requirement{Perm: rbac.PermServicesManage, Scope: rbac.ScopeEnvironment},
 		func(ctx context.Context, in *ServiceCreateInput) (*ServiceCreateOutput, error) {
 			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
@@ -114,7 +136,11 @@ func registerServiceCreate(r *httpx.Router, d ServicesDeps) {
 			if err != nil {
 				return nil, err
 			}
-			return &ServiceCreateOutput{CacheControl: "no-store", Body: body}, nil
+			status := http.StatusCreated
+			if body.JobID != "" {
+				status = http.StatusAccepted
+			}
+			return &ServiceCreateOutput{Status: status, CacheControl: "no-store", Body: body}, nil
 		})
 }
 
@@ -165,7 +191,12 @@ func createService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID
 	if err != nil {
 		return ServiceCreateBody{}, err
 	}
+	// The values of the staged objects are cleared when the route is done with them, unless a job took them over.
+	handedOff := false
 	defer func() {
+		if handedOff {
+			return
+		}
 		for _, o := range objects {
 			clear(o.Data)
 		}
@@ -181,39 +212,58 @@ func createService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 	sd := applyDeps(writeCtx, d, p, envID, in.UserAgent)
-	var res swarmops.CreateResult
-	err = d.Aggregator.WriteOnManager(writeCtx, envID, func(c *dockerx.Client) error {
-		var e error
-		res, e = swarmops.Create(writeCtx, sd, swarmops.CreateInput{
+	gated, err := gatedServiceDeps(ctx, d, envID, &sd)
+	if err != nil {
+		return ServiceCreateBody{}, err
+	}
+	run := func(ctx context.Context, sd swarmops.Deps, c *dockerx.Client) (serviceWritten, error) {
+		res, e := swarmops.Create(ctx, sd, swarmops.CreateInput{
 			EnvID: envID, Client: c, Spec: json.RawMessage(in.Body.Spec), Caller: caller, Objects: objects,
 		})
+		return serviceWritten{serviceID: res.ServiceID, name: res.Name, Outcome: res.Outcome}, e
+	}
+	w := &serviceWrite{
+		mode: serviceModeCreate, userAgent: in.UserAgent, objects: objects, run: run,
+		action: audit.ActionServiceCreated, problem: func(ctx context.Context, d ServicesDeps, envID string, err error) (string, error) {
+			return serviceWriteProblem(ctx, d, envID, problemCreateFailed, err)
+		},
+		details: func(o serviceWritten, code string) map[string]string {
+			made := 0
+			for _, s := range o.Steps {
+				if s.Step == swarmops.StepObject && s.State == swarmops.StepDone {
+					made++
+				}
+			}
+			return map[string]string{"name": o.name, "image": o.Image.Ref, "digest": o.Image.Digest, "objects": strconv.Itoa(made), "code": code}
+		},
+	}
+	var res serviceWritten
+	err = d.Aggregator.WriteOnManager(writeCtx, envID, func(c *dockerx.Client) error {
+		var e error
+		res, e = w.run(writeCtx, sd, c)
 		return e
 	})
-	made := 0
-	for _, s := range res.Steps {
-		if s.Step == swarmops.StepObject && s.State == swarmops.StepDone {
-			made++
+	if gated && errors.Is(err, errServiceScanNeeded) {
+		// The create would switch the service to an image the gate checks, and nothing was made: a job runs it, and the staged
+		// values are the job's from now on.
+		w.name = res.name
+		jobID, jerr := startServiceWrite(ctx, d, p, envID, w)
+		if jerr != nil {
+			return ServiceCreateBody{}, jerr
 		}
-	}
-	details := func(code string) map[string]string {
-		return map[string]string{
-			"name": res.Name, "image": res.Image.Ref, "digest": res.Image.Digest, "objects": strconv.Itoa(made), "code": code,
-		}
-	}
-	// A failed create has no ID: its row is about the name that was asked for.
-	asked := res.Name
-	if asked == "" {
-		asked = "(unnamed)"
+		handedOff = true
+		return ServiceCreateBody{
+			JobID: jobID, Name: res.name, Image: res.Image.Ref, Digest: res.Image.Digest, Pinned: res.Image.Pinned, Warnings: []string{},
+			Steps: []ServiceApplyStepBody{}, Cleanup: ServiceCleanupBody{Removed: []ServiceObjectBody{}, NotRemoved: []ServiceObjectBody{}},
+		}, nil
 	}
 	if err != nil {
 		code, problem := serviceWriteProblem(ctx, d, envID, problemCreateFailed, err)
-		auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceCreated, res.ServiceID, asked, details(code), code)
-		return ServiceCreateBody{}, withCleanup(problem, "create", res.Name, res.Cleanup)
+		// A failed create has no ID: its row is about the name that was asked for.
+		auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceCreated, res.serviceID, w.asked(res), w.details(res, code), code)
+		return ServiceCreateBody{}, withCleanup(problem, "create", res.name, res.Cleanup)
 	}
 	refreshClusters(ctx, d, envID)
-	auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceCreated, res.ServiceID, asked, details(actionDone), actionDone)
-	return ServiceCreateBody{
-		ID: res.ServiceID, Name: res.Name, Image: res.Image.Ref, Digest: res.Image.Digest, Pinned: res.Image.Pinned, Warnings: nonNil(res.Warnings),
-		Steps: stepBodies(res.Steps), Cleanup: ServiceCleanupBody{Removed: objectBodies(res.Cleanup.Removed), NotRemoved: objectBodies(res.Cleanup.NotRemoved)},
-	}, nil
+	auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceCreated, res.serviceID, w.asked(res), w.details(res, actionDone), actionDone)
+	return serviceWriteBody(res), nil
 }
