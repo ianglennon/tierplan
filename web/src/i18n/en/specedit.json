@@ -200,6 +200,11 @@
         "failed": "Failed",
         "skipped": "Skipped"
       },
+      "cancel": "Cancel",
+      "cancelling": "Cancelling…",
+      "cancelFailed": "Couldn't cancel the check. Try again.",
+      "cancelled": "Cancelled. {{name}} was not changed.",
+      "createCancelled": "Cancelled. {{name}} was not created.",
       "scanWait": "TierPlan checks the new image before it switches. The first check of an image can take up to 15 minutes.",
       "done": {
         "title": "Update complete",

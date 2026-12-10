@@ -711,6 +711,34 @@ export function useServiceJob(envId: string, jobId: string | undefined) {
   return query;
 }
 
+// useCancelServiceJob asks the scan of a service create or edit to stop. It is never retried: a
+// second cancel is the person's to send. A job that has already ended (409 job_finished) is not an
+// error to show, because the job's own ending says what became of it. The job is read again
+// whatever the answer.
+export function useCancelServiceJob(envId: string) {
+  const queryClient = useQueryClient();
+  return useMutation<void, ServiceActionError, string>({
+    mutationFn: async (jobId) => {
+      try {
+        const res = await api.POST("/api/env/{envId}/service-jobs/{jobId}/cancel", {
+          params: { path: { envId, jobId } },
+        });
+        if (!res.response.ok) {
+          const err = actionError(res.error, res.response);
+          if (err.status === 409 && err.type === "job_finished") return;
+          throw err;
+        }
+      } catch (e) {
+        throw e instanceof ServiceActionError ? e : new ServiceActionError(0);
+      }
+    },
+    retry: false,
+    onSettled: (_data, _error, jobId) => {
+      void queryClient.invalidateQueries({ queryKey: serviceJobKey(envId, jobId) });
+    },
+  });
+}
+
 // The key every service action (scale, force update, rollback) carries, so the page can tell one
 // is pending.
 export function serviceActionKey(envId: string) {

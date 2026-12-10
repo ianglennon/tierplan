@@ -13,6 +13,7 @@ import {
   ServiceActionError,
   serviceQuery,
   serviceRolloutQuery,
+  useCancelServiceJob,
   useServiceJob,
 } from "@/api/services";
 import type { StackJobItem } from "@/api/stacks";
@@ -199,6 +200,7 @@ export function ApplyProgress({
   });
   const [dialog, setDialog] = useState<"rollback" | "retry" | null>(null);
   const [overriding, setOverriding] = useState(false);
+  const cancel = useCancelServiceJob(envId);
   const [settled, setSettled] = useState(false);
   const sawRunning = useRef(false);
 
@@ -227,6 +229,11 @@ export function ApplyProgress({
   // The gate's refusal, when the job ended on one: it is worded by the refusal Alert, with the
   // override for a person who may, and not as a failure of the write.
   const scanRefusal = jobFailed ? scanRefusalOf(jobData?.items) : undefined;
+  // A person stopped the scan: nothing was written, and that is no failure to word as one.
+  const cancelled =
+    jobFailed &&
+    (jobData?.state === "cancelled" ||
+      jobData?.items?.some((i) => i.id === SCAN_STEP && i.code === "cancelled"));
   const refusal =
     status === "error"
       ? editRefusalOf(t, error, {
@@ -344,12 +351,55 @@ export function ApplyProgress({
                     {t("specEditor.apply.scanWait")}
                   </p>
                 ) : null}
+                {scanItem.state === "running" && jobId ? (
+                  <div className="ms-6 flex flex-col gap-1">
+                    <div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="max-md:h-11"
+                        aria-disabled={cancel.isPending || cancel.isSuccess || undefined}
+                        onClick={() => {
+                          if (!cancel.isPending && !cancel.isSuccess) cancel.mutate(jobId);
+                        }}
+                      >
+                        {cancel.isPending || cancel.isSuccess
+                          ? t("specEditor.apply.cancelling")
+                          : t("specEditor.apply.cancel")}
+                      </Button>
+                    </div>
+                    {cancel.isError ? (
+                      <p role="alert" className="text-xs text-destructive break-words">
+                        {t("specEditor.apply.cancelFailed")}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
               </>
             ) : null}
           </Step>
         ))}
       </ol>
-      {scanRefusal ? (
+      {cancelled ? (
+        <>
+          <Alert>
+            <AlertDescription className="break-words">
+              {create
+                ? t("specEditor.apply.createCancelled", { name })
+                : t("specEditor.apply.cancelled", { name })}
+            </AlertDescription>
+          </Alert>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={onBack}>
+              {t("specEditor.apply.back")}
+            </Button>
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={onClose}>
+              {t("specEditor.apply.close")}
+            </Button>
+          </div>
+        </>
+      ) : scanRefusal ? (
         <>
           <ScanRefusalAlert
             kind={create ? "create" : "edit"}
