@@ -80,22 +80,10 @@ describe("the operation lock alert", () => {
   });
 
   // WR-06 of the gap review: a hold that is not a stack's names the workload and has no link to a stack that isn't there.
-  it.each([
-    [
-      "service_write",
-      "api",
-      /^Service api is being changed on Prod, started 5 min ago\./,
-    ],
-    [
-      "image_update",
-      "web",
-      /^web is being updated on Prod, started 5 min ago\./,
-    ],
-    [
-      "ingress",
-      undefined,
-      /^TierPlan is changing ingress on Prod, started 5 min ago\./,
-    ],
+  it.each<[StackLock["kind"], string | undefined, RegExp]>([
+    ["service_write", "api", /^Service api is being changed on Prod, started 5 min ago\./],
+    ["image_update", "web", /^web is being updated on Prod, started 5 min ago\./],
+    ["ingress", undefined, /^TierPlan is changing ingress on Prod, started 5 min ago\./],
   ])("says what the %s hold is doing, with no link to a stack", async (kind, workload, text) => {
     mount(lock({ kind, workload, stackId: "", stackName: "", jobId: "j1" }));
     const alert = await screen.findByRole("alert");
