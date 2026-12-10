@@ -1190,3 +1190,22 @@ func TestServiceGateCreateOverrideReachesTheGate(t *testing.T) {
 		}
 	}
 }
+
+// A gated write holds the environment's lock as a service write naming the service, so whoever is refused meanwhile is told
+// the service is being changed, not that an image update runs.
+func TestServiceGateJobHoldsTheLockAsAServiceWrite(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	var held stackops.Holder
+	var ok bool
+	gate.OnJudge = func(stackops.GateRequest) { held, ok = f.stackLocks.Held(e.ID) }
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	jobID := waitServiceJob(t, f, op.apply("svc-api", body))
+
+	if !ok || held.Kind != stackops.HolderKindServiceWrite || held.Workload != "api" || held.JobID != jobID {
+		t.Errorf("holder during the scan = %+v (held %v), want kind %s, workload api, job %s", held, ok, stackops.HolderKindServiceWrite, jobID)
+	}
+}
