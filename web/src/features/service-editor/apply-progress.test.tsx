@@ -654,21 +654,31 @@ describe("ApplyProgress: following a service job", () => {
       expect(stepOf("Update service api").status).toBe("Failed");
     });
 
-    it("reads as the generic failure for a scan refusal until the page words that", async () => {
+    it("words a scan refusal with the refusal alert and not as the generic failure", async () => {
       state.job = jobSequence(
         serviceJobBody({
           state: "failed",
           items: [
             imageDone,
-            scanStepItem({ state: "failed", code: "vuln_blocked" }),
+            scanStepItem({
+              state: "failed",
+              code: "vuln_blocked",
+              result: {
+                outcome: "refused",
+                image: "nginx:1.27",
+                keys: JSON.stringify(["sha256:aaa linux/amd64"]),
+                blocking: "true",
+                overrideAllowed: "false",
+                automatic: "false",
+              },
+            }),
             serviceJobItem({ id: "service", state: "skipped" }),
           ],
         }),
       );
       renderProgress({ status: "success", jobId: JOB_ID });
-      expect((await screen.findByRole("alert")).textContent).toContain(
-        "Something went wrong on the server.",
-      );
+      expect(await screen.findByText("Change blocked by vulnerabilities")).toBeTruthy();
+      expect(document.body.textContent).not.toContain("Something went wrong on the server.");
       expect(stepOf("Check the image for vulnerabilities").status).toBe("Failed");
       expect(stepOf("Update service api").status).toBe("Waiting");
     });

@@ -932,6 +932,8 @@ describe("new objects", () => {
       await refusedApply();
       const alert = await screen.findByRole("alert");
       expect(within(alert).getByText("Change blocked by vulnerabilities")).toBeTruthy();
+      const store = holder();
+      expect(store).toBeDefined();
       fireEvent.click(within(alert).getByRole("button", { name: "Override and apply…" }));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText("nginx:1.27")).toBeTruthy();
@@ -952,7 +954,7 @@ describe("new objects", () => {
       await screen.findByRole("heading", { name: "Update complete" });
       expect(await screen.findByText("Updated api.")).toBeTruthy();
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(holder()?.list()).toHaveLength(0);
+      expect(store?.list()).toHaveLength(0);
       expect(document.body.textContent).not.toContain("hunter2");
     });
   });

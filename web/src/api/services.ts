@@ -510,7 +510,12 @@ export interface EditRequest {
 // value: they are sent once, as base64, and kept nowhere.
 export interface ApplyRequest extends EditRequest {
   objects?: () => readonly ServiceStagedObject[];
+  // The override of a scan refusal: why the person accepts the risk, and every key the refusal named.
+  // Sent only on the resend of a refused job.
+  vulnOverride?: ServiceVulnOverride;
 }
+
+export type ServiceVulnOverride = components["schemas"]["VulnOverrideBody"];
 
 // useReviewServiceUpdate is the mutation behind Review changes. It changes nothing in the swarm,
 // so it reads nothing again. It is never retried, and gcTime 0 drops the spec it carries from the
@@ -543,12 +548,17 @@ export function useApplyServiceUpdate(envId: string) {
   const queryClient = useQueryClient();
   return useMutation<ServiceApplyResult, ServiceActionError, ApplyRequest>({
     mutationKey: serviceActionKey(envId),
-    mutationFn: async ({ serviceId, version, spec, objects }) => {
+    mutationFn: async ({ serviceId, version, spec, objects, vulnOverride }) => {
       try {
         const staged = objects?.() ?? [];
         const res = await api.POST("/api/env/{envId}/services/{serviceId}/apply", {
           params: { path: { envId, serviceId } },
-          body: staged.length > 0 ? { version, spec, objects: [...staged] } : { version, spec },
+          body: {
+            version,
+            spec,
+            ...(staged.length > 0 ? { objects: [...staged] } : {}),
+            ...(vulnOverride ? { vulnOverride } : {}),
+          },
         });
         if (!res.data) throw actionError(res.error, res.response);
         return res.data;
@@ -567,6 +577,8 @@ export function useApplyServiceUpdate(envId: string) {
 export interface CreateRequest {
   spec: Record<string, unknown>;
   objects?: () => readonly ServiceStagedObject[];
+  // The override of a scan refusal, sent only on the resend of a refused job.
+  vulnOverride?: ServiceVulnOverride;
 }
 
 // useReviewServiceCreate is the mutation behind Review changes on the Create service page. It
@@ -598,12 +610,16 @@ export function useCreateService(envId: string) {
   const queryClient = useQueryClient();
   return useMutation<ServiceCreateResult, ServiceActionError, CreateRequest>({
     mutationKey: serviceActionKey(envId),
-    mutationFn: async ({ spec, objects }) => {
+    mutationFn: async ({ spec, objects, vulnOverride }) => {
       try {
         const staged = objects?.() ?? [];
         const res = await api.POST("/api/env/{envId}/services", {
           params: { path: { envId } },
-          body: staged.length > 0 ? { spec, objects: [...staged] } : { spec },
+          body: {
+            spec,
+            ...(staged.length > 0 ? { objects: [...staged] } : {}),
+            ...(vulnOverride ? { vulnOverride } : {}),
+          },
         });
         if (!res.data) throw actionError(res.error, res.response);
         return res.data;

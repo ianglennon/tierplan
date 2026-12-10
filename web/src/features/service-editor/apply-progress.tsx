@@ -27,7 +27,11 @@ import type { StagedKind } from "@/features/service-editor/staged";
 import { ForceUpdateDialog } from "@/features/services/force-update-dialog";
 import { RollbackDialog } from "@/features/services/rollback-dialog";
 import { RolloutProgress } from "@/features/services/rollout-progress";
+import { overrideKeysOf, scanRefusalOf } from "@/features/vulns/scan-refusal";
+import { ScanRefusalAlert } from "@/features/vulns/scan-refusal-alert";
 import { SCAN_STEP, ScanStepRows, SKIP_GATE_OFF } from "@/features/vulns/scan-step-rows";
+import { VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
+import { usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 
@@ -57,6 +61,10 @@ interface ApplyProgressProps {
   jobId?: string;
   // Called once, when the job ends done: the page clears what it kept for a resend and says so.
   onJobDone?: () => void;
+  // Sends the refused write again with the override the person gave. It resolves once the server
+  // accepted the resend and rejects with the ServiceActionError when it refused it, so the dialog
+  // stays open with the reason typed.
+  onOverride?: (reason: string, keys: string[]) => Promise<void>;
   // Back to the editor, with the edits kept.
   onBack: () => void;
   // Leave the editor for the service.
@@ -136,6 +144,7 @@ export function ApplyProgress({
   objects = [],
   jobId,
   onJobDone,
+  onOverride,
   onBack,
   onClose,
   onReload,
@@ -144,6 +153,7 @@ export function ApplyProgress({
   const environment = useEnvName(envId);
   const create = mode === "create";
   const needs = useNeeds("services.control", envId);
+  const mayOverride = usePermission("vulns.override", envId);
   // A request that was accepted with a job is only started: the job says how far it got.
   const job = useServiceJob(envId, requestStatus === "success" ? jobId : undefined);
   const jobMode = requestStatus === "success" && jobId !== undefined;
@@ -188,6 +198,7 @@ export function ApplyProgress({
     enabled: accepted && !create,
   });
   const [dialog, setDialog] = useState<"rollback" | "retry" | null>(null);
+  const [overriding, setOverriding] = useState(false);
   const [settled, setSettled] = useState(false);
   const sawRunning = useRef(false);
 
@@ -213,6 +224,9 @@ export function ApplyProgress({
     return () => clearTimeout(timer);
   }, [accepted, settled, state, running, refetch]);
 
+  // The gate's refusal, when the job ended on one: it is worded by the refusal Alert, with the
+  // override for a person who may, and not as a failure of the write.
+  const scanRefusal = jobFailed ? scanRefusalOf(jobData?.items) : undefined;
   const refusal =
     status === "error"
       ? editRefusalOf(t, error, {
@@ -335,7 +349,47 @@ export function ApplyProgress({
           </Step>
         ))}
       </ol>
-      {refusal ? (
+      {scanRefusal ? (
+        <>
+          <ScanRefusalAlert
+            kind={create ? "create" : "edit"}
+            code={scanRefusal.code}
+            refusedImages={scanRefusal.images}
+            threshold={scanRefusal.threshold}
+            blocking={scanRefusal.blocking}
+            overrideAllowed={scanRefusal.overrideAllowed}
+            automatic={scanRefusal.automatic || !onOverride}
+            overridable={scanRefusal.keys.length > 0}
+            envId={envId}
+            envName={environment}
+            name={name}
+            onOverride={() => setOverriding(true)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={onBack}>
+              {t("specEditor.apply.back")}
+            </Button>
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={onClose}>
+              {t("specEditor.apply.close")}
+            </Button>
+          </div>
+          {onOverride &&
+          mayOverride &&
+          scanRefusal.overrideAllowed &&
+          !scanRefusal.automatic &&
+          scanRefusal.keys.length > 0 ? (
+            <VulnOverrideDialog
+              open={overriding}
+              onOpenChange={setOverriding}
+              kind={create ? "create" : "edit"}
+              envName={environment}
+              threshold={scanRefusal.threshold}
+              keys={overrideKeysOf(t, scanRefusal)}
+              onConfirm={onOverride}
+            />
+          ) : null}
+        </>
+      ) : refusal ? (
         <>
           {refusal.agentPolicy ? (
             <AgentUpdateNotice envId={envId} />
