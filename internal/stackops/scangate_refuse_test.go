@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
@@ -163,5 +164,21 @@ func TestGateStandaloneRefusalCleansPrePull(t *testing.T) {
 	}
 	if got := itemByID(t, job, stackops.ItemCleanup).Result["scanPulledRemoved"]; got != "1" {
 		t.Errorf("cleanup result = %v, want scanPulledRemoved=1", itemByID(t, job, stackops.ItemCleanup).Result)
+	}
+}
+
+// The cleanup names a node by the ID the ledger holds, the one WriteOnNode takes (an agent's ID), never by the swarm node ID the
+// targets are keyed by, so an image that stayed reads with its node's name.
+func TestNodeNameOfKeysByTheWriteTarget(t *testing.T) {
+	t.Parallel()
+	names := stackops.NodeNameOf(map[string]envs.NodeRef{
+		"swarm-node-1": {ID: "agent-1", Name: "worker-1"},
+		"swarm-node-2": {ID: "agent-2", Name: "worker-2"},
+	})
+	if got := names("agent-2"); got != "worker-2" {
+		t.Errorf("name of agent-2 = %q, want worker-2", got)
+	}
+	if got := names("swarm-node-1"); got != "" {
+		t.Errorf("name of a swarm node ID = %q, want none: the ledger never holds one", got)
 	}
 }
