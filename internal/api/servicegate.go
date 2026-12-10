@@ -169,7 +169,7 @@ func startServiceWrite(ctx context.Context, d ServicesDeps, p *rbac.Principal, e
 		envName = env.Name
 	}
 	release, held, ok := d.Locks.TryAcquire(envID, stackops.Holder{
-		Kind: stackops.HolderKindImageUpdate, Workload: w.name, By: p.Name, Started: time.Now().UTC(),
+		Kind: stackops.HolderKindServiceWrite, Workload: w.name, By: p.Name, Started: time.Now().UTC(),
 	})
 	if !ok {
 		return "", operationLocked(envName, held)

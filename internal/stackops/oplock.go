@@ -17,6 +17,10 @@ const HolderKindJanitor = "janitor"
 // Workload names the service, container or stack being updated, and its JobID the job that runs the update.
 const HolderKindImageUpdate = "image_update"
 
+// HolderKindServiceWrite is the Kind of the Holder of a create or an edit on the Services page that runs as a job because
+// the scan gate checks it (Phase 35). Such a holder names no stack: its Workload names the service and its JobID the job.
+const HolderKindServiceWrite = "service_write"
+
 // HolderKindIngress is the Kind of the Holder of an environment's ingress objects: an enable, a disable or an
 // ensure pass over the proxy service, its network, its join token secret and its certificate cache volume
 // (Phase 24). Such a holder names no stack, and its Workload is "ingress".
@@ -31,7 +35,7 @@ type Holder struct {
 	// RunID is the janitor run that holds the lock, empty for every other Kind.
 	RunID string
 	// Workload is what an image update (Kind HolderKindImageUpdate) updates: the name of the service or container, or
-	// of the stack. It is empty for every other Kind.
+	// of the stack; for a service write (Kind HolderKindServiceWrite) it is the service. It is empty for every other Kind.
 	Workload string
 	Started  time.Time
 }
