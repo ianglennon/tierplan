@@ -175,24 +175,21 @@ func TestGateIsNeverAskedByARotation(t *testing.T) {
 }
 
 // WR-01 of the gap review: the write gets its whole WriteBudget from the moment the gate lets go, however long what came before
-// it took. The gate here waits until the caller's deadline has passed, as a slow lookup and scan would, and then lets the
-// write go on.
+// it took. The gate here ends the caller's context before it lets the write go on, as a lookup and scan that outlast the
+// caller's deadline would (a cancel is the same end without waiting on a clock).
 func TestGateWriteGetsItsOwnBudgetAfterTheGate(t *testing.T) {
-	slowGate := func(o *objectRig) {
-		o.deps.Gate = func(ctx context.Context, _ swarmops.ImageSwitch) error {
-			<-ctx.Done()
+	create := func(o *objectRig) (swarmops.CreateResult, error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		o.deps.Gate = func(context.Context, swarmops.ImageSwitch) error {
+			cancel()
 			return nil
 		}
-	}
-	create := func(o *objectRig) (swarmops.CreateResult, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
 		return swarmops.Create(ctx, o.deps, swarmops.CreateInput{EnvID: envID, Client: o.client, Spec: chatSpec(), Caller: o.admin})
 	}
 
 	t.Run("with a budget", func(t *testing.T) {
 		o := newObjectRig(t)
-		slowGate(o)
 		o.deps.WriteBudget = time.Minute
 		res, err := create(o)
 		if err != nil {
@@ -203,11 +200,10 @@ func TestGateWriteGetsItsOwnBudgetAfterTheGate(t *testing.T) {
 		}
 	})
 
-	t.Run("without one the caller's deadline still rules", func(t *testing.T) {
+	t.Run("without one the caller's context still rules", func(t *testing.T) {
 		o := newObjectRig(t)
-		slowGate(o)
-		if _, err := create(o); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Create: %v, want the caller's deadline", err)
+		if _, err := create(o); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Create: %v, want the caller's cancel", err)
 		}
 		if len(o.fake.ServiceCreates()) != 0 {
 			t.Errorf("creates = %d, want none", len(o.fake.ServiceCreates()))
