@@ -31,6 +31,9 @@ type ServiceCreateReviewRequest struct {
 type ServiceCreateRequest struct {
 	ServiceCreateReviewRequest
 	Objects []ServiceStagedObject `json:"objects,omitempty" doc:"The networks, secrets and configs the spec names by name that do not exist yet, with the values to make them from, exactly as for an apply. At most 16 (else 422 too_many_objects). Each is created before the service, and every one is removed again if the service cannot be created"`
+	// VulnOverride is a person's reasoned override of a vulnerability refusal of this one write (D-14), as the deploy and
+	// update routes take it. It is request scoped: it goes to the gate and is kept nowhere else.
+	VulnOverride *VulnOverrideBody `json:"vulnOverride,omitempty" required:"false" doc:"Left out unless a person overrides a vulnerability refusal of this one write: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything is read, staged or made with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. The gate judges it again when the write holds the lock, and it is stored nowhere: not in the job, its items or the service.created row. An override sent with a write the gate does not check (the environment is not checked) is checked as above but not used"`
 }
 
 // ServiceCreateReviewInput is the path and body of the create review route.
@@ -106,6 +109,7 @@ func registerServiceCreate(r *httpx.Router, d ServicesDeps) {
 			"A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. " +
 			"Also 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, 422 spec_rejected, with Docker's words, for a spec Docker refuses, 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already, and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage for a kind it would create. " + problems +
 			"No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. " +
+			"A create the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. " +
 			"Needs services.manage (Env Admin) on the environment. Every attempt is audited as service.created, with result failure and the code when it was refused. " +
 			"A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. " +
 			"In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a create answers 202 with jobId and nothing made yet: it runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then makes the objects and the service with that same pinned reference; the job writes the service.created row. Every refusal above that is read before anything is made is still answered here. An environment that is not checked and a server with no gate answer 201 as before, with no jobId.",
@@ -187,6 +191,11 @@ func createService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID
 			map[string]string{"name": name, "image": "", "digest": "", "objects": "0", "code": problemIngressComponentLabel}, problemIngressComponentLabel)
 		return ServiceCreateBody{}, componentLabelError()
 	}
+	// An override the API could never honour is refused before anything is staged, judged, made or started (D-15). The gate
+	// checks it again when the write holds the lock.
+	if err := checkVulnOverride(ctx, d.Checker, d.Scan, p, envID, in.Body.VulnOverride); err != nil {
+		return ServiceCreateBody{}, err
+	}
 	objects, err := stagedObjects(in.Body.Objects)
 	if err != nil {
 		return ServiceCreateBody{}, err
@@ -223,7 +232,7 @@ func createService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID
 		return serviceWritten{serviceID: res.ServiceID, name: res.Name, Outcome: res.Outcome}, e
 	}
 	w := &serviceWrite{
-		mode: serviceModeCreate, userAgent: in.UserAgent, objects: objects, run: run,
+		mode: serviceModeCreate, userAgent: in.UserAgent, objects: objects, run: run, override: in.Body.VulnOverride.gate(),
 		action: audit.ActionServiceCreated, problem: func(ctx context.Context, d ServicesDeps, envID string, err error) (string, error) {
 			return serviceWriteProblem(ctx, d, envID, problemCreateFailed, err)
 		},
