@@ -26,6 +26,7 @@ import {
   EDIT_VERSION,
   editSpec,
   JOB_ID,
+  JOB2_ID,
   jobSequence,
   reviewBody,
   rollout,
@@ -840,6 +841,118 @@ describe("new objects", () => {
       await screen.findByRole("heading", { name: "Update complete" });
       expect(await screen.findByText("Updated api.")).toBeTruthy();
       expect(store?.list()).toHaveLength(0);
+      expect(document.body.textContent).not.toContain("hunter2");
+    });
+  });
+
+  describe("a job the scan gate refused", () => {
+    const imageDone = serviceJobItem({ id: "image", label: "Look up the image", state: "done" });
+    const KEY = "sha256:aaa linux/amd64";
+    const refusedJob = (over: Record<string, string> = {}) =>
+      serviceJobBody({
+        state: "failed",
+        items: [
+          imageDone,
+          scanStepItem({
+            state: "failed",
+            code: "vuln_blocked",
+            result: {
+              outcome: "refused",
+              code: "vuln_blocked",
+              image: "nginx:1.27",
+              keys: JSON.stringify([KEY]),
+              blocking: "true",
+              overrideAllowed: "true",
+              automatic: "false",
+              ...over,
+            },
+          }),
+          scanSubRow({
+            id: "scan:nginx:1.27|linux/amd64",
+            label: "nginx:1.27",
+            state: "done",
+            result: {
+              phase: "done",
+              outcome: "blocked",
+              image: "nginx:1.27",
+              platform: "linux/amd64",
+              key: "aaa_linux_amd64",
+              blockCount: "1",
+              threshold: "9.0",
+            },
+          }),
+          serviceJobItem({ id: "service", state: "skipped" }),
+        ],
+      });
+    const doneJob = serviceJobBody({
+      id: JOB2_ID,
+      state: "done",
+      items: [
+        imageDone,
+        scanStepItem({ state: "done", result: { outcome: "passed", override: "true" } }),
+        serviceJobItem({ id: "service", state: "done" }),
+      ],
+    });
+    const accepted = (jobId: string) =>
+      Response.json(
+        {
+          image: `registry.example.com/shop/api:1.4@${DIGEST}`,
+          digest: DIGEST,
+          pinned: false,
+          warnings: [],
+          jobId,
+          steps: [],
+          cleanup: { removed: [], notRemoved: [] },
+        },
+        { status: 202 },
+      );
+    const holder = () => staging.stores.find((s) => s.get("secret", "db-pass") !== undefined);
+
+    async function refusedApply() {
+      state.me = makeMe({
+        envs: { [SERVICE_ENV]: "operator" },
+        extras: { [SERVICE_ENV]: ["vulns.override"] },
+      });
+      let sent = 0;
+      state.apply = () => accepted(sent++ === 0 ? JOB_ID : JOB2_ID);
+      state.job = jobSequence(refusedJob());
+      state.job2 = jobSequence(doneJob);
+      state.review = () => Response.json(reviewBody({ spec: withRefs(), missing }));
+      renderAt();
+      await ready();
+      typeIntoEditor(yaml(withRefs()));
+      fireEvent.click(reviewButton());
+      await screen.findByRole("heading", { name: "Review changes", level: 2 });
+      const card = within(screen.getByRole("region", { name: "New objects" }));
+      fireEvent.change(card.getByLabelText("Value"), { target: { value: "hunter2" } });
+      fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    }
+
+    it("shows the refusal, and an override from the editor resends the same apply and follows the new job to done", async () => {
+      await refusedApply();
+      const alert = await screen.findByRole("alert");
+      expect(within(alert).getByText("Change blocked by vulnerabilities")).toBeTruthy();
+      fireEvent.click(within(alert).getByRole("button", { name: "Override and apply…" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("nginx:1.27")).toBeTruthy();
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+        target: { value: "fix is upstream" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Apply anyway" }));
+      await waitFor(() => expect(posts("/apply")).toHaveLength(2));
+      expect(posts("/apply")[1]?.body).toEqual({
+        version: EDIT_VERSION,
+        spec: withRefs(),
+        objects: [
+          { kind: "network", name: "front" },
+          { kind: "secret", name: "db-pass", data: btoa("hunter2") },
+        ],
+        vulnOverride: { reason: "fix is upstream", keys: [KEY] },
+      });
+      await screen.findByRole("heading", { name: "Update complete" });
+      expect(await screen.findByText("Updated api.")).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(holder()?.list()).toHaveLength(0);
       expect(document.body.textContent).not.toContain("hunter2");
     });
   });

@@ -209,6 +209,8 @@ type JobItem = components["schemas"]["StackJobItemBody"];
 
 // The ID the service job tests follow.
 export const JOB_ID = "j1";
+// The job an override's resend starts, the second the same editor follows.
+export const JOB2_ID = "j2";
 
 // One item of a service job (image, scan, service): waiting, with what a test overrides.
 export function serviceJobItem(over: Partial<JobItem> = {}): JobItem {
@@ -295,6 +297,10 @@ export interface ServiceApiState {
   // GET .../service-jobs/{JOB_ID}: the job a gated create or edit started. A test that does not
   // follow one leaves it out, and the route answers 404.
   job?: () => Response | Promise<Response>;
+  // GET .../service-jobs/{JOB2_ID}: the job of an override's resend.
+  job2?: () => Response | Promise<Response>;
+  // POST .../service-jobs/{JOB_ID}/cancel: stops the scan of the job. Left out, the route answers 404.
+  cancel?: () => Response | Promise<Response>;
 }
 
 // serviceFetch answers the page's requests: the app shell's, the service and its inspect, and
@@ -381,6 +387,10 @@ export function serviceFetch(state: ServiceApiState) {
         return state.apply ? state.apply() : new Response(null, { status: 404 });
       case `${base}/service-jobs/${JOB_ID}`:
         return state.job ? state.job() : new Response(null, { status: 404 });
+      case `${base}/service-jobs/${JOB2_ID}`:
+        return state.job2 ? state.job2() : new Response(null, { status: 404 });
+      case `${base}/service-jobs/${JOB_ID}/cancel`:
+        return state.cancel ? state.cancel() : new Response(null, { status: 404 });
       case `${base}/services/scale`:
         return state.scale();
       case `${base}/services/review`:
