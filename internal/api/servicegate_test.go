@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -555,8 +556,8 @@ func wantServiceJob(t *testing.T, c *roleCaller, jobID, state string) serviceJob
 	return ans
 }
 
-// waitServiceJob answers a gated write's 202 and waits for its job to end.
-func waitServiceJob(t *testing.T, f *envFix, rec *httptest.ResponseRecorder) string {
+// jobIDOf is the jobId of a gated write's 202 answer.
+func jobIDOf(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	if rec.Code != http.StatusAccepted && rec.Code != http.StatusCreated {
 		t.Fatalf("write: %d %s", rec.Code, rec.Body)
@@ -567,10 +568,17 @@ func waitServiceJob(t *testing.T, f *envFix, rec *httptest.ResponseRecorder) str
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.JobID == "" {
 		t.Fatalf("answer = %s (%v), want a jobId", rec.Body, err)
 	}
-	if _, err := f.jobHub.Wait(testsupport.Context(t), got.JobID); err != nil {
+	return got.JobID
+}
+
+// waitServiceJob answers a gated write's 202 and waits for its job to end.
+func waitServiceJob(t *testing.T, f *envFix, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	id := jobIDOf(t, rec)
+	if _, err := f.jobHub.Wait(testsupport.Context(t), id); err != nil {
 		t.Fatal(err)
 	}
-	return got.JobID
+	return id
 }
 
 // A refused edit ends at the scan: the gate's code and sentence on the scan item with the refusal's result, the service item
@@ -677,5 +685,239 @@ func TestServiceGateWarnedEditGoesOnAndKeepsTheImage(t *testing.T) {
 	}
 	if got := imageDeletes(f); len(got) != 0 {
 		t.Errorf("image deletes = %v, want none: the written service uses the image", got)
+	}
+}
+
+// cancelServiceJob is POST .../service-jobs/{jobId}/cancel as the caller.
+func (c *roleCaller) cancelServiceJob(jobID string) *httptest.ResponseRecorder {
+	return c.do(http.MethodPost, "service-jobs/"+jobID+"/cancel", "")
+}
+
+// blockAtJudge makes the gate wait inside Judge until release is called, and closes reached when it is asked. The test frees it
+// again when it ends, so a failed test never leaves the job waiting.
+func blockAtJudge(t *testing.T, gate *stackopstest.FakeScanGate) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	at, free := make(chan struct{}), make(chan struct{})
+	var once, onceAt sync.Once
+	gate.OnJudge = func(stackops.GateRequest) {
+		onceAt.Do(func() { close(at) })
+		<-free
+	}
+	release = func() { once.Do(func() { close(free) }) }
+	t.Cleanup(release)
+	return at, release
+}
+
+// awaitJudge waits until the job is inside the gate.
+func awaitJudge(t *testing.T, reached <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-reached:
+	case <-testsupport.Context(t).Done():
+		t.Fatal("the job never reached the gate")
+	}
+}
+
+// A person who cancels the job while the gate scans stops the scan: nothing is written, the pull is removed, the scan item ends
+// failed with cancelled, and one audit row says so (D-09, D-18, GATE-06).
+func TestServiceGateCancelStopsTheScanAndRemovesThePull(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	gate.Verdict.Outcome = stackops.GateCancelled
+	f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{editNewImage}, editableService(nil)))
+	pulledOn(gate, e, editNewImage)
+	reached, release := blockAtJudge(t, gate)
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	jobID := jobIDOf(t, op.apply("svc-api", body))
+	awaitJudge(t, reached)
+	rec := op.cancelServiceJob(jobID)
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), jobID) {
+		t.Fatalf("cancel: %d %s, want 202 with the jobId", rec.Code, rec.Body)
+	}
+	release()
+	if _, err := f.jobHub.Wait(testsupport.Context(t), jobID); err != nil {
+		t.Fatal(err)
+	}
+
+	ans := wantServiceJob(t, op, jobID, jobs.JobPartial)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemFailed || scan.Code != jobs.CodeCancelled || scan.Result["scanPulledRemoved"] != "1" {
+		t.Errorf("scan item = %+v, want failed with cancelled and the pull removed", scan)
+	}
+	if it := ans.item("service"); it == nil || it.State != jobs.ItemSkipped || it.Code != stackops.CodeNotRun {
+		t.Errorf("service item = %+v, want skipped, not_run", it)
+	}
+	wantNothingWritten(t, f)
+	if got := imageDeletes(f); len(got) != 1 || strings.Contains(got[0], "force") {
+		t.Errorf("image deletes = %v, want the pulled name removed once, without force", got)
+	}
+	if rows := f.serviceAudits(t); len(rows) != 1 || rows[0].Action != audit.ActionServiceUpdated || rows[0].Result != "failure" || rows[0].Reason != jobs.CodeCancelled {
+		t.Errorf("audit rows = %+v, want one service.updated failure, cancelled", rows)
+	}
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
+	}
+	// A second cancel of the ended job is the 409 of every job route.
+	if rec := op.cancelServiceJob(jobID); rec.Code != http.StatusConflict || problemType(t, rec) != "job_finished" {
+		t.Errorf("second cancel: %d %s, want 409 job_finished", rec.Code, rec.Body)
+	}
+}
+
+// Who may cancel a service job: the person who started it, or anyone holding services.control on the environment, as for the
+// job's GET (D-09, T-35-56). Anyone else, and a job of another environment, gets the 404 of a job that is gone, and the job
+// runs on.
+func TestServiceGateWhoMayCancelAServiceJob(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name, user, role string
+		want             int
+	}{
+		{"the person who started it", "operator-1", "operator", http.StatusAccepted},
+		{"another holder of services.control", "operator-2", "operator", http.StatusAccepted},
+		{"a viewer who did not start it", "viewer-1", "viewer", http.StatusNotFound},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			gate := stackopstest.NewFakeScanGate()
+			if row.want == http.StatusAccepted {
+				gate.Verdict.Outcome = stackops.GateCancelled
+			}
+			f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{editNewImage}, editableService(nil)))
+			reached, release := blockAtJudge(t, gate)
+			starter := f.caller(t, e, "operator-1", "operator")
+			_, body := starter.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+			jobID := jobIDOf(t, starter.apply("svc-api", body))
+			awaitJudge(t, reached)
+
+			actor := starter
+			if row.user != "operator-1" {
+				actor = f.caller(t, e, row.user, row.role)
+			}
+			rec := actor.cancelServiceJob(jobID)
+			if rec.Code != row.want {
+				t.Fatalf("cancel: %d %s, want %d", rec.Code, rec.Body, row.want)
+			}
+			if row.want == http.StatusNotFound {
+				if problemType(t, rec) != "service_job_not_found" {
+					t.Errorf("cancel: %s, want service_job_not_found", rec.Body)
+				}
+				if job, ok := f.jobHub.Get(jobID); !ok || job.State != jobs.JobRunning {
+					t.Errorf("job = %+v, want it running on after a refused cancel", job)
+				}
+			}
+			release()
+			if _, err := f.jobHub.Wait(testsupport.Context(t), jobID); err != nil {
+				t.Fatal(err)
+			}
+			want := jobs.JobPartial
+			if row.want == http.StatusNotFound {
+				want = jobs.JobDone
+			}
+			wantServiceJob(t, starter, jobID, want)
+		})
+	}
+
+	t.Run("a job of another environment", func(t *testing.T) {
+		t.Parallel()
+		f, e := gatedServiceEnvOf(t, stackopstest.NewFakeScanGate(), nil, swarmManagerEngine(editableService(nil)))
+		starter := f.caller(t, e, "operator-1", "operator")
+		free := make(chan struct{})
+		t.Cleanup(func() { close(free) })
+		other, err := f.jobHub.Start(jobs.Spec{Kind: "service_write", EnvID: "env-elsewhere", Owner: "user:operator-1"},
+			func(_ context.Context, _ *jobs.Reporter) { <-free })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := starter.cancelServiceJob(other.ID); rec.Code != http.StatusNotFound || problemType(t, rec) != "service_job_not_found" {
+			t.Errorf("cancel: %d %s, want 404 service_job_not_found", rec.Code, rec.Body)
+		}
+		if job, ok := f.jobHub.Get(other.ID); !ok || job.State != jobs.JobRunning {
+			t.Errorf("job = %+v, want it running on", job)
+		}
+		if rec := starter.cancelServiceJob("no-such-job"); rec.Code != http.StatusNotFound || problemType(t, rec) != "service_job_not_found" {
+			t.Errorf("cancel of a job that is gone: %d %s, want 404 service_job_not_found", rec.Code, rec.Body)
+		}
+	})
+}
+
+// problemError is one entry of a problem's errors.
+type problemError struct {
+	Location string `json:"location"`
+	Message  string `json:"message"`
+}
+
+// A write Docker rejects after the gate let it go on ends the service item failed with the problem the synchronous route
+// answers, the staged objects removed and said so, the gate's pull removed, and one audit row with the code (D-17, D-18).
+func TestServiceGateWriteThatFailsAfterTheScanReportsTheProblemAndRemovesThePull(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	cfg := engineHolding([]string{chatImageRef}, editableService(nil))
+	cfg.ServiceCreateError = "the manager refuses this spec"
+	f, e := gatedServiceEnvOf(t, gate, nil, cfg)
+	pulledOn(gate, e, chatImageRef)
+	admin := f.caller(t, e, "envadmin-1", "admin")
+
+	rec := admin.create(chatBody(t, func(spec map[string]any) {
+		refsStaged(spec)
+		containerSpecOf(spec)["Image"] = chatImageRef
+	}, stagedObjects()))
+	jobID := waitServiceJob(t, f, rec)
+
+	jobRec := admin.serviceJob(jobID)
+	noStagedValue(t, "the GET body", jobRec.Body.String())
+	var ans struct {
+		serviceJobAnswer
+		Problem *struct {
+			Status int            `json:"status"`
+			Type   string         `json:"type"`
+			Detail string         `json:"detail"`
+			Errors []problemError `json:"errors"`
+		} `json:"problem"`
+	}
+	if err := json.Unmarshal(jobRec.Body.Bytes(), &ans); err != nil {
+		t.Fatal(err)
+	}
+	if ans.State != jobs.JobPartial {
+		t.Fatalf("job = %+v, want partial: the image and scan steps ended done", ans.serviceJobAnswer)
+	}
+	if it := ans.item("scan"); it == nil || it.State != jobs.ItemDone || it.Result["outcome"] != "passed" {
+		t.Errorf("scan item = %+v, want done, passed", it)
+	}
+	svc := ans.item("service")
+	if svc == nil || svc.State != jobs.ItemFailed || svc.Code != "spec_rejected" {
+		t.Fatalf("service item = %+v, want failed with spec_rejected", svc)
+	}
+	if svc.Result["scanPulledRemoved"] != "1" {
+		t.Errorf("service result = %v, want scanPulledRemoved=1 (the scan item had ended)", svc.Result)
+	}
+	if ans.Problem == nil || ans.Problem.Status != http.StatusUnprocessableEntity || ans.Problem.Type != "spec_rejected" ||
+		!strings.HasPrefix(ans.Problem.Detail, "Couldn't create chat. Docker rejected these settings: ") ||
+		!strings.HasSuffix(ans.Problem.Detail, " The 3 objects created for this change were removed.") {
+		t.Fatalf("problem = %+v, want what the synchronous create answers", ans.Problem)
+	}
+	got := map[string]bool{}
+	for _, er := range ans.Problem.Errors {
+		got[er.Location+" "+er.Message] = true
+	}
+	for _, want := range []string{"removed network:front", "removed secret:db-pass", "removed config:app.conf"} {
+		if !got[want] {
+			t.Errorf("problem errors = %v, want %q", ans.Problem.Errors, want)
+		}
+	}
+	if reason := slices.IndexFunc(ans.Problem.Errors, func(er problemError) bool { return er.Location == "reason" }); reason < 0 ||
+		!strings.Contains(ans.Problem.Errors[reason].Message, "the manager refuses this spec") {
+		t.Errorf("problem errors = %v, want the reason on its own", ans.Problem.Errors)
+	}
+	if got := imageDeletes(f); len(got) != 1 || strings.Contains(got[0], "force") {
+		t.Errorf("image deletes = %v, want the gate's pull removed once, without force", got)
+	}
+	if rows := f.serviceAudits(t); len(rows) != 1 || rows[0].Action != audit.ActionServiceCreated || rows[0].Reason != "spec_rejected" || rows[0].Details["objects"] != "3" {
+		t.Errorf("audit rows = %+v, want one service.created failure, spec_rejected", rows)
+	}
+	noStagedValue(t, "the audit log", f.allAuditDetails(t))
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
 	}
 }
