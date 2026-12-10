@@ -19,6 +19,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/internal/updates"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // Phase 35, D-22: which paths reach the scan-before-switch gate and which are exempt, and why.
@@ -59,6 +60,8 @@ var gatedSites = []gateSite{
 	{"internal/api/stackdeploy.go:deployDraft", "every swarm deploy, git auto-deploy and webhook deploy: calls Deps.DeploySwarm without Rollback"},
 	{"internal/api/stackdeploy.go:deployStandaloneStack", "every standalone deploy, git auto-deploy and webhook deploy: calls Deps.DeployStandalone without Rollback"},
 	{"internal/api/updates_stack.go:stackUpdate.revise", "a stack update (and so a bulk update's stack items): calls the two deploys without Rollback"},
+	{"internal/swarmops/create.go:Create", "the Gate hook in commit sits after the image pin and before the first object or service write; the Services page routes set it in a gated environment and run the create in a service_write job under the operation lock (plans 35-25, 35-26)"},
+	{"internal/swarmops/apply.go:Apply", "the Gate hook in commit sits after the image pin and before the first object or service write; the Services page routes set it in a gated environment and run the edit in a service_write job under the operation lock (plans 35-25, 35-26); a write that keeps the running digest is not a switch (D-20)"},
 }
 
 // exemptSites are the functions that write to an engine and are not a gated deploy or update, each with the reason.
@@ -69,9 +72,7 @@ var exemptSites = []gateSite{
 	{"internal/stackops/lifecycle.go:lifecycle.recreate", "a stack start recreates a service from its stored spec, with the image the stack ran (GATE-05)"},
 	{"internal/stackops/lifecycle.go:lifecycle.startSwarm", "a stack start scales services back up with the images the stack already ran (GATE-05)"},
 	{"internal/stackops/lifecycle.go:lifecycle.stopSwarm", "a stack stop scales services to zero and writes no new image (GATE-05)"},
-	{"internal/swarmops/create.go:Create", "a service create is not a deploy or update of a compose stack (Open Question 3)"},
-	{"internal/swarmops/apply.go:Apply", "a service edit is not a deploy or update of a compose stack (Open Question 3)"},
-	{"internal/swarmops/rotate.go:rotation.service", "a secret or config rotation re-writes a service with the image it runs, not a deploy or update of a compose stack (Open Question 3)"},
+	{"internal/swarmops/rotate.go:rotation.service", "a rotation re-writes the service with the image it runs, so no image is switched to; it stays exempt by the maintainer's decision of 2026-12-10 (GATE-05)"},
 	{"internal/ingressdeploy/enable.go:Service.ensureService", "TierPlan's own ingress service, not a compose stack (D-21, Open Question 3)"},
 	{"internal/ingressdeploy/ensure.go:Service.ensureKeepalived", "TierPlan's own keepalived service, not a compose stack (D-21, Open Question 3)"},
 	{"internal/ingressdeploy/ensure_standalone.go:Service.redeployStandalone", "TierPlan's own ingress on a standalone host: DeploySystem sets SkipSystem itself (D-21)"},
@@ -334,12 +335,15 @@ func wantJudgedFirst(t *testing.T, gate *stackopstest.FakeScanGate, before int, 
 	}
 }
 
-// D-22, behavioural half and GATE-01: the eight paths that switch an image each call Judge once for the changed image,
+// withGate is the fixture tune that gives the routes the scripted gate.
+func withGate(gate *stackopstest.FakeScanGate) func(*envFix) {
+	return func(f *envFix) { f.scanGate = gate }
+}
+
+// D-22, behavioural half and GATE-01: the ten paths that switch an image each call Judge once for the changed image,
 // under the environment's operation lock, before any write to the engine for it.
 func TestGateEnumerationPaths(t *testing.T) {
 	t.Parallel()
-	withGate := func(gate *stackopstest.FakeScanGate) func(*envFix) { return func(f *envFix) { f.scanGate = gate } }
-
 	t.Run("swarm_deploy", func(t *testing.T) {
 		t.Parallel()
 		gate := stackopstest.NewFakeScanGate()
@@ -490,14 +494,49 @@ func TestGateEnumerationPaths(t *testing.T) {
 
 		wantJudgedFirst(t, gate, 0, seen, false)
 	})
+
+	t.Run("service_create", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e := gatedServiceEnvTuned(t, nil, withGate(gate), editableService(nil))
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		seen := watchGate(gate, f, e.ID, engineWrites(f))
+
+		waitDone(t, f, jobIDOf(t, admin.create(chatBody(t, nil, nil))))
+
+		wantJudgedFirst(t, gate, 0, seen, false)
+	})
+
+	t.Run("service_edit", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e := gatedServiceEnvTuned(t, nil, withGate(gate), editableService(nil))
+		operator := f.caller(t, e, "operator-1", "operator")
+		seen := watchGate(gate, f, e.ID, engineWrites(f))
+		_, body := operator.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+		waitDone(t, f, jobIDOf(t, operator.apply("svc-api", body)))
+
+		wantJudgedFirst(t, gate, 0, seen, false)
+	})
+}
+
+// waitDone waits for a service job to end and fails unless it ended done.
+func waitDone(t *testing.T, f *envFix, jobID string) {
+	t.Helper()
+	job, err := f.jobHub.Wait(testsupport.Context(t), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.State != jobs.JobDone {
+		t.Fatalf("job = %s: %+v, want it done", job.State, job.Items)
+	}
 }
 
 // D-21 and GATE-05: a manual roll back, the automatic roll back after a failed stack update and a stack's stop and start reach
 // the engine and never ask the gate. (A roll back restores an image that ran; a stop and a start switch no image.)
 func TestGateEnumerationExemptPaths(t *testing.T) {
 	t.Parallel()
-	withGate := func(gate *stackopstest.FakeScanGate) func(*envFix) { return func(f *envFix) { f.scanGate = gate } }
-
 	t.Run("manual_rollback", func(t *testing.T) {
 		t.Parallel()
 		gate := stackopstest.NewFakeScanGate()
@@ -569,6 +608,45 @@ func TestGateEnumerationExemptPaths(t *testing.T) {
 		}
 		if n := gate.Judged(); n != judged {
 			t.Errorf("Judge was called %d times by a stop and a start, want none", n-judged)
+		}
+	})
+
+	// A service edit that keeps the running digest switches no image (D-20): it answers synchronously and is never judged.
+	t.Run("service_edit_same_digest", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e := gatedServiceEnvTuned(t, nil, withGate(gate), editableService(nil))
+		operator := f.caller(t, e, "operator-1", "operator")
+		_, body := operator.maskedSpec("svc-api", func(spec map[string]any) {
+			mode, _ := spec["Mode"].(map[string]any)
+			replicated, _ := mode["Replicated"].(map[string]any)
+			replicated["Replicas"] = 3
+		})
+
+		wantSyncApply(t, f, gate, operator.apply("svc-api", body))
+		if ups := f.fake.ServiceUpdates(); len(ups) != 1 || ups[0].Spec.Mode.Replicated == nil || *ups[0].Spec.Mode.Replicated.Replicas != 3 {
+			t.Errorf("service updates = %+v, want the one that set three replicas", ups)
+		}
+	})
+
+	// A rotation of a secret a service uses re-writes the service with the image it runs: exempt by decision (GATE-05).
+	t.Run("secret_rotation", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		cfg := swarmManagerEngine(rotateServices()...)
+		rotateObjects(&cfg)
+		f, e := gatedServiceEnvOf(t, gate, nil, cfg)
+
+		rec := f.rotateCall(t, e, "secrets", "sec-db", "rotate", rotateBody(rotateValue, ""))
+		if rec.code != http.StatusOK {
+			t.Fatalf("rotate: %d %s", rec.code, rec.body)
+		}
+
+		if n := len(f.fake.ServiceUpdates()); n == 0 {
+			t.Error("the rotation updated no service, so a zero Judge proves nothing")
+		}
+		if n := gate.Judged(); n != 0 {
+			t.Errorf("Judge was called %d times by a rotation, want none", n)
 		}
 	})
 }
