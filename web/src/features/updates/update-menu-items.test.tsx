@@ -376,6 +376,16 @@ describe("UpdateMenuItems: Update…", () => {
     await disabledItem("Waiting for a deploy to finish. shop is deploying.");
   });
 
+  it("names the service a Services-page change holds the environment for", async () => {
+    await mount(
+      info({
+        state: "busy",
+        holder: { kind: "service", by: "ada", workload: "web", started: new Date().toISOString() },
+      }),
+    );
+    await disabledItem("Waiting for a deploy to finish. web is being changed.");
+  });
+
   it("is unavailable while this workload is updating, and points to the console", async () => {
     await mount(info({ state: "updating", jobId: "j1" }));
     await disabledItem("An update is already running. Open the console.");
