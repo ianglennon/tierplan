@@ -908,14 +908,22 @@ describe("new objects", () => {
       );
     const holder = () => staging.stores.find((s) => s.get("secret", "db-pass") !== undefined);
 
-    async function refusedApply() {
+    interface RefusedApply {
+      // Whether the person holds vulns.override (an Operator holds it only as an extra).
+      override?: boolean;
+      job?: ReturnType<typeof refusedJob>;
+      // What the apply answers when it is sent again; a job that runs to done by default.
+      resend?: () => Response;
+    }
+
+    async function refusedApply({ override = true, job, resend }: RefusedApply = {}) {
       state.me = makeMe({
         envs: { [SERVICE_ENV]: "operator" },
-        extras: { [SERVICE_ENV]: ["vulns.override"] },
+        extras: override ? { [SERVICE_ENV]: ["vulns.override"] } : {},
       });
       let sent = 0;
-      state.apply = () => accepted(sent++ === 0 ? JOB_ID : JOB2_ID);
-      state.job = jobSequence(refusedJob());
+      state.apply = () => (sent++ === 0 ? accepted(JOB_ID) : (resend?.() ?? accepted(JOB2_ID)));
+      state.job = jobSequence(job ?? refusedJob());
       state.job2 = jobSequence(doneJob);
       state.review = () => Response.json(reviewBody({ spec: withRefs(), missing }));
       renderAt();
@@ -926,6 +934,16 @@ describe("new objects", () => {
       const card = within(screen.getByRole("region", { name: "New objects" }));
       fireEvent.change(card.getByLabelText("Value"), { target: { value: "hunter2" } });
       fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    }
+
+    async function openOverride(reason = "fix is upstream") {
+      const alert = await screen.findByRole("alert");
+      fireEvent.click(within(alert).getByRole("button", { name: "Override and apply…" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+        target: { value: reason },
+      });
+      return dialog;
     }
 
     it("shows the refusal, and an override from the editor resends the same apply and follows the new job to done", async () => {
@@ -957,6 +975,56 @@ describe("new objects", () => {
       expect(store?.list()).toHaveLength(0);
       expect(document.body.textContent).not.toContain("hunter2");
     });
+
+    it("offers no override to a person without vulns.override, and says which permission it needs", async () => {
+      await refusedApply({ override: false });
+      const alert = await screen.findByRole("alert");
+      expect(within(alert).getByText("Change blocked by vulnerabilities")).toBeTruthy();
+      expect(within(alert).queryByRole("button", { name: /Override/ })).toBeNull();
+      expect(
+        within(alert).getByText(/You can't override a vulnerability block\. Ask an administrator/),
+      ).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("says overrides are off in the environment, and offers no override, when the refusal says so", async () => {
+      await refusedApply({ job: refusedJob({ overrideAllowed: "false" }) });
+      const alert = await screen.findByRole("alert");
+      expect(within(alert).queryByRole("button", { name: /Override/ })).toBeNull();
+      expect(within(alert).getByText(/Overrides are turned off in Lab swarm\./)).toBeTruthy();
+    });
+
+    it.each([
+      [
+        409,
+        "vuln_override_not_allowed",
+        "Overrides were turned off in Lab swarm while you were typing.",
+      ],
+      [
+        422,
+        "vuln_override_keys",
+        "The image changed since you reviewed this change, so this reason no longer covers it. Go back to the review and apply again.",
+      ],
+    ])(
+      "keeps the dialog and the reason when the resend is refused %s %s, and follows no job",
+      async (status, type, words) => {
+        await refusedApply({ resend: () => problem(status, type) });
+        const dialog = await openOverride();
+        fireEvent.click(within(dialog).getByRole("button", { name: "Apply anyway" }));
+        expect(await within(dialog).findByText(words)).toBeTruthy();
+        expect(screen.getByRole("dialog")).toBe(dialog);
+        expect(
+          (within(dialog).getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value,
+        ).toBe("fix is upstream");
+        expect(posts("/apply")).toHaveLength(2);
+        expect(state.sent.filter((s) => s.path.endsWith(`/service-jobs/${JOB2_ID}`))).toHaveLength(
+          0,
+        );
+        // The refusal still stands, and the typed value is still held for another try.
+        expect(screen.getByText("Change blocked by vulnerabilities")).toBeTruthy();
+        expect(holder()).toBeDefined();
+      },
+    );
   });
 
   it("says the objects made for a failed apply were removed, and keeps the edits and the typed value on the way back", async () => {
@@ -1409,6 +1477,92 @@ describe("creating a service", () => {
     );
     // A new service has no rolling update to follow.
     expect(state.sent.filter((s) => s.path.endsWith("/rollout"))).toHaveLength(0);
+  });
+
+  it("overrides a refused create from the editor: the resend carries the spec and the override and follows the new job", async () => {
+    const KEY = "sha256:bbb linux/amd64";
+    const refused = serviceJobBody({
+      mode: "create",
+      service: "chat",
+      serviceId: "",
+      state: "failed",
+      items: [
+        serviceJobItem({ id: "image", label: "Look up the image", state: "done" }),
+        scanStepItem({
+          state: "failed",
+          code: "vuln_unverified",
+          result: {
+            outcome: "refused",
+            code: "vuln_unverified",
+            image: "nginx:1.27",
+            keys: JSON.stringify([KEY]),
+            blocking: "true",
+            overrideAllowed: "true",
+            automatic: "false",
+          },
+        }),
+        scanSubRow({
+          id: "scan:nginx:1.27|linux/amd64",
+          label: "nginx:1.27",
+          state: "done",
+          result: {
+            phase: "done",
+            outcome: "unverified",
+            reasonCode: "scan_timeout",
+            image: "nginx:1.27",
+            platform: "linux/amd64",
+            key: "bbb_linux_amd64",
+          },
+        }),
+        serviceJobItem({ id: "service", state: "skipped" }),
+      ],
+    });
+    let sent = 0;
+    state.create = () =>
+      Response.json(
+        {
+          ...createdBody({ id: "" }),
+          jobId: sent++ === 0 ? JOB_ID : JOB2_ID,
+        },
+        { status: 202 },
+      );
+    state.job = jobSequence(refused);
+    state.job2 = jobSequence(
+      serviceJobBody({
+        id: JOB2_ID,
+        mode: "create",
+        service: "chat",
+        serviceId: CREATED_ID,
+        state: "done",
+        items: [
+          serviceJobItem({ id: "image", state: "done" }),
+          scanStepItem({ state: "done", result: { outcome: "passed", override: "true" } }),
+          serviceJobItem({ id: "service", state: "done" }),
+        ],
+      }),
+    );
+    renderAt(NEW);
+    await reviewIt();
+    fireEvent.click(screen.getByRole("button", { name: "Create service" }));
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Create stopped: couldn't check for vulnerabilities"),
+    ).toBeTruthy();
+    fireEvent.click(within(alert).getByRole("button", { name: "Override and create…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create without a finished scan?" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "the scanner is down" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create anyway" }));
+    await waitFor(() => expect(posts("/services")).toHaveLength(2));
+    expect(posts("/services")[1]?.body).toEqual({
+      spec: chatSpec(),
+      vulnOverride: { reason: "the scanner is down", keys: [KEY] },
+    });
+    await screen.findByRole("heading", { name: "Created chat" });
+    expect(screen.getByRole("link", { name: "View service" }).getAttribute("href")).toBe(
+      CREATED_PAGE,
+    );
   });
 
   it("creates the service that was reviewed, not one edited while the review was out", async () => {
