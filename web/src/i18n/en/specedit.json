@@ -198,7 +198,8 @@
         "working": "Working",
         "done": "Done",
         "failed": "Failed",
-        "skipped": "Skipped"
+        "skipped": "Skipped",
+        "cancelled": "Cancelled"
       },
       "cancel": "Cancel",
       "cancelling": "Cancelling…",
