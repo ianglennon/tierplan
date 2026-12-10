@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/swarm"
 
@@ -171,4 +172,45 @@ func TestGateIsNeverAskedByARotation(t *testing.T) {
 	if len(g.asked) != 0 || res.Updated == 0 {
 		t.Errorf("the gate was asked %d times and %d services were updated, want a rotation that never asks", len(g.asked), res.Updated)
 	}
+}
+
+// WR-01 of the gap review: the write gets its whole WriteBudget from the moment the gate lets go, however long what came before
+// it took. The gate here waits until the caller's deadline has passed, as a slow lookup and scan would, and then lets the
+// write go on.
+func TestGateWriteGetsItsOwnBudgetAfterTheGate(t *testing.T) {
+	slowGate := func(o *objectRig) {
+		o.deps.Gate = func(ctx context.Context, _ swarmops.ImageSwitch) error {
+			<-ctx.Done()
+			return nil
+		}
+	}
+	create := func(o *objectRig) (swarmops.CreateResult, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		return swarmops.Create(ctx, o.deps, swarmops.CreateInput{EnvID: envID, Client: o.client, Spec: chatSpec(), Caller: o.admin})
+	}
+
+	t.Run("with a budget", func(t *testing.T) {
+		o := newObjectRig(t)
+		slowGate(o)
+		o.deps.WriteBudget = time.Minute
+		res, err := create(o)
+		if err != nil {
+			t.Fatalf("Create: %v, want the write to run on its own budget after the gate", err)
+		}
+		if res.ServiceID == "" || len(o.fake.ServiceCreates()) != 1 {
+			t.Errorf("result = %+v, creates = %d, want the service created once", res, len(o.fake.ServiceCreates()))
+		}
+	})
+
+	t.Run("without one the caller's deadline still rules", func(t *testing.T) {
+		o := newObjectRig(t)
+		slowGate(o)
+		if _, err := create(o); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Create: %v, want the caller's deadline", err)
+		}
+		if len(o.fake.ServiceCreates()) != 0 {
+			t.Errorf("creates = %d, want none", len(o.fake.ServiceCreates()))
+		}
+	})
 }
