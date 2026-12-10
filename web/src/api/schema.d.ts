@@ -16910,10 +16910,10 @@ export interface components {
             /** @description The job that runs the operation: open its console at .../stacks/{stackId}/deploys/{jobId}. Empty for the instant between the lock being taken and the job starting */
             jobId: string;
             /**
-             * @description What the operation is. janitor is the janitor cleaning the environment: it names no stack, so stackId and stackName are empty and runId names the run
+             * @description What the operation is. janitor is the janitor cleaning the environment and runId names the run. service_write is a create or an edit from the Services page, image_update an image update of one workload, and ingress a change of the environment's ingress. None of these four is on a stack, so stackId and stackName are empty, and the job's console is not a stack deploy's
              * @enum {string}
              */
-            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor";
+            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor" | "service_write" | "image_update" | "ingress";
             /** @description Left out unless the kind is janitor: the janitor run that holds the lock, which GET .../janitor/runs/{runId} reads */
             runId?: string;
             /** @description The stack the running operation is on */
@@ -16924,6 +16924,8 @@ export interface components {
             startedAt: string;
             /** @description Who started it, as a name */
             startedBy: string;
+            /** @description Left out unless the kind is service_write or image_update: the service, container or stack the operation is on */
+            workload?: string;
         };
         StackNameCheckBody: {
             /** @description The sentence to show for a name that cannot be used, naming the environment where it matters; empty when it is available */
