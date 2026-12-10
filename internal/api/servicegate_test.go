@@ -719,7 +719,7 @@ func awaitJudge(t *testing.T, reached <-chan struct{}) {
 }
 
 // A person who cancels the job while the gate scans stops the scan: nothing is written, the pull is removed, the scan item ends
-// failed with cancelled, and one audit row says so (D-09, D-18, GATE-06).
+// cancelled, and one audit row says so (D-09, D-18, GATE-06).
 func TestServiceGateCancelStopsTheScanAndRemovesThePull(t *testing.T) {
 	t.Parallel()
 	gate := stackopstest.NewFakeScanGate()
@@ -742,8 +742,9 @@ func TestServiceGateCancelStopsTheScanAndRemovesThePull(t *testing.T) {
 	}
 
 	ans := wantServiceJob(t, op, jobID, jobs.JobPartial)
-	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemFailed || scan.Code != jobs.CodeCancelled || scan.Result["scanPulledRemoved"] != "1" {
-		t.Errorf("scan item = %+v, want failed with cancelled and the pull removed", scan)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemCancelled || scan.Code != jobs.CodeCancelled || scan.Result["scanPulledRemoved"] != "1" ||
+		scan.Message != "Cancelled while the image was being checked. Nothing was changed." {
+		t.Errorf("scan item = %+v, want cancelled with cancelled, the person's sentence and the pull removed", scan)
 	}
 	if it := ans.item("service"); it == nil || it.State != jobs.ItemSkipped || it.Code != stackops.CodeNotRun {
 		t.Errorf("service item = %+v, want skipped, not_run", it)
@@ -1378,8 +1379,9 @@ func TestServiceGateCancelledJobStopsOnTheSkipPath(t *testing.T) {
 	jobID := waitServiceJob(t, f, op.apply("svc-api", body))
 
 	ans := wantServiceJob(t, op, jobID, jobs.JobPartial)
-	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemFailed || scan.Code != jobs.CodeCancelled {
-		t.Errorf("scan item = %+v, want failed with cancelled", scan)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemCancelled || scan.Code != jobs.CodeCancelled ||
+		scan.Message != "Cancelled while the image was being checked. Nothing was changed." {
+		t.Errorf("scan item = %+v, want cancelled with cancelled and the person's sentence", scan)
 	}
 	if ups := f.fake.ServiceUpdates(); len(ups) != 0 {
 		t.Errorf("service updates = %+v, want none: the job was cancelled", ups)
