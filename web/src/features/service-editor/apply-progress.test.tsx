@@ -20,6 +20,7 @@ import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 import {
   JOB_ID,
+  JOB2_ID,
   jobSequence,
   rollout,
   SERVICE_ENV,
@@ -84,7 +85,7 @@ interface Options {
   serviceId?: string;
 }
 
-function renderProgress({
+function progressTree({
   status,
   error,
   lookup = true,
@@ -93,7 +94,7 @@ function renderProgress({
   mode,
   serviceId = SERVICE_ID,
 }: Options) {
-  return render(
+  return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestRouter>
@@ -114,8 +115,12 @@ function renderProgress({
           />
         </TestRouter>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function renderProgress(options: Options) {
+  return render(progressTree(options));
 }
 
 // stepOf is the list entry of a step and the word beside it.
@@ -547,14 +552,90 @@ describe("ApplyProgress: following a service job", () => {
     expect(state.sent.some((s) => s.path.endsWith("/rollout"))).toBe(false);
   });
 
-  it("says the outcome is not known when the job is gone", async () => {
+  it("says the outcome is not known when the job is gone, and links to the service", async () => {
     state.job = jobSequence(
       Response.json({ type: "service_job_not_found", title: "x", status: 404 }, { status: 404 }),
     );
     renderProgress({ status: "success", jobId: JOB_ID });
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain("The connection dropped");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The outcome is unknown. Check the service.");
+    expect(document.body.textContent).not.toContain("The connection dropped");
+    expect(
+      within(alert).getByRole("link", { name: "Check the service." }).getAttribute("href"),
+    ).toBe(`/env/${SERVICE_ENV}/services/${SERVICE_ID}`);
+    fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
     expect(onJobDone).not.toHaveBeenCalled();
+  });
+
+  it("links a create whose job is gone to the services, which it has no service ID for", async () => {
+    state.job = jobSequence(
+      Response.json({ type: "service_job_not_found", title: "x", status: 404 }, { status: 404 }),
+    );
+    renderProgress({ status: "success", jobId: JOB_ID, mode: "create", serviceId: "" });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The outcome is unknown. Check the services.");
+    expect(
+      within(alert).getByRole("link", { name: "Check the services." }).getAttribute("href"),
+    ).toBe(`/env/${SERVICE_ENV}/services`);
+  });
+
+  describe("a job that cannot be read", () => {
+    const jobReads = () =>
+      state.sent.filter((s) => s.method === "GET" && s.path.endsWith(`/service-jobs/${JOB_ID}`));
+
+    it.each([
+      [401, "Something went wrong on the server."],
+      [403, "You no longer have permission to do that."],
+    ])(
+      "stops reading after a %i and words the failure with the way back",
+      async (status, words) => {
+        state.job = () => Response.json({ type: "x", title: "x", status }, { status });
+        renderProgress({ status: "success", jobId: JOB_ID });
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain(words);
+        expect(screen.getByRole("button", { name: "Back to editing" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Close editor" })).toBeTruthy();
+        const reads = jobReads().length;
+        await new Promise((r) => setTimeout(r, 120));
+        expect(jobReads()).toHaveLength(reads);
+      },
+    );
+
+    it("keeps reading after other failures, and says so after three in a row", async () => {
+      let reads = 0;
+      state.job = () => {
+        reads++;
+        return reads <= 3
+          ? Response.json({ type: "x", title: "x", status: 503 }, { status: 503 })
+          : Response.json(
+              serviceJobBody({ items: [serviceJobItem({ id: "image", state: "running" })] }),
+            );
+      };
+      renderProgress({ status: "success", jobId: JOB_ID });
+      expect(await screen.findByText("Can't reach TierPlan. Still trying.")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      // The next read answers, and the line goes.
+      await waitFor(() =>
+        expect(screen.queryByText("Can't reach TierPlan. Still trying.")).toBeNull(),
+      );
+      expect(reads).toBeGreaterThan(3);
+    });
+
+    it("says nothing about a read that failed once or twice", async () => {
+      let reads = 0;
+      state.job = () => {
+        reads++;
+        return reads <= 2
+          ? Response.json({ type: "x", title: "x", status: 503 }, { status: 503 })
+          : Response.json(
+              serviceJobBody({ items: [serviceJobItem({ id: "image", state: "running" })] }),
+            );
+      };
+      renderProgress({ status: "success", jobId: JOB_ID });
+      await waitFor(() => expect(reads).toBeGreaterThan(3));
+      expect(screen.queryByText("Can't reach TierPlan. Still trying.")).toBeNull();
+    });
   });
 
   it("does nothing different for an answer without a job", async () => {
@@ -763,6 +844,53 @@ describe("ApplyProgress: cancelling the scan of a service job", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(await screen.findByText("Couldn't cancel the check. Try again.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
+
+  it("words a cancel that came after the scan, and does not say Cancelling…", async () => {
+    const writing = serviceJobBody({
+      items: [
+        imageDone,
+        scanStepItem({ state: "done", result: { outcome: "passed" } }),
+        serviceJobItem({ id: "service", state: "running" }),
+      ],
+    });
+    let cancelSent = false;
+    state.job = () => Response.json(cancelSent ? writing : running);
+    state.cancel = () => {
+      cancelSent = true;
+      return Response.json(
+        {
+          type: "job_past_scan",
+          title: "x",
+          status: 409,
+          detail: "The check is over and the change is being made, so it can't be stopped now.",
+        },
+        { status: 409 },
+      );
+    };
+    renderProgress({ status: "success", jobId: JOB_ID });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(
+      await screen.findByText(
+        "The check is over and the change is being made, so it can't be stopped now.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cancelling…" })).toBeNull();
+    expect(screen.queryByText("Couldn't cancel the check. Try again.")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Cancel/ })).toBeNull());
+  });
+
+  it("does not carry a cancel of one job over to the next", async () => {
+    state.job = () => Response.json(running);
+    state.job2 = () => Response.json(serviceJobBody({ id: JOB2_ID, items: running.items }));
+    state.cancel = () => Response.json({ jobId: JOB_ID }, { status: 202 });
+    const view = renderProgress({ status: "success", jobId: JOB_ID });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Cancelling…" })).toBeTruthy();
+    view.rerender(progressTree({ status: "success", jobId: JOB2_ID }));
+    const next = await screen.findByRole("button", { name: "Cancel" });
+    expect(next.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancelling…" })).toBeNull();
   });
 
   it("shows no Cancel once the scan has ended, or while the scan has not started", async () => {
