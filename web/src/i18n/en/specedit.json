@@ -206,6 +206,7 @@
       "cancelPastScan": "The check is over and the change is being made, so it can't be stopped now.",
       "cancelled": "Cancelled. {{name}} was not changed.",
       "createCancelled": "Cancelled. {{name}} was not created.",
+      "unreachable": "Can't reach TierPlan. Still trying.",
       "scanWait": "TierPlan checks the new image before it switches. The first check of an image can take up to 15 minutes.",
       "done": {
         "title": "Update complete",

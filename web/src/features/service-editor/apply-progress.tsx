@@ -8,9 +8,12 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   actionError,
   isRolloutRunning,
+  isServiceJobDenied,
   isServiceJobEnded,
   isServiceJobGone,
+  SERVICE_JOB_FAILURES_SHOWN,
   ServiceActionError,
+  ServiceJobError,
   serviceQuery,
   serviceRolloutQuery,
   useCancelServiceJob,
@@ -160,23 +163,33 @@ export function ApplyProgress({
   const jobMode = requestStatus === "success" && jobId !== undefined;
   const jobData = job.data;
   const jobGone = jobMode && isServiceJobGone(job.error);
+  // The server will not tell this person about the job: the session lapsed or the permission went.
+  const jobDenied = jobMode && isServiceJobDenied(job.error);
+  // Reads that failed one after another while the job had not ended: the page says it is still trying.
+  const unreachable =
+    jobMode &&
+    !jobGone &&
+    !jobDenied &&
+    !isServiceJobEnded(jobData) &&
+    job.failures >= SERVICE_JOB_FAILURES_SHOWN;
   const jobDone = jobMode && jobData?.state === "done";
   const jobFailed = jobMode && isServiceJobEnded(jobData) && !jobDone;
   const status: "pending" | "success" | "error" = !jobMode
     ? requestStatus
     : jobDone
       ? "success"
-      : jobFailed || jobGone
+      : jobFailed || jobGone || jobDenied
         ? "error"
         : "pending";
   // A failed job is worded from its problem, as the request the route would have refused is. A job
   // with none, and a scan refusal until the page words that, read as the generic failure; a job
-  // that is no longer listed has an outcome nobody knows.
+  // that is no longer listed has an outcome nobody knows, and says so and not as a failure; a read
+  // the server refuses is worded by its status, as any refused request is.
   const jobProblem = jobData?.problem;
   const error = !jobMode
     ? requestError
-    : jobGone
-      ? new ServiceActionError(0)
+    : jobDenied
+      ? new ServiceActionError(job.error instanceof ServiceJobError ? job.error.status : 0)
       : jobFailed
         ? jobProblem
           ? actionError(jobProblem, { status: jobProblem.status })
@@ -396,6 +409,11 @@ export function ApplyProgress({
           </Step>
         ))}
       </ol>
+      {unreachable ? (
+        <p role="status" className="text-sm text-muted-foreground break-words">
+          {t("specEditor.apply.unreachable")}
+        </p>
+      ) : null}
       {cancelled ? (
         <>
           <Alert>

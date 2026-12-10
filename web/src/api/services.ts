@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { api } from "@/api/client";
 import { type ProblemField, readProblem } from "@/api/problem";
@@ -662,6 +662,15 @@ export function isServiceJobGone(error: unknown): boolean {
   );
 }
 
+// isServiceJobDenied says whether the server refused the read for who is asking: the session lapsed (401) or the person no
+// longer may read the job (403). Reading again gets the same answer, so the follower stops.
+export function isServiceJobDenied(error: unknown): boolean {
+  return error instanceof ServiceJobError && (error.status === 401 || error.status === 403);
+}
+
+// How many reads of a job that fail one after another the page lets pass before it says it can't reach the server.
+export const SERVICE_JOB_FAILURES_SHOWN = 3;
+
 // Whether a job has ended, however it ended.
 export function isServiceJobEnded(job: ServiceJob | undefined): boolean {
   return job !== undefined && job.state !== "running";
@@ -675,9 +684,12 @@ function serviceJobKey(envId: string, jobId: string) {
 // while it runs and no more once it has ended, and the services are read again once it has ended,
 // whatever it came to (a write that stopped partway may have changed things). It does not retry,
 // and gcTime 0 keeps what it carries out of the cache once nothing is watching. Without a job ID
-// it reads nothing.
+// it reads nothing. A job that is gone (404) and a read the server refuses for who is asking (401,
+// 403) are not read again; any other failure is, and failures counts those that came one after
+// another since a read last answered.
 export function useServiceJob(envId: string, jobId: string | undefined) {
   const queryClient = useQueryClient();
+  const failures = useRef(0);
   const query = useQuery({
     queryKey: serviceJobKey(envId, jobId ?? ""),
     queryFn: async (): Promise<ServiceJob> => {
@@ -689,8 +701,10 @@ export function useServiceJob(envId: string, jobId: string | undefined) {
           const problem = readProblem(res.error, res.response);
           throw new ServiceJobError(problem.status, problem.type);
         }
+        failures.current = 0;
         return res.data;
       } catch (e) {
+        failures.current += 1;
         // A network failure has no status.
         throw e instanceof ServiceJobError ? e : new ServiceJobError(0);
       }
@@ -700,15 +714,25 @@ export function useServiceJob(envId: string, jobId: string | undefined) {
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchInterval: (q) => {
-      if (isServiceJobGone(q.state.error) || isServiceJobEnded(q.state.data)) return false;
+      if (
+        isServiceJobGone(q.state.error) ||
+        isServiceJobDenied(q.state.error) ||
+        isServiceJobEnded(q.state.data)
+      )
+        return false;
       return serviceJobTiming.refetchMs;
     },
   });
+  // Another job starts its count again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: jobId is the trigger, not a value the effect reads
+  useEffect(() => {
+    failures.current = 0;
+  }, [jobId]);
   const ended = isServiceJobEnded(query.data);
   useEffect(() => {
     if (ended) refreshService(queryClient, envId);
   }, [ended, queryClient, envId]);
-  return query;
+  return { ...query, failures: failures.current };
 }
 
 // useCancelServiceJob asks the scan of a service create or edit to stop. It is never retried: a
