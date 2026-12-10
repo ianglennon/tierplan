@@ -80,7 +80,8 @@ type serviceWrite struct {
 	objects []swarmops.StagedObject
 	// run sends the write once from a manager's client.
 	run func(ctx context.Context, sd swarmops.Deps, c *dockerx.Client) (serviceWritten, error)
-	// action is the audit action of the mode and details the row's details for a code.
+	// action is the audit action of the mode (audit.ActionServiceCreated for a create, audit.ActionServiceUpdated for an edit),
+	// which the job writes once when the write ends, and details the row's details for a code.
 	action  string
 	details func(o serviceWritten, code string) map[string]string
 	// problem words the error of the write as the synchronous route does.

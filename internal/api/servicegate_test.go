@@ -444,3 +444,34 @@ func TestServiceGateStagedValuesAreMadeAfterTheJudgeAndNeverShown(t *testing.T) 
 		t.Errorf("meta = %v, want only mode, service and by", job.Meta)
 	}
 }
+
+// An environment whose operation lock another operation holds refuses the gated write at the handoff: 409 naming the holder,
+// nothing written, no job and no audit row.
+func TestServiceGateEditWhileTheEnvironmentIsLockedIs409(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	op := f.caller(t, e, "operator-1", "operator")
+	release, _, ok := f.stackLocks.TryAcquire(e.ID, stackops.Holder{Kind: stackops.HolderKindJanitor, RunID: "run-1"})
+	if !ok {
+		t.Fatal("the lock was held already")
+	}
+	defer release()
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) {
+		containerSpecOf(spec)["Image"] = "localhost:5000/app/api:2"
+	})
+
+	rec := op.apply("svc-api", body)
+	if rec.Code != http.StatusConflict || problemType(t, rec) != "operation_locked" {
+		t.Fatalf("apply: %d %s, want 409 operation_locked", rec.Code, rec.Body)
+	}
+	if n := len(f.fake.ServiceUpdates()); n != 0 || gate.Judged() != 0 {
+		t.Errorf("updates = %d, judged = %d, want nothing written and nothing judged", n, gate.Judged())
+	}
+	if rows := f.serviceAudits(t); len(rows) != 0 {
+		t.Errorf("audit rows = %+v, want none: the write never started", rows)
+	}
+	if got := f.jobHub.List(func(j jobs.Job) bool { return j.Kind == "service_write" }); len(got) != 0 {
+		t.Errorf("jobs = %+v, want none", got)
+	}
+}
