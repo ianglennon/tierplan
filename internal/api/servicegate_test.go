@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/envs"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+// Gap 1 of phase 35 (GATE-01, D-09, D-10): a service create or edit from the Services page that switches the image to a new
+// digest, in an environment the gate checks, runs as a job that holds the operation lock, scans the pinned image and then
+// writes. Docker is a fake daemon behind the real monitor, aggregator and cluster reader; the gate is the scripted
+// stackopstest.FakeScanGate.
+
+// gatedServiceEnv is a local swarm manager environment whose routes are built with the scan gate (nil means no gate).
+func gatedServiceEnv(t *testing.T, gate *stackopstest.FakeScanGate, services ...dockertest.FakeService) (*envFix, envBody) {
+	t.Helper()
+	return gatedServiceEnvTuned(t, gate, nil, services...)
+}
+
+// gatedServiceEnvTuned is gatedServiceEnv for a test that sets a field of the fixture before the routes are built.
+func gatedServiceEnvTuned(t *testing.T, gate *stackopstest.FakeScanGate, tune func(*envFix), services ...dockertest.FakeService) (*envFix, envBody) {
+	t.Helper()
+	f := newEnvFix(t, swarmManagerEngine(services...))
+	f.clusters = envs.NewClusters(f.svc, f.snaps, envs.ClusterOptions{Now: f.clk.now})
+	f.svc.WithClusters(f.clusters)
+	if gate != nil {
+		f.scanGate = gate
+	}
+	if tune != nil {
+		tune(f)
+	}
+	f.h = f.build(t)
+	e := f.add(t)
+	awaitOnline(t, f.mon, e.ID)
+	return f, e
+}
+
+// serviceJobAnswer is the part of GET .../service-jobs/{jobId} these tests read.
+type serviceJobAnswer struct {
+	ID        string `json:"id"`
+	Mode      string `json:"mode"`
+	Service   string `json:"service"`
+	ServiceID string `json:"serviceId"`
+	State     string `json:"state"`
+	Items     []struct {
+		ID     string            `json:"id"`
+		State  string            `json:"state"`
+		Code   string            `json:"code"`
+		Result map[string]string `json:"result"`
+	} `json:"items"`
+	Result *struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Image  string `json:"image"`
+		Digest string `json:"digest"`
+	} `json:"result"`
+}
+
+// item is the item of the job with that ID, nil when it has none.
+func (a serviceJobAnswer) item(id string) *struct {
+	ID     string            `json:"id"`
+	State  string            `json:"state"`
+	Code   string            `json:"code"`
+	Result map[string]string `json:"result"`
+} {
+	for i := range a.Items {
+		if a.Items[i].ID == id {
+			return &a.Items[i]
+		}
+	}
+	return nil
+}
+
+// serviceJob is the answer of the job's GET route for the caller.
+func (c *roleCaller) serviceJob(jobID string) *httptest.ResponseRecorder {
+	return c.do(http.MethodGet, "service-jobs/"+jobID, "")
+}
+
+// The tracer: an Operator edits a service to a tag that resolves to a new digest, in an environment the gate checks. The
+// route answers 202 with a job at once, the job judges the exact pinned reference under the environment's lock before any
+// write, and then updates the service with that same reference.
+func TestServiceGateEditRunsAsAJob(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	op := f.caller(t, e, "operator-1", "operator")
+	seen := watchGate(gate, f, e.ID, engineWrites(f))
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) {
+		containerSpecOf(spec)["Image"] = "localhost:5000/app/api:2"
+	})
+
+	rec := op.apply("svc-api", body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("apply: %d %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		JobID string `json:"jobId"`
+		Steps []any  `json:"steps"`
+		Clean struct {
+			Removed    []any `json:"removed"`
+			NotRemoved []any `json:"notRemoved"`
+		} `json:"cleanup"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.JobID == "" || got.Steps == nil || got.Clean.Removed == nil || got.Clean.NotRemoved == nil {
+		t.Fatalf("answer = %s, want a jobId and empty, non-null lists", rec.Body)
+	}
+	noSecrets(t, "the apply answer", rec.Body.Bytes())
+	job, err := f.jobHub.Wait(testsupport.Context(t), got.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.State != jobs.JobDone {
+		t.Fatalf("job = %+v, want it done", job)
+	}
+
+	wantJudgedFirst(t, gate, 0, seen, false)
+	digest := dockertest.FakeDigestOf("localhost:5000/app/api:2")
+	pinned := "localhost:5000/app/api:2@" + digest
+	reqs := gate.Requests()
+	if len(reqs) != 1 || reqs[0].EnvID != e.ID || reqs[0].SubjectKind != "service" || reqs[0].Subject != "api" ||
+		len(reqs[0].Images) != 1 || reqs[0].Images[0].Ref != pinned {
+		t.Fatalf("gate requests = %+v, want one for service api with the pinned reference %s", reqs, pinned)
+	}
+	ups := f.fake.ServiceUpdates()
+	if len(ups) != 1 || ups[0].Spec.TaskTemplate.ContainerSpec.Image != pinned {
+		t.Fatalf("updates = %+v, want one that carries the judged reference %s", ups, pinned)
+	}
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
+	}
+
+	rec = op.serviceJob(got.JobID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET job: %d %s", rec.Code, rec.Body)
+	}
+	noSecrets(t, "the job", rec.Body.Bytes())
+	var ans serviceJobAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+		t.Fatal(err)
+	}
+	if ans.Mode != "edit" || ans.Service != "api" || ans.ServiceID != "svc-api" || ans.State != jobs.JobDone {
+		t.Errorf("job = %+v, want an edit of api (svc-api), done", ans)
+	}
+	if it := ans.item("image"); it == nil || it.State != jobs.ItemDone || it.Result["ref"] != pinned {
+		t.Errorf("image item = %+v, want done with the pinned ref", it)
+	}
+	if it := ans.item("scan"); it == nil || it.State != jobs.ItemDone || it.Result["outcome"] != "passed" {
+		t.Errorf("scan item = %+v, want done, passed", it)
+	}
+	if it := ans.item("service"); it == nil || it.State != jobs.ItemDone {
+		t.Errorf("service item = %+v, want done", it)
+	}
+	if ans.Result == nil || ans.Result.Image != pinned || ans.Result.Digest != digest {
+		t.Errorf("result = %+v, want the pinned image and digest", ans.Result)
+	}
+
+	rows := f.serviceAudits(t)
+	if len(rows) != 1 || rows[0].Action != audit.ActionServiceUpdated || rows[0].Details["code"] != "done" || rows[0].TargetID != "svc-api" {
+		t.Fatalf("audit rows = %+v, want one service.updated, done", rows)
+	}
+	var ip string
+	if err := f.st.Read.QueryRow(`SELECT ip FROM audit_log WHERE action = ?`, string(audit.ActionServiceUpdated)).Scan(&ip); err != nil || ip != authIP {
+		t.Errorf("the audit row's ip = %q (%v), want the caller's %s", ip, err, authIP)
+	}
+
+	// A job of another environment is not found through this one.
+	other, err := f.jobHub.Start(jobs.Spec{Kind: "service_write", EnvID: "env-elsewhere", Owner: "user:operator-1"}, func(_ context.Context, r *jobs.Reporter) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.jobHub.Wait(testsupport.Context(t), other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := op.serviceJob(other.ID); rec.Code != http.StatusNotFound || problemType(t, rec) != "service_job_not_found" {
+		t.Errorf("GET a job of another environment: %d %s, want 404 service_job_not_found", rec.Code, rec.Body)
+	}
+}
