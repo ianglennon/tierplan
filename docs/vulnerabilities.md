@@ -55,7 +55,7 @@ An image with no result is not clean either. It shows **Not scanned**, or **Can'
 A threshold is a score from 0.1 to 10.0, with one decimal. A finding counts when its score is at or above the threshold, and a score equal to it counts. There are two thresholds:
 
 - **Notify at** (`notify_min`). Findings at or above it make the badges say Vulnerable and raise alerts in the bell. The default is High, 7.0.
-- **Block at** (`block_min`). The default is Critical, 9.0. TierPlan stores it and shows how many findings are at or above it in a badge's tooltip. Blocking is not switched on in this version, so nothing is stopped by it.
+- **Block at** (`block_min`). The default is Critical, 9.0. A badge's tooltip shows how many findings are at or above it. With **Block vulnerable images** on, a switch to an image with a finding at or above Block at is refused (see [Scan before switch](#scan-before-switch)). With it off, which is the default, nothing is stopped by it.
 
 The settings offer the usual bands, or a number of your own:
 
@@ -271,7 +271,7 @@ A check can pull an image to a node that did not hold it. If the switch is then 
 
 **Settings > Vulnerabilities** (open with `settings.read`, change with `settings.write`) has four cards.
 
-1. **Scanning defaults.** Whether new environments, and the ones that follow the default, scan; the schedule; and the **Notify at** and **Block at** thresholds. Each threshold is a band choice, or **Custom…** with a number. Saving shows a message when someone else changed the settings first, so you can reload them.
+1. **Scanning defaults.** Whether new environments, and the ones that follow the default, scan; the schedule; the **Notify at** and **Block at** thresholds; and the two switches of [scan before switch](#scan-before-switch): **Block vulnerable images** (`block_enabled`, off by default) and **Allow overrides** (`override_allowed`, on by default). Each threshold is a band choice, or **Custom…** with a number. Saving shows a message when someone else changed the settings first, so you can reload them.
 2. **Vulnerability database.** When the database on the server was built, when TierPlan last refreshed it and the last error, if there was one; a **Refresh now** button; and a table of each environment's database age and state (see [below](#the-vulnerability-database-and-its-age)).
 3. **Ignores for all environments.** The list of ignores that apply everywhere, with add, edit and remove. It is shown only to someone with `vulns.ignore_all`.
 4. **About the scanner.** What scans the images, the offline limit described [below](#what-the-offline-scanner-misses-java), and a link to this page.
@@ -280,7 +280,7 @@ Each environment has a **Vulnerability scanning** card on its settings page, bes
 
 - **Scan images for vulnerabilities**, on or off (`vulns.toggle`).
 - **Scan schedule** (`vulns.schedule`).
-- **Notify at** and **Block at** (`vulns.policy`).
+- **Notify at** and **Block at**, **Block vulnerable images** and **Allow overrides** (`vulns.policy`). Each of the two switches follows the default or is set for the environment. Blocking needs scanning on and an agent, and can be switched off while scanning is off. While scanning is off the card says blocking is paused, and the stored choice comes back with scanning. Allow overrides only matters while blocking is on.
 - **Ignores for this environment**, with the all-environment ignores that apply listed below them, read-only (`vulns.ignore`).
 - **Muted alerts**, the repositories that are muted, each with **Unmute alerts** (`vulns.ignore`).
 
@@ -322,11 +322,12 @@ Seeing findings needs `images.read` on the environment (Viewer). The rest, with 
 | `vulns.scan` | Operator | **Scan now** and **Cancel scan** |
 | `vulns.toggle` | Admin | Scanning on or off for the environment |
 | `vulns.schedule` | Admin | The environment's scan schedule and scan limits |
-| `vulns.policy` | Admin | The environment's notify and block thresholds |
+| `vulns.policy` | Admin | The environment's notify and block thresholds, **Block vulnerable images** and **Allow overrides** |
+| `vulns.override` | Operator when granted, Admin always | Deploy, update, create or change a service past a vulnerability refusal, with a reason. See [Overrides](#overrides) |
 | `vulns.ignore` | Admin | Ignores for the environment, and mutes |
 | `vulns.ignore_all` | Instance admin | Ignores for all environments |
 | `vulns.share` | Instance admin | Whether an environment's results are shared with other environments |
 | `settings.read` | Instance admin | Opens Settings > Vulnerabilities |
-| `settings.write` | Instance admin | The defaults, **Refresh now** |
+| `settings.write` | Instance admin | The defaults, including the two switches, and **Refresh now** |
 
 [permissions.md](permissions.md) is generated from the code and is the exact list. The server checks every one of these again when you act, whatever the page shows.
