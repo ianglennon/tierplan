@@ -1465,3 +1465,58 @@ func TestServiceGateAPanicInTheJobRemovesThePullAndAudits(t *testing.T) {
 		t.Error("the environment's lock is still held after the job")
 	}
 }
+
+// WR-06 of the gap review: the lock a stack's page shows while a service write, an image update or an ingress change holds the
+// environment names the workload when there is one, and no stack, so the page can word it without a link to a stack that is not
+// there.
+func TestLockBodyOfAHolderThatIsNotAStack(t *testing.T) {
+	t.Parallel()
+	for _, h := range []struct {
+		kind, workload, want string
+	}{
+		{stackops.HolderKindServiceWrite, "api", "api"},
+		{stackops.HolderKindImageUpdate, "web", "web"},
+		{stackops.HolderKindIngress, "", ""},
+	} {
+		t.Run(h.kind, func(t *testing.T) {
+			t.Parallel()
+			f, e := stackEnv(t, nil)
+			admin := f.caller(t, e, "envadmin-1", "admin")
+			viewer := f.caller(t, e, "viewer-1", "viewer")
+			alpha := newStack(t, admin, "alpha")
+			release, _, ok := f.stackLocks.TryAcquire(e.ID, stackops.Holder{Kind: h.kind, Workload: h.workload, JobID: "job-7", By: "ada"})
+			if !ok {
+				t.Fatal("the lock was not free")
+			}
+			t.Cleanup(release)
+
+			rec := viewer.do(http.MethodGet, "stacks/"+alpha.ID, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("get stack: %d %s", rec.Code, rec.Body)
+			}
+			lock := answerOf[struct {
+				Lock *struct {
+					lockAnswer
+					Workload string `json:"workload"`
+				} `json:"lock"`
+			}](t, rec).Lock
+			if lock == nil || lock.Kind != h.kind || lock.StackID != "" || lock.StackName != "" || lock.Workload != h.want || lock.JobID != "job-7" {
+				t.Fatalf("lock = %+v, want kind %s, no stack and workload %q", lock, h.kind, h.want)
+			}
+		})
+	}
+	t.Run("a stack operation names no workload", func(t *testing.T) {
+		t.Parallel()
+		f, e := stackEnv(t, nil)
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		alpha := newStack(t, admin, "alpha")
+		release, _, ok := f.stackLocks.TryAcquire(e.ID, stackops.Holder{StackID: alpha.ID, StackName: "alpha", Kind: "deploy", JobID: "j", By: "ada"})
+		if !ok {
+			t.Fatal("the lock was not free")
+		}
+		t.Cleanup(release)
+		if raw := admin.do(http.MethodGet, "stacks/"+alpha.ID, "").Body.String(); strings.Contains(raw, "workload") {
+			t.Errorf("a deploy's lock body names a workload: %s", raw)
+		}
+	})
+}
