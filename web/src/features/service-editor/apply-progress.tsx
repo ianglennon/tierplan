@@ -258,7 +258,7 @@ export function ApplyProgress({
     (jobData?.state === "cancelled" ||
       jobData?.items?.some((i) => i.id === SCAN_STEP && i.code === "cancelled"));
   const refusal =
-    status === "error"
+    status === "error" && !jobGone
       ? editRefusalOf(t, error, {
           environment,
           image: "",
@@ -471,6 +471,39 @@ export function ApplyProgress({
               onConfirm={onOverride}
             />
           ) : null}
+        </>
+      ) : jobGone ? (
+        <>
+          <Alert>
+            <AlertDescription className="break-words">
+              {t("specEditor.apply.gone")}{" "}
+              {targetId ? (
+                <Link
+                  to="/env/$envId/services/$serviceId"
+                  params={{ envId, serviceId: targetId }}
+                  className="rounded-sm text-accent-ink underline underline-offset-3"
+                >
+                  {t("specEditor.apply.goneService")}
+                </Link>
+              ) : (
+                <Link
+                  to="/env/$envId/services"
+                  params={{ envId }}
+                  className="rounded-sm text-accent-ink underline underline-offset-3"
+                >
+                  {t("specEditor.apply.goneServices")}
+                </Link>
+              )}
+            </AlertDescription>
+          </Alert>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={onBack}>
+              {t("specEditor.apply.back")}
+            </Button>
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={onClose}>
+              {t("specEditor.apply.close")}
+            </Button>
+          </div>
         </>
       ) : refusal ? (
         <>

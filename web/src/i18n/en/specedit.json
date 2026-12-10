@@ -207,6 +207,9 @@
       "cancelled": "Cancelled. {{name}} was not changed.",
       "createCancelled": "Cancelled. {{name}} was not created.",
       "unreachable": "Can't reach TierPlan. Still trying.",
+      "gone": "The outcome is unknown.",
+      "goneService": "Check the service.",
+      "goneServices": "Check the services.",
       "scanWait": "TierPlan checks the new image before it switches. The first check of an image can take up to 15 minutes.",
       "done": {
         "title": "Update complete",
