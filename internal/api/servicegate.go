@@ -47,6 +47,8 @@ const (
 	itemServiceWrite = "service"
 
 	problemServiceJobNotFound = "service_job_not_found"
+	// problemJobPastScan is the 409 of a cancel that came when the scan was over: the write is being made and is never cut short.
+	problemJobPastScan = "job_past_scan"
 
 	// serviceResultProblem is the key of an item's result that holds the problem of a failed write as JSON.
 	serviceResultProblem = "problem"
@@ -307,11 +309,20 @@ func (j *serviceWriteRun) scanStep(_ context.Context, sw swarmops.ImageSwitch) e
 		}
 		finish = func() { stackops.FinishScanOutcome(r, v) }
 	}
+	// A cancel that came while the environment was found not to be checked (or the gate was off) stops the job as it does one that
+	// came during the scan: the write has not begun, so nothing is left to undo.
+	if j.jctx.Err() != nil {
+		return errServiceScanCancelled
+	}
 	// The staged networks with a subnet are checked and made under the allocation lock, which is never held while the gate
 	// scans: it is taken here, after the verdict, and the subnets are checked again against what the swarm holds now.
 	j.unlockAllocation = lockStagedSubnets(j.d, j.envID, j.w.objects)
 	if err := stagedOverlapGate(j.reqCtx, j.d, j.envID, j.w.objects); err != nil {
 		return err
+	}
+	// The last place a cancel is honoured: from the next line on the scan item is over, and a cancel is answered 409 job_past_scan.
+	if j.jctx.Err() != nil {
+		return errServiceScanCancelled
 	}
 	finish()
 	j.scanned = true
@@ -601,6 +612,17 @@ type ServiceJobCancelOutput struct {
 	Body         ServiceJobCancelBody
 }
 
+// scanIsOpen reports whether the job's scan step has yet to end: it is waiting for the image's lookup or the gate is checking.
+// A cancel stops nothing after that.
+func scanIsOpen(job jobs.Job) bool {
+	for _, it := range job.Items {
+		if it.ID == stackops.ItemScan {
+			return it.State == jobs.ItemWaiting || it.State == jobs.ItemRunning
+		}
+	}
+	return false
+}
+
 // registerServiceJobs mounts the read and cancel routes of a service write's job.
 func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 	httpx.Register(r, huma.Operation{
@@ -633,7 +655,7 @@ func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 		Summary: "Cancel a service write's scan",
 		Description: "Stops the scan of a service create or edit that is waiting on the vulnerability check and answers 202 at once; follow the job until it ends. " +
 			"The person who started the job, or anyone with services.control on the environment, may cancel it; anyone else gets 404 " + problemServiceJobNotFound + ", as does a job of another environment, of another kind or one that is gone. " +
-			"A cancel only stops the scan: nothing is written, and the images the check pulled are removed again. Once the gate has let the write go on, the write is not cut short. " +
+			"A cancel only stops the scan: nothing is written, and the images the check pulled are removed again. Once the gate has let the write go on, the write is not cut short, and a cancel that comes then is refused with 409 " + problemJobPastScan + " (the check is over and the change is being made) and changes nothing. " +
 			"A job that has ended answers 409 " + problemJobFinished + " and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried. " +
 			"503 jobs_unavailable when the server runs no jobs.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusAccepted,
@@ -650,6 +672,11 @@ func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 			job, ok := d.Jobs.Get(in.JobID)
 			if !ok || !serviceJobVisible(ctx, d, p, env.ID, job) {
 				return nil, serviceJobGone()
+			}
+			// Once the scan is over the write is made and never cut short, so a cancel could change nothing: it is refused rather
+			// than answered 202 and left to look as if it had worked.
+			if job.State == jobs.JobRunning && !scanIsOpen(job) {
+				return nil, httpx.Problem(http.StatusConflict, problemJobPastScan, "The check is over and the change is being made, so it can't be stopped now.")
 			}
 			switch err := d.Jobs.Cancel(in.JobID); {
 			case errors.Is(err, jobs.ErrFinished):
