@@ -201,6 +201,13 @@ export function ApplyProgress({
   const [dialog, setDialog] = useState<"rollback" | "retry" | null>(null);
   const [overriding, setOverriding] = useState(false);
   const cancel = useCancelServiceJob(envId);
+  // A cancel belongs to the job it was sent for: the resend of an override starts another job in this same page, and its Cancel
+  // must read as a button, not as the previous job's cancel in progress.
+  const resetCancel = cancel.reset;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: jobId is the trigger, not a value the effect reads
+  useEffect(() => {
+    resetCancel();
+  }, [jobId, resetCancel]);
   // The scan was over when the cancel arrived: the write is being made and can't be stopped. It is not a failure to try
   // again, and it is not a cancel in progress; the job's own steps say what comes next.
   const cancelPastScan = cancel.error?.type === "job_past_scan";
