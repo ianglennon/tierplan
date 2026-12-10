@@ -394,7 +394,7 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		removed, left := stackops.RemovePulled(j.reqCtx, j.d.Aggregator, j.envID, j.ledger, j.d.Log)
 		result = mergeStringMaps(result, stackops.ScanPulledResult(removed, left, j.nodeNames()))
 	}
-	if !(j.w.mode == serviceModeEdit && code == codeServiceNotFound) {
+	if j.w.mode != serviceModeEdit || code != codeServiceNotFound {
 		auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, code), code)
 	}
 	// The lock is free before the job reads as finished.
