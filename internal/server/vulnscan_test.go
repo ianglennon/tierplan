@@ -1037,6 +1037,8 @@ func (noNodes) SwarmNodeTargets(context.Context, string) (map[string]envs.NodeRe
 	return nil, nil
 }
 
+func (noNodes) NodeNames(context.Context, string) (map[string]string, error) { return nil, nil }
+
 func (noNodes) ManagerNodeID(context.Context, string) (string, error) { return "", nil }
 
 // Phase 35, D-22: the gate wire builds is the one the stack operations and the image updates are given, and the absence

@@ -25,7 +25,22 @@ import (
 type fakeGateNodes struct {
 	mu      sync.Mutex
 	targets map[string]envs.NodeRef
+	// names maps a node ID, as WriteOnNode takes it, to a name for a node that is no swarm node: a standalone host.
+	names   map[string]string
 	manager string
+}
+
+func (f *fakeGateNodes) NodeNames(context.Context, string) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]string{}
+	for _, v := range f.targets {
+		out[v.ID] = v.Name
+	}
+	for k, v := range f.names {
+		out[k] = v
+	}
+	return out, nil
 }
 
 func (f *fakeGateNodes) SwarmNodeTargets(context.Context, string) (map[string]envs.NodeRef, error) {
@@ -70,7 +85,7 @@ func newGateFix(t *testing.T, envNames ...string) *gateFix {
 	}
 	jh := jobs.New(jobs.Options{Coalesce: time.Nanosecond})
 	t.Cleanup(jh.Close)
-	f := &gateFix{rig: r, jh: jh, nodes: &fakeGateNodes{targets: map[string]envs.NodeRef{}}, kinds: map[string]string{}}
+	f := &gateFix{rig: r, jh: jh, nodes: &fakeGateNodes{targets: map[string]envs.NodeRef{}, names: map[string]string{}}, kinds: map[string]string{}}
 	f.view = &Viewer{Service: r.svc, Store: r.store, Policy: r.cache, Now: r.clk.Now}
 	f.gate = &Gate{
 		Service: r.svc, Store: r.store, Holders: r.holders, Policies: r.cache, Viewer: f.view, Nodes: f.nodes, Clock: r.clk,
@@ -453,7 +468,7 @@ func TestGateScansAtGatePriority(t *testing.T) {
 	k := storeKey(3)
 	f.addClassic("env-a", "agent-a", k)
 	f.named("env-a", "agent-a", gateRef)
-	f.nodes.targets["swarm-1"] = envs.NodeRef{ID: "agent-a", Name: "alpha"}
+	f.nodes.names["agent-a"] = "alpha" // a standalone host: no swarm node maps to it
 	queued, running := make(chan struct{}), make(chan struct{})
 	f.hub.script("agent-a", hold(criticalOutcome(k),
 		heldFrame{progress: scanwire.ScanProgress{State: scanwire.StateQueued, QueuePosition: 2}, until: queued},

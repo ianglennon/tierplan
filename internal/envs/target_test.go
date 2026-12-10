@@ -537,3 +537,30 @@ func TestManagerNodeID(t *testing.T) {
 		}
 	})
 }
+
+// NodeNames names every node of an environment by the ID WriteOnNode takes, a standalone host as well as a swarm node
+// (G-35-3): the gate's scan row names the host that scanned.
+func TestNodeNamesOf(t *testing.T) {
+	t.Run("an agent environment", func(t *testing.T) {
+		got := nodeNamesOf(RollupInput{EnvID: "env-1", Kind: KindAgent, Agents: []AgentView{
+			{ID: "agent-h1", Node: "dhost01"},
+			{ID: "agent-h2"},
+			{ID: "agent-s1", Node: "mgr-1", SwarmNodeID: "node-m1"},
+		}})
+		want := map[string]string{"agent-h1": "dhost01", "agent-h2": "agent-h2", "agent-s1": "mgr-1"}
+		if !maps.Equal(got, want) {
+			t.Fatalf("names = %v, want %v", got, want)
+		}
+	})
+	t.Run("the local socket", func(t *testing.T) {
+		in := RollupInput{EnvID: "env-local", Kind: KindLocal}
+		in.Local.Probe.Hostname = "this-host"
+		if got := nodeNamesOf(in); !maps.Equal(got, map[string]string{"env-local": "this-host"}) {
+			t.Fatalf("names = %v, want the probe's host name", got)
+		}
+		in.Local.Probe.Hostname = ""
+		if got := nodeNamesOf(in); !maps.Equal(got, map[string]string{"env-local": "local"}) {
+			t.Fatalf("names = %v, want local when the probe has no host name", got)
+		}
+	})
+}
