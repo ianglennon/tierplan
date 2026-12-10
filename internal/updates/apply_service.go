@@ -803,7 +803,7 @@ func mergeResult(base, more map[string]string) map[string]string {
 func (a *Applier) pulledResult(ctx context.Context, t target, removed int, left []stackops.PulledImage) map[string]string {
 	var names func(string) string
 	if targets, err := a.Aggregator.SwarmNodeTargets(context.WithoutCancel(ctx), t.envID); err == nil {
-		names = func(id string) string { return targets[id].Name }
+		names = stackops.NodeNameOf(targets)
 	}
 	return stackops.ScanPulledResult(removed, left, names)
 }

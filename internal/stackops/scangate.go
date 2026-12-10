@@ -353,6 +353,12 @@ func (d Deps) nodeNamer(ctx context.Context, envID string) func(string) string {
 	if err != nil {
 		return nil
 	}
+	return NodeNameOf(targets)
+}
+
+// NodeNameOf maps a node ID as WriteOnNode takes it, which is what a PulledImage holds, to the node's name. targets are keyed
+// by swarm node ID, as SwarmNodeTargets answers them, so the map is turned round; an ID it does not know has no name.
+func NodeNameOf(targets map[string]envs.NodeRef) func(string) string {
 	names := make(map[string]string, len(targets))
 	for _, ref := range targets {
 		names[ref.ID] = ref.Name
