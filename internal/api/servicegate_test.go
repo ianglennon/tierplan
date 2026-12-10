@@ -1427,3 +1427,41 @@ func TestServiceGateCancelledByIsAuditedWhenItIsNotTheStarter(t *testing.T) {
 		})
 	}
 }
+
+// IN-01 of the gap review: a panic in the job (here, in the gate) still removes what the gate pulled, writes the audit row and
+// frees the lock, as every other ending does; the server does not go down with it.
+func TestServiceGateAPanicInTheJobRemovesThePullAndAudits(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	gate.OnJudge = func(req stackops.GateRequest) {
+		if pulled, err := req.Pull(testsupport.Context(t), e.ID, req.Images[0].Ref); err != nil || !pulled {
+			t.Errorf("pull = %v, %v, want the image pulled: the node lacked it", pulled, err)
+		}
+		panic("the gate broke")
+	}
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	jobID := waitServiceJob(t, f, op.apply("svc-api", body))
+
+	ans := wantServiceJob(t, op, jobID, jobs.JobPartial)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemFailed {
+		t.Errorf("scan item = %+v, want failed", scan)
+	}
+	if it := ans.item("service"); it == nil || it.State != jobs.ItemSkipped {
+		t.Errorf("service item = %+v, want skipped", it)
+	}
+	if got := imageDeletes(f); len(got) != 1 || strings.Contains(got[0], "force") {
+		t.Errorf("image deletes = %v, want the pulled name removed once, without force", got)
+	}
+	if ups := f.fake.ServiceUpdates(); len(ups) != 0 {
+		t.Errorf("service updates = %+v, want none", ups)
+	}
+	if rows := f.serviceAudits(t); len(rows) != 1 || rows[0].Action != audit.ActionServiceUpdated || rows[0].Result != "failure" {
+		t.Errorf("audit rows = %+v, want one service.updated failure", rows)
+	}
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
+	}
+}
