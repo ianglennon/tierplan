@@ -254,6 +254,77 @@ describe("ScanRefusalAlert", () => {
     expect(document.querySelector("img")).toBeNull();
   });
 
+  it("words a refused service edit, with the apply button", async () => {
+    const onOverride = vi.fn();
+    mount({ kind: "edit", name: "web", onOverride });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Change blocked by vulnerabilities");
+    expect(alert.textContent).toContain(
+      "TierPlan stopped before changing web. It is still running the version it had.",
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Override and apply\u2026" }));
+    expect(onOverride).toHaveBeenCalledTimes(1);
+  });
+
+  it("words an unverified service edit with the reason", () => {
+    mount({
+      kind: "edit",
+      code: "vuln_unverified",
+      name: "web",
+      refusedImages: [refusedImage({ reasonCode: "db_missing" })],
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Change stopped: couldn't check for vulnerabilities");
+    expect(alert.textContent).toContain(
+      "TierPlan couldn't scan the new image: the vulnerability database is not on the host yet. web is still running the version it had.",
+    );
+  });
+
+  it("offers an edit override under the same conditions as for a deploy", async () => {
+    mount({ kind: "edit", automatic: true });
+    expect(screen.getByText(/This ran on its own/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    cleanup();
+    mount({ kind: "edit", overridable: false });
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button")).toBeNull();
+    cleanup();
+    mount({ kind: "create", overrideAllowed: false });
+    expect(await screen.findByText(/Overrides are turned off in Production/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("words a refused service create, with the create button", async () => {
+    const onOverride = vi.fn();
+    mount({
+      kind: "create",
+      name: "chat",
+      refusedImages: [refusedImage({ image: "chat:1" })],
+      onOverride,
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Create blocked by vulnerabilities");
+    expect(alert.textContent).toContain(
+      "TierPlan stopped before creating chat. chat:1 has findings at or above Critical (9.0).",
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Override and create\u2026" }));
+    expect(onOverride).toHaveBeenCalledTimes(1);
+  });
+
+  it("words an unverified service create with the image and the reason", () => {
+    mount({
+      kind: "create",
+      code: "vuln_unverified",
+      name: "chat",
+      refusedImages: [refusedImage({ image: "chat:1", reasonCode: "db_missing" })],
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Create stopped: couldn't check for vulnerabilities");
+    expect(alert.textContent).toContain(
+      "TierPlan couldn't scan chat:1: the vulnerability database is not on the host yet. Blocking is on, so chat was not created.",
+    );
+  });
+
   it("draws nothing when blocking was off", () => {
     mount({ blocking: false });
     expect(screen.queryByRole("alert")).toBeNull();

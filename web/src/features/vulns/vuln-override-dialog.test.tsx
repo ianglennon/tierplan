@@ -48,7 +48,8 @@ function mount(over: Partial<VulnOverrideDialogProps> = {}) {
 // Typing is one change event carrying the whole text, as a paste is.
 const typeReason = (value: string) => fireEvent.change(reasonField(), { target: { value } });
 
-const confirm = () => screen.getByRole("button", { name: /^(Deploy|Update) anyway$|^Starting…$/ });
+const confirm = () =>
+  screen.getByRole("button", { name: /^(Deploy|Update|Create|Apply) anyway$|^Starting…$/ });
 const reasonField = () => screen.getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement;
 
 describe("VulnOverrideDialog", () => {
@@ -247,6 +248,141 @@ describe("VulnOverrideDialog", () => {
     expect(screen.getByRole("dialog", { name: "Update with known vulnerabilities?" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Update anyway" })).toBeTruthy();
     expect(screen.getByText(/it covers only this update\./)).toBeTruthy();
+  });
+
+  it("words an edit dialog with Apply anyway", () => {
+    mount({ kind: "edit", keys: blocked.slice(0, 1) });
+    expect(screen.getByRole("dialog", { name: "Apply with known vulnerabilities?" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Apply anyway" })).toBeTruthy();
+    expect(screen.getByText(/it covers only this change\.$/)).toBeTruthy();
+  });
+
+  it("titles unverified-only keys of an edit as an apply without a finished scan", () => {
+    mount({
+      kind: "edit",
+      keys: [{ key: "ccc_linux_amd64", image: "redis:7", reason: "db_missing" }],
+    });
+    expect(screen.getByRole("dialog", { name: "Apply without a finished scan?" })).toBeTruthy();
+    expect(screen.getByText(/it covers only this change\.$/)).toBeTruthy();
+  });
+
+  it("words a create dialog with Create anyway", () => {
+    mount({ kind: "create", keys: blocked.slice(0, 1) });
+    expect(screen.getByRole("dialog", { name: "Create with known vulnerabilities?" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Create anyway" })).toBeTruthy();
+    expect(screen.getByText(/it covers only this new service\.$/)).toBeTruthy();
+  });
+
+  it("titles unverified-only keys of a create as a create without a finished scan", () => {
+    mount({
+      kind: "create",
+      keys: [{ key: "ccc_linux_amd64", image: "redis:7", reason: "db_missing" }],
+    });
+    expect(screen.getByRole("dialog", { name: "Create without a finished scan?" })).toBeTruthy();
+    expect(screen.getByText(/it covers only this new service\.$/)).toBeTruthy();
+  });
+
+  it("words several keys of a service in the plural", () => {
+    mount({ kind: "edit" });
+    expect(screen.getByText(/The images below would be refused\./)).toBeTruthy();
+  });
+
+  it.each([
+    ["edit", "TierPlan couldn't apply the change. Try again."],
+    ["create", "TierPlan couldn't create the service. Try again."],
+  ] as const)(
+    "words an unknown refusal of a %s as its own generic sentence",
+    async (kind, sentence) => {
+      mount({
+        kind,
+        onConfirm: vi.fn(async () => {
+          throw Object.assign(new Error("secret detail"), { status: 500, type: "boom" });
+        }),
+      });
+      typeReason("Needed now");
+      fireEvent.click(confirm());
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(sentence);
+      expect(alert.textContent).not.toContain("secret detail");
+    },
+  );
+
+  it.each([
+    [
+      "edit",
+      "vuln_override_not_allowed",
+      "Overrides were turned off in Production while you were typing.",
+    ],
+    ["create", "vuln_override_forbidden", "You no longer have permission to override a block."],
+    [
+      "edit",
+      "vuln_override_keys",
+      "The image changed since you reviewed this change, so this reason no longer covers it. Go back to the review and apply again.",
+    ],
+    [
+      "create",
+      "vuln_override_keys",
+      "The image changed since you reviewed this change, so this reason no longer covers it. Go back to the review and apply again.",
+    ],
+    [
+      "edit",
+      "vuln_override_reason",
+      "TierPlan refused the reason. Say why in 1 to 500 characters, on one line.",
+    ],
+    [
+      "create",
+      "vuln_override_reason",
+      "TierPlan refused the reason. Say why in 1 to 500 characters, on one line.",
+    ],
+    [
+      "deploy",
+      "vuln_override_reason",
+      "TierPlan refused the reason. Say why in 1 to 500 characters, on one line.",
+    ],
+    [
+      "edit",
+      "service_changed",
+      "Someone changed this service since you reviewed it. Reload it and make your change again.",
+    ],
+    [
+      "create",
+      "service_name_taken",
+      "A service with this name was created since you reviewed it. Go back and choose another name.",
+    ],
+    [
+      "edit",
+      "operation_locked",
+      "Another stack operation started on Production just now. Try again when it finishes.",
+    ],
+  ] as const)(
+    "words the %s resend refusal %s and keeps the reason",
+    async (kind, type, sentence) => {
+      const props = mount({
+        kind,
+        onConfirm: vi.fn(async () => {
+          throw Object.assign(new Error("server words"), { status: 409, type });
+        }),
+      });
+      typeReason("Needed now");
+      fireEvent.click(confirm());
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(sentence);
+      expect(reasonField().value).toBe("Needed now");
+      expect(props.onOpenChange).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still words vuln_override_keys of a deploy as moved", async () => {
+    mount({
+      onConfirm: vi.fn(async () => {
+        throw Object.assign(new Error("x"), { status: 422, type: "vuln_override_keys" });
+      }),
+    });
+    typeReason("Needed now");
+    fireEvent.click(confirm());
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The image changed since the review, so this reason no longer covers it. Review it again.",
+    );
   });
 
   it("keeps the covered list scrolling inside the body, with the reason and buttons outside it", () => {
