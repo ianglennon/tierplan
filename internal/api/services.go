@@ -106,6 +106,9 @@ type ServicesDeps struct {
 	// written, never written ungated.
 	Locks stackops.OperationLock
 	Jobs  *jobs.Hub
+	// cancels remembers who cancelled which service job until the job ends and is audited. RegisterServices makes it, so the
+	// routes that start a job and the cancel route share one.
+	cancels *deployCancels
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }
@@ -248,6 +251,9 @@ type ServiceScaleOutput struct {
 func RegisterServices(r *httpx.Router, d ServicesDeps) {
 	if d.Log == nil {
 		d.Log = slog.Default()
+	}
+	if d.cancels == nil {
+		d.cancels = &deployCancels{by: map[string]string{}}
 	}
 	httpx.Register(r, huma.Operation{
 		OperationID: "listServices", Method: http.MethodGet, Path: "/api/env/{envId}/services",

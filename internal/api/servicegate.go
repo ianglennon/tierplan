@@ -234,6 +234,8 @@ func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
 	case <-jctx.Done():
 		return
 	}
+	// Nobody is left to ask who cancelled once the job has ended and been audited.
+	defer j.d.cancels.forget(r.JobID())
 	r.Update(itemServiceImage, func(it *jobs.Item) { it.State = jobs.ItemRunning })
 
 	// Only the scan runs under the job's own context, so a cancel can never cut a write half way. What comes before the gate (the
@@ -409,8 +411,14 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		removed, left := stackops.RemovePulled(j.reqCtx, j.d.Aggregator, j.envID, j.ledger, j.d.Log)
 		result = mergeStringMaps(result, stackops.ScanPulledResult(removed, left, j.nodeNames()))
 	}
+	cancelledBy := j.d.cancels.take(j.r.JobID())
 	if j.w.mode != serviceModeEdit || code != codeServiceNotFound {
-		auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, code), code)
+		details := j.w.details(out, code)
+		if code == jobs.CodeCancelled && cancelledBy != "" && cancelledBy != j.p.Name {
+			// Someone else with services.control stopped the change: the row says so, as a stack deploy's does.
+			details["cancelledBy"] = cancelledBy
+		}
+		auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), details, code)
 	}
 	// The lock is free before the job reads as finished.
 	j.end()
@@ -657,6 +665,7 @@ func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 			"The person who started the job, or anyone with services.control on the environment, may cancel it; anyone else gets 404 " + problemServiceJobNotFound + ", as does a job of another environment, of another kind or one that is gone. " +
 			"A cancel only stops the scan: nothing is written, and the images the check pulled are removed again. Once the gate has let the write go on, the write is not cut short, and a cancel that comes then is refused with 409 " + problemJobPastScan + " (the check is over and the change is being made) and changes nothing. " +
 			"A job that has ended answers 409 " + problemJobFinished + " and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried. " +
+			"A job stopped by someone other than the person who started it is audited with cancelledBy, the canceller's name. " +
 			"503 jobs_unavailable when the server runs no jobs.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment},
@@ -678,12 +687,17 @@ func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 			if job.State == jobs.JobRunning && !scanIsOpen(job) {
 				return nil, httpx.Problem(http.StatusConflict, problemJobPastScan, "The check is over and the change is being made, so it can't be stopped now.")
 			}
+			// Who cancelled is noted first: the job can end, and be audited, the moment it is cancelled.
+			d.cancels.note(in.JobID, p.Name)
 			switch err := d.Jobs.Cancel(in.JobID); {
 			case errors.Is(err, jobs.ErrFinished):
+				d.cancels.forget(in.JobID)
 				return nil, httpx.Problem(http.StatusConflict, problemJobFinished, "This service change has already ended.")
 			case errors.Is(err, jobs.ErrNotFound):
+				d.cancels.forget(in.JobID)
 				return nil, serviceJobGone()
 			case err != nil:
+				d.cancels.forget(in.JobID)
 				d.Log.Error("could not cancel a service write", "job", in.JobID, "error", err)
 				return nil, huma.Error500InternalServerError("internal error")
 			}
