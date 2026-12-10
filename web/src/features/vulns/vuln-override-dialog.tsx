@@ -41,10 +41,13 @@ export interface OverrideKey {
   reason?: string;
 }
 
+// What the override is for: a stack deploy or update, or a service create or edit.
+export type OverrideKind = "deploy" | "update" | "create" | "edit";
+
 export interface VulnOverrideDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  kind: "deploy" | "update";
+  kind: OverrideKind;
   envName: string;
   // The block threshold as a score.
   threshold?: number;
@@ -70,13 +73,17 @@ function errorCode(err: unknown): string | undefined {
 
 // failureKey is the words of a start the server refused. A refusal this build has no words for reads as
 // the generic sentence: the server's own text is never drawn.
-function failureKey(kind: "deploy" | "update", err: unknown): string {
+function failureKey(kind: OverrideKind, err: unknown): string {
   switch (errorCode(err)) {
     case "vuln_override_not_allowed":
       return "vulnsGate.override.failed.notAllowed";
     case "vuln_override_forbidden":
       return "vulnsGate.override.failed.forbidden";
+    // A service's create or edit has its own words: the person is told to go back to the review.
     case "vuln_override_keys":
+      return kind === "create" || kind === "edit"
+        ? "vulnsGate.override.failed.changeMoved"
+        : "vulnsGate.override.failed.moved";
     case "draft_changed":
     case "target_changed":
       return "vulnsGate.override.failed.moved";
@@ -89,6 +96,13 @@ function failureKey(kind: "deploy" | "update", err: unknown): string {
       return "vulnsGate.override.failed.nothingToUpdate";
     case "previously_failed":
       return "vulnsGate.override.failed.previouslyFailed";
+    case "vuln_override_reason":
+      return "vulnsGate.override.failed.reasonRefused";
+    // The service routes' own refusals: the service moved on since the review, or the name was taken.
+    case "service_changed":
+      return "vulnsGate.override.failed.serviceChanged";
+    case "service_name_taken":
+      return "vulnsGate.override.failed.nameTaken";
     case "operation_locked":
       return "stackConverge.lock.refused";
     default:

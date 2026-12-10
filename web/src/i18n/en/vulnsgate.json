@@ -56,8 +56,30 @@
           "body": "TierPlan couldn't scan the new image: {{reason}}. {{name}} is still running the version it had."
         }
       },
+      "edit": {
+        "blocked": {
+          "title": "Change blocked by vulnerabilities",
+          "body": "TierPlan stopped before changing {{name}}. It is still running the version it had."
+        },
+        "unverified": {
+          "title": "Change stopped: couldn't check for vulnerabilities",
+          "body": "TierPlan couldn't scan the new image: {{reason}}. {{name}} is still running the version it had."
+        }
+      },
+      "create": {
+        "blocked": {
+          "title": "Create blocked by vulnerabilities",
+          "body": "TierPlan stopped before creating {{name}}. {{image}} has findings at or above {{threshold}}."
+        },
+        "unverified": {
+          "title": "Create stopped: couldn't check for vulnerabilities",
+          "body": "TierPlan couldn't scan {{image}}: {{reason}}. Blocking is on, so {{name}} was not created."
+        }
+      },
       "overrideDeploy": "Override and deploy…",
       "overrideUpdate": "Override and update…",
+      "overrideEdit": "Override and apply…",
+      "overrideCreate": "Override and create…",
       "automatic": "This ran on its own, so it can't be overridden. Open the stack to deploy it by hand.",
       "overridesOff": "Overrides are turned off in {{environment}}. An Admin can turn them on in the environment's settings.",
       "openSettings": "Open scanning settings",
@@ -92,19 +114,35 @@
         "update": {
           "blocked": "Update with known vulnerabilities?",
           "unverified": "Update without a finished scan?"
+        },
+        "create": {
+          "blocked": "Create with known vulnerabilities?",
+          "unverified": "Create without a finished scan?"
+        },
+        "edit": {
+          "blocked": "Apply with known vulnerabilities?",
+          "unverified": "Apply without a finished scan?"
         }
       },
       "description": {
         "deploy_one": "{{environment}} blocks images with findings at or above {{threshold}}. The image below would be refused. Your reason is saved in the audit log with your name, and it covers only this deploy.",
         "deploy_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this deploy.",
         "update_one": "{{environment}} blocks images with findings at or above {{threshold}}. The image below would be refused. Your reason is saved in the audit log with your name, and it covers only this update.",
-        "update_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this update."
+        "update_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this update.",
+        "create_one": "{{environment}} blocks images with findings at or above {{threshold}}. The image below would be refused. Your reason is saved in the audit log with your name, and it covers only this new service.",
+        "create_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this new service.",
+        "edit_one": "{{environment}} blocks images with findings at or above {{threshold}}. The image below would be refused. Your reason is saved in the audit log with your name, and it covers only this change.",
+        "edit_other": "{{environment}} blocks images with findings at or above {{threshold}}. The images below would be refused. Your reason is saved in the audit log with your name, and it covers only this change."
       },
       "descriptionUnverified": {
         "deploy_one": "{{environment}} refuses a switch when an image can't be checked. The image below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this deploy.",
         "deploy_other": "{{environment}} refuses a switch when an image can't be checked. The images below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this deploy.",
         "update_one": "{{environment}} refuses a switch when an image can't be checked. The image below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this update.",
-        "update_other": "{{environment}} refuses a switch when an image can't be checked. The images below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this update."
+        "update_other": "{{environment}} refuses a switch when an image can't be checked. The images below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this update.",
+        "create_one": "{{environment}} refuses a switch when an image can't be checked. The image below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this new service.",
+        "create_other": "{{environment}} refuses a switch when an image can't be checked. The images below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this new service.",
+        "edit_one": "{{environment}} refuses a switch when an image can't be checked. The image below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this change.",
+        "edit_other": "{{environment}} refuses a switch when an image can't be checked. The images below couldn't be checked. Your reason is saved in the audit log with your name, and it covers only this change."
       },
       "coveredLabel": "Images this reason covers",
       "couldntCheck": "Couldn't be checked: {{reason}}",
@@ -117,6 +155,8 @@
       "confirm": {
         "deploy": "Deploy anyway",
         "update": "Update anyway",
+        "create": "Create anyway",
+        "edit": "Apply anyway",
         "pending": "Starting…"
       },
       "dismiss": "Don't override",
@@ -128,7 +168,13 @@
         "moved": "The image changed since the review, so this reason no longer covers it. Review it again.",
         "updateMoved": "The image changed since you chose to update, so this reason no longer covers it. Start the update again from the list.",
         "nothingToUpdate": "There is nothing left to update: it already runs the newest version.",
-        "previouslyFailed": "An update to this version failed before. Start the update again from the list and choose Update anyway."
+        "previouslyFailed": "An update to this version failed before. Start the update again from the list and choose Update anyway.",
+        "create": "TierPlan couldn't create the service. Try again.",
+        "edit": "TierPlan couldn't apply the change. Try again.",
+        "changeMoved": "The image changed since you reviewed this change, so this reason no longer covers it. Go back to the review and apply again.",
+        "reasonRefused": "TierPlan refused the reason. Say why in 1 to 500 characters, on one line.",
+        "serviceChanged": "Someone changed this service since you reviewed it. Reload it and make your change again.",
+        "nameTaken": "A service with this name was created since you reviewed it. Go back and choose another name."
       }
     }
   }

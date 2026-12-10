@@ -11,11 +11,12 @@ import { thresholdText } from "@/features/vulns/vuln-badge";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
-// The refusal of a deploy or an update by the scan gate (GATE-02, GATE-03, UI-SPEC S3). It says how many
-// images were refused and names the first, and offers exactly one next step: the override, or the reason
-// there is none. The findings and reasons of each image are in the step's sub-rows above, so this repeats
-// only the count. It decides nothing about the refusal: the server did, and sends the code, the images and
-// the switches. The browser decides one thing, which action case to draw.
+// The refusal of a deploy, an update, or a service create or edit by the scan gate (GATE-02, GATE-03,
+// UI-SPEC S3). It says how many images were refused and names the first, and offers exactly one next
+// step: the override, or the reason there is none. The findings and reasons of each image are in the
+// step's sub-rows above, so this repeats only the count. It decides nothing about the refusal: the
+// server did, and sends the code, the images and the switches. The browser decides one thing, which
+// action case to draw.
 
 export interface RefusedImage {
   // The image reference as the sub-row shows it.
@@ -26,7 +27,7 @@ export interface RefusedImage {
 }
 
 export interface ScanRefusalAlertProps {
-  kind: "deploy" | "update";
+  kind: "deploy" | "update" | "create" | "edit";
   // vuln_blocked or vuln_unverified, the code the job ended with.
   code: string;
   refusedImages: readonly RefusedImage[];
@@ -42,7 +43,7 @@ export interface ScanRefusalAlertProps {
   overridable?: boolean;
   envId: string;
   envName: string;
-  // The stack or workload the update is for.
+  // The stack or workload the update is for, or the service a create or edit is for.
   name: string;
   // Opens the override dialog with every refused key.
   onOverride: () => void;
@@ -73,17 +74,22 @@ export function ScanRefusalAlert({
   // The scanner's own text is never drawn: the code maps to TierPlan's words, and a sentence loses its stop
   // so it reads inside this one.
   const reason = unverified ? reasonClause(t, first?.reasonCode, first?.platform ?? "") : "";
+  const image = first?.image ?? "";
   const body = unverified
     ? kind === "deploy"
-      ? t("vulnsGate.refusal.deploy.unverified.body", { count, image: first?.image ?? "", reason })
-      : t("vulnsGate.refusal.update.unverified.body", { name, reason })
+      ? t("vulnsGate.refusal.deploy.unverified.body", { count, image, reason })
+      : t(`vulnsGate.refusal.${kind}.unverified.body`, { name, image, reason })
     : kind === "deploy"
       ? t("vulnsGate.refusal.deploy.blocked.body", {
           count,
-          image: first?.image ?? "",
+          image,
           threshold: thresholdText(t, threshold),
         })
-      : t("vulnsGate.refusal.update.blocked.body", { name });
+      : t(`vulnsGate.refusal.${kind}.blocked.body`, {
+          name,
+          image,
+          threshold: thresholdText(t, threshold),
+        });
   return (
     <Alert variant="destructive" role="alert" className="break-words">
       <CircleX aria-hidden="true" />
@@ -119,11 +125,7 @@ export function ScanRefusalAlert({
         ) : (
           <div>
             <Button type="button" variant="outline" className="max-md:h-11" onClick={onOverride}>
-              {t(
-                kind === "deploy"
-                  ? "vulnsGate.refusal.overrideDeploy"
-                  : "vulnsGate.refusal.overrideUpdate",
-              )}
+              {t(`vulnsGate.refusal.override${kind[0]?.toUpperCase()}${kind.slice(1)}`)}
             </Button>
           </div>
         )}
