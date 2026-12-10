@@ -4,14 +4,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Check, CircleX, Minus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
+  actionError,
   isRolloutRunning,
-  type ServiceActionError,
+  isServiceJobEnded,
+  isServiceJobGone,
+  ServiceActionError,
   serviceQuery,
   serviceRolloutQuery,
+  useServiceJob,
 } from "@/api/services";
+import type { StackJobItem } from "@/api/stacks";
 import { AgentUpdateNotice } from "@/components/agent-update-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -23,6 +27,7 @@ import type { StagedKind } from "@/features/service-editor/staged";
 import { ForceUpdateDialog } from "@/features/services/force-update-dialog";
 import { RollbackDialog } from "@/features/services/rollback-dialog";
 import { RolloutProgress } from "@/features/services/rollout-progress";
+import { SCAN_STEP, ScanStepRows, SKIP_GATE_OFF } from "@/features/vulns/scan-step-rows";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 
@@ -30,7 +35,7 @@ import { useT } from "@/i18n/use-t";
 // reads the update once more. An object so a test can shorten it.
 export const applyTiming = { settleMs: 2000 };
 
-type StepState = "waiting" | "working" | "done" | "failed";
+type StepState = "waiting" | "working" | "done" | "failed" | "skipped";
 
 interface ApplyProgressProps {
   envId: string;
@@ -47,6 +52,11 @@ interface ApplyProgressProps {
   lookup: boolean;
   // The objects the apply creates before the service, in the order it creates them.
   objects?: readonly { kind: StagedKind; name: string }[];
+  // The job a gated create or edit started, when the answer named one: the steps then follow the
+  // job (the image, the scan, the write) and not the request, which was only the start of it.
+  jobId?: string;
+  // Called once, when the job ends done: the page clears what it kept for a resend and says so.
+  onJobDone?: () => void;
   // Back to the editor, with the edits kept.
   onBack: () => void;
   // Leave the editor for the service.
@@ -68,15 +78,44 @@ function StepMark({ state }: { state: StepState }) {
   }
 }
 
-function Step({ label, state }: { label: string; state: StepState }) {
+function Step({
+  label,
+  state,
+  children,
+}: {
+  label: string;
+  state: StepState;
+  children?: ReactNode;
+}) {
   const t = useT();
   return (
-    <li className="flex items-center gap-2 text-sm">
-      <StepMark state={state} />
-      <span className="min-w-0 break-words">{label}</span>
-      <span className="text-muted-foreground">{t(`specEditor.apply.status.${state}`)}</span>
+    <li className="flex flex-col gap-1 text-sm">
+      <span className="flex items-center gap-2">
+        <StepMark state={state} />
+        <span className="min-w-0 break-words">{label}</span>
+        <span className="text-muted-foreground">{t(`specEditor.apply.status.${state}`)}</span>
+      </span>
+      {children}
     </li>
   );
+}
+
+// stateOfItem is the state of a step from the job item behind it: an item that was skipped or
+// cancelled was not run.
+function stateOfItem(item: StackJobItem | undefined): StepState {
+  switch (item?.state) {
+    case "running":
+      return "working";
+    case "done":
+      return "done";
+    case "failed":
+      return "failed";
+    case "skipped":
+    case "cancelled":
+      return "skipped";
+    default:
+      return "waiting";
+  }
 }
 
 // ApplyProgress is the third state of the editor (D-03): the steps of the update in order (the
@@ -91,10 +130,12 @@ export function ApplyProgress({
   serviceId,
   mode = "edit",
   name,
-  status,
-  error,
+  status: requestStatus,
+  error: requestError,
   lookup,
   objects = [],
+  jobId,
+  onJobDone,
   onBack,
   onClose,
   onReload,
@@ -103,10 +144,47 @@ export function ApplyProgress({
   const environment = useEnvName(envId);
   const create = mode === "create";
   const needs = useNeeds("services.control", envId);
-  const detail = useQuery({ ...serviceQuery(envId, serviceId), enabled: !create });
+  // A request that was accepted with a job is only started: the job says how far it got.
+  const job = useServiceJob(envId, requestStatus === "success" ? jobId : undefined);
+  const jobMode = requestStatus === "success" && jobId !== undefined;
+  const jobData = job.data;
+  const jobGone = jobMode && isServiceJobGone(job.error);
+  const jobDone = jobMode && jobData?.state === "done";
+  const jobFailed = jobMode && isServiceJobEnded(jobData) && !jobDone;
+  const status: "pending" | "success" | "error" = !jobMode
+    ? requestStatus
+    : jobDone
+      ? "success"
+      : jobFailed || jobGone
+        ? "error"
+        : "pending";
+  // A failed job is worded from its problem, as the request the route would have refused is. A job
+  // with none, and a scan refusal until the page words that, read as the generic failure; a job
+  // that is no longer listed has an outcome nobody knows.
+  const jobProblem = jobData?.problem;
+  const error = !jobMode
+    ? requestError
+    : jobGone
+      ? new ServiceActionError(0)
+      : jobFailed
+        ? jobProblem
+          ? actionError(jobProblem, { status: jobProblem.status })
+          : new ServiceActionError(500)
+        : undefined;
+  // The service made by a create is known to the job and not to the request.
+  const targetId = serviceId || jobData?.serviceId || jobData?.result?.id || "";
+  const doneRef = useRef(onJobDone);
+  doneRef.current = onJobDone;
+  const doneSaid = useRef(false);
+  useEffect(() => {
+    if (!jobDone || doneSaid.current) return;
+    doneSaid.current = true;
+    doneRef.current?.();
+  }, [jobDone]);
+  const detail = useQuery({ ...serviceQuery(envId, targetId), enabled: !create });
   const accepted = status === "success";
   const rollout = useQuery({
-    ...serviceRolloutQuery(envId, serviceId),
+    ...serviceRolloutQuery(envId, targetId),
     enabled: accepted && !create,
   });
   const [dialog, setDialog] = useState<"rollback" | "retry" | null>(null);
@@ -146,8 +224,16 @@ export function ApplyProgress({
       : undefined;
   // The steps in order, each with where the request has got to: the first is working while it is
   // out; once refused, those before the one that failed are done and those after it wait.
+  const items = jobData?.items ?? [];
+  const imageItem = items.find((i) => i.id === "image");
+  const scanItem = items.find((i) => i.id === SCAN_STEP);
+  const serviceItem = items.find((i) => i.id === "service");
+  // A job exists only where the scan is wired in, so its step is drawn from the start; a scan the
+  // server says is not wired in is drawn not at all.
+  const showScan = jobMode && scanItem?.result?.skip !== SKIP_GATE_OFF;
   const sequence: { key: string; label: string }[] = [
-    ...(lookup ? [{ key: "lookup", label: t("specEditor.apply.steps.lookup") }] : []),
+    ...(lookup || imageItem ? [{ key: "lookup", label: t("specEditor.apply.steps.lookup") }] : []),
+    ...(showScan ? [{ key: SCAN_STEP, label: t("specEditor.apply.steps.scan") }] : []),
     ...objects.map((o) => ({
       key: `${o.kind}:${o.name}`,
       label: t(`specEditor.apply.steps.${o.kind}`, { name: o.name }),
@@ -168,7 +254,44 @@ export function ApplyProgress({
     return sequence.length - 1;
   };
   const failed = failedAt();
+  // The steps of the write itself: the objects, then the service.
+  const writeKeys = sequence
+    .filter((s) => s.key !== "lookup" && s.key !== SCAN_STEP)
+    .map((s) => s.key);
+  // Where the job stands on each step, from its items: the image, the scan, and then the write,
+  // whose objects the server does not report one by one until it is over.
+  const jobStateOf = (key: string): StepState => {
+    if (key === "lookup") {
+      if (!jobData) return jobGone ? "waiting" : "working";
+      return stateOfItem(imageItem);
+    }
+    if (key === SCAN_STEP) {
+      return scanItem?.state === "done" && scanItem.result?.skip
+        ? "skipped"
+        : stateOfItem(scanItem);
+    }
+    if (jobDone) return "done";
+    const at = writeKeys.indexOf(key);
+    switch (serviceItem?.state) {
+      case "running":
+        return at === 0 ? "working" : "waiting";
+      case "failed": {
+        if (!refusal) return "waiting";
+        const stopped = refusal.denied
+          ? 0
+          : refusal.failedObject
+            ? writeKeys.indexOf(refusal.failedObject)
+            : writeKeys.length - 1;
+        if (at === stopped) return "failed";
+        if (at > stopped) return "waiting";
+        return key === "update" || at < refusal.made ? "done" : "waiting";
+      }
+      default:
+        return "waiting";
+    }
+  };
   const stateOf = (index: number, key: string): StepState => {
+    if (jobMode) return jobStateOf(key);
     if (status === "pending") return index === 0 ? "working" : "waiting";
     if (status === "success") return "done";
     if (key === "lookup")
@@ -194,7 +317,22 @@ export function ApplyProgress({
       </h2>
       <ol aria-label={t("specEditor.apply.steps.label")} className="flex flex-col gap-2">
         {sequence.map((step, i) => (
-          <Step key={step.key} label={step.label} state={stateOf(i, step.key)} />
+          <Step key={step.key} label={step.label} state={stateOf(i, step.key)}>
+            {step.key === SCAN_STEP && scanItem ? (
+              <>
+                <ScanStepRows
+                  step={scanItem}
+                  rows={items.filter((i) => i.parent === SCAN_STEP)}
+                  envId={envId}
+                />
+                {scanItem.state === "running" ? (
+                  <p className="ms-6 text-xs text-muted-foreground break-words">
+                    {t("specEditor.apply.scanWait")}
+                  </p>
+                ) : null}
+              </>
+            ) : null}
+          </Step>
         ))}
       </ol>
       {refusal ? (
@@ -225,7 +363,7 @@ export function ApplyProgress({
       {accepted && create ? (
         <div>
           <Button asChild className="max-md:h-11">
-            <Link to="/env/$envId/services/$serviceId" params={{ envId, serviceId }}>
+            <Link to="/env/$envId/services/$serviceId" params={{ envId, serviceId: targetId }}>
               {t("specEditor.apply.view")}
             </Link>
           </Button>
@@ -235,7 +373,7 @@ export function ApplyProgress({
         <>
           <RolloutProgress
             envId={envId}
-            serviceId={serviceId}
+            serviceId={targetId}
             name={name}
             onRollback={() => setDialog("rollback")}
             onRetry={() => setDialog("retry")}
@@ -250,7 +388,7 @@ export function ApplyProgress({
           ) : null}
           <div>
             <Button asChild className="max-md:h-11">
-              <Link to="/env/$envId/services/$serviceId" params={{ envId, serviceId }}>
+              <Link to="/env/$envId/services/$serviceId" params={{ envId, serviceId: targetId }}>
                 {t("specEditor.apply.view")}
               </Link>
             </Button>

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { api } from "@/api/client";
 import { type ProblemField, readProblem } from "@/api/problem";
@@ -616,8 +617,83 @@ export function useCreateService(envId: string) {
   });
 }
 
+export type ServiceJob = components["schemas"]["ServiceJobBody"];
+
 // How often a running service job is read again. An object so a test can shorten it.
 export const serviceJobTiming = { refetchMs: 1000 };
+
+// ServiceJobError is a read of a service job the server refused or could not answer. The status
+// and the problem type tell a job that is no longer listed (404 service_job_not_found) from every
+// other failure.
+export class ServiceJobError extends Error {
+  readonly status: number;
+  readonly type?: string;
+  constructor(status: number, type?: string) {
+    super(`GET service job failed (${status})`);
+    this.name = "ServiceJobError";
+    this.status = status;
+    this.type = type;
+  }
+}
+
+// isServiceJobGone says whether the server answered that the job is not listed: a finished job
+// stays for ten minutes, and the address may name a job of another environment.
+export function isServiceJobGone(error: unknown): boolean {
+  return (
+    error instanceof ServiceJobError &&
+    error.status === 404 &&
+    error.type === "service_job_not_found"
+  );
+}
+
+// Whether a job has ended, however it ended.
+export function isServiceJobEnded(job: ServiceJob | undefined): boolean {
+  return job !== undefined && job.state !== "running";
+}
+
+function serviceJobKey(envId: string, jobId: string) {
+  return ["env", envId, "service-jobs", jobId] as const;
+}
+
+// useServiceJob follows the job a gated service create or edit started: it is read every second
+// while it runs and no more once it has ended, and the services are read again once it has ended,
+// whatever it came to (a write that stopped partway may have changed things). It does not retry,
+// and gcTime 0 keeps what it carries out of the cache once nothing is watching. Without a job ID
+// it reads nothing.
+export function useServiceJob(envId: string, jobId: string | undefined) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: serviceJobKey(envId, jobId ?? ""),
+    queryFn: async (): Promise<ServiceJob> => {
+      try {
+        const res = await api.GET("/api/env/{envId}/service-jobs/{jobId}", {
+          params: { path: { envId, jobId: jobId ?? "" } },
+        });
+        if (!res.data) {
+          const problem = readProblem(res.error, res.response);
+          throw new ServiceJobError(problem.status, problem.type);
+        }
+        return res.data;
+      } catch (e) {
+        // A network failure has no status.
+        throw e instanceof ServiceJobError ? e : new ServiceJobError(0);
+      }
+    },
+    enabled: jobId !== undefined,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: (q) => {
+      if (isServiceJobGone(q.state.error) || isServiceJobEnded(q.state.data)) return false;
+      return serviceJobTiming.refetchMs;
+    },
+  });
+  const ended = isServiceJobEnded(query.data);
+  useEffect(() => {
+    if (ended) refreshService(queryClient, envId);
+  }, [ended, queryClient, envId]);
+  return query;
+}
 
 // The key every service action (scale, force update, rollback) carries, so the page can tell one
 // is pending.

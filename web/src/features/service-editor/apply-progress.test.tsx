@@ -117,7 +117,9 @@ function renderProgress({
 function stepOf(name: string): { text: string; status: string } {
   const item = screen.getByText(name).closest("li");
   if (!item) throw new Error(`no step ${name}`);
-  const status = ["Waiting", "Working", "Done", "Failed"].find((w) => within(item).queryByText(w));
+  const status = ["Waiting", "Working", "Done", "Failed", "Skipped"].find((w) =>
+    within(item).queryByText(w),
+  );
   return { text: item.textContent ?? "", status: status ?? "" };
 }
 

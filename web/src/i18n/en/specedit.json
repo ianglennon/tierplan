@@ -187,6 +187,7 @@
       "steps": {
         "label": "Steps",
         "lookup": "Look up the image",
+        "scan": "Check the image for vulnerabilities",
         "update": "Update service {{name}}",
         "network": "Create network {{name}}",
         "secret": "Create secret {{name}}",
@@ -196,8 +197,10 @@
         "waiting": "Waiting",
         "working": "Working",
         "done": "Done",
-        "failed": "Failed"
+        "failed": "Failed",
+        "skipped": "Skipped"
       },
+      "scanWait": "TierPlan checks the new image before it switches. The first check of an image can take up to 15 minutes.",
       "done": {
         "title": "Update complete",
         "body_one": "{{name}} is running {{count}} task on the new settings.",

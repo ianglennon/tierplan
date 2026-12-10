@@ -243,6 +243,9 @@ export function ServiceEditorPage({
   useEffect(() => () => staged.reset(), [staged]);
   // The objects the apply in flight makes first, for its steps.
   const [creating, setCreating] = useState<{ kind: StagedKind; name: string }[]>([]);
+  // The job a gated write started, when the answer named one. The write is only started until the
+  // job says it is done, so the staged values stay in the page until then.
+  const [jobId, setJobId] = useState<string>();
 
   const reviewMutation = useReviewServiceUpdate(envId);
   const applyMutation = useApplyServiceUpdate(envId);
@@ -364,6 +367,7 @@ export function ServiceEditorPage({
   function backToEditing() {
     turn.current++;
     write$.reset();
+    setJobId(undefined);
     setReview(undefined);
     setJudged(undefined);
     setStage("edit");
@@ -377,29 +381,33 @@ export function ServiceEditorPage({
     const missing = review.missing;
     const planned = objectsForApply(missing, staged).objects;
     setCreating(planned.map((o) => ({ kind: o.kind, name: o.name })));
+    setJobId(undefined);
     setStage("apply");
     const objects = () => objectsForApply(missing, staged).objects;
-    // The values have been sent once the request is accepted; nothing of them stays in the page.
+    // An answer without a job is the write done: the values have been sent, and nothing of them
+    // stays in the page. An answer with one is only the start of it: the values stay until the job
+    // ends done, so a write that is refused or stopped can be sent again with them.
+    const accepted = (answer: { jobId?: string }) => {
+      if (answer.jobId) setJobId(answer.jobId);
+      else done();
+    };
     if (create) {
-      createMutation.mutate(
-        { spec: judged, objects },
-        {
-          onSuccess: () => {
-            staged.reset();
-            toastSuccess(t("specEditor.create.toast", { name }));
-          },
-        },
-      );
+      createMutation.mutate({ spec: judged, objects }, { onSuccess: accepted });
       return;
     }
     applyMutation.mutate(
       { serviceId: editedId, version: data.version, spec: judged, objects },
-      {
-        onSuccess: () => {
-          staged.reset();
-          toastSuccess(t("specEditor.apply.toast", { name: data.name }));
-        },
-      },
+      { onSuccess: accepted },
+    );
+  }
+
+  // The write is done: nothing is kept for a resend, and the person is told.
+  function done() {
+    staged.reset();
+    toastSuccess(
+      create
+        ? t("specEditor.create.toast", { name })
+        : t("specEditor.apply.toast", { name: data?.name ?? name }),
     );
   }
 
@@ -407,6 +415,7 @@ export function ServiceEditorPage({
     turn.current++;
     applyMutation.reset();
     reviewMutation.reset();
+    setJobId(undefined);
     const reread = await specQuery.refetch();
     if (!reread.data) return;
     staged.reset();
@@ -690,6 +699,8 @@ export function ServiceEditorPage({
           error={write$.error ?? undefined}
           lookup={review?.image.changed ?? false}
           objects={creating}
+          jobId={jobId}
+          onJobDone={done}
           onBack={backToEditing}
           onClose={toService}
           onReload={() => void reload()}
