@@ -921,3 +921,116 @@ func TestServiceGateWriteThatFailsAfterTheScanReportsTheProblemAndRemovesThePull
 		t.Error("the environment's lock is still held after the job")
 	}
 }
+
+// Gap 1, D-14, D-15, D-16 (plan 35-27): a refused service create or edit is sent again with a reasoned override.
+
+// withVulnOverride adds the vulnOverride member to the body of a service create or apply.
+func withVulnOverride(t *testing.T, body, override string) string {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatal(err)
+	}
+	m["vulnOverride"] = json.RawMessage(override)
+	return string(mustJSON(t, m))
+}
+
+// overridingGate is a gate that checks the environment, blocks and allows overrides, and refuses editNewImage's api service
+// with the key overrideKey until a test lets it go.
+func overridingGate(ref, service string) *stackopstest.FakeScanGate {
+	gate := refusingGate(stackops.CodeVulnBlocked, ref, service)
+	gate.Verdict.Keys = []string{overrideKey}
+	gate.PolicyAnswer.Blocking, gate.PolicyAnswer.OverrideAllowed = true, true
+	return gate
+}
+
+// A person who may override sends the refused edit again with a reason and the refused key: the gate is asked with the
+// trimmed reason and the key as sent, and an overridden verdict lets the write go on.
+func TestServiceGateEditOverrideReachesTheGate(t *testing.T) {
+	t.Parallel()
+	gate := overridingGate(editNewImage, "api")
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	who := f.overrideCaller(t, e, "overrider-1")
+	_, body := who.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	first := waitServiceJob(t, f, who.apply("svc-api", body))
+	wantServiceJob(t, who, first, jobs.JobPartial)
+	if ups := f.fake.ServiceUpdates(); len(ups) != 0 {
+		t.Fatalf("service updates = %+v after the refusal, want none", ups)
+	}
+
+	gate.Verdict.Outcome, gate.Verdict.Code = stackops.GateOverridden, ""
+	rec := who.apply("svc-api", withVulnOverride(t, body, overrideJSON("  fix is upstream  ", overrideKey)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("apply with an override: %d %s", rec.Code, rec.Body)
+	}
+	jobID := waitServiceJob(t, f, rec)
+
+	ans := wantServiceJob(t, who, jobID, jobs.JobDone)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemDone || scan.Result["outcome"] != stackops.GateOverridden {
+		t.Errorf("scan item = %+v, want done with outcome overridden", scan)
+	}
+	if ups := f.fake.ServiceUpdates(); len(ups) != 1 || ups[0].Spec.TaskTemplate.ContainerSpec.Image != pinnedRef(editNewImage) {
+		t.Errorf("service updates = %+v, want one that carries the judged reference", ups)
+	}
+	reqs := gate.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("gate requests = %d, want 2", len(reqs))
+	}
+	if reqs[0].Override != nil {
+		t.Errorf("first request override = %+v, want none", reqs[0].Override)
+	}
+	last := reqs[len(reqs)-1]
+	if o := last.Override; o == nil || o.Reason != "fix is upstream" || len(o.Keys) != 1 || o.Keys[0] != overrideKey {
+		t.Errorf("last request override = %+v, want the trimmed reason and the key as sent", last.Override)
+	}
+	if last.Automatic {
+		t.Error("last request is automatic, want a person's write")
+	}
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
+	}
+}
+
+// The reason is the gate's to audit and nobody else's: it is in no answer, job, result or service audit row (D-15).
+func TestServiceGateOverrideReasonIsKeptOnlyByTheGate(t *testing.T) {
+	t.Parallel()
+	const reason = "reason-canary-7731 the fix ships next week"
+	gate := overridingGate(editNewImage, "api")
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	who := f.overrideCaller(t, e, "overrider-1")
+	_, body := who.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+	withReason := withVulnOverride(t, body, overrideJSON(reason, overrideKey))
+
+	var seen []string
+	// Once with the gate still refusing (the override does not cover it) and once with it let go.
+	for _, outcome := range []string{stackops.GateRefused, stackops.GateOverridden} {
+		gate.Verdict.Outcome = outcome
+		rec := who.apply("svc-api", withReason)
+		seen = append(seen, "apply answer: "+rec.Body.String())
+		id := waitServiceJob(t, f, rec)
+		job, ok := f.jobHub.Get(id)
+		if !ok {
+			t.Fatalf("job %s is gone", id)
+		}
+		seen = append(seen, "job: "+string(mustJSON(t, job)), "GET: "+who.serviceJob(id).Body.String())
+		if outcome == stackops.GateOverridden && job.State != jobs.JobDone {
+			t.Fatalf("job = %+v, want done", job)
+		}
+	}
+	seen = append(seen, f.allAuditDetails(t)...)
+	for _, row := range f.serviceAudits(t) {
+		seen = append(seen, string(mustJSON(t, row)))
+	}
+	if len(f.serviceAudits(t)) != 2 {
+		t.Errorf("service audit rows = %d, want one per attempt", len(f.serviceAudits(t)))
+	}
+	for _, s := range seen {
+		if strings.Contains(s, "reason-canary-7731") {
+			t.Errorf("the override's reason is kept outside the gate: %s", s)
+		}
+	}
+	if last := gate.Requests()[1]; last.Override == nil || last.Override.Reason != reason {
+		t.Errorf("the gate was given %+v, want the reason", last.Override)
+	}
+}
