@@ -14,6 +14,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/rbac/compose"
 	"github.com/ianglennon/tierplan/internal/redact"
+	"github.com/ianglennon/tierplan/internal/registry"
 )
 
 // ApplyInput is a spec to apply, as ReviewInput.
@@ -136,7 +137,7 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 		return &ObjectPermissionError{Kinds: denied}
 	}
 	// The gate comes after every refusal that reads and before the first write (GATE-01, D-10).
-	if deps.Gate != nil && (creating || info.Changed) {
+	if deps.Gate != nil && switchesImage(creating, imageOf(p.current), info.Ref) {
 		if err := deps.Gate(ctx, p.imageSwitch(info, auth)); err != nil {
 			return err
 		}
@@ -190,6 +191,22 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 		out.Warnings[i] = scrub(w)
 	}
 	return nil
+}
+
+// switchesImage says whether a write switches the service to a new image, which is what the gate is asked about: a create
+// always does; when both references carry a digest it does only if the digests differ; otherwise it does when the reference text
+// differs. The gate scans digests, and a write that keeps the running digest is a redeploy of the same content, exempt as a stack
+// redeploy is (D-20, GATE-05).
+func switchesImage(creating bool, current, next string) bool {
+	if creating {
+		return true
+	}
+	cur, cerr := registry.ParseRef(current)
+	nxt, nerr := registry.ParseRef(next)
+	if cerr == nil && nerr == nil && cur.Digest != "" && nxt.Digest != "" {
+		return cur.Digest != nxt.Digest
+	}
+	return current != next
 }
 
 // imageSwitch is what the write is about to switch the service to, for the gate: the pinned reference, the credential to pull
