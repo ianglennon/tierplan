@@ -1299,3 +1299,131 @@ func TestServiceGateOtherReadersOfAJobSeeNoDockerText(t *testing.T) {
 		}
 	})
 }
+
+// WR-02 of the gap review: a cancel of a job whose scan is over is refused, because nothing it could stop is left.
+func TestServiceGateCancelAfterTheScanIs409AndTheWriteGoesOn(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	atWrite, free := make(chan struct{}), make(chan struct{})
+	var once, onceFree sync.Once
+	release := func() { onceFree.Do(func() { close(free) }) }
+	cfg := engineHolding([]string{editNewImage}, editableService(nil))
+	cfg.OnWrite = func(w string) {
+		if strings.HasPrefix(w, "POST /services/") {
+			once.Do(func() { close(atWrite) })
+			<-free
+		}
+	}
+	f, e := gatedServiceEnvOf(t, gate, nil, cfg)
+	// After the environment, so it runs before the fake daemon is stopped: the daemon waits for the held write.
+	t.Cleanup(release)
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	jobID := jobIDOf(t, op.apply("svc-api", body))
+	select {
+	case <-atWrite:
+	case <-testsupport.Context(t).Done():
+		t.Fatal("the job never reached the write")
+	}
+
+	rec := op.cancelServiceJob(jobID)
+	if rec.Code != http.StatusConflict || problemType(t, rec) != "job_past_scan" {
+		t.Fatalf("cancel: %d %s, want 409 job_past_scan", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), "The check is over and the change is being made, so it can't be stopped now.") {
+		t.Errorf("cancel answer = %s, want the sentence of the refusal", rec.Body)
+	}
+	release()
+	if _, err := f.jobHub.Wait(testsupport.Context(t), jobID); err != nil {
+		t.Fatal(err)
+	}
+	wantServiceJob(t, op, jobID, jobs.JobDone)
+	if ups := f.fake.ServiceUpdates(); len(ups) != 1 {
+		t.Errorf("service updates = %d, want the edit written once", len(ups))
+	}
+}
+
+// flipGate is a gate whose environment stops being checked while a job of a service write runs: the job reads the policy a
+// second time, and by then a person has cancelled it and the environment is no longer gated.
+type flipGate struct {
+	*stackopstest.FakeScanGate
+	hub *jobs.Hub
+}
+
+func (g *flipGate) Policy(ctx context.Context, envID string) stackops.GatePolicy {
+	running := g.hub.List(func(j jobs.Job) bool { return j.Kind == "service_write" && j.State == jobs.JobRunning })
+	if len(running) == 0 {
+		return g.FakeScanGate.Policy(ctx, envID)
+	}
+	for _, j := range running {
+		_ = g.hub.Cancel(j.ID)
+	}
+	return stackops.GatePolicy{Skip: stackops.SkipScanningOff}
+}
+
+// A job that was cancelled and then finds the environment is not checked any more stops too: the skip path of the scan step
+// honours the cancel as the checked path does.
+func TestServiceGateCancelledJobStopsOnTheSkipPath(t *testing.T) {
+	t.Parallel()
+	base := stackopstest.NewFakeScanGate()
+	gate := &flipGate{FakeScanGate: base}
+	f, e := gatedServiceEnvTuned(t, nil, func(f *envFix) {
+		f.scanGate = gate
+		gate.hub = f.jobHub
+	}, editableService(nil))
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	jobID := waitServiceJob(t, f, op.apply("svc-api", body))
+
+	ans := wantServiceJob(t, op, jobID, jobs.JobPartial)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemFailed || scan.Code != jobs.CodeCancelled {
+		t.Errorf("scan item = %+v, want failed with cancelled", scan)
+	}
+	if ups := f.fake.ServiceUpdates(); len(ups) != 0 {
+		t.Errorf("service updates = %+v, want none: the job was cancelled", ups)
+	}
+}
+
+// WR-03 of the gap review: the audit row of a cancelled job names who cancelled it when that is not the person who started it.
+func TestServiceGateCancelledByIsAuditedWhenItIsNotTheStarter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, canceller, want string }{
+		{"another operator", "operator-2", "operator-2"},
+		{"the starter", "operator-1", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			gate := stackopstest.NewFakeScanGate()
+			gate.Verdict.Outcome = stackops.GateCancelled
+			f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{editNewImage}, editableService(nil)))
+			reached, release := blockAtJudge(t, gate)
+			starter := f.caller(t, e, "operator-1", "operator")
+			canceller := starter
+			if row.canceller != "operator-1" {
+				canceller = f.caller(t, e, row.canceller, "operator")
+			}
+			_, body := starter.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+			jobID := jobIDOf(t, starter.apply("svc-api", body))
+			awaitJudge(t, reached)
+
+			if rec := canceller.cancelServiceJob(jobID); rec.Code != http.StatusAccepted {
+				t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+			}
+			release()
+			if _, err := f.jobHub.Wait(testsupport.Context(t), jobID); err != nil {
+				t.Fatal(err)
+			}
+
+			rows := f.serviceAudits(t)
+			if len(rows) != 1 || rows[0].Reason != jobs.CodeCancelled {
+				t.Fatalf("audit rows = %+v, want one cancelled failure", rows)
+			}
+			got, has := rows[0].Details["cancelledBy"]
+			if got != row.want || has != (row.want != "") {
+				t.Errorf("details = %v, want cancelledBy %q", rows[0].Details, row.want)
+			}
+		})
+	}
+}
