@@ -78,4 +78,44 @@ describe("the operation lock alert", () => {
     expect(alert.textContent).toMatch(/^The janitor is cleaning Prod/);
     expect(screen.queryByRole("link", { name: "Open it" })).toBeNull();
   });
+
+  // WR-06 of the gap review: a hold that is not a stack's names the workload and has no link to a stack that isn't there.
+  it.each([
+    [
+      "service_write",
+      "api",
+      /^Service api is being changed on Prod, started 5 min ago\./,
+    ],
+    [
+      "image_update",
+      "web",
+      /^web is being updated on Prod, started 5 min ago\./,
+    ],
+    [
+      "ingress",
+      undefined,
+      /^TierPlan is changing ingress on Prod, started 5 min ago\./,
+    ],
+  ])("says what the %s hold is doing, with no link to a stack", async (kind, workload, text) => {
+    mount(lock({ kind, workload, stackId: "", stackName: "", jobId: "j1" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(text);
+    expect(alert.textContent).not.toMatch(/Another stack operation/);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("draws the workload's name as text", async () => {
+    mount(
+      lock({
+        kind: "service_write",
+        workload: "<b>x</b>",
+        stackId: "",
+        stackName: "",
+        jobId: "j1",
+      }),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("b")).toBeNull();
+    expect(alert.textContent).toContain("<b>x</b>");
+  });
 });
