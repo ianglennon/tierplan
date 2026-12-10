@@ -20456,6 +20456,10 @@
               "null"
             ]
           },
+          "problem": {
+            "$ref": "#/components/schemas/ServiceJobProblemBody",
+            "description": "Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again"
+          },
           "result": {
             "$ref": "#/components/schemas/ServiceCreateBody",
             "description": "Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's)"
@@ -20494,6 +20498,71 @@
           "finishedAt",
           "items",
           "output"
+        ],
+        "type": "object"
+      },
+      "ServiceJobCancelBody": {
+        "additionalProperties": false,
+        "properties": {
+          "jobId": {
+            "description": "The job whose scan is being stopped: follow it at GET .../service-jobs/{jobId} until it ends",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId"
+        ],
+        "type": "object"
+      },
+      "ServiceJobProblemBody": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "description": "The sentence of the problem, with what was removed again",
+            "type": "string"
+          },
+          "errors": {
+            "description": "The reason on its own and the objects removed or left, as the synchronous problem lists them",
+            "items": {
+              "$ref": "#/components/schemas/ServiceJobProblemError"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "The HTTP status the synchronous route would have answered with",
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": {
+            "description": "The problem's code, as the audit row records it",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "type",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "ServiceJobProblemError": {
+        "additionalProperties": false,
+        "properties": {
+          "location": {
+            "description": "What the entry is about: reason, removed, notRemoved, a spec path or a field",
+            "type": "string"
+          },
+          "message": {
+            "description": "The entry: for removed and notRemoved, kind:name of an object the write made and then removed or could not remove",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "message"
         ],
         "type": "object"
       },
@@ -43830,6 +43899,67 @@
           }
         },
         "summary": "A service write's job",
+        "tags": [
+          "environments"
+        ]
+      }
+    },
+    "/api/env/{envId}/service-jobs/{jobId}/cancel": {
+      "post": {
+        "description": "Stops the scan of a service create or edit that is waiting on the vulnerability check and answers 202 at once; follow the job until it ends. The person who started the job, or anyone with services.control on the environment, may cancel it; anyone else gets 404 service_job_not_found, as does a job of another environment, of another kind or one that is gone. A cancel only stops the scan: nothing is written, and the images the check pulled are removed again. Once the gate has let the write go on, the write is not cut short. A job that has ended answers 409 job_finished and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried. 503 jobs_unavailable when the server runs no jobs.",
+        "operationId": "cancelServiceJob",
+        "parameters": [
+          {
+            "description": "The environment ID",
+            "in": "path",
+            "name": "envId",
+            "required": true,
+            "schema": {
+              "description": "The environment ID",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The job ID the create or apply answered with",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "The job ID the create or apply answered with",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceJobCancelBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel a service write's scan",
         "tags": [
           "environments"
         ]

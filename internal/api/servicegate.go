@@ -562,7 +562,18 @@ func serviceJobGone() error {
 		"This service change is no longer being followed. Jobs are kept for a while after they end.")
 }
 
-// registerServiceJobs mounts the read route of a service write's job.
+// ServiceJobCancelBody is the answer to a cancel: the scan is being stopped.
+type ServiceJobCancelBody struct {
+	JobID string `json:"jobId" doc:"The job whose scan is being stopped: follow it at GET .../service-jobs/{jobId} until it ends"`
+}
+
+// ServiceJobCancelOutput wraps ServiceJobCancelBody for huma.
+type ServiceJobCancelOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         ServiceJobCancelBody
+}
+
+// registerServiceJobs mounts the read and cancel routes of a service write's job.
 func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 	httpx.Register(r, huma.Operation{
 		OperationID: "getServiceJob", Method: http.MethodGet, Path: "/api/env/{envId}/service-jobs/{jobId}",
@@ -587,5 +598,39 @@ func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 				return nil, serviceJobGone()
 			}
 			return &ServiceJobOutput{CacheControl: "no-store", Body: serviceJobBody(job, outputOf(d.Jobs, job.ID))}, nil
+		})
+	httpx.Register(r, huma.Operation{
+		OperationID: "cancelServiceJob", Method: http.MethodPost, Path: "/api/env/{envId}/service-jobs/{jobId}/cancel",
+		Summary: "Cancel a service write's scan",
+		Description: "Stops the scan of a service create or edit that is waiting on the vulnerability check and answers 202 at once; follow the job until it ends. " +
+			"The person who started the job, or anyone with services.control on the environment, may cancel it; anyone else gets 404 " + problemServiceJobNotFound + ", as does a job of another environment, of another kind or one that is gone. " +
+			"A cancel only stops the scan: nothing is written, and the images the check pulled are removed again. Once the gate has let the write go on, the write is not cut short. " +
+			"A job that has ended answers 409 " + problemJobFinished + " and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried. " +
+			"503 jobs_unavailable when the server runs no jobs.",
+		Tags: []string{"environments"}, DefaultStatus: http.StatusAccepted,
+	}, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *ServiceJobPathInput) (*ServiceJobCancelOutput, error) {
+			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+			if p == nil || env == nil {
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			if d.Jobs == nil {
+				return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Service changes are not available right now.")
+			}
+			// The same rule as the job's GET: anyone it does not allow gets the 404 of a job that is gone.
+			job, ok := d.Jobs.Get(in.JobID)
+			if !ok || !serviceJobVisible(ctx, d, p, env.ID, job) {
+				return nil, serviceJobGone()
+			}
+			switch err := d.Jobs.Cancel(in.JobID); {
+			case errors.Is(err, jobs.ErrFinished):
+				return nil, httpx.Problem(http.StatusConflict, problemJobFinished, "This service change has already ended.")
+			case errors.Is(err, jobs.ErrNotFound):
+				return nil, serviceJobGone()
+			case err != nil:
+				d.Log.Error("could not cancel a service write", "job", in.JobID, "error", err)
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			return &ServiceJobCancelOutput{CacheControl: "no-store", Body: ServiceJobCancelBody{JobID: in.JobID}}, nil
 		})
 }

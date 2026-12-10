@@ -2876,6 +2876,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/service-jobs/{jobId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a service write's scan
+         * @description Stops the scan of a service create or edit that is waiting on the vulnerability check and answers 202 at once; follow the job until it ends. The person who started the job, or anyone with services.control on the environment, may cancel it; anyone else gets 404 service_job_not_found, as does a job of another environment, of another kind or one that is gone. A cancel only stops the scan: nothing is written, and the images the check pulled are removed again. Once the gate has let the write go on, the write is not cut short. A job that has ended answers 409 job_finished and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried. 503 jobs_unavailable when the server runs no jobs.
+         */
+        post: operations["cancelServiceJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/services": {
         parameters: {
             query?: never;
@@ -15248,6 +15268,8 @@ export interface components {
             mode: "create" | "edit";
             /** @description The output log, oldest first */
             output: components["schemas"]["StackJobOutputLine"][] | null;
+            /** @description Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again */
+            problem?: components["schemas"]["ServiceJobProblemBody"];
             /** @description Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's) */
             result?: components["schemas"]["ServiceCreateBody"];
             /** @description The service's name */
@@ -15261,6 +15283,29 @@ export interface components {
              * @enum {string}
              */
             state: "running" | "done" | "partial" | "failed" | "cancelled";
+        };
+        ServiceJobCancelBody: {
+            /** @description The job whose scan is being stopped: follow it at GET .../service-jobs/{jobId} until it ends */
+            jobId: string;
+        };
+        ServiceJobProblemBody: {
+            /** @description The sentence of the problem, with what was removed again */
+            detail: string;
+            /** @description The reason on its own and the objects removed or left, as the synchronous problem lists them */
+            errors?: components["schemas"]["ServiceJobProblemError"][] | null;
+            /**
+             * Format: int64
+             * @description The HTTP status the synchronous route would have answered with
+             */
+            status: number;
+            /** @description The problem's code, as the audit row records it */
+            type: string;
+        };
+        ServiceJobProblemError: {
+            /** @description What the entry is about: reason, removed, notRemoved, a spec path or a field */
+            location: string;
+            /** @description The entry: for removed and notRemoved, kind:name of an object the write made and then removed or could not remove */
+            message: string;
         };
         ServiceListBody: {
             /** @description True when total is more than the rows returned */
@@ -26863,6 +26908,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceJobBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    cancelServiceJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The job ID the create or apply answered with */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceJobCancelBody"];
                 };
             };
             /** @description Error */
