@@ -396,6 +396,18 @@ describe("UpdateMenuItems: Update…", () => {
     await disabledItem("Waiting for an update to finish. api is updating.");
   });
 
+  // Review WR-02 (G-35-8): a stack's Update images holds the lock as an update that names the stack, not
+  // a workload, and a rollback and an automatic deploy have their own words; none reads as a plain deploy.
+  it.each([
+    [{ kind: "update" as const, stack: "shop" }, "Waiting for an update to finish. shop is updating."],
+    [{ kind: "rollback" as const, stack: "shop" }, "Waiting for a rollback to finish. shop is rolling back."],
+    [{ kind: "git_deploy" as const, stack: "shop" }, "Waiting for an automatic deploy to finish. shop is deploying."],
+    [{ kind: "ingress" as const }, "Waiting for the ingress of Prod to finish changing."],
+  ])("names a %o holder in its own words", async (holder, words) => {
+    await mount(info({ state: "busy", holder: { ...holder, by: "ada", started: new Date().toISOString() } }));
+    await disabledItem(words);
+  });
+
   it("names the janitor when it holds the environment", async () => {
     await mount(
       info({
@@ -410,7 +422,7 @@ describe("UpdateMenuItems: Update…", () => {
     await mount(
       info({
         state: "busy",
-        holder: { kind: "ingress", by: "ada", started: new Date().toISOString() },
+        holder: { kind: "deploy", by: "ada", started: new Date().toISOString() },
       }),
     );
     await disabledItem("Waiting for another operation in Prod to finish.");

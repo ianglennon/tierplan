@@ -149,11 +149,22 @@ function holderWords(
   if (holder?.kind === "janitor") {
     return t("updates.menu.disabled.busyJanitor", { environment: envName });
   }
-  if (holder?.kind === "update" && holder.workload) {
-    return t("updates.menu.disabled.busyUpdate", { workload: holder.workload });
+  if (holder?.kind === "ingress") {
+    return t("updates.menu.disabled.busyIngress", { environment: envName });
+  }
+  // An image update names its workload; a stack's Update images names only the stack.
+  const updated = holder?.workload || holder?.stack;
+  if (holder?.kind === "update" && updated) {
+    return t("updates.menu.disabled.busyUpdate", { workload: updated });
   }
   if (holder?.kind === "service" && holder.workload) {
     return t("updates.menu.disabled.busyService", { workload: holder.workload });
+  }
+  if (holder?.kind === "rollback" && holder.stack) {
+    return t("updates.menu.disabled.busyRollback", { stack: holder.stack });
+  }
+  if (holder?.kind === "git_deploy" && holder.stack) {
+    return t("updates.menu.disabled.busyGitDeploy", { stack: holder.stack });
   }
   if (holder?.stack) return t("updates.menu.disabled.busyStack", { stack: holder.stack });
   return t("updates.menu.disabled.busyOther", { environment: envName });
