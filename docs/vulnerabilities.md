@@ -155,6 +155,7 @@ A badge sits beside each stack, service, container and image in the lists, and i
 | **2 Critical · 5 High** (the two worst bands, then "+n" if there are more) | Findings at or above the environment's notify threshold. In a narrow column it shortens to the total, with the worst band's colour. It links to the Vulnerabilities page, already filtered. |
 | **None found** | Everything behind the row has been scanned with a database that is not out of date, and nothing is at or above the threshold. This is the only state that uses that icon and those words. |
 | **Not scanned** | No scan has finished for the image yet. A stack says how many of its images that is. |
+| **No running images** | A stack with no container on the engine: it was never deployed, its deploy failed before anything started, or it was removed. A stack's badge rates only what it runs, so an image the scan gate checked before a deploy does not show here; that verdict is in the deploy review, the deploy console and the audit log. A stopped stack keeps its containers, so it is rated as usual. |
 | **Queued**, **Scanning…** | A scan is waiting or running. |
 | **Scan failed** | The last scan failed. The tooltip gives the reason and when TierPlan tries again. |
 | **DB out of date** | The result is from a vulnerability database that is 3 days old or more (red from 7 days). |
