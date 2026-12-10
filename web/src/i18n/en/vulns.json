@@ -27,6 +27,10 @@
         "tooltipStack_one": "{{count, number}} image has not been scanned yet.",
         "tooltipStack_other": "{{count, number}} images have not been scanned yet."
       },
+      "no_images": {
+        "label": "No running images",
+        "tooltip": "TierPlan sees no running container of this stack, so there is no image to rate here. A deploy shows the scan of each new image in its Check for vulnerabilities step."
+      },
       "queued": {
         "label": "Queued",
         "tooltip": "A scan is waiting to start."

@@ -47,7 +47,7 @@ import {
 import { StackStateCell } from "@/features/stacks/stack-state-cell";
 import { StackUpdateCell } from "@/features/stacks/stack-update-cell";
 import { UnmanagedBadge } from "@/features/stacks/unmanaged-badge";
-import { VulnRollupCell } from "@/features/vulns/vuln-cells";
+import { stackHasNoContainers, VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useDocumentTitle } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -383,7 +383,13 @@ function ManagedStackDetailLayout({ envId, stackId, children, flow, editing }: M
                   failedService={data.lastOperation?.failedService}
                 />
                 {data.update ? <StackUpdateCell update={data.update} /> : null}
-                <VulnRollupCell envId={envId} kind="stack" name={data.name} linkClean />
+                <VulnRollupCell
+                  envId={envId}
+                  kind="stack"
+                  name={data.name}
+                  linkClean
+                  noContainers={stackHasNoContainers(data)}
+                />
                 <Badge variant="outline">{t(`stacks.target.${data.target}`)}</Badge>
                 {data.git ? (
                   <GitSourceBadge git={data.git} />

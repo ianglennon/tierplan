@@ -4,6 +4,7 @@
 import { Link } from "@tanstack/react-router";
 import {
   CircleDashed,
+  CircleOff,
   Clock,
   History,
   Info,
@@ -26,9 +27,11 @@ import { keyExists, useT } from "@/i18n/use-t";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-// What a badge can say: one of the server's states, or "unavailable" when the summary could not be read.
-// "Loading" is not a state: a cell draws a Skeleton while the answer is on its way.
-export type VulnBadgeState = VulnState | "unavailable";
+// What a badge can say: one of the server's states, "unavailable" when the summary could not be read, or
+// "no_images" when a stack holds no container on the engine (D-27: the chip rates only what the stack
+// runs). Neither is a server state. "Loading" is not a state: a cell draws a Skeleton while the answer is
+// on its way.
+export type VulnBadgeState = VulnState | "unavailable" | "no_images";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
@@ -55,6 +58,7 @@ const STATES: Record<Exclude<VulnBadgeState, "vulnerable" | "stale_db">, StateSt
   unscannable: { icon: ShieldOff, iconId: "ShieldOff", tone: "text-muted-foreground" },
   agent_needed: { icon: Unplug, iconId: "Unplug", tone: "text-muted-foreground" },
   unavailable: { icon: Info, iconId: "Info", tone: "text-muted-foreground" },
+  no_images: { icon: CircleOff, iconId: "CircleOff", tone: "text-muted-foreground" },
 };
 
 // How many bands the long words of a vulnerable badge name before they say "+n".
@@ -243,6 +247,8 @@ function viewOf(t: Translate, p: VulnBadgeProps, now: number): View {
       if (p.canScan) lines.push(t("vulns.badge.lines.scanHint"));
       return plain(STATES.not_scanned, "not_scanned", lines);
     }
+    case "no_images":
+      return plain(STATES.no_images, "no_images", [t("vulns.badge.no_images.tooltip")]);
     case "queued":
       return plain(STATES.queued, "queued", [t("vulns.badge.queued.tooltip")]);
     case "scanning":
