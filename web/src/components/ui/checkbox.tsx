@@ -6,7 +6,10 @@ import { Checkbox as CheckboxPrimitive } from "radix-ui";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 
-function Checkbox({ className, ...props }: React.ComponentProps<typeof CheckboxPrimitive.Root>) {
+function Checkbox({ className, ...given }: React.ComponentProps<typeof CheckboxPrimitive.Root>) {
+  // A tooltip trigger around the checkbox (NeedsTooltip) passes its own data-state ("closed"), which
+  // would replace "checked"/"unchecked", so the checkbox keeps its own.
+  const { "data-state": _triggerState, ...props } = given as typeof given & { "data-state"?: string };
   return (
     <CheckboxPrimitive.Root
       data-slot="checkbox"
