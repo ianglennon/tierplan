@@ -14,6 +14,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -189,4 +190,100 @@ func TestServiceGateEditRunsAsAJob(t *testing.T) {
 	if rec := op.serviceJob(other.ID); rec.Code != http.StatusNotFound || problemType(t, rec) != "service_job_not_found" {
 		t.Errorf("GET a job of another environment: %d %s, want 404 service_job_not_found", rec.Code, rec.Body)
 	}
+}
+
+// syncApplyAnswer is the part of a synchronous apply's answer these tests read.
+type syncApplyAnswer struct {
+	JobID  string `json:"jobId"`
+	Image  string `json:"image"`
+	Digest string `json:"digest"`
+	Steps  []struct {
+		Step, State string
+	} `json:"steps"`
+}
+
+// wantSyncApply fails unless the apply answered 202 with no job, the gate was never asked and one update reached the engine.
+func wantSyncApply(t *testing.T, f *envFix, gate *stackopstest.FakeScanGate, rec *httptest.ResponseRecorder) syncApplyAnswer {
+	t.Helper()
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("apply: %d %s", rec.Code, rec.Body)
+	}
+	var got syncApplyAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.JobID != "" || len(got.Steps) == 0 {
+		t.Errorf("answer = %s, want the synchronous answer with its steps and no jobId", rec.Body)
+	}
+	if gate != nil && gate.Judged() != 0 {
+		t.Errorf("the gate judged %d times, want none for a write that is not checked", gate.Judged())
+	}
+	if n := len(f.fake.ServiceUpdates()); n != 1 {
+		t.Errorf("service updates = %d, want the one the synchronous write made", n)
+	}
+	return got
+}
+
+// An edit that changes no image keeps today's synchronous answer, with no job and no Judge (D-20, GATE-05).
+func TestServiceGateEditThatKeepsTheImageAnswersSynchronously(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) {
+		cs := containerSpecOf(spec)
+		cs["Env"] = []any{"DB=<hidden>", "LEVEL=debug"}
+	})
+
+	wantSyncApply(t, f, gate, op.apply("svc-api", body))
+}
+
+// A re-typed tag that resolves to the digest the service runs is a redeploy of the same content: no job and no Judge (D-20).
+func TestServiceGateEditThatRetypesTheRunningDigestAnswersSynchronously(t *testing.T) {
+	t.Parallel()
+	digest := dockertest.FakeDigestOf(editImage)
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(func(fs *dockertest.FakeService) {
+		fs.Spec.TaskTemplate.ContainerSpec.Image = editImage + "@" + digest
+	}))
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) {
+		cs := containerSpecOf(spec)
+		cs["Image"] = editImage
+		cs["Env"] = []any{"DB=<hidden>", "LEVEL=debug"}
+	})
+
+	got := wantSyncApply(t, f, gate, op.apply("svc-api", body))
+	if got.Image != editImage+"@"+digest {
+		t.Errorf("image = %s, want the running pin kept", got.Image)
+	}
+}
+
+// An environment that is not checked (scanning off, or no agent) answers as before, whatever the image does.
+func TestServiceGateEditInAnEnvironmentThatIsNotCheckedAnswersSynchronously(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	gate.PolicyAnswer = stackops.GatePolicy{Gated: false, Skip: stackops.SkipScanningOff}
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) {
+		containerSpecOf(spec)["Image"] = "localhost:5000/app/api:2"
+	})
+
+	got := wantSyncApply(t, f, gate, op.apply("svc-api", body))
+	if want := "localhost:5000/app/api:2@" + dockertest.FakeDigestOf("localhost:5000/app/api:2"); got.Image != want {
+		t.Errorf("image = %s, want %s", got.Image, want)
+	}
+}
+
+// A server with no gate answers as before.
+func TestServiceGateEditOnAServerWithNoGateAnswersSynchronously(t *testing.T) {
+	t.Parallel()
+	f, e := gatedServiceEnv(t, nil, editableService(nil))
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) {
+		containerSpecOf(spec)["Image"] = "localhost:5000/app/api:2"
+	})
+
+	wantSyncApply(t, f, nil, op.apply("svc-api", body))
 }
