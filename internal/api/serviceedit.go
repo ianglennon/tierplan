@@ -81,7 +81,10 @@ type ServiceStagedObject struct {
 // names that do not exist yet.
 type ServiceApplyRequest struct {
 	ServiceEditRequest
-	Objects []ServiceStagedObject `json:"objects,omitempty" doc:"The networks, secrets and configs the spec names by name that do not exist yet, with the values to make them from. At most 16 (else 422 too_many_objects). Each is created, networks then secrets then configs, before the service is updated, and every one is removed again if anything after the first creation fails. One the spec does not name is ignored. The caller needs networks.manage, secrets.manage or configs.manage (Env Admin) for each kind created, else 403 object_permission before anything is created"`
+	// VulnOverride is a person's reasoned override of a vulnerability refusal of this one write (D-14), as the deploy and
+	// update routes take it. It is request scoped: it goes to the gate and is kept nowhere else.
+	VulnOverride *VulnOverrideBody     `json:"vulnOverride,omitempty" required:"false" doc:"Left out unless a person overrides a vulnerability refusal of this one write: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything is read, staged or written with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. The gate judges it again when the write holds the lock, and it is stored nowhere: not in the job, its items or the service.updated row. An override sent with a write the gate does not check (the image is not switched, or the environment is not checked) is checked as above but not used"`
+	Objects      []ServiceStagedObject `json:"objects,omitempty" doc:"The networks, secrets and configs the spec names by name that do not exist yet, with the values to make them from. At most 16 (else 422 too_many_objects). Each is created, networks then secrets then configs, before the service is updated, and every one is removed again if anything after the first creation fails. One the spec does not name is ignored. The caller needs networks.manage, secrets.manage or configs.manage (Env Admin) for each kind created, else 403 object_permission before anything is created"`
 }
 
 // ServiceApplyInput is the path and body of the apply route.
@@ -504,6 +507,11 @@ func applyServiceUpdate(ctx context.Context, d ServicesDeps, p *rbac.Principal, 
 		// Refused before anything is read, staged or sent, like a create (D-41).
 		return ServiceApplyBody{}, componentLabelError()
 	}
+	// An override the API could never honour is refused before anything is read, staged, judged, written or started (D-15). The
+	// gate checks it again when the write holds the lock.
+	if err := checkVulnOverride(ctx, d.Checker, d.Scan, p, envID, in.Body.VulnOverride); err != nil {
+		return ServiceApplyBody{}, err
+	}
 	objects, err := stagedObjects(in.Body.Objects)
 	if err != nil {
 		return ServiceApplyBody{}, err
@@ -540,7 +548,7 @@ func applyServiceUpdate(ctx context.Context, d ServicesDeps, p *rbac.Principal, 
 		return serviceWritten{serviceID: res.ServiceID, name: res.Name, changed: res.Changed, Outcome: res.Outcome}, e
 	}
 	w := &serviceWrite{
-		mode: serviceModeEdit, serviceID: in.ServiceID, userAgent: in.UserAgent, objects: objects, run: run,
+		mode: serviceModeEdit, serviceID: in.ServiceID, userAgent: in.UserAgent, objects: objects, run: run, override: in.Body.VulnOverride.gate(),
 		action: audit.ActionServiceUpdated, problem: serviceEditProblem,
 		details: func(o serviceWritten, code string) map[string]string {
 			return map[string]string{

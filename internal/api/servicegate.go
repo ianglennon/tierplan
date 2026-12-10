@@ -87,6 +87,9 @@ type serviceWrite struct {
 	userAgent string
 	// objects are the staged objects of the write. The job owns them and clears their values when it ends.
 	objects []swarmops.StagedObject
+	// override is the person's reasoned override, held here and in no job meta, item or result: it goes to the gate, which
+	// audits it as vuln.override_used (D-15).
+	override *stackops.GateOverride
 	// run sends the write once from a manager's client.
 	run func(ctx context.Context, sd swarmops.Deps, c *dockerx.Client) (serviceWritten, error)
 	// action is the audit action of the mode (audit.ActionServiceCreated for a create, audit.ActionServiceUpdated for an edit),
@@ -288,7 +291,7 @@ func (j *serviceWriteRun) scanStep(_ context.Context, sw swarmops.ImageSwitch) e
 		v := j.d.Scan.Judge(j.jctx, stackops.GateRequest{
 			EnvID: j.envID, Subject: sw.Service, SubjectKind: "service",
 			Images: []stackops.GateImage{{Service: sw.Service, Ref: sw.Ref, Constraints: sw.Constraints, Platforms: sw.Platforms}},
-			Pull:   j.pull(sw), Caller: stackops.Caller{Principal: j.p, Actor: j.p.Name, AuditActor: j.p.AuditActor()},
+			Pull:   j.pull(sw), Override: j.w.override, Caller: stackops.Caller{Principal: j.p, Actor: j.p.Name, AuditActor: j.p.AuditActor()},
 		}, r)
 		j.ledger = append(j.ledger, v.Pulled...)
 		letGo := v.Outcome == stackops.GatePassed || v.Outcome == stackops.GateWarned || v.Outcome == stackops.GateOverridden
