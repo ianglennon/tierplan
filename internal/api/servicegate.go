@@ -7,9 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
+	"runtime/debug"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -76,6 +80,9 @@ func (e *serviceGateRefused) Error() string {
 // errServiceScanCancelled is what the scan step returns when a person cancelled the job, or the server is stopping, before the
 // gate let the write go on.
 var errServiceScanCancelled = errors.New("api: the scan of the service write was cancelled")
+
+// errServiceJobPanicked is what a job that panicked fails with.
+var errServiceJobPanicked = errors.New("api: the service write job panicked")
 
 // serviceWritten is what a write did, as far as it got, for either mode.
 type serviceWritten struct {
@@ -159,14 +166,19 @@ type serviceWriteRun struct {
 
 	// stage is the item the write has reached: it names the item a failure ends.
 	stage string
-	// ledger is what the gate pulled on the nodes.
-	ledger []stackops.PulledImage
+	// ledger is what the gate pulled on the nodes: what its verdict says it pulled, and what its pull callback did, which is known
+	// even when the gate never answers. ledgerMu guards it, as the gate may pull on several nodes at once.
+	ledgerMu sync.Mutex
+	ledger   []stackops.PulledImage
 	// scanned is true once the scan step ended with a verdict that lets the write go on.
 	scanned bool
 	// unlockAllocation frees the allocation lock the write holds for its staged subnets.
 	unlockAllocation func()
 
 	endOnce sync.Once
+	// settled is set once the job's audit row is written: a panic after that has nothing left to clean up, and the hub settles the
+	// items that did not end.
+	settled atomic.Bool
 }
 
 // startServiceWrite takes the environment's operation lock, starts the job of the write and answers its ID. The lock is the
@@ -243,6 +255,19 @@ func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
 	defer j.d.cancels.forget(r.JobID())
 	r.Update(itemServiceImage, func(it *jobs.Item) { it.State = jobs.ItemRunning })
 
+	// A panic anywhere below ends the job as any other failure does: what the gate pulled is removed, the items end and one audit
+	// row is written, before the lock is freed. It is logged and not raised again: the hub would only log it and settle a job whose
+	// items have all ended.
+	var out serviceWritten
+	defer func() {
+		if v := recover(); v != nil {
+			j.d.Log.Error("a service job panicked", "job", r.JobID(), "environment", j.envID, "service", j.w.name, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
+			if !j.settled.Load() {
+				j.fail(out, errServiceJobPanicked)
+			}
+		}
+	}()
+
 	// Only the scan runs under the job's own context, so a cancel can never cut a write half way. What comes before the gate (the
 	// reads and the image's lookup) has the time a synchronous write has, and does not depend on the gate's own 15 minutes: the
 	// write itself starts its own clock, of a write timeout, once the gate has let go (swarmops.Deps.WriteBudget), however long the
@@ -252,7 +277,6 @@ func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
 	sd := applyDeps(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent)
 	sd.Gate = j.scanStep
 	sd.WriteBudget = writeTimeout
-	var out serviceWritten
 	err := j.d.Aggregator.WriteOnManager(wctx, j.envID, func(c *dockerx.Client) error {
 		var e error
 		out, e = j.w.run(wctx, sd, c)
@@ -273,6 +297,7 @@ func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
 	}
 	refreshClusters(j.reqCtx, j.d, j.envID)
 	auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, actionDone), actionDone)
+	j.settled.Store(true)
 	result := map[string]string{"serviceId": out.serviceID}
 	if raw, merr := json.Marshal(serviceWriteBody(out)); merr == nil {
 		result[serviceResultBody] = string(raw)
@@ -306,7 +331,7 @@ func (j *serviceWriteRun) scanStep(_ context.Context, sw swarmops.ImageSwitch) e
 			Images: []stackops.GateImage{{Service: sw.Service, Ref: sw.Ref, Constraints: sw.Constraints, Platforms: sw.Platforms}},
 			Pull:   j.pull(sw), Override: j.w.override, Caller: stackops.Caller{Principal: j.p, Actor: j.p.Name, AuditActor: j.p.AuditActor()},
 		}, r)
-		j.ledger = append(j.ledger, v.Pulled...)
+		j.addPulled(v.Pulled...)
 		letGo := v.Outcome == stackops.GatePassed || v.Outcome == stackops.GateWarned || v.Outcome == stackops.GateOverridden
 		switch {
 		case v.Outcome == stackops.GateRefused:
@@ -368,8 +393,29 @@ func (j *serviceWriteRun) pull(sw swarmops.ImageSwitch) func(ctx context.Context
 		if err != nil {
 			return false, err
 		}
+		if absent {
+			j.addPulled(stackops.PulledImage{NodeID: nodeID, Ref: ref})
+		}
 		return absent, nil
 	}
+}
+
+// addPulled puts images the gate pulled in the ledger, each node and reference once.
+func (j *serviceWriteRun) addPulled(images ...stackops.PulledImage) {
+	j.ledgerMu.Lock()
+	defer j.ledgerMu.Unlock()
+	for _, img := range images {
+		if !slices.Contains(j.ledger, img) {
+			j.ledger = append(j.ledger, img)
+		}
+	}
+}
+
+// pulled is what the gate pulled so far, as a copy.
+func (j *serviceWriteRun) pulled() []stackops.PulledImage {
+	j.ledgerMu.Lock()
+	defer j.ledgerMu.Unlock()
+	return slices.Clone(j.ledger)
 }
 
 // fail ends the job after a write that did not go through, in the one way every ending shares: the images the gate pulled are
@@ -408,8 +454,8 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 	}
 
 	// Before the lock is freed, so no other operation meets the images being removed.
-	if len(j.ledger) > 0 {
-		removed, left := stackops.RemovePulled(j.reqCtx, j.d.Aggregator, j.envID, j.ledger, j.d.Log)
+	if ledger := j.pulled(); len(ledger) > 0 {
+		removed, left := stackops.RemovePulled(j.reqCtx, j.d.Aggregator, j.envID, ledger, j.d.Log)
 		result = mergeStringMaps(result, stackops.ScanPulledResult(removed, left, j.nodeNames()))
 	}
 	cancelledBy := j.d.cancels.take(j.r.JobID())
@@ -421,6 +467,7 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		}
 		auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), details, code)
 	}
+	j.settled.Store(true)
 	// The lock is free before the job reads as finished.
 	j.end()
 	reached := false
