@@ -1209,3 +1209,93 @@ func TestServiceGateJobHoldsTheLockAsAServiceWrite(t *testing.T) {
 		t.Errorf("holder during the scan = %+v (held %v), want kind %s, workload api, job %s", held, ok, stackops.HolderKindServiceWrite, jobID)
 	}
 }
+
+// CR-01 of the gap review: a job of a service write is read by its starter and by every other holder of services.control. Docker's
+// words, the warnings and the problem's detail are for the starter only; another reader gets the states, codes and sentences.
+func TestServiceGateOtherReadersOfAJobSeeNoDockerText(t *testing.T) {
+	t.Parallel()
+	const dockerText = "the manager refuses this spec"
+	const warning = "a warning with the text of the spec"
+
+	t.Run("a failed write", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		cfg := engineHolding([]string{chatImageRef}, editableService(nil))
+		cfg.ServiceCreateError = dockerText
+		f, e := gatedServiceEnvOf(t, gate, nil, cfg)
+		pulledOn(gate, e, chatImageRef)
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		other := f.caller(t, e, "operator-2", "operator")
+
+		jobID := waitServiceJob(t, f, admin.create(chatBody(t, func(spec map[string]any) {
+			refsStaged(spec)
+			containerSpecOf(spec)["Image"] = chatImageRef
+		}, stagedObjects())))
+
+		own := admin.serviceJob(jobID)
+		if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), dockerText) {
+			t.Fatalf("the starter's GET: %d %s, want the problem with Docker's words", own.Code, own.Body)
+		}
+		rec := other.serviceJob(jobID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the other reader's GET: %d %s", rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), dockerText) || strings.Contains(rec.Body.String(), "Docker rejected") {
+			t.Errorf("the other reader's GET = %s, want no text of Docker's", rec.Body)
+		}
+		var ans struct {
+			serviceJobAnswer
+			Problem json.RawMessage `json:"problem"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+			t.Fatal(err)
+		}
+		if len(ans.Problem) != 0 {
+			t.Errorf("problem = %s, want it left out for a reader who did not start the job", ans.Problem)
+		}
+		svc := ans.item("service")
+		if svc == nil || svc.State != jobs.ItemFailed || svc.Code != "spec_rejected" {
+			t.Fatalf("service item = %+v, want failed with spec_rejected: the states and codes stay", svc)
+		}
+		for _, it := range ans.Items {
+			for _, k := range []string{"problem", "body"} {
+				if _, ok := it.Result[k]; ok {
+					t.Errorf("item %s result has %q, want it left out for a reader who did not start the job", it.ID, k)
+				}
+			}
+		}
+		if svc.Result["scanPulledRemoved"] != "1" {
+			t.Errorf("service result = %v, want the gate's own keys kept", svc.Result)
+		}
+	})
+
+	t.Run("a finished write", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		cfg := engineHolding([]string{chatImageRef}, editableService(nil))
+		cfg.ServiceCreateWarnings = []string{warning}
+		f, e := gatedServiceEnvOf(t, gate, nil, cfg)
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		other := f.caller(t, e, "operator-2", "operator")
+
+		jobID := waitServiceJob(t, f, admin.create(chatBody(t, func(spec map[string]any) { containerSpecOf(spec)["Image"] = chatImageRef }, nil)))
+
+		if own := admin.serviceJob(jobID); !strings.Contains(own.Body.String(), warning) {
+			t.Fatalf("the starter's GET = %s, want the warning", own.Body)
+		}
+		rec := other.serviceJob(jobID)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the other reader's GET: %d %s", rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), warning) {
+			t.Errorf("the other reader's GET = %s, want no warning", rec.Body)
+		}
+		var ans serviceJobAnswer
+		if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+			t.Fatal(err)
+		}
+		if ans.State != jobs.JobDone || ans.Result == nil || ans.Result.Name != "chat" {
+			t.Errorf("job = %+v, want it done with the result's name: only the warnings are kept back", ans)
+		}
+	})
+}
