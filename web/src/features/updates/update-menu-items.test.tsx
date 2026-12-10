@@ -383,7 +383,37 @@ describe("UpdateMenuItems: Update…", () => {
         holder: { kind: "service", by: "ada", workload: "web", started: new Date().toISOString() },
       }),
     );
-    await disabledItem("Waiting for a deploy to finish. web is being changed.");
+    await disabledItem("Waiting for a change to finish. web is being changed.");
+  });
+
+  it("names the workload an update holds the environment for", async () => {
+    await mount(
+      info({
+        state: "busy",
+        holder: { kind: "update", by: "ada", workload: "api", started: new Date().toISOString() },
+      }),
+    );
+    await disabledItem("Waiting for an update to finish. api is updating.");
+  });
+
+  it("names the janitor when it holds the environment", async () => {
+    await mount(
+      info({
+        state: "busy",
+        holder: { kind: "janitor", by: "ada", started: new Date().toISOString() },
+      }),
+    );
+    await disabledItem("Waiting for the janitor to finish cleaning Prod.");
+  });
+
+  it("says another operation holds the environment when the holder names nothing", async () => {
+    await mount(
+      info({
+        state: "busy",
+        holder: { kind: "ingress", by: "ada", started: new Date().toISOString() },
+      }),
+    );
+    await disabledItem("Waiting for another operation in Prod to finish.");
   });
 
   it("is unavailable while this workload is updating, and points to the console", async () => {
