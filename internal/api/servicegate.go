@@ -585,7 +585,7 @@ type ServiceJobBody struct {
 	Service    string                 `json:"service" doc:"The service's name"`
 	ServiceID  string                 `json:"serviceId,omitempty" doc:"Left out until known: the service's ID. An edit has it from the start, a create once the service is made"`
 	StartedBy  string                 `json:"startedBy" doc:"Who started the write, as a name"`
-	State      string                 `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
+	State      string                 `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is. A write that is stopped after its image was looked up (refused by the gate, cancelled, or failed) reads partial, not failed or cancelled, because the image step is done: the reason is the code of the scan or service step (vuln_blocked, vuln_unverified, cancelled, or the write's own code)"`
 	CreatedAt  string                 `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
 	FinishedAt string                 `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
 	Items      []StackJobItemBody     `json:"items" doc:"The steps, in order: image (the tag resolved to a digest), scan (the vulnerability check, with one sub-step scan:<image> for each image checked) and service (the write)"`

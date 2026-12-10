@@ -20485,7 +20485,7 @@
             "type": "string"
           },
           "state": {
-            "description": "running until every step has ended, then done when every step is",
+            "description": "running until every step has ended, then done when every step is. A write that is stopped after its image was looked up (refused by the gate, cancelled, or failed) reads partial, not failed or cancelled, because the image step is done: the reason is the code of the scan or service step (vuln_blocked, vuln_unverified, cancelled, or the write's own code)",
             "enum": [
               "running",
               "done",
