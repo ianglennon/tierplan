@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -47,18 +48,26 @@ const (
 	itemServiceWrite = "service"
 
 	problemServiceJobNotFound = "service_job_not_found"
+
+	// serviceResultProblem is the key of an item's result that holds the problem of a failed write as JSON.
+	serviceResultProblem = "problem"
 )
 
 // errServiceScanNeeded is what the gate's seam answers in the route's synchronous attempt: the write would switch the image in
 // an environment the gate checks, and nothing has been written. The route then hands the write to a job.
 var errServiceScanNeeded = errors.New("api: the service write switches the image and the gate asks first")
 
-// serviceScanStopped is the error the job's scan step returns when the gate did not let the write go on.
-type serviceScanStopped struct{ verdict stackops.GateVerdict }
+// serviceGateRefused is the error the job's scan step returns when the gate refused the image: it carries the verdict, whose
+// code, sentence and refused keys the failed scan item keeps (D-17).
+type serviceGateRefused struct{ verdict stackops.GateVerdict }
 
-func (e *serviceScanStopped) Error() string {
-	return "api: the scan stopped the service write: " + e.verdict.Outcome
+func (e *serviceGateRefused) Error() string {
+	return "api: the gate refused the service write: " + e.verdict.Code
 }
+
+// errServiceScanCancelled is what the scan step returns when a person cancelled the job, or the server is stopping, before the
+// gate let the write go on.
+var errServiceScanCancelled = errors.New("api: the scan of the service write was cancelled")
 
 // serviceWritten is what a write did, as far as it got, for either mode.
 type serviceWritten struct {
@@ -283,8 +292,11 @@ func (j *serviceWriteRun) scanStep(_ context.Context, sw swarmops.ImageSwitch) e
 		}, r)
 		j.ledger = append(j.ledger, v.Pulled...)
 		letGo := v.Outcome == stackops.GatePassed || v.Outcome == stackops.GateWarned || v.Outcome == stackops.GateOverridden
-		if !letGo || j.jctx.Err() != nil {
-			return &serviceScanStopped{verdict: v}
+		switch {
+		case v.Outcome == stackops.GateRefused:
+			return &serviceGateRefused{verdict: v}
+		case !letGo || j.jctx.Err() != nil:
+			return errServiceScanCancelled
 		}
 		finish = func() { stackops.FinishScanOutcome(r, v) }
 	}
@@ -335,40 +347,61 @@ func (j *serviceWriteRun) pull(sw swarmops.ImageSwitch) func(ctx context.Context
 	}
 }
 
-// fail ends the job after a write that did not go through: the failed item says why in the words the synchronous route uses,
-// the items after it are skipped, and one audit row records the attempt.
+// fail ends the job after a write that did not go through, in the one way every ending shares: the images the gate pulled are
+// removed again before the lock is freed (a write that never reached the service keeps nothing), the failed item says why, the
+// items after it are skipped, and one audit row records the attempt. A refusal ends the scan item with the verdict's code,
+// sentence and result; a cancel ends it cancelled; any other error ends the item the write had reached with the code and the
+// problem the synchronous route answers.
 func (j *serviceWriteRun) fail(out serviceWritten, err error) {
-	var code, message string
-	var stopped *serviceScanStopped
-	if errors.As(err, &stopped) {
-		code, message = stopped.verdict.Code, stopped.verdict.Message
-		if stopped.verdict.Outcome == stackops.GateCancelled || code == "" {
-			code, message = jobs.CodeCancelled, "Cancelled before the image was checked."
-		}
-	} else {
+	var (
+		code, message string
+		failed        = j.stage
+		result        map[string]string
+		refusal       *serviceGateRefused
+		unres         *swarmops.ImageUnresolvedError
+	)
+	switch {
+	case errors.As(err, &refusal):
+		code, message, failed = refusal.verdict.Code, refusal.verdict.Message, stackops.ItemScan
+		result = stackops.ScanVerdictResult(refusal.verdict)
+	case errors.Is(err, errServiceScanCancelled):
+		code, message, failed = jobs.CodeCancelled, "Cancelled while the image was being checked. Nothing was changed.", stackops.ItemScan
+	default:
 		var problem error
-		code, problem = j.w.problem(j.reqCtx, j.d, j.envID, err)
-		if m, ok := problem.(*huma.ErrorModel); ok {
-			message = clipDetail(m.Detail)
+		var hm *huma.ErrorModel
+		if j.stage == stackops.ItemScan && errors.As(err, &hm) {
+			// The recheck of the staged subnets answers the problem the synchronous route answers, as it is.
+			code, problem = hm.Type, hm
+		} else {
+			code, problem = j.w.problem(j.reqCtx, j.d, j.envID, err)
 		}
+		problem = withCleanup(problem, j.verb(), out.name, out.Cleanup)
+		message = serviceFailureSentence(code, j.w.mode)
+		result = map[string]string{}
+		if raw, merr := json.Marshal(problemBody(problem)); merr == nil {
+			result[serviceResultProblem] = string(raw)
+		}
+		if errors.As(err, &unres) {
+			failed = itemServiceImage
+		}
+	}
+
+	// Before the lock is freed, so no other operation meets the images being removed.
+	if len(j.ledger) > 0 {
+		removed, left := stackops.RemovePulled(j.reqCtx, j.d.Aggregator, j.envID, j.ledger, j.d.Log)
+		result = mergeStringMaps(result, stackops.ScanPulledResult(removed, left, j.nodeNames()))
 	}
 	if !(j.w.mode == serviceModeEdit && code == codeServiceNotFound) {
 		auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, code), code)
 	}
-	failed := j.stage
-	var unres *swarmops.ImageUnresolvedError
-	if errors.As(err, &unres) {
-		failed = itemServiceImage
-	}
 	// The lock is free before the job reads as finished.
 	j.end()
-	order := []string{itemServiceImage, stackops.ItemScan, itemServiceWrite}
 	reached := false
-	for _, id := range order {
+	for _, id := range []string{itemServiceImage, stackops.ItemScan, itemServiceWrite} {
 		switch {
 		case id == failed:
 			reached = true
-			j.r.Finish(id, jobs.ItemFailed, code, message, nil)
+			j.r.Finish(id, jobs.ItemFailed, code, message, result)
 		case !reached && id == itemServiceImage && out.Image.Ref != "":
 			j.r.Finish(id, jobs.ItemDone, "", "", map[string]string{"ref": out.Image.Ref})
 		default:
@@ -377,25 +410,96 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 	}
 }
 
+// verb is how the problem of a failed write words what was attempted.
+func (j *serviceWriteRun) verb() string {
+	if j.w.mode == serviceModeCreate {
+		return "create"
+	}
+	return "update"
+}
+
+// nodeNames maps a node's ID, as WriteOnNode takes it, to its name for the result of the cleanup, nil when the swarm cannot be asked.
+func (j *serviceWriteRun) nodeNames() func(string) string {
+	targets, err := j.d.Aggregator.SwarmNodeTargets(context.WithoutCancel(j.reqCtx), j.envID)
+	if err != nil {
+		return nil
+	}
+	names := make(map[string]string, len(targets))
+	for _, ref := range targets {
+		names[ref.ID] = ref.Name
+	}
+	return func(id string) string { return names[id] }
+}
+
+// serviceFailureSentence is the item's own sentence for a failed write: the sentence of a code the deploys share, else one that
+// names what was attempted. It never holds Docker's words or a value of the spec; the problem has the detail.
+func serviceFailureSentence(code, mode string) string {
+	if m := stackops.CodeMessage(code); m != "" {
+		return m
+	}
+	if mode == serviceModeCreate {
+		return "The service could not be created."
+	}
+	return "The service could not be updated."
+}
+
+// mergeStringMaps is a with the entries of b added; a is not changed.
+func mergeStringMaps(a, b map[string]string) map[string]string {
+	out := make(map[string]string, len(a)+len(b))
+	maps.Copy(out, a)
+	maps.Copy(out, b)
+	return out
+}
+
+// problemBody is the problem a failed write answers, as the job's GET body shows it.
+func problemBody(problem error) ServiceJobProblemBody {
+	m, ok := problem.(*huma.ErrorModel)
+	if !ok {
+		return ServiceJobProblemBody{Status: http.StatusInternalServerError, Type: "about:blank", Detail: "internal error"}
+	}
+	out := ServiceJobProblemBody{Status: m.Status, Type: m.Type, Detail: m.Detail}
+	for _, e := range m.Errors {
+		if e != nil {
+			out.Errors = append(out.Errors, ServiceJobProblemError{Location: e.Location, Message: e.Message})
+		}
+	}
+	return out
+}
+
 // ServiceJobPathInput is the path of a job of a service write.
 type ServiceJobPathInput struct {
 	EnvironmentPathInput
 	JobID string `path:"jobId" doc:"The job ID the create or apply answered with"`
 }
 
+// ServiceJobProblemError is one entry of a failed write's problem: where it is and what it says.
+type ServiceJobProblemError struct {
+	Location string `json:"location" doc:"What the entry is about: reason, removed, notRemoved, a spec path or a field"`
+	Message  string `json:"message" doc:"The entry: for removed and notRemoved, kind:name of an object the write made and then removed or could not remove"`
+}
+
+// ServiceJobProblemBody is the problem a failed write answers, which the synchronous route would have answered with.
+type ServiceJobProblemBody struct {
+	Status int                      `json:"status" doc:"The HTTP status the synchronous route would have answered with"`
+	Type   string                   `json:"type" doc:"The problem's code, as the audit row records it"`
+	Detail string                   `json:"detail" doc:"The sentence of the problem, with what was removed again"`
+	Errors []ServiceJobProblemError `json:"errors,omitempty" doc:"The reason on its own and the objects removed or left, as the synchronous problem lists them"`
+}
+
 // ServiceJobBody is the job of a service create or edit that the gate checks first, as the page shows it.
 type ServiceJobBody struct {
-	ID         string               `json:"id" doc:"The job ID"`
-	Mode       string               `json:"mode" enum:"create,edit" doc:"create for a new service, edit for an update of one"`
-	Service    string               `json:"service" doc:"The service's name"`
-	ServiceID  string               `json:"serviceId,omitempty" doc:"Left out until known: the service's ID. An edit has it from the start, a create once the service is made"`
-	StartedBy  string               `json:"startedBy" doc:"Who started the write, as a name"`
-	State      string               `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
-	CreatedAt  string               `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
-	FinishedAt string               `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
-	Items      []StackJobItemBody   `json:"items" doc:"The steps, in order: image (the tag resolved to a digest), scan (the vulnerability check, with one sub-step scan:<image> for each image checked) and service (the write)"`
-	Output     []StackJobOutputLine `json:"output" doc:"The output log, oldest first"`
-	Result     *ServiceCreateBody   `json:"result,omitempty" doc:"Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's)"`
+	ID         string                 `json:"id" doc:"The job ID"`
+	Mode       string                 `json:"mode" enum:"create,edit" doc:"create for a new service, edit for an update of one"`
+	Service    string                 `json:"service" doc:"The service's name"`
+	ServiceID  string                 `json:"serviceId,omitempty" doc:"Left out until known: the service's ID. An edit has it from the start, a create once the service is made"`
+	StartedBy  string                 `json:"startedBy" doc:"Who started the write, as a name"`
+	State      string                 `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
+	CreatedAt  string                 `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
+	FinishedAt string                 `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
+	Items      []StackJobItemBody     `json:"items" doc:"The steps, in order: image (the tag resolved to a digest), scan (the vulnerability check, with one sub-step scan:<image> for each image checked) and service (the write)"`
+	Output     []StackJobOutputLine   `json:"output" doc:"The output log, oldest first"`
+	Problem    *ServiceJobProblemBody `json:"problem,omitempty" doc:"Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again"`
+	Result     *ServiceCreateBody     `json:"result,omitempty" doc:"Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's)"`
 }
 
 // ServiceJobOutput wraps ServiceJobBody for huma.
@@ -413,6 +517,12 @@ func serviceJobBody(j jobs.Job, output []jobs.Output) ServiceJobBody {
 	}
 	for _, it := range j.Items {
 		b.Items = append(b.Items, stackJobItemBody(it))
+		if raw := it.Result[serviceResultProblem]; raw != "" && b.Problem == nil {
+			var pb ServiceJobProblemBody
+			if json.Unmarshal([]byte(raw), &pb) == nil {
+				b.Problem = &pb
+			}
+		}
 		if it.ID != itemServiceWrite {
 			continue
 		}

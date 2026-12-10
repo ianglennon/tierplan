@@ -484,11 +484,8 @@ func TestServiceGateEditWhileTheEnvironmentIsLockedIs409(t *testing.T) {
 
 // The images, the gate and the jobs of Gap 1's endings (GATE-02, GATE-03, GATE-06, D-17, D-18).
 
-const (
-	// editNewImage is the tag an edit switches the service to, and createdImage what a create runs.
-	editNewImage = "localhost:5000/app/api:2"
-	gatedNode    = "node-1"
-)
+// editNewImage is the tag an edit switches the service to.
+const editNewImage = "localhost:5000/app/api:2"
 
 // pinnedRef is a reference as a write pins it: the tag and the digest the registry fake answers for it.
 func pinnedRef(ref string) string { return ref + "@" + dockertest.FakeDigestOf(ref) }
@@ -496,6 +493,7 @@ func pinnedRef(ref string) string { return ref + "@" + dockertest.FakeDigestOf(r
 // engineHolding is a manager that holds the images the gate "pulled": each ref's pinned name, so a removal can be seen.
 func engineHolding(refs []string, services ...dockertest.FakeService) dockertest.FakeConfig {
 	cfg := swarmManagerEngine(services...)
+	cfg.SwarmNodeID = "swarm-node-1"
 	for i, ref := range refs {
 		cfg.Images = append(cfg.Images, dockertest.FakeImage{ID: "sha256:" + strings.Repeat(string(rune('a'+i)), 64), RepoTags: []string{pinnedRef(ref)}})
 	}
@@ -508,9 +506,14 @@ func refusingGate(code, ref, service string) *stackopstest.FakeScanGate {
 	gate.Verdict = stackops.GateVerdict{
 		Outcome: stackops.GateRefused, Code: code, Image: pinnedRef(ref), Service: service,
 		Message: pinnedRef(ref) + " has 2 findings at or above 9.0.", Keys: []string{"sha256:k1 linux/amd64"},
-		Blocking: true, OverrideAllowed: true, Pulled: []stackops.PulledImage{{NodeID: gatedNode, Ref: pinnedRef(ref)}},
+		Blocking: true, OverrideAllowed: true,
 	}
 	return gate
+}
+
+// pulledOn says the gate pulled the image on the environment's one node, which a local environment names by its own ID.
+func pulledOn(gate *stackopstest.FakeScanGate, e envBody, ref string) {
+	gate.Verdict.Pulled = []stackops.PulledImage{{NodeID: e.ID, Ref: pinnedRef(ref)}}
 }
 
 // imageDeletes are the image deletes the engine served, as "DELETE /images/<name>?<query>".
@@ -576,6 +579,7 @@ func TestServiceGateRefusedEditStopsAtTheScanAndRemovesThePull(t *testing.T) {
 	t.Parallel()
 	gate := refusingGate(stackops.CodeVulnBlocked, editNewImage, "api")
 	f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{editNewImage}, editableService(nil)))
+	pulledOn(gate, e, editNewImage)
 	op := f.caller(t, e, "operator-1", "operator")
 	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
 
@@ -623,6 +627,7 @@ func TestServiceGateRefusedCreateIsUnverifiedAndMakesNoStagedObject(t *testing.T
 	t.Parallel()
 	gate := refusingGate(stackops.CodeVulnUnverified, chatImageRef, "chat")
 	f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{chatImageRef}, editableService(nil)))
+	pulledOn(gate, e, chatImageRef)
 	admin := f.caller(t, e, "envadmin-1", "admin")
 
 	rec := admin.create(chatBody(t, func(spec map[string]any) {
@@ -657,6 +662,7 @@ func TestServiceGateWarnedEditGoesOnAndKeepsTheImage(t *testing.T) {
 	gate := refusingGate(stackops.CodeVulnBlocked, editNewImage, "api")
 	gate.Verdict.Outcome, gate.Verdict.Code, gate.Verdict.Blocking = stackops.GateWarned, "", false
 	f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{editNewImage}, editableService(nil)))
+	pulledOn(gate, e, editNewImage)
 	op := f.caller(t, e, "operator-1", "operator")
 	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
 
