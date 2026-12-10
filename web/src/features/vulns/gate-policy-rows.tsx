@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { PolicyRow, rowIds } from "@/features/janitor/policy-row";
 import { thresholdText } from "@/features/vulns/vuln-badge";
 import { useT } from "@/i18n/use-t";
+import { cn } from "@/lib/utils";
 
 // One of the two gate switches as the card holds it.
 export interface GateSwitch {
@@ -64,7 +65,14 @@ export function GatePolicyRows({
     block.locked ??
     (scanningOff && !block.checked ? t("vulns.settings.gate.block.needsScanning") : undefined);
   const paused = block.checked && scanningOff;
+  // The needs-scanning reason is also drawn as a line under the switch, so it is readable without
+  // hovering (D-02). A permission reason stays in the tooltip alone.
+  const needsScanning = !block.locked && blockLocked !== undefined;
   const ids = rowIds(blockId);
+  // NeedsTooltip dims a held switch to half opacity, which nearly erases the unchecked track (bg-input).
+  // The outline keeps it drawn as a switch in both themes. NeedsTooltip and Switch stay as they are:
+  // other switches share them.
+  const heldSwitch = "data-unchecked:border-muted-foreground";
   const describedBy = [
     ids.helper,
     paused ? `${blockId}-paused` : undefined,
@@ -89,6 +97,7 @@ export function GatePolicyRows({
               checked={block.checked}
               aria-labelledby={ids.title}
               aria-describedby={describedBy}
+              className={cn(blockLocked && heldSwitch)}
               onCheckedChange={block.onChange}
             />
           </NeedsTooltip>
@@ -96,6 +105,18 @@ export function GatePolicyRows({
             {onOff(block.checked)}
           </span>
         </div>
+        {needsScanning ? (
+          // NeedsTooltip already gives the switch this sentence as its description, so a screen reader
+          // does not hear it twice.
+          <p
+            id={`${blockId}-needs`}
+            aria-hidden="true"
+            className="flex items-center gap-1.5 text-xs text-muted-foreground"
+          >
+            <Info className="size-3.5 shrink-0" aria-hidden="true" />
+            {blockLocked}
+          </p>
+        ) : null}
         {paused ? (
           <p
             id={`${blockId}-paused`}
@@ -130,6 +151,7 @@ export function GatePolicyRows({
               checked={override.checked}
               aria-labelledby={rowIds(overrideId).title}
               aria-describedby={rowIds(overrideId).helper}
+              className={cn(override.locked && heldSwitch)}
               onCheckedChange={override.onChange}
             />
           </NeedsTooltip>
