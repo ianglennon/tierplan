@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
-import { ServiceActionError, serviceJobTiming, serviceRetry } from "@/api/services";
+import {
+  ServiceActionError,
+  type ServiceJob,
+  serviceJobTiming,
+  serviceRetry,
+} from "@/api/services";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApplyProgress, applyTiming } from "@/features/service-editor/apply-progress";
 import "@/i18n";
@@ -122,6 +127,8 @@ function stepOf(name: string): { text: string; status: string } {
   );
   return { text: item.textContent ?? "", status: status ?? "" };
 }
+
+type ServiceJobProblem = NonNullable<ServiceJob["problem"]>;
 
 const fields = (pairs: Record<string, string>) => new Map(Object.entries(pairs));
 
@@ -556,5 +563,114 @@ describe("ApplyProgress: following a service job", () => {
     expect(state.sent.some((s) => s.path.includes("/service-jobs/"))).toBe(false);
     expect(screen.queryByText("Check the image for vulnerabilities")).toBeNull();
     expect(onJobDone).not.toHaveBeenCalled();
+  });
+
+  describe("a job that failed", () => {
+    const objects = [{ kind: "network" as const, name: "front" }];
+    const failedAfterScan = (problem?: ServiceJobProblem) =>
+      serviceJobBody({
+        state: "failed",
+        items: [imageDone, scanDone, serviceJobItem({ id: "service", state: "failed" })],
+        problem,
+      });
+
+    it("reads as the synchronous refusal, with the objects removed and the way back", async () => {
+      state.job = jobSequence(
+        failedAfterScan({
+          status: 422,
+          type: "spec_rejected",
+          detail: "never drawn",
+          errors: [
+            { location: "reason", message: "Docker rejected these settings: x" },
+            { location: "removed", message: "network:front" },
+          ],
+        }),
+      );
+      renderProgress({ status: "success", jobId: JOB_ID, lookup: false, objects });
+      expect(
+        await screen.findByText(
+          "Couldn't update api. Docker rejected these settings: x The 1 objects created for this change were removed.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText("never drawn")).toBeNull();
+      expect(stepOf("Check the image for vulnerabilities").status).toBe("Done");
+      expect(stepOf("Create network front").status).toBe("Done");
+      expect(stepOf("Update service api").status).toBe("Failed");
+      fireEvent.click(screen.getByRole("button", { name: "Back to editing" }));
+      expect(onBack).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Close editor" }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("link", { name: "View service" })).toBeNull();
+      expect(onJobDone).not.toHaveBeenCalled();
+      expect(state.sent.some((s) => s.path.endsWith("/rollout"))).toBe(false);
+    });
+
+    it("offers to reload a service that was changed meanwhile", async () => {
+      state.job = jobSequence(
+        failedAfterScan({ status: 409, type: "service_changed", detail: "x" }),
+      );
+      renderProgress({ status: "success", jobId: JOB_ID });
+      fireEvent.click(await screen.findByRole("button", { name: "Reload service" }));
+      expect(onReload).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails the lookup and does not run the scan when the image could not be looked up", async () => {
+      state.job = jobSequence(
+        serviceJobBody({
+          state: "failed",
+          items: [
+            serviceJobItem({ id: "image", state: "failed" }),
+            scanStepItem({ state: "skipped" }),
+            serviceJobItem({ id: "service", state: "skipped" }),
+          ],
+          problem: {
+            status: 422,
+            type: "image_unresolved",
+            detail: "never drawn",
+            errors: [
+              { location: "image.ref", message: "registry.example.com/shop/api:1.5" },
+              { location: "image.host", message: "registry.example.com" },
+            ],
+          },
+        }),
+      );
+      renderProgress({ status: "success", jobId: JOB_ID });
+      expect(
+        await screen.findByText(
+          "Couldn't look up registry.example.com/shop/api:1.5 on registry.example.com to pin it to a digest. Check the name, the tag and the credential, then try again.",
+        ),
+      ).toBeTruthy();
+      expect(stepOf("Look up the image").status).toBe("Failed");
+      expect(stepOf("Check the image for vulnerabilities").status).toBe("Skipped");
+      expect(stepOf("Update service api").status).toBe("Waiting");
+    });
+
+    it("reads as the generic failure when it has no problem", async () => {
+      state.job = jobSequence(failedAfterScan());
+      renderProgress({ status: "success", jobId: JOB_ID });
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Something went wrong on the server.",
+      );
+      expect(stepOf("Update service api").status).toBe("Failed");
+    });
+
+    it("reads as the generic failure for a scan refusal until the page words that", async () => {
+      state.job = jobSequence(
+        serviceJobBody({
+          state: "failed",
+          items: [
+            imageDone,
+            scanStepItem({ state: "failed", code: "vuln_blocked" }),
+            serviceJobItem({ id: "service", state: "skipped" }),
+          ],
+        }),
+      );
+      renderProgress({ status: "success", jobId: JOB_ID });
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Something went wrong on the server.",
+      );
+      expect(stepOf("Check the image for vulnerabilities").status).toBe("Failed");
+      expect(stepOf("Update service api").status).toBe("Waiting");
+    });
   });
 });

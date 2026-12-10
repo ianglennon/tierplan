@@ -13,6 +13,7 @@ import { queryClient } from "@/api/query-client";
 import { serviceJobTiming, serviceRetry } from "@/api/services";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { applyTiming } from "@/features/service-editor/apply-progress";
+import { objectsForApply, type StagedStore } from "@/features/service-editor/staged";
 import { renderSpec, SPEC_FORMAT_KEY } from "@/features/spec-editor/spec-format";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
@@ -43,6 +44,20 @@ import { scanStepItem, scanSubRow } from "@/test-vulns";
 // The edit page (plan 06-19, D-01, D-03, D-05, RES-03; UI-SPEC "Service editor", "Review and
 // apply"): the Spec tab, the review, the apply with its progress, and the states around them.
 
+// The staged stores the pages made, so a test can look at what a page still holds.
+const staging = vi.hoisted(() => ({ stores: [] as StagedStore[] }));
+vi.mock("@/features/service-editor/staged", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/features/service-editor/staged")>();
+  return {
+    ...real,
+    createStagedStore: () => {
+      const store = real.createStagedStore();
+      staging.stores.push(store);
+      return store;
+    },
+  };
+});
+
 const EDIT_PATH = `/env/${SERVICE_ENV}/services/${SERVICE_ID}/edit`;
 // The tests of the Spec tab, the review and the apply open on the Spec tab; the Form is the
 // default, and its tests ask for it.
@@ -60,6 +75,7 @@ const withReplicas = (n: number) => editSpec({ Mode: { Replicated: { Replicas: n
 const yaml = (spec: Record<string, unknown>) => renderSpec(spec, "yaml");
 
 beforeEach(() => {
+  staging.stores.length = 0;
   localStorage.clear();
   state = {
     sent: [],
@@ -706,6 +722,126 @@ describe("new objects", () => {
     expect(screen.getByText("Create secret db-pass")).toBeTruthy();
     await screen.findByRole("heading", { name: "Update complete" });
     expect(document.body.textContent).not.toContain("hunter2");
+  });
+
+  describe("when the apply is a job", () => {
+    const imageDone = serviceJobItem({ id: "image", label: "Look up the image", state: "done" });
+    const accepted = () =>
+      Response.json(
+        {
+          image: `registry.example.com/shop/api:1.4@${DIGEST}`,
+          digest: DIGEST,
+          pinned: false,
+          warnings: [],
+          jobId: JOB_ID,
+          steps: [],
+          cleanup: { removed: [], notRemoved: [] },
+        },
+        { status: 202 },
+      );
+    // The store that holds the secret the test typed.
+    const holder = () => staging.stores.find((s) => s.get("secret", "db-pass") !== undefined);
+    const typedSecret = () => {
+      const store = holder();
+      if (!store) throw new Error("no store holds the secret");
+      return objectsForApply(missing, store).objects.find((o) => o.kind === "secret");
+    };
+
+    async function applyWithTypedValue() {
+      state.apply = accepted;
+      await reviewWithRefs();
+      const card = within(screen.getByRole("region", { name: "New objects" }));
+      fireEvent.change(card.getByLabelText("Value"), { target: { value: "hunter2" } });
+      fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+      expect(await screen.findByRole("heading", { name: "Applying changes to api" })).toBeTruthy();
+    }
+
+    it("words a job that failed after the scan as the refusal of the write, and keeps the typed value", async () => {
+      state.job = jobSequence(
+        serviceJobBody({
+          state: "failed",
+          items: [
+            imageDone,
+            scanStepItem({ state: "done", result: { outcome: "passed" } }),
+            serviceJobItem({ id: "service", state: "failed" }),
+          ],
+          problem: {
+            status: 422,
+            type: "spec_rejected",
+            detail: "ignored",
+            errors: [
+              { location: "reason", message: "Docker rejected these settings: bad spec" },
+              { location: "removed", message: "secret:db-pass" },
+              { location: "removed", message: "network:front" },
+            ],
+          },
+        }),
+      );
+      await applyWithTypedValue();
+      expect(
+        await screen.findByText(
+          "Couldn't update api. Docker rejected these settings: bad spec The 2 objects created for this change were removed.",
+        ),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Back to editing" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Close editor" })).toBeTruthy();
+    });
+
+    it("keeps the typed value while the job runs and after it fails, and the way back needs no retyping", async () => {
+      state.job = jobSequence(
+        serviceJobBody({
+          items: [imageDone, scanStepItem({ state: "running" }), serviceJobItem({ id: "service" })],
+        }),
+        serviceJobBody({
+          state: "failed",
+          items: [
+            imageDone,
+            scanStepItem({ state: "done", result: { outcome: "passed" } }),
+            serviceJobItem({ id: "service", state: "failed" }),
+          ],
+          problem: { status: 409, type: "service_changed", detail: "x" },
+        }),
+      );
+      await applyWithTypedValue();
+      expect(typedSecret()?.data).toBe(btoa("hunter2"));
+      expect(
+        await screen.findByText(
+          "This service was changed by someone else while you were editing. Reload it, then make your changes again.",
+        ),
+      ).toBeTruthy();
+      expect(typedSecret()?.data).toBe(btoa("hunter2"));
+      expect(screen.queryByText("Updated api.")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Back to editing" }));
+      fireEvent.click(reviewButton());
+      await screen.findByRole("heading", { name: "Review changes", level: 2 });
+      expect(
+        screen.getByRole("button", { name: "Apply changes" }).getAttribute("aria-disabled"),
+      ).toBeNull();
+    });
+
+    it("clears the typed value, and toasts, only when the job is done", async () => {
+      state.job = jobSequence(
+        serviceJobBody({
+          items: [imageDone, scanStepItem({ state: "running" }), serviceJobItem({ id: "service" })],
+        }),
+        serviceJobBody({
+          state: "done",
+          items: [
+            imageDone,
+            scanStepItem({ state: "done", result: { outcome: "passed" } }),
+            serviceJobItem({ id: "service", state: "done" }),
+          ],
+        }),
+      );
+      await applyWithTypedValue();
+      const store = holder();
+      expect(store).toBeDefined();
+      expect(typedSecret()?.data).toBe(btoa("hunter2"));
+      await screen.findByRole("heading", { name: "Update complete" });
+      expect(await screen.findByText("Updated api.")).toBeTruthy();
+      expect(store?.list()).toHaveLength(0);
+      expect(document.body.textContent).not.toContain("hunter2");
+    });
   });
 
   it("says the objects made for a failed apply were removed, and keeps the edits and the typed value on the way back", async () => {
