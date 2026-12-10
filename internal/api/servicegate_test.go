@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -286,4 +288,159 @@ func TestServiceGateEditOnAServerWithNoGateAnswersSynchronously(t *testing.T) {
 	})
 
 	wantSyncApply(t, f, nil, op.apply("svc-api", body))
+}
+
+// allAuditDetails is the details of every audit row, as the log holds them.
+func (f *envFix) allAuditDetails(t *testing.T) []string {
+	t.Helper()
+	rows, err := f.st.Read.Query(`SELECT action || ' ' || details FROM audit_log ORDER BY seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// An Admin's create in an environment the gate checks answers 202 with a job. The job judges the pinned reference with no
+// write made and the lock held, then sends one ServiceCreate with that same reference.
+func TestServiceGateCreateRunsAsAJob(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	seen := watchGate(gate, f, e.ID, engineWrites(f))
+
+	rec := admin.create(chatBody(t, nil, nil))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		JobID string `json:"jobId"`
+		Steps []any  `json:"steps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.JobID == "" || got.Steps == nil {
+		t.Fatalf("answer = %s, want a jobId and a non-null steps list", rec.Body)
+	}
+	job, err := f.jobHub.Wait(testsupport.Context(t), got.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.State != jobs.JobDone {
+		t.Fatalf("job = %+v, want it done", job)
+	}
+
+	wantJudgedFirst(t, gate, 0, seen, false)
+	digest := dockertest.FakeDigestOf(chatImageRef)
+	pinned := chatImageRef + "@" + digest
+	if reqs := gate.Requests(); len(reqs) != 1 || reqs[0].Subject != "chat" || reqs[0].SubjectKind != "service" || len(reqs[0].Images) != 1 || reqs[0].Images[0].Ref != pinned {
+		t.Fatalf("gate requests = %+v, want one for service chat with %s", reqs, pinned)
+	}
+	creates := f.fake.ServiceCreates()
+	if len(creates) != 1 || creates[0].Spec.TaskTemplate.ContainerSpec.Image != pinned {
+		t.Fatalf("creates = %+v, want one that carries the judged reference %s", creates, pinned)
+	}
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
+	}
+
+	rec = admin.serviceJob(got.JobID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET job: %d %s", rec.Code, rec.Body)
+	}
+	var ans serviceJobAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+		t.Fatal(err)
+	}
+	if ans.Mode != "create" || ans.Service != "chat" || ans.ServiceID == "" || ans.State != jobs.JobDone {
+		t.Errorf("job = %+v, want a create of chat with its new ID, done", ans)
+	}
+	if ans.Result == nil || ans.Result.ID != ans.ServiceID || ans.Result.Name != "chat" || ans.Result.Image != pinned || ans.Result.Digest != digest {
+		t.Errorf("result = %+v, want the new service's ID, name, image and digest", ans.Result)
+	}
+	rows := f.serviceAudits(t)
+	if len(rows) != 1 || rows[0].Action != audit.ActionServiceCreated || rows[0].Details["code"] != "done" || rows[0].TargetID != ans.ServiceID {
+		t.Fatalf("audit rows = %+v, want one service.created, done, for the new service", rows)
+	}
+}
+
+// A create the gate does not apply to answers 201, as before.
+func TestServiceGateCreateThatIsNotCheckedAnswers201(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	gate.PolicyAnswer = stackops.GatePolicy{Gated: false, Skip: stackops.SkipAgentNeeded}
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	admin := f.caller(t, e, "envadmin-1", "admin")
+
+	rec := admin.create(chatBody(t, nil, nil))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "jobId") || gate.Judged() != 0 || len(f.fake.ServiceCreates()) != 1 {
+		t.Errorf("answer = %s, judged %d, creates %d, want the synchronous create with no job and no Judge", rec.Body, gate.Judged(), len(f.fake.ServiceCreates()))
+	}
+}
+
+// The staged secret, config and network of a gated write are made after the Judge, and the value of the secret is in no part of
+// the answer, the job, its meta, its items, its output or the audit log (T-35-47).
+func TestServiceGateStagedValuesAreMadeAfterTheJudgeAndNeverShown(t *testing.T) {
+	t.Parallel()
+	gate := stackopstest.NewFakeScanGate()
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	atJudge := make(chan []string, 1)
+	gate.OnJudge = func(stackops.GateRequest) { atJudge <- writeVerbs(f.fake.Writes()) }
+
+	rec := admin.create(chatBody(t, func(spec map[string]any) {
+		refsStaged(spec)
+		containerSpecOf(spec)["Image"] = chatImageRef
+	}, stagedObjects()))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	noStagedValue(t, "the 202 answer", rec.Body.String())
+	var got struct {
+		JobID string `json:"jobId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.jobHub.Wait(testsupport.Context(t), got.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.State != jobs.JobDone {
+		t.Fatalf("job = %+v, want it done", job)
+	}
+
+	if w := <-atJudge; len(w) != 0 {
+		t.Errorf("writes at the Judge = %v, want none: the objects are made after the scan", w)
+	}
+	if got, want := writeVerbs(f.fake.Writes()), []string{"POST /networks", "POST /secrets", "POST /configs", "POST /services"}; !slices.Equal(got, want) {
+		t.Errorf("writes = %v, want %v", got, want)
+	}
+	noStagedValue(t, "the job in the hub", job)
+	noStagedValue(t, "the job's output", outputOf(t, f, got.JobID))
+	noStagedValue(t, "the audit log", f.allAuditDetails(t))
+	jobRec := admin.serviceJob(got.JobID)
+	if jobRec.Code != http.StatusOK {
+		t.Fatalf("GET job: %d %s", jobRec.Code, jobRec.Body)
+	}
+	noStagedValue(t, "the GET body", jobRec.Body.String())
+	if len(job.Meta) != 3 || job.Meta["mode"] != "create" || job.Meta["service"] != "chat" || job.Meta["by"] == "" {
+		t.Errorf("meta = %v, want only mode, service and by", job.Meta)
+	}
 }
