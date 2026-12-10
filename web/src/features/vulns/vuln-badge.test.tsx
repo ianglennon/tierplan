@@ -121,6 +121,13 @@ const ROWS: Row[] = [
     tone: "text-muted-foreground",
     words: "Unavailable",
   },
+  {
+    name: "no_images",
+    props: { state: "no_images" },
+    icon: "CircleOff",
+    tone: "text-muted-foreground",
+    words: "No running images",
+  },
 ];
 
 describe("VulnBadge states", () => {

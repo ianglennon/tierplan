@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { VulnEnvironmentBadge, VulnImageCell, VulnRollupCell } from "@/features/vulns/vuln-cells";
+import {
+  stackHasNoContainers,
+  VulnEnvironmentBadge,
+  VulnImageCell,
+  VulnRollupCell,
+} from "@/features/vulns/vuln-cells";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
@@ -172,4 +177,50 @@ describe("VulnRollupCell of a service and a container", () => {
     expect(within(cells).getByText("Queued")).toBeTruthy();
     expect(summaryRequests).toBe(1);
   });
+});
+
+describe("VulnRollupCell of a stack with no row (D-27)", () => {
+  it("reads No running images only for a stack that holds no container, Not scanned for the rest", async () => {
+    summary = vulnSummary();
+    mount(
+      <div data-testid="cells">
+        <VulnRollupCell envId={ENV} kind="stack" name="idle" noContainers />
+        <VulnRollupCell envId={ENV} kind="stack" name="running" />
+        <VulnRollupCell envId={ENV} kind="service" name="idle_web" noContainers />
+      </div>,
+    );
+    const cells = await screen.findByTestId("cells");
+    await waitFor(() => expect(within(cells).getByText("No running images")).toBeTruthy());
+    // The stack that holds a container and the service (which can still run tasks) read Not scanned.
+    expect(within(cells).getAllByText("Not scanned")).toHaveLength(2);
+    expect(within(cells).queryByText("None found")).toBeNull();
+    expect(summaryRequests).toBe(1);
+  });
+
+  it("draws a row as the server sent it, whatever the stack's own data says", async () => {
+    summary = vulnSummary({ stacks: [vulnRollup({ name: "idle", state: "queued" })] });
+    mount(<VulnRollupCell envId={ENV} kind="stack" name="idle" noContainers />);
+    expect(await screen.findByText("Queued")).toBeTruthy();
+    expect(screen.queryByText("No running images")).toBeNull();
+  });
+});
+
+describe("stackHasNoContainers", () => {
+  const cases: [string, { state: string; servicesTotal?: number }, boolean][] = [
+    ["not deployed, no count", { state: "not_deployed" }, true],
+    [
+      "deploy failed, the engine holds no service",
+      { state: "deploy_failed", servicesTotal: 0 },
+      true,
+    ],
+    ["running, two services", { state: "running", servicesTotal: 2 }, false],
+    ["stopped keeps its services", { state: "stopped", servicesTotal: 2 }, false],
+    ["unknown, no count", { state: "unknown" }, false],
+    ["deploy failed, the engine could not be read", { state: "deploy_failed" }, false],
+  ];
+  for (const [name, stack, want] of cases) {
+    it(`is ${want} for ${name}`, () => {
+      expect(stackHasNoContainers(stack)).toBe(want);
+    });
+  }
 });
