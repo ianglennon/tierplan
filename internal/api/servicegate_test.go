@@ -35,7 +35,13 @@ func gatedServiceEnv(t *testing.T, gate *stackopstest.FakeScanGate, services ...
 // gatedServiceEnvTuned is gatedServiceEnv for a test that sets a field of the fixture before the routes are built.
 func gatedServiceEnvTuned(t *testing.T, gate *stackopstest.FakeScanGate, tune func(*envFix), services ...dockertest.FakeService) (*envFix, envBody) {
 	t.Helper()
-	f := newEnvFix(t, swarmManagerEngine(services...))
+	return gatedServiceEnvOf(t, gate, tune, swarmManagerEngine(services...))
+}
+
+// gatedServiceEnvOf is gatedServiceEnvTuned for a manager the caller configured: its images, and the failures it raises.
+func gatedServiceEnvOf(t *testing.T, gate *stackopstest.FakeScanGate, tune func(*envFix), cfg dockertest.FakeConfig) (*envFix, envBody) {
+	t.Helper()
+	f := newEnvFix(t, cfg)
 	f.clusters = envs.NewClusters(f.svc, f.snaps, envs.ClusterOptions{Now: f.clk.now})
 	f.svc.WithClusters(f.clusters)
 	if gate != nil {
@@ -473,5 +479,197 @@ func TestServiceGateEditWhileTheEnvironmentIsLockedIs409(t *testing.T) {
 	}
 	if got := f.jobHub.List(func(j jobs.Job) bool { return j.Kind == "service_write" }); len(got) != 0 {
 		t.Errorf("jobs = %+v, want none", got)
+	}
+}
+
+// The images, the gate and the jobs of Gap 1's endings (GATE-02, GATE-03, GATE-06, D-17, D-18).
+
+const (
+	// editNewImage is the tag an edit switches the service to, and createdImage what a create runs.
+	editNewImage = "localhost:5000/app/api:2"
+	gatedNode    = "node-1"
+)
+
+// pinnedRef is a reference as a write pins it: the tag and the digest the registry fake answers for it.
+func pinnedRef(ref string) string { return ref + "@" + dockertest.FakeDigestOf(ref) }
+
+// engineHolding is a manager that holds the images the gate "pulled": each ref's pinned name, so a removal can be seen.
+func engineHolding(refs []string, services ...dockertest.FakeService) dockertest.FakeConfig {
+	cfg := swarmManagerEngine(services...)
+	for i, ref := range refs {
+		cfg.Images = append(cfg.Images, dockertest.FakeImage{ID: "sha256:" + strings.Repeat(string(rune('a'+i)), 64), RepoTags: []string{pinnedRef(ref)}})
+	}
+	return cfg
+}
+
+// refusingGate is a gate that refuses the image with code, having pulled it on the manager first.
+func refusingGate(code, ref, service string) *stackopstest.FakeScanGate {
+	gate := stackopstest.NewFakeScanGate()
+	gate.Verdict = stackops.GateVerdict{
+		Outcome: stackops.GateRefused, Code: code, Image: pinnedRef(ref), Service: service,
+		Message: pinnedRef(ref) + " has 2 findings at or above 9.0.", Keys: []string{"sha256:k1 linux/amd64"},
+		Blocking: true, OverrideAllowed: true, Pulled: []stackops.PulledImage{{NodeID: gatedNode, Ref: pinnedRef(ref)}},
+	}
+	return gate
+}
+
+// imageDeletes are the image deletes the engine served, as "DELETE /images/<name>?<query>".
+func imageDeletes(f *envFix) []string {
+	var out []string
+	for _, w := range f.fake.Writes() {
+		if strings.HasPrefix(w, "DELETE /images/") {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// wantNothingWritten fails when the engine got a write other than the removal of an image.
+func wantNothingWritten(t *testing.T, f *envFix) {
+	t.Helper()
+	for _, w := range f.fake.Writes() {
+		if !strings.HasPrefix(w, "DELETE /images/") {
+			t.Errorf("the engine was written to with %q, want nothing but the removal of a pulled image", w)
+		}
+	}
+}
+
+// wantServiceJob reads the job's GET as the caller and fails unless it ends in the state. A write that stops after its image
+// was looked up reads partial, as the hub counts it for any job with a done step and a failed one.
+func wantServiceJob(t *testing.T, c *roleCaller, jobID, state string) serviceJobAnswer {
+	t.Helper()
+	rec := c.serviceJob(jobID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET job: %d %s", rec.Code, rec.Body)
+	}
+	var ans serviceJobAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+		t.Fatal(err)
+	}
+	if ans.State != state {
+		t.Fatalf("job = %+v, want it %s", ans, state)
+	}
+	return ans
+}
+
+// waitServiceJob answers a gated write's 202 and waits for its job to end.
+func waitServiceJob(t *testing.T, f *envFix, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	if rec.Code != http.StatusAccepted && rec.Code != http.StatusCreated {
+		t.Fatalf("write: %d %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		JobID string `json:"jobId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.JobID == "" {
+		t.Fatalf("answer = %s (%v), want a jobId", rec.Body, err)
+	}
+	if _, err := f.jobHub.Wait(testsupport.Context(t), got.JobID); err != nil {
+		t.Fatal(err)
+	}
+	return got.JobID
+}
+
+// A refused edit ends at the scan: the gate's code and sentence on the scan item with the refusal's result, the service item
+// skipped, nothing written, the gate's pull removed, one failure row, and the lock free (GATE-02, GATE-06, D-17, D-18).
+func TestServiceGateRefusedEditStopsAtTheScanAndRemovesThePull(t *testing.T) {
+	t.Parallel()
+	gate := refusingGate(stackops.CodeVulnBlocked, editNewImage, "api")
+	f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{editNewImage}, editableService(nil)))
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	jobID := waitServiceJob(t, f, op.apply("svc-api", body))
+
+	ans := wantServiceJob(t, op, jobID, jobs.JobPartial)
+	scan := ans.item("scan")
+	if scan == nil || scan.State != jobs.ItemFailed || scan.Code != stackops.CodeVulnBlocked {
+		t.Fatalf("scan item = %+v, want failed with vuln_blocked", scan)
+	}
+	want := map[string]string{
+		"outcome": stackops.GateRefused, "image": pinnedRef(editNewImage), "blocking": "true", "overrideAllowed": "true", "automatic": "false",
+		"scanPulledRemoved": "1",
+	}
+	for k, v := range want {
+		if scan.Result[k] != v {
+			t.Errorf("scan result[%s] = %q, want %q (result %v)", k, scan.Result[k], v, scan.Result)
+		}
+	}
+	if !strings.Contains(scan.Result["keys"], "sha256:k1") {
+		t.Errorf("scan result keys = %q, want the refused keys", scan.Result["keys"])
+	}
+	if it := ans.item("service"); it == nil || it.State != jobs.ItemSkipped || it.Code != stackops.CodeNotRun {
+		t.Errorf("service item = %+v, want skipped, not_run", it)
+	}
+	if ups := f.fake.ServiceUpdates(); len(ups) != 0 {
+		t.Errorf("service updates = %+v, want none", ups)
+	}
+	wantNothingWritten(t, f)
+	if got := imageDeletes(f); len(got) != 1 || strings.Contains(got[0], "force") {
+		t.Errorf("image deletes = %v, want the pulled name removed once, without force", got)
+	}
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
+	}
+	rows := f.serviceAudits(t)
+	if len(rows) != 1 || rows[0].Action != audit.ActionServiceUpdated || rows[0].Result != "failure" || rows[0].Reason != stackops.CodeVulnBlocked || rows[0].TargetID != "svc-api" {
+		t.Fatalf("audit rows = %+v, want one service.updated failure, vuln_blocked", rows)
+	}
+	noSecrets(t, "the job", mustJSON(t, ans))
+}
+
+// A create the gate cannot verify ends the same way with vuln_unverified, and the staged secret was never created.
+func TestServiceGateRefusedCreateIsUnverifiedAndMakesNoStagedObject(t *testing.T) {
+	t.Parallel()
+	gate := refusingGate(stackops.CodeVulnUnverified, chatImageRef, "chat")
+	f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{chatImageRef}, editableService(nil)))
+	admin := f.caller(t, e, "envadmin-1", "admin")
+
+	rec := admin.create(chatBody(t, func(spec map[string]any) {
+		refsStaged(spec)
+		containerSpecOf(spec)["Image"] = chatImageRef
+	}, stagedObjects()))
+	jobID := waitServiceJob(t, f, rec)
+
+	ans := wantServiceJob(t, admin, jobID, jobs.JobPartial)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemFailed || scan.Code != stackops.CodeVulnUnverified || scan.Result["scanPulledRemoved"] != "1" {
+		t.Fatalf("scan item = %+v, want failed with vuln_unverified and the pull removed", scan)
+	}
+	if it := ans.item("service"); it == nil || it.State != jobs.ItemSkipped {
+		t.Errorf("service item = %+v, want skipped", it)
+	}
+	wantNothingWritten(t, f)
+	rows := f.serviceAudits(t)
+	if len(rows) != 1 || rows[0].Action != audit.ActionServiceCreated || rows[0].Result != "failure" || rows[0].Reason != stackops.CodeVulnUnverified {
+		t.Fatalf("audit rows = %+v, want one service.created failure, vuln_unverified", rows)
+	}
+	noStagedValue(t, "the job", string(mustJSON(t, ans)))
+	noStagedValue(t, "the audit log", f.allAuditDetails(t))
+	if _, held := f.stackLocks.Held(e.ID); held {
+		t.Error("the environment's lock is still held after the job")
+	}
+}
+
+// With blocking off a warned verdict lets the edit go on: the scan item is done with outcome warned and the image is kept,
+// because the service uses it (D-07, D-26).
+func TestServiceGateWarnedEditGoesOnAndKeepsTheImage(t *testing.T) {
+	t.Parallel()
+	gate := refusingGate(stackops.CodeVulnBlocked, editNewImage, "api")
+	gate.Verdict.Outcome, gate.Verdict.Code, gate.Verdict.Blocking = stackops.GateWarned, "", false
+	f, e := gatedServiceEnvOf(t, gate, nil, engineHolding([]string{editNewImage}, editableService(nil)))
+	op := f.caller(t, e, "operator-1", "operator")
+	_, body := op.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+	jobID := waitServiceJob(t, f, op.apply("svc-api", body))
+
+	ans := wantServiceJob(t, op, jobID, jobs.JobDone)
+	if scan := ans.item("scan"); scan == nil || scan.State != jobs.ItemDone || scan.Result["outcome"] != stackops.GateWarned {
+		t.Errorf("scan item = %+v, want done with outcome warned", scan)
+	}
+	if ups := f.fake.ServiceUpdates(); len(ups) != 1 {
+		t.Errorf("service updates = %d, want the edit written", len(ups))
+	}
+	if got := imageDeletes(f); len(got) != 0 {
+		t.Errorf("image deletes = %v, want none: the written service uses the image", got)
 	}
 }
