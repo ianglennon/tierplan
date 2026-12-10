@@ -383,7 +383,60 @@ describe("UpdateMenuItems: Update…", () => {
         holder: { kind: "service", by: "ada", workload: "web", started: new Date().toISOString() },
       }),
     );
-    await disabledItem("Waiting for a deploy to finish. web is being changed.");
+    await disabledItem("Waiting for a change to finish. web is being changed.");
+  });
+
+  it("names the workload an update holds the environment for", async () => {
+    await mount(
+      info({
+        state: "busy",
+        holder: { kind: "update", by: "ada", workload: "api", started: new Date().toISOString() },
+      }),
+    );
+    await disabledItem("Waiting for an update to finish. api is updating.");
+  });
+
+  // Review WR-02 (G-35-8): a stack's Update images holds the lock as an update that names the stack, not
+  // a workload, and a rollback and an automatic deploy have their own words; none reads as a plain deploy.
+  it.each([
+    [
+      { kind: "update" as const, stack: "shop" },
+      "Waiting for an update to finish. shop is updating.",
+    ],
+    [
+      { kind: "rollback" as const, stack: "shop" },
+      "Waiting for a rollback to finish. shop is rolling back.",
+    ],
+    [
+      { kind: "git_deploy" as const, stack: "shop" },
+      "Waiting for an automatic deploy to finish. shop is deploying.",
+    ],
+    [{ kind: "ingress" as const }, "Waiting for the ingress of Prod to finish changing."],
+  ])("names a %o holder in its own words", async (holder, words) => {
+    await mount(
+      info({ state: "busy", holder: { ...holder, by: "ada", started: new Date().toISOString() } }),
+    );
+    await disabledItem(words);
+  });
+
+  it("names the janitor when it holds the environment", async () => {
+    await mount(
+      info({
+        state: "busy",
+        holder: { kind: "janitor", by: "ada", started: new Date().toISOString() },
+      }),
+    );
+    await disabledItem("Waiting for the janitor to finish cleaning Prod.");
+  });
+
+  it("says another operation holds the environment when the holder names nothing", async () => {
+    await mount(
+      info({
+        state: "busy",
+        holder: { kind: "deploy", by: "ada", started: new Date().toISOString() },
+      }),
+    );
+    await disabledItem("Waiting for another operation in Prod to finish.");
   });
 
   it("is unavailable while this workload is updating, and points to the console", async () => {

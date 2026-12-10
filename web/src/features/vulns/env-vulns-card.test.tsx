@@ -398,6 +398,49 @@ describe("EnvVulnsCard where blocking cannot run", () => {
     expect(overrides.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("keeps the held block switch drawn with an outline and shows the reason under it as text (G-35-6)", async () => {
+    held = policy(SCANNING_OFF);
+    mount();
+    const blocking = await row("Block vulnerable images");
+    const sw = blocking.getByRole("switch");
+    expect(sw.className).toContain("data-unchecked:border-muted-foreground");
+    // The reason is a line in the card, readable without hovering; the switch still cannot be turned on.
+    const line = blocking.getByText("Turn on scanning first. Blocking needs a scan.", {
+      selector: "p",
+    });
+    expect(line.getAttribute("aria-hidden")).toBe("true");
+    expect(line.className).toContain("text-muted-foreground");
+    fireEvent.click(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    // The switch's own description stays the sentence, from NeedsTooltip.
+    expect(reasonOf(sw)).toBe("Turn on scanning first. Blocking needs a scan.");
+  });
+
+  it("shows the paused note, not the needs line, for a stored On while scanning is off", async () => {
+    held = policy({
+      ...SCANNING_OFF,
+      blockEnabled: true,
+      effective: {
+        ...SCANNING_OFF.effective,
+        blockEnabled: true,
+        blockEnabledOrigin: "environment",
+        blocking: false,
+      },
+    });
+    mount();
+    const blocking = await row("Block vulnerable images");
+    expect(blocking.getByText("Blocking is paused while scanning is off.")).toBeTruthy();
+    expect(blocking.queryByText("Turn on scanning first. Blocking needs a scan.")).toBeNull();
+  });
+
+  it("shows no needs line and no outline on the block switch while scanning is on", async () => {
+    mount();
+    const blocking = await row("Block vulnerable images");
+    const sw = blocking.getByRole("switch");
+    expect(sw.className).not.toContain("data-unchecked:border-muted-foreground");
+    expect(blocking.queryByText("Turn on scanning first. Blocking needs a scan.")).toBeNull();
+  });
+
   it("holds the block switch shut as soon as the draft turns scanning off, and opens it when scanning is on again", async () => {
     mount();
     // The switch is drawn again when it is held, so it is read afresh each time.
@@ -511,6 +554,8 @@ describe("EnvVulnsCard where blocking cannot run", () => {
       const before = sw.getAttribute("aria-checked");
       fireEvent.click(sw);
       expect(sw.getAttribute("aria-checked")).toBe(before);
+      // A switch held for want of permission keeps its outline too (G-35-6).
+      expect(sw.className).toContain("data-unchecked:border-muted-foreground");
     }
     expect(puts).toHaveLength(0);
   });

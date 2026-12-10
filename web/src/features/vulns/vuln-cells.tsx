@@ -35,20 +35,44 @@ export function useBadgePermissions(envId: string) {
   };
 }
 
-// RollupBadge draws a row of the summary: the row's own fields, or not scanned when the server listed none.
+// stackHasNoContainers says whether a stack's own engine read shows no container of it (D-27: the chip
+// rates only what the stack runs). servicesTotal is the engine's count of the stack's services, left out
+// when the stack has had no operation or the engine could not be read, so an unread engine never gives
+// true. not_deployed means no deploy has put anything on the engine, or a removal took it all off. A
+// stopped stack keeps its services (scaled to 0) or its exited containers, so its servicesTotal stays
+// above 0 and it never reads true. servicesRunning is not used: it counts only services with every task
+// running, so 0 does not mean no container runs.
+//
+// The not_deployed branch is the one place this rests on TierPlan's own record rather than an engine
+// count, and the server does not read the engine for such a stack. The residual assumption: nothing
+// outside TierPlan has started a container under the stack's namespace or project label, with an image
+// the summary does not list, since the stack's creation or removal (create refuses a clashing name, and a
+// foreign stack comes in only through adoption, which reads deployed until TierPlan removes it). If one
+// has, the stack reads "No running images" until its next operation.
+export function stackHasNoContainers(stack: { state: string; servicesTotal?: number }): boolean {
+  return stack.state === "not_deployed" || stack.servicesTotal === 0;
+}
+
+// RollupBadge draws a row of the summary: the row's own fields, as the server sent them. When the server
+// listed none, the badge reads "No running images" if the caller's own data says the stack holds no
+// container, and not scanned otherwise.
 function RollupBadge({
   envId,
   row,
   form,
   linkClean,
+  noContainers,
 }: {
   envId: string;
   row: VulnRollup | null;
   form: "long" | "short";
   linkClean?: boolean;
+  noContainers?: boolean;
 }) {
   const perms = useBadgePermissions(envId);
-  if (!row) return <VulnBadge state="not_scanned" form={form} {...perms} />;
+  if (!row) {
+    return <VulnBadge state={noContainers ? "no_images" : "not_scanned"} form={form} {...perms} />;
+  }
   return (
     <VulnBadge
       state={row.state}
@@ -82,6 +106,10 @@ interface VulnRollupCellProps {
   form?: "long" | "short";
   // Make a clean badge a link to the Vulnerabilities page too, as the detail headers do.
   linkClean?: boolean;
+  // Only a stack passes it: the stack's own engine read shows no container (stackHasNoContainers), so
+  // with no row the badge reads "No running images". A service or a container with no row reads not
+  // scanned, since a service whose images the summary leaves out can still run tasks.
+  noContainers?: boolean;
 }
 
 // VulnRollupCell is the badge of a stack, a service or a container row, from the environment's summary.
@@ -93,6 +121,7 @@ export function VulnRollupCell({
   id,
   form = "long",
   linkClean,
+  noContainers,
 }: VulnRollupCellProps) {
   const allowed = usePermission("images.read", envId);
   const select = useMemo(() => rollupSelector(kind, name, id), [kind, name, id]);
@@ -100,7 +129,15 @@ export function VulnRollupCell({
   if (!allowed) return <span className="text-muted-foreground">{DASH}</span>;
   if (summary.isError) return <VulnBadge state="unavailable" />;
   if (!summary.data) return <LoadingBadge />;
-  return <RollupBadge envId={envId} row={summary.data.row} form={form} linkClean={linkClean} />;
+  return (
+    <RollupBadge
+      envId={envId}
+      row={summary.data.row}
+      form={form}
+      linkClean={linkClean}
+      noContainers={kind === "stack" && noContainers}
+    />
+  );
 }
 
 // The environment's own badge, from the same summary the rows read: the dashboard's tile and the page

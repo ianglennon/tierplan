@@ -127,7 +127,7 @@ function renderProgress(options: Options) {
 function stepOf(name: string): { text: string; status: string } {
   const item = screen.getByText(name).closest("li");
   if (!item) throw new Error(`no step ${name}`);
-  const status = ["Waiting", "Working", "Done", "Failed", "Skipped"].find((w) =>
+  const status = ["Waiting", "Working", "Done", "Failed", "Skipped", "Cancelled"].find((w) =>
     within(item).queryByText(w),
   );
   return { text: item.textContent ?? "", status: status ?? "" };
@@ -248,7 +248,7 @@ describe("ApplyProgress", () => {
       ),
     });
     expect(stepOf("Look up the image").status).toBe("Failed");
-    expect(stepOf("Update service api").status).toBe("Waiting");
+    expect(stepOf("Update service api").status).toBe("Skipped");
     expect(
       screen.getByText(
         "Couldn't look up registry.example.com/shop/api:1.5 on registry.example.com to pin it to a digest. Check the name, the tag and the credential, then try again.",
@@ -385,7 +385,7 @@ describe("ApplyProgress: objects made for the change", () => {
     ).toBeTruthy();
   });
 
-  it("marks the object whose name was taken as failed and the steps after it as waiting", () => {
+  it("marks the object whose name was taken as failed and the steps after it as skipped", () => {
     renderProgress({
       status: "error",
       lookup: false,
@@ -403,7 +403,7 @@ describe("ApplyProgress: objects made for the change", () => {
     });
     expect(stepOf("Create network front").status).toBe("Done");
     expect(stepOf("Create secret db-pass").status).toBe("Failed");
-    expect(stepOf("Update service api").status).toBe("Waiting");
+    expect(stepOf("Update service api").status).toBe("Skipped");
     expect(
       screen.getByText(
         "Couldn't update api. A secret named db-pass already exists. The 1 objects created for this change were removed.",
@@ -419,7 +419,7 @@ describe("ApplyProgress: objects made for the change", () => {
       error: failure("object_permission", 403, "Needs Admin to create networks and secrets."),
     });
     expect(stepOf("Create network front").status).toBe("Failed");
-    expect(stepOf("Update service api").status).toBe("Waiting");
+    expect(stepOf("Update service api").status).toBe("Skipped");
     expect(screen.getByText("Needs Admin to create networks and secrets.")).toBeTruthy();
   });
 });
@@ -723,7 +723,41 @@ describe("ApplyProgress: following a service job", () => {
       ).toBeTruthy();
       expect(stepOf("Look up the image").status).toBe("Failed");
       expect(stepOf("Check the image for vulnerabilities").status).toBe("Skipped");
-      expect(stepOf("Update service api").status).toBe("Waiting");
+      expect(stepOf("Update service api").status).toBe("Skipped");
+    });
+
+    it("reads the steps after a scan refusal that never ran as Skipped, a staged secret's among them", async () => {
+      state.job = jobSequence(
+        serviceJobBody({
+          state: "failed",
+          items: [
+            imageDone,
+            scanStepItem({
+              state: "failed",
+              code: "vuln_blocked",
+              result: {
+                outcome: "refused",
+                image: "nginx:1.27",
+                keys: JSON.stringify(["sha256:aaa linux/amd64"]),
+                blocking: "true",
+                overrideAllowed: "false",
+                automatic: "false",
+              },
+            }),
+            serviceJobItem({ id: "service", state: "skipped" }),
+          ],
+        }),
+      );
+      renderProgress({
+        status: "success",
+        jobId: JOB_ID,
+        lookup: false,
+        objects: [{ kind: "secret" as const, name: "db-pass" }],
+      });
+      expect(await screen.findByText("Change blocked by vulnerabilities")).toBeTruthy();
+      expect(stepOf("Check the image for vulnerabilities").status).toBe("Failed");
+      expect(stepOf("Create secret db-pass").status).toBe("Skipped");
+      expect(stepOf("Update service api").status).toBe("Skipped");
     });
 
     it("reads as the generic failure when it has no problem", async () => {
@@ -761,7 +795,7 @@ describe("ApplyProgress: following a service job", () => {
       expect(await screen.findByText("Change blocked by vulnerabilities")).toBeTruthy();
       expect(document.body.textContent).not.toContain("Something went wrong on the server.");
       expect(stepOf("Check the image for vulnerabilities").status).toBe("Failed");
-      expect(stepOf("Update service api").status).toBe("Waiting");
+      expect(stepOf("Update service api").status).toBe("Skipped");
     });
   });
 });
@@ -785,7 +819,7 @@ describe("ApplyProgress: cancelling the scan of a service job", () => {
       finishedAt: "2026-12-10T10:00:30Z",
       items: [
         imageDone,
-        scanStepItem({ state: "failed", code: "cancelled" }),
+        scanStepItem({ state: "cancelled", code: "cancelled" }),
         serviceJobItem({ id: "service", state: "skipped" }),
       ],
       ...over,
@@ -807,7 +841,8 @@ describe("ApplyProgress: cancelling the scan of a service job", () => {
     expect(await screen.findByText("Cancelled. api was not changed.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Cancel/ })).toBeNull();
     expect(screen.queryByText("Something went wrong on the server.")).toBeNull();
-    expect(stepOf("Check the image for vulnerabilities").status).toBe("Failed");
+    expect(stepOf("Check the image for vulnerabilities").status).toBe("Cancelled");
+    expect(stepOf("Update service api").status).toBe("Skipped");
     fireEvent.click(screen.getByRole("button", { name: "Back to editing" }));
     expect(onBack).toHaveBeenCalledTimes(1);
     expect(onJobDone).not.toHaveBeenCalled();

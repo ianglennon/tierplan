@@ -303,9 +303,25 @@ describe("virtual IP bell items (populated, partial, overflow)", () => {
   it("draws one item per ID, and one clock item per node", async () => {
     envItems = [
       item("vip_no_holder", { vip: { address: "10.0.0.9/24" } }, "error"),
-      item("vip_moved", { count: 1, vip: { from: "a", to: "b", moveReason: "unknown" } }),
-      item("vip_clock_skew", { node: "node-a", offsetSeconds: 20, vip: { windowSeconds: 30 } }),
-      item("vip_clock_skew", { node: "node-b", offsetSeconds: 25, vip: { windowSeconds: 30 } }),
+      // The bell sorts warnings newest first, so each gets its own since: one ago(2 * HOUR) per item
+      // drifts by a millisecond on a slow runner and reorders them.
+      item("vip_moved", {
+        count: 1,
+        vip: { from: "a", to: "b", moveReason: "unknown" },
+        since: ago(HOUR),
+      }),
+      item("vip_clock_skew", {
+        node: "node-a",
+        offsetSeconds: 20,
+        vip: { windowSeconds: 30 },
+        since: ago(2 * HOUR),
+      }),
+      item("vip_clock_skew", {
+        node: "node-b",
+        offsetSeconds: 25,
+        vip: { windowSeconds: 30 },
+        since: ago(3 * HOUR),
+      }),
     ];
     const items = await drawn();
     expect(items.map((i) => i.id)).toEqual([

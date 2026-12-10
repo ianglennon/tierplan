@@ -1525,9 +1525,26 @@ describe("StackList: the Vulnerabilities column (34-11)", () => {
     await waitFor(() => expect(screen.queryAllByTestId("vuln-badge-loading")).toHaveLength(0));
     expect(within(rowOf("web")).getByText("None found")).toBeTruthy();
     expect(within(rowOf("db")).getByText("Agent needed")).toBeTruthy();
-    // The server listed no row for cache: nothing is scanned behind it, and it is never clean.
-    expect(within(rowOf("cache")).getByText("Not scanned")).toBeTruthy();
+    // The server listed no row for cache, which was never deployed: it has no container on the engine, so
+    // there is no image to rate (D-27), and it is never clean.
+    expect(within(rowOf("cache")).getByText("No running images")).toBeTruthy();
+    expect(within(rowOf("cache")).queryByText("Not scanned")).toBeNull();
+    expect(within(rowOf("cache")).queryByText("None found")).toBeNull();
     expect(summaryRequests).toBe(1);
+  });
+
+  it("reads Not scanned, never No running images, for a running stack the summary lists no row for", async () => {
+    stacks = {
+      items: [
+        stack({ id: "s1", name: "web", state: "running", servicesRunning: 2, servicesTotal: 2 }),
+      ],
+    };
+    summary = vulnSummary();
+    mount();
+    await screen.findByRole("link", { name: "web" });
+    // A running stack has a container, so a missing row means its image was not scanned.
+    await waitFor(() => expect(within(rowOf("web")).getByText("Not scanned")).toBeTruthy());
+    expect(within(rowOf("web")).queryByText("No running images")).toBeNull();
   });
 
   it("reads Unavailable in every cell when the summary fails, and never None found", async () => {

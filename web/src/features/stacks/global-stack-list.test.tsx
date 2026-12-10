@@ -785,8 +785,9 @@ describe("GlobalStackList: the Vulnerabilities column (34-11)", () => {
     await screen.findByRole("link", { name: "alpha" });
     await waitFor(() => expect(within(cellOf("alpha")).getByText("None found")).toBeTruthy());
     expect(within(cellOf("delta")).getByText("Agent needed")).toBeTruthy();
-    // A name one environment lists is not read from another's summary.
-    expect(within(cellOf("beta")).getByText("Not scanned")).toBeTruthy();
+    // A name one environment lists is not read from another's summary. beta was never deployed, so it has no
+    // container on the engine and no image to rate (D-27).
+    expect(within(cellOf("beta")).getByText("No running images")).toBeTruthy();
   });
 
   it("keeps Prod's badges while Staging's summary is pending, and shows Staging's rows the Skeleton", async () => {

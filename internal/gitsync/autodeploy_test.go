@@ -820,7 +820,7 @@ func TestDeployFailedVulnRefusal(t *testing.T) {
 			a.poll(t)
 
 			s := a.state(t)
-			want := "The automatic deploy was refused by the vulnerability check: " + vulnRefusal
+			want := "Refused by the vulnerability check. " + vulnRefusal
 			if s.Status != stackops.GitStatusError || s.ReasonCode != string(gitsync.ReasonAutoDeployFailed) || s.ReasonDetail != want || s.PendingCommit != head {
 				t.Fatalf("state %+v, want error auto_deploy_failed with %q and the commit pending", s, want)
 			}
@@ -828,7 +828,7 @@ func TestDeployFailedVulnRefusal(t *testing.T) {
 	}
 }
 
-func TestDeployFailedServiceDetailUnchanged(t *testing.T) {
+func TestDeployFailedServiceDetail(t *testing.T) {
 	t.Parallel()
 	a := newAutoFixture(t, "operator")
 	a.dep.set(func(d *fakeDeployer) {
@@ -838,8 +838,8 @@ func TestDeployFailedServiceDetailUnchanged(t *testing.T) {
 
 	a.poll(t)
 
-	if s := a.state(t); s.ReasonCode != string(gitsync.ReasonAutoDeployFailed) || s.ReasonDetail != "The automatic deploy failed at the service web." {
-		t.Fatalf("state %+v, want today's detail naming the service", s)
+	if s := a.state(t); s.ReasonCode != string(gitsync.ReasonAutoDeployFailed) || s.ReasonDetail != "The service web failed." {
+		t.Fatalf("state %+v, want the detail naming the service once", s)
 	}
 }
 

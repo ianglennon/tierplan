@@ -8,10 +8,15 @@ import { cn } from "@/lib/utils";
 function Switch({
   className,
   size = "default",
-  ...props
+  ...given
 }: React.ComponentProps<typeof SwitchPrimitive.Root> & {
   size?: "sm" | "default";
 }) {
+  // A tooltip trigger around the switch (NeedsTooltip) passes its own data-state ("closed"), which
+  // would replace "checked"/"unchecked" and drop the track colours, so the switch keeps its own.
+  const { "data-state": _triggerState, ...props } = given as typeof given & {
+    "data-state"?: string;
+  };
   return (
     <SwitchPrimitive.Root
       data-slot="switch"

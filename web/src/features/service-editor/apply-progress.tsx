@@ -43,7 +43,7 @@ import { useT } from "@/i18n/use-t";
 // reads the update once more. An object so a test can shorten it.
 export const applyTiming = { settleMs: 2000 };
 
-type StepState = "waiting" | "working" | "done" | "failed" | "skipped";
+type StepState = "waiting" | "working" | "done" | "failed" | "skipped" | "cancelled";
 
 interface ApplyProgressProps {
   envId: string;
@@ -85,6 +85,8 @@ function StepMark({ state }: { state: StepState }) {
       return <Check aria-hidden="true" className="size-4 text-status-online-text" />;
     case "failed":
       return <CircleX aria-hidden="true" className="size-4 text-destructive" />;
+    case "skipped":
+    case "cancelled":
     default:
       return <Minus aria-hidden="true" className="size-4 text-muted-foreground" />;
   }
@@ -112,8 +114,8 @@ function Step({
   );
 }
 
-// stateOfItem is the state of a step from the job item behind it: an item that was skipped or
-// cancelled was not run.
+// stateOfItem is the state of a step from the job item behind it: an item that was skipped was not
+// run, and one that was cancelled was stopped by a person.
 function stateOfItem(item: StackJobItem | undefined): StepState {
   switch (item?.state) {
     case "running":
@@ -123,8 +125,9 @@ function stateOfItem(item: StackJobItem | undefined): StepState {
     case "failed":
       return "failed";
     case "skipped":
-    case "cancelled":
       return "skipped";
+    case "cancelled":
+      return "cancelled";
     default:
       return "waiting";
   }
@@ -319,6 +322,10 @@ export function ApplyProgress({
     switch (serviceItem?.state) {
       case "running":
         return at === 0 ? "working" : "waiting";
+      case "skipped":
+      case "cancelled":
+        // The write never began: nothing of it ran.
+        return "skipped";
       case "failed": {
         if (!refusal) return "waiting";
         const stopped = refusal.denied
@@ -334,7 +341,13 @@ export function ApplyProgress({
         return "waiting";
     }
   };
-  const stateOf = (index: number, key: string): StepState => {
+  // A step that is still waiting once the request was refused, or the job ended without success,
+  // will not run now: it reads Skipped, as the stack deploy console reads it. Waiting is read only
+  // while the request is out or the job runs.
+  const settledOf = (state: StepState): StepState =>
+    state === "waiting" && (jobMode ? jobFailed : status === "error") ? "skipped" : state;
+  const stateOf = (index: number, key: string): StepState => settledOf(stateOfStep(index, key));
+  const stateOfStep = (index: number, key: string): StepState => {
     if (jobMode) return jobStateOf(key);
     if (status === "pending") return index === 0 ? "working" : "waiting";
     if (status === "success") return "done";

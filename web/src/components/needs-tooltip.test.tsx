@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Toaster } from "@/components/ui/sonner";
+import { Switch } from "@/components/ui/switch";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/i18n";
 
@@ -86,5 +88,32 @@ describe("NeedsTooltip", () => {
     expect(button.getAttribute("aria-describedby")).toBeNull();
     fireEvent.click(button);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  // G-35-6: the trigger's own data-state ("closed", "delayed-open") must not replace the control's
+  // checked state, or every held switch loses its track and a held checkbox reads unchecked.
+  it("keeps a held switch's and a held checkbox's own checked state", () => {
+    render(
+      <TooltipProvider>
+        <NeedsTooltip reason="Turn on scanning first.">
+          <Switch checked={false} aria-label="Block" />
+        </NeedsTooltip>
+        <NeedsTooltip reason="Needs Admin">
+          <Switch checked aria-label="Override" />
+        </NeedsTooltip>
+        <NeedsTooltip reason="Needs Admin">
+          <Checkbox checked aria-label="Prune" />
+        </NeedsTooltip>
+      </TooltipProvider>,
+    );
+    expect(screen.getByRole("switch", { name: "Block" }).getAttribute("data-state")).toBe(
+      "unchecked",
+    );
+    expect(screen.getByRole("switch", { name: "Override" }).getAttribute("data-state")).toBe(
+      "checked",
+    );
+    expect(screen.getByRole("checkbox", { name: "Prune" }).getAttribute("data-state")).toBe(
+      "checked",
+    );
   });
 });

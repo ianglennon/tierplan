@@ -4,12 +4,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/swarmops"
 )
@@ -38,6 +40,42 @@ func TestServiceFailedItem(t *testing.T) {
 			t.Parallel()
 			if got := serviceFailedItem(tc.stage, tc.err); got != tc.want {
 				t.Errorf("serviceFailedItem(%q, %v) = %q, want %q", tc.stage, tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// G-35-7: a person's cancel and a server stop both end the scan item cancelled, and the item's sentence says which one it was.
+// jobs.Hub.Cancel cancels the job's context plainly and jobs.Hub.Close cancels it with jobs.ErrHubClosed as the cause.
+func TestServiceScanCancelMessage(t *testing.T) {
+	t.Parallel()
+	const (
+		person = "Cancelled while the image was being checked. Nothing was changed."
+		server = "TierPlan stopped while the image was being checked. Nothing was changed."
+	)
+	cancelled := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	stopped := func() context.Context {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(jobs.ErrHubClosed)
+		return ctx
+	}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"a person cancelled the job", cancelled(), person},
+		{"the server stopped", stopped(), server},
+		{"the context is still live", context.Background(), person},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := serviceScanCancelMessage(tc.ctx); got != tc.want {
+				t.Errorf("serviceScanCancelMessage = %q, want %q", got, tc.want)
 			}
 		})
 	}

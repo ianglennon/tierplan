@@ -209,6 +209,70 @@ describe("StackDetailLayout", () => {
     expect(badge.getAttribute("href")).toBe("/vulnerabilities?env=e1");
   });
 
+  it("reads No running images for a stack that was never deployed and has no row (D-27)", async () => {
+    mount();
+    const heading = await screen.findByRole("heading", { name: "tracer", level: 2 });
+    const header = heading.parentElement as HTMLElement;
+    const badge = await within(header).findByTestId("vuln-badge");
+    expect(badge.textContent).toBe("No running images");
+    expect(badge.getAttribute("href")).toBeNull();
+    expect(badge.getAttribute("tabindex")).toBe("0");
+    expect(within(header).queryByText("Not scanned")).toBeNull();
+    expect(within(header).queryByText("None found")).toBeNull();
+    const description = header.querySelector(
+      `#${CSS.escape(badge.getAttribute("aria-describedby") as string)}`,
+    );
+    expect(description?.textContent).toMatch(/no running container of this stack/);
+    expect(description?.textContent).not.toMatch(/Scan now/);
+  });
+
+  it("reads No running images for a stack whose deploy failed before any service existed (G-35-1)", async () => {
+    detail = {
+      ...detail,
+      state: "deploy_failed",
+      lastDeployedAt: "",
+      servicesRunning: 0,
+      servicesTotal: 0,
+    };
+    mount();
+    const heading = await screen.findByRole("heading", { name: "tracer", level: 2 });
+    const header = heading.parentElement as HTMLElement;
+    expect(await within(header).findByText("No running images")).toBeTruthy();
+    expect(within(header).queryByText("Not scanned")).toBeNull();
+    expect(within(header).queryByText("None found")).toBeNull();
+  });
+
+  it("reads Not scanned for a running swarm stack whose image the summary omits", async () => {
+    detail = {
+      ...detail,
+      state: "running",
+      lastDeployedAt: "2026-10-19T11:00:00Z",
+      servicesRunning: 1,
+      servicesTotal: 1,
+    };
+    mount();
+    const heading = await screen.findByRole("heading", { name: "tracer", level: 2 });
+    const header = heading.parentElement as HTMLElement;
+    expect(await within(header).findByText("Not scanned")).toBeTruthy();
+    expect(within(header).queryByText("No running images")).toBeNull();
+  });
+
+  it("reads Not scanned for a running standalone stack whose image the summary omits", async () => {
+    detail = {
+      ...detail,
+      target: "standalone",
+      state: "running",
+      lastDeployedAt: "2026-10-19T11:00:00Z",
+      servicesRunning: 2,
+      servicesTotal: 2,
+    };
+    mount();
+    const heading = await screen.findByRole("heading", { name: "tracer", level: 2 });
+    const header = heading.parentElement as HTMLElement;
+    expect(await within(header).findByText("Not scanned")).toBeTruthy();
+    expect(within(header).queryByText("No running images")).toBeNull();
+  });
+
   it("reads Unavailable, never None found, when the summary fails", async () => {
     vulnsStatus = 500;
     mount();
