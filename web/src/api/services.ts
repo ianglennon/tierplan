@@ -616,6 +616,9 @@ export function useCreateService(envId: string) {
   });
 }
 
+// How often a running service job is read again. An object so a test can shorten it.
+export const serviceJobTiming = { refetchMs: 1000 };
+
 // The key every service action (scale, force update, rollback) carries, so the page can tell one
 // is pending.
 export function serviceActionKey(envId: string) {

@@ -7,21 +7,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
-import { ServiceActionError, serviceRetry } from "@/api/services";
+import { ServiceActionError, serviceJobTiming, serviceRetry } from "@/api/services";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApplyProgress, applyTiming } from "@/features/service-editor/apply-progress";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 import {
+  JOB_ID,
+  jobSequence,
   rollout,
   SERVICE_ENV,
   SERVICE_ID,
   type ServiceApiState,
   serviceDetail,
   serviceFetch,
+  serviceJobBody,
+  serviceJobItem,
 } from "@/test-service";
 import { settled } from "@/test-settle";
+import { scanStepItem, scanSubRow } from "@/test-vulns";
 
 // The apply step (plan 06-19, D-03, P2 D-42; UI-SPEC "Review and apply"): the ordered steps of an
 // update with their state, then the rolling update, and the refusal when it did not happen.
@@ -30,6 +35,7 @@ let state: ServiceApiState;
 let onBack: ReturnType<typeof vi.fn<() => void>>;
 let onClose: ReturnType<typeof vi.fn<() => void>>;
 let onReload: ReturnType<typeof vi.fn<() => void>>;
+let onJobDone: ReturnType<typeof vi.fn<() => void>>;
 const defaults = queryClient.getDefaultOptions();
 
 beforeEach(() => {
@@ -44,11 +50,13 @@ beforeEach(() => {
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
   serviceRetry.attempts = 0;
   applyTiming.settleMs = 10;
+  serviceJobTiming.refetchMs = 20;
   setCsrfToken(null);
   vi.stubGlobal("fetch", vi.fn(serviceFetch(state)));
   onBack = vi.fn<() => void>();
   onClose = vi.fn<() => void>();
   onReload = vi.fn<() => void>();
+  onJobDone = vi.fn<() => void>();
 });
 
 afterEach(() => {
@@ -58,6 +66,7 @@ afterEach(() => {
   queryClient.setDefaultOptions(defaults);
   serviceRetry.attempts = 1;
   applyTiming.settleMs = 2000;
+  serviceJobTiming.refetchMs = 1000;
 });
 
 interface Options {
@@ -65,17 +74,31 @@ interface Options {
   error?: ServiceActionError;
   lookup?: boolean;
   objects?: { kind: "network" | "secret" | "config"; name: string }[];
+  jobId?: string;
+  mode?: "edit" | "create";
+  serviceId?: string;
 }
 
-function renderProgress({ status, error, lookup = true, objects }: Options) {
+function renderProgress({
+  status,
+  error,
+  lookup = true,
+  objects,
+  jobId,
+  mode,
+  serviceId = SERVICE_ID,
+}: Options) {
   return render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestRouter>
           <ApplyProgress
             envId={SERVICE_ENV}
-            serviceId={SERVICE_ID}
+            serviceId={serviceId}
+            mode={mode}
             name="api"
+            jobId={jobId}
+            onJobDone={onJobDone}
             status={status}
             error={error}
             lookup={lookup}
@@ -384,5 +407,152 @@ describe("ApplyProgress: objects made for the change", () => {
     expect(stepOf("Create network front").status).toBe("Failed");
     expect(stepOf("Update service api").status).toBe("Waiting");
     expect(screen.getByText("Needs Admin to create networks and secrets.")).toBeTruthy();
+  });
+});
+
+// A gated create or edit answers 202 with a job: the apply step follows it through the image, the
+// scan and the write (plan 35-28, D-09).
+describe("ApplyProgress: following a service job", () => {
+  const imageDone = serviceJobItem({ id: "image", label: "Look up the image", state: "done" });
+  const scanRunning = scanStepItem({ state: "running" });
+  const subScanning = scanSubRow({
+    id: "scan:nginx@sha256:aaa",
+    state: "running",
+    result: { phase: "scanning", node: "node-1", startedAt: "2026-12-10T10:00:00Z" },
+  });
+  const scanDone = scanStepItem({ state: "done", result: { outcome: "passed" } });
+  const waiting = (id: string) => serviceJobItem({ id });
+  const writing = serviceJobItem({ id: "service", state: "running" });
+  const written = serviceJobItem({ id: "service", state: "done" });
+
+  const running = serviceJobBody({
+    items: [imageDone, scanRunning, subScanning, waiting("service")],
+  });
+  const done = serviceJobBody({
+    state: "done",
+    finishedAt: "2026-12-10T10:01:00Z",
+    items: [imageDone, scanDone, written],
+    result: {
+      id: SERVICE_ID,
+      name: "api",
+      image: "nginx:1.27",
+      digest: "",
+      pinned: false,
+      warnings: [],
+      steps: [],
+      cleanup: { removed: [], notRemoved: [] },
+    },
+  });
+
+  it("shows the lookup done and the scan running with its rows and the wait note", async () => {
+    state.job = jobSequence(running);
+    renderProgress({ status: "success", jobId: JOB_ID });
+    expect(await screen.findByText(/Scanning on node-1/)).toBeTruthy();
+    expect(stepOf("Look up the image").status).toBe("Done");
+    expect(stepOf("Check the image for vulnerabilities").status).toBe("Working");
+    expect(stepOf("Update service api").status).toBe("Waiting");
+    expect(
+      screen.getByText(
+        "TierPlan checks the new image before it switches. The first check of an image can take up to 15 minutes.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Update complete" })).toBeNull();
+    expect(onJobDone).not.toHaveBeenCalled();
+    expect(state.sent.some((s) => s.path.endsWith("/rollout"))).toBe(false);
+  });
+
+  it("follows the job to done, then to the rolling update, and says so once", async () => {
+    state.job = jobSequence(
+      running,
+      serviceJobBody({ items: [imageDone, scanDone, writing] }),
+      done,
+    );
+    renderProgress({ status: "success", jobId: JOB_ID });
+    expect(await screen.findByText(/Scanning on node-1/)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Update complete" })).toBeTruthy();
+    expect(stepOf("Check the image for vulnerabilities").status).toBe("Done");
+    expect(stepOf("Update service api").status).toBe("Done");
+    expect(screen.queryByText(/Scanning on node-1/)).toBeNull();
+    expect(screen.getByRole("link", { name: "View service" })).toBeTruthy();
+    expect(onJobDone).toHaveBeenCalledTimes(1);
+    await settled(queryClient);
+    expect(onJobDone).toHaveBeenCalledTimes(1);
+    expect(
+      state.sent.filter((s) => s.path.endsWith(`/service-jobs/${JOB_ID}`)).length,
+    ).toBeGreaterThan(1);
+  });
+
+  it("stops asking for the job once it has ended", async () => {
+    state.job = jobSequence(done);
+    renderProgress({ status: "success", jobId: JOB_ID });
+    await screen.findByRole("heading", { name: "Update complete" });
+    const reads = () => state.sent.filter((s) => s.path.endsWith(`/service-jobs/${JOB_ID}`)).length;
+    const before = reads();
+    await new Promise((r) => setTimeout(r, 120));
+    expect(reads()).toBe(before);
+  });
+
+  it("says why a scan had nothing to do under its step", async () => {
+    state.job = jobSequence(
+      serviceJobBody({
+        state: "done",
+        items: [
+          imageDone,
+          scanStepItem({ state: "done", result: { skip: "no_image_changes" } }),
+          written,
+        ],
+      }),
+    );
+    renderProgress({ status: "success", jobId: JOB_ID });
+    expect(await screen.findByText("No image changes, so nothing needs a scan.")).toBeTruthy();
+    expect(stepOf("Check the image for vulnerabilities").status).toBe("Skipped");
+  });
+
+  it("draws nothing for a scan step the server did not wire in", async () => {
+    state.job = jobSequence(
+      serviceJobBody({
+        state: "done",
+        items: [imageDone, scanStepItem({ state: "done", result: { skip: "gate_off" } }), written],
+      }),
+    );
+    renderProgress({ status: "success", jobId: JOB_ID });
+    await screen.findByRole("heading", { name: "Update complete" });
+    expect(screen.queryByText("Check the image for vulnerabilities")).toBeNull();
+  });
+
+  it("follows a create to the service it made", async () => {
+    state.job = jobSequence(
+      serviceJobBody({
+        mode: "create",
+        serviceId: "svc-made",
+        state: "done",
+        items: [imageDone, scanDone, written],
+      }),
+    );
+    renderProgress({ status: "success", jobId: JOB_ID, mode: "create", serviceId: "" });
+    expect(await screen.findByRole("heading", { name: "Created api" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View service" }).getAttribute("href")).toBe(
+      `/env/${SERVICE_ENV}/services/svc-made`,
+    );
+    expect(onJobDone).toHaveBeenCalledTimes(1);
+    expect(state.sent.some((s) => s.path.endsWith("/rollout"))).toBe(false);
+  });
+
+  it("says the outcome is not known when the job is gone", async () => {
+    state.job = jobSequence(
+      Response.json({ type: "service_job_not_found", title: "x", status: 404 }, { status: 404 }),
+    );
+    renderProgress({ status: "success", jobId: JOB_ID });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("The connection dropped");
+    expect(onJobDone).not.toHaveBeenCalled();
+  });
+
+  it("does nothing different for an answer without a job", async () => {
+    renderProgress({ status: "success" });
+    await screen.findByRole("heading", { name: "Update complete" });
+    expect(state.sent.some((s) => s.path.includes("/service-jobs/"))).toBe(false);
+    expect(screen.queryByText("Check the image for vulnerabilities")).toBeNull();
+    expect(onJobDone).not.toHaveBeenCalled();
   });
 });

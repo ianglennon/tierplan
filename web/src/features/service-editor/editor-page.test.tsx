@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import { placementRetry } from "@/api/placement";
 import { queryClient } from "@/api/query-client";
-import { serviceRetry } from "@/api/services";
+import { serviceJobTiming, serviceRetry } from "@/api/services";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { applyTiming } from "@/features/service-editor/apply-progress";
 import { renderSpec, SPEC_FORMAT_KEY } from "@/features/spec-editor/spec-format";
@@ -24,6 +24,8 @@ import {
   DIGEST,
   EDIT_VERSION,
   editSpec,
+  JOB_ID,
+  jobSequence,
   reviewBody,
   rollout,
   SERVICE_ENV,
@@ -31,9 +33,12 @@ import {
   type ServiceApiState,
   serviceDetail,
   serviceFetch,
+  serviceJobBody,
+  serviceJobItem,
   specBody,
 } from "@/test-service";
 import { settled } from "@/test-settle";
+import { scanStepItem, scanSubRow } from "@/test-vulns";
 
 // The edit page (plan 06-19, D-01, D-03, D-05, RES-03; UI-SPEC "Service editor", "Review and
 // apply"): the Spec tab, the review, the apply with its progress, and the states around them.
@@ -80,6 +85,7 @@ beforeEach(() => {
   serviceRetry.attempts = 0;
   placementRetry.attempts = 0;
   applyTiming.settleMs = 10;
+  serviceJobTiming.refetchMs = 20;
   setCsrfToken(null);
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -95,6 +101,7 @@ afterEach(() => {
   serviceRetry.attempts = 1;
   placementRetry.attempts = 3;
   applyTiming.settleMs = 2000;
+  serviceJobTiming.refetchMs = 1000;
   localStorage.clear();
   document.title = "";
 });
@@ -457,6 +464,50 @@ describe("apply", () => {
     expect(posts("/apply")[0]?.body).toEqual({ version: EDIT_VERSION, spec: withReplicas(5) });
     expect(await screen.findByText("Updated api.")).toBeTruthy();
     expect(screen.getByRole("link", { name: "View service" }).getAttribute("href")).toBe(PAGE);
+  });
+
+  it("follows the job of a gated apply through its scan, and toasts only when it is done", async () => {
+    const imageDone = serviceJobItem({ id: "image", label: "Look up the image", state: "done" });
+    state.apply = () =>
+      Response.json(
+        {
+          image: `registry.example.com/shop/api:1.4@${DIGEST}`,
+          digest: DIGEST,
+          pinned: false,
+          warnings: [],
+          jobId: JOB_ID,
+          steps: [],
+          cleanup: { removed: [], notRemoved: [] },
+        },
+        { status: 202 },
+      );
+    state.job = jobSequence(
+      serviceJobBody({
+        items: [
+          imageDone,
+          scanStepItem({ state: "running" }),
+          scanSubRow({ state: "running", result: { phase: "scanning", node: "node-1" } }),
+          serviceJobItem({ id: "service" }),
+        ],
+      }),
+      serviceJobBody({
+        state: "done",
+        items: [
+          imageDone,
+          scanStepItem({ state: "done", result: { outcome: "passed" } }),
+          serviceJobItem({ id: "service", state: "done" }),
+        ],
+      }),
+    );
+    renderAt();
+    await reviewAChange();
+    fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+    expect(await screen.findByText(/Scanning on node-1/)).toBeTruthy();
+    expect(screen.getByText("Check the image for vulnerabilities")).toBeTruthy();
+    expect(screen.queryByText("Updated api.")).toBeNull();
+    await screen.findByRole("heading", { name: "Update complete" });
+    expect(await screen.findByText("Updated api.")).toBeTruthy();
+    expect(posts("/apply")).toHaveLength(1);
   });
 
   it("applies the spec that was reviewed, not one edited while the review was out", async () => {
