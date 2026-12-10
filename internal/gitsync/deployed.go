@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ianglennon/tierplan/internal/stackops"
 )
@@ -94,6 +95,24 @@ func (s *Service) Deployed(ctx context.Context, stackID string, rev stackops.Sna
 	}
 }
 
+// autoDeployFailedDetail is the detail stored with an auto_deploy_failed state. The stack page puts it after "The
+// automatic deploy of <sha> failed:" and the bell after "The automatic deploy failed:", each after trimming one final
+// full stop, so it is only what follows the colon: it does not say the subject again, and it ends in one full stop. A
+// failure with neither a refusal nor a service has no detail, and the wrapper's own sentence stands alone.
+func autoDeployFailedDetail(failure stackops.DeployFailure) string {
+	switch {
+	case failure.Code == stackops.CodeVulnBlocked || failure.Code == stackops.CodeVulnUnverified:
+		detail := "Refused by the vulnerability check."
+		if msg := strings.TrimRight(strings.TrimSpace(failure.Message), "."); msg != "" {
+			detail += " " + msg + "."
+		}
+		return detail
+	case failure.Service != "":
+		return "The service " + failure.Service + " failed."
+	}
+	return ""
+}
+
 // DeployFailed is told that the deploy of a revision ended failed. For a revision an automatic deploy made it puts the
 // stack in error auto_deploy_failed naming the service that failed (or, for a refusal by the vulnerability check, the
 // refusal and what it found), and records the commit as pending so a commit that
@@ -110,20 +129,10 @@ func (s *Service) DeployFailed(ctx context.Context, st stackops.Stack, rev stack
 		s.log.Warn("could not read the git state after a failed deploy", "stack", st.ID, "error", err)
 		return
 	}
-	detail := "The automatic deploy failed."
-	switch {
-	case failure.Code == stackops.CodeVulnBlocked || failure.Code == stackops.CodeVulnUnverified:
-		detail = "The automatic deploy was refused by the vulnerability check: " + failure.Message
-		if failure.Message == "" {
-			detail = "The automatic deploy was refused by the vulnerability check."
-		}
-	case failure.Service != "":
-		detail = "The automatic deploy failed at the service " + failure.Service + "."
-	}
 	now := s.now().UTC()
 	next := prev
 	next.CheckedAt = &now
-	next.Status, next.ReasonCode, next.ReasonDetail = stackops.GitStatusError, string(ReasonAutoDeployFailed), clipProblem(detail)
+	next.Status, next.ReasonCode, next.ReasonDetail = stackops.GitStatusError, string(ReasonAutoDeployFailed), clipProblem(autoDeployFailedDetail(failure))
 	next.PendingCommit = rev.Git.Commit
 	if prev.HeadCommit == "" {
 		next.HeadCommit, next.HeadTree = rev.Git.Commit, rev.Git.Tree
