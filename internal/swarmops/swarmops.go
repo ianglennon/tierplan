@@ -21,6 +21,7 @@ import (
 	"io"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/api/types/swarm"
 
@@ -160,6 +161,11 @@ type Deps struct {
 	// Apply and Create, so errors.Is and errors.As reach it, and the write stops with the image step as it stood and the
 	// service step still waiting. Nil means no gate. A rotation never calls it: it re-writes a service with the image it runs.
 	Gate func(ctx context.Context, sw ImageSwitch) error
+	// WriteBudget, when positive, is how long the writing part of an Apply or a Create (the staged objects, the service and the
+	// removal of the objects of a failed write) may take, counted from the moment everything that is read and asked first is
+	// over, the gate included. It replaces the caller's deadline and cancellation for that part, so a slow lookup or a long scan never shortens
+	// the write and a cancel never cuts it half way; the caller's values stay. Zero keeps the caller's context for the whole write.
+	WriteBudget time.Duration
 }
 
 // ImageSwitch is what a write is about to switch a service to, as the gate is asked about it.

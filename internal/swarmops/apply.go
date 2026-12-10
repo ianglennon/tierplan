@@ -90,7 +90,7 @@ func Apply(ctx context.Context, deps Deps, in ApplyInput) (ApplyResult, error) {
 	if !p.changed {
 		return res, ErrNothingToApply
 	}
-	err = p.commit(ctx, deps, c, &res.Outcome, false, func(raw []byte, auth string) ([]string, error) {
+	err = p.commit(ctx, deps, c, &res.Outcome, false, func(ctx context.Context, raw []byte, auth string) ([]string, error) {
 		return in.Client.ServiceUpdate(ctx, p.detail.ID, in.Version, raw, auth)
 	})
 	return res, err
@@ -108,7 +108,7 @@ func Apply(ctx context.Context, deps Deps, in ApplyInput) (ApplyResult, error) {
 // which could not be. A refusal by Docker is a *RejectedError. No error and no warning carries a value
 // the caller may not see. out is filled as far as the work got. creating names the service step's
 // failure create_failed rather than update_failed.
-func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome, creating bool, send func(raw []byte, auth string) ([]string, error)) error {
+func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome, creating bool, send func(ctx context.Context, raw []byte, auth string) ([]string, error)) error {
 	out.Steps = plannedSteps(p)
 	info, auth, unresolved, err := p.pinImage(ctx, deps, c)
 	out.Image = info
@@ -142,6 +142,12 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 			return err
 		}
 	}
+	if deps.WriteBudget > 0 {
+		// Everything that reads, and the gate, are over: the write starts its own clock, whatever they took.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), deps.WriteBudget)
+		defer cancel()
+	}
 	scrub := func(s string) string {
 		if c.caller.Reveal {
 			return s
@@ -169,7 +175,7 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 		}
 	}
 
-	warnings, err := send(raw, auth)
+	warnings, err := send(ctx, raw, auth)
 	last := len(out.Steps) - 1
 	if err != nil {
 		var rej *dockerx.SpecRejectedError

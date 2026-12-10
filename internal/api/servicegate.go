@@ -20,7 +20,6 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/swarmops"
-	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
 // A service create or edit from the Services page that switches the image to a new digest, in an environment the scan gate
@@ -235,12 +234,15 @@ func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
 	}
 	r.Update(itemServiceImage, func(it *jobs.Item) { it.State = jobs.ItemRunning })
 
-	// Only the scan runs under the job's own context, so a cancel can never cut a write half way: the writes get the budget
-	// of the gate and two write timeouts, and keep running when the job is cancelled.
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(jctx), vulnscan.GateBudget+2*writeTimeout)
+	// Only the scan runs under the job's own context, so a cancel can never cut a write half way. What comes before the gate (the
+	// reads and the image's lookup) has the time a synchronous write has, and does not depend on the gate's own 15 minutes: the
+	// write itself starts its own clock, of a write timeout, once the gate has let go (swarmops.Deps.WriteBudget), however long the
+	// lookup and the scan took. It keeps running when the job is cancelled.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(jctx), writeTimeout)
 	defer cancel()
 	sd := applyDeps(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent)
 	sd.Gate = j.scanStep
+	sd.WriteBudget = writeTimeout
 	var out serviceWritten
 	err := j.d.Aggregator.WriteOnManager(wctx, j.envID, func(c *dockerx.Client) error {
 		var e error
