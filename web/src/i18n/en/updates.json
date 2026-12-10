@@ -218,6 +218,7 @@
         "busy": "Waiting for a deploy to finish. {{what}}",
         "busyStack": "{{stack}} is deploying.",
         "busyUpdate": "{{workload}} is updating.",
+        "busyService": "{{workload}} is being changed.",
         "busyJanitor": "The janitor is cleaning {{environment}}.",
         "busyOther": "Another operation is running in {{environment}}.",
         "updating": "An update is already running. Open the console.",
@@ -311,6 +312,7 @@
       "lock": {
         "stack": "Another stack operation is running on {{environment}}: {{stack}}, started",
         "update": "{{workload}} is being updated on {{environment}}, started",
+        "service": "Service {{workload}} is being changed on {{environment}}, started",
         "janitor": "The janitor is cleaning {{environment}}, started",
         "other": "Another operation is running on {{environment}}, started",
         "after": ".",
