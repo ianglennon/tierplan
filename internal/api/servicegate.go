@@ -51,6 +51,8 @@ const (
 
 	// serviceResultProblem is the key of an item's result that holds the problem of a failed write as JSON.
 	serviceResultProblem = "problem"
+	// serviceResultBody is the key of the finished service item's result that holds what a synchronous write answers, as JSON.
+	serviceResultBody = "body"
 )
 
 // errServiceScanNeeded is what the gate's seam answers in the route's synchronous attempt: the write would switch the image in
@@ -262,7 +264,7 @@ func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
 	auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, actionDone), actionDone)
 	result := map[string]string{"serviceId": out.serviceID}
 	if raw, merr := json.Marshal(serviceWriteBody(out)); merr == nil {
-		result["body"] = string(raw)
+		result[serviceResultBody] = string(raw)
 	}
 	// The lock is free before the job reads as finished.
 	j.end()
@@ -501,8 +503,8 @@ type ServiceJobBody struct {
 	FinishedAt string                 `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
 	Items      []StackJobItemBody     `json:"items" doc:"The steps, in order: image (the tag resolved to a digest), scan (the vulnerability check, with one sub-step scan:<image> for each image checked) and service (the write)"`
 	Output     []StackJobOutputLine   `json:"output" doc:"The output log, oldest first"`
-	Problem    *ServiceJobProblemBody `json:"problem,omitempty" doc:"Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again"`
-	Result     *ServiceCreateBody     `json:"result,omitempty" doc:"Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's)"`
+	Problem    *ServiceJobProblemBody `json:"problem,omitempty" doc:"Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again. Only the person who started the job is shown it"`
+	Result     *ServiceCreateBody     `json:"result,omitempty" doc:"Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's). Its warnings are only the starter's: another reader gets an empty list"`
 }
 
 // ServiceJobOutput wraps ServiceJobBody for huma.
@@ -511,21 +513,29 @@ type ServiceJobOutput struct {
 	Body         ServiceJobBody
 }
 
-// serviceJobBody is a job of a service write as the route shows it.
-func serviceJobBody(j jobs.Job, output []jobs.Output) ServiceJobBody {
+// serviceJobBody is a job of a service write as the route shows it. full says the reader is the person who started the job: only
+// that person is shown Docker's words (the problem's detail and errors, the warnings, and the item results that hold them). Any
+// other reader holds services.control but not necessarily secrets.reveal, which the write was judged on, so they get the states,
+// codes and sentences of the items and nothing the scrub would have kept from the starter alone.
+func serviceJobBody(j jobs.Job, output []jobs.Output, full bool) ServiceJobBody {
 	b := ServiceJobBody{
 		ID: j.ID, Mode: j.Meta[metaServiceMode], Service: j.Meta[metaServiceName], ServiceID: j.Meta[metaServiceID], StartedBy: j.Meta[metaServiceBy],
 		State: j.State, CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt),
 		Items: make([]StackJobItemBody, 0, len(j.Items)), Output: make([]StackJobOutputLine, 0, len(output)),
 	}
 	for _, it := range j.Items {
-		b.Items = append(b.Items, stackJobItemBody(it))
-		if raw := it.Result[serviceResultProblem]; raw != "" && b.Problem == nil {
-			var pb ServiceJobProblemBody
-			if json.Unmarshal([]byte(raw), &pb) == nil {
-				b.Problem = &pb
+		item := stackJobItemBody(it)
+		if full {
+			if raw := it.Result[serviceResultProblem]; raw != "" && b.Problem == nil {
+				var pb ServiceJobProblemBody
+				if json.Unmarshal([]byte(raw), &pb) == nil {
+					b.Problem = &pb
+				}
 			}
+		} else {
+			item.Result = withoutKeys(item.Result, serviceResultProblem, serviceResultBody)
 		}
+		b.Items = append(b.Items, item)
 		if it.ID != itemServiceWrite {
 			continue
 		}
@@ -533,7 +543,10 @@ func serviceJobBody(j jobs.Job, output []jobs.Output) ServiceJobBody {
 			b.ServiceID = id
 		}
 		var res ServiceCreateBody
-		if raw := it.Result["body"]; raw != "" && json.Unmarshal([]byte(raw), &res) == nil {
+		if raw := it.Result[serviceResultBody]; raw != "" && json.Unmarshal([]byte(raw), &res) == nil {
+			if !full {
+				res.Warnings = []string{}
+			}
 			b.Result = &res
 		}
 	}
@@ -541,6 +554,16 @@ func serviceJobBody(j jobs.Job, output []jobs.Output) ServiceJobBody {
 		b.Output = append(b.Output, stackJobOutputLine(o))
 	}
 	return b
+}
+
+// withoutKeys is m without the keys, as a copy; m is not changed.
+func withoutKeys(m map[string]string, keys ...string) map[string]string {
+	out := make(map[string]string, len(m))
+	maps.Copy(out, m)
+	for _, k := range keys {
+		delete(out, k)
+	}
+	return out
 }
 
 // serviceJobVisible reports whether the caller may follow the job: it must be a service write of this environment, and the
@@ -583,7 +606,8 @@ func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 		Summary: "A service write's job",
 		Description: "The job of a service create or edit that switches the image to a new digest in an environment checked for vulnerabilities (POST /api/env/{envId}/services and .../apply answer 202 with its ID): " +
 			"its image, scan and service steps, the gate's sub-step for each image checked, the output, and, once the write is done, the result a synchronous write answers. " +
-			"The person who started the job, or anyone with services.control on the environment, may read it. " +
+			"The person who started the job, or anyone with services.control on the environment, may read it. Only the person who started it is shown Docker's own words: " +
+			"to any other reader problem is left out, result.warnings is empty, and the problem and body entries of an item's result are left out, so they see the states, codes and sentences of the steps. " +
 			"A job that is not a service write of this environment, one the caller may not read, and one that has left the server's history are all 404 service_job_not_found. " +
 			"503 jobs_unavailable when the server runs no jobs.",
 		Tags: []string{"environments"},
@@ -600,7 +624,7 @@ func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
 			if !ok || !serviceJobVisible(ctx, d, p, env.ID, job) {
 				return nil, serviceJobGone()
 			}
-			return &ServiceJobOutput{CacheControl: "no-store", Body: serviceJobBody(job, outputOf(d.Jobs, job.ID))}, nil
+			return &ServiceJobOutput{CacheControl: "no-store", Body: serviceJobBody(job, outputOf(d.Jobs, job.ID), job.Owner == stackJobOwner(p))}, nil
 		})
 	httpx.Register(r, huma.Operation{
 		OperationID: "cancelServiceJob", Method: http.MethodPost, Path: "/api/env/{envId}/service-jobs/{jobId}/cancel",

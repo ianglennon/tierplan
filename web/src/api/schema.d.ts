@@ -2865,7 +2865,7 @@ export interface paths {
         };
         /**
          * A service write's job
-         * @description The job of a service create or edit that switches the image to a new digest in an environment checked for vulnerabilities (POST /api/env/{envId}/services and .../apply answer 202 with its ID): its image, scan and service steps, the gate's sub-step for each image checked, the output, and, once the write is done, the result a synchronous write answers. The person who started the job, or anyone with services.control on the environment, may read it. A job that is not a service write of this environment, one the caller may not read, and one that has left the server's history are all 404 service_job_not_found. 503 jobs_unavailable when the server runs no jobs.
+         * @description The job of a service create or edit that switches the image to a new digest in an environment checked for vulnerabilities (POST /api/env/{envId}/services and .../apply answer 202 with its ID): its image, scan and service steps, the gate's sub-step for each image checked, the output, and, once the write is done, the result a synchronous write answers. The person who started the job, or anyone with services.control on the environment, may read it. Only the person who started it is shown Docker's own words: to any other reader problem is left out, result.warnings is empty, and the problem and body entries of an item's result are left out, so they see the states, codes and sentences of the steps. A job that is not a service write of this environment, one the caller may not read, and one that has left the server's history are all 404 service_job_not_found. 503 jobs_unavailable when the server runs no jobs.
          */
         get: operations["getServiceJob"];
         put?: never;
@@ -15272,9 +15272,9 @@ export interface components {
             mode: "create" | "edit";
             /** @description The output log, oldest first */
             output: components["schemas"]["StackJobOutputLine"][] | null;
-            /** @description Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again */
+            /** @description Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again. Only the person who started the job is shown it */
             problem?: components["schemas"]["ServiceJobProblemBody"];
-            /** @description Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's) */
+            /** @description Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's). Its warnings are only the starter's: another reader gets an empty list */
             result?: components["schemas"]["ServiceCreateBody"];
             /** @description The service's name */
             service: string;
