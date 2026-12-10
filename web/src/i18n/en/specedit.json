@@ -203,6 +203,7 @@
       "cancel": "Cancel",
       "cancelling": "Cancelling…",
       "cancelFailed": "Couldn't cancel the check. Try again.",
+      "cancelPastScan": "The check is over and the change is being made, so it can't be stopped now.",
       "cancelled": "Cancelled. {{name}} was not changed.",
       "createCancelled": "Cancelled. {{name}} was not created.",
       "scanWait": "TierPlan checks the new image before it switches. The first check of an image can take up to 15 minutes.",

@@ -201,6 +201,9 @@ export function ApplyProgress({
   const [dialog, setDialog] = useState<"rollback" | "retry" | null>(null);
   const [overriding, setOverriding] = useState(false);
   const cancel = useCancelServiceJob(envId);
+  // The scan was over when the cancel arrived: the write is being made and can't be stopped. It is not a failure to try
+  // again, and it is not a cancel in progress; the job's own steps say what comes next.
+  const cancelPastScan = cancel.error?.type === "job_past_scan";
   const [settled, setSettled] = useState(false);
   const sawRunning = useRef(false);
 
@@ -369,12 +372,17 @@ export function ApplyProgress({
                           : t("specEditor.apply.cancel")}
                       </Button>
                     </div>
-                    {cancel.isError ? (
+                    {cancel.isError && !cancelPastScan ? (
                       <p role="alert" className="text-xs text-destructive break-words">
                         {t("specEditor.apply.cancelFailed")}
                       </p>
                     ) : null}
                   </div>
+                ) : null}
+                {cancelPastScan ? (
+                  <p role="status" className="ms-6 text-xs text-muted-foreground break-words">
+                    {t("specEditor.apply.cancelPastScan")}
+                  </p>
                 ) : null}
               </>
             ) : null}
