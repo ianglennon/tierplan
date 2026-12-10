@@ -78,7 +78,8 @@ func (e *serviceGateRefused) Error() string {
 }
 
 // errServiceScanCancelled is what the scan step returns when a person cancelled the job, or the server is stopping, before the
-// gate let the write go on.
+// gate let the write go on. Both end the scan item cancelled, as the job hub ends an unfinished item on either; the item's
+// message says which (serviceScanCancelMessage).
 var errServiceScanCancelled = errors.New("api: the scan of the service write was cancelled")
 
 // errServiceJobPanicked is what a job that panicked fails with.
@@ -427,6 +428,7 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 	var (
 		code, message string
 		failed        = serviceFailedItem(j.stage, err)
+		state         = jobs.ItemFailed
 		result        map[string]string
 		refusal       *serviceGateRefused
 	)
@@ -435,7 +437,7 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		code, message = refusal.verdict.Code, refusal.verdict.Message
 		result = stackops.ScanVerdictResult(refusal.verdict)
 	case errors.Is(err, errServiceScanCancelled):
-		code, message = jobs.CodeCancelled, "Cancelled while the image was being checked. Nothing was changed."
+		code, message, state = jobs.CodeCancelled, serviceScanCancelMessage(j.jctx), jobs.ItemCancelled
 	default:
 		var problem error
 		var hm *huma.ErrorModel
@@ -475,13 +477,23 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		switch {
 		case id == failed:
 			reached = true
-			j.r.Finish(id, jobs.ItemFailed, code, message, result)
+			j.r.Finish(id, state, code, message, result)
 		case !reached && id == itemServiceImage && out.Image.Ref != "":
 			j.r.Finish(id, jobs.ItemDone, "", "", map[string]string{"ref": out.Image.Ref})
 		default:
 			j.r.Finish(id, jobs.ItemSkipped, stackops.CodeNotRun, "", nil)
 		}
 	}
+}
+
+// serviceScanCancelMessage is the sentence of a scan item a cancel ended: a server that is stopping (the job's context ended
+// with jobs.ErrHubClosed as its cause, which only jobs.Hub.Close sets) and a person's cancel both leave the write unstarted, and
+// the sentence tells which one it was.
+func serviceScanCancelMessage(ctx context.Context) string {
+	if jobs.Closing(ctx) {
+		return "TierPlan stopped while the image was being checked. Nothing was changed."
+	}
+	return "Cancelled while the image was being checked. Nothing was changed."
 }
 
 // serviceFailedItem is the item a failure ends, given the stage the job had reached: the scan item for a refusal, a cancel and the

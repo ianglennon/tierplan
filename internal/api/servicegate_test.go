@@ -65,10 +65,11 @@ type serviceJobAnswer struct {
 	ServiceID string `json:"serviceId"`
 	State     string `json:"state"`
 	Items     []struct {
-		ID     string            `json:"id"`
-		State  string            `json:"state"`
-		Code   string            `json:"code"`
-		Result map[string]string `json:"result"`
+		ID      string            `json:"id"`
+		State   string            `json:"state"`
+		Code    string            `json:"code"`
+		Message string            `json:"message"`
+		Result  map[string]string `json:"result"`
 	} `json:"items"`
 	Result *struct {
 		ID     string `json:"id"`
@@ -80,10 +81,11 @@ type serviceJobAnswer struct {
 
 // item is the item of the job with that ID, nil when it has none.
 func (a serviceJobAnswer) item(id string) *struct {
-	ID     string            `json:"id"`
-	State  string            `json:"state"`
-	Code   string            `json:"code"`
-	Result map[string]string `json:"result"`
+	ID      string            `json:"id"`
+	State   string            `json:"state"`
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Result  map[string]string `json:"result"`
 } {
 	for i := range a.Items {
 		if a.Items[i].ID == id {
