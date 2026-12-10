@@ -1034,3 +1034,159 @@ func TestServiceGateOverrideReasonIsKeptOnlyByTheGate(t *testing.T) {
 		t.Errorf("the gate was given %+v, want the reason", last.Override)
 	}
 }
+
+// overrideRefusal is one override the API can never honour, with the answer it is refused with.
+type overrideRefusal struct {
+	name string
+	// caller is "operator" (no vulns.override), "override" (an Operator who holds it) or "admin".
+	caller string
+	// allowed is the environment's effective override_allowed; noGate wires no gate at all.
+	allowed, noGate bool
+	override        string
+	status          int
+	code            string
+}
+
+func overrideRefusals(caller string) []overrideRefusal {
+	keys201 := make([]string, 201)
+	for i := range keys201 {
+		keys201[i] = overrideKey
+	}
+	return []overrideRefusal{
+		{"without the permission", "operator", true, false, overrideJSON("accepted", overrideKey), http.StatusForbidden, "vuln_override_forbidden"},
+		{"overrides off for the environment", caller, false, false, overrideJSON("accepted", overrideKey), http.StatusConflict, "vuln_override_not_allowed"},
+		{"no gate wired", caller, true, true, overrideJSON("accepted", overrideKey), http.StatusConflict, "vuln_override_not_allowed"},
+		{"a reason of only spaces", caller, true, false, overrideJSON("   ", overrideKey), http.StatusUnprocessableEntity, "vuln_override_reason"},
+		{"a reason of 501 characters", caller, true, false, overrideJSON(strings.Repeat("x", 501), overrideKey), http.StatusUnprocessableEntity, "vuln_override_reason"},
+		{"no keys", caller, true, false, `{"reason":"accepted","keys":[]}`, http.StatusUnprocessableEntity, "vuln_override_keys"},
+		{"keys left out", caller, true, false, `{"reason":"accepted"}`, http.StatusUnprocessableEntity, "vuln_override_keys"},
+		{"201 keys", caller, true, false, overrideJSON("accepted", keys201...), http.StatusUnprocessableEntity, "vuln_override_keys"},
+		{"a key that does not parse", caller, true, false, overrideJSON("accepted", "not-a-key"), http.StatusUnprocessableEntity, "vuln_override_keys"},
+		{"wrong in every way", "operator", false, false, overrideJSON("   ", "not-a-key"), http.StatusForbidden, "vuln_override_forbidden"},
+	}
+}
+
+// overrideRefusalFix is a checked environment for one refusal case, and the callers of it.
+func (tc overrideRefusal) fix(t *testing.T) (f *envFix, gate *stackopstest.FakeScanGate, who *roleCaller) {
+	t.Helper()
+	if !tc.noGate {
+		gate = overridingGate(editNewImage, "api")
+		gate.PolicyAnswer.OverrideAllowed = tc.allowed
+	}
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	switch tc.caller {
+	case "operator":
+		who = f.caller(t, e, "operator-1", "operator")
+	case "override":
+		who = f.overrideCaller(t, e, "overrider-1")
+	default:
+		who = f.caller(t, e, "envadmin-1", "admin")
+	}
+	return f, gate, who
+}
+
+// wantRefusedBeforeWork fails unless rec is the refusal and nothing was read, judged, made or started.
+func (tc overrideRefusal) wantRefusedBeforeWork(t *testing.T, f *envFix, gate *stackopstest.FakeScanGate, who *roleCaller, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != tc.status || problemType(t, rec) != tc.code {
+		t.Fatalf("write: %d %s, want %d %s", rec.Code, rec.Body, tc.status, tc.code)
+	}
+	if gate != nil && gate.Judged() != 0 {
+		t.Errorf("the gate was asked %d times, want none", gate.Judged())
+	}
+	if w := f.fake.Writes(); len(w) != 0 {
+		t.Errorf("the engine was written to with %v, want nothing", w)
+	}
+	if n := len(f.fake.ServiceUpdates()) + len(f.fake.ServiceCreates()); n != 0 {
+		t.Errorf("services written = %d, want none", n)
+	}
+	if started := f.jobHub.List(func(jobs.Job) bool { return true }); len(started) != 0 {
+		t.Errorf("jobs = %+v, want none started", started)
+	}
+	if rows := f.serviceAudits(t); len(rows) != 0 {
+		t.Errorf("service audit rows = %+v, want none", rows)
+	}
+	if _, held := f.stackLocks.Held(who.e.ID); held {
+		t.Error("the environment's lock is held, want it free")
+	}
+}
+
+// An override the API can never honour is refused by an edit before anything is read, staged, judged, written or started,
+// in the order forbidden, not allowed, reason, keys (D-15).
+func TestServiceGateApplyOverrideRefusedBeforeWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range overrideRefusals("override") {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, gate, who := tc.fix(t)
+			_, body := who.maskedSpec("svc-api", func(spec map[string]any) { containerSpecOf(spec)["Image"] = editNewImage })
+
+			rec := who.apply("svc-api", withVulnOverride(t, body, tc.override))
+
+			tc.wantRefusedBeforeWork(t, f, gate, who, rec)
+		})
+	}
+}
+
+// The same refusals for a create, where an Admin holds vulns.override by role, so 403 is not reachable by role. No object is
+// staged and no service made.
+func TestServiceGateCreateOverrideRefusedBeforeWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range overrideRefusals("admin") {
+		if tc.status == http.StatusForbidden {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, gate, who := tc.fix(t)
+			body := chatBody(t, func(spec map[string]any) { refsStaged(spec) }, stagedObjects())
+
+			rec := who.create(withVulnOverride(t, body, tc.override))
+
+			tc.wantRefusedBeforeWork(t, f, gate, who, rec)
+		})
+	}
+}
+
+// A create the gate refused is sent again with a valid override: the gate is asked with it and an overridden verdict lets
+// the create go on.
+func TestServiceGateCreateOverrideReachesTheGate(t *testing.T) {
+	t.Parallel()
+	gate := overridingGate(chatImageRef, "chat")
+	gate.Verdict.Code = stackops.CodeVulnUnverified
+	f, e := gatedServiceEnv(t, gate, editableService(nil))
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	body := chatBody(t, nil, nil)
+
+	wantServiceJob(t, admin, waitServiceJob(t, f, admin.create(body)), jobs.JobPartial)
+	if n := len(f.fake.ServiceCreates()); n != 0 {
+		t.Fatalf("service creates = %d after the refusal, want none", n)
+	}
+
+	gate.Verdict.Outcome, gate.Verdict.Code = stackops.GateOverridden, ""
+	rec := admin.create(withVulnOverride(t, body, overrideJSON(" accepted for now ", overrideKey)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("create with an override: %d %s", rec.Code, rec.Body)
+	}
+	jobID := waitServiceJob(t, f, rec)
+
+	wantServiceJob(t, admin, jobID, jobs.JobDone)
+	if creates := f.fake.ServiceCreates(); len(creates) != 1 || creates[0].Spec.TaskTemplate.ContainerSpec.Image != pinnedRef(chatImageRef) {
+		t.Errorf("service creates = %+v, want one that carries the judged reference", creates)
+	}
+	reqs := gate.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("gate requests = %d, want 2", len(reqs))
+	}
+	if o := reqs[1].Override; o == nil || o.Reason != "accepted for now" || len(o.Keys) != 1 || o.Keys[0] != overrideKey || reqs[1].Automatic {
+		t.Errorf("last request = %+v, want the trimmed reason and the key, from a person", reqs[1])
+	}
+	if o := reqs[0].Override; o != nil {
+		t.Errorf("first request override = %+v, want none", o)
+	}
+	for _, row := range f.serviceAudits(t) {
+		if strings.Contains(string(mustJSON(t, row)), "accepted for now") {
+			t.Errorf("service audit row %+v holds the reason", row)
+		}
+	}
+}
