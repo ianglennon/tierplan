@@ -9,6 +9,8 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/moby/moby/api/types/swarm"
+
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/rbac/compose"
 	"github.com/ianglennon/tierplan/internal/redact"
@@ -97,9 +99,10 @@ func Apply(ctx context.Context, deps Deps, in ApplyInput) (ApplyResult, error) {
 // resolves the digest of a changed tag and sends nothing unpinned; runs the host-escalation policy on
 // the exact spec it will send (*RefusedError); refuses a network, secret or config that does not exist
 // and was not staged (*MissingError) and a caller who may not create the kinds the staged ones are
-// (*ObjectPermissionError), all before anything is written; creates the staged objects in dependency
-// order (networks, secrets, configs), fills their IDs into the spec and judges it again; and calls
-// send once with the bytes and the credential, never retried. When anything after the first creation
+// (*ObjectPermissionError), all before anything is written; asks Deps.Gate, when there is one and the
+// write switches the image, and returns its error unchanged, still before anything is written; creates
+// the staged objects in dependency order (networks, secrets, configs), fills their IDs into the spec and
+// judges it again; and calls send once with the bytes and the credential, never retried. When anything after the first creation
 // fails, every object this write made is removed again in reverse order and out says which were and
 // which could not be. A refusal by Docker is a *RejectedError. No error and no warning carries a value
 // the caller may not see. out is filled as far as the work got. creating names the service step's
@@ -131,6 +134,12 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 	}
 	if denied := deps.refusedKinds(p.plan.create); len(denied) > 0 {
 		return &ObjectPermissionError{Kinds: denied}
+	}
+	// The gate comes after every refusal that reads and before the first write (GATE-01, D-10).
+	if deps.Gate != nil && (creating || info.Changed) {
+		if err := deps.Gate(ctx, p.imageSwitch(info, auth)); err != nil {
+			return err
+		}
 	}
 	scrub := func(s string) string {
 		if c.caller.Reveal {
@@ -181,6 +190,30 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 		out.Warnings[i] = scrub(w)
 	}
 	return nil
+}
+
+// imageSwitch is what the write is about to switch the service to, for the gate: the pinned reference, the credential to pull
+// it with and where it will run.
+func (p *prepared) imageSwitch(info ImageInfo, auth string) ImageSwitch {
+	sw := ImageSwitch{Service: p.merged.Name, Ref: info.Ref, Auth: auth}
+	if pl := p.merged.TaskTemplate.Placement; pl != nil {
+		sw.Constraints = slices.Clone(pl.Constraints)
+		for _, plat := range pl.Platforms {
+			sw.Platforms = append(sw.Platforms, platformText(plat))
+		}
+	}
+	return sw
+}
+
+// platformText is a swarm platform as os/arch, the form the gate is given.
+func platformText(p swarm.Platform) string {
+	switch {
+	case p.OS == "":
+		return p.Architecture
+	case p.Architecture == "":
+		return p.OS
+	}
+	return p.OS + "/" + p.Architecture
 }
 
 // refusedKinds lists, in creation order, the kinds of the objects to create that the caller may not

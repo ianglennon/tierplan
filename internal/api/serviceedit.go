@@ -183,6 +183,7 @@ type ServiceCleanupBody struct {
 
 // ServiceApplyBody is what an apply sent.
 type ServiceApplyBody struct {
+	JobID    string                 `json:"jobId,omitempty" doc:"Left out unless set. Set when the image is checked for vulnerabilities first: the write then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been written yet, image, digest and pinned say what the job will write, and steps and cleanup are empty. The answer is 202 either way"`
 	Image    string                 `json:"image" doc:"The image the service now names: tag@sha256:digest when the tag was resolved"`
 	Digest   string                 `json:"digest" doc:"The digest the image is pinned to; empty when it names none"`
 	Pinned   bool                   `json:"pinned" doc:"True when TierPlan resolved the tag and wrote the digest into the spec"`
@@ -259,7 +260,8 @@ func registerServiceEdit(r *httpx.Router, d ServicesDeps) {
 			"Also 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already (nothing is retried), and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage (Env Admin) for a kind it would create. " + problems +
 			"No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. " +
 			"A spec that sets the label tierplan.component, on the service or on its container, and a staged secret or config that sets it, are refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. " +
-			"Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused.",
+			"In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a spec that switches the image to a digest the service does not run answers 202 with jobId and nothing written yet: the write runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then updates the service with that same pinned reference. Every refusal above that is read before anything is written is still answered here. A spec that keeps the running digest, an environment that is not checked and a server with no gate answer as before, with no jobId. " +
+			"Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused; the job writes the row of a write it ran.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusAccepted, MaxBodyBytes: maxApplyBody,
 	}, rbac.Requirement{Perm: rbac.PermServicesControl, Scope: rbac.ScopeEnvironment},
 		func(ctx context.Context, in *ServiceApplyInput) (*ServiceApplyOutput, error) {
@@ -506,7 +508,12 @@ func applyServiceUpdate(ctx context.Context, d ServicesDeps, p *rbac.Principal, 
 	if err != nil {
 		return ServiceApplyBody{}, err
 	}
+	// The values of the staged objects are cleared when the route is done with them, unless a job took them over.
+	handedOff := false
 	defer func() {
+		if handedOff {
+			return
+		}
 		for _, o := range objects {
 			clear(o.Data)
 		}
@@ -522,29 +529,55 @@ func applyServiceUpdate(ctx context.Context, d ServicesDeps, p *rbac.Principal, 
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 	sd := applyDeps(writeCtx, d, p, envID, in.UserAgent)
-	var res swarmops.ApplyResult
-	err = d.Aggregator.WriteOnManager(writeCtx, envID, func(c *dockerx.Client) error {
-		var e error
-		res, e = swarmops.Apply(writeCtx, sd, swarmops.ApplyInput{
+	gated, err := gatedServiceDeps(ctx, d, envID, &sd)
+	if err != nil {
+		return ServiceApplyBody{}, err
+	}
+	run := func(ctx context.Context, sd swarmops.Deps, c *dockerx.Client) (serviceWritten, error) {
+		res, e := swarmops.Apply(ctx, sd, swarmops.ApplyInput{
 			EnvID: envID, Client: c, ServiceID: in.ServiceID, Version: in.Body.Version, Spec: json.RawMessage(in.Body.Spec), Caller: caller, Objects: objects,
 		})
+		return serviceWritten{serviceID: res.ServiceID, name: res.Name, changed: res.Changed, Outcome: res.Outcome}, e
+	}
+	w := &serviceWrite{
+		mode: serviceModeEdit, serviceID: in.ServiceID, userAgent: in.UserAgent, objects: objects, run: run,
+		action: audit.ActionServiceUpdated, problem: serviceEditProblem,
+		details: func(o serviceWritten, code string) map[string]string {
+			return map[string]string{
+				"name": o.name, "version": strconv.FormatUint(in.Body.Version, 10), "image": o.Image.Ref, "digest": o.Image.Digest,
+				"changed": strconv.FormatBool(o.changed), "findings": strconv.Itoa(len(o.Findings)), "code": code,
+			}
+		},
+	}
+	var res serviceWritten
+	err = d.Aggregator.WriteOnManager(writeCtx, envID, func(c *dockerx.Client) error {
+		var e error
+		res, e = w.run(writeCtx, sd, c)
 		return e
 	})
-	details := func(code string) map[string]string {
-		return map[string]string{
-			"name": res.Name, "version": strconv.FormatUint(in.Body.Version, 10), "image": res.Image.Ref, "digest": res.Image.Digest,
-			"changed": strconv.FormatBool(res.Changed), "findings": strconv.Itoa(len(res.Findings)), "code": code,
+	if gated && errors.Is(err, errServiceScanNeeded) {
+		// The write would switch the image in an environment the gate checks, and nothing was written: a job runs it, and the
+		// staged values are the job's from now on.
+		w.name = res.name
+		jobID, jerr := startServiceWrite(ctx, d, p, envID, w)
+		if jerr != nil {
+			return ServiceApplyBody{}, jerr
 		}
+		handedOff = true
+		return ServiceApplyBody{
+			JobID: jobID, Image: res.Image.Ref, Digest: res.Image.Digest, Pinned: res.Image.Pinned, Warnings: []string{},
+			Steps: []ServiceApplyStepBody{}, Cleanup: ServiceCleanupBody{Removed: []ServiceObjectBody{}, NotRemoved: []ServiceObjectBody{}},
+		}, nil
 	}
 	if err != nil {
 		code, problem := serviceEditProblem(ctx, d, envID, err)
 		if code != codeServiceNotFound {
-			auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceUpdated, res.ServiceID, in.ServiceID, details(code), code)
+			auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceUpdated, res.serviceID, in.ServiceID, w.details(res, code), code)
 		}
-		return ServiceApplyBody{}, withCleanup(problem, "update", res.Name, res.Cleanup)
+		return ServiceApplyBody{}, withCleanup(problem, "update", res.name, res.Cleanup)
 	}
 	refreshClusters(ctx, d, envID)
-	auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceUpdated, res.ServiceID, in.ServiceID, details(actionDone), actionDone)
+	auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceUpdated, res.serviceID, in.ServiceID, w.details(res, actionDone), actionDone)
 	return ServiceApplyBody{
 		Image: res.Image.Ref, Digest: res.Image.Digest, Pinned: res.Image.Pinned, Warnings: nonNil(res.Warnings),
 		Steps: stepBodies(res.Steps), Cleanup: ServiceCleanupBody{Removed: objectBodies(res.Cleanup.Removed), NotRemoved: objectBodies(res.Cleanup.NotRemoved)},

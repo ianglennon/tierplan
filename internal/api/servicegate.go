@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/swarmops"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
+)
+
+// A service create or edit from the Services page that switches the image to a new digest, in an environment the scan gate
+// checks (phase 35, Gap 1, GATE-01), runs as a job: the route makes the synchronous attempt it always made, and when the
+// attempt reaches the gate's seam before it has written anything it hands the write to a job. The job holds the environment's
+// operation lock, resolves the image once, asks the gate about that exact pinned reference and writes it. The route never waits
+// for the gate inside the request, which may take up to vulnscan.GateBudget.
+
+const (
+	// serviceJobKind is the kind of the job of a gated service create or edit.
+	serviceJobKind = "service_write"
+
+	// The modes of a service job.
+	serviceModeCreate = "create"
+	serviceModeEdit   = "edit"
+
+	// The keys of a service job's meta. None of them holds a spec, an object, a value or a reason.
+	metaServiceMode = "mode"
+	metaServiceName = "service"
+	metaServiceID   = "serviceId"
+	metaServiceBy   = "by"
+
+	// The items of a service job: the scan is stackops.ItemScan.
+	itemServiceImage = "image"
+	itemServiceWrite = "service"
+
+	problemServiceJobNotFound = "service_job_not_found"
+)
+
+// errServiceScanNeeded is what the gate's seam answers in the route's synchronous attempt: the write would switch the image in
+// an environment the gate checks, and nothing has been written. The route then hands the write to a job.
+var errServiceScanNeeded = errors.New("api: the service write switches the image and the gate asks first")
+
+// serviceScanStopped is the error the job's scan step returns when the gate did not let the write go on.
+type serviceScanStopped struct{ verdict stackops.GateVerdict }
+
+func (e *serviceScanStopped) Error() string {
+	return "api: the scan stopped the service write: " + e.verdict.Outcome
+}
+
+// serviceWritten is what a write did, as far as it got, for either mode.
+type serviceWritten struct {
+	serviceID, name string
+	// changed is true when an edit's spec differed from the service's current one.
+	changed bool
+	swarmops.Outcome
+}
+
+// serviceWrite is a create or an edit to run as a job: the mode, the write to run, and how its audit row reads.
+type serviceWrite struct {
+	mode string
+	// name is the service's name: the one an edit is about, the one a create asks for. It names the lock's holder.
+	name string
+	// serviceID is what the request called the service: an edit's path value, empty for a create.
+	serviceID string
+	userAgent string
+	// objects are the staged objects of the write. The job owns them and clears their values when it ends.
+	objects []swarmops.StagedObject
+	// run sends the write once from a manager's client.
+	run func(ctx context.Context, sd swarmops.Deps, c *dockerx.Client) (serviceWritten, error)
+	// action is the audit action of the mode and details the row's details for a code.
+	action  string
+	details func(o serviceWritten, code string) map[string]string
+	// problem words the error of the write as the synchronous route does.
+	problem func(ctx context.Context, d ServicesDeps, envID string, err error) (string, error)
+}
+
+// asked is what the audit row names the service by when the write made none: an edit's path value, a create's name.
+func (w *serviceWrite) asked(o serviceWritten) string {
+	if w.mode == serviceModeEdit {
+		return w.serviceID
+	}
+	if o.name == "" {
+		return "(unnamed)"
+	}
+	return o.name
+}
+
+// serviceWriteBody is the result a job keeps for a finished write, whichever the mode: what a create answers.
+func serviceWriteBody(o serviceWritten) ServiceCreateBody {
+	return ServiceCreateBody{
+		ID: o.serviceID, Name: o.name, Image: o.Image.Ref, Digest: o.Image.Digest, Pinned: o.Image.Pinned, Warnings: nonNil(o.Warnings),
+		Steps: stepBodies(o.Steps), Cleanup: ServiceCleanupBody{Removed: objectBodies(o.Cleanup.Removed), NotRemoved: objectBodies(o.Cleanup.NotRemoved)},
+	}
+}
+
+// gatedServiceDeps sets the seam of the synchronous attempt on sd when the environment is checked, and says so. The seam stops
+// the attempt before it writes, with errServiceScanNeeded. An environment that is checked but cannot run a job is refused: a
+// write is never made ungated.
+func gatedServiceDeps(ctx context.Context, d ServicesDeps, envID string, sd *swarmops.Deps) (gated bool, err error) {
+	if d.Scan == nil || !d.Scan.Policy(ctx, envID).Gated {
+		return false, nil
+	}
+	if d.Jobs == nil || d.Locks == nil {
+		d.Log.Error("an environment is checked for vulnerabilities but the service routes cannot run a job", "environment", envID)
+		return false, huma.Error500InternalServerError("internal error")
+	}
+	sd.Gate = func(context.Context, swarmops.ImageSwitch) error { return errServiceScanNeeded }
+	return true, nil
+}
+
+// serviceWriteRun is one running service job.
+type serviceWriteRun struct {
+	d     ServicesDeps
+	p     *rbac.Principal
+	envID string
+	w     *serviceWrite
+	// reqCtx is the request's context without its cancellation: the audit rows and the dependencies of the write keep the
+	// caller's address.
+	reqCtx context.Context
+	r      *jobs.Reporter
+	jctx   context.Context
+
+	release func()
+	ready   chan struct{}
+
+	// stage is the item the write has reached: it names the item a failure ends.
+	stage string
+	// ledger is what the gate pulled on the nodes.
+	ledger []stackops.PulledImage
+	// scanned is true once the scan step ended with a verdict that lets the write go on.
+	scanned bool
+	// unlockAllocation frees the allocation lock the write holds for its staged subnets.
+	unlockAllocation func()
+
+	endOnce sync.Once
+}
+
+// startServiceWrite takes the environment's operation lock, starts the job of the write and answers its ID. The lock is the
+// job's from then on: it frees it before the job reads as finished. A held environment is 409, as for a stack operation.
+func startServiceWrite(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID string, w *serviceWrite) (string, error) {
+	envName := envID
+	if env := httpx.EnvFrom(ctx); env != nil {
+		envName = env.Name
+	}
+	release, held, ok := d.Locks.TryAcquire(envID, stackops.Holder{
+		Kind: stackops.HolderKindImageUpdate, Workload: w.name, By: p.Name, Started: time.Now().UTC(),
+	})
+	if !ok {
+		return "", operationLocked(envName, held)
+	}
+	run := &serviceWriteRun{d: d, p: p, envID: envID, w: w, reqCtx: context.WithoutCancel(ctx), release: release, ready: make(chan struct{}), stage: itemServiceImage}
+	meta := map[string]string{metaServiceMode: w.mode, metaServiceName: w.name, metaServiceBy: p.Name}
+	if w.serviceID != "" {
+		meta[metaServiceID] = w.serviceID
+	}
+	verb := "Update"
+	if w.mode == serviceModeCreate {
+		verb = "Create"
+	}
+	job, err := d.Jobs.Start(jobs.Spec{
+		Kind: serviceJobKind, EnvID: envID, Owner: stackJobOwner(p), Meta: meta,
+		Items: []jobs.ItemSpec{
+			{ID: itemServiceImage, Label: "Look up the image", Kind: stackops.KindStep},
+			{ID: stackops.ItemScan, Label: "Check for vulnerabilities", Kind: stackops.KindStep},
+			{ID: itemServiceWrite, Label: verb + " the service", Kind: stackops.KindStep},
+		},
+	}, run.run)
+	switch {
+	case errors.Is(err, jobs.ErrTooMany):
+		run.end()
+		return "", httpx.Problem(http.StatusTooManyRequests, problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+	case err != nil:
+		run.end()
+		d.Log.Error("could not start the job of a service write", "environment", envID, "service", w.name, "error", err)
+		return "", huma.Error500InternalServerError("internal error")
+	}
+	// The job owns the lock now, and the holder can name it.
+	d.Locks.Attach(envID, job.ID)
+	close(run.ready)
+	return job.ID, nil
+}
+
+// end frees what the job holds: the operation lock, the allocation lock and the values of the staged objects. It is safe to
+// call again. The job calls it before it ends its last item, so the lock is free before the job reads as finished.
+func (j *serviceWriteRun) end() {
+	j.endOnce.Do(func() {
+		if j.unlockAllocation != nil {
+			j.unlockAllocation()
+		}
+		for _, o := range j.w.objects {
+			clear(o.Data)
+		}
+		if j.release != nil {
+			j.release()
+		}
+	})
+}
+
+// run is the job: the write, with the scan step at the gate's seam, then its audit row and the ending of the last item.
+func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
+	defer j.end()
+	j.r, j.jctx = r, jctx
+	select {
+	case <-j.ready:
+	case <-jctx.Done():
+		return
+	}
+	r.Update(itemServiceImage, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+
+	// Only the scan runs under the job's own context, so a cancel can never cut a write half way: the writes get the budget
+	// of the gate and two write timeouts, and keep running when the job is cancelled.
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(jctx), vulnscan.GateBudget+2*writeTimeout)
+	defer cancel()
+	sd := applyDeps(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent)
+	sd.Gate = j.scanStep
+	var out serviceWritten
+	err := j.d.Aggregator.WriteOnManager(wctx, j.envID, func(c *dockerx.Client) error {
+		var e error
+		out, e = j.w.run(wctx, sd, c)
+		return e
+	})
+	if j.unlockAllocation != nil {
+		j.unlockAllocation()
+		j.unlockAllocation = nil
+	}
+	if err != nil {
+		j.fail(out, err)
+		return
+	}
+	if !j.scanned {
+		// The tag now resolves to the digest the service runs: nothing was switched, so nothing was asked.
+		r.Finish(itemServiceImage, jobs.ItemDone, "", "", map[string]string{"ref": out.Image.Ref})
+		stackops.FinishScanSkip(r, stackops.SkipNoImageChanges)
+	}
+	refreshClusters(j.reqCtx, j.d, j.envID)
+	auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, actionDone), actionDone)
+	result := map[string]string{"serviceId": out.serviceID}
+	if raw, merr := json.Marshal(serviceWriteBody(out)); merr == nil {
+		result["body"] = string(raw)
+	}
+	// The lock is free before the job reads as finished.
+	j.end()
+	r.Finish(itemServiceWrite, jobs.ItemDone, "", "", result)
+}
+
+// scanStep is the job's scan step, called by the write at the gate's seam: the image is resolved and nothing is written. It
+// ends the image item, asks the gate about the exact reference the write will send, and answers nil when the write may go on.
+func (j *serviceWriteRun) scanStep(_ context.Context, sw swarmops.ImageSwitch) error {
+	r := j.r
+	r.Finish(itemServiceImage, jobs.ItemDone, "", "", map[string]string{"ref": sw.Ref})
+	j.stage = stackops.ItemScan
+	r.Update(stackops.ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+	// finish ends the scan item once the write may go on; until then it stays running, for a failure to end.
+	var finish func()
+	switch pol := j.policy(); {
+	case j.d.Scan == nil:
+		finish = func() { stackops.FinishScanSkip(r, stackops.SkipGateOff) }
+	case !pol.Gated:
+		skip := pol.Skip
+		if skip == "" {
+			skip = stackops.SkipScanningOff
+		}
+		finish = func() { stackops.FinishScanSkip(r, skip) }
+	default:
+		v := j.d.Scan.Judge(j.jctx, stackops.GateRequest{
+			EnvID: j.envID, Subject: sw.Service, SubjectKind: "service",
+			Images: []stackops.GateImage{{Service: sw.Service, Ref: sw.Ref, Constraints: sw.Constraints, Platforms: sw.Platforms}},
+			Pull:   j.pull(sw), Caller: stackops.Caller{Principal: j.p, Actor: j.p.Name, AuditActor: j.p.AuditActor()},
+		}, r)
+		j.ledger = append(j.ledger, v.Pulled...)
+		letGo := v.Outcome == stackops.GatePassed || v.Outcome == stackops.GateWarned || v.Outcome == stackops.GateOverridden
+		if !letGo || j.jctx.Err() != nil {
+			return &serviceScanStopped{verdict: v}
+		}
+		finish = func() { stackops.FinishScanOutcome(r, v) }
+	}
+	// The staged networks with a subnet are checked and made under the allocation lock, which is never held while the gate
+	// scans: it is taken here, after the verdict, and the subnets are checked again against what the swarm holds now.
+	j.unlockAllocation = lockStagedSubnets(j.d, j.envID, j.w.objects)
+	if err := stagedOverlapGate(j.reqCtx, j.d, j.envID, j.w.objects); err != nil {
+		return err
+	}
+	finish()
+	j.scanned = true
+	j.stage = itemServiceWrite
+	r.Update(itemServiceWrite, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+	return nil
+}
+
+// policy is what the gate says about the environment now, the zero policy when there is no gate.
+func (j *serviceWriteRun) policy() stackops.GatePolicy {
+	if j.d.Scan == nil {
+		return stackops.GatePolicy{}
+	}
+	return j.d.Scan.Policy(j.jctx, j.envID)
+}
+
+// pull is the pull the gate is handed for an image no node holds: it asks the node the gate chose whether it has the image and
+// pulls it with the credential the write's lookup chose when it does not, answering true only when the node lacked it. The
+// header is read here and nowhere else: it is in no item, output line, log line, result or request field.
+func (j *serviceWriteRun) pull(sw swarmops.ImageSwitch) func(ctx context.Context, nodeID, ref string) (bool, error) {
+	return func(ctx context.Context, nodeID, ref string) (bool, error) {
+		if ref != sw.Ref {
+			return false, nil // the gate is only ever asked for the image of this write
+		}
+		absent := false
+		err := j.d.Aggregator.WriteOnNode(ctx, j.envID, nodeID, func(c *dockerx.Client) error {
+			if _, _, e := c.ImageDetail(ctx, ref); dockerx.IsNotFound(e) {
+				absent = true
+			}
+			if !absent {
+				return nil
+			}
+			_, e := c.ImagePull(ctx, ref, dockerx.PullOptions{EncodedAuth: sw.Auth}, nil)
+			return e
+		})
+		if err != nil {
+			return false, err
+		}
+		return absent, nil
+	}
+}
+
+// fail ends the job after a write that did not go through: the failed item says why in the words the synchronous route uses,
+// the items after it are skipped, and one audit row records the attempt.
+func (j *serviceWriteRun) fail(out serviceWritten, err error) {
+	var code, message string
+	var stopped *serviceScanStopped
+	if errors.As(err, &stopped) {
+		code, message = stopped.verdict.Code, stopped.verdict.Message
+		if stopped.verdict.Outcome == stackops.GateCancelled || code == "" {
+			code, message = jobs.CodeCancelled, "Cancelled before the image was checked."
+		}
+	} else {
+		var problem error
+		code, problem = j.w.problem(j.reqCtx, j.d, j.envID, err)
+		if m, ok := problem.(*huma.ErrorModel); ok {
+			message = clipDetail(m.Detail)
+		}
+	}
+	if !(j.w.mode == serviceModeEdit && code == codeServiceNotFound) {
+		auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, code), code)
+	}
+	failed := j.stage
+	var unres *swarmops.ImageUnresolvedError
+	if errors.As(err, &unres) {
+		failed = itemServiceImage
+	}
+	// The lock is free before the job reads as finished.
+	j.end()
+	order := []string{itemServiceImage, stackops.ItemScan, itemServiceWrite}
+	reached := false
+	for _, id := range order {
+		switch {
+		case id == failed:
+			reached = true
+			j.r.Finish(id, jobs.ItemFailed, code, message, nil)
+		case !reached && id == itemServiceImage && out.Image.Ref != "":
+			j.r.Finish(id, jobs.ItemDone, "", "", map[string]string{"ref": out.Image.Ref})
+		default:
+			j.r.Finish(id, jobs.ItemSkipped, stackops.CodeNotRun, "", nil)
+		}
+	}
+}
+
+// ServiceJobPathInput is the path of a job of a service write.
+type ServiceJobPathInput struct {
+	EnvironmentPathInput
+	JobID string `path:"jobId" doc:"The job ID the create or apply answered with"`
+}
+
+// ServiceJobBody is the job of a service create or edit that the gate checks first, as the page shows it.
+type ServiceJobBody struct {
+	ID         string               `json:"id" doc:"The job ID"`
+	Mode       string               `json:"mode" enum:"create,edit" doc:"create for a new service, edit for an update of one"`
+	Service    string               `json:"service" doc:"The service's name"`
+	ServiceID  string               `json:"serviceId,omitempty" doc:"Left out until known: the service's ID. An edit has it from the start, a create once the service is made"`
+	StartedBy  string               `json:"startedBy" doc:"Who started the write, as a name"`
+	State      string               `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
+	CreatedAt  string               `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
+	FinishedAt string               `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
+	Items      []StackJobItemBody   `json:"items" doc:"The steps, in order: image (the tag resolved to a digest), scan (the vulnerability check, with one sub-step scan:<image> for each image checked) and service (the write)"`
+	Output     []StackJobOutputLine `json:"output" doc:"The output log, oldest first"`
+	Result     *ServiceCreateBody   `json:"result,omitempty" doc:"Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's)"`
+}
+
+// ServiceJobOutput wraps ServiceJobBody for huma.
+type ServiceJobOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         ServiceJobBody
+}
+
+// serviceJobBody is a job of a service write as the route shows it.
+func serviceJobBody(j jobs.Job, output []jobs.Output) ServiceJobBody {
+	b := ServiceJobBody{
+		ID: j.ID, Mode: j.Meta[metaServiceMode], Service: j.Meta[metaServiceName], ServiceID: j.Meta[metaServiceID], StartedBy: j.Meta[metaServiceBy],
+		State: j.State, CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt),
+		Items: make([]StackJobItemBody, 0, len(j.Items)), Output: make([]StackJobOutputLine, 0, len(output)),
+	}
+	for _, it := range j.Items {
+		b.Items = append(b.Items, stackJobItemBody(it))
+		if it.ID != itemServiceWrite {
+			continue
+		}
+		if id := it.Result["serviceId"]; id != "" {
+			b.ServiceID = id
+		}
+		var res ServiceCreateBody
+		if raw := it.Result["body"]; raw != "" && json.Unmarshal([]byte(raw), &res) == nil {
+			b.Result = &res
+		}
+	}
+	for _, o := range output {
+		b.Output = append(b.Output, stackJobOutputLine(o))
+	}
+	return b
+}
+
+// serviceJobVisible reports whether the caller may follow the job: it must be a service write of this environment, and the
+// caller must have started it or hold services.control on the environment. Anything else is the same 404 as a job that is gone.
+func serviceJobVisible(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID string, job jobs.Job) bool {
+	if job.Kind != serviceJobKind || job.EnvID != envID {
+		return false
+	}
+	if job.Owner == stackJobOwner(p) {
+		return true
+	}
+	if d.Checker == nil {
+		return false
+	}
+	dec := d.Checker.Check(ctx, p, rbac.Requirement{Perm: rbac.PermServicesControl, Scope: rbac.ScopeEnvironment}, envID)
+	return dec.Err == nil && dec.Allowed
+}
+
+// serviceJobGone is the 404 of a job the caller may not follow or that has left the server's history.
+func serviceJobGone() error {
+	return httpx.Problem(http.StatusNotFound, problemServiceJobNotFound,
+		"This service change is no longer being followed. Jobs are kept for a while after they end.")
+}
+
+// registerServiceJobs mounts the read route of a service write's job.
+func registerServiceJobs(r *httpx.Router, d ServicesDeps) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "getServiceJob", Method: http.MethodGet, Path: "/api/env/{envId}/service-jobs/{jobId}",
+		Summary: "A service write's job",
+		Description: "The job of a service create or edit that switches the image to a new digest in an environment checked for vulnerabilities (POST /api/env/{envId}/services and .../apply answer 202 with its ID): " +
+			"its image, scan and service steps, the gate's sub-step for each image checked, the output, and, once the write is done, the result a synchronous write answers. " +
+			"The person who started the job, or anyone with services.control on the environment, may read it. " +
+			"A job that is not a service write of this environment, one the caller may not read, and one that has left the server's history are all 404 service_job_not_found. " +
+			"503 jobs_unavailable when the server runs no jobs.",
+		Tags: []string{"environments"},
+	}, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment},
+		func(ctx context.Context, in *ServiceJobPathInput) (*ServiceJobOutput, error) {
+			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
+			if p == nil || env == nil {
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			if d.Jobs == nil {
+				return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Service changes are not available right now.")
+			}
+			job, ok := d.Jobs.Get(in.JobID)
+			if !ok || !serviceJobVisible(ctx, d, p, env.ID, job) {
+				return nil, serviceJobGone()
+			}
+			return &ServiceJobOutput{CacheControl: "no-store", Body: serviceJobBody(job, outputOf(d.Jobs, job.ID))}, nil
+		})
+}

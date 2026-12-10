@@ -154,6 +154,27 @@ type Deps struct {
 	// AllocationWait is how the creation of a staged network waits for the swarm to allocate it.
 	// The zero value is the real defaults; tests pass a clock that fires at once.
 	AllocationWait dockerx.AllocationWait
+	// Gate, when set, is called once by an Apply or a Create that switches the service to an image, after the image is
+	// pinned and every refusal that reads and before anything is written: no network, secret, config or service has been
+	// made yet. It is the seam the scan-before-switch gate hangs on (GATE-01). An error from it is returned unchanged by
+	// Apply and Create, so errors.Is and errors.As reach it, and the write stops with the image step as it stood and the
+	// service step still waiting. Nil means no gate. A rotation never calls it: it re-writes a service with the image it runs.
+	Gate func(ctx context.Context, sw ImageSwitch) error
+}
+
+// ImageSwitch is what a write is about to switch a service to, as the gate is asked about it.
+type ImageSwitch struct {
+	// Service is the name of the service.
+	Service string
+	// Ref is the reference the write will send: tag@sha256:digest when the tag was resolved.
+	Ref string
+	// Auth is the X-Registry-Auth header of the credential the lookup chose, for the pull of the image. It is never
+	// logged and never put in an item, a result or a request field.
+	Auth string
+	// Constraints are the placement constraints of the merged spec, which say where the image will run.
+	Constraints []string
+	// Platforms are the platforms of the merged placement as os/arch.
+	Platforms []string
 }
 
 // HostPolicy is what the manager's agent will forward: whether its owner allowed services with
