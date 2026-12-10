@@ -684,3 +684,102 @@ describe("ApplyProgress: following a service job", () => {
     });
   });
 });
+
+describe("ApplyProgress: cancelling the scan of a service job", () => {
+  const imageDone = serviceJobItem({ id: "image", label: "Look up the image", state: "done" });
+  const running = serviceJobBody({
+    items: [
+      imageDone,
+      scanStepItem({ state: "running" }),
+      scanSubRow({
+        state: "running",
+        result: { phase: "scanning", node: "node-1", startedAt: "2026-12-10T10:00:00Z" },
+      }),
+      serviceJobItem({ id: "service" }),
+    ],
+  });
+  const cancelled = (over: Parameters<typeof serviceJobBody>[0] = {}) =>
+    serviceJobBody({
+      state: "cancelled",
+      finishedAt: "2026-12-10T10:00:30Z",
+      items: [
+        imageDone,
+        scanStepItem({ state: "failed", code: "cancelled" }),
+        serviceJobItem({ id: "service", state: "skipped" }),
+      ],
+      ...over,
+    });
+  const cancelPosts = () =>
+    state.sent.filter((s) => s.method === "POST" && s.path.endsWith("/cancel"));
+
+  it("stops the scan, says Cancelling… until the job ends, then says nothing was changed", async () => {
+    let ended = false;
+    state.job = () => Response.json(ended ? cancelled() : running);
+    state.cancel = () => Response.json({ jobId: JOB_ID }, { status: 202 });
+    renderProgress({ status: "success", jobId: JOB_ID });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelPosts()).toHaveLength(1));
+    expect(cancelPosts()[0]?.path).toBe(`/api/env/${SERVICE_ENV}/service-jobs/${JOB_ID}/cancel`);
+    const pending = await screen.findByRole("button", { name: "Cancelling…" });
+    expect(pending.getAttribute("aria-disabled")).toBe("true");
+    ended = true;
+    expect(await screen.findByText("Cancelled. api was not changed.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Cancel/ })).toBeNull();
+    expect(screen.queryByText("Something went wrong on the server.")).toBeNull();
+    expect(stepOf("Check the image for vulnerabilities").status).toBe("Failed");
+    fireEvent.click(screen.getByRole("button", { name: "Back to editing" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onJobDone).not.toHaveBeenCalled();
+  });
+
+  it("says a create was not created", async () => {
+    state.job = jobSequence(running, cancelled({ mode: "create", service: "chat" }));
+    state.cancel = () => Response.json({ jobId: JOB_ID }, { status: 202 });
+    renderProgress({ status: "success", jobId: JOB_ID, mode: "create", serviceId: "" });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Cancelled. api was not created.")).toBeTruthy();
+  });
+
+  it("shows no error when the job had already ended: the job's own ending is shown", async () => {
+    let ended = false;
+    state.job = () => Response.json(ended ? cancelled() : running);
+    state.cancel = () => {
+      ended = true;
+      return Response.json(
+        { type: "job_finished", title: "x", status: 409, detail: "ended" },
+        { status: 409 },
+      );
+    };
+    renderProgress({ status: "success", jobId: JOB_ID });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Cancelled. api was not changed.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't cancel the check. Try again.")).toBeNull();
+  });
+
+  it("says so, and offers Cancel again, when the cancel itself could not be sent", async () => {
+    state.job = jobSequence(running);
+    state.cancel = () => Response.json({ type: "x", title: "x", status: 500 }, { status: 500 });
+    renderProgress({ status: "success", jobId: JOB_ID });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Couldn't cancel the check. Try again.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
+
+  it("shows no Cancel once the scan has ended, or while the scan has not started", async () => {
+    state.job = jobSequence(
+      serviceJobBody({ items: [serviceJobItem({ id: "image", state: "running" })] }),
+      serviceJobBody({
+        items: [
+          imageDone,
+          scanStepItem({ state: "done", result: { outcome: "passed" } }),
+          serviceJobItem({ id: "service", state: "running" }),
+        ],
+      }),
+    );
+    renderProgress({ status: "success", jobId: JOB_ID });
+    await screen.findByText("Look up the image");
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    await waitFor(() => expect(stepOf("Check the image for vulnerabilities").status).toBe("Done"));
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+});
