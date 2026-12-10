@@ -106,8 +106,14 @@ describe("NeedsTooltip", () => {
         </NeedsTooltip>
       </TooltipProvider>,
     );
-    expect(screen.getByRole("switch", { name: "Block" }).getAttribute("data-state")).toBe("unchecked");
-    expect(screen.getByRole("switch", { name: "Override" }).getAttribute("data-state")).toBe("checked");
-    expect(screen.getByRole("checkbox", { name: "Prune" }).getAttribute("data-state")).toBe("checked");
+    expect(screen.getByRole("switch", { name: "Block" }).getAttribute("data-state")).toBe(
+      "unchecked",
+    );
+    expect(screen.getByRole("switch", { name: "Override" }).getAttribute("data-state")).toBe(
+      "checked",
+    );
+    expect(screen.getByRole("checkbox", { name: "Prune" }).getAttribute("data-state")).toBe(
+      "checked",
+    );
   });
 });
