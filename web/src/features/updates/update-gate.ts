@@ -116,7 +116,7 @@ export function useUpdateGate(
     case "busy":
       return {
         shown: true,
-        reason: t("updates.menu.disabled.busy", { what: holderWords(t, update, envName) }),
+        reason: holderWords(t, update, envName),
         unavailable: false,
       };
     case "updating":
@@ -138,7 +138,8 @@ export function useUpdateGate(
   }
 }
 
-// holderWords is who holds the environment, as the tooltip of a waiting Update says it.
+// holderWords is the whole sentence of a waiting Update's tooltip: each holder is named in its own
+// words, so a service change does not read as a deploy.
 function holderWords(
   t: (key: string, options?: Record<string, unknown>) => string,
   update: UpdateInfo,
