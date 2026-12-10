@@ -319,15 +319,19 @@ const (
 	HolderJanitor   = "janitor"
 	HolderUpdate    = "update"
 	HolderIngress   = "ingress"
+	HolderService   = "service"
 )
 
-// HolderKind says which of the six kinds of operation holds the lock with that holder: an ingress job, a janitor run, a roll back (or the
-// restore that is one), an image update (a plain one, or a stack's Update images), an automatic deploy from git (a deploy that a
-// system principal of git started) and, for every other stack operation (a deploy, a stop, a start, a removal, an adoption), deploy.
+// HolderKind says which of the seven kinds of operation holds the lock with that holder: an ingress job, a janitor run, a roll back (or the
+// restore that is one), an image update (a plain one, or a stack's Update images), a create or an edit on the Services page, an
+// automatic deploy from git (a deploy that a system principal of git started) and, for every other stack operation (a deploy, a stop,
+// a start, a removal, an adoption), deploy.
 func HolderKind(h stackops.Holder) string {
 	switch {
 	case h.Kind == stackops.HolderKindIngress:
 		return HolderIngress
+	case h.Kind == stackops.HolderKindServiceWrite:
+		return HolderService
 	case h.Kind == stackops.HolderKindJanitor:
 		return HolderJanitor
 	case h.Kind == "rollback", h.Kind == "restore":

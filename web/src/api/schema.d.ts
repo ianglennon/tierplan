@@ -2856,6 +2856,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/env/{envId}/service-jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A service write's job
+         * @description The job of a service create or edit that switches the image to a new digest in an environment checked for vulnerabilities (POST /api/env/{envId}/services and .../apply answer 202 with its ID): its image, scan and service steps, the gate's sub-step for each image checked, the output, and, once the write is done, the result a synchronous write answers. The person who started the job, or anyone with services.control on the environment, may read it. Only the person who started it is shown Docker's own words: to any other reader problem is left out, result.warnings is empty, and the problem and body entries of an item's result are left out, so they see the states, codes and sentences of the steps. A job that is not a service write of this environment, one the caller may not read, and one that has left the server's history are all 404 service_job_not_found. 503 jobs_unavailable when the server runs no jobs.
+         */
+        get: operations["getServiceJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/env/{envId}/service-jobs/{jobId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a service write's scan
+         * @description Stops the scan of a service create or edit that is waiting on the vulnerability check and answers 202 at once; follow the job until it ends. The person who started the job, or anyone with services.control on the environment, may cancel it; anyone else gets 404 service_job_not_found, as does a job of another environment, of another kind or one that is gone. A cancel only stops the scan: nothing is written, and the images the check pulled are removed again. Once the gate has let the write go on, the write is not cut short, and a cancel that comes then is refused with 409 job_past_scan (the check is over and the change is being made) and changes nothing. A job that has ended answers 409 job_finished and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried. A job stopped by someone other than the person who started it is audited with cancelledBy, the canceller's name. 503 jobs_unavailable when the server runs no jobs.
+         */
+        post: operations["cancelServiceJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/env/{envId}/services": {
         parameters: {
             query?: never;
@@ -2871,7 +2911,7 @@ export interface paths {
         put?: never;
         /**
          * Create a service
-         * @description Creates one standalone service from a full spec, once and never retried; the tasks start in the swarm, so the answer is 201. The spec is decoded strictly, the host-escalation policy runs on the whole of it, the image is required and resolved to its digest (a failed lookup is 422 image_unresolved and nothing is created), and one create is sent with the registry credential and without the engine's own registry lookup. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is created; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If the service cannot be created, every object this request made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, 422 spec_rejected, with Docker's words, for a spec Docker refuses, 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already, and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage for a kind it would create. Problems, all before anything is created: 409 service_name_taken for a name a service has; 422 image_required for no image; 422 name_invalid for a name that is not 1 to 63 letters, numbers, dot, dash or underscore; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at; 422 placeholder_unmatched for a <hidden> in the spec; 422 stack_label_reserved for a com.docker.stack. label; 422 image_unresolved when the tag cannot be resolved to a digest (a new service is never created unpinned); 409 not_a_swarm for a standalone host; 403 privileged_service, with each finding in errors, when the caller is below env Admin and the spec asks for host access. No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. Needs services.manage (Env Admin) on the environment. Every attempt is audited as service.created, with result failure and the code when it was refused. A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects.
+         * @description Creates one standalone service from a full spec, once and never retried; the tasks start in the swarm, so the answer is 201. The spec is decoded strictly, the host-escalation policy runs on the whole of it, the image is required and resolved to its digest (a failed lookup is 422 image_unresolved and nothing is created), and one create is sent with the registry credential and without the engine's own registry lookup. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is created; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If the service cannot be created, every object this request made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, 422 spec_rejected, with Docker's words, for a spec Docker refuses, 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already, and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage for a kind it would create. Problems, all before anything is created: 409 service_name_taken for a name a service has; 422 image_required for no image; 422 name_invalid for a name that is not 1 to 63 letters, numbers, dot, dash or underscore; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at; 422 placeholder_unmatched for a <hidden> in the spec; 422 stack_label_reserved for a com.docker.stack. label; 422 image_unresolved when the tag cannot be resolved to a digest (a new service is never created unpinned); 409 not_a_swarm for a standalone host; 403 privileged_service, with each finding in errors, when the caller is below env Admin and the spec asks for host access. No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. A create the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. Needs services.manage (Env Admin) on the environment. Every attempt is audited as service.created, with result failure and the code when it was refused. A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a create answers 202 with jobId and nothing made yet: it runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then makes the objects and the service with that same pinned reference; the job writes the service.created row. Every refusal above that is read before anything is made is still answered here. An environment that is not checked and a server with no gate answer 201 as before, with no jobId.
          */
         post: operations["createService"];
         delete?: never;
@@ -2955,7 +2995,7 @@ export interface paths {
         put?: never;
         /**
          * Apply a full service spec
-         * @description Sends a full service spec once and never retried; the rollout continues in the swarm, so the answer is 202. In one write on a manager it inspects the service fresh, refuses a version that is not the one sent, merges the masked values back, runs the host-escalation policy on the merged spec that will be forwarded, resolves the digest when the image changed (a failed lookup is 422 image_unresolved and nothing is sent) and sends one update with the version and the registry credential. Two applies racing on one service: Docker's version check lets one through and the other gets 409 service_changed; neither is retried, and sending the same version twice makes the second 409. Also 422 nothing_to_apply for a spec equal to the current one, 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, and 422 spec_rejected, with Docker's words, for a spec Docker refuses. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is updated; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If anything after the first creation fails, every object this apply made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already (nothing is retried), and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage (Env Admin) for a kind it would create. Problems, all before anything is sent: 409 service_changed when the version is not the current one; 409 stack_owned for a service a stack owns; 409 ingress_owned for TierPlan's ingress proxy service; 404 service_not_found; 409 not_a_swarm for a standalone host; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at, whoever sends it; 422 placeholder_unmatched for a <hidden> with no current value behind it; 422 placeholder_reserved when a caller who may reveal secrets sends <hidden>; 422 name_immutable and 422 mode_immutable for a changed name or kind of mode; 422 stack_label_reserved for a com.docker.stack. label the service did not have; 403 privileged_service, with each finding in errors, when a caller below env Admin sends host access (a bind outside /srv, /mnt and /media or of a runtime socket, a local volume that binds a relative host path or one outside those roots, or mounts a filesystem type other than tmpfs or a network share, a named pipe, an added capability, SELinux disabled or spc_t, seccomp unconfined or custom, AppArmor disabled, the host network, a plugin runtime). 403 secret_reveal_required, with each added reference in errors, when a caller without secrets.reveal adds a secret the service does not use (compared by the engine's secret ID, a name being resolved through the swarm's secret list); No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. A spec that sets the label tierplan.component, on the service or on its container, and a staged secret or config that sets it, are refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused.
+         * @description Sends a full service spec once and never retried; the rollout continues in the swarm, so the answer is 202. In one write on a manager it inspects the service fresh, refuses a version that is not the one sent, merges the masked values back, runs the host-escalation policy on the merged spec that will be forwarded, resolves the digest when the image changed (a failed lookup is 422 image_unresolved and nothing is sent) and sends one update with the version and the registry credential. Two applies racing on one service: Docker's version check lets one through and the other gets 409 service_changed; neither is retried, and sending the same version twice makes the second 409. Also 422 nothing_to_apply for a spec equal to the current one, 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, and 422 spec_rejected, with Docker's words, for a spec Docker refuses. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is updated; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If anything after the first creation fails, every object this apply made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already (nothing is retried), and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage (Env Admin) for a kind it would create. Problems, all before anything is sent: 409 service_changed when the version is not the current one; 409 stack_owned for a service a stack owns; 409 ingress_owned for TierPlan's ingress proxy service; 404 service_not_found; 409 not_a_swarm for a standalone host; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at, whoever sends it; 422 placeholder_unmatched for a <hidden> with no current value behind it; 422 placeholder_reserved when a caller who may reveal secrets sends <hidden>; 422 name_immutable and 422 mode_immutable for a changed name or kind of mode; 422 stack_label_reserved for a com.docker.stack. label the service did not have; 403 privileged_service, with each finding in errors, when a caller below env Admin sends host access (a bind outside /srv, /mnt and /media or of a runtime socket, a local volume that binds a relative host path or one outside those roots, or mounts a filesystem type other than tmpfs or a network share, a named pipe, an added capability, SELinux disabled or spc_t, seccomp unconfined or custom, AppArmor disabled, the host network, a plugin runtime). 403 secret_reveal_required, with each added reference in errors, when a caller without secrets.reveal adds a secret the service does not use (compared by the engine's secret ID, a name being resolved through the swarm's secret list); No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. A spec that sets the label tierplan.component, on the service or on its container, and a staged secret or config that sets it, are refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a spec that switches the image to a digest the service does not run answers 202 with jobId and nothing written yet: the write runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then updates the service with that same pinned reference. Every refusal above that is read before anything is written is still answered here. A spec that keeps the running digest, an environment that is not checked and a server with no gate answer as before, with no jobId. A job the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused; the job writes the row of a write it ran.
          */
         post: operations["applyServiceUpdate"];
         delete?: never;
@@ -3303,7 +3343,7 @@ export interface paths {
         put?: never;
         /**
          * Deploy a stack's draft
-         * @description Takes a revision from the draft and deploys it as a job, answering 202 with the job ID at once; the deploy goes on if the browser closes. draftVersion must be the version of the draft you reviewed, or the answer is 409 draft_changed. A draft that started from an older revision than the newest good one (someone deployed since) is 409 concurrent_unacknowledged unless acknowledgeConcurrent is true; a deploy never overwrites a newer one unseen. pins, when sent, are the review's: the deploy uses exactly those digests and makes no registry lookup (422 pins_invalid for one the server would not have chosen). On a standalone host the job checks the stack, pins each image the same way (a service that runs the text it is deployed with keeps its digest; a new or changed one is looked up on the host with the stored credential), pulls each image of a container it will create or recreate that the host does not have, with the stored credential and never the SDK's anonymous pull (a Pull step under the lookup with the bytes done of the total; a refused pull ends it with its pull_denied, pull_unauthorized, image_not_found, rate_limited or registry_tls code and nothing is created), and runs the Compose SDK's up over a guarded client: containers created, those whose configuration changed recreated, the others left alone, those of services the file no longer declares removed, and a wait until they run; they carry com.docker.compose.project and tierplan.stack.id, and tierplan.stack.image holds the image as written. A stack secret or config is written into the container, not mounted from a file. On a swarm the job checks the stack, looks up each image and pins it to a digest (the one the service runs, or a fresh lookup through a manager), creates the stack's networks, then its secrets and configs under names that end in a short hash of their content, then its services, through one manager, each once and never retried; each carries com.docker.stack.namespace and tierplan.stack.id, and each service com.docker.stack.image with the image as written. A service is done when it converges, not when the swarm took it: the job polls each service every 2 seconds, up to TIERPLAN_STACK_CONVERGE_TIMEOUT (10 minutes by default), until its tasks run on its current spec and its update completed. A secret or config that content changes replaces is removed at the end, once every service uses the new one. A compose file that does not load is 422 compose_invalid; one that uses a setting a swarm can't deploy at all is 422 compose_unsupported; one whose check finds an error is 422 stack_invalid, except that a stack whose only errors are hostnames another stack holds, a reserved one or one no registered domain covers is 409 ingress_refused, with the reason in detail, before anything is stored. A caller below env Admin is refused 403 privileged_compose, with each setting and its line in errors, when the stack asks for host access (a bind of the Docker socket or a host path outside /srv, /mnt and /media, an added capability, privileged, the host network, a device), judged on the values of the stack's variables. A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. At most 5 jobs of one user run at once (429 too_many_deploys). Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). With mode update, only the services named in services take a newly looked-up digest (the ones the review chose, sent as pins) and every other service keeps the digest it runs; a request that names no service, or one the stack does not have, is 422 services_invalid and nothing is stored. Writes one stack.deployed audit row, with the mode and the result, when the job ends. Needs stacks.deploy (Operator).
+         * @description Takes a revision from the draft and deploys it as a job, answering 202 with the job ID at once; the deploy goes on if the browser closes. draftVersion must be the version of the draft you reviewed, or the answer is 409 draft_changed. A draft that started from an older revision than the newest good one (someone deployed since) is 409 concurrent_unacknowledged unless acknowledgeConcurrent is true; a deploy never overwrites a newer one unseen. pins, when sent, are the review's: the deploy uses exactly those digests and makes no registry lookup (422 pins_invalid for one the server would not have chosen). On a standalone host the job checks the stack, pins each image the same way (a service that runs the text it is deployed with keeps its digest; a new or changed one is looked up on the host with the stored credential), pulls each image of a container it will create or recreate that the host does not have, with the stored credential and never the SDK's anonymous pull (a Pull step under the lookup with the bytes done of the total; a refused pull ends it with its pull_denied, pull_unauthorized, image_not_found, rate_limited or registry_tls code and nothing is created), and runs the Compose SDK's up over a guarded client: containers created, those whose configuration changed recreated, the others left alone, those of services the file no longer declares removed, and a wait until they run; they carry com.docker.compose.project and tierplan.stack.id, and tierplan.stack.image holds the image as written. A stack secret or config is written into the container, not mounted from a file. On a swarm the job checks the stack, looks up each image and pins it to a digest (the one the service runs, or a fresh lookup through a manager), creates the stack's networks, then its secrets and configs under names that end in a short hash of their content, then its services, through one manager, each once and never retried; each carries com.docker.stack.namespace and tierplan.stack.id, and each service com.docker.stack.image with the image as written. A service is done when it converges, not when the swarm took it: the job polls each service every 2 seconds, up to TIERPLAN_STACK_CONVERGE_TIMEOUT (10 minutes by default), until its tasks run on its current spec and its update completed. A secret or config that content changes replaces is removed at the end, once every service uses the new one. A compose file that does not load is 422 compose_invalid; one that uses a setting a swarm can't deploy at all is 422 compose_unsupported; one whose check finds an error is 422 stack_invalid, except that a stack whose only errors are hostnames another stack holds, a reserved one or one no registered domain covers is 409 ingress_refused, with the reason in detail, before anything is stored. A caller below env Admin is refused 403 privileged_compose, with each setting and its line in errors, when the stack asks for host access (a bind of the Docker socket or a host path outside /srv, /mnt and /media, an added capability, privileged, the host network, a device), judged on the values of the stack's variables. A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. At most 5 jobs of one user run at once (429 too_many_deploys). Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). With mode update, only the services named in services take a newly looked-up digest (the ones the review chose, sent as pins) and every other service keeps the digest it runs; a request that names no service, or one the stack does not have, is 422 services_invalid and nothing is stored. A deploy the vulnerability gate refuses (vuln_blocked, vuln_unverified) can be sent again with vulnOverride, a reason and the content keys the refusal named. Before anything starts the route refuses an override from a caller without vulns.override on the environment (403 vuln_override_forbidden), where the environment turns overrides off (409 vuln_override_not_allowed), with a reason that is blank or over 500 characters once trimmed (422 vuln_override_reason) and with no key, or one that does not parse (422 vuln_override_keys); the gate judges it again when the deploy holds the lock. An automatic deploy never carries one. Writes one stack.deployed audit row, with the mode and the result, when the job ends. Needs stacks.deploy (Operator).
          */
         post: operations["deployStack"];
         delete?: never;
@@ -4597,12 +4637,12 @@ export interface paths {
         };
         /**
          * Read an environment's scan policy
-         * @description The overrides this environment sets itself (enabled, schedule with its preset, shareResults, the four limits and the notifyMin and blockMin thresholds; null follows the instance default), the policy that applies (effective, with notifyMinOrigin and blockMinOrigin saying whether each threshold is the instance default, global, or this environment's own) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.
+         * @description The overrides this environment sets itself (enabled, schedule with its preset, shareResults, the four limits, the notifyMin and blockMin thresholds and the two gate switches blockEnabled and overrideAllowed; null follows the instance default), the policy that applies (effective, with notifyMinOrigin, blockMinOrigin, blockEnabledOrigin and overrideAllowedOrigin saying whether each is the instance default, global, or this environment's own, and blocking, which is true only while blockEnabled and scanning are both on) and the version a save must send back. An environment with no overrides answers every one null at version 0. Needs images.read (Viewer) on the environment.
          */
         get: operations["getVulnScanEnvPolicy"];
         /**
          * Change an environment's scan policy
-         * @description Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), notifyMin and blockMin need vulns.policy on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. A refusal names the fields in the order of this list, the scan fields first and then notifyMin and blockMin. A threshold is a CVSS score from 0.1 to 10.0 with one decimal (422 policy_out_of_range); null or left out follows the instance default again. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed; a save that changes both writes both.
+         * @description Replaces the overrides this environment sets itself: every field is a value, or null (or left out) to follow the instance default again. Each field that changes needs its own permission, and one missing permission refuses the whole request with 403 naming the field, storing nothing: enabled needs vulns.toggle on the environment (Env Admin), schedule, schedulePreset and the four limits need vulns.schedule on the environment (Env Admin), notifyMin, blockMin, blockEnabled and overrideAllowed need vulns.policy on the environment (Env Admin), and shareResults needs vulns.share, which is the instance admin's. A refusal names the fields in the order of this list, the scan fields first, then notifyMin and blockMin, then blockEnabled and overrideAllowed. A threshold is a CVSS score from 0.1 to 10.0 with one decimal (422 policy_out_of_range); null or left out follows the instance default again. A save that turns blockEnabled on is refused 422 blocking_needs_scanning when scanning would be off in this environment after the save, and 422 blocking_needs_agent for the local-socket environment, and stores nothing; turning scanning off while blockEnabled is on is allowed, blockEnabled is kept and effective.blocking reads false. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent) and a limit is not negative (422). version is the one read with the policy: a save made against any other version is 409 settings_changed. A save that changes nothing answers 200 and writes nothing. A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed; a save that changes both writes both. A change of blockEnabled or overrideAllowed is in the vuln.scan_policy_changed row as block_enabled and override_allowed with the old and new value.
          */
         put: operations["setVulnScanEnvPolicy"];
         post?: never;
@@ -6155,12 +6195,12 @@ export interface paths {
         };
         /**
          * Read the instance-wide scan defaults
-         * @description The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once), the notify and block thresholds (notifyMin and blockMin, CVSS scores) and the version a save must send back. Needs settings.read, which is the instance admin's.
+         * @description The settings every environment's vulnerability scanning follows until the environment sets the field itself (on or off, schedule, and the limits a scan runs under), the queue caps (envCap scans at once in one environment, globalCap everywhere, rematchConcurrency re-matches at once), the notify and block thresholds (notifyMin and blockMin, CVSS scores), the gate switches (blockEnabled and overrideAllowed) and the version a save must send back. Needs settings.read, which is the instance admin's.
          */
         get: operations["getVulnScanDefaults"];
         /**
          * Change the instance-wide scan defaults
-         * @description Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. notifyMin and blockMin are CVSS scores from 0.1 to 10.0 with one decimal (422 policy_out_of_range); a finding counts at its score and above, and the two do not depend on each other. Both are required since this release, like every other field of this full replace: a client built before them that leaves them out gets 422, which is a breaking change of the 0.x API, because a default threshold silently reset by an old client would be worse. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed with the old and new score; a save that changes both writes both.
+         * @description Replaces every default and queue cap. A change reaches every environment that follows the field and none that sets it itself. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent); the limits are not negative, envCap and globalCap are 1 to 16 and rematchConcurrency 1 to 8 (422). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. A change that turns scanning off cancels the scans that are queued; one that turns it on starts a first pass. notifyMin and blockMin are CVSS scores from 0.1 to 10.0 with one decimal (422 policy_out_of_range); a finding counts at its score and above, and the two do not depend on each other. Both are required since this release, like every other field of this full replace: a client built before them that leaves them out gets 422, which is a breaking change of the 0.x API, because a default threshold silently reset by an old client would be worse. blockEnabled (off by default) and overrideAllowed (on by default) are the gate switches every environment follows until it sets its own; they are required for the same reason, and a change of either is in the vuln.scan_defaults_changed row as block_enabled and override_allowed with the old and new value. Needs settings.write, which is the instance admin's. A change is audited as vuln.scan_defaults_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed with the old and new score; a save that changes both writes both.
          */
         put: operations["setVulnScanDefaults"];
         post?: never;
@@ -14914,6 +14954,8 @@ export interface components {
             digest: string;
             /** @description The image the service now names: tag@sha256:digest when the tag was resolved */
             image: string;
+            /** @description Left out unless set. Set when the image is checked for vulnerabilities first: the write then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been written yet, image, digest and pinned say what the job will write, and steps and cleanup are empty. The answer is 202 either way */
+            jobId?: string;
             /** @description True when TierPlan resolved the tag and wrote the digest into the spec */
             pinned: boolean;
             /** @description The steps of the apply in order: the image, each object created, the service */
@@ -14933,6 +14975,8 @@ export interface components {
              * @description The version of the service the caller read (what GET .../spec answered). When it is not the current one nothing is changed and the answer is 409 service_changed
              */
             version: number;
+            /** @description Left out unless a person overrides a vulnerability refusal of this one write: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything is read, staged or written with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. The gate judges it again when the write holds the lock, and it is stored nowhere: not in the job, its items or the service.updated row. An override sent with a write the gate does not check (the image is not switched, or the environment is not checked) is checked as above but not used */
+            vulnOverride?: components["schemas"]["VulnOverrideBody"];
         };
         ServiceApplyStepBody: {
             /** @description Why a step failed; empty otherwise */
@@ -14963,10 +15007,12 @@ export interface components {
             cleanup: components["schemas"]["ServiceCleanupBody"];
             /** @description The digest the image is pinned to; empty when it names none */
             digest: string;
-            /** @description The ID the swarm gave the new service */
+            /** @description The ID the swarm gave the new service; empty while a job has yet to make it */
             id: string;
             /** @description The image the service was created with: tag@sha256:digest when the tag was resolved */
             image: string;
+            /** @description Left out unless set. Set, with the answer 202, when the image is checked for vulnerabilities first: the create then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been made yet, id is empty, image, digest and pinned say what the job will create, and steps and cleanup are empty */
+            jobId?: string;
             /** @description The service's name */
             name: string;
             /** @description True when TierPlan resolved the tag and wrote the digest into the spec */
@@ -14983,6 +15029,8 @@ export interface components {
             spec: {
                 [key: string]: unknown;
             };
+            /** @description Left out unless a person overrides a vulnerability refusal of this one write: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything is read, staged or made with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. The gate judges it again when the write holds the lock, and it is stored nowhere: not in the job, its items or the service.created row. An override sent with a write the gate does not check (the environment is not checked) is checked as above but not used */
+            vulnOverride?: components["schemas"]["VulnOverrideBody"];
         };
         ServiceCreateReviewRequest: {
             /** @description The full service spec to create, as Docker states it (Name, Labels, TaskTemplate, Mode, ...), decoded strictly: an unknown field is 422 spec_invalid. A <hidden> placeholder stands for nothing in a new service and is 422 placeholder_unmatched */
@@ -15207,6 +15255,61 @@ export interface components {
              * @description When the service's spec last changed
              */
             updatedAt: string;
+        };
+        ServiceJobBody: {
+            /** @description When the job started, RFC 3339 UTC */
+            createdAt: string;
+            /** @description When the job ended, RFC 3339 UTC, empty while it runs */
+            finishedAt: string;
+            /** @description The job ID */
+            id: string;
+            /** @description The steps, in order: image (the tag resolved to a digest), scan (the vulnerability check, with one sub-step scan:<image> for each image checked) and service (the write) */
+            items: components["schemas"]["StackJobItemBody"][] | null;
+            /**
+             * @description create for a new service, edit for an update of one
+             * @enum {string}
+             */
+            mode: "create" | "edit";
+            /** @description The output log, oldest first */
+            output: components["schemas"]["StackJobOutputLine"][] | null;
+            /** @description Left out unless a step failed for a reason other than the gate: the problem the synchronous route would have answered, with the objects the write made and removed again. Only the person who started the job is shown it */
+            problem?: components["schemas"]["ServiceJobProblemBody"];
+            /** @description Left out until the write is done: what a synchronous write answers, as a create answers it (for an edit, id and name are the service's). Its warnings are only the starter's: another reader gets an empty list */
+            result?: components["schemas"]["ServiceCreateBody"];
+            /** @description The service's name */
+            service: string;
+            /** @description Left out until known: the service's ID. An edit has it from the start, a create once the service is made */
+            serviceId?: string;
+            /** @description Who started the write, as a name */
+            startedBy: string;
+            /**
+             * @description running until every step has ended, then done when every step is. A write that is stopped after its image was looked up (refused by the gate, cancelled, or failed) reads partial, not failed or cancelled, because the image step is done: the reason is the code of the scan or service step (vuln_blocked, vuln_unverified, cancelled, or the write's own code)
+             * @enum {string}
+             */
+            state: "running" | "done" | "partial" | "failed" | "cancelled";
+        };
+        ServiceJobCancelBody: {
+            /** @description The job whose scan is being stopped: follow it at GET .../service-jobs/{jobId} until it ends */
+            jobId: string;
+        };
+        ServiceJobProblemBody: {
+            /** @description The sentence of the problem, with what was removed again */
+            detail: string;
+            /** @description The reason on its own and the objects removed or left, as the synchronous problem lists them */
+            errors?: components["schemas"]["ServiceJobProblemError"][] | null;
+            /**
+             * Format: int64
+             * @description The HTTP status the synchronous route would have answered with
+             */
+            status: number;
+            /** @description The problem's code, as the audit row records it */
+            type: string;
+        };
+        ServiceJobProblemError: {
+            /** @description What the entry is about: reason, removed, notRemoved, a spec path or a field */
+            location: string;
+            /** @description The entry: for removed and notRemoved, kind:name of an object the write made and then removed or could not remove */
+            message: string;
         };
         ServiceListBody: {
             /** @description True when total is more than the rows returned */
@@ -15900,6 +16003,8 @@ export interface components {
             };
             /** @description For mode update: the services to move, by the name in the compose file or by the swarm name */
             services?: string[] | null;
+            /** @description A reasoned override of a vulnerability refusal, for this deploy only: the reason and the content keys it covers. Refused before anything starts with 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where the environment turns overrides off, 422 vuln_override_reason for a reason that is blank or over 500 characters once trimmed and 422 vuln_override_keys for a key that does not parse or none. The gate decides again when the deploy holds the lock. Never carried by an automatic deploy and never stored */
+            vulnOverride?: components["schemas"]["VulnOverrideBody"];
         };
         StackDetail: {
             /** @description Left out unless the stack was adopted (source adopted): whether its first deploy is still to come */
@@ -16647,6 +16752,8 @@ export interface components {
              * @description Left out unless set: the number of the revision the operation was recorded as, the one a deploy took from the draft or a roll back's copy of the revision it restores. A stop, a start and a removal take none
              */
             recordedRevision?: number;
+            /** @description Left out unless set: the request a person started this deploy with, without any override. Send it again with vulnOverride to override a vulnerability refusal. An automatic deploy and any operation other than a deploy or an update through the deploy route have none */
+            request?: components["schemas"]["StackDeployRequest"];
             /**
              * Format: int64
              * @description Left out unless set: for a roll back or a restore, the number of the revision it restores
@@ -16666,6 +16773,8 @@ export interface components {
              * @enum {string}
              */
             trigger?: "poll" | "webhook";
+            /** @description Left out unless set: the request a person started this update with through POST /api/env/{envId}/updates/run, without any override. Send it again there with vulnOverride to override a vulnerability refusal. Any other job, and a bulk update's, has none */
+            updateRequest?: components["schemas"]["UpdateRunRequest"];
         };
         StackJobItemBody: {
             /** @description A stable word for how an item failed or was not run, empty otherwise */
@@ -16801,10 +16910,10 @@ export interface components {
             /** @description The job that runs the operation: open its console at .../stacks/{stackId}/deploys/{jobId}. Empty for the instant between the lock being taken and the job starting */
             jobId: string;
             /**
-             * @description What the operation is. janitor is the janitor cleaning the environment: it names no stack, so stackId and stackName are empty and runId names the run
+             * @description What the operation is. janitor is the janitor cleaning the environment and runId names the run. service_write is a create or an edit from the Services page, image_update an image update of one workload, and ingress a change of the environment's ingress. None of these four is on a stack, so stackId and stackName are empty, and the job's console is not a stack deploy's
              * @enum {string}
              */
-            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor";
+            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor" | "service_write" | "image_update" | "ingress";
             /** @description Left out unless the kind is janitor: the janitor run that holds the lock, which GET .../janitor/runs/{runId} reads */
             runId?: string;
             /** @description The stack the running operation is on */
@@ -16815,6 +16924,8 @@ export interface components {
             startedAt: string;
             /** @description Who started it, as a name */
             startedBy: string;
+            /** @description Left out unless the kind is service_write or image_update: the service, container or stack the operation is on */
+            workload?: string;
         };
         StackNameCheckBody: {
             /** @description The sentence to show for a name that cannot be used, naming the environment where it matters; empty when it is available */
@@ -17012,6 +17123,8 @@ export interface components {
              * @description The version of the draft the review was made of: send it with the deploy
              */
             draftVersion: number;
+            /** @description Left out unless set: the environment's scan gate settings, for the deploy and update modes of a server that has the gate. Rollback and restore are never gated, so they carry none, and neither do their image rows a vuln */
+            gate?: components["schemas"]["StackReviewGateBody"];
             /** @description Left out unless set: set for a review of the draft of a stack made from a git repository, and says which commit the draft holds and how far it is from the deployed one */
             git?: components["schemas"]["StackReviewGitBody"];
             /** @description One row for each service with an image, by name */
@@ -17060,6 +17173,19 @@ export interface components {
              * @description How many it would remove
              */
             removed: number;
+        };
+        StackReviewGateBody: {
+            /** @description Whether a finding at or above threshold refuses the deploy of the image it is in */
+            blocking: boolean;
+            /** @description Whether a person with the permission may deploy a blocked image anyway with a reason */
+            overrideAllowed: boolean;
+            /** @description Whether vulnerability scanning is on for the environment. The deploy scans the incoming images only when it is */
+            scanning: boolean;
+            /**
+             * Format: double
+             * @description The environment's effective block threshold, as a score
+             */
+            threshold: number;
         };
         StackReviewGitBody: {
             /** @description The full ID of the commit the draft's repository files are from */
@@ -17124,6 +17250,28 @@ export interface components {
              * @enum {string}
              */
             state: "pinned" | "new" | "as_written" | "local" | "unreachable" | "unresolved";
+            /** @description Left out unless set: what the Vulnerabilities page holds for the image this row would run, read from the stored results and never by scanning or pulling. Set in the deploy and update modes for the environments whose scanning is on, and left out in rollback and restore, which are never gated, and for a row whose image could not be looked up */
+            vuln?: components["schemas"]["StackReviewImageVulnBody"];
+        };
+        StackReviewImageVulnBody: {
+            /** @description The badge the Vulnerabilities page draws for the image, from the same function. For unchanged it is a neutral not_scanned badge the page does not draw */
+            badge: components["schemas"]["VulnImageBadgeBody"];
+            /** @description The content keys of the image, in the form the details route takes, one for each platform. Empty when no node holds the image */
+            keys: string[] | null;
+            /**
+             * Format: date-time
+             * @description Left out unless set: when the result behind verdict was produced
+             */
+            scannedAt?: string;
+            /**
+             * @description unchanged: the row keeps the digest it runs, so it is not scanned. verdict: a stored result is judged by the environment's policy (the badge says clean, vulnerable or a stale database). not_scanned: no node of the environment holds the image yet, or it has no result, so the deploy scans it first. agent_needed: the environment cannot scan without an agent. failed and unscannable: the image could not be scanned, the badge says why. unavailable: the stored state could not be read. With several platforms, the worst state of them
+             * @enum {string}
+             */
+            state: "verdict" | "not_scanned" | "agent_needed" | "failed" | "unscannable" | "unavailable" | "unchanged";
+            /** @description Left out unless set: the environment's thresholds and active ignores applied to the stored findings, as the Vulnerabilities page shows them. With several platforms, the one with the most findings that count for block */
+            verdict?: components["schemas"]["VulnVerdictBody"];
+            /** @description True only when the environment blocks findings and the verdict has at least one finding at or above the block threshold. It is advisory: the deploy button is not held back by it, and the scan at deploy time decides */
+            wouldBlock: boolean;
         };
         StackReviewIngressBody: {
             /** @description The certificate of each hostname the stack will hold, ordered by hostname */
@@ -18377,10 +18525,10 @@ export interface components {
             /** @description Who started it, as a name; for an automatic deploy a system name */
             by: string;
             /**
-             * @description What holds the lock: git_deploy (a stack's automatic deploy from git), deploy (any other stack operation that deploys, stops, starts or removes), rollback, janitor, update (an image update, or a stack's Update images), or ingress (TierPlan is switching an environment's ingress on or changing it)
+             * @description What holds the lock: git_deploy (a stack's automatic deploy from git), deploy (any other stack operation that deploys, stops, starts or removes), rollback, janitor, update (an image update, or a stack's Update images), ingress (TierPlan is switching an environment's ingress on or changing it), or service (a create or an edit on the Services page that the scan gate checks; workload names the service)
              * @enum {string}
              */
-            kind: "git_deploy" | "deploy" | "rollback" | "janitor" | "update" | "ingress";
+            kind: "git_deploy" | "deploy" | "rollback" | "janitor" | "update" | "ingress" | "service";
             /** @description Left out unless set: the stack a stack operation is on */
             stack?: string;
             /**
@@ -18507,6 +18655,8 @@ export interface components {
             kind: "service" | "container" | "stack" | "bulk";
             /** @description The output log, oldest first */
             output: components["schemas"]["StackJobOutputLine"][] | null;
+            /** @description Left out unless set: the request a person started this update with, without any override. Send it again with vulnOverride to override a vulnerability refusal. A bulk update, and a service or stack the update deployed as a revision of its stack (see updateRequest on that stack's deploy job), have none */
+            request?: components["schemas"]["UpdateRunRequest"];
             /** @description The update's run, kept after the job leaves the server's history */
             runId: string;
             /** @description Left out unless set: why the run ended as it did, in TierPlan's codes (for example server_restarted) */
@@ -18606,6 +18756,8 @@ export interface components {
             kind: "service" | "container" | "stack";
             /** @description The service's or container's name, or the stack's name for kind stack */
             name: string;
+            /** @description Left out unless a person overrides a vulnerability refusal for this one update: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything starts with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. It is judged again by the gate when the update holds the lock, and it is stored nowhere: not in the job, the run or the memory of a failed version. A bulk update takes none */
+            vulnOverride?: components["schemas"]["VulnOverrideBody"];
         };
         UpdateSchedulePreviewBody: {
             /** @description The next three checks in the server's time zone, with this environment's start offset; empty when the expression is not valid */
@@ -19831,6 +19983,12 @@ export interface components {
             /** @description Every image the environment holds now, one for each content key (or for each image ID and platform whose key is not known yet), ordered by first name, then platform, then key */
             images: components["schemas"]["VulnImageBody"][] | null;
         };
+        VulnOverrideBody: {
+            /** @description The content keys the review or the refusal showed as blocked or unverified, 1 to 200, each a digest and a platform as "sha256:<64 hex> os/arch[/variant]" (or the token form the refusal's keys use). An override covers only these: every blocked or unverified image must be named. A list that is empty, missing, longer than 200 or holds a key that does not parse is 422 vuln_override_keys */
+            keys?: string[] | null;
+            /** @description Why the person accepts the risk, 1 to 500 characters once trimmed (422 vuln_override_reason otherwise). Stored in the audit log with their name */
+            reason: string;
+        };
         VulnRollupBody: {
             /** @description The images behind the group by what keeps them from a clean answer, for the badge's tooltip */
             coverage: components["schemas"]["VulnCoverageBody"];
@@ -19917,6 +20075,8 @@ export interface components {
             jobId: string;
         };
         VulnScanDefaultsBody: {
+            /** @description Whether a finding at or above blockMin refuses a deploy or an update in an environment that does not set this itself. Off by default. It only applies where scanning is on and the environment has an agent */
+            blockEnabled: boolean;
             /**
              * Format: double
              * @description The CVSS score from which a finding blocks a deploy, 0.1 to 10.0 with one decimal. A finding counts at this score and above. It does not depend on notifyMin
@@ -19959,6 +20119,8 @@ export interface components {
              * @description The CVSS score from which a finding raises the bell, 0.1 to 10.0 with one decimal. A finding counts at this score and above. An environment follows it until it sets its own
              */
             notifyMin: number;
+            /** @description Whether a person with vulns.override may deploy or update anyway with a reason in an environment that does not set this itself. On by default */
+            overrideAllowed: boolean;
             /**
              * Format: int64
              * @description How many re-matches against a newer vulnerability DB run at once, 1 to 8
@@ -19980,6 +20142,13 @@ export interface components {
             version: number;
         };
         VulnScanEffective: {
+            /** @description Whether a finding at or above blockMin refuses a deploy or an update here, from the environment's own value or the instance default. This is the stored switch: it stays on while scanning is off, and blocking says whether it applies */
+            blockEnabled: boolean;
+            /**
+             * @description Where blockEnabled comes from: the instance default (global) or this environment's own value (environment)
+             * @enum {string}
+             */
+            blockEnabledOrigin: "global" | "environment";
             /**
              * Format: double
              * @description The CVSS score from which a finding blocks a deploy in this environment, from the environment's own value or the instance default
@@ -19990,6 +20159,8 @@ export interface components {
              * @enum {string}
              */
             blockMinOrigin: "global" | "environment";
+            /** @description Whether the gate refuses here now: blockEnabled and scanning are both on. Turning scanning off while blockEnabled is on keeps blockEnabled and makes this false */
+            blocking: boolean;
             /**
              * Format: int64
              * @description How many seconds one scan may take, 0 to 86400; 0 means no lowering
@@ -20022,6 +20193,13 @@ export interface components {
              * @enum {string}
              */
             notifyMinOrigin: "global" | "environment";
+            /** @description Whether a person with vulns.override may deploy or update anyway with a reason, from the environment's own value or the instance default */
+            overrideAllowed: boolean;
+            /**
+             * @description Where overrideAllowed comes from: the instance default (global) or this environment's own value (environment)
+             * @enum {string}
+             */
+            overrideAllowedOrigin: "global" | "environment";
             /** @description The five-field cron expression, read in the server's time zone */
             schedule: string;
             /**
@@ -20033,6 +20211,8 @@ export interface components {
             shareResults: boolean;
         };
         VulnScanEnvPolicyBody: {
+            /** @description The environment's own choice whether a finding at or above blockMin refuses a deploy or an update. Null follows the instance default */
+            blockEnabled: boolean | null;
             /**
              * Format: double
              * @description The environment's own block threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default
@@ -20069,6 +20249,8 @@ export interface components {
              * @description The environment's own notify threshold, a CVSS score from 0.1 to 10.0. Null follows the instance default
              */
             notifyMin: number | null;
+            /** @description The environment's own choice whether a person with vulns.override may deploy anyway with a reason. Null follows the instance default */
+            overrideAllowed: boolean | null;
             /** @description The environment's own cron expression. Null follows the instance default */
             schedule: string | null;
             /**
@@ -20087,6 +20269,8 @@ export interface components {
             version: number;
         };
         VulnScanEnvPolicyRequest: {
+            /** @description Whether a finding at or above blockMin refuses a deploy or an update in this environment. Needs vulns.policy on the environment. Turning it on needs scanning on (422 blocking_needs_scanning) and an agent environment (422 blocking_needs_agent). Null follows the instance default */
+            blockEnabled?: boolean | null;
             /**
              * Format: double
              * @description The CVSS score from which a finding blocks a deploy in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default
@@ -20119,6 +20303,8 @@ export interface components {
              * @description The CVSS score from which a finding raises the bell in this environment, 0.1 to 10.0 with one decimal. Needs vulns.policy on the environment. Null follows the instance default
              */
             notifyMin?: number | null;
+            /** @description Whether a person with vulns.override may deploy or update anyway with a reason in this environment. Needs vulns.policy on the environment. Null follows the instance default */
+            overrideAllowed?: boolean | null;
             /** @description A five-field cron expression that fires no more often than every hour. Needs vulns.schedule on the environment. Null follows the instance default */
             schedule?: string | null;
             /**
@@ -26706,6 +26892,76 @@ export interface operations {
             };
         };
     };
+    getServiceJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The job ID the create or apply answered with */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceJobBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    cancelServiceJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The environment ID */
+                envId: string;
+                /** @description The job ID the create or apply answered with */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceJobCancelBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listServices: {
         parameters: {
             query?: {
@@ -26764,6 +27020,16 @@ export interface operations {
         responses: {
             /** @description Created */
             201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceCreateBody"];
+                };
+            };
+            /** @description The image is checked for vulnerabilities first: the create runs as a job (jobId) */
+            202: {
                 headers: {
                     "Cache-Control"?: string;
                     [name: string]: unknown;

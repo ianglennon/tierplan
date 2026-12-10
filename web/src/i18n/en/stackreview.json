@@ -84,6 +84,7 @@
         "service": "Service",
         "image": "Image",
         "digest": "Digest",
+        "vulnerabilities": "Vulnerabilities",
         "note": "Note"
       },
       "pinned": "Pinned (running)",

@@ -2,13 +2,21 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  useParams,
+} from "@tanstack/react-router";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
-import { HealthWait, UpdateConsole } from "@/features/updates/update-console";
+import { HealthWait, outcomeOf, UpdateConsole } from "@/features/updates/update-console";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
@@ -70,13 +78,21 @@ let kind: "service" | "container" | "bulk";
 let workload: string;
 let items: Item[];
 let status: number;
-let role: "viewer" | "operator";
+let role: "viewer" | "operator" | "admin";
 let lines: string[];
 let from: string;
 // How the server says the update's run ended, when it says: absent for a server that does not.
 let runState: string | undefined;
 let runReason: string | undefined;
 let client: QueryClient;
+// For the scan gate's refusal (35-21): the permissions beyond the role, the request the job answers, what the
+// server answers an update that carries an override with, and the bodies it was sent.
+let meExtras: string[];
+let jobRequest: Record<string, unknown> | undefined;
+let runAnswer: { status: number; type?: string; stackId?: string };
+let runBodies: unknown[];
+// The job a resend starts (j2): running with no steps unless a test says how it stands.
+let resent: { state: string; items: Item[] } | undefined;
 
 function jobBody() {
   return {
@@ -94,6 +110,7 @@ function jobBody() {
     output: lines.map((text, i) => ({ seq: i + 1, at: "2026-11-04T12:00:01Z", text })),
     ...(runState ? { runState } : {}),
     ...(runReason ? { runReason } : {}),
+    ...(jobRequest ? { request: jobRequest } : {}),
   };
 }
 
@@ -108,6 +125,11 @@ beforeEach(() => {
   from = A;
   runState = undefined;
   runReason = undefined;
+  meExtras = [];
+  jobRequest = undefined;
+  runAnswer = { status: 202 };
+  runBodies = [];
+  resent = undefined;
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } });
@@ -116,7 +138,31 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
-      if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: role } }));
+      if (path === "/api/me") {
+        return Response.json(makeMe({ envs: { [ENV]: role }, extras: { [ENV]: meExtras } }));
+      }
+      if (path === `/api/env/${ENV}/updates/run` && req.method === "POST") {
+        runBodies.push(await req.json());
+        if (runAnswer.status === 202) {
+          return Response.json(
+            { jobId: "j2", ...(runAnswer.stackId ? { stackId: runAnswer.stackId } : {}) },
+            { status: 202 },
+          );
+        }
+        return Response.json(
+          { type: runAnswer.type, title: "x", status: runAnswer.status, detail: "d" },
+          { status: runAnswer.status },
+        );
+      }
+      if (path === `/api/env/${ENV}/update-jobs/j2`) {
+        const next = resent ?? { state: "running", items: [] };
+        return Response.json({
+          ...jobBody(),
+          id: "j2",
+          state: next.state,
+          items: next.items.map(item),
+        });
+      }
       if (path === "/api/environments") {
         return Response.json({ items: [{ id: ENV, name: "Prod", envType: "swarm" }] });
       }
@@ -152,6 +198,38 @@ function mount() {
 }
 
 const stream = () => FakeEventSource.instances[0];
+
+// The console in a router that can follow the resend to its job, as the app's route does.
+function mountRouted() {
+  function ConsoleRoute() {
+    const { envId, jobId } = useParams({ strict: false }) as { envId: string; jobId: string };
+    return <UpdateConsole key={jobId} envId={envId} jobId={jobId} />;
+  }
+  const root = createRootRoute();
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({
+        getParentRoute: () => root,
+        path: "/env/$envId/update-jobs/$jobId",
+        component: ConsoleRoute,
+      }),
+      createRoute({ getParentRoute: () => root, path: "/env/$envId/services" }),
+      createRoute({
+        getParentRoute: () => root,
+        path: "/env/$envId/stacks/$stackId/deploys/$jobId",
+      }),
+    ]),
+    history: createMemoryHistory({ initialEntries: [`/env/${ENV}/update-jobs/j1`] }),
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <RouterProvider router={router} />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  return router;
+}
 
 describe("UpdateConsole: a running update", () => {
   it("re-attaches to a running job: the title, the breadcrumb and the steps as they stand", async () => {
@@ -743,6 +821,562 @@ describe("UpdateConsole: a container update", () => {
   });
 });
 
+describe("UpdateConsole: the scan step of an update (GATE-01, S2)", () => {
+  // The server's own label is only a fallback: the console words the step from updates.console.steps.scan.
+  const scan = (state: Item["state"], result: Record<string, string> = {}): Item => ({
+    id: "scan",
+    label: "the server's words",
+    state,
+    result,
+  });
+  const scanRow = (over: Partial<Item> = {}): Item => ({
+    id: "scan:nginx@sha256:aaa",
+    label: "nginx@sha256:aaa",
+    state: "running",
+    parent: "scan",
+    result: {
+      phase: "scanning",
+      node: "node-a",
+      image: "nginx@sha256:aaa",
+      repository: "nginx",
+      startedAt: "2026-12-09T11:58:45Z",
+    },
+    ...over,
+  });
+  const labelsOf = () =>
+    Array.from(screen.getByRole("list", { name: "Steps of the deploy" }).children).map(
+      (li) => li.textContent ?? "",
+    );
+  const inOrder = (labels: string[], order: string[]) => {
+    let from = 0;
+    for (const label of order) {
+      const at = labels.findIndex((text, i) => i >= from && text.includes(label));
+      expect(at, label).toBeGreaterThanOrEqual(from);
+      from = at + 1;
+    }
+  };
+
+  it("lists Check for vulnerabilities between the pull and the update, with its sub-row inside it", async () => {
+    items = [check, pull, scan("running"), scanRow(), update("waiting"), wait("waiting")];
+    mount();
+    expect(await screen.findByRole("heading", { name: "Update of web" })).toBeTruthy();
+    const labels = labelsOf();
+    inOrder(labels, [
+      "Check the new version",
+      "Pull the image on 2 nodes",
+      "Check for vulnerabilities",
+      "Update the service",
+      "Wait for the new tasks",
+      "Done",
+    ]);
+    expect(document.body.textContent).not.toContain("the server's words");
+    // The sub-row is drawn inside the scan step, not as a line of its own.
+    const line = labels.find((text) => text.includes("Check for vulnerabilities")) ?? "";
+    expect(line).toContain("Scanning on node-a");
+    expect(labels.filter((text) => text.includes("Scanning on node-a"))).toHaveLength(1);
+  });
+
+  it("counts the steps of the list in the progress, not the scan sub-rows inside one", async () => {
+    items = [
+      check,
+      pull,
+      scan("running"),
+      scanRow({ state: "done", result: { phase: "done", image: "nginx@sha256:aaa" } }),
+      scanRow({
+        id: "scan:nginx@sha256:aaa|linux/arm64",
+        state: "done",
+        result: { phase: "done", image: "nginx@sha256:aaa" },
+      }),
+      update("waiting"),
+      wait("waiting"),
+    ];
+    mount();
+    expect(await screen.findByRole("heading", { name: "Update of web" })).toBeTruthy();
+    // check, pull, scan, update, wait and the closing Done: six lines, two of them done.
+    expect(screen.getByText("2 of 6 steps done")).toBeTruthy();
+  });
+
+  it("lists it in a container update between the pull and the create", async () => {
+    kind = "container";
+    workload = "cache";
+    items = [
+      check,
+      pull,
+      scan("done", { skip: "no_image_changes" }),
+      { id: "create", label: "x", state: "waiting" },
+      { id: "swap", label: "x", state: "waiting" },
+      { id: "start", label: "x", state: "waiting" },
+    ];
+    mount();
+    expect(await screen.findByRole("heading", { name: "Update of cache" })).toBeTruthy();
+    inOrder(labelsOf(), [
+      "Pull the image",
+      "Check for vulnerabilities",
+      "Create the new container",
+      "Stop and rename the old container",
+      "Start the new container",
+    ]);
+  });
+
+  it("reads Skipped with the scanning-off sentence for a skipped scan", async () => {
+    state = "done";
+    items = [check, pull, scan("done", { skip: "scanning_off" }), update("done"), wait("done")];
+    mount();
+    await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    const line = labelsOf().find((text) => text.includes("Check for vulnerabilities")) ?? "";
+    expect(line).toContain("Skipped");
+    expect(line).toContain("Scanning is off in Prod, so images are not checked before the switch.");
+  });
+
+  it("draws nothing for a scan the server did not gate", async () => {
+    state = "done";
+    items = [check, pull, scan("done", { skip: "gate_off" }), update("done"), wait("done")];
+    mount();
+    await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    expect(document.body.textContent).not.toContain("Check for vulnerabilities");
+  });
+
+  it("reads a done update with a warned scan as updated, with the warning on the scan step", async () => {
+    state = "done";
+    items = [
+      check,
+      pull,
+      scan("done", { outcome: "warned", blockCount: "2", blocking: "off" }),
+      update("done"),
+      wait("done"),
+    ];
+    mount();
+    const title = await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    expect(title.closest("[role=status]")).toBeTruthy();
+    expect(screen.queryByText("The update failed")).toBeNull();
+    const line = screen.getByText("Check for vulnerabilities").closest("li") as HTMLElement;
+    expect(line.querySelector("svg.text-status-warning-text")).toBeTruthy();
+  });
+
+  it("still maps a failed pull to pull_failed when the scan step never ran", async () => {
+    state = "failed";
+    items = [
+      check,
+      { ...pull, state: "failed", code: "registry_unreachable", message: "x" },
+      scan("skipped"),
+      update("skipped"),
+      wait("skipped"),
+    ];
+    mount();
+    expect(
+      await screen.findByText("The image couldn't be pulled", {
+        selector: "[data-slot=alert-title]",
+      }),
+    ).toBeTruthy();
+  });
+});
+
+// The scan gate's refusal of an update (plan 35-21, GATE-02, GATE-03, GATE-04, S2, D-16 b).
+describe("UpdateConsole: an update the scan gate refused", () => {
+  const KEY = "sha256:aaa linux/amd64";
+  const scanStep = (code: string, over: Partial<Item> = {}): Item => ({
+    id: "scan",
+    label: "the server's words",
+    state: "failed",
+    code,
+    message: "nginx:1.27 has 1 finding at or above 9.0.",
+    result: {
+      outcome: "refused",
+      code,
+      image: "nginx:1.27",
+      keys: JSON.stringify([KEY]),
+      blocking: "true",
+      overrideAllowed: "true",
+      automatic: "false",
+    },
+    ...over,
+  });
+  const blockedRow: Item = {
+    id: "scan:nginx:1.27|linux/amd64",
+    label: "nginx:1.27",
+    state: "done",
+    parent: "scan",
+    result: {
+      phase: "done",
+      outcome: "blocked",
+      image: "nginx:1.27",
+      platform: "linux/amd64",
+      key: "aaa_linux_amd64",
+      blockCount: "1",
+      threshold: "9.0",
+      source: "new",
+      node: "n1",
+    },
+  };
+  const unverifiedRow: Item = {
+    ...blockedRow,
+    result: {
+      phase: "done",
+      outcome: "unverified",
+      image: "nginx:1.27",
+      platform: "linux/amd64",
+      key: "aaa_linux_amd64",
+      reasonCode: "timeout",
+      threshold: "9.0",
+      node: "n1",
+    },
+  };
+  const skippedRest = (): Item[] => [
+    { id: "update", label: "Update web", state: "skipped", code: "not_run" },
+    { id: "wait", label: "Wait", state: "skipped", code: "not_run" },
+  ];
+  const request = { kind: "service", name: "web", expect: { web: B } };
+
+  beforeEach(() => {
+    state = "failed";
+    role = "operator";
+    meExtras = ["vulns.override"];
+    jobRequest = request;
+    runState = "failed";
+    items = [check, pull, scanStep("vuln_blocked"), blockedRow, ...skippedRest()];
+  });
+
+  it("reads a failed scan step with a vuln code as a refused update, not a failed one", () => {
+    const view = (over: Partial<Item>[] = []) =>
+      ({
+        state: "failed",
+        runState: "failed",
+        kind: "service",
+        workload: "web",
+        items: [check, pull, scanStep("vuln_blocked", ...over)].map(item),
+      }) as unknown as Parameters<typeof outcomeOf>[0];
+    expect(outcomeOf(view())).toBe("vuln_refused");
+    expect(outcomeOf({ ...view(), runState: undefined } as Parameters<typeof outcomeOf>[0])).toBe(
+      "vuln_refused",
+    );
+  });
+
+  it("offers no override when the refusal names no key to cover", async () => {
+    // An image no node could be found for ends with no key; an override must name one.
+    const { key: _key, ...rowResult } = blockedRow.result as Record<string, string>;
+    items = [
+      check,
+      pull,
+      scanStep("vuln_unverified", {
+        result: { ...scanStep("vuln_unverified").result, keys: "[]", code: "vuln_unverified" },
+      }),
+      {
+        ...blockedRow,
+        result: { ...rowResult, outcome: "unverified", reasonCode: "no_capable_holder" },
+      },
+      ...skippedRest(),
+    ];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Update stopped: couldn't check for vulnerabilities"),
+    ).toBeTruthy();
+    // The permission has loaded: the button is still not there, and no other action sentence is made up.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    expect(screen.queryByRole("button", { name: "Override and update…" })).toBeNull();
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(within(alert).queryByText(/This ran on its own/)).toBeNull();
+    expect(within(alert).queryByText(/You can't override/)).toBeNull();
+  });
+
+  it("shows Update blocked by vulnerabilities with the workload, and no Update anyway", async () => {
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Update blocked by vulnerabilities")).toBeTruthy();
+    expect(within(alert).getByText(/stopped before changing web/)).toBeTruthy();
+    expect(await within(alert).findByRole("button", { name: "Override and update…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update anyway…" })).toBeNull();
+    expect(screen.queryByText("The update failed")).toBeNull();
+    // The title line reads a refusal, not a failure.
+    const heading = screen.getByRole("heading", { name: /Update of web/ });
+    expect(within(heading).getByText("Refused")).toBeTruthy();
+    expect(within(heading).queryByText("Failed")).toBeNull();
+  });
+
+  it("says why a check could not be made when it is unverified", async () => {
+    items = [check, pull, scanStep("vuln_unverified"), unverifiedRow, ...skippedRest()];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Update stopped: couldn't check for vulnerabilities"),
+    ).toBeTruthy();
+    expect(within(alert).getByText(/the scan took too long/)).toBeTruthy();
+  });
+
+  it("resends the job's request with the override and opens the new job with replace", async () => {
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Update with known vulnerabilities?",
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "patched next week" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() => expect(runBodies).toHaveLength(1));
+    expect(runBodies[0]).toEqual({
+      ...request,
+      vulnOverride: { reason: "patched next week", keys: [KEY] },
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j2"));
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("announces the refusal once, by the image", async () => {
+    state = "running";
+    runState = undefined;
+    items = [check, pull, { id: "scan", label: "x", state: "running" }, update("waiting"), wait()];
+    mount();
+    await screen.findByRole("heading", { name: "Update of web" });
+    await act(async () => stream()?.sendFrame("snapshot", jobBody(), "1"));
+    state = "failed";
+    runState = "failed";
+    items = [check, pull, scanStep("vuln_blocked"), blockedRow, ...skippedRest()];
+    await act(async () => stream()?.sendFrame("snapshot", jobBody(), "2"));
+    await screen.findByText("Update blocked by vulnerabilities");
+    const spoken = Array.from(document.querySelectorAll('[data-slot="update-announcer"] p')).map(
+      (p) => p.textContent,
+    );
+    expect(spoken).toEqual(["nginx:1.27 is blocked by vulnerabilities"]);
+  });
+
+  it("offers no override on an update that nobody started, even to an administrator", async () => {
+    role = "admin";
+    jobRequest = undefined;
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(/This ran on its own/)).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+    // Roles have loaded: the way to the workload is the only action.
+    expect(await screen.findByRole("link", { name: "Open web" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Override and update…" })).toBeNull();
+  });
+
+  it("says what permission is missing for a person without vulns.override", async () => {
+    meExtras = [];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      await within(alert).findByText(
+        /You can't override a vulnerability block\. Ask an administrator/,
+      ),
+    ).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("says overrides are off when the environment does not allow them", async () => {
+    items = [
+      check,
+      pull,
+      scanStep("vuln_blocked", {
+        result: { ...scanStep("vuln_blocked").result, overrideAllowed: "false" },
+      }),
+      blockedRow,
+      ...skippedRest(),
+    ];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(await within(alert).findByText(/Overrides are turned off in Prod/)).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("keeps the dialog open with the sentence and the typed reason when the server refuses the override", async () => {
+    runAnswer = { status: 409, type: "vuln_override_not_allowed" };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog");
+    const reason = within(dialog).getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement;
+    fireEvent.change(reason, { target: { value: "accepted" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+    expect(await within(dialog).findByText(/Overrides were turned off in Prod/)).toBeTruthy();
+    expect(reason.value).toBe("accepted");
+    expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j1");
+  });
+
+  it("shows the new refusal when the resend is refused again for a key the override did not name", async () => {
+    const other: Item = {
+      ...blockedRow,
+      id: "scan:redis:7|linux/amd64",
+      label: "redis:7",
+      result: { ...blockedRow.result, image: "redis:7", key: "bbb_linux_amd64" },
+    };
+    resent = {
+      state: "failed",
+      items: [
+        check,
+        pull,
+        scanStep("vuln_blocked", {
+          result: {
+            ...scanStep("vuln_blocked").result,
+            image: "redis:7",
+            keys: JSON.stringify(["sha256:bbb linux/amd64"]),
+          },
+        }),
+        other,
+        ...skippedRest(),
+      ],
+    };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const first = await screen.findByRole("dialog");
+    fireEvent.change(within(first).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "accepted" },
+    });
+    fireEvent.click(within(first).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j2"));
+    // The new console's own refusal, with its own key, ready to be overridden in turn.
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const second = await screen.findByRole("dialog");
+    expect(within(second).getByText("redis:7")).toBeTruthy();
+    fireEvent.change(within(second).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "again" },
+    });
+    fireEvent.click(within(second).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() => expect(runBodies).toHaveLength(2));
+    expect((runBodies[1] as { vulnOverride: { keys: string[] } }).vulnOverride.keys).toEqual([
+      "sha256:bbb linux/amd64",
+    ]);
+  });
+
+  it("resends a stack's update to the stack's console when the server says a stack runs it", async () => {
+    runAnswer = { status: 202, stackId: "s1" };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "accepted" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j2"),
+    );
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("still reads an update whose scan only warned as updated", async () => {
+    state = "done";
+    runState = undefined;
+    items = [
+      check,
+      pull,
+      { id: "scan", label: "x", state: "done", result: { outcome: "warned" } },
+      update("done"),
+      wait("done"),
+      { id: "health", label: "x", state: "done" },
+    ];
+    mount();
+    expect(await screen.findByText("Updated", { selector: "span" })).toBeTruthy();
+    expect(screen.queryByText("Refused")).toBeNull();
+  });
+});
+
+describe("UpdateConsole: the cleanup of images pulled for a stopped update (D-18)", () => {
+  const scanItem = (state: Item["state"], result: Record<string, string> = {}): Item => ({
+    id: "scan",
+    label: "x",
+    state,
+    result,
+  });
+
+  it("says how many pulled images a cancelled update removed again", async () => {
+    state = "cancelled";
+    items = [
+      check,
+      pull,
+      scanItem("cancelled", { scanPulledRemoved: "1" }),
+      update("skipped"),
+      wait("skipped"),
+    ];
+    mount();
+    const title = await screen.findByText("The update was cancelled", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[data-slot=update-result]")?.textContent).toContain(
+      "The 1 image pulled only for the scan was removed again.",
+    );
+  });
+
+  it("says how many in the plural", async () => {
+    state = "cancelled";
+    items = [check, pull, scanItem("cancelled", { scanPulledRemoved: "3" }), update("skipped")];
+    mount();
+    expect(
+      await screen.findByText("The 3 images pulled only for the scan were removed again."),
+    ).toBeTruthy();
+  });
+
+  it("names the image a failed pull left on a node, and keeps the pull_failed outcome", async () => {
+    state = "failed";
+    items = [
+      check,
+      {
+        ...pull,
+        state: "failed",
+        code: "registry_unreachable",
+        message: "x",
+        result: { scanPulledLeft: JSON.stringify([{ image: "nginx:1.27", node: "node-a" }]) },
+      },
+      update("skipped"),
+      wait("skipped"),
+    ];
+    mount();
+    const title = await screen.findByText("The image couldn't be pulled", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[data-slot=update-result]")?.textContent).toContain(
+      "TierPlan couldn't remove nginx:1.27 from node-a. Remove it under Images.",
+    );
+  });
+
+  it("adds it to a failed update's result too", async () => {
+    state = "failed";
+    items = [
+      check,
+      pull,
+      { ...scanItem("failed", { scanPulledRemoved: "2" }), code: "scan_failed", message: "no" },
+      update("skipped"),
+    ];
+    mount();
+    const title = await screen.findByText("The update failed", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[data-slot=update-result]")?.textContent).toContain(
+      "The 2 images pulled only for the scan were removed again.",
+    );
+  });
+
+  it("draws no cleanup sentence for a done update, nor for bad cleanup data", async () => {
+    state = "done";
+    items = [
+      check,
+      pull,
+      scanItem("done", { scanPulledRemoved: "1", scanPulledLeft: "{not json" }),
+      update("done"),
+      wait("done"),
+    ];
+    mount();
+    await screen.findByText("Updated", { selector: "[data-slot=alert-title]" });
+    expect(document.body.textContent).not.toContain("pulled only for the scan");
+    expect(document.body.textContent).not.toContain("couldn't remove");
+  });
+
+  it("draws an image name from the job as text, not markup", async () => {
+    state = "cancelled";
+    items = [
+      check,
+      scanItem("cancelled", {
+        scanPulledLeft: JSON.stringify([{ image: "<img src=x onerror=alert(1)>", node: "n" }]),
+      }),
+    ];
+    mount();
+    await screen.findByText("The update was cancelled", { selector: "[data-slot=alert-title]" });
+    expect(document.querySelector("[data-slot=update-result] img")).toBeNull();
+    expect(document.body.textContent).toContain("<img src=x onerror=alert(1)>");
+  });
+});
+
 describe("HealthWait", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -918,5 +1552,372 @@ describe("UpdateConsole: a bulk update", () => {
     mount();
     const title = await screen.findByText("Cancelled", { selector: "[data-slot=alert-title]" });
     expect(title.closest("[role=status]")?.textContent).toContain("Updated 0 of 2.");
+  });
+});
+
+// A bulk update the scan gate refused one image of (35-23, D-23, S2): the blocked item is told apart, in amber,
+// with what stopped and its worst findings, and the other items keep their own outcomes.
+describe("UpdateConsole: a bulk update with blocked images (D-23)", () => {
+  const top = (id: string, label: string, st: Item["state"], over: Partial<Item> = {}): Item => ({
+    id,
+    label,
+    state: st,
+    ...over,
+  });
+  const KEY = "sha256:aaa linux/amd64";
+  const findings = JSON.stringify(
+    [9.8, 9.1, 8.7, 7.5, 7.1].map((score, n) => ({
+      id: `CVE-2026-000${n}`,
+      package: `libx${n}`,
+      installed: "1.0",
+      score,
+    })),
+  );
+  // The refused item of a bulk job: its own request in its result (plan 15), its scan step and its refused
+  // sub-row under it, with the item's id in front.
+  const refused = (
+    id: string,
+    name: string,
+    code = "vuln_blocked",
+    over: { keys?: string[]; overrideAllowed?: string } = {},
+  ): Item[] => [
+    top(id, `Update ${name}`, "failed", {
+      code,
+      result: { kind: "service", name, expect: JSON.stringify({ [name]: B }) },
+    }),
+    top(`${id}/scan`, "Check for vulnerabilities", "failed", {
+      parent: id,
+      code,
+      result: {
+        outcome: "refused",
+        image: "nginx:1.27",
+        keys: JSON.stringify(over.keys ?? [KEY]),
+        blocking: "true",
+        overrideAllowed: over.overrideAllowed ?? "true",
+        automatic: "false",
+      },
+    }),
+    top(`${id}/scan:nginx:1.27|linux/amd64`, "nginx:1.27", "done", {
+      parent: `${id}/scan`,
+      result: {
+        phase: "done",
+        outcome: code === "vuln_blocked" ? "blocked" : "unverified",
+        image: "nginx:1.27",
+        repository: "nginx",
+        platform: "linux/amd64",
+        key: "aaa_linux_amd64",
+        blockCount: "5",
+        threshold: "7.0",
+        findings,
+        findingsTotal: "5",
+        node: "n1",
+      },
+    }),
+  ];
+
+  function bulk(list: Item[], end: typeof state) {
+    kind = "bulk";
+    workload = "5 workloads";
+    from = "";
+    state = end;
+    items = list;
+    lines = [];
+  }
+  const rowOf = (name: string): HTMLElement => {
+    const rows = screen.getByRole("list", { name: "Items of the update" });
+    const row = Array.from(rows.querySelectorAll<HTMLElement>("[data-slot=bulk-item]")).find((r) =>
+      r.textContent?.startsWith(name),
+    );
+    if (!row) throw new Error(`no row for ${name}`);
+    return row;
+  };
+
+  it("puts the blocked clause right after the updated count", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("i1", "Update api", "done"),
+        top("i2", "Update db", "done"),
+        top("i3", "Update cache", "done"),
+        top("i4", "Update queue", "failed", { code: "engine_error" }),
+        top("summary", "Summary", "done", {
+          result: { done: "3", total: "5", blocked: "1", rolled_back: "0", skipped: "0" },
+        }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+    expect(title.closest("[role=status]")?.textContent).toContain(
+      "Updated 3 of 5. 1 blocked by vulnerabilities. 1 failed.",
+    );
+  });
+
+  it("leaves the blocked clause out when nothing was blocked", async () => {
+    bulk(
+      [
+        top("i0", "Update web", "done"),
+        top("i1", "Update api", "failed", { code: "engine_error" }),
+        top("summary", "Summary", "done", { result: { done: "1", total: "2", blocked: "0" } }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+    const text = title.closest("[role=status]")?.textContent ?? "";
+    expect(text).toContain("Updated 1 of 2. 1 failed.");
+    expect(text).not.toContain("blocked");
+  });
+
+  it("shows the blocked item in amber with what stopped and its three worst findings", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("i1", "Update api", "done"),
+        top("summary", "Summary", "done", {
+          result: { done: "1", total: "2", blocked: "1" },
+        }),
+      ],
+      "failed",
+    );
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    const row = rowOf("web");
+    expect(within(row).getByText("Blocked by vulnerabilities")).toBeTruthy();
+    expect(within(row).getByText("TierPlan stopped before changing web.")).toBeTruthy();
+    const list = within(row).getByRole("list", { name: "Findings" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    expect(list.textContent).toContain("CVE-2026-0000");
+    expect(list.textContent).toContain("CVE-2026-0002");
+    expect(list.textContent).not.toContain("CVE-2026-0003");
+    expect(within(row).getByText("and 2 more")).toBeTruthy();
+    // The other item keeps its own outcome and has no findings.
+    const other = rowOf("api");
+    expect(within(other).getByText("Updated")).toBeTruthy();
+    expect(within(other).queryByText("Blocked by vulnerabilities")).toBeNull();
+    // Amber, not red: the state dot is the degraded tone.
+    expect(
+      within(row).getByText("Blocked by vulnerabilities").previousElementSibling?.className,
+    ).toContain("bg-status-warning");
+  });
+
+  it("lists a finding once when the image is blocked on two platforms", async () => {
+    const [step, scan, amd64] = refused("i0", "web");
+    bulk(
+      [
+        step as Item,
+        scan as Item,
+        amd64 as Item,
+        {
+          ...(amd64 as Item),
+          id: "i0/scan:nginx:1.27|linux/arm64",
+          result: {
+            ...(amd64 as Item).result,
+            platform: "linux/arm64",
+            key: "aaa_linux_arm64",
+          },
+        },
+        top("summary", "Summary", "done", { result: { done: "0", total: "1", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    const row = rowOf("web");
+    const list = within(row).getByRole("list", { name: "Findings" });
+    const ids = within(list)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent?.match(/CVE-2026-\d+/)?.[0]);
+    expect(ids).toEqual(["CVE-2026-0000", "CVE-2026-0001", "CVE-2026-0002"]);
+    // Five distinct findings in all, three shown.
+    expect(within(row).getByText("and 2 more")).toBeTruthy();
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    errors.mockRestore();
+  });
+
+  it("says an image that could not be checked couldn't be checked", async () => {
+    bulk(
+      [
+        ...refused("i0", "web", "vuln_unverified"),
+        top("i1", "Update api", "done"),
+        top("summary", "Summary", "done", { result: { done: "1", total: "2", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    const row = rowOf("web");
+    expect(within(row).getByText("Couldn't be checked")).toBeTruthy();
+    expect(within(row).getByText("TierPlan stopped before changing web.")).toBeTruthy();
+  });
+
+  it("counts the blocked items from the rows before the summary has arrived", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("i1", "Update api", "running"),
+        top("summary", "Summary", "waiting"),
+      ],
+      "running",
+    );
+    mount();
+    await screen.findByRole("list", { name: "Items of the update" });
+    expect(within(rowOf("web")).getByText("Blocked by vulnerabilities")).toBeTruthy();
+    expect(screen.queryByText("Partly done")).toBeNull();
+  });
+
+  it("ends with Partly done when some were updated and some blocked", async () => {
+    bulk(
+      [
+        top("i0", "Update web", "done"),
+        top("i1", "Update api", "done"),
+        ...refused("i2", "cache"),
+        top("summary", "Summary", "done", { result: { done: "2", total: "3", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+    expect(title.closest("[role=status]")?.textContent).toContain(
+      "Updated 2 of 3. 1 blocked by vulnerabilities.",
+    );
+    expect(screen.queryByText("Nothing was updated")).toBeNull();
+  });
+
+  it("keeps the destructive alert when nothing was updated", async () => {
+    bulk(
+      [
+        ...refused("i0", "web"),
+        top("summary", "Summary", "done", { result: { done: "0", total: "1", blocked: "1" } }),
+      ],
+      "failed",
+    );
+    mount();
+    const title = await screen.findByText("Nothing was updated", {
+      selector: "[data-slot=alert-title]",
+    });
+    expect(title.closest("[role=alert]")?.textContent).toContain(
+      "Updated 0 of 1. 1 blocked by vulnerabilities.",
+    );
+  });
+
+  // "Override and update…" on a blocked row (D-24): one single update with the override, never the whole bulk.
+  describe("Override and update… on a blocked row", () => {
+    beforeEach(() => {
+      role = "operator";
+    });
+
+    const blockedBulk = (rows: Item[]) =>
+      bulk(
+        [
+          ...rows,
+          top("i9", "Update api", "done"),
+          top("summary", "Summary", "done", {
+            result: {
+              done: "1",
+              total: String(rows.length / 3 + 1),
+              blocked: String(rows.length / 3),
+            },
+          }),
+        ],
+        "failed",
+      );
+
+    it("starts one update from the row's own request, with the typed reason and the refused keys", async () => {
+      meExtras = ["vulns.override"];
+      blockedBulk(refused("i0", "web"));
+      const router = mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      fireEvent.click(await within(row).findByRole("button", { name: "Override and update…" }));
+      const dialog = await screen.findByRole("dialog", {
+        name: "Update with known vulnerabilities?",
+      });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+        target: { value: "patched next week" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+      await waitFor(() => expect(runBodies).toHaveLength(1));
+      expect(runBodies[0]).toEqual({
+        kind: "service",
+        name: "web",
+        expect: { web: B },
+        vulnOverride: { reason: "patched next week", keys: [KEY] },
+      });
+      await waitFor(() => expect(router.state.location.pathname).toBe("/env/e1/update-jobs/j2"));
+      // The bulk console stays in history: Back returns to it.
+      expect(router.history.canGoBack()).toBe(true);
+    });
+
+    it("overrides only the row it was pressed on when two are blocked", async () => {
+      meExtras = ["vulns.override"];
+      const KEY2 = "sha256:ccc linux/amd64";
+      blockedBulk([
+        ...refused("i0", "web"),
+        ...refused("i1", "cache", "vuln_blocked", { keys: [KEY2] }),
+      ]);
+      mountRouted();
+      const row = await waitFor(() => rowOf("cache"));
+      expect(await screen.findAllByRole("button", { name: "Override and update…" })).toHaveLength(
+        2,
+      );
+      fireEvent.click(await within(row).findByRole("button", { name: "Override and update…" }));
+      const dialog = await screen.findByRole("dialog", {
+        name: "Update with known vulnerabilities?",
+      });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+        target: { value: "cache only" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+      await waitFor(() => expect(runBodies).toHaveLength(1));
+      expect(runBodies[0]).toEqual({
+        kind: "service",
+        name: "cache",
+        expect: { cache: B },
+        vulnOverride: { reason: "cache only", keys: [KEY2] },
+      });
+    });
+
+    it("offers no override without vulns.override", async () => {
+      meExtras = [];
+      blockedBulk(refused("i0", "web"));
+      mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(row).queryByRole("button")).toBeNull();
+    });
+
+    it("offers no override where overrides are off", async () => {
+      meExtras = ["vulns.override"];
+      blockedBulk(refused("i0", "web", "vuln_blocked", { overrideAllowed: "false" }));
+      mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(row).queryByRole("button")).toBeNull();
+    });
+
+    it("offers no override for a refusal that names no key", async () => {
+      meExtras = ["vulns.override"];
+      // Neither the step nor its sub-row names a key to cover.
+      blockedBulk(
+        refused("i0", "web", "vuln_blocked", { keys: [] }).map((i) =>
+          i.id.includes("|") ? { ...i, result: { ...i.result, key: "" } } : i,
+        ),
+      );
+      mountRouted();
+      const row = await waitFor(() => rowOf("web"));
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(row).queryByRole("button")).toBeNull();
+    });
+
+    it("offers no override for a row that was not blocked, and none for the whole bulk", async () => {
+      meExtras = ["vulns.override"];
+      blockedBulk(refused("i0", "web"));
+      mountRouted();
+      await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+      expect(within(rowOf("api")).queryByRole("button")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Override all/ })).toBeNull();
+      expect(await screen.findAllByRole("button", { name: /Override/ })).toHaveLength(1);
+    });
   });
 });

@@ -4,7 +4,8 @@
 -- name: GetVulnScanDefaults :one
 -- The instance defaults of the scan service: the one row the migration seeds.
 SELECT enabled, schedule, schedule_preset, memory_bytes, nano_cpus, max_image_bytes, budget_seconds,
-       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at, notify_min, block_min
+       env_cap, global_cap, rematch_concurrency, version, updated_by, updated_at, notify_min, block_min,
+       block_enabled, override_allowed
 FROM vuln_scan_defaults WHERE id = 1;
 
 -- name: SetVulnScanDefaults :execrows
@@ -13,26 +14,27 @@ FROM vuln_scan_defaults WHERE id = 1;
 UPDATE vuln_scan_defaults
 SET enabled = ?, schedule = ?, schedule_preset = ?, memory_bytes = ?, nano_cpus = ?, max_image_bytes = ?,
     budget_seconds = ?, env_cap = ?, global_cap = ?, rematch_concurrency = ?, notify_min = ?, block_min = ?,
+    block_enabled = ?, override_allowed = ?,
     version = version + 1, updated_by = ?, updated_at = ?
 WHERE id = 1 AND version = ?;
 
 -- name: GetVulnScanEnvPolicy :one
 -- One environment's overrides; no row means it follows every default.
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at, notify_min, block_min
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min, block_enabled, override_allowed
 FROM vuln_scan_env_policy WHERE env_id = ?;
 
 -- name: ListVulnScanEnvPolicies :many
 SELECT env_id, enabled, schedule, schedule_preset, share_results, memory_bytes, nano_cpus, max_image_bytes,
-       budget_seconds, version, updated_by, updated_at, notify_min, block_min
+       budget_seconds, version, updated_by, updated_at, notify_min, block_min, block_enabled, override_allowed
 FROM vuln_scan_env_policy ORDER BY env_id;
 
 -- name: InsertVulnScanEnvPolicy :execrows
 -- Saves an environment's first overrides (NULL for every field it follows) at version 1. An existing row
 -- means the caller read a stale version 0, so nothing is written and zero rows is answered.
 INSERT INTO vuln_scan_env_policy (env_id, enabled, schedule, schedule_preset, share_results, memory_bytes,
-    nano_cpus, max_image_bytes, budget_seconds, notify_min, block_min, version, updated_by, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    nano_cpus, max_image_bytes, budget_seconds, notify_min, block_min, block_enabled, override_allowed, version, updated_by, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 ON CONFLICT (env_id) DO NOTHING;
 
 -- name: UpdateVulnScanEnvPolicy :execrows
@@ -40,7 +42,7 @@ ON CONFLICT (env_id) DO NOTHING;
 -- means the save was made from a stale read.
 UPDATE vuln_scan_env_policy
 SET enabled = ?, schedule = ?, schedule_preset = ?, share_results = ?, memory_bytes = ?, nano_cpus = ?,
-    max_image_bytes = ?, budget_seconds = ?, notify_min = ?, block_min = ?, version = version + 1, updated_by = ?, updated_at = ?
+    max_image_bytes = ?, budget_seconds = ?, notify_min = ?, block_min = ?, block_enabled = ?, override_allowed = ?, version = version + 1, updated_by = ?, updated_at = ?
 WHERE env_id = ? AND version = ?;
 
 -- name: GetVulnResult :one

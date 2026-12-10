@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 
 import { api } from "@/api/client";
 import { type ProblemField, readProblem } from "@/api/problem";
@@ -509,7 +510,12 @@ export interface EditRequest {
 // value: they are sent once, as base64, and kept nowhere.
 export interface ApplyRequest extends EditRequest {
   objects?: () => readonly ServiceStagedObject[];
+  // The override of a scan refusal: why the person accepts the risk, and every key the refusal named.
+  // Sent only on the resend of a refused job.
+  vulnOverride?: ServiceVulnOverride;
 }
+
+export type ServiceVulnOverride = components["schemas"]["VulnOverrideBody"];
 
 // useReviewServiceUpdate is the mutation behind Review changes. It changes nothing in the swarm,
 // so it reads nothing again. It is never retried, and gcTime 0 drops the spec it carries from the
@@ -542,12 +548,17 @@ export function useApplyServiceUpdate(envId: string) {
   const queryClient = useQueryClient();
   return useMutation<ServiceApplyResult, ServiceActionError, ApplyRequest>({
     mutationKey: serviceActionKey(envId),
-    mutationFn: async ({ serviceId, version, spec, objects }) => {
+    mutationFn: async ({ serviceId, version, spec, objects, vulnOverride }) => {
       try {
         const staged = objects?.() ?? [];
         const res = await api.POST("/api/env/{envId}/services/{serviceId}/apply", {
           params: { path: { envId, serviceId } },
-          body: staged.length > 0 ? { version, spec, objects: [...staged] } : { version, spec },
+          body: {
+            version,
+            spec,
+            ...(staged.length > 0 ? { objects: [...staged] } : {}),
+            ...(vulnOverride ? { vulnOverride } : {}),
+          },
         });
         if (!res.data) throw actionError(res.error, res.response);
         return res.data;
@@ -566,6 +577,8 @@ export function useApplyServiceUpdate(envId: string) {
 export interface CreateRequest {
   spec: Record<string, unknown>;
   objects?: () => readonly ServiceStagedObject[];
+  // The override of a scan refusal, sent only on the resend of a refused job.
+  vulnOverride?: ServiceVulnOverride;
 }
 
 // useReviewServiceCreate is the mutation behind Review changes on the Create service page. It
@@ -597,12 +610,16 @@ export function useCreateService(envId: string) {
   const queryClient = useQueryClient();
   return useMutation<ServiceCreateResult, ServiceActionError, CreateRequest>({
     mutationKey: serviceActionKey(envId),
-    mutationFn: async ({ spec, objects }) => {
+    mutationFn: async ({ spec, objects, vulnOverride }) => {
       try {
         const staged = objects?.() ?? [];
         const res = await api.POST("/api/env/{envId}/services", {
           params: { path: { envId } },
-          body: staged.length > 0 ? { spec, objects: [...staged] } : { spec },
+          body: {
+            spec,
+            ...(staged.length > 0 ? { objects: [...staged] } : {}),
+            ...(vulnOverride ? { vulnOverride } : {}),
+          },
         });
         if (!res.data) throw actionError(res.error, res.response);
         return res.data;
@@ -613,6 +630,136 @@ export function useCreateService(envId: string) {
     retry: false,
     gcTime: 0,
     onSettled: () => refreshService(queryClient, envId),
+  });
+}
+
+export type ServiceJob = components["schemas"]["ServiceJobBody"];
+
+// How often a running service job is read again. An object so a test can shorten it.
+export const serviceJobTiming = { refetchMs: 1000 };
+
+// ServiceJobError is a read of a service job the server refused or could not answer. The status
+// and the problem type tell a job that is no longer listed (404 service_job_not_found) from every
+// other failure.
+export class ServiceJobError extends Error {
+  readonly status: number;
+  readonly type?: string;
+  constructor(status: number, type?: string) {
+    super(`GET service job failed (${status})`);
+    this.name = "ServiceJobError";
+    this.status = status;
+    this.type = type;
+  }
+}
+
+// isServiceJobGone says whether the server answered that the job is not listed: a finished job
+// stays for ten minutes, and the address may name a job of another environment.
+export function isServiceJobGone(error: unknown): boolean {
+  return (
+    error instanceof ServiceJobError &&
+    error.status === 404 &&
+    error.type === "service_job_not_found"
+  );
+}
+
+// isServiceJobDenied says whether the server refused the read for who is asking: the session lapsed (401) or the person no
+// longer may read the job (403). Reading again gets the same answer, so the follower stops.
+export function isServiceJobDenied(error: unknown): boolean {
+  return error instanceof ServiceJobError && (error.status === 401 || error.status === 403);
+}
+
+// How many reads of a job that fail one after another the page lets pass before it says it can't reach the server.
+export const SERVICE_JOB_FAILURES_SHOWN = 3;
+
+// Whether a job has ended, however it ended.
+export function isServiceJobEnded(job: ServiceJob | undefined): boolean {
+  return job !== undefined && job.state !== "running";
+}
+
+function serviceJobKey(envId: string, jobId: string) {
+  return ["env", envId, "service-jobs", jobId] as const;
+}
+
+// useServiceJob follows the job a gated service create or edit started: it is read every second
+// while it runs and no more once it has ended, and the services are read again once it has ended,
+// whatever it came to (a write that stopped partway may have changed things). It does not retry,
+// and gcTime 0 keeps what it carries out of the cache once nothing is watching. Without a job ID
+// it reads nothing. A job that is gone (404) and a read the server refuses for who is asking (401,
+// 403) are not read again; any other failure is, and failures counts those that came one after
+// another since a read last answered.
+export function useServiceJob(envId: string, jobId: string | undefined) {
+  const queryClient = useQueryClient();
+  const failures = useRef(0);
+  const query = useQuery({
+    queryKey: serviceJobKey(envId, jobId ?? ""),
+    queryFn: async (): Promise<ServiceJob> => {
+      try {
+        const res = await api.GET("/api/env/{envId}/service-jobs/{jobId}", {
+          params: { path: { envId, jobId: jobId ?? "" } },
+        });
+        if (!res.data) {
+          const problem = readProblem(res.error, res.response);
+          throw new ServiceJobError(problem.status, problem.type);
+        }
+        failures.current = 0;
+        return res.data;
+      } catch (e) {
+        failures.current += 1;
+        // A network failure has no status.
+        throw e instanceof ServiceJobError ? e : new ServiceJobError(0);
+      }
+    },
+    enabled: jobId !== undefined,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: (q) => {
+      if (
+        isServiceJobGone(q.state.error) ||
+        isServiceJobDenied(q.state.error) ||
+        isServiceJobEnded(q.state.data)
+      )
+        return false;
+      return serviceJobTiming.refetchMs;
+    },
+  });
+  // Another job starts its count again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: jobId is the trigger, not a value the effect reads
+  useEffect(() => {
+    failures.current = 0;
+  }, [jobId]);
+  const ended = isServiceJobEnded(query.data);
+  useEffect(() => {
+    if (ended) refreshService(queryClient, envId);
+  }, [ended, queryClient, envId]);
+  return { ...query, failures: failures.current };
+}
+
+// useCancelServiceJob asks the scan of a service create or edit to stop. It is never retried: a
+// second cancel is the person's to send. A job that has already ended (409 job_finished) is not an
+// error to show, because the job's own ending says what became of it. The job is read again
+// whatever the answer.
+export function useCancelServiceJob(envId: string) {
+  const queryClient = useQueryClient();
+  return useMutation<void, ServiceActionError, string>({
+    mutationFn: async (jobId) => {
+      try {
+        const res = await api.POST("/api/env/{envId}/service-jobs/{jobId}/cancel", {
+          params: { path: { envId, jobId } },
+        });
+        if (!res.response.ok) {
+          const err = actionError(res.error, res.response);
+          if (err.status === 409 && err.type === "job_finished") return;
+          throw err;
+        }
+      } catch (e) {
+        throw e instanceof ServiceActionError ? e : new ServiceActionError(0);
+      }
+    },
+    retry: false,
+    onSettled: (_data, _error, jobId) => {
+      void queryClient.invalidateQueries({ queryKey: serviceJobKey(envId, jobId) });
+    },
   });
 }
 

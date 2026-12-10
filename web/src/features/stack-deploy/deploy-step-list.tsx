@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { Check, CircleX, Minus } from "lucide-react";
+import { Check, CircleX, Minus, TriangleAlert } from "lucide-react";
 
 import type { StackJobItem } from "@/api/stacks";
 import { AgentUpdateNotice } from "@/components/agent-update-notice";
@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { failureCopy } from "@/features/pulls/failure-copy";
 import { useEnvName } from "@/features/resources/use-env-name";
 import { CONVERGE_TIMEOUT, DeployServiceRow } from "@/features/stack-deploy/deploy-service-row";
+import { SCAN_STEP, ScanStepRows, SKIP_GATE_OFF } from "@/features/vulns/scan-step-rows";
 import { useT } from "@/i18n/use-t";
 import { formatBytes } from "@/lib/format";
 
@@ -177,11 +178,18 @@ export function FailureText({
 
 type State = StackJobItem["state"];
 
-function StepMark({ state }: { state: State }) {
+// StepMark is the mark of a step by its state. A step that is done reads as the server flags it: a scan
+// step that had no work (skip) is the muted Minus and one that went on past findings or a failed check
+// (warn) is the warning triangle; neither is ever the plain check of a clean step.
+function StepMark({ state, skip, warn }: { state: State; skip?: boolean; warn?: boolean }) {
   switch (state) {
     case "running":
       return <Spinner aria-hidden="true" />;
     case "done":
+      if (skip) return <Minus aria-hidden="true" className="size-4 text-muted-foreground" />;
+      if (warn) {
+        return <TriangleAlert aria-hidden="true" className="size-4 text-status-warning-text" />;
+      }
       return <Check aria-hidden="true" className="size-4 text-status-online-text" />;
     case "failed":
       return <CircleX aria-hidden="true" className="size-4 text-destructive" />;
@@ -192,7 +200,7 @@ function StepMark({ state }: { state: State }) {
 
 export interface DeployStep {
   item: StackJobItem;
-  // The service rows of the step (Deploy services has them).
+  // The service rows of the step (Deploy services has them), or the sub-rows of the scan step.
   rows: StackJobItem[];
 }
 
@@ -219,7 +227,7 @@ function stepLabel(t: Translate, item: StackJobItem, standalone: boolean): strin
   if (item.id.startsWith(PULL_PREFIX)) {
     return t("stackPull.steps.pull", { image: item.result?.image || item.label });
   }
-  if (["check", "lookup", "services", "cleanup"].includes(item.id)) {
+  if (["check", "lookup", "scan", "services", "cleanup"].includes(item.id)) {
     return t(`stackStandalone.steps.${item.id}`);
   }
   for (const [prefix, key] of [
@@ -245,6 +253,12 @@ export function stepsOf(items: readonly StackJobItem[]): DeployStep[] {
   const under = (id: string) => items.filter((i) => i.parent === id);
   const out: DeployStep[] = [];
   for (const top of items.filter((i) => !i.parent)) {
+    if (top.id === SCAN_STEP) {
+      // The scan step is one line whose sub-rows (an image and platform each) are drawn inside it, never
+      // as lines of their own. A gate the server did not wire in is not drawn at all.
+      if (top.result?.skip !== SKIP_GATE_OFF) out.push({ item: top, rows: under(top.id) });
+      continue;
+    }
     if (kindOf(top) !== "group") {
       out.push({ item: top, rows: under(top.id).filter((i) => kindOf(i) === "service") });
     }
@@ -276,14 +290,24 @@ export function DeployStepList({ items, envId }: DeployStepListProps) {
       {steps.map(({ item, rows }) => (
         <li key={item.id} className="flex flex-col gap-1 text-sm">
           <span className="flex items-center gap-2">
-            <StepMark state={item.state} />
+            <StepMark
+              state={item.state}
+              skip={item.id === SCAN_STEP && Boolean(item.result?.skip)}
+              // A deploy the gate let through with findings (blocking off, or overridden) is the amber mark.
+              warn={
+                item.id === SCAN_STEP &&
+                (item.result?.outcome === "warned" || item.result?.outcome === "overridden")
+              }
+            />
             <span className="min-w-0 break-words">{stepLabel(t, item, standalone)}</span>
             <span className="text-muted-foreground">
               {item.result?.cleaned === "true"
                 ? t("stackDeploy.cleanup.label")
                 : item.id.startsWith(PULL_PREFIX) && item.state === "running"
                   ? t("stackPull.phase.pulling")
-                  : t(`stackDeploy.state.${item.state}`)}
+                  : item.id === SCAN_STEP && item.state === "done" && item.result?.skip
+                    ? t("stackDeploy.state.skipped")
+                    : t(`stackDeploy.state.${item.state}`)}
             </span>
             {item.id.startsWith(PULL_PREFIX) && item.total > 0 ? (
               <span className="text-muted-foreground tabular-nums">
@@ -299,7 +323,9 @@ export function DeployStepList({ items, envId }: DeployStepListProps) {
               <FailureText item={item} envId={envId} envName={envName} standalone={standalone} />
             </div>
           ) : null}
-          {rows.length > 0 ? (
+          {item.id === SCAN_STEP ? (
+            <ScanStepRows step={item} rows={rows} envId={envId} />
+          ) : rows.length > 0 ? (
             <ul aria-label={t("stackDeploy.steps.services")} className="ms-6 flex flex-col">
               {rows.map((row) => (
                 <DeployServiceRow

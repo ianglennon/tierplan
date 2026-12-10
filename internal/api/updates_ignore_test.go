@@ -48,10 +48,19 @@ func (h *scriptedHeads) set(repo, digest string) {
 // updatesEnvOf is updatesEnv for a swarm manager the caller configured.
 func updatesEnvOf(t *testing.T, heads *scriptedHeads, cfg dockertest.FakeConfig) (*envFix, envBody) {
 	t.Helper()
+	return updatesEnvTuned(t, heads, cfg, nil)
+}
+
+// updatesEnvTuned is updatesEnvOf for a test that sets a field of the fixture before the router is built.
+func updatesEnvTuned(t *testing.T, heads *scriptedHeads, cfg dockertest.FakeConfig, tune func(*envFix)) (*envFix, envBody) {
+	t.Helper()
 	f := newEnvFix(t, cfg)
 	f.clusters = envs.NewClusters(f.svc, f.snaps, envs.ClusterOptions{Now: f.clk.now})
 	f.svc.WithClusters(f.clusters)
 	f.updateHeads = heads
+	if tune != nil {
+		tune(f)
+	}
 	f.h = f.build(t)
 	e := f.add(t)
 	awaitOnline(t, f.mon, e.ID)

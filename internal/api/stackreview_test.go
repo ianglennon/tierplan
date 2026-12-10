@@ -8,20 +8,26 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/swarm"
 
+	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/stacks/stackstest"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/vulns"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -41,7 +47,14 @@ type stackReviewAnswer struct {
 	} `json:"summary"`
 	Images []struct {
 		Service, Image, Digest, Current, State, Note string
+		Vuln                                         *reviewVulnAnswer `json:"vuln"`
 	} `json:"images"`
+	Gate *struct {
+		Scanning        bool    `json:"scanning"`
+		Blocking        bool    `json:"blocking"`
+		Threshold       float64 `json:"threshold"`
+		OverrideAllowed bool    `json:"overrideAllowed"`
+	} `json:"gate"`
 	Services []struct {
 		Name, Short, Change string
 		Current, Next       map[string]any
@@ -75,6 +88,44 @@ type stackReviewAnswer struct {
 		BaseToDeployed []concurrentFile `json:"baseToDeployed"`
 		BaseToDraft    []concurrentFile `json:"baseToDraft"`
 	} `json:"concurrent"`
+}
+
+// reviewVulnAnswer is the vuln of one image row of a review.
+type reviewVulnAnswer struct {
+	State string `json:"state"`
+	Badge struct {
+		State, Reason, DBLevel string
+		DBAgeDays              int `json:"dbAgeDays"`
+	} `json:"badge"`
+	Verdict *struct {
+		Block      int     `json:"block"`
+		BlockMin   float64 `json:"blockMin"`
+		Notify     int     `json:"notify"`
+		WorstScore float64 `json:"worstScore"`
+	} `json:"verdict"`
+	ScannedAt  string   `json:"scannedAt"`
+	WouldBlock bool     `json:"wouldBlock"`
+	Keys       []string `json:"keys"`
+}
+
+// fakeScanReview is the scan gate's read-only side, answering from a table and recording what it was asked.
+type fakeScanReview struct {
+	mu     sync.Mutex
+	answer vulnscan.ReviewAnswer
+	asked  [][]vulnscan.ReviewImage
+}
+
+func (f *fakeScanReview) Review(_ context.Context, _ string, images []vulnscan.ReviewImage) vulnscan.ReviewAnswer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, slices.Clone(images))
+	return f.answer
+}
+
+func (f *fakeScanReview) calls() [][]vulnscan.ReviewImage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.asked)
 }
 
 // concurrentFile is one file of a concurrent diff, as the review answers it.
@@ -220,6 +271,286 @@ func TestReviewThenDeployUsesTheReviewedDigests(t *testing.T) {
 	}
 	if len(rv.Images) != 1 || rv.Images[0].State != "pinned" || rv.Images[0].Digest != first || rv.Summary.ImagesPinned != 1 {
 		t.Errorf("images = %+v, want the running digest kept although the tag moved", rv.Images)
+	}
+}
+
+// TestStackReviewCarriesVerdict (D-25): a deploy review carries, for each incoming image, the stored verdict the gate's read
+// side gives, and the environment's gate settings. It is advisory: the review is made and nothing is held back.
+func TestStackReviewCarriesVerdict(t *testing.T) {
+	t.Parallel()
+	review := &fakeScanReview{}
+	f, e := stackEnvTuned(t, func(f *envFix) { f.scanReview = review })
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "shop")
+	saveCompose(t, operator, st.ID, reviewCompose, `[]`)
+	digest := dockertest.FakeDigestOf("docker.io/library/nginx:1.27-alpine")
+	scanned := time.Date(2026, 12, 9, 3, 30, 0, 0, time.UTC)
+	review.answer = vulnscan.ReviewAnswer{
+		Gated: true, BlockMin: 9.0, OverrideAllowed: true,
+		Images: map[string]vulnscan.ReviewImageState{"web": {
+			State: vulnscan.ReviewVerdict, Badge: vulnscan.Badge{State: vulnscan.BadgeVulnerable, DBLevel: "current", DBAgeDays: 1},
+			HasVerdict: true, Thresholds: vulns.Thresholds{NotifyMin: 70, BlockMin: 90},
+			Summary: vulns.Summary{Critical: 1, Notify: 1, NotifyCritical: 1, Block: 1, WorstTenths: 98}, ScannedAt: scanned,
+			Keys: []string{"abc_linux_amd64"},
+		}},
+	}
+
+	rv, code, raw := operator.reviewStack(st.ID, `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("review: %d %s", code, raw)
+	}
+	if len(rv.Images) != 1 || rv.Images[0].Vuln == nil {
+		t.Fatalf("images = %+v, want one row with a vuln", rv.Images)
+	}
+	v := rv.Images[0].Vuln
+	if v.State != "verdict" || v.Verdict == nil || v.Verdict.Block != 1 || v.Verdict.BlockMin != 9.0 || v.Verdict.WorstScore != 9.8 {
+		t.Errorf("vuln = %+v verdict %+v, want state verdict with one blocking finding, as scores", v, v.Verdict)
+	}
+	if v.WouldBlock || v.Badge.State != "vulnerable" || v.Badge.DBLevel != "current" || v.Badge.DBAgeDays != 1 || len(v.Keys) != 1 || v.ScannedAt != scanned.Format(time.RFC3339) {
+		t.Errorf("vuln = %+v, want the badge, the key and the time as the gate gave them, and no wouldBlock", v)
+	}
+	if g := rv.Gate; g == nil || !g.Scanning || g.Blocking || g.Threshold != 9.0 || !g.OverrideAllowed {
+		t.Errorf("gate = %+v, want scanning, not blocking, threshold 9 and overrides allowed", g)
+	}
+	// The gate was asked about the digest the review chose, so the page's state for that image is the one it shows.
+	asked := review.calls()
+	if len(asked) != 1 || len(asked[0]) != 1 || asked[0][0].Service != "web" || asked[0][0].Ref != "nginx:1.27-alpine@"+digest {
+		t.Errorf("asked = %+v, want web at the reviewed digest %s", asked, digest)
+	}
+	if rv.Pins["shop_web"] == "" || len(rv.Problems) != 0 {
+		t.Errorf("the rest of the review = pins %v problems %+v, want it answered as before", rv.Pins, rv.Problems)
+	}
+}
+
+// notScannedAnswer is the gate's answer for an environment that is gated and holds none of the incoming images.
+func notScannedAnswer(services ...string) vulnscan.ReviewAnswer {
+	ans := vulnscan.ReviewAnswer{Gated: true, BlockMin: 9.0, Images: map[string]vulnscan.ReviewImageState{}}
+	for _, svc := range services {
+		ans.Images[svc] = vulnscan.ReviewImageState{
+			State: vulnscan.ReviewNotScanned, Badge: vulnscan.Badge{State: vulnscan.BadgeNotScanned, DBLevel: "none"}, Keys: []string{},
+		}
+	}
+	return ans
+}
+
+// TestStackReviewVulnModes (D-21, D-25, D-02): rollback and restore reviews are never gated, so they carry no gate and no
+// vuln; a row that keeps its digest says unchanged and is not asked about; a review of an environment whose scanning is off
+// carries a gate that says so and no vuln at all.
+func TestStackReviewVulnModes(t *testing.T) {
+	t.Parallel()
+	review := &fakeScanReview{}
+	f, e := stackEnvTuned(t, func(f *envFix) { f.scanReview = review })
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "vm")
+	f.deployGood(t, operator, st.ID, updateCompose)
+	review.answer = notScannedAnswer("web", "api")
+	before := len(review.calls())
+
+	for name, body := range map[string]string{"rollback": `{"mode":"rollback","revision":1}`, "restore": `{"mode":"restore"}`} {
+		rv, code, raw := operator.reviewStack(st.ID, body)
+		if code != http.StatusOK {
+			t.Fatalf("%s review: %d %s", name, code, raw)
+		}
+		if rv.Gate != nil {
+			t.Errorf("%s review gate = %+v, want none: it is never gated", name, rv.Gate)
+		}
+		for _, r := range rv.Images {
+			if r.Vuln != nil {
+				t.Errorf("%s review row %s has vuln %+v, want none", name, r.Service, r.Vuln)
+			}
+		}
+	}
+	if n := len(review.calls()); n != before {
+		t.Errorf("the gate was asked %d times by a rollback or restore review, want none", n-before)
+	}
+
+	// A deploy of the unchanged draft keeps both digests: each row says unchanged and the gate is asked about no image.
+	rv, code, raw := operator.reviewStack(st.ID, `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("deploy review: %d %s", code, raw)
+	}
+	if len(rv.Images) != 2 || rv.Gate == nil || !rv.Gate.Scanning {
+		t.Fatalf("images = %+v gate = %+v, want two rows and a gate that scans", rv.Images, rv.Gate)
+	}
+	for _, r := range rv.Images {
+		if r.State != "pinned" || r.Vuln == nil || r.Vuln.State != "unchanged" || r.Vuln.WouldBlock || r.Vuln.Verdict != nil || len(r.Vuln.Keys) != 0 {
+			t.Errorf("row %+v, want a pinned row that says vuln unchanged", r)
+		}
+	}
+	if calls := review.calls(); len(calls[len(calls)-1]) != 0 {
+		t.Errorf("the gate was asked about %+v, want no image: both digests are kept", calls[len(calls)-1])
+	}
+
+	// An update of web moves its digest: web is asked about and api, which keeps its digest, is not.
+	f.fake.SetDistributionDigest("docker.io/library/nginx:1.27-alpine", "sha256:"+strings.Repeat("b", 64))
+	rv, code, raw = operator.reviewStack(st.ID, `{"mode":"update","services":["web"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("update review: %d %s", code, raw)
+	}
+	rows := map[string]*reviewVulnAnswer{}
+	for _, r := range rv.Images {
+		rows[r.Service] = r.Vuln
+	}
+	if rows["web"] == nil || rows["web"].State != "not_scanned" || rows["web"].Badge.State != "not_scanned" || rows["api"] == nil || rows["api"].State != "unchanged" {
+		t.Errorf("rows = web %+v api %+v, want web not_scanned and api unchanged", rows["web"], rows["api"])
+	}
+	if calls := review.calls(); len(calls[len(calls)-1]) != 1 || calls[len(calls)-1][0].Service != "web" {
+		t.Errorf("the gate was asked about %+v, want web only", calls[len(calls)-1])
+	}
+
+	// With scanning off the review says so and the column is left empty, as for an environment with no gate.
+	review.answer = vulnscan.ReviewAnswer{Skip: stackops.SkipScanningOff, BlockMin: 9.0}
+	rv, code, raw = operator.reviewStack(st.ID, `{"mode":"update","services":["web"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("review with scanning off: %d %s", code, raw)
+	}
+	if rv.Gate == nil || rv.Gate.Scanning {
+		t.Errorf("gate = %+v, want scanning false", rv.Gate)
+	}
+	for _, r := range rv.Images {
+		if r.Vuln != nil {
+			t.Errorf("row %s has vuln %+v with scanning off, want none", r.Service, r.Vuln)
+		}
+	}
+}
+
+// TestStackReviewNeverPulls (T-35-19): a deploy review with an incoming image asks the gate's read side and writes nothing
+// to the engine: no pull, no service change.
+func TestStackReviewNeverPulls(t *testing.T) {
+	t.Parallel()
+	review := &fakeScanReview{answer: notScannedAnswer("web")}
+	f, e := stackEnvTuned(t, func(f *envFix) { f.scanReview = review })
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "np")
+	saveCompose(t, operator, st.ID, reviewCompose, `[]`)
+
+	rv, code, raw := operator.reviewStack(st.ID, `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("review: %d %s", code, raw)
+	}
+	if len(rv.Images) != 1 || rv.Images[0].State != "new" || rv.Images[0].Vuln == nil || rv.Images[0].Vuln.State != "not_scanned" {
+		t.Fatalf("images = %+v, want one new image that will be scanned", rv.Images)
+	}
+	if n := len(review.calls()); n != 1 {
+		t.Fatalf("the gate was asked %d times, want once", n)
+	}
+	for _, w := range f.fake.Writes() {
+		if strings.Contains(w, "/images/create") {
+			t.Errorf("the review pulled an image: %s", w)
+		}
+	}
+	if w := f.fake.Writes(); len(w) != 0 {
+		t.Errorf("a review wrote %v", w)
+	}
+}
+
+// TestStackReviewVerdictMatchesImagesPage (D-25, Phase 34): the review and the Vulnerabilities page never disagree. For one
+// environment and one image with a stored result, the verdict, the badge and the time of the review's row, as JSON, are those
+// the environment's image list answers for the same image, so a field added to one body and not the other fails here.
+func TestStackReviewVerdictMatchesImagesPage(t *testing.T) {
+	t.Parallel()
+	holders := &listHolders{byEnv: map[string][]vulnscan.Holder{}}
+	var store *vulnscan.Store
+	var cache *vulnscan.PolicyCache
+	f, e := stackEnvTuned(t, func(f *envFix) {
+		store = vulnscan.NewStore(f.st, f.clk.now)
+		ps := &vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write}
+		cache = &vulnscan.PolicyCache{Store: ps}
+		if err := cache.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		svc := vulnscan.NewService(vulnscan.ServiceConfig{Store: store, Policy: cache, Holders: holders})
+		viewer := &vulnscan.Viewer{Service: svc, Store: store, Policy: cache, Ignores: vulnscan.IgnoreStore{Q: f.st.Q, W: f.st.Write}, Now: f.clk.now}
+		f.vulnscan = &api.VulnScanDeps{Policy: ps, Now: f.clk.now, Images: viewer, Findings: viewer, Envs: f.svc}
+		f.scanReview = &vulnscan.Gate{Service: svc, Store: store, Holders: holders, Policies: cache, Viewer: viewer, Clock: fixtureClock{f.clk}}
+	})
+	ctx := context.Background()
+	ps := &vulnscan.PolicyStore{Q: f.st.Q, W: f.st.Write}
+	_, version, err := ps.Env(ctx, e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err := ps.SetEnv(ctx, f.st.Q, e.ID, vulnscan.Overrides{Enabled: &on}, version, "test", f.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "mp")
+	saveCompose(t, operator, st.ID, reviewCompose, `[]`)
+
+	// An image the environment holds under the digest the review will choose, with a stored result that counts for block.
+	digest := dockertest.FakeDigestOf("docker.io/library/nginx:1.27-alpine")
+	k := imageKey(1)
+	h := localHolder(e.ID, k)
+	h.Local, h.Names = false, []string{"nginx:1.27-alpine", "nginx@" + digest}
+	holders.set(e.ID, h)
+	err = store.Save(ctx, vulnscan.SaveInput{
+		Key: k, Scope: vulnscan.ScopeShared, Via: vulnscan.ViaScan, ScannedAt: f.clk.now(), DBSchema: 2, DBBuiltAt: f.clk.now().Add(-time.Hour),
+		Source: vulnscan.Source{EnvID: e.ID, AgentID: "agent-mp", NodeID: "node-mp", ScannerName: "trivy", ScannerVersion: "0.77.0"},
+		Report: &scanwire.Report{
+			V: scanwire.ReportVersion, Analysable: true, Counts: scanwire.Counts{Critical: 1, High: 1},
+			Findings: []scanwire.Finding{nvdFinding("CVE-2026-0001", "zlib", "1.3.1", 9.8), nvdFinding("CVE-2026-0002", "libx", "", 7.5)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The fixture's environment is the server's own socket, which no scan reaches without an agent, and a stack of an agent
+	// environment needs a connected agent that the fixture has not. The review is made as it is, with a gate that has no kind
+	// to ask, so it judges as for an agent's environment; the image list is read while the environment is marked an agent's,
+	// which is what its badge then answers.
+	var page, rev struct {
+		Images []map[string]any `json:"images"`
+	}
+	setKind := func(kind string) {
+		t.Helper()
+		if _, err := f.st.Write.Exec(`UPDATE environments SET kind = ? WHERE id = ?`, kind, e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setKind("agent")
+	rec := operator.do(http.MethodGet, "vulns/images", "")
+	setKind("local")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("images: %d %s", rec.Code, rec.Body)
+	} else if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if rec := operator.do(http.MethodPost, "stacks/"+st.ID+"/review", `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("review: %d %s", rec.Code, rec.Body)
+	} else if err := json.Unmarshal(rec.Body.Bytes(), &rev); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Images) != 1 || len(rev.Images) != 1 {
+		t.Fatalf("page images %d, review images %d, want one of each", len(page.Images), len(rev.Images))
+	}
+	vuln, _ := rev.Images[0]["vuln"].(map[string]any)
+	if vuln == nil || vuln["state"] != "verdict" {
+		t.Fatalf("review vuln = %v, want state verdict", rev.Images[0]["vuln"])
+	}
+	img := page.Images[0]
+	if page := img["verdict"]; page == nil || !reflect.DeepEqual(vuln["verdict"], page) {
+		t.Errorf("verdict: review %v, page %v, want them equal", vuln["verdict"], page)
+	}
+	if !reflect.DeepEqual(vuln["badge"], img["badge"]) {
+		t.Errorf("badge: review %v, page %v, want them equal", vuln["badge"], img["badge"])
+	}
+	if vuln["scannedAt"] != img["scannedAt"] || vuln["scannedAt"] == nil {
+		t.Errorf("scannedAt: review %v, page %v, want them equal", vuln["scannedAt"], img["scannedAt"])
+	}
+	if keys, _ := vuln["keys"].([]any); len(keys) != 1 || keys[0] != img["key"] {
+		t.Errorf("keys: review %v, page key %v", vuln["keys"], img["key"])
+	}
+	if b, _ := img["badge"].(map[string]any); b["state"] != "vulnerable" {
+		t.Errorf("badge = %v, want vulnerable: the fixture's finding counts for notify", img["badge"])
 	}
 }
 

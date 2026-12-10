@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   isServiceGone,
-  type ServiceActionError,
+  ServiceActionError,
   type ServiceReview,
   type ServiceSpec,
   serviceSpecQuery,
@@ -243,11 +243,18 @@ export function ServiceEditorPage({
   useEffect(() => () => staged.reset(), [staged]);
   // The objects the apply in flight makes first, for its steps.
   const [creating, setCreating] = useState<{ kind: StagedKind; name: string }[]>([]);
+  // The job a gated write started, when the answer named one. The write is only started until the
+  // job says it is done, so the staged values stay in the page until then.
+  const [jobId, setJobId] = useState<string>();
 
   const reviewMutation = useReviewServiceUpdate(envId);
   const applyMutation = useApplyServiceUpdate(envId);
   const reviewCreateMutation = useReviewServiceCreate(envId);
   const createMutation = useCreateService(envId);
+  // The resend of a refused write with an override has its own mutations, so that the refusal on
+  // screen stays what it is while the resend is out and when the server refuses that too.
+  const overrideApply = useApplyServiceUpdate(envId);
+  const overrideCreate = useCreateService(envId);
   // Whichever pair of requests this page makes.
   const review$ = create ? reviewCreateMutation : reviewMutation;
   const write$ = create ? createMutation : applyMutation;
@@ -364,6 +371,9 @@ export function ServiceEditorPage({
   function backToEditing() {
     turn.current++;
     write$.reset();
+    overrideApply.reset();
+    overrideCreate.reset();
+    setJobId(undefined);
     setReview(undefined);
     setJudged(undefined);
     setStage("edit");
@@ -377,36 +387,69 @@ export function ServiceEditorPage({
     const missing = review.missing;
     const planned = objectsForApply(missing, staged).objects;
     setCreating(planned.map((o) => ({ kind: o.kind, name: o.name })));
+    setJobId(undefined);
     setStage("apply");
     const objects = () => objectsForApply(missing, staged).objects;
-    // The values have been sent once the request is accepted; nothing of them stays in the page.
+    // An answer without a job is the write done: the values have been sent, and nothing of them
+    // stays in the page. An answer with one is only the start of it: the values stay until the job
+    // ends done, so a write that is refused or stopped can be sent again with them.
+    const accepted = (answer: { jobId?: string }) => {
+      if (answer.jobId) setJobId(answer.jobId);
+      else done();
+    };
     if (create) {
-      createMutation.mutate(
-        { spec: judged, objects },
-        {
-          onSuccess: () => {
-            staged.reset();
-            toastSuccess(t("specEditor.create.toast", { name }));
-          },
-        },
-      );
+      createMutation.mutate({ spec: judged, objects }, { onSuccess: accepted });
       return;
     }
     applyMutation.mutate(
       { serviceId: editedId, version: data.version, spec: judged, objects },
-      {
-        onSuccess: () => {
-          staged.reset();
-          toastSuccess(t("specEditor.apply.toast", { name: data.name }));
-        },
-      },
+      { onSuccess: accepted },
     );
+  }
+
+  // The write is done: nothing is kept for a resend, and the person is told.
+  function done() {
+    staged.reset();
+    toastSuccess(
+      create
+        ? t("specEditor.create.toast", { name })
+        : t("specEditor.apply.toast", { name: data?.name ?? name }),
+    );
+  }
+
+  // The refused write, sent again as it was (the version, the judged spec, the objects read from
+  // the staged store as the request goes) with the override the person gave. It resolves once the
+  // server took it, and then the editor follows the new job; a refusal rejects with the problem
+  // and nothing else changes, so the dialog says why and keeps the reason.
+  async function onOverride(reason: string, keys: string[]) {
+    if (!data || !review || !judged) throw new ServiceActionError(0);
+    const missing = review.missing;
+    const objects = () => objectsForApply(missing, staged).objects;
+    const vulnOverride = { reason, keys };
+    const answer: { jobId?: string } = create
+      ? await overrideCreate.mutateAsync({ spec: judged, objects, vulnOverride })
+      : await overrideApply.mutateAsync({
+          serviceId: editedId,
+          version: data.version,
+          spec: judged,
+          objects,
+          vulnOverride,
+        });
+    // An answer without a job is the write done, as it is for the first request.
+    if (answer.jobId) setJobId(answer.jobId);
+    else {
+      setJobId(undefined);
+      done();
+    }
   }
 
   async function reload() {
     turn.current++;
     applyMutation.reset();
+    overrideApply.reset();
+    overrideCreate.reset();
     reviewMutation.reset();
+    setJobId(undefined);
     const reread = await specQuery.refetch();
     if (!reread.data) return;
     staged.reset();
@@ -422,7 +465,7 @@ export function ServiceEditorPage({
   }
 
   // The service to go to: the one edited, or the one just made.
-  const serviceId = create ? (createMutation.data?.id ?? "") : editedId;
+  const serviceId = create ? overrideCreate.data?.id || createMutation.data?.id || "" : editedId;
   const toService = () =>
     void (create
       ? navigate({ to: "/env/$envId/services", params: { envId } })
@@ -690,6 +733,9 @@ export function ServiceEditorPage({
           error={write$.error ?? undefined}
           lookup={review?.image.changed ?? false}
           objects={creating}
+          jobId={jobId}
+          onJobDone={done}
+          onOverride={onOverride}
           onBack={backToEditing}
           onClose={toService}
           onReload={() => void reload()}

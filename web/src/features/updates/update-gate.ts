@@ -151,6 +151,9 @@ function holderWords(
   if (holder?.kind === "update" && holder.workload) {
     return t("updates.menu.disabled.busyUpdate", { workload: holder.workload });
   }
+  if (holder?.kind === "service" && holder.workload) {
+    return t("updates.menu.disabled.busyService", { workload: holder.workload });
+  }
   if (holder?.stack) return t("updates.menu.disabled.busyStack", { stack: holder.stack });
   return t("updates.menu.disabled.busyOther", { environment: envName });
 }

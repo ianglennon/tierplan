@@ -73,6 +73,8 @@ function policy(over: Partial<VulnScanEnvPolicy> = {}): VulnScanEnvPolicy {
     schedulePreset: null,
     notifyMin: null,
     blockMin: null,
+    blockEnabled: null,
+    overrideAllowed: null,
     shareResults: null,
     memoryBytes: null,
     nanoCpus: null,
@@ -86,6 +88,11 @@ function policy(over: Partial<VulnScanEnvPolicy> = {}): VulnScanEnvPolicy {
       notifyMinOrigin: "global",
       blockMin: 9,
       blockMinOrigin: "global",
+      blockEnabled: false,
+      blockEnabledOrigin: "global",
+      overrideAllowed: true,
+      overrideAllowedOrigin: "global",
+      blocking: false,
       shareResults: true,
       memoryBytes: 0,
       nanoCpus: 0,
@@ -130,6 +137,8 @@ function applied(body: Record<string, unknown>): VulnScanEnvPolicy {
     schedulePreset: (body.schedulePreset as VulnScanEnvPolicy["schedulePreset"]) ?? null,
     notifyMin: (body.notifyMin as number | undefined) ?? null,
     blockMin: (body.blockMin as number | undefined) ?? null,
+    blockEnabled: (body.blockEnabled as boolean | undefined) ?? null,
+    overrideAllowed: (body.overrideAllowed as boolean | undefined) ?? null,
   });
   next.effective = {
     ...next.effective,
@@ -138,6 +147,11 @@ function applied(body: Record<string, unknown>): VulnScanEnvPolicy {
     notifyMinOrigin: next.notifyMin === null ? "global" : "environment",
     blockMin: next.blockMin ?? 9,
     blockMinOrigin: next.blockMin === null ? "global" : "environment",
+    blockEnabled: next.blockEnabled ?? false,
+    blockEnabledOrigin: next.blockEnabled === null ? "global" : "environment",
+    overrideAllowed: next.overrideAllowed ?? true,
+    overrideAllowedOrigin: next.overrideAllowed === null ? "global" : "environment",
+    blocking: (next.blockEnabled ?? false) && (next.enabled ?? next.effective.enabled),
   };
   return next;
 }
@@ -269,14 +283,88 @@ describe("EnvVulnsCard overrides", () => {
     });
   });
 
-  it("offers no blocking switch and no resource fields, and says Block at is stored only", async () => {
+  it("says what Block at does, and offers no resource fields", async () => {
     mount();
     const block = await row("Block at");
     expect(
-      block.getByText("Stored for blocking, which is off. Nothing is stopped by this yet."),
+      block.getByText(
+        "Images with a finding at or above this score are blocked when blocking is on.",
+      ),
     ).toBeTruthy();
-    expect(screen.queryByRole("switch", { name: /block/i })).toBeNull();
     expect(screen.queryByText(/memory|CPU|largest image|share/i)).toBeNull();
+  });
+});
+
+describe("EnvVulnsCard gate switches", () => {
+  it("shows Block vulnerable images Off and Allow overrides On after Block at, following the global default", async () => {
+    mount();
+    const blocking = await row("Block vulnerable images");
+    expect(blocking.getByRole("switch").getAttribute("aria-checked")).toBe("false");
+    expect(blocking.getByText("Inherited from global")).toBeTruthy();
+    expect(
+      blocking.getByText(
+        "Refuse a deploy or update when an image has a finding at or above Critical (9.0). Rollbacks are never blocked.",
+      ),
+    ).toBeTruthy();
+    const overrides = await row("Allow overrides");
+    expect(overrides.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+    expect(overrides.getByText(/^Let people with the permission/)).toBeTruthy();
+    expect(overrides.getByText(/This only matters while blocking is on\.$/)).toBeTruthy();
+    // After Block at, in that order.
+    const rows = ["Block at", "Block vulnerable images", "Allow overrides"].map((name) =>
+      screen.getByRole("group", { name }),
+    );
+    expect(rows[0]?.compareDocumentPosition(rows[1] as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(rows[1]?.compareDocumentPosition(rows[2] as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it("turns blocking on, saves blockEnabled true with the version and shows On as set for this environment", async () => {
+    mount();
+    const blocking = await row("Block vulnerable images");
+    fireEvent.click(blocking.getByRole("switch"));
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ blockEnabled: true, version: 3 });
+    const after = await row("Block vulnerable images");
+    await waitFor(() =>
+      expect(after.getByRole("switch").getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(after.getByText("Set for this environment")).toBeTruthy();
+    expect(
+      after.getByRole("button", { name: /Use global for Block vulnerable images/ }),
+    ).toBeTruthy();
+    // With blocking on, the override helper no longer says it matters only then.
+    const overrides = await row("Allow overrides");
+    expect(overrides.queryByText(/This only matters while blocking is on\./)).toBeNull();
+  });
+
+  it("sends null for a gate switch set back with Use global, and carries one it does not edit", async () => {
+    held = policy({
+      overrideAllowed: false,
+      blockEnabled: true,
+      effective: {
+        ...policy().effective,
+        blockEnabled: true,
+        blockEnabledOrigin: "environment",
+        overrideAllowed: false,
+        overrideAllowedOrigin: "environment",
+        blocking: true,
+      },
+    });
+    mount();
+    const overrides = await row("Allow overrides");
+    expect(overrides.getByText("Set for this environment")).toBeTruthy();
+    fireEvent.click(overrides.getByRole("button", { name: /Use global for Allow overrides/ }));
+    // The caller cannot read the defaults, so the row keeps its value and says it follows them.
+    await waitFor(() => expect(overrides.getByText("Inherited from global")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ blockEnabled: true, overrideAllowed: null, version: 3 });
   });
 });
 
@@ -289,6 +377,144 @@ function holding(...names: string[]) {
 
 const reasonOf = (el: HTMLElement) =>
   document.getElementById(el.getAttribute("aria-describedby")?.split(" ").pop() ?? "")?.textContent;
+
+describe("EnvVulnsCard where blocking cannot run", () => {
+  const SCANNING_OFF = {
+    enabled: false,
+    effective: { ...policy().effective, enabled: false },
+  } as const;
+
+  it("holds the block switch shut with the reason while scanning is off, and leaves Allow overrides editable", async () => {
+    held = policy(SCANNING_OFF);
+    mount();
+    const sw = (await row("Block vulnerable images")).getByRole("switch");
+    expect(sw.getAttribute("aria-disabled")).toBe("true");
+    expect(reasonOf(sw)).toBe("Turn on scanning first. Blocking needs a scan.");
+    fireEvent.click(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    const overrides = (await row("Allow overrides")).getByRole("switch");
+    expect(overrides.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(overrides);
+    expect(overrides.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("holds the block switch shut as soon as the draft turns scanning off, and opens it when scanning is on again", async () => {
+    mount();
+    // The switch is drawn again when it is held, so it is read afresh each time.
+    const blockSwitch = async () => (await row("Block vulnerable images")).getByRole("switch");
+    const scanning = (await row("Scan images for vulnerabilities")).getByRole("switch");
+    expect((await blockSwitch()).getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(scanning);
+    await waitFor(async () =>
+      expect((await blockSwitch()).getAttribute("aria-disabled")).toBe("true"),
+    );
+    fireEvent.click((await row("Scan images for vulnerabilities")).getByRole("switch"));
+    await waitFor(async () =>
+      expect((await blockSwitch()).getAttribute("aria-disabled")).toBeNull(),
+    );
+  });
+
+  it("keeps a stored On shown and says blocking is paused while scanning is off", async () => {
+    held = policy({
+      ...SCANNING_OFF,
+      blockEnabled: true,
+      effective: {
+        ...SCANNING_OFF.effective,
+        blockEnabled: true,
+        blockEnabledOrigin: "environment",
+        blocking: false,
+      },
+    });
+    mount();
+    const blocking = await row("Block vulnerable images");
+    expect(blocking.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+    expect(blocking.getByText("Blocking is paused while scanning is off.")).toBeTruthy();
+  });
+
+  it("lets a stored On be switched off while scanning is off, and then holds it shut", async () => {
+    held = policy({
+      ...SCANNING_OFF,
+      blockEnabled: true,
+      effective: {
+        ...SCANNING_OFF.effective,
+        blockEnabled: true,
+        blockEnabledOrigin: "environment",
+        blocking: false,
+      },
+    });
+    mount();
+    const blockSwitch = async () => (await row("Block vulnerable images")).getByRole("switch");
+    expect((await blockSwitch()).getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(await blockSwitch());
+    await waitFor(async () =>
+      expect((await blockSwitch()).getAttribute("aria-checked")).toBe("false"),
+    );
+    expect((await blockSwitch()).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText("Blocking is paused while scanning is off.")).toBeNull();
+  });
+
+  it("says nothing is paused while scanning is on, or while blocking is off", async () => {
+    held = policy(SCANNING_OFF);
+    mount();
+    await row("Block vulnerable images");
+    expect(screen.queryByText("Blocking is paused while scanning is off.")).toBeNull();
+  });
+
+  it("offers neither gate switch on a local environment", async () => {
+    mount({ ...AGENT_ENV, kind: "local" } as EnvironmentItem);
+    await screen.findByText(/^Scanning needs an agent on this host\./);
+    expect(screen.queryByText("Block vulnerable images")).toBeNull();
+    expect(screen.queryByText("Allow overrides")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("shows the server's refusal under the switch, linked to it, and keeps the draft", async () => {
+    saveAnswer = () =>
+      problem(
+        "blocking_needs_scanning",
+        422,
+        "scanning would be off in this environment after the save",
+      );
+    mount({ ...AGENT_ENV, name: "Production" } as EnvironmentItem);
+    const blocking = await row("Block vulnerable images");
+    fireEvent.click(blocking.getByRole("switch"));
+    fireEvent.click(screen.getByRole("button", { name: SAVE }));
+    const message = await screen.findByText(
+      "Turn on scanning for Production before turning on blocking.",
+    );
+    expect(message.className).toContain("text-destructive");
+    const sw = (await row("Block vulnerable images")).getByRole("switch");
+    expect(sw.getAttribute("aria-describedby")?.split(" ")).toContain(message.id);
+    expect(message.id).not.toBe("");
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(
+      screen.queryByText("TierPlan couldn't save the scanning settings. Try again."),
+    ).toBeNull();
+    expect(toasts.success).not.toHaveBeenCalled();
+    // Changing the switch again lifts the refusal.
+    fireEvent.click(sw);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Turn on scanning for Production before turning on blocking."),
+      ).toBeNull(),
+    );
+  });
+
+  it("holds both gate switches shut with the permission reason without vulns.policy", async () => {
+    me = holding("vulns.toggle");
+    mount();
+    for (const name of ["Block vulnerable images", "Allow overrides"]) {
+      const sw = (await row(name)).getByRole("switch");
+      expect(sw.getAttribute("aria-disabled")).toBe("true");
+      expect(reasonOf(sw)).toBe("Needs Admin to change this in e1.");
+      const before = sw.getAttribute("aria-checked");
+      fireEvent.click(sw);
+      expect(sw.getAttribute("aria-checked")).toBe(before);
+    }
+    expect(puts).toHaveLength(0);
+  });
+});
 
 describe("EnvVulnsCard permissions, local environments and failures", () => {
   it("lets vulns.policy change the thresholds while the switch and schedule say what they need, and saves only those", async () => {

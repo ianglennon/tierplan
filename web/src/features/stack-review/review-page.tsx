@@ -3,7 +3,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CircleX, Info } from "lucide-react";
+import { CircleX, Info, TriangleAlert } from "lucide-react";
 import { useId, useState } from "react";
 import { useRestoreStack } from "@/api/stack-drift";
 import { usePullStackGit } from "@/api/stack-git";
@@ -13,6 +13,7 @@ import {
   type ReviewMode,
   type ReviewRequestError,
   reviewQuery,
+  type StackDeployInput,
   type StackReview,
   stackQuery,
   useDeployStack,
@@ -40,6 +41,9 @@ import { ServiceDiffList } from "@/features/stack-review/service-diff-list";
 import { WarningsList } from "@/features/stack-review/warnings-list";
 import { YamlDiff } from "@/features/stack-review/yaml-diff";
 import { pullReason } from "@/features/stacks/stack-actions";
+import { thresholdText } from "@/features/vulns/vuln-badge";
+import { type OverrideKey, VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
+import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastInfo } from "@/lib/toast";
 
@@ -227,6 +231,36 @@ function deployReason(
   return undefined;
 }
 
+// overrideKeysOf lists what a reason covers: each content key of the images the stored verdict would block and
+// of the incoming ones that could not be scanned, so the person sees every key the override names (T-35-44).
+function overrideKeysOf(
+  t: Translate,
+  blocked: StackReview["images"],
+  unscannable: StackReview["images"],
+  threshold: number | undefined,
+): OverrideKey[] {
+  const out = new Map<string, OverrideKey>();
+  for (const row of blocked ?? []) {
+    for (const key of row.vuln?.keys ?? []) {
+      out.set(key, {
+        key,
+        image: row.image,
+        breakdown: t("vulnsGate.review.blockCount", {
+          count: row.vuln?.verdict?.block ?? 0,
+          threshold: thresholdText(t, threshold),
+        }),
+      });
+    }
+  }
+  for (const row of unscannable ?? []) {
+    for (const key of row.vuln?.keys ?? []) {
+      if (!out.has(key))
+        out.set(key, { key, image: row.image, reason: row.vuln?.badge.reason || "unknown" });
+    }
+  }
+  return [...out.values()];
+}
+
 // loadRefusal words a review the server would not make.
 function loadRefusal(t: Translate, err: Error | null): string {
   const type = (err as ReviewRequestError | null)?.type;
@@ -267,6 +301,9 @@ export function ReviewPage({
   const [acknowledged, setAcknowledged] = useState(false);
   // The roll back was refused because the stack was deployed again: the review is out of date and says so.
   const [stale, setStale] = useState(false);
+  // The override dialog of "Deploy anyway…".
+  const [overriding, setOverriding] = useState(false);
+  const mayOverride = usePermission("vulns.override", envId);
   const name = stack.data?.name;
   const data = review.data;
   const update = mode === "update";
@@ -352,27 +389,41 @@ export function ReviewPage({
 
   // Deploy sends what was reviewed and nothing else. The button is pending after the first click
   // and the request is never repeated (T-07-73).
+  function deployBody(): StackDeployInput | undefined {
+    if (!data) return undefined;
+    return {
+      draftVersion: data.draftVersion,
+      pins: data.pins,
+      mode: update ? "update" : "deploy",
+      ...(update ? { services } : {}),
+      // Sent only when the review said a deployment was made since, and the box was ticked.
+      ...(data.concurrent && acknowledged ? { acknowledgeConcurrent: true } : {}),
+    };
+  }
+
+  // Deploy anyway sends the same body with the reason and the keys the dialog listed. A refusal stays in the
+  // dialog, which words it and keeps the reason; success opens the console like any deploy.
+  async function deployAnyway(reason: string, keys: string[]) {
+    const body = deployBody();
+    // Nothing is sent here, so the dialog must not close as if it had been: it stays open with the generic
+    // start failure and the reason kept.
+    if (!body || deploy$.isPending || deploy$.isSuccess) throw new Error("deploy_not_started");
+    const answer = await deploy$.mutateAsync({ ...body, vulnOverride: { reason, keys } });
+    onDeployed(answer.jobId);
+  }
+
   function deploy() {
-    if (!data || deploy$.isPending || deploy$.isSuccess) return;
+    const body = deployBody();
+    if (!body || deploy$.isPending || deploy$.isSuccess) return;
     setDeployError(null);
     setRefusalReason(undefined);
-    deploy$.mutate(
-      {
-        draftVersion: data.draftVersion,
-        pins: data.pins,
-        mode: update ? "update" : "deploy",
-        ...(update ? { services } : {}),
-        // Sent only when the review said a deployment was made since, and the box was ticked.
-        ...(data.concurrent && acknowledged ? { acknowledgeConcurrent: true } : {}),
+    deploy$.mutate(body, {
+      onSuccess: (answer) => onDeployed(answer.jobId),
+      onError: (err) => {
+        setDeployError(deployRefusal(t, err, envName));
+        setRefusalReason(refusalDetail(err));
       },
-      {
-        onSuccess: (answer) => onDeployed(answer.jobId),
-        onError: (err) => {
-          setDeployError(deployRefusal(t, err, envName));
-          setRefusalReason(refusalDetail(err));
-        },
-      },
-    );
+    });
   }
 
   // The lock shows in the stack's own answer and in the review's problems; either holds Deploy back.
@@ -386,6 +437,28 @@ export function ReviewPage({
       ? rollback$.isPending || rollback$.isSuccess
       : deploy$.isPending || deploy$.isSuccess;
   const reasonId = useId();
+  // The stored verdict is advisory (D-25): it warns, and offers the override, and never holds Deploy back.
+  const gate = data?.gate;
+  const gateOn = gate?.blocking === true && (mode === "deploy" || update);
+  const images = data?.images ?? [];
+  const wouldBlock = gateOn ? images.filter((i) => i.vuln?.wouldBlock) : [];
+  const unscannable = gateOn ? images.filter((i) => i.vuln?.state === "unscannable") : [];
+  const overrideKeys = overrideKeysOf(t, wouldBlock, unscannable, gate?.threshold);
+  // Deploy anyway is offered only to someone who may use it, and never in place of a Deploy held back for
+  // another reason: that keeps its label, its tooltip and aria-disabled.
+  const anyway =
+    wouldBlock.length > 0 &&
+    gate?.overrideAllowed === true &&
+    mayOverride &&
+    overrideKeys.length > 0 &&
+    !blocked;
+  // How the summary Alert ends: what this person can do about it.
+  const overrideSentence =
+    gate?.overrideAllowed !== true
+      ? t("vulnsGate.review.overridesOff", { environment: envName })
+      : !mayOverride
+        ? t("vulnsGate.review.askPermission", { permission: t("grants.extra.vulnsOverride.label") })
+        : t(update ? "vulnsGate.review.canOverrideUpdate" : "vulnsGate.review.canOverride");
   const problems = (data?.problems ?? []).filter((p) => p.code !== OPERATION_LOCKED);
   const changed = data?.services ?? [];
   const unchanged = data !== undefined && noChange(data);
@@ -412,7 +485,15 @@ export function ReviewPage({
       aria-disabled={blocked || starting ? true : undefined}
       aria-describedby={reason ? reasonId : undefined}
       onClick={
-        blocked || starting ? pressed : restore ? restoreStack : rollback ? rollBack : deploy
+        blocked || starting
+          ? pressed
+          : anyway
+            ? () => setOverriding(true)
+            : restore
+              ? restoreStack
+              : rollback
+                ? rollBack
+                : deploy
       }
     >
       {starting ? (
@@ -426,6 +507,8 @@ export function ReviewPage({
                 : "stackReview.footer.starting",
           )}
         </>
+      ) : anyway ? (
+        t(update ? "vulnsGate.review.updateAnyway" : "vulnsGate.review.deployAnyway")
       ) : (
         t(
           restore
@@ -578,11 +661,25 @@ export function ReviewPage({
               repoPath={stack.data?.git?.repoPath ?? ""}
             />
           ) : null}
+          {wouldBlock.length > 0 && gate ? (
+            <Alert variant="warning" role="status" data-testid="would-block-alert">
+              <TriangleAlert aria-hidden="true" />
+              <AlertTitle>
+                {t("vulnsGate.review.blockedTitle", { count: wouldBlock.length })}
+              </AlertTitle>
+              <AlertDescription>
+                {t("vulnsGate.review.blockedBody", { threshold: thresholdText(t, gate.threshold) })}{" "}
+                {overrideSentence}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <ImagePinTable
             images={data ? (data.images ?? []) : undefined}
+            gate={gate}
             mode={mode}
             revision={seq}
             git={!!gitReview}
+            envId={envId}
           />
           {unchanged ? (
             <Empty className="border">
@@ -709,6 +806,15 @@ export function ReviewPage({
           deployButton
         )}
       </EditorFooter>
+      <VulnOverrideDialog
+        open={overriding}
+        onOpenChange={setOverriding}
+        kind={update ? "update" : "deploy"}
+        envName={envName}
+        threshold={gate?.threshold}
+        keys={overrideKeys}
+        onConfirm={deployAnyway}
+      />
     </div>
   );
 }

@@ -97,6 +97,37 @@ func newRestoredRig(t *testing.T, st *store.Store) *idRig {
 	return rig
 }
 
+// The gate switches of both policy tables come back from a restore as they were, an environment's NULL included, so a
+// restored install blocks where it blocked and follows its defaults where it followed them (Phase 35 D-01).
+func TestScanRestoreKeepsGateSwitches(t *testing.T) {
+	srv := tunneltest.Start(t, tunneltest.Options{})
+	st := srv.Store
+	ctx := testsupport.Context(t)
+	for _, q := range []string{
+		`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at, env_type) VALUES ('env-a', 'agent', 'A', '', 1, 1, 1, 'standalone')`,
+		`UPDATE vuln_scan_defaults SET block_enabled = 1, override_allowed = 0 WHERE id = 1`,
+		`INSERT INTO vuln_scan_env_policy (env_id, block_enabled) VALUES ('env-a', 0)`,
+	} {
+		if _, err := st.Write.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	restored := restoreCopy(t, st, srv.Vault)
+
+	var blockEnabled, overrideAllowed int
+	if err := restored.Read.QueryRow(`SELECT block_enabled, override_allowed FROM vuln_scan_defaults WHERE id = 1`).Scan(&blockEnabled, &overrideAllowed); err != nil || blockEnabled != 1 || overrideAllowed != 0 {
+		t.Errorf("the restored defaults hold block_enabled %d and override_allowed %d (%v), want 1 and 0", blockEnabled, overrideAllowed, err)
+	}
+	var envBlock, envOverride sql.NullInt64
+	if err := restored.Read.QueryRow(`SELECT block_enabled, override_allowed FROM vuln_scan_env_policy WHERE env_id = 'env-a'`).Scan(&envBlock, &envOverride); err != nil {
+		t.Fatalf("the environment policy did not come back: %v", err)
+	}
+	if !envBlock.Valid || envBlock.Int64 != 0 || envOverride.Valid {
+		t.Errorf("the restored environment policy holds block_enabled %v and override_allowed %v, want 0 and NULL", envBlock, envOverride)
+	}
+}
+
 // SC5 (D-19, D-26): a backup leaves out the five result tables and keeps the two policy tables, so a restored install
 // starts with its policy and no results, and its first pass rebuilds them by scanning.
 func TestScanRestoreRebuilds(t *testing.T) {

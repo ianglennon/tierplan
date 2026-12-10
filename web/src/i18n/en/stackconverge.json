@@ -34,6 +34,9 @@
     },
     "lock": {
       "before": "Another stack operation is running on {{env}}: {{stack}}, started",
+      "serviceWrite": "Service {{workload}} is being changed on {{env}}, started",
+      "imageUpdate": "{{workload}} is being updated on {{env}}, started",
+      "ingress": "TierPlan is changing ingress on {{env}}, started",
       "after": ".",
       "openIt": "Open it",
       "reason": "Another stack operation is running on {{env}}. Try again when it finishes.",

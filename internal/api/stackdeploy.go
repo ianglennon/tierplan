@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -47,6 +48,12 @@ const (
 	metaTrigger    = "trigger"
 	metaOnBehalfOf = "onBehalfOf"
 	metaCommit     = "commit"
+	// metaRequest is the JSON of the request a person started a deploy with, without its override, so the console can send
+	// it again with one (D-16 b). An automatic deploy and every operation but a deploy through the route have none.
+	metaRequest = "request"
+	// metaUpdateRequest is the same for an update the image update route started: the JSON of the person's UpdateRunRequest, without
+	// its override (D-16 b).
+	metaUpdateRequest = "updateRequest"
 
 	deployModeDeploy   = "deploy"
 	deployModeUpdate   = "update"
@@ -72,6 +79,8 @@ type StackDeployRequest struct {
 	Services     []string          `json:"services,omitempty" maxItems:"200" doc:"For mode update: the services to move, by the name in the compose file or by the swarm name"`
 	// AcknowledgeConcurrent says the person saw what changed since the draft was started.
 	AcknowledgeConcurrent bool `json:"acknowledgeConcurrent,omitempty" doc:"Set when the review answered concurrent and the person has seen what changed and wants to deploy the draft over it. Without it, a draft that started from an older revision than the newest good one is 409 concurrent_unacknowledged and nothing is deployed"`
+	// VulnOverride is the person's reason to deploy images the vulnerability gate refuses.
+	VulnOverride *VulnOverrideBody `json:"vulnOverride,omitempty" doc:"A reasoned override of a vulnerability refusal, for this deploy only: the reason and the content keys it covers. Refused before anything starts with 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where the environment turns overrides off, 422 vuln_override_reason for a reason that is blank or over 500 characters once trimmed and 422 vuln_override_keys for a key that does not parse or none. The gate decides again when the deploy holds the lock. Never carried by an automatic deploy and never stored"`
 }
 
 // StackDeployInput is the path and body of the deploy route.
@@ -143,20 +152,22 @@ type StackJobOutputLine struct {
 
 // StackJobBody is a deploy job.
 type StackJobBody struct {
-	ID         string               `json:"id" doc:"The job ID"`
-	StackID    string               `json:"stackId" doc:"The stack being deployed"`
-	Mode       string               `json:"mode" enum:"deploy,update,rollback,restore,stop,start,remove" doc:"What the operation is: a deploy of the draft, an update of images, a roll back to a revision that ran well, a restore of the deployed revision, a stop or a start of the stack, or its removal"`
-	Revision   int64                `json:"revision,omitempty" doc:"Left out unless set: for a roll back or a restore, the number of the revision it restores"`
-	Recorded   int64                `json:"recordedRevision,omitempty" doc:"Left out unless set: the number of the revision the operation was recorded as, the one a deploy took from the draft or a roll back's copy of the revision it restores. A stop, a start and a removal take none"`
-	StartedBy  string               `json:"startedBy" doc:"Who started the deploy, as a name"`
-	Trigger    string               `json:"trigger,omitempty" enum:"poll,webhook" doc:"Left out unless set: what started an automatic deploy of a git stack, a poll check or a webhook. A deploy a person started has none"`
-	OnBehalfOf string               `json:"onBehalfOf,omitempty" doc:"Left out unless set: for an automatic deploy, the name of the user it ran for (the one who turned auto-deploy on), at most 64 characters"`
-	Commit     string               `json:"commit,omitempty" doc:"Left out unless set: for a deploy of a git stack, the first 7 characters of the commit it deploys"`
-	State      string               `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
-	CreatedAt  string               `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
-	FinishedAt string               `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
-	Items      []StackJobItemBody   `json:"items" doc:"The steps and services, in the order they were added. Read the steps in run order by following parent: a top-level step, then its children"`
-	Output     []StackJobOutputLine `json:"output" doc:"The output log, oldest first: the newest 2,000 lines"`
+	ID            string               `json:"id" doc:"The job ID"`
+	StackID       string               `json:"stackId" doc:"The stack being deployed"`
+	Mode          string               `json:"mode" enum:"deploy,update,rollback,restore,stop,start,remove" doc:"What the operation is: a deploy of the draft, an update of images, a roll back to a revision that ran well, a restore of the deployed revision, a stop or a start of the stack, or its removal"`
+	Revision      int64                `json:"revision,omitempty" doc:"Left out unless set: for a roll back or a restore, the number of the revision it restores"`
+	Recorded      int64                `json:"recordedRevision,omitempty" doc:"Left out unless set: the number of the revision the operation was recorded as, the one a deploy took from the draft or a roll back's copy of the revision it restores. A stop, a start and a removal take none"`
+	StartedBy     string               `json:"startedBy" doc:"Who started the deploy, as a name"`
+	Trigger       string               `json:"trigger,omitempty" enum:"poll,webhook" doc:"Left out unless set: what started an automatic deploy of a git stack, a poll check or a webhook. A deploy a person started has none"`
+	OnBehalfOf    string               `json:"onBehalfOf,omitempty" doc:"Left out unless set: for an automatic deploy, the name of the user it ran for (the one who turned auto-deploy on), at most 64 characters"`
+	Commit        string               `json:"commit,omitempty" doc:"Left out unless set: for a deploy of a git stack, the first 7 characters of the commit it deploys"`
+	UpdateRequest *UpdateRunRequest    `json:"updateRequest,omitempty" doc:"Left out unless set: the request a person started this update with through POST /api/env/{envId}/updates/run, without any override. Send it again there with vulnOverride to override a vulnerability refusal. Any other job, and a bulk update's, has none"`
+	Request       *StackDeployRequest  `json:"request,omitempty" doc:"Left out unless set: the request a person started this deploy with, without any override. Send it again with vulnOverride to override a vulnerability refusal. An automatic deploy and any operation other than a deploy or an update through the deploy route have none"`
+	State         string               `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every step has ended, then done when every step is"`
+	CreatedAt     string               `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
+	FinishedAt    string               `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
+	Items         []StackJobItemBody   `json:"items" doc:"The steps and services, in the order they were added. Read the steps in run order by following parent: a top-level step, then its children"`
+	Output        []StackJobOutputLine `json:"output" doc:"The output log, oldest first: the newest 2,000 lines"`
 }
 
 // StackJobOutput wraps StackJobBody for huma.
@@ -222,6 +233,7 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			"Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. " +
 			"Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). " +
 			"With mode update, only the services named in services take a newly looked-up digest (the ones the review chose, sent as pins) and every other service keeps the digest it runs; a request that names no service, or one the stack does not have, is 422 services_invalid and nothing is stored. " +
+			"A deploy the vulnerability gate refuses (vuln_blocked, vuln_unverified) can be sent again with vulnOverride, a reason and the content keys the refusal named. Before anything starts the route refuses an override from a caller without vulns.override on the environment (403 vuln_override_forbidden), where the environment turns overrides off (409 vuln_override_not_allowed), with a reason that is blank or over 500 characters once trimmed (422 vuln_override_reason) and with no key, or one that does not parse (422 vuln_override_keys); the gate judges it again when the deploy holds the lock. An automatic deploy never carries one. " +
 			"Writes one stack.deployed audit row, with the mode and the result, when the job ends. Needs stacks.deploy (Operator).",
 		Tags: []string{"stacks"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermStacksDeploy, Scope: rbac.ScopeEnvironment},
@@ -389,6 +401,30 @@ type deployOpts struct {
 	Escalating *bool
 }
 
+// override is the override a deploy of this body may carry to the gate: the person's own, and none for a deploy a poll or
+// a webhook started (D-19), however the body came to hold one.
+func (o deployOpts) override(body StackDeployRequest) *stackops.GateOverride {
+	if o.Trigger != "" {
+		return nil
+	}
+	return body.VulnOverride.gate()
+}
+
+// requestMeta is the request a job keeps so that a person can send it again: the body as it was sent, without the override
+// (RESEARCH Pitfall 6: an override is request scoped and is stored with no job, revision or draft). A deploy a poll or a
+// webhook started has none, and a request that does not encode is left out.
+func (o deployOpts) requestMeta(body StackDeployRequest) string {
+	if o.Trigger != "" {
+		return ""
+	}
+	body.VulnOverride = nil
+	b, err := json.Marshal(body)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
 // noteHostAccess tells o.Escalating whether the stack asks for host access, judged without a role (stackops.HostAccess),
 // so an Admin's deploy of it is known for what it is. A stack that can't be read for it counts as escalating: the owner
 // is then held to the stricter rule.
@@ -430,6 +466,10 @@ func deployStack(ctx context.Context, d StacksDeps, in *StackDeployInput) (*Stac
 	p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
 	if p == nil || env == nil {
 		return nil, huma.Error500InternalServerError("internal error")
+	}
+	// The first check of an override (D-15): before the job starts, so one that could never be honoured stores nothing.
+	if err := checkVulnOverride(ctx, d.Checker, d.Scan, p, env.ID, in.Body.VulnOverride); err != nil {
+		return nil, err
 	}
 	out, err := deployDraft(ctx, d, p, env, in.StackID, in.Body, in.UserAgent, deployOpts{})
 	return out, plainProblem(err)
@@ -610,9 +650,13 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 		Caller: caller, Masker: rendering.masker,
 		Pins: repo, Subnets: repo, RevisionID: rev.ID, Update: update, Reviewed: body.Pins,
 		Ingress: claims,
+		// Only a deploy a poll or a webhook started is automatic: no request field maps to it (D-19, T-35-30).
+		Automatic: o.Trigger != "",
+		// An automatic deploy carries no override, whatever the body says (D-19, T-35-37).
+		VulnOverride: o.override(body),
 	}
 	out, err := launchStackDeploy(ctx, d, launch{
-		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,
+		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger, request: o.requestMeta(body),
 		items: stackops.DeployItemSpecs(),
 		run: func(jctx context.Context, r *jobs.Reporter, onDone func(stackops.DeployResult)) {
 			swarmIn.OnDone = onDone
@@ -788,9 +832,13 @@ func deployStandaloneStack(ctx context.Context, d StacksDeps, p, viewer *rbac.Pr
 		// The job's own check refuses what this request refused (D-18).
 		IngressPolicy: pol,
 		Ingress:       claims,
+		// Only a deploy a poll or a webhook started is automatic: no request field maps to it (D-19, T-35-30).
+		Automatic: o.Trigger != "",
+		// An automatic deploy carries no override, whatever the body says (D-19, T-35-37).
+		VulnOverride: o.override(body),
 	}
 	return launchStackDeploy(ctx, d, launch{
-		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger,
+		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindDeploy, userAgent: userAgent, trigger: o.Trigger, request: o.requestMeta(body),
 		items: stackops.StandaloneItemSpecs(),
 		run: func(jctx context.Context, r *jobs.Reporter, onDone func(stackops.DeployResult)) {
 			standaloneIn.OnDone = onDone
@@ -1058,6 +1106,11 @@ type launch struct {
 	userAgent string
 	// trigger is what started an automated deploy ("poll" or "webhook"); empty for one a person started.
 	trigger string
+	// request is the JSON of the request a person started the deploy with, with no override; it is stored in the job's meta
+	// (metaRequest). Empty for an automatic deploy and for an operation that is not the deploy route's.
+	request string
+	// updateRequest is the same for an update the image update route started (metaUpdateRequest); empty for any other operation.
+	updateRequest string
 	// jobKind is the Kind of the job in the hub; empty is a deploy's.
 	jobKind string
 	// restores is the revision a roll back restores, 0 for any other operation.
@@ -1163,6 +1216,12 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 	}
 	if l.trigger != "" {
 		meta[metaTrigger] = l.trigger
+	}
+	if l.request != "" {
+		meta[metaRequest] = l.request
+	}
+	if l.updateRequest != "" {
+		meta[metaUpdateRequest] = l.updateRequest
 	}
 	if l.p.OnBehalfOf != "" {
 		meta[metaOnBehalfOf] = clipName(ownerName(ctx, &repo, l.p.OnBehalfOf))
@@ -1302,7 +1361,11 @@ func recordDeployEnd(ctx context.Context, d StacksDeps, actor audit.Actor, userA
 	}
 	// A revision an automatic deploy made that failed puts the stack in error; a cancelled one does not, a person did it.
 	if state == stackops.DeployFailed && d.GitDeployFailed != nil && rev.Git.Commit != "" && rev.SyncTrigger != "" {
-		d.GitDeployFailed(wctx, st, rev, res.FailedService)
+		msg := res.RefusalMessage
+		if msg == "" {
+			msg = stackops.CodeMessage(res.Code)
+		}
+		d.GitDeployFailed(wctx, st, rev, stackops.DeployFailure{Service: res.FailedService, Code: res.Code, Message: msg})
 	}
 	// The outcome is stored, so this revision is no longer pending and the deployed one is the newest good: prune
 	// the stack to the instance's limit (D-01). A failure is logged and never fails the record.
@@ -1393,6 +1456,9 @@ func holderSentence(envName string, h stackops.Holder) string {
 	if h.Kind == stackops.HolderKindImageUpdate {
 		return "An image update of " + h.Workload + " is running on " + envName
 	}
+	if h.Kind == stackops.HolderKindServiceWrite {
+		return "Service " + h.Workload + " is being changed on " + envName
+	}
 	if h.Kind == stackops.HolderKindIngress {
 		return "TierPlan is changing ingress on " + envName
 	}
@@ -1402,7 +1468,7 @@ func holderSentence(envName string, h stackops.Holder) string {
 // operationLocked is the 409 for an operation asked for while another holds the environment: it names
 // the stack, the job and when it started, so the page can say who to wait for and open it. The
 // janitor's hold names no stack: it names its kind and the run, and says the janitor is cleaning the
-// environment. An image update's hold names its kind, the workload and the job.
+// environment. An image update's hold, and a Services-page create or edit's, names its kind, the workload and the job.
 func operationLocked(envName string, h stackops.Holder) error {
 	started := rfc3339(h.Started)
 	details := []*huma.ErrorDetail{
@@ -1426,7 +1492,7 @@ func operationLocked(envName string, h stackops.Holder) error {
 			{Location: "started", Message: started},
 		}
 	}
-	if h.Kind == stackops.HolderKindImageUpdate {
+	if h.Kind == stackops.HolderKindImageUpdate || h.Kind == stackops.HolderKindServiceWrite {
 		details = []*huma.ErrorDetail{
 			{Location: "kind", Message: h.Kind},
 			{Location: "workload", Message: h.Workload},
@@ -1619,6 +1685,17 @@ func stackJobBody(j jobs.Job, output []jobs.Output) StackJobBody {
 		CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt), Items: make([]StackJobItemBody, 0, len(j.Items)),
 		Output: make([]StackJobOutputLine, 0, len(output)),
 	}
+	if raw := j.Meta[metaRequest]; raw != "" {
+		var req StackDeployRequest
+		if err := json.Unmarshal([]byte(raw), &req); err != nil {
+			slog.Debug("a deploy job's request does not decode and is left out", "job", j.ID, "error", err)
+		} else {
+			// The override is never kept; one that somehow is there is not answered either.
+			req.VulnOverride = nil
+			b.Request = &req
+		}
+	}
+	b.UpdateRequest = decodeUpdateRequest(j.ID, j.Meta[metaUpdateRequest])
 	for _, it := range j.Items {
 		b.Items = append(b.Items, stackJobItemBody(it))
 	}

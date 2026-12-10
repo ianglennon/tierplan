@@ -264,6 +264,21 @@ describe("UpdateConfirmDialog: what it shows", () => {
     expect(runs()).toEqual([]);
   });
 
+  it("says a Services-page change holds the environment, with no link to an update console", async () => {
+    answerPreview = () =>
+      Response.json(
+        preview({
+          lock: { kind: "service", by: "ada", workload: "web", started: new Date().toISOString() },
+        }),
+      );
+    mount();
+    expect(await screen.findByText(/Service web is being changed on Prod/)).toBeTruthy();
+    expect(screen.queryByText(/is being updated/)).toBeNull();
+    expect(screen.queryByRole("link", { name: /open it/i })).toBeNull();
+    const button = await commit();
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+  });
+
   it("offers a retry when the preview cannot be read", async () => {
     answerPreview = () => Response.json({ status: 500, title: "x" }, { status: 500 });
     mount();

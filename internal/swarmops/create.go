@@ -145,7 +145,7 @@ func Create(ctx context.Context, deps Deps, in CreateInput) (CreateResult, error
 	if err != nil {
 		return res, err
 	}
-	err = p.commit(ctx, deps, c, &res.Outcome, true, func(raw []byte, auth string) ([]string, error) {
+	err = p.commit(ctx, deps, c, &res.Outcome, true, func(ctx context.Context, raw []byte, auth string) ([]string, error) {
 		id, warnings, err := in.Client.ServiceCreate(ctx, raw, auth)
 		res.ServiceID = id
 		return warnings, err

@@ -34,10 +34,19 @@ type autoFix struct {
 
 func newAutoFix(t *testing.T) *autoFix {
 	t.Helper()
+	return newAutoFixTuned(t, nil)
+}
+
+// newAutoFixTuned is newAutoFix for a test that sets a field of the fixture before the router is built.
+func newAutoFixTuned(t *testing.T, tune func(*envFix)) *autoFix {
+	t.Helper()
 	a := &autoFix{ended: make(checkEnded, 8), triggered: make(chan bool, 8)}
 	a.gitStackFix = newGitStackFixWith(t, func(f *envFix) {
 		f.gitOnCheck = a.ended.tell
 		f.gitTriggered = func(_ string, _ gitsync.Outcome, _ error, more bool) { a.triggered <- more }
+		if tune != nil {
+			tune(f)
+		}
 	})
 	rec := a.create(t, a.admin, a.body(nil))
 	if rec.Code != http.StatusCreated {

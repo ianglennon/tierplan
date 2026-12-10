@@ -204,6 +204,67 @@ export function createdBody(extra: Partial<ServiceCreateBody> = {}): ServiceCrea
   };
 }
 
+export type ServiceJobBody = components["schemas"]["ServiceJobBody"];
+type JobItem = components["schemas"]["StackJobItemBody"];
+
+// The ID the service job tests follow.
+export const JOB_ID = "j1";
+// The job an override's resend starts, the second the same editor follows.
+export const JOB2_ID = "j2";
+
+// One item of a service job (image, scan, service): waiting, with what a test overrides.
+export function serviceJobItem(over: Partial<JobItem> = {}): JobItem {
+  return {
+    code: "",
+    current: 0,
+    detail: "",
+    id: "image",
+    kind: "step",
+    label: "",
+    message: "",
+    parent: "",
+    state: "waiting",
+    total: 0,
+    unit: "",
+    ...over,
+    result: { ...over.result },
+  };
+}
+
+// What GET .../service-jobs/{jobId} answers: a running edit of the service, with the three items
+// waiting, unless a test says otherwise.
+export function serviceJobBody(over: Partial<ServiceJobBody> = {}): ServiceJobBody {
+  return {
+    createdAt: "2026-12-10T10:00:00Z",
+    finishedAt: "",
+    id: JOB_ID,
+    items: [
+      serviceJobItem({ id: "image", label: "Look up the image" }),
+      serviceJobItem({ id: "scan", label: "Check for vulnerabilities" }),
+      serviceJobItem({ id: "service", label: "Update service" }),
+    ],
+    mode: "edit",
+    output: [],
+    service: "api",
+    serviceId: SERVICE_ID,
+    startedBy: "ada",
+    state: "running",
+    ...over,
+  };
+}
+
+// jobSequence answers the job's reads in turn, the last one for every read after it. A body is
+// answered as 200 and a Response as it is.
+export function jobSequence(...answers: (ServiceJobBody | Response)[]): () => Response {
+  let read = 0;
+  return () => {
+    const next = answers[Math.min(read, answers.length - 1)];
+    read++;
+    if (next === undefined) return new Response(null, { status: 404 });
+    return next instanceof Response ? next.clone() : Response.json(next);
+  };
+}
+
 export interface Sent {
   method: string;
   path: string;
@@ -233,6 +294,13 @@ export interface ServiceApiState {
   // The create page's review (POST .../services/review) and create (POST .../services).
   createReview?: () => Response | Promise<Response>;
   create?: () => Response | Promise<Response>;
+  // GET .../service-jobs/{JOB_ID}: the job a gated create or edit started. A test that does not
+  // follow one leaves it out, and the route answers 404.
+  job?: () => Response | Promise<Response>;
+  // GET .../service-jobs/{JOB2_ID}: the job of an override's resend.
+  job2?: () => Response | Promise<Response>;
+  // POST .../service-jobs/{JOB_ID}/cancel: stops the scan of the job. Left out, the route answers 404.
+  cancel?: () => Response | Promise<Response>;
 }
 
 // serviceFetch answers the page's requests: the app shell's, the service and its inspect, and
@@ -317,6 +385,12 @@ export function serviceFetch(state: ServiceApiState) {
         return state.review ? state.review() : new Response(null, { status: 404 });
       case `${base}/services/${SERVICE_ID}/apply`:
         return state.apply ? state.apply() : new Response(null, { status: 404 });
+      case `${base}/service-jobs/${JOB_ID}`:
+        return state.job ? state.job() : new Response(null, { status: 404 });
+      case `${base}/service-jobs/${JOB2_ID}`:
+        return state.job2 ? state.job2() : new Response(null, { status: 404 });
+      case `${base}/service-jobs/${JOB_ID}/cancel`:
+        return state.cancel ? state.cancel() : new Response(null, { status: 404 });
       case `${base}/services/scale`:
         return state.scale();
       case `${base}/services/review`:

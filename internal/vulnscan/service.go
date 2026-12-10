@@ -40,9 +40,17 @@ type HolderLister interface {
 	Holders(ctx context.Context, envID string) ([]Holder, error)
 }
 
+// FreshHolderLister is a HolderLister that can also list the holders after asking the nodes again now; *HolderSource is
+// one. The gate reads through it once the deploy or the update has put its image on the nodes.
+type FreshHolderLister interface {
+	HolderLister
+	HoldersFresh(ctx context.Context, envID string) ([]Holder, error)
+}
+
 var (
 	_ ScanHub              = (*tunnel.Hub)(nil)
 	_ HolderLister         = (*HolderSource)(nil)
+	_ FreshHolderLister    = (*HolderSource)(nil)
 	_ CompleteHolderLister = (*HolderSource)(nil)
 )
 
@@ -705,7 +713,7 @@ type verdict struct {
 func (s *Service) work(ctx context.Context, step Step, h Holder) {
 	defer s.wg.Done()
 	defer s.kickNow()
-	notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ProgressAssigned}})
+	notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: ProgressAssigned, NodeID: step.Assignment.NodeID}})
 	v := s.execute(ctx, step, h)
 	defer func() {
 		for _, req := range v.after {
@@ -858,7 +866,7 @@ func (s *Service) execute(ctx context.Context, step Step, h Holder) verdict {
 		call.Request.Image, call.Request.Platform = a.Image, a.Platform
 	}
 	call.Progress = func(p scanwire.ScanProgress) {
-		notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: p.State, QueuePosition: p.QueuePosition, Bytes: p.Bytes}})
+		notify(step.Waiters, Event{Kind: EventProgress, Progress: Progress{State: p.State, QueuePosition: p.QueuePosition, Bytes: p.Bytes, NodeID: a.NodeID}})
 	}
 
 	// The hard deadline is on the injected clock: the budget and two minutes, and no longer (D-14, T-32-26).

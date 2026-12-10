@@ -73,10 +73,65 @@ export interface Cleanup {
   removed: number;
   // "network s1_front", "secret s1_tok_ab12": what stays on the swarm that TierPlan could not remove.
   stuck: string[];
+  // The images pulled only for the scan that the stop removed again, and the ones it could not
+  // remove, by node (D-18). The server keeps the ledger; these are what it recorded.
+  scanRemoved: number;
+  scanLeft: ScanLeft[];
+}
+
+// ScanLeft is the images pulled only for the scan that stay on one node.
+export interface ScanLeft {
+  node: string;
+  images: string[];
+}
+
+// scanLeftOf reads scanPulledLeft, a JSON array of {image, node}. Anything else, bad JSON or a wrong
+// shape, counts as absent: it never throws, and an entry that is not an image on a node is skipped.
+function scanLeftOf(raw: string | undefined): { image: string; node: string }[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: { image: string; node: string }[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { image, node } = entry as Record<string, unknown>;
+    if (typeof image === "string" && image !== "" && typeof node === "string" && node !== "") {
+      out.push({ image, node });
+    }
+  }
+  return out;
+}
+
+// scanCleanupOf is the one parser of scanPulledRemoved (a count as a decimal string) and
+// scanPulledLeft that a stopped run's items carry, from whichever item has them. A count that is not
+// a number is 0. The left images are grouped by node in the order first seen. The update console
+// reads the same keys through this.
+export function scanCleanupOf(items: readonly StackJobItem[]): {
+  removed: number;
+  left: ScanLeft[];
+} {
+  let removed = 0;
+  const left: ScanLeft[] = [];
+  for (const it of items) {
+    const count = Number.parseInt(it.result?.scanPulledRemoved ?? "", 10);
+    if (Number.isFinite(count) && count > 0) removed += count;
+    for (const { image, node } of scanLeftOf(it.result?.scanPulledLeft)) {
+      const group = left.find((g) => g.node === node);
+      if (!group) left.push({ node, images: [image] });
+      else if (!group.images.includes(image)) group.images.push(image);
+    }
+  }
+  return { removed, left };
 }
 
 export function cleanupOf(job: StackJob): Cleanup {
-  const out: Cleanup = { removed: 0, stuck: [] };
+  const scan = scanCleanupOf(job.items ?? []);
+  const out: Cleanup = { removed: 0, stuck: [], scanRemoved: scan.removed, scanLeft: scan.left };
   for (const it of job.items ?? []) {
     if (it.result?.cleaned === "true") out.removed += 1;
     else if (it.result?.left === "failed") {
@@ -254,8 +309,16 @@ interface DeployResultProps {
 
 // CleanupReport is the second part of a stopped deploy's account: how many of the objects it created
 // were removed again, and which it could not remove and where the person removes them. A cancel
-// words the first part itself and shows only the second.
-function CleanupReport({ cleanup, stuckOnly = false }: { cleanup: Cleanup; stuckOnly?: boolean }) {
+// words the first part itself and shows only the second. The images pulled only for the scan are
+// reported in both modes, since the cancel's own words do not cover them (D-18); a removal that
+// failed is reported here and does not change how the outcome reads. Image and node names are text.
+export function CleanupReport({
+  cleanup,
+  stuckOnly = false,
+}: {
+  cleanup: Cleanup;
+  stuckOnly?: boolean;
+}) {
   const t = useT();
   return (
     <>
@@ -269,6 +332,16 @@ function CleanupReport({ cleanup, stuckOnly = false }: { cleanup: Cleanup; stuck
           {t("stackDeploy.cleanup.left", { list: cleanup.stuck.join(", ") })}
         </p>
       ) : null}
+      {cleanup.scanRemoved > 0 ? (
+        <p className="break-words">
+          {t("stackDeploy.cleanup.scanRemoved", { count: cleanup.scanRemoved })}
+        </p>
+      ) : null}
+      {cleanup.scanLeft.map((left) => (
+        <p key={left.node} className="break-words">
+          {t("stackDeploy.cleanup.scanLeft", { list: left.images.join(", "), node: left.node })}
+        </p>
+      ))}
     </>
   );
 }

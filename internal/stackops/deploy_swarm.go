@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -35,7 +38,7 @@ const (
 // DeployItems returns the items of a swarm deploy job in the order they run, for the caller that
 // starts the job.
 func DeployItems() []string {
-	return []string{ItemCheck, ItemLookup, ItemNetworks, ItemObjects, ItemServices, ItemCleanup}
+	return []string{ItemCheck, ItemLookup, ItemScan, ItemNetworks, ItemObjects, ItemServices, ItemCleanup}
 }
 
 // The codes a swarm deploy ends a failed item with. Each has a sentence in codeMessages; the
@@ -106,6 +109,8 @@ var codeMessages = map[string]string{
 	CodeNoFreeSubnet:        "A network of the stack can't get a small subnet: no block of the size chosen for this environment is free. Free up space, or choose a smaller size in this environment's settings.",
 	CodePinsInvalid:         "The images in the request don't match what the deploy would use. Review the stack again.",
 	CodeIngressRefused:      "A hostname this stack asks for is taken or not allowed. Nothing was changed.",
+	CodeVulnBlocked:         "An image has vulnerabilities at or above the blocking threshold, so nothing was changed.",
+	CodeVulnUnverified:      "TierPlan couldn't check an image for vulnerabilities, so nothing was changed.",
 }
 
 // CodeMessage is the sentence for a deploy code, empty for a code it does not know. A pull failure code
@@ -172,6 +177,12 @@ type SwarmDeployInput struct {
 	// before the engine is touched, and put back as the last good revision declared them when the deploy does not end
 	// well (D-16). Nil writes and reverts nothing (D-17).
 	Ingress *ClaimWrite
+	// Automatic is set only by the server, for a deploy no person started (a poll or a webhook of a git stack). The gate
+	// then never honours an override (D-19). A request cannot set it: it is not read from one.
+	Automatic bool
+	// VulnOverride is the reasoned override a person sent with the deploy, for the gate to judge again at the lock (D-14,
+	// D-15). It is nil for an automatic deploy and for one that sent none, and is kept nowhere (RESEARCH Pitfall 6).
+	VulnOverride *GateOverride
 	// OnDone, when set, is called once with the result before the job's last item is finished,
 	// so a job that reads as finished has already been recorded by the caller.
 	OnDone func(DeployResult)
@@ -210,6 +221,16 @@ type DeployResult struct {
 	// ClaimsRevertFailed says the deploy failed and the hostname claims it had stored could not be put back, so they
 	// are still held (WR-11). It is not a failure code: the deploy's own Code stands.
 	ClaimsRevertFailed bool
+	// RefusalMessage is the sentence of the vulnerability gate's refusal when the deploy ended at the scan step with
+	// CodeVulnBlocked or CodeVulnUnverified, and empty otherwise.
+	RefusalMessage string
+}
+
+// DeployFailure is how a deploy that ended failed: the service, network, secret or config the failure is about, its
+// code, and for a refusal by the vulnerability gate the sentence that says what was found. A git stack's sync state
+// words an automatic deploy's failure from it.
+type DeployFailure struct {
+	Service, Code, Message string
 }
 
 // PinStore keeps the digests a stack ran with. Repo is the one implementation.
@@ -261,6 +282,9 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 	// claims says whether this deploy stored the stack's claims (and what the stack held before), so a deploy that does not
 	// end well puts them back.
 	var claims claimWrite
+	// gatePulled is what the vulnerability gate pulled on the nodes, so a deploy that stops before it switches removes
+	// those images again (GATE-06).
+	var gatePulled []PulledImage
 	defer func() {
 		// The claims go back first, with the operation lock still held: a hostname only the failed revision asked for
 		// is free for the next deploy the moment the lock is let go (D-16, D-45).
@@ -268,6 +292,17 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 			if err := d.revertClaims(ctx, in.EnvID, in.Stack.ID, in.Ingress.Actor, in.Ingress.CanView, claims.Prior); err != nil {
 				noteClaimsRevertFailed(&res, prog, &final)
 			}
+		}
+		// A deploy that stopped before it switched anything leaves no image the gate pulled for it. One it did not pull
+		// before, or that a container uses, is never touched; a removal that fails is said on the cleanup item and
+		// changes neither the code nor the state of the deploy (D-18). The cleanup item says what was removed
+		// (scanPulledRemoved) and what stayed (scanPulledLeft).
+		if len(gatePulled) > 0 && !res.OK() && !res.Wrote {
+			removed, left := d.removeGatePulls(ctx, in.EnvID, gatePulled)
+			if final.result == nil {
+				final.result = map[string]string{}
+			}
+			maps.Copy(final.result, ScanPulledResult(removed, left, d.nodeNamer(ctx, in.EnvID)))
 		}
 		if in.OnDone != nil {
 			in.OnDone(res)
@@ -290,7 +325,7 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 		// The network, secret, config or service the failure is about ends with its code and the
 		// engine's words; with none of those to name, the words go on the step. The lookup names a
 		// service it could not pin, which no step of the swarm has yet.
-		matched := item != ItemCheck && item != ItemLookup && prog.failed(item, name, state, code, message, detail)
+		matched := item != ItemCheck && item != ItemLookup && item != ItemScan && prog.failed(item, name, state, code, message, detail)
 		if !matched && detail != "" {
 			prog.detail(item, detail)
 			prog.line("Failed: " + detail)
@@ -518,6 +553,20 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 	}
 	r.Finish(ItemLookup, jobs.ItemDone, "", "", map[string]string{"images": strconv.Itoa(len(pinned.Pins))})
 
+	// 2b. Scan: ask the vulnerability gate about the images whose digest changes, before anything is written. A refusal
+	// ends the deploy here through the ordinary failure path, so no network, secret, config or service is written (D-17);
+	// a cancel at the gate takes the ordinary cancel path.
+	var scanCancelled bool
+	var scanRefused *GateVerdict
+	gatePulled, scanRefused, scanCancelled = d.swarmScanStep(ctx, in, r, pinned, planned, byName)
+	if scanCancelled {
+		return fail(ItemScan, CodeCancelled, "")
+	}
+	if scanRefused != nil {
+		res.RefusalMessage = scanRefused.Message
+		return failWith(ItemScan, scanRefused.Code, scanRefused.Service, scanRefused.Message)
+	}
+
 	// 3. Networks: create each one the stack uses that does not exist yet, and check that the
 	// external ones are there.
 	r.Update(ItemNetworks, func(it *jobs.Item) { it.State = jobs.ItemRunning })
@@ -665,6 +714,113 @@ func (d Deps) DeploySwarm(ctx context.Context, in SwarmDeployInput, r *jobs.Repo
 		"removedObjects":  strconv.Itoa(len(res.RemovedObjects)), "leftInPlace": strconv.Itoa(len(res.LeftInPlace)),
 	}}
 	return res
+}
+
+// digestOfRef is the digest an image reference names, empty when it names none.
+func digestOfRef(ref string) string {
+	if i := strings.LastIndex(ref, "@"); i >= 0 {
+		return ref[i+1:]
+	}
+	return ""
+}
+
+// sameImageNow reports whether a service that runs the image running is already on the pin: both name the same digest, or
+// the pin names none (an image ID) and the references are equal.
+func sameImageNow(ref, running string) bool {
+	if running == "" {
+		return false
+	}
+	if d := digestOfRef(ref); d != "" {
+		return d == digestOfRef(running)
+	}
+	return ref == running
+}
+
+// swarmGateImages are the images of a swarm deploy the gate is asked about (D-20): the pins whose action is not PinKeep and
+// whose digest is not the one the service runs now, and every service the swarm does not run yet. They are in service-name
+// order, each with the reference the service is then written with.
+func swarmGateImages(pins map[string]Pin, planned convert.Plan, running map[string]dockerx.ServiceDetail) []GateImage {
+	constraints := make(map[string][]string, len(planned.Services))
+	for _, sp := range planned.Services {
+		if pl := sp.Spec.TaskTemplate.Placement; pl != nil && len(pl.Constraints) > 0 {
+			constraints[sp.Name] = slices.Clone(pl.Constraints)
+		}
+	}
+	names := make([]string, 0, len(pins))
+	for name := range pins {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []GateImage
+	for _, name := range names {
+		p := pins[name]
+		if p.Action == stacks.PinKeep || p.Ref == "" {
+			continue
+		}
+		if live, ok := running[name]; ok && sameImageNow(p.Ref, live.Image) {
+			continue
+		}
+		img := GateImage{Service: name, Ref: p.Ref, Local: p.Action == stacks.PinLocal, Constraints: constraints[name]}
+		for _, pl := range p.Platforms {
+			img.Platforms = append(img.Platforms, platformText(pl))
+		}
+		out = append(out, img)
+	}
+	return out
+}
+
+// swarmScanStep is the scan step of a swarm deploy: it runs after the lookup has pinned every image and before the first
+// network, secret, config or service is written. The exemptions are decided here and from the call path alone (D-21): a
+// rollback is exempt because the server sets SwarmDeployInput.Rollback, and nothing a client sends reaches it. Every step that
+// does no work ends done with the reason as its result, never skipped, because a job settles as done only when every item is.
+//
+// It returns what the gate pulled, for the cleanup when the deploy then does not switch, the verdict when the gate refused (the
+// scan item then holds the refusal's result and the caller ends the deploy through its failure path, D-17), and whether the
+// deploy was cancelled at the gate. With blocking off the gate never refuses (D-26).
+func (d Deps) swarmScanStep(ctx context.Context, in SwarmDeployInput, r *jobs.Reporter, pinned PinOutcome, planned convert.Plan, running map[string]dockerx.ServiceDetail) (pulled []PulledImage, refused *GateVerdict, cancelled bool) {
+	r.Update(ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+	if in.Rollback {
+		FinishScanSkip(r, SkipRollback)
+		return nil, nil, false
+	}
+	if d.Scan == nil {
+		FinishScanSkip(r, SkipGateOff)
+		return nil, nil, false
+	}
+	if pol := d.Scan.Policy(ctx, in.EnvID); !pol.Gated {
+		skip := pol.Skip
+		if skip == "" {
+			skip = SkipScanningOff
+		}
+		FinishScanSkip(r, skip)
+		return nil, nil, false
+	}
+	images := swarmGateImages(pinned.Pins, planned, running)
+	if len(images) == 0 {
+		FinishScanSkip(r, SkipNoImageChanges)
+		return nil, nil, false
+	}
+	v := d.Scan.Judge(ctx, GateRequest{
+		EnvID: in.EnvID, Subject: in.Stack.Name, SubjectKind: "stack", Images: images,
+		Pull: d.gatePull(in.EnvID), Caller: in.Caller, Automatic: in.Automatic, Override: in.VulnOverride,
+	}, r)
+	if v.Outcome == GateCancelled || ctx.Err() != nil {
+		return v.Pulled, nil, true
+	}
+	if v.Outcome == GateRefused {
+		holdRefusal(r, v)
+		return v.Pulled, &v, false
+	}
+	FinishScanOutcome(r, v)
+	return v.Pulled, nil, false
+}
+
+// holdRefusal puts a refused verdict's result on the scan item, which the caller then ends failed through its own failure
+// path: the refused keys, blocking, overrideAllowed and automatic are there for the console to offer the override (D-16).
+// Finish with no result keeps it.
+func holdRefusal(r *jobs.Reporter, v GateVerdict) {
+	res := ScanVerdictResult(v)
+	r.Update(ItemScan, func(it *jobs.Item) { it.Result = res })
 }
 
 // policyWords says what the policy refused, for the check step that failed: each setting and where it

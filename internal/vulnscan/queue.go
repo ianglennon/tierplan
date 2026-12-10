@@ -40,6 +40,9 @@ type Progress struct {
 	State         string
 	QueuePosition int
 	Bytes         int64
+	// NodeID is the node the item runs on, as WriteOnNode takes it: the assignment's node. It is empty while the item is
+	// queued, and for a progress frame sent before the item was placed.
+	NodeID string
 }
 
 // Outcome is how an item ended: a state ("scanned", "up_to_date", "failed",

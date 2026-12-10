@@ -218,6 +218,7 @@
         "busy": "Waiting for a deploy to finish. {{what}}",
         "busyStack": "{{stack}} is deploying.",
         "busyUpdate": "{{workload}} is updating.",
+        "busyService": "{{workload}} is being changed.",
         "busyJanitor": "The janitor is cleaning {{environment}}.",
         "busyOther": "Another operation is running in {{environment}}.",
         "updating": "An update is already running. Open the console.",
@@ -311,6 +312,7 @@
       "lock": {
         "stack": "Another stack operation is running on {{environment}}: {{stack}}, started",
         "update": "{{workload}} is being updated on {{environment}}, started",
+        "service": "Service {{workload}} is being changed on {{environment}}, started",
         "janitor": "The janitor is cleaning {{environment}}, started",
         "other": "Another operation is running on {{environment}}, started",
         "after": ".",
@@ -382,6 +384,7 @@
         "pull": "Pull the image",
         "pullNodes_one": "Pull the image on {{count}} node",
         "pullNodes_other": "Pull the image on {{count}} nodes",
+        "scan": "Check for vulnerabilities",
         "update": "Update the service",
         "wait": "Wait for the new tasks",
         "health": "Wait for a healthy check",
@@ -405,6 +408,11 @@
         "bodyNoReason": "Open {{name}} to see what it runs now.",
         "restarted": "TierPlan restarted during this update."
       },
+      "cleanup": {
+        "scanRemoved_one": "The {{count}} image pulled only for the scan was removed again.",
+        "scanRemoved_other": "The {{count}} images pulled only for the scan were removed again.",
+        "scanLeft": "TierPlan couldn't remove {{list}} from {{node}}. Remove it under Images."
+      },
       "cancelled": {
         "title": "The update was cancelled",
         "body": "Open {{name}} to see what it runs now."
@@ -417,6 +425,8 @@
         "rolledBack": "Update of {{name}} failed and was rolled back.",
         "rollbackFailed": "Update of {{name}} failed and the rollback failed.",
         "pullFailed": "Update of {{name}} failed. The image could not be pulled and nothing was changed.",
+        "vulnBlocked": "{{image}} is blocked by vulnerabilities",
+        "vulnUnverified": "{{image}} couldn't be checked",
         "bulk": "The update of {{count}} items has ended."
       },
       "gone": {
@@ -436,7 +446,8 @@
         "cancelled": "Cancelled",
         "rolled_back": "Rolled back",
         "rollback_failed": "Rollback failed",
-        "pull_failed": "Not updated"
+        "pull_failed": "Not updated",
+        "vuln_refused": "Refused"
       },
       "documentTitle": "Update",
       "healthWait": {
@@ -472,7 +483,9 @@
           "rolledBack": "Rolled back",
           "failed": "Failed",
           "skipped": "Skipped",
-          "cancelled": "Cancelled"
+          "cancelled": "Cancelled",
+          "blocked": "Blocked by vulnerabilities",
+          "unverified": "Couldn't be checked"
         },
         "reason": {
           "moved": "A newer version appeared since you confirmed, so {{name}} was skipped.",
@@ -500,7 +513,9 @@
           "failed_one": "{{count, number}} failed",
           "failed_other": "{{count, number}} failed",
           "skipped_one": "{{count, number}} was skipped",
-          "skipped_other": "{{count, number}} were skipped"
+          "skipped_other": "{{count, number}} were skipped",
+          "blocked_one": "{{count, number}} blocked by vulnerabilities",
+          "blocked_other": "{{count, number}} blocked by vulnerabilities"
         },
         "success": {
           "title": "Updated",
@@ -516,7 +531,8 @@
           "text_other": "{{done}} of {{count}} items done"
         },
         "started": "Started by {{user}} {{time}} as part of an update of {{count, number}} items.",
-        "startedAnon": "Started {{time}} as part of an update of {{count, number}} items."
+        "startedAnon": "Started {{time}} as part of an update of {{count, number}} items.",
+        "blockedReason": "TierPlan stopped before changing {{name}}."
       }
     },
     "rollbackReason": {

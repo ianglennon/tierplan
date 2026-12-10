@@ -583,9 +583,14 @@ describe("the findings policy actions (Phase 33, D-18)", () => {
     }
   });
 
-  it("does not list the names reserved for Phase 35", () => {
-    expect(KNOWN_ACTIONS).not.toContain("vuln.override_used");
-    expect(KNOWN_ACTIONS).not.toContain("vuln.block_recorded");
+  it("lists the gate's two actions with their labels (Phase 35)", () => {
+    const labels = audit.audit.actions as Record<string, Record<string, string>>;
+    expect(KNOWN_ACTIONS).toContain("vuln.override_used");
+    expect(KNOWN_ACTIONS).toContain("vuln.block_recorded");
+    expect(labels.vuln?.override_used).toBe("Vulnerability block overridden");
+    expect(labels.vuln?.block_recorded).toBe("Deploy or update blocked by vulnerabilities");
+    expect(actionLabel("vuln.override_used", echo)).toBe("t:audit.actions.vuln.override_used");
+    expect(actionLabel("vuln.block_recorded", echo)).toBe("t:audit.actions.vuln.block_recorded");
   });
 });
 

@@ -418,7 +418,7 @@ func (r *rotation) service(ctx context.Context, i int) error {
 		return fail(err)
 	}
 	var out Outcome
-	err = p.commit(ctx, r.deps, c, &out, false, func(raw []byte, auth string) ([]string, error) {
+	err = p.commit(ctx, r.deps, c, &out, false, func(ctx context.Context, raw []byte, auth string) ([]string, error) {
 		return cli.ServiceUpdate(ctx, detail.ID, detail.Version, raw, auth)
 	})
 	svc.Image, svc.Digest, svc.Version, svc.Findings = out.Image.Ref, out.Image.Digest, detail.Version, len(out.Findings)

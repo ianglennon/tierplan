@@ -32,6 +32,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/internal/vault"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
 const (
@@ -104,6 +105,12 @@ func stackNameTaken(own []stackops.Stack, target stacks.Target, name string) boo
 	return taken
 }
 
+// ScanReview is what a deploy review asks of the scan gate: the stored state of each incoming image, read-only. It is
+// *vulnscan.Gate; it is an interface so the server can hand over a nil one when there is no gate.
+type ScanReview interface {
+	Review(ctx context.Context, envID string, images []vulnscan.ReviewImage) vulnscan.ReviewAnswer
+}
+
 // StacksDeps are the dependencies of the stack routes.
 type StacksDeps struct {
 	// Aggregator is the one write path of a cluster-scoped change: WriteOnManager.
@@ -116,6 +123,12 @@ type StacksDeps struct {
 	Checker  *rbac.Checker
 	// Jobs holds the deploys in progress. Nil answers 503 jobs_unavailable.
 	Jobs *jobs.Hub
+	// Scan is the scan-before-switch gate (phase 35) every stack deploy, stack update, git auto-deploy and webhook deploy asks
+	// through ops(). Nil means no gate: the deploy's scan step ends skipped.
+	Scan stackops.ScanGate
+	// ScanReview reads the stored vulnerability state of the images a deploy or update review would switch to (phase 35,
+	// D-25). It never scans or pulls. Nil leaves the review's vuln and gate fields out.
+	ScanReview ScanReview
 	// Store and Vault hold the stored stacks and seal their secret values.
 	Store *store.Store
 	Vault *vault.Vault
@@ -176,10 +189,10 @@ type StacksDeps struct {
 	// a git stack whose automatic deploys are on pauses them and the repository head is not deployed over the restored
 	// revision (gitsync.Service.RolledBack). It does nothing for a stack that is not from a repository.
 	GitRolledBack func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, actor audit.Actor)
-	// GitDeployFailed, when set, is told that the deploy of a revision ended failed, with the service that failed, so
+	// GitDeployFailed, when set, is told that the deploy of a revision ended failed, with the service, code and message, so
 	// that a git stack whose revision an automatic deploy made goes to error (gitsync.Service.DeployFailed). It does
 	// nothing for a revision a person deployed.
-	GitDeployFailed func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, failedService string)
+	GitDeployFailed func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, failure stackops.DeployFailure)
 	// Envs resolves the environment of a deploy that has no request (StackDeployer); the routes get theirs from the
 	// router. Nil makes such a deploy refuse with environment_not_found.
 	Envs httpx.EnvResolver
@@ -256,7 +269,7 @@ func (d StacksDeps) ops() stackops.Deps {
 	return stackops.Deps{
 		Aggregator: d.Aggregator, Clusters: d.Clusters, Resolver: d.Resolver, Checker: d.Checker,
 		Clock: d.Clock, ConvergeTimeout: d.ConvergeTimeout, Platforms: d.Platforms, AddressSpaces: d.AddressSpaces, Up: d.Up, StopProject: d.StopProject, StartProject: d.StartProject, DownProject: d.DownProject, Log: d.Log,
-		Ingress: d.ingressOps(),
+		Ingress: d.ingressOps(), Scan: d.Scan,
 	}
 }
 
@@ -363,7 +376,8 @@ type StackLockBody struct {
 	StackID   string `json:"stackId" doc:"The stack the running operation is on"`
 	StackName string `json:"stackName" doc:"Its name"`
 	JobID     string `json:"jobId" doc:"The job that runs the operation: open its console at .../stacks/{stackId}/deploys/{jobId}. Empty for the instant between the lock being taken and the job starting"`
-	Kind      string `json:"kind" enum:"deploy,update,rollback,start,stop,remove,adopt,janitor" doc:"What the operation is. janitor is the janitor cleaning the environment: it names no stack, so stackId and stackName are empty and runId names the run"`
+	Kind      string `json:"kind" enum:"deploy,update,rollback,start,stop,remove,adopt,janitor,service_write,image_update,ingress" doc:"What the operation is. janitor is the janitor cleaning the environment and runId names the run. service_write is a create or an edit from the Services page, image_update an image update of one workload, and ingress a change of the environment's ingress. None of these four is on a stack, so stackId and stackName are empty, and the job's console is not a stack deploy's"`
+	Workload  string `json:"workload,omitempty" doc:"Left out unless the kind is service_write or image_update: the service, container or stack the operation is on"`
 	RunID     string `json:"runId,omitempty" doc:"Left out unless the kind is janitor: the janitor run that holds the lock, which GET .../janitor/runs/{runId} reads"`
 	StartedAt string `json:"startedAt" doc:"When it started, RFC 3339 UTC"`
 	StartedBy string `json:"startedBy" doc:"Who started it, as a name"`
@@ -758,7 +772,7 @@ func stackDetailOf(ctx context.Context, d StacksDeps, st stackops.Stack) (StackD
 // lockBody is the holder of an environment's operation lock as the answers show it.
 func lockBody(h stackops.Holder) *StackLockBody {
 	return &StackLockBody{
-		StackID: h.StackID, StackName: h.StackName, JobID: h.JobID, Kind: h.Kind, RunID: h.RunID,
+		StackID: h.StackID, StackName: h.StackName, JobID: h.JobID, Kind: h.Kind, RunID: h.RunID, Workload: h.Workload,
 		StartedAt: rfc3339(h.Started), StartedBy: h.By,
 	}
 }

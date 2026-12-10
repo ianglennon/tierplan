@@ -46,8 +46,8 @@ type fakeDeployer struct {
 	refuse *gitsync.DeployRefusal
 	// escalating is what a started deploy says about host access.
 	escalating bool
-	// failed makes the deploy end failed, naming the service, instead of good.
-	failed string
+	// failed makes the deploy end failed, with the service, code and message the failure carries, instead of good.
+	failed stackops.DeployFailure
 	// reverts are the lines a deploy would put back, and revertsErr makes working them out fail.
 	reverts []string
 	// whileWorkingOut, when set, runs while a deploy's drift is worked out: after the pull, before the deploy starts.
@@ -91,7 +91,7 @@ func (d *fakeDeployer) DeployDraft(ctx context.Context, p *rbac.Principal, envID
 		return gitsync.DeployStarted{}, err
 	}
 	// The job ends at once here; in the server it ends later and calls the same hooks.
-	if d.failed != "" {
+	if d.failed != (stackops.DeployFailure{}) {
 		if err := d.f.rr.SetOutcome(ctx, rev.ID, stackops.OutcomeFailed, "", ""); err != nil {
 			return gitsync.DeployStarted{}, err
 		}
@@ -656,7 +656,7 @@ func TestAutoDeployDraftPending(t *testing.T) {
 func TestAutoDeployJobFailed(t *testing.T) {
 	t.Parallel()
 	a := newAutoFixture(t, "operator")
-	a.dep.set(func(d *fakeDeployer) { d.failed = "web" })
+	a.dep.set(func(d *fakeDeployer) { d.failed = stackops.DeployFailure{Service: "web"} })
 	head := a.changeWeb(t, "1")
 
 	a.poll(t)
@@ -681,7 +681,7 @@ func TestAutoDeployJobFailed(t *testing.T) {
 	}
 
 	// The next commit is tried again.
-	a.dep.set(func(d *fakeDeployer) { d.failed = "" })
+	a.dep.set(func(d *fakeDeployer) { d.failed = stackops.DeployFailure{} })
 	next := a.changeWeb(t, "2")
 	a.poll(t)
 	if s = a.state(t); a.dep.count() != 2 || s.Status != stackops.GitStatusInSync || s.DeployedCommit != next || s.PendingCommit != "" {
@@ -801,5 +801,67 @@ func TestAutoDeployUnknownDriftStillDeploys(t *testing.T) {
 	rows := a.auditRows(t, audit.ActionGitAutoDeployed)
 	if len(rows) != 1 || rows[0].Details["reverted"] != "could not be worked out" {
 		t.Errorf("git.autodeployed rows = %+v, want it to say the drift could not be worked out", rows)
+	}
+}
+
+const vulnRefusal = "nginx:1.27 has 1 finding at or above 9.0."
+
+func TestDeployFailedVulnRefusal(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{stackops.CodeVulnBlocked, stackops.CodeVulnUnverified} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			a := newAutoFixture(t, "operator")
+			a.dep.set(func(d *fakeDeployer) {
+				d.failed = stackops.DeployFailure{Service: "nginx:1.27", Code: code, Message: vulnRefusal}
+			})
+			head := a.changeWeb(t, "1")
+
+			a.poll(t)
+
+			s := a.state(t)
+			want := "The automatic deploy was refused by the vulnerability check: " + vulnRefusal
+			if s.Status != stackops.GitStatusError || s.ReasonCode != string(gitsync.ReasonAutoDeployFailed) || s.ReasonDetail != want || s.PendingCommit != head {
+				t.Fatalf("state %+v, want error auto_deploy_failed with %q and the commit pending", s, want)
+			}
+		})
+	}
+}
+
+func TestDeployFailedServiceDetailUnchanged(t *testing.T) {
+	t.Parallel()
+	a := newAutoFixture(t, "operator")
+	a.dep.set(func(d *fakeDeployer) {
+		d.failed = stackops.DeployFailure{Service: "web", Code: stackops.CodeServiceRejected, Message: "The swarm rejected the service."}
+	})
+	a.changeWeb(t, "1")
+
+	a.poll(t)
+
+	if s := a.state(t); s.ReasonCode != string(gitsync.ReasonAutoDeployFailed) || s.ReasonDetail != "The automatic deploy failed at the service web." {
+		t.Fatalf("state %+v, want today's detail naming the service", s)
+	}
+}
+
+// A refused automatic deploy is not started again for the same commit (D-19, Pitfall 7).
+func TestAutoDeployRefusedNotRetried(t *testing.T) {
+	t.Parallel()
+	a := newAutoFixture(t, "operator")
+	a.dep.set(func(d *fakeDeployer) {
+		d.failed = stackops.DeployFailure{Service: "nginx:1.27", Code: stackops.CodeVulnBlocked, Message: vulnRefusal}
+	})
+	head := a.changeWeb(t, "1")
+	a.poll(t)
+	if a.dep.count() != 1 || a.state(t).PendingCommit != head {
+		t.Fatalf("%d deploys, state %+v; want one refused attempt and the commit pending", a.dep.count(), a.state(t))
+	}
+
+	for range 3 {
+		a.clock.advance(1)
+		a.poll(t)
+	}
+
+	if s := a.state(t); a.dep.count() != 1 || s.ReasonCode != string(gitsync.ReasonAutoDeployFailed) || s.PendingCommit != head {
+		t.Errorf("after more polls: %d deploys, state %+v; want the one attempt and the same failure", a.dep.count(), s)
 	}
 }

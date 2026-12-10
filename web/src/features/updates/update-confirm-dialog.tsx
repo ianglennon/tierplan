@@ -83,7 +83,14 @@ function lockOfRefusal(err: UpdateRequestError): LockView {
   const stack = err.fieldOf("stack");
   const workload = err.fieldOf("workload");
   return {
-    kind: kind === "janitor" ? "janitor" : kind === "update" || workload ? "update" : "unknown",
+    kind:
+      kind === "janitor"
+        ? "janitor"
+        : kind === "service_write"
+          ? "service"
+          : kind === "update" || workload
+            ? "update"
+            : "unknown",
     stack: stack || undefined,
     workload: workload || undefined,
     started: err.fieldOf("started") || undefined,
@@ -97,7 +104,15 @@ function lockOfRefusal(err: UpdateRequestError): LockView {
 function LockAlert({ lock, envId, envName }: { lock: LockView; envId: string; envName: string }) {
   const t = useT();
   const key =
-    lock.kind === "janitor" ? "janitor" : lock.workload ? "update" : lock.stack ? "stack" : "other";
+    lock.kind === "janitor"
+      ? "janitor"
+      : lock.kind === "service" && lock.workload
+        ? "service"
+        : lock.workload
+          ? "update"
+          : lock.stack
+            ? "stack"
+            : "other";
   return (
     <Alert variant="warning" data-slot="operation-lock">
       <Lock aria-hidden="true" />
@@ -116,7 +131,7 @@ function LockAlert({ lock, envId, envName }: { lock: LockView; envId: string; en
           ) : null}
           {t("updates.confirm.lock.after")} {t("updates.confirm.lock.message")}
         </span>
-        {lock.jobId && lock.workload ? (
+        {lock.jobId && lock.workload && lock.kind !== "service" ? (
           <Link
             to="/env/$envId/update-jobs/$jobId"
             params={{ envId, jobId: lock.jobId }}

@@ -553,6 +553,71 @@ func TestVulnFindingsPolicyArrivesOnA00051Database(t *testing.T) {
 	}
 }
 
+// upTo52 is the embedded migrations as far as 00052, the last before the gate policy (Phase 35).
+func upTo52(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := upTo51(t)
+	data, err := os.ReadFile("migrations/00052_vuln_findings_policy.sql") //nolint:gosec // a test reads the embedded migration file by its fixed name
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["00052_vuln_findings_policy.sql"] = &fstest.MapFile{Data: data}
+	return m
+}
+
+// migrateFrom52 opens a store, migrates it to 00052, runs setup on it, and migrates it on to the embedded latest.
+func migrateFrom52(t *testing.T, setup func(exec func(q string, args ...any))) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir, Migrations: upTo52(t)}); err != nil {
+		t.Fatal(err)
+	}
+	setup(func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.5.0", DataDir: dir})
+	if err != nil {
+		t.Fatalf("migrate from 00052: %v", err)
+	}
+	if res.From != 52 || res.To < 53 {
+		t.Fatalf("migrated from %d to %d, want from 52 to at least 53", res.From, res.To)
+	}
+	return s
+}
+
+// An install upgraded from 00052 keeps its defaults row and reads blocking off and overrides allowed; an
+// environment's overrides read NULL for both, which follows the defaults. No environment blocks until a person turns
+// blocking on (Phase 35 D-01, D-26).
+func TestVulnGatePolicyArrivesOnA00052Database(t *testing.T) {
+	s := migrateFrom52(t, func(exec func(string, ...any)) {
+		exec(`UPDATE vuln_scan_defaults SET enabled = 1, block_min = 80 WHERE id = 1`)
+		exec(insertTestEnv, "env-a", "A")
+		exec(`INSERT INTO vuln_scan_env_policy (env_id, enabled, block_min) VALUES ('env-a', 1, 60)`)
+	})
+	var enabled, blockMin, blockEnabled, overrideAllowed int
+	if err := s.Read.QueryRow(`SELECT enabled, block_min, block_enabled, override_allowed FROM vuln_scan_defaults WHERE id = 1`).
+		Scan(&enabled, &blockMin, &blockEnabled, &overrideAllowed); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 1 || blockMin != 80 || blockEnabled != 0 || overrideAllowed != 1 {
+		t.Errorf("the defaults read enabled %d, block_min %d, block_enabled %d, override_allowed %d; want 1, 80, 0, 1", enabled, blockMin, blockEnabled, overrideAllowed)
+	}
+	var envBlockMin int
+	var envBlock, envOverride sql.NullInt64
+	if err := s.Read.QueryRow(`SELECT block_min, block_enabled, override_allowed FROM vuln_scan_env_policy WHERE env_id = 'env-a'`).
+		Scan(&envBlockMin, &envBlock, &envOverride); err != nil {
+		t.Fatal(err)
+	}
+	if envBlockMin != 60 || envBlock.Valid || envOverride.Valid {
+		t.Errorf("the environment row reads block_min %d, block_enabled %v, override_allowed %v; want 60, NULL, NULL", envBlockMin, envBlock, envOverride)
+	}
+}
+
 // Migration 00052 marks the environments that were already scanning (their effective setting is on and they hold a
 // scanned result of their own) and no others (Phase 33 D-16a).
 func TestVulnFindingsPolicyUpgradeMarkers(t *testing.T) {

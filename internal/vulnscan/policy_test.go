@@ -46,6 +46,7 @@ func TestPolicyEffective(t *testing.T) {
 	want := Policy{
 		Enabled: false, Schedule: "30 3 * * *", Preset: schedule.PresetDaily, ShareResults: true,
 		Thresholds: vulns.Thresholds{NotifyMin: 70, BlockMin: 90}, NotifyOrigin: OriginGlobal, BlockOrigin: OriginGlobal,
+		OverrideAllowed: true, BlockingOrigin: OriginGlobal, OverrideOrigin: OriginGlobal,
 	}
 	if got != want {
 		t.Fatalf("seeded effective policy = %+v, want %+v", got, want)
@@ -485,4 +486,122 @@ func TestPolicyStoreThresholdsVersioned(t *testing.T) {
 	if got, v2, _ := ps.Defaults(ctx); got != next || v2 != dv+1 {
 		t.Fatalf("after the save: %+v at version %d", got, v2)
 	}
+}
+
+// The gate switches are fields of the same policy as the thresholds: an environment's own or the default's, with the
+// origin saying which, and an environment blocks only while its scanning is on (D-01, D-02).
+func TestPolicyGateSwitchesEffective(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		d            Defaults
+		o            Overrides
+		block, over  bool
+		blockOrigin  string
+		overOrigin   string
+		wantBlocking bool
+	}{
+		{"defaults", func() Defaults { d := DefaultPolicy(); d.Enabled = true; return d }(), Overrides{},
+			false, true, OriginGlobal, OriginGlobal, false},
+		{"environment blocks", func() Defaults { d := DefaultPolicy(); d.Enabled = true; return d }(), Overrides{BlockEnabled: ptr(true)},
+			true, true, OriginEnvironment, OriginGlobal, true},
+		{"environment refuses overrides", func() Defaults { d := DefaultPolicy(); d.Enabled = true; return d }(), Overrides{OverrideAllowed: ptr(false)},
+			false, false, OriginGlobal, OriginEnvironment, false},
+		{"the default blocks", func() Defaults { d := DefaultPolicy(); d.Enabled, d.BlockEnabled = true, true; return d }(), Overrides{},
+			true, true, OriginGlobal, OriginGlobal, true},
+		{"the environment turns the default's blocking off", func() Defaults { d := DefaultPolicy(); d.Enabled, d.BlockEnabled = true, true; return d }(),
+			Overrides{BlockEnabled: ptr(false)}, false, true, OriginEnvironment, OriginGlobal, false},
+		{"the default's overrides off", func() Defaults { d := DefaultPolicy(); d.Enabled, d.OverrideAllowed = true, false; return d }(), Overrides{},
+			false, false, OriginGlobal, OriginGlobal, false},
+		{"scanning off never blocks", DefaultPolicy(), Overrides{BlockEnabled: ptr(true)},
+			true, true, OriginEnvironment, OriginGlobal, false},
+		{"scanning turned off by the environment", func() Defaults { d := DefaultPolicy(); d.Enabled, d.BlockEnabled = true, true; return d }(),
+			Overrides{Enabled: ptr(false)}, true, true, OriginGlobal, OriginGlobal, false},
+	} {
+		got := Effective(tc.d, tc.o)
+		if got.BlockEnabled != tc.block || got.OverrideAllowed != tc.over || got.BlockingOrigin != tc.blockOrigin || got.OverrideOrigin != tc.overOrigin {
+			t.Errorf("%s: block %v (%s), override %v (%s); want %v (%s), %v (%s)", tc.name,
+				got.BlockEnabled, got.BlockingOrigin, got.OverrideAllowed, got.OverrideOrigin, tc.block, tc.blockOrigin, tc.over, tc.overOrigin)
+		}
+		if got.Blocking() != tc.wantBlocking {
+			t.Errorf("%s: Blocking() = %v, want %v", tc.name, got.Blocking(), tc.wantBlocking)
+		}
+	}
+}
+
+func TestPolicyStoreGateSwitchesRoundTrip(t *testing.T) {
+	t.Parallel()
+	ps, _ := newPolicyStore(t, "env-1", "env-2")
+	ctx := testsupport.Context(t)
+	now := time.Date(2026, 12, 9, 3, 0, 0, 0, time.UTC)
+
+	d, v, err := ps.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.BlockEnabled || !d.OverrideAllowed {
+		t.Fatalf("a fresh database reads block %v, override %v; want off and on", d.BlockEnabled, d.OverrideAllowed)
+	}
+	d.BlockEnabled, d.OverrideAllowed = true, false
+	if changed, err := ps.SetDefaults(ctx, ps.Q, d, v, "alice", now); err != nil || !changed {
+		t.Fatalf("save the defaults: changed %v, %v", changed, err)
+	}
+	got, _, err := ps.Defaults(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.BlockEnabled || got.OverrideAllowed {
+		t.Fatalf("the defaults read block %v, override %v after the save; want on and off", got.BlockEnabled, got.OverrideAllowed)
+	}
+
+	// Insert: an environment that sets one switch and follows the default for the other.
+	if changed, err := ps.SetEnv(ctx, ps.Q, "env-1", Overrides{BlockEnabled: ptr(false)}, 0, "alice", now); err != nil || !changed {
+		t.Fatalf("save env-1: changed %v, %v", changed, err)
+	}
+	o, v1, err := ps.Env(ctx, "env-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.BlockEnabled == nil || *o.BlockEnabled || o.OverrideAllowed != nil {
+		t.Fatalf("env-1 overrides = block %v, override %v; want false and nil", o.BlockEnabled, o.OverrideAllowed)
+	}
+	// Update: the other switch is set, and the first is cleared back to NULL.
+	if changed, err := ps.SetEnv(ctx, ps.Q, "env-1", Overrides{OverrideAllowed: ptr(true)}, v1, "bob", now); err != nil || !changed {
+		t.Fatalf("update env-1: changed %v, %v", changed, err)
+	}
+	o, _, err = ps.Env(ctx, "env-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.BlockEnabled != nil || o.OverrideAllowed == nil || !*o.OverrideAllowed {
+		t.Fatalf("env-1 overrides = block %v, override %v; want nil and true", o.BlockEnabled, o.OverrideAllowed)
+	}
+	var blockCol, overCol sql.NullInt64
+	if err := ps.W.QueryRowContext(ctx, `SELECT block_enabled, override_allowed FROM vuln_scan_env_policy WHERE env_id = 'env-1'`).Scan(&blockCol, &overCol); err != nil {
+		t.Fatal(err)
+	}
+	if blockCol.Valid || !overCol.Valid || overCol.Int64 != 1 {
+		t.Fatalf("stored block_enabled %+v override_allowed %+v, want NULL and 1", blockCol, overCol)
+	}
+	// Saving what is stored changes nothing.
+	if changed, err := ps.SetEnv(ctx, ps.Q, "env-1", o, mustVersion(t, ps, "env-1"), "carol", now); err != nil || changed {
+		t.Fatalf("an unchanged save: changed %v, %v", changed, err)
+	}
+	// An environment with no row follows the defaults, now blocking on and overrides off.
+	eff, err := ps.Effective(ctx, "env-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eff.BlockEnabled || eff.OverrideAllowed || eff.BlockingOrigin != OriginGlobal || eff.OverrideOrigin != OriginGlobal {
+		t.Fatalf("env-2 effective = %+v, want the defaults' switches", eff)
+	}
+}
+
+func mustVersion(t *testing.T, ps *PolicyStore, env string) int64 {
+	t.Helper()
+	_, v, err := ps.Env(testsupport.Context(t), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }

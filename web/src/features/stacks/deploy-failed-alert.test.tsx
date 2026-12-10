@@ -240,6 +240,27 @@ describe("DeployFailedAlert", () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    [
+      "vuln_blocked",
+      "An image has vulnerabilities at or above the blocking threshold, so nothing was changed.",
+    ],
+    [
+      "vuln_unverified",
+      "TierPlan couldn't check an image for vulnerabilities, so nothing was changed.",
+    ],
+  ])(
+    "words a deploy the vulnerability gate refused with %s, in the existing frame with Open console",
+    async (code, reason) => {
+      mount(withOperation({ code, failedService: "" }));
+      const alert = await screen.findByRole("alert");
+      expect(within(alert).getByText("The last deploy failed")).toBeTruthy();
+      expect(within(alert).getByText(`TierPlan stopped: ${reason}`)).toBeTruthy();
+      expect(within(alert).getByRole("link", { name: "Open console" })).toBeTruthy();
+      expect(i18n.t(`stackDeploy.lastFailed.reason.${code}`, { ns: "stackDeploy" })).toBe(reason);
+    },
+  );
+
   it("names no service when the deploy stopped before any", async () => {
     mount(withOperation({ code: "needs_admin", failedService: "" }));
     expect(

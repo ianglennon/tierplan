@@ -8,15 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/gitsync"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
 
 // StackReviewRequest is the body of POST .../review.
@@ -64,12 +68,32 @@ type StackRevertsDriftBody struct {
 
 // StackReviewImageBody is one service's image.
 type StackReviewImageBody struct {
-	Service string `json:"service" doc:"The service's name in the compose file"`
-	Image   string `json:"image" doc:"The image reference as written"`
-	Digest  string `json:"digest" doc:"The digest the service will run with (an image ID for a local image); empty when the image could not be looked up"`
-	Current string `json:"current" doc:"The digest the service runs with now; empty for a new service"`
-	State   string `json:"state" enum:"pinned,new,as_written,local,unreachable,unresolved" doc:"pinned (keeps the running digest), new (just looked up), as_written (the reference carries its digest), local (no registry has it; pinned to the image ID), unreachable (the registry could not be reached; blocks) or unresolved (the registry did not give it; blocks)"`
-	Note    string `json:"note" doc:"A short sentence for the row, or empty"`
+	Service string                    `json:"service" doc:"The service's name in the compose file"`
+	Image   string                    `json:"image" doc:"The image reference as written"`
+	Digest  string                    `json:"digest" doc:"The digest the service will run with (an image ID for a local image); empty when the image could not be looked up"`
+	Current string                    `json:"current" doc:"The digest the service runs with now; empty for a new service"`
+	State   string                    `json:"state" enum:"pinned,new,as_written,local,unreachable,unresolved" doc:"pinned (keeps the running digest), new (just looked up), as_written (the reference carries its digest), local (no registry has it; pinned to the image ID), unreachable (the registry could not be reached; blocks) or unresolved (the registry did not give it; blocks)"`
+	Note    string                    `json:"note" doc:"A short sentence for the row, or empty"`
+	Vuln    *StackReviewImageVulnBody `json:"vuln,omitempty" doc:"Left out unless set: what the Vulnerabilities page holds for the image this row would run, read from the stored results and never by scanning or pulling. Set in the deploy and update modes for the environments whose scanning is on, and left out in rollback and restore, which are never gated, and for a row whose image could not be looked up"`
+}
+
+// StackReviewImageVulnBody is the stored vulnerability state of one incoming image, read-only. The deploy review never
+// scans and never pulls: the gate at deploy time scans again and its result decides, so nothing here holds a deploy back.
+type StackReviewImageVulnBody struct {
+	State      string             `json:"state" enum:"verdict,not_scanned,agent_needed,failed,unscannable,unavailable,unchanged" doc:"unchanged: the row keeps the digest it runs, so it is not scanned. verdict: a stored result is judged by the environment's policy (the badge says clean, vulnerable or a stale database). not_scanned: no node of the environment holds the image yet, or it has no result, so the deploy scans it first. agent_needed: the environment cannot scan without an agent. failed and unscannable: the image could not be scanned, the badge says why. unavailable: the stored state could not be read. With several platforms, the worst state of them"`
+	Badge      VulnImageBadgeBody `json:"badge" doc:"The badge the Vulnerabilities page draws for the image, from the same function. For unchanged it is a neutral not_scanned badge the page does not draw"`
+	Verdict    *VulnVerdictBody   `json:"verdict,omitempty" doc:"Left out unless set: the environment's thresholds and active ignores applied to the stored findings, as the Vulnerabilities page shows them. With several platforms, the one with the most findings that count for block"`
+	ScannedAt  *time.Time         `json:"scannedAt,omitempty" doc:"Left out unless set: when the result behind verdict was produced"`
+	WouldBlock bool               `json:"wouldBlock" doc:"True only when the environment blocks findings and the verdict has at least one finding at or above the block threshold. It is advisory: the deploy button is not held back by it, and the scan at deploy time decides"`
+	Keys       []string           `json:"keys" doc:"The content keys of the image, in the form the details route takes, one for each platform. Empty when no node holds the image"`
+}
+
+// StackReviewGateBody is what the environment's scan gate does on a deploy or update.
+type StackReviewGateBody struct {
+	Scanning        bool    `json:"scanning" doc:"Whether vulnerability scanning is on for the environment. The deploy scans the incoming images only when it is"`
+	Blocking        bool    `json:"blocking" doc:"Whether a finding at or above threshold refuses the deploy of the image it is in"`
+	Threshold       float64 `json:"threshold" doc:"The environment's effective block threshold, as a score"`
+	OverrideAllowed bool    `json:"overrideAllowed" doc:"Whether a person with the permission may deploy a blocked image anyway with a reason"`
 }
 
 // StackReviewServiceBody is one service a deploy would add, change or remove, or, on a standalone host, one
@@ -225,6 +249,7 @@ type StackReviewBody struct {
 	RevertsDriftUnavailable bool                     `json:"revertsDriftUnavailable" doc:"True when the drift could not be computed, so revertsDrift is empty for want of knowing; the rest of the review is accurate"`
 	Git                     *StackReviewGitBody      `json:"git,omitempty" doc:"Left out unless set: set for a review of the draft of a stack made from a git repository, and says which commit the draft holds and how far it is from the deployed one"`
 	Ingress                 *StackReviewIngressBody  `json:"ingress,omitempty" doc:"Left out unless there is something to say: set when the deploy adds, keeps or releases a route, has a certificate to report or moves a service on or off the shared ingress network. A stack with no route and no claim has none. The warnings and the policy's errors are in problems"`
+	Gate                    *StackReviewGateBody     `json:"gate,omitempty" doc:"Left out unless set: the environment's scan gate settings, for the deploy and update modes of a server that has the gate. Rollback and restore are never gated, so they carry none, and neither do their image rows a vuln"`
 }
 
 // StackReviewOutput wraps StackReviewBody for huma.
@@ -376,6 +401,9 @@ func reviewStack(ctx context.Context, d StacksDeps, in *StackReviewInput) (*Stac
 		rv.RevertsDrift = stackops.RedactReverts(rv.RevertsDrift, st.Target)
 	}
 	body := stackReviewBody(rv)
+	if !rollback {
+		reviewVuln(ctx, d, env.ID, &body)
+	}
 	if !rollback && in.Body.Mode != stackops.ReviewModeUpdate {
 		if body.Git, err = reviewGitBody(ctx, d, repo, draft); err != nil {
 			return nil, stackInternal(d, "read the deployed commit", env.ID, err)
@@ -388,6 +416,79 @@ func reviewStack(ctx context.Context, d StacksDeps, in *StackReviewInput) (*Stac
 		body.Revision = ri.Target.Seq
 	}
 	return &StackReviewOutput{CacheControl: "no-store", Body: body}, nil
+}
+
+// reviewVuln adds the stored vulnerability state of each incoming image and the environment's gate settings to a deploy or
+// update review (D-25). It only reads: the review never scans, never pulls and is never what decides a deploy. A server
+// without the gate leaves both out.
+func reviewVuln(ctx context.Context, d StacksDeps, envID string, body *StackReviewBody) {
+	if d.ScanReview == nil {
+		return
+	}
+	var asks []vulnscan.ReviewImage
+	for _, r := range body.Images {
+		if ref := reviewImageRef(r); ref != "" {
+			asks = append(asks, vulnscan.ReviewImage{Service: r.Service, Ref: ref})
+		}
+	}
+	ans := d.ScanReview.Review(ctx, envID, asks)
+	body.Gate = &StackReviewGateBody{
+		Scanning: ans.Skip != stackops.SkipScanningOff, Blocking: ans.Blocking, Threshold: ans.BlockMin, OverrideAllowed: ans.OverrideAllowed,
+	}
+	// With scanning off nothing is checked, so the column is left empty, as it is for a server with no gate.
+	if !body.Gate.Scanning {
+		return
+	}
+	asked := map[string]bool{}
+	for _, a := range asks {
+		asked[a.Service] = true
+	}
+	for i, r := range body.Images {
+		switch st, ok := ans.Images[r.Service]; {
+		case r.State == stackops.ImagePinned:
+			// The digest is kept, so the image is not scanned (D-20).
+			body.Images[i].Vuln = unchangedVuln()
+		case asked[r.Service] && ok:
+			body.Images[i].Vuln = reviewVulnBody(st)
+		}
+	}
+}
+
+// unchangedVuln is the vuln of a row that keeps the digest it runs. Its badge is a neutral one that the page does not draw.
+func unchangedVuln() *StackReviewImageVulnBody {
+	return &StackReviewImageVulnBody{
+		State: "unchanged", Keys: []string{},
+		Badge: VulnImageBadgeBody{State: vulnscan.BadgeNotScanned, DBLevel: envs.VulnDBLevelNone},
+	}
+}
+
+// reviewImageRef is the reference a review row would run: its repository and tag with the digest the review chose, or the
+// image ID of a local image. It is empty for a row that keeps the digest it runs or whose image could not be looked up.
+func reviewImageRef(r StackReviewImageBody) string {
+	switch {
+	case r.Digest == "" || r.State == stackops.ImagePinned:
+		return ""
+	case r.State == stackops.ImageLocal:
+		return r.Digest
+	}
+	name, _, _ := strings.Cut(r.Image, "@")
+	return name + "@" + r.Digest
+}
+
+// reviewVulnBody maps the gate's answer for one image.
+func reviewVulnBody(st vulnscan.ReviewImageState) *StackReviewImageVulnBody {
+	b := &StackReviewImageVulnBody{
+		State: st.State, WouldBlock: st.WouldBlock, Keys: nonNil(st.Keys),
+		Badge: VulnImageBadgeBody{State: st.Badge.State, Reason: st.Badge.Reason, DBLevel: st.Badge.DBLevel, DBAgeDays: st.Badge.DBAgeDays},
+	}
+	if b.Badge.State == "" {
+		b.Badge.State, b.Badge.DBLevel = vulnscan.BadgeNotScanned, envs.VulnDBLevelNone
+	}
+	if st.HasVerdict {
+		v := vulnVerdictBody(st.Thresholds, st.Summary)
+		b.Verdict, b.ScannedAt = &v, instantPtr(st.ScannedAt)
+	}
+	return b
 }
 
 // reviewGitBody says which commit the draft of a git stack holds and how far it is from the deployed one; nil for a draft

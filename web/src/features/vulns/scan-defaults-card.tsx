@@ -20,6 +20,7 @@ import { SettingsCard } from "@/features/environments/settings-card";
 import { cronOf, type ScheduleDraft, scheduleDraftOf } from "@/features/janitor/policy-diff";
 import { PolicyRow, rowIds } from "@/features/janitor/policy-row";
 import { ScheduleField, type ScheduleProblem } from "@/features/janitor/schedule-field";
+import { GatePolicyRows } from "@/features/vulns/gate-policy-rows";
 import { ThresholdField } from "@/features/vulns/threshold-field";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -32,6 +33,8 @@ interface Form {
   schedule: ScheduleDraft;
   notifyMin: number | null;
   blockMin: number | null;
+  blockEnabled: boolean;
+  overrideAllowed: boolean;
 }
 
 function formOf(d: VulnScanDefaults): Form {
@@ -40,6 +43,8 @@ function formOf(d: VulnScanDefaults): Form {
     schedule: scheduleDraftOf(d.schedule, d.schedulePreset),
     notifyMin: d.notifyMin,
     blockMin: d.blockMin,
+    blockEnabled: d.blockEnabled,
+    overrideAllowed: d.overrideAllowed,
   };
 }
 
@@ -48,13 +53,18 @@ const sameForm = (a: Form, b: Form) =>
   a.schedule.preset === b.schedule.preset &&
   cronOf(a.schedule) === cronOf(b.schedule) &&
   a.notifyMin === b.notifyMin &&
-  a.blockMin === b.blockMin;
+  a.blockMin === b.blockMin &&
+  a.blockEnabled === b.blockEnabled &&
+  a.overrideAllowed === b.overrideAllowed;
 
 // What the server last refused or could not do, drawn where the person can act on it.
 export type Failure =
   | { kind: "conflict"; by: string }
   | { kind: "schedule"; problem: ScheduleProblem }
   | { kind: "threshold"; field: "notify" | "block" }
+  // Blocking turned on where it cannot run: scanning is off there, or the environment is the local
+  // socket and has no agent.
+  | { kind: "blocking"; needs: "scanning" | "agent" }
   | { kind: "failed" };
 
 // failureOf reads which field a refused save names. The threshold refusal names its field in the
@@ -69,6 +79,10 @@ export function failureOf(e: unknown): Failure {
       return { kind: "schedule", problem: "invalid" };
     case "schedule_too_frequent":
       return { kind: "schedule", problem: "too_frequent" };
+    case "blocking_needs_scanning":
+      return { kind: "blocking", needs: "scanning" };
+    case "blocking_needs_agent":
+      return { kind: "blocking", needs: "agent" };
     case "policy_out_of_range": {
       const detail = (e.detail ?? "").toLowerCase();
       if (detail.includes("notify")) return { kind: "threshold", field: "notify" };
@@ -143,6 +157,8 @@ function ScanDefaultsForm({ initial, locked, onSaved, onReload }: FormProps) {
         schedulePreset: form.schedule.preset,
         notifyMin: form.notifyMin,
         blockMin: form.blockMin,
+        blockEnabled: form.blockEnabled,
+        overrideAllowed: form.overrideAllowed,
       });
       toastSuccess(t("vulns.settings.defaults.saved"));
       onSaved();
@@ -233,6 +249,21 @@ function ScanDefaultsForm({ initial, locked, onSaved, onReload }: FormProps) {
             onChange={(blockMin) => edit({ blockMin })}
           />
         </PolicyRow>
+
+        <GatePolicyRows
+          id={rowId("gate")}
+          threshold={form.blockMin}
+          block={{
+            checked: form.blockEnabled,
+            onChange: (blockEnabled) => edit({ blockEnabled }),
+            locked,
+          }}
+          override={{
+            checked: form.overrideAllowed,
+            onChange: (overrideAllowed) => edit({ overrideAllowed }),
+            locked,
+          }}
+        />
       </div>
 
       <div className="flex flex-col gap-3">
@@ -254,7 +285,7 @@ function ScanDefaultsForm({ initial, locked, onSaved, onReload }: FormProps) {
               </Button>
             </AlertDescription>
           </Alert>
-        ) : failure?.kind === "failed" ? (
+        ) : failure?.kind === "failed" || failure?.kind === "blocking" ? (
           <p role="alert" className="text-sm text-destructive">
             {t("vulns.settings.defaults.failed")}
           </p>
@@ -307,7 +338,7 @@ export function ScanDefaultsCard() {
             aria-busy="true"
             className="flex flex-col gap-4"
           >
-            {[0, 1, 2, 3].map((i) => (
+            {[0, 1, 2, 3, 4, 5].map((i) => (
               <Skeleton key={i} className="h-12 w-full" aria-hidden="true" />
             ))}
           </div>

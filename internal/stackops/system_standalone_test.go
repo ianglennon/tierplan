@@ -104,7 +104,7 @@ func TestDeploySystemDeploysTheTypedProject(t *testing.T) {
 			}
 		}
 	}
-	if got, want := strings.Join(order, ","), "check,lookup,networks,volumes,services,cleanup"; got != want {
+	if got, want := strings.Join(order, ","), "check,lookup,scan,networks,volumes,services,cleanup"; got != want {
 		t.Errorf("items in order = %s, want %s", got, want)
 	}
 

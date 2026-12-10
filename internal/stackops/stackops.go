@@ -21,6 +21,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/types"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/rbac"
@@ -115,6 +116,10 @@ type Deps struct {
 	// which claims a stack holds (D-18). It is optional: nil means no ingress, so nothing is attached and no
 	// claim is written, and a Deps built without it behaves as it did before ingress existed.
 	Ingress Ingress
+	// Scan is the vulnerability gate a deploy asks, between the lookup of its images and its first engine write, whether the
+	// images it is about to switch to may go (phase 35). It is declared here and implemented in internal/vulnscan. It is
+	// optional: nil means no gate, so the scan step of the deploy ends skipped and nothing is checked.
+	Scan ScanGate
 	// subnetPlanHook, when set, is called by a swarm or standalone deploy right after it has planned the subnets of its new
 	// networks and before it creates any (a standalone deploy: before the SDK's up), while it holds the allocation lock. Tests order a second allocation
 	// against the deploy with it, never with a sleep; nothing sets it in production.
@@ -154,8 +159,11 @@ func (d Deps) log() *slog.Logger {
 	return d.Log
 }
 
-// Caller is who asks. Actor is the display name recorded as the person who saved or deployed.
+// Caller is who asks. Actor is the display name recorded as the person who saved or deployed. AuditActor, when its ID is
+// set, is the identity the audit log records for a caller that has no Principal (a bulk update item carries the person
+// who started it only as an audit.Actor); a display name is not an ID and is never recorded as one.
 type Caller struct {
-	Principal *rbac.Principal
-	Actor     string
+	Principal  *rbac.Principal
+	Actor      string
+	AuditActor audit.Actor
 }

@@ -57,13 +57,19 @@ func plainService(name string, running byte) dockertest.FakeService {
 // updateEnvOf is an environment of one swarm manager whose tasks follow the writes made to it.
 func updateEnvOf(t *testing.T, heads *scriptedHeads, tune func(*dockertest.FakeConfig), services ...dockertest.FakeService) (*envFix, envBody) {
 	t.Helper()
+	return updateEnvTuned(t, heads, nil, tune, services...)
+}
+
+// updateEnvTuned is updateEnvOf for a test that sets a field of the fixture before the router is built.
+func updateEnvTuned(t *testing.T, heads *scriptedHeads, tuneFix func(*envFix), tune func(*dockertest.FakeConfig), services ...dockertest.FakeService) (*envFix, envBody) {
+	t.Helper()
 	cfg := swarmManagerEngine(services...)
 	cfg.TasksFollowWrites = true
 	cfg.SwarmNodeID = "node-1"
 	if tune != nil {
 		tune(&cfg)
 	}
-	return updatesEnvOf(t, heads, cfg)
+	return updatesEnvTuned(t, heads, cfg, tuneFix)
 }
 
 type updateRunAnswer struct {
@@ -161,7 +167,7 @@ func TestPlainServiceUpdateEndToEnd(t *testing.T) {
 		len(run.Items) != 1 || run.Items[0].FromDigest != updDigest('a') || run.Items[0].ToDigest != updDigest('b') || run.FinishedAt.IsZero() {
 		t.Errorf("run = %+v, want a done run of web from a to b, on this environment and job", run)
 	}
-	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "update": "done", "wait": "done"}) {
+	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "scan": "done", "update": "done", "wait": "done"}) {
 		t.Errorf("steps = %v, want every step done", s)
 	}
 	rows := f.auditRows(t, "image.updated")
@@ -548,7 +554,7 @@ func TestPlainContainerUpdateEndToEnd(t *testing.T) {
 		len(run.Items) != 1 || run.Items[0].FromDigest != updDigest('a') || run.Items[0].ToDigest != updDigest('b') || run.FinishedAt.IsZero() {
 		t.Errorf("run = %+v, want a done run of app from a to b that recorded the old container", run)
 	}
-	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "create": "done", "swap": "done", "start": "done", "remove_old": "done"}) {
+	if s := stepStates(job); !reflect.DeepEqual(s, map[string]string{"check": "done", "pull": "done", "scan": "done", "create": "done", "swap": "done", "start": "done", "remove_old": "done"}) {
 		t.Errorf("steps = %v, want every step done", s)
 	}
 	rows := f.auditRows(t, "image.updated")

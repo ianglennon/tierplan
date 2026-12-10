@@ -11,6 +11,7 @@ import { ReviewPage } from "@/features/stack-review/review-page";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
+import { reviewVuln, vulnVerdict } from "@/test-vulns";
 
 // The Review step (plan 07-15, STK-06, D-10, D-11): what a deploy would change and the images it
 // would run, then the deploy of exactly that. The server is a stubbed fetch; the router, the
@@ -395,6 +396,80 @@ describe("the Images card", () => {
       );
     mount();
     expect(await screen.findByText("No tag, so it can move.")).toBeTruthy();
+  });
+
+  it("shows each incoming image's stored verdict in a Vulnerabilities column after Digest", async () => {
+    review = () =>
+      Response.json(
+        reviewBody({
+          images: [
+            {
+              service: "web",
+              image: "nginx:1.27",
+              digest: D2,
+              current: D1,
+              state: "new",
+              note: "",
+              vuln: reviewVuln({
+                badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+                verdict: vulnVerdict({ notifyHigh: 2 }),
+              }),
+            },
+          ],
+        }),
+      );
+    mount({ mode: "update", services: ["web"] });
+    expect(await screen.findByText("2 High")).toBeTruthy();
+    const heads = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(heads.slice(heads.indexOf("Digest"), heads.indexOf("Digest") + 3)).toEqual([
+      "Digest",
+      "Vulnerabilities",
+      "Note",
+    ]);
+  });
+
+  it("keeps the Vulnerabilities column in deploy mode when no row has a stored verdict", async () => {
+    review = () =>
+      Response.json(
+        reviewBody({
+          images: [
+            {
+              service: "web",
+              image: "nginx:1.27",
+              digest: D2,
+              current: D1,
+              state: "new",
+              note: "",
+            },
+          ],
+        }),
+      );
+    mount();
+    expect(await screen.findByRole("columnheader", { name: "Vulnerabilities" })).toBeTruthy();
+    expect(screen.getByText("Not checked")).toBeTruthy();
+  });
+
+  it("has no Vulnerabilities column in rollback mode, whatever the rows carry", async () => {
+    review = () =>
+      Response.json(
+        reviewBody({
+          images: [
+            {
+              service: "web",
+              image: "nginx:1.27",
+              digest: D1,
+              current: D1,
+              state: "pinned",
+              note: "",
+              vuln: reviewVuln(),
+            },
+          ],
+        }),
+      );
+    mount({ mode: "rollback", revision: 1 });
+    await screen.findByRole("table", { name: "Summary of changes" });
+    await screen.findByText("nginx:1.27");
+    expect(screen.queryByRole("columnheader", { name: "Vulnerabilities" })).toBeNull();
   });
 
   it("draws an image reference with markup in it as text, and wraps a long one", async () => {
@@ -1831,4 +1906,212 @@ describe("an adopted stack's first review", () => {
     await screen.findByText("Taking ownership restarts 1 service");
     await waitFor(() => expect(deployButton().getAttribute("aria-disabled")).toBeNull());
   });
+});
+
+// The stored verdict of the review (35-22): the marker, the summary Alert and "Deploy anyway…".
+describe("the stored verdict would block", () => {
+  const gateOn = { blocking: true, overrideAllowed: true, scanning: true, threshold: 7 };
+  const blockedRow = (over: Record<string, unknown> = {}) => ({
+    service: "web",
+    image: "nginx:1.27",
+    digest: D2,
+    current: D1,
+    state: "new",
+    note: "",
+    vuln: reviewVuln({
+      badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+      keys: ["k1"],
+      verdict: vulnVerdict({ notifyHigh: 2, block: 2 }),
+      wouldBlock: true,
+    }),
+    ...over,
+  });
+  const withGate = (images: Record<string, unknown>[], gate: Record<string, unknown> = gateOn) => {
+    review = () => Response.json(reviewBody({ images, gate }));
+  };
+  const anywayButton = (name = "Deploy anyway…") => screen.getByRole("button", { name });
+
+  beforeEach(() => {
+    me = makeMe({ envs: { [ENV]: "admin" } });
+  });
+
+  it("shows the marker, the summary Alert and Deploy anyway together", async () => {
+    withGate([blockedRow()]);
+    mount();
+    expect(await screen.findByTestId("would-block-marker")).toBeTruthy();
+    expect(screen.getByText("Would be blocked")).toBeTruthy();
+    const alert = screen.getByTestId("would-block-alert");
+    expect(within(alert).getByText("1 image would be blocked")).toBeTruthy();
+    expect(alert.textContent).toContain("You can deploy anyway and give a reason.");
+    expect(anywayButton()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Deploy stack" })).toBeNull();
+  });
+
+  it("deploys with the reason and the listed keys, then opens the console", async () => {
+    withGate([blockedRow()]);
+    const { onDeployed } = mount();
+    await screen.findByTestId("would-block-marker");
+    await waitFor(() => expect(anywayButton().getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(anywayButton());
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("nginx:1.27")).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "Fix ships Friday" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(onDeployed).toHaveBeenCalledWith("j1"));
+    expect(posts("/deploys")).toHaveLength(1);
+    expect(posts("/deploys")[0]?.body).toEqual({
+      draftVersion: 7,
+      pins: { s1_web: `nginx:1.27@${D1}` },
+      mode: "deploy",
+      vulnOverride: { reason: "Fix ships Friday", keys: ["k1"] },
+    });
+  });
+  it("says overrides are off in the environment and keeps Deploy stack", async () => {
+    withGate([blockedRow()], { ...gateOn, overrideAllowed: false });
+    mount();
+    const alert = await screen.findByTestId("would-block-alert");
+    expect(alert.textContent).toContain("Overrides are turned off in Prod.");
+    expect(alert.textContent).not.toContain("You can deploy anyway");
+    expect(screen.queryByRole("button", { name: "Deploy anyway…" })).toBeNull();
+    expect(deployButton().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("asks for the permission when the person lacks vulns.override and keeps Deploy stack", async () => {
+    me = makeMe({ envs: { [ENV]: "operator" } });
+    withGate([blockedRow()]);
+    mount();
+    const alert = await screen.findByTestId("would-block-alert");
+    expect(alert.textContent).toContain(
+      "Ask an administrator for the permission “Override a vulnerability block”.",
+    );
+    expect(screen.queryByRole("button", { name: "Deploy anyway…" })).toBeNull();
+    expect(deployButton().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("draws no marker, Alert or override with blocking off, however many findings count", async () => {
+    withGate([blockedRow()], { ...gateOn, blocking: false });
+    mount();
+    await screen.findByText("2 High");
+    expect(screen.queryByTestId("would-block-marker")).toBeNull();
+    expect(screen.queryByTestId("would-block-alert")).toBeNull();
+    expect(deployButton().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("never turns a held-back Deploy into Deploy anyway, and keeps its reason", async () => {
+    review = () =>
+      Response.json(
+        reviewBody({ images: [blockedRow()], gate: gateOn, needsAdmin: ["bind mounts"] }),
+      );
+    mount();
+    await screen.findByTestId("would-block-alert");
+    const button = deployButton();
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Deploy anyway…" })).toBeNull();
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(posts("/deploys")).toHaveLength(0);
+  });
+
+  it("counts several would-be-blocked images and lists every key in the dialog", async () => {
+    withGate([
+      blockedRow(),
+      blockedRow({
+        service: "db",
+        image: "postgres:16",
+        vuln: reviewVuln({
+          badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "vulnerable" },
+          keys: ["k2", "k3"],
+          verdict: vulnVerdict({ notifyHigh: 1, block: 1 }),
+          wouldBlock: true,
+        }),
+      }),
+    ]);
+    mount();
+    expect(await screen.findByText("2 images would be blocked")).toBeTruthy();
+    await waitFor(() => expect(anywayButton().getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(anywayButton());
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Reason" }), {
+      target: { value: "Why" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(posts("/deploys")).toHaveLength(1));
+    expect(posts("/deploys")[0]?.body?.vulnOverride).toEqual({
+      reason: "Why",
+      keys: ["k1", "k2", "k3"],
+    });
+  });
+
+  it("words an update review as Update anyway", async () => {
+    withGate([blockedRow()]);
+    mount({ mode: "update", services: ["web"] });
+    expect(await screen.findByRole("button", { name: "Update anyway…" })).toBeTruthy();
+  });
+
+  it("covers an unscannable incoming image with the override and words its caption for blocking", async () => {
+    withGate([
+      blockedRow(),
+      blockedRow({
+        service: "cache",
+        image: "redis:7",
+        vuln: reviewVuln({
+          badge: {
+            dbAgeDays: 0,
+            dbLevel: "none",
+            reason: "scanner_unavailable",
+            state: "unscannable",
+          },
+          keys: ["k9"],
+          state: "unscannable",
+          verdict: undefined,
+        }),
+      }),
+    ]);
+    mount();
+    expect(
+      await screen.findByText(
+        "Couldn't be scanned. With blocking on, the switch is refused unless overridden.",
+      ),
+    ).toBeTruthy();
+    // Only the one that would block counts in the Alert; the unscannable one is covered by the override.
+    expect(screen.getByText("1 image would be blocked")).toBeTruthy();
+    await waitFor(() => expect(anywayButton().getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(anywayButton());
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("redis:7")).toBeTruthy();
+  });
+
+  it("keeps the older caption for an unscannable image when blocking is off", async () => {
+    withGate(
+      [
+        blockedRow({
+          vuln: reviewVuln({
+            badge: { dbAgeDays: 0, dbLevel: "none", reason: "x", state: "unscannable" },
+            state: "unscannable",
+            verdict: undefined,
+          }),
+        }),
+      ],
+      { ...gateOn, blocking: false },
+    );
+    mount();
+    expect(
+      await screen.findByText("Couldn't be scanned. TierPlan tries again before the switch."),
+    ).toBeTruthy();
+  });
+
+  it.each(["rollback", "restore"] as const)(
+    "shows no marker, Alert or override in a %s review",
+    async (mode) => {
+      withGate([blockedRow({ state: "pinned", current: D2 })]);
+      mount(mode === "rollback" ? { mode, revision: 1 } : { mode });
+      await screen.findByText("nginx:1.27");
+      expect(screen.queryByTestId("would-block-marker")).toBeNull();
+      expect(screen.queryByTestId("would-block-alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Deploy anyway…" })).toBeNull();
+    },
+  );
 });

@@ -623,10 +623,10 @@ func TestHealthStepOnlyWhenTheImageHasACheck(t *testing.T) {
 		}
 		return ids
 	}
-	if got := steps("checked"); !reflect.DeepEqual(got, []string{"check", "pull", "update", "wait", "health"}) {
+	if got := steps("checked"); !reflect.DeepEqual(got, []string{"check", "pull", "scan", "update", "wait", "health"}) {
 		t.Errorf("steps of an image with a check = %v", got)
 	}
-	if got := steps("plain"); !reflect.DeepEqual(got, []string{"check", "pull", "update", "wait"}) {
+	if got := steps("plain"); !reflect.DeepEqual(got, []string{"check", "pull", "scan", "update", "wait"}) {
 		t.Errorf("steps of an image with none = %v", got)
 	}
 }

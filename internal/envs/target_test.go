@@ -467,3 +467,73 @@ func TestSwarmNodeTargetsOfAnUnknownEnvironmentIsNotFound(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
+
+// ManagerNodeID names the node WriteOnManager would use, in the form WriteOnNode takes, so a caller that must place work on
+// that node (the vulnerability gate pulling for a swarm deploy) reaches the same engine (plan 35-03).
+func TestManagerNodeID(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("local socket is the environment's ID", func(t *testing.T) {
+		local := dockertest.NewFake(t, dockertest.FakeConfig{Hostname: "this-host", Containers: webContainers()})
+		r := newTunRig(t, local)
+		e, err := r.svc.AddLocal(ctx, admin, "", false, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := r.agg.Snapshot(ctx, e.ID); err != nil { // the monitor has probed the socket
+			t.Fatal(err)
+		}
+		got, err := r.agg.ManagerNodeID(ctx, e.ID)
+		if err != nil || got != e.ID {
+			t.Fatalf("ManagerNodeID = %q, %v; want the environment's ID %q", got, err, e.ID)
+		}
+		if err := r.agg.WriteOnNode(ctx, e.ID, got, func(*dockerx.Client) error { return nil }); err != nil {
+			t.Errorf("WriteOnNode with the answered node: %v", err)
+		}
+	})
+
+	t.Run("standalone host is its one agent", func(t *testing.T) {
+		r := newTunRig(t, nil)
+		r.pastGrace()
+		env := r.srv.NewEnvironment(t, "Remote")
+		a := r.connect(t, env, dockertest.FakeConfig{Hostname: "edge-1", Containers: webContainers()}, nil)
+		r.whenOnline(t, env.ID)
+		got, err := r.agg.ManagerNodeID(ctx, env.ID)
+		if err != nil || got != a.id {
+			t.Fatalf("ManagerNodeID = %q, %v; want the agent %q", got, err, a.id)
+		}
+	})
+
+	t.Run("swarm is the node WriteOnManager reaches", func(t *testing.T) {
+		s := newSwarmRig(t, managerNodes(), nil)
+		if err := s.c.Refresh(ctx, s.env.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.agg.ManagerNodeID(ctx, s.env.ID)
+		if err != nil {
+			t.Fatalf("ManagerNodeID: %v", err)
+		}
+		var host string
+		if err := s.agg.WriteOnNode(ctx, s.env.ID, got, func(c *dockerx.Client) error {
+			host = probeHost(t, c)
+			return nil
+		}); err != nil {
+			t.Fatalf("WriteOnNode with the answered node: %v", err)
+		}
+		if host != "mgr-2" || got != s.m[1].id {
+			t.Fatalf("ManagerNodeID = %q reaching %q; want the leader mgr-2 (%q), as WriteOnManager does", got, host, s.m[1].id)
+		}
+	})
+
+	t.Run("nothing to reach", func(t *testing.T) {
+		r := newTunRig(t, nil)
+		r.pastGrace()
+		empty := r.srv.NewEnvironment(t, "Nobody home")
+		if _, err := r.agg.ManagerNodeID(ctx, empty.ID); !errors.Is(err, ErrNodeUnavailable) {
+			t.Fatalf("err = %v, want ErrNodeUnavailable", err)
+		}
+		if _, err := r.agg.ManagerNodeID(ctx, "no-such-environment"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unknown environment: err = %v, want ErrNotFound", err)
+		}
+	})
+}

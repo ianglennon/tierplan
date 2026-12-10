@@ -96,6 +96,12 @@ func (f *envFix) bulkRun(t *testing.T, items ...map[string]any) *envRec {
 // and whose applier waits on a clock that answers at once.
 func bulkSwarm(t *testing.T, heads *scriptedHeads, tune func(*dockertest.FakeConfig), services ...dockertest.FakeService) (*envFix, envBody) {
 	t.Helper()
+	return bulkSwarmTuned(t, heads, nil, tune, services...)
+}
+
+// bulkSwarmTuned is bulkSwarm for a test that sets a field of the fixture before the router is built.
+func bulkSwarmTuned(t *testing.T, heads *scriptedHeads, tuneFix func(*envFix), tune func(*dockertest.FakeConfig), services ...dockertest.FakeService) (*envFix, envBody) {
+	t.Helper()
 	cfg := swarmManagerEngine(services...)
 	cfg.TasksFollowWrites = true
 	cfg.SwarmNodeID = "node-1"
@@ -107,6 +113,9 @@ func bulkSwarm(t *testing.T, heads *scriptedHeads, tune func(*dockertest.FakeCon
 	f.svc.WithClusters(f.clusters)
 	f.updateHeads = heads
 	f.updateApplier = func(a *updates.Applier) { a.Clock = &instantClock{now: time.Unix(1_700_000_000, 0)} }
+	if tuneFix != nil {
+		tuneFix(f)
+	}
 	f.h = f.build(t)
 	e := f.add(t)
 	awaitOnline(t, f.mon, e.ID)

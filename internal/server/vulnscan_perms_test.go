@@ -11,7 +11,6 @@ import (
 	"go/token"
 	"log/slog"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,14 +108,21 @@ var vulnPermsRoutes = map[string]vulnPermsRoute{
 }
 
 // vulnPermsSystemActions are written by the system, not by a route.
-var vulnPermsSystemActions = []string{"vuln.ignore_expired", "vuln.report_refused", "vuln.result_source_revoked"}
+var vulnPermsSystemActions = []string{
+	"vuln.ignore_expired", "vuln.report_refused", "vuln.result_source_revoked",
+	// Written by the scan-before-switch gate (phase 35, GATE-04), one row per refused or overridden image.
+	"vuln.block_recorded", "vuln.override_used",
+}
 
-// vulnPermsReservedPerms and vulnPermsReservedActions are registered here and
-// used by Phase 35's gate (D-21, GATE-04).
-var (
-	vulnPermsReservedPerms   = []rbac.Perm{rbac.PermVulnsOverride}
-	vulnPermsReservedActions = []string{"vuln.override_used", "vuln.block_recorded"}
-)
+// vulnPermsBodyFieldRoutes are the routes outside /vulns whose body field asks for a vulnerability permission of its own
+// (phase 35, D-15): the route's own requirement is the first, and the field is refused before anything starts for a caller
+// without the second. The route's OpenAPI description must name the permission.
+var vulnPermsBodyFieldRoutes = map[string]struct {
+	perm  rbac.Perm
+	field rbac.Perm
+}{
+	"POST /api/env/{envId}/stacks/{stackId}/deploys": {perm: rbac.PermStacksDeploy, field: rbac.PermVulnsOverride},
+}
 
 func vulnPermsServer(t *testing.T) *server.Server {
 	t.Helper()
@@ -236,6 +242,34 @@ func TestVulnPermissionAuditEnumeration(t *testing.T) {
 		}
 	})
 
+	t.Run("body field permissions", func(t *testing.T) {
+		paths := vulnPermsOpenAPI(t)
+		found := map[string]bool{}
+		for _, rec := range srv.Routes() {
+			key := rec.Method + " " + rec.Path
+			want, ok := vulnPermsBodyFieldRoutes[key]
+			if !ok {
+				continue
+			}
+			found[key] = true
+			if rec.Req.Perm != want.perm {
+				t.Errorf("route %s requires %q, the table says %q", key, rec.Req.Perm, want.perm)
+			}
+			method, path, _ := strings.Cut(key, " ")
+			op, ok := paths[path][strings.ToLower(method)]
+			if !ok {
+				t.Errorf("%s is not in openapi.json", key)
+			} else if !strings.Contains(op.Description, string(want.field)) {
+				t.Errorf("%s: the description does not name the field permission %s", key, want.field)
+			}
+		}
+		for _, key := range vulnPermsSortedKeys(vulnPermsBodyFieldRoutes) {
+			if !found[key] {
+				t.Errorf("the table names %s, which is not a registered route", key)
+			}
+		}
+	})
+
 	t.Run("audit rows and field permissions", func(t *testing.T) {
 		paths := vulnPermsOpenAPI(t)
 		for _, key := range vulnPermsSortedKeys(vulnPermsRoutes) {
@@ -279,8 +313,8 @@ func TestVulnPermissionAuditEnumeration(t *testing.T) {
 				perms[string(p)] = true
 			}
 		}
-		for _, p := range vulnPermsReservedPerms {
-			perms[string(p)] = true
+		for _, row := range vulnPermsBodyFieldRoutes {
+			perms[string(row.field)] = true
 		}
 		registry := map[string]bool{}
 		for _, p := range rbac.All() {
@@ -305,7 +339,7 @@ func TestVulnPermissionAuditEnumeration(t *testing.T) {
 				actions[a] = true
 			}
 		}
-		for _, a := range slices.Concat(vulnPermsSystemActions, vulnPermsReservedActions) {
+		for _, a := range vulnPermsSystemActions {
 			actions[a] = true
 		}
 		declared := map[string]bool{}

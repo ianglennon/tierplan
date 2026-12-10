@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { CircleX, Rocket } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -11,7 +11,9 @@ import {
   type StackJob,
   stackQuery,
   useCancelStackJob,
+  useDeployStack,
 } from "@/api/stacks";
+import { type UpdateTarget, useRunUpdate } from "@/api/updates";
 import { LiveChip } from "@/components/live-chip";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { useNow } from "@/components/relative-time";
@@ -30,7 +32,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useEnvName } from "@/features/resources/use-env-name";
 import { CancelDeployDialog } from "@/features/stack-deploy/cancel-deploy-dialog";
 import { DeployOutput } from "@/features/stack-deploy/deploy-output";
-import { DeployResult, servicesOf } from "@/features/stack-deploy/deploy-result";
+import {
+  CleanupReport,
+  cleanupOf,
+  DeployResult,
+  RollbackAction,
+  servicesOf,
+} from "@/features/stack-deploy/deploy-result";
 import {
   CONVERGE_SENTENCE_CODES,
   DeployStepList,
@@ -38,6 +46,9 @@ import {
   UPDATE_STOPPED,
 } from "@/features/stack-deploy/deploy-step-list";
 import { useStackJob } from "@/features/stack-deploy/stack-job-stream";
+import { overrideKeysOf, scanRefusalOf } from "@/features/vulns/scan-refusal";
+import { ScanRefusalAlert } from "@/features/vulns/scan-refusal-alert";
+import { VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { formatRelative } from "@/lib/format";
@@ -109,7 +120,8 @@ function DeployProgress({ job }: { job: StackJob }) {
 }
 
 // outcomesOf are the words the console speaks when a job moves from one state to the next: a service
-// that runs, a service that failed and why, and a deploy that completed or was cancelled. Working
+// that runs, a service that failed and why, and a deploy that completed, was cancelled or was refused by
+// the scan gate. Working
 // and waiting are not outcomes and are never spoken. A deploy that failed is not spoken here: its
 // alert announces itself, once.
 export function outcomesOf(
@@ -156,6 +168,20 @@ export function outcomesOf(
   if (before.state === "running" && job.state === "cancelled") {
     out.push(t("stackDeploy.announce.cancelled"));
   }
+  // A deploy the scan gate refused is spoken once, by the image it is about.
+  if (before.state === "running" && (job.state === "failed" || job.state === "partial")) {
+    const refusal = scanRefusalOf(job.items);
+    if (refusal) {
+      out.push(
+        t(
+          refusal.code === "vuln_unverified"
+            ? "stackDeploy.announce.vulnUnverified"
+            : "stackDeploy.announce.vulnBlocked",
+          { image: refusal.image },
+        ),
+      );
+    }
+  }
   return out;
 }
 
@@ -183,6 +209,116 @@ function Announcer({ job }: { job: StackJob }) {
         <p key={i}>{message}</p>
       ))}
     </div>
+  );
+}
+
+// RefusedResult is what the console says when the scan gate refused the deploy (GATE-02, GATE-03, S3): the
+// refusal Alert with its one next step, the cleanup of what the scan pulled, and the ways on. "Override and
+// deploy…" sends the job's own request again with the reason and the keys the dialog listed, and opens the new
+// job with replace, so Back leaves the console and does not return to the refused one. The console builds no
+// request of its own: a job started by the update route sends its updateRequest through that route. A job with
+// neither was started by nobody, and is never offered an override.
+function RefusedResult({
+  job,
+  envId,
+  stackId,
+  name,
+  envName,
+}: {
+  job: StackJob;
+  envId: string;
+  stackId: string;
+  name: string;
+  envName: string;
+}) {
+  const t = useT();
+  const navigate = useNavigate();
+  const deploy = useDeployStack(envId, stackId);
+  const update = useRunUpdate(envId);
+  const [overriding, setOverriding] = useState(false);
+  const refusal = scanRefusalOf(job.items);
+  if (!refusal) return null;
+  const request = job.request;
+  const updateRequest = job.request ? undefined : job.updateRequest;
+  const resendable = Boolean(request || updateRequest);
+  // What the person started: a stack update from the review's update mode, or one the update route started,
+  // is worded as an update; the job is a stack job either way.
+  const kind = job.mode === "update" || updateRequest ? "update" : "deploy";
+
+  async function resend(reason: string, keys: string[]) {
+    const vulnOverride = { reason, keys };
+    if (request) {
+      const answer = await deploy.mutateAsync({ ...request, vulnOverride });
+      void navigate({
+        to: "/env/$envId/stacks/$stackId/deploys/$jobId",
+        params: { envId, stackId, jobId: answer.jobId },
+        replace: true,
+      });
+    } else if (updateRequest) {
+      const answer = await update.mutateAsync({
+        workload: { kind: updateRequest.kind, name: updateRequest.name } as UpdateTarget,
+        expect: updateRequest.expect ?? {},
+        force: updateRequest.force,
+        vulnOverride,
+      });
+      void navigate(
+        answer.stackId
+          ? {
+              to: "/env/$envId/stacks/$stackId/deploys/$jobId",
+              params: { envId, stackId: answer.stackId, jobId: answer.jobId },
+              replace: true,
+            }
+          : {
+              to: "/env/$envId/update-jobs/$jobId",
+              params: { envId, jobId: answer.jobId },
+              replace: true,
+            },
+      );
+    }
+  }
+
+  return (
+    <>
+      <ScanRefusalAlert
+        kind={kind}
+        code={refusal.code}
+        refusedImages={refusal.images}
+        threshold={refusal.threshold}
+        blocking={refusal.blocking}
+        overrideAllowed={refusal.overrideAllowed}
+        automatic={refusal.automatic || !resendable}
+        overridable={refusal.keys.length > 0}
+        envId={envId}
+        envName={envName}
+        name={name}
+        onOverride={() => setOverriding(true)}
+      />
+      <CleanupReport cleanup={cleanupOf(job)} />
+      <div className="flex flex-wrap items-start gap-2">
+        <RollbackAction envId={envId} stackId={stackId} retry={false} />
+        <Button asChild variant="outline" className="max-md:h-11">
+          <Link to="/env/$envId/stacks/$stackId/editor" params={{ envId, stackId }}>
+            {t("stackDeploy.backToEditing")}
+          </Link>
+        </Button>
+        <Button asChild variant="outline" className="max-md:h-11">
+          <Link to="/env/$envId/stacks/$stackId" params={{ envId, stackId }}>
+            {t("stackDeploy.openStack")}
+          </Link>
+        </Button>
+      </div>
+      {resendable && refusal.keys.length > 0 ? (
+        <VulnOverrideDialog
+          open={overriding}
+          onOpenChange={setOverriding}
+          kind={kind}
+          envName={envName}
+          threshold={refusal.threshold}
+          keys={overrideKeysOf(t, refusal)}
+          onConfirm={resend}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -347,6 +483,9 @@ export function DeployConsole({ envId, stackId, jobId }: DeployConsoleProps) {
   }
 
   const ended = job.state !== "running";
+  // The scan step is running: a cancel now also removes what the scan pulled. The server says which
+  // step runs; the console only reads it.
+  const scanning = (job.items ?? []).some((it) => it.id === "scan" && it.state === "running");
   const chip =
     !ended && !follow.finished && (follow.status === "live" || follow.status === "reconnecting")
       ? follow.status
@@ -397,7 +536,12 @@ export function DeployConsole({ envId, stackId, jobId }: DeployConsoleProps) {
           <Elapsed job={job} />
         </p>
       </div>
-      <CancelDeployDialog open={asking} onOpenChange={setAsking} onConfirm={confirmCancel} />
+      <CancelDeployDialog
+        open={asking}
+        onOpenChange={setAsking}
+        onConfirm={confirmCancel}
+        scanning={scanning}
+      />
       <DeployProgress job={job} />
       <DeployStepList items={job.items ?? []} envId={envId} />
       <DeployOutput
@@ -406,7 +550,20 @@ export function DeployConsole({ envId, stackId, jobId }: DeployConsoleProps) {
       />
       <Announcer job={job} />
       <div className="flex flex-col gap-3">
-        <DeployResult job={job} envId={envId} stackId={stackId} name={name} envName={envName} />
+        {ended &&
+        (job.state === "failed" || job.state === "partial") &&
+        scanRefusalOf(job.items) ? (
+          <RefusedResult
+            key={job.id}
+            job={job}
+            envId={envId}
+            stackId={stackId}
+            name={name}
+            envName={envName}
+          />
+        ) : (
+          <DeployResult job={job} envId={envId} stackId={stackId} name={name} envName={envName} />
+        )}
       </div>
     </div>
   );

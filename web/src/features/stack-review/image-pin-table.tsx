@@ -3,7 +3,7 @@
 
 import { ArrowRight } from "lucide-react";
 
-import type { ReviewMode, StackReviewImage } from "@/api/stacks";
+import type { ReviewMode, StackReview, StackReviewImage } from "@/api/stacks";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -17,6 +17,7 @@ import {
 import { SettingsCard } from "@/features/environments/settings-card";
 import { DigestChip } from "@/features/stacks/digest-chip";
 import { shortDigest } from "@/features/tags/platform-chips";
+import { ReviewVerdictCell } from "@/features/vulns/review-verdict-cell";
 import { useT } from "@/i18n/use-t";
 
 interface ImagePinTableProps {
@@ -30,6 +31,10 @@ interface ImagePinTableProps {
   revision?: number;
   // The review is of a git stack's draft: the card says which images are looked up again (D-21).
   git?: boolean;
+  // The environment the Vulnerabilities column's badges link to and read permissions in.
+  envId?: string;
+  // The environment's gate, from the review, for the Would be blocked marker of each row.
+  gate?: StackReview["gate"];
 }
 
 // Missing values read as a dash, never blank.
@@ -131,8 +136,18 @@ function NoteCell({ row, mode }: { row: StackReviewImage; mode: ReviewMode }) {
 // ImagePinTable is the Images card of the review (D-15, D-18): every service has a row with the
 // image as written, the digest it will run with and a note. Image references and notes are
 // Docker's and the registry's text, drawn as text, and long references wrap.
-export function ImagePinTable({ images, mode = "deploy", revision, git }: ImagePinTableProps) {
+export function ImagePinTable({
+  images,
+  mode = "deploy",
+  revision,
+  git,
+  envId = "",
+  gate,
+}: ImagePinTableProps) {
   const t = useT();
+  // The Vulnerabilities column is for the modes that are gated (S5). It stays with scanning off, where a
+  // row with no stored verdict says Not checked, so the card keeps one shape.
+  const vulns = mode === "deploy" || mode === "update";
   return (
     <SettingsCard title={t("stackReview.images.title")}>
       {git ? (
@@ -145,6 +160,9 @@ export function ImagePinTable({ images, mode = "deploy", revision, git }: ImageP
               <TableHead scope="col">{t("stackReview.images.columns.service")}</TableHead>
               <TableHead scope="col">{t("stackReview.images.columns.image")}</TableHead>
               <TableHead scope="col">{t("stackReview.images.columns.digest")}</TableHead>
+              {vulns ? (
+                <TableHead scope="col">{t("stackReview.images.columns.vulnerabilities")}</TableHead>
+              ) : null}
               <TableHead scope="col">{t("stackReview.images.columns.note")}</TableHead>
             </TableRow>
           </TableHeader>
@@ -160,6 +178,16 @@ export function ImagePinTable({ images, mode = "deploy", revision, git }: ImageP
                 <TableCell className="align-top whitespace-normal">
                   <DigestCell row={row} mode={mode} revision={revision} />
                 </TableCell>
+                {vulns ? (
+                  <TableCell className="min-w-0 align-top whitespace-normal">
+                    <ReviewVerdictCell
+                      vuln={row.vuln}
+                      envId={envId}
+                      blocking={gate?.blocking}
+                      threshold={gate?.threshold}
+                    />
+                  </TableCell>
+                ) : null}
                 <TableCell className="align-top text-xs whitespace-normal">
                   <NoteCell row={row} mode={mode} />
                 </TableCell>

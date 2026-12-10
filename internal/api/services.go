@@ -21,8 +21,10 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/swarmops"
 	"github.com/ianglennon/tierplan/internal/tunnel"
@@ -95,6 +97,18 @@ type ServicesDeps struct {
 	// Updates judges the image of each service from the checks it stored. Nil means update checks are not
 	// wired and no service carries an update object.
 	Updates *updates.Service
+	// Scan is the scan-before-switch gate (phase 35). A service create or edit that switches the image to a new digest, in an
+	// environment it checks, runs as a job that asks it before anything is written. Nil means no gate: every write answers
+	// synchronously, as before.
+	Scan stackops.ScanGate
+	// Locks and Jobs run a gated write: the job holds the environment's operation lock for its life and is followed at
+	// GET /api/env/{envId}/service-jobs/{jobId}. An environment the gate checks with either nil is refused (500) with nothing
+	// written, never written ungated.
+	Locks stackops.OperationLock
+	Jobs  *jobs.Hub
+	// cancels remembers who cancelled which service job until the job ends and is audited. RegisterServices makes it, so the
+	// routes that start a job and the cancel route share one.
+	cancels *deployCancels
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }
@@ -238,6 +252,9 @@ func RegisterServices(r *httpx.Router, d ServicesDeps) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
+	if d.cancels == nil {
+		d.cancels = &deployCancels{by: map[string]string{}}
+	}
 	httpx.Register(r, huma.Operation{
 		OperationID: "listServices", Method: http.MethodGet, Path: "/api/env/{envId}/services",
 		Summary: "List the swarm services of an environment",
@@ -291,6 +308,7 @@ func RegisterServices(r *httpx.Router, d ServicesDeps) {
 	registerServiceActions(r, d)
 	registerServiceEdit(r, d)
 	registerServiceCreate(r, d)
+	registerServiceJobs(r, d)
 }
 
 // requireSwarm answers 409 not_a_swarm for an environment that is a standalone host.

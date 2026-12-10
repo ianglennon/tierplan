@@ -82,7 +82,7 @@ export function breakdownText(t: Translate, counts: Record<Band, number>, limit?
 
 // thresholdText words the notify threshold: a band and its floor ("Medium (4.0)") when it sits on one, the
 // score alone ("5.5") when it does not.
-function thresholdText(t: Translate, min: number | undefined): string {
+export function thresholdText(t: Translate, min: number | undefined): string {
   if (min === undefined) return t("dashboard.time.missing");
   const band = bandOfThreshold(min);
   const score = formatThreshold(min);

@@ -17,6 +17,7 @@ TierPlan can scan the images your hosts hold for known vulnerabilities. It shows
 - [The Vulnerabilities page](#the-vulnerabilities-page)
 - [Badges](#badges)
 - [Scanning on demand](#scanning-on-demand)
+- [Scan before switch](#scan-before-switch)
 - [Settings and the environment card](#settings-and-the-environment-card)
 - [The vulnerability database and its age](#the-vulnerability-database-and-its-age)
 - [What the offline scanner misses: Java](#what-the-offline-scanner-misses-java)
@@ -54,7 +55,7 @@ An image with no result is not clean either. It shows **Not scanned**, or **Can'
 A threshold is a score from 0.1 to 10.0, with one decimal. A finding counts when its score is at or above the threshold, and a score equal to it counts. There are two thresholds:
 
 - **Notify at** (`notify_min`). Findings at or above it make the badges say Vulnerable and raise alerts in the bell. The default is High, 7.0.
-- **Block at** (`block_min`). The default is Critical, 9.0. TierPlan stores it and shows how many findings are at or above it in a badge's tooltip. Blocking is not switched on in this version, so nothing is stopped by it.
+- **Block at** (`block_min`). The default is Critical, 9.0. A badge's tooltip shows how many findings are at or above it. With **Block vulnerable images** on, a switch to an image with a finding at or above Block at is refused (see [Scan before switch](#scan-before-switch)). With it off, which is the default, nothing is stopped by it.
 
 The settings offer the usual bands, or a number of your own:
 
@@ -180,11 +181,97 @@ The environment's dashboard has a **Vulnerabilities** tile. It counts the findin
 
 A scan started by hand ignores the wait after a failed scan, so use it to try an image again.
 
+## Scan before switch
+
+When an environment checks images, TierPlan scans the image a service is about to switch to before it changes anything. This section says what is checked, what never is, what the check shows, and what happens when it refuses a switch.
+
+### What is checked
+
+- Swarm and standalone stack deploys, including git auto-deploys and webhook deploys.
+- A stack's **Update images**, and the one-click update of a service or a container.
+- Each item of a bulk update, on its own.
+- On the Services page, **Create service** and **Apply changes**, when the image switches to a new digest. TierPlan runs the write as a job that checks the image first, and the editor follows it (see [services.md](services.md#the-editor)). While that job runs, other operations on the same service are refused with "Service *name* is being changed on *environment*".
+
+Only an image whose digest changes is checked. A redeploy or an edit that keeps every running digest has nothing to scan, and its step reads "No image changes, so nothing needs a scan."
+
+The environment must have scanning on and an agent. Where scanning is off, or on a local-socket environment, nothing is checked: a deploy's step says why, and the switch goes on.
+
+### What is never checked
+
+- Manual rollbacks, including **Roll back to previous version**. It stays offered after a refusal.
+- Automatic rollbacks after a failed update.
+- TierPlan's own services (its ingress and virtual IP services, and its proxy stack).
+- Starting and stopping a stack, which bring back the images it already ran.
+- Secret and config rotations, which write a service again with the image it already runs.
+
+A rollback restores a version that ran before, so no new image is switched to. The exemption belongs to the code path, not to anything a request can ask for.
+
+### The scan step
+
+The step is called **Check for vulnerabilities** in a deploy or an update, and **Check the image for vulnerabilities** in the service editor. It sits after the image is looked up (and pulled, where the deploy pulls first) and before the first change. It lists one row for each image and platform:
+
+- **Queued** (behind how many scans), **Pulling** on a node, and **Scanning** on a node with the time so far.
+- A result when it is done: nothing at or above the threshold, or how many findings are, with the worst ones listed.
+
+TierPlan checks one image for each platform the service can run on, as its placement allows, on a node that already holds the image where there is one. If none does, it pulls the image on a node, with the credential the deploy itself would use.
+
+A stored result for the same image content that is still current is reused at once, and the row says "Scanned *when* on *node*". Otherwise the check queues a scan ahead of scheduled and on-demand scans. **Cancel** stops the wait. The deploy then stops before changing anything.
+
+### Advisory and blocking
+
+**Block vulnerable images** is a setting of each environment, and it is off by default. With it off, the check is advisory: the step shows what it found, warns where there are findings at or above **Block at**, and the switch goes on.
+
+With it on:
+
+- Findings at or above **Block at** refuse the switch. Unscored findings never block. Ignores apply, so an ignored finding is not counted; mutes only silence alerts and do not change the count.
+- It needs scanning on and an agent on the host, so a local-socket environment is never blocked. It can still be switched off while scanning is off. The stored choice is kept, and blocking takes effect again when scanning comes back on.
+- A refusal changes nothing: no service is touched, no object is left behind, and the step names the image and the findings.
+
+In deploy and update reviews, the **Vulnerabilities** column always shows each image's stored verdict, or **Not checked** when there is none yet. It is a preview: TierPlan scans again when you deploy, and that result decides.
+
+### Unverified
+
+A check that cannot give an answer is **Unverified**. With blocking on, the switch is refused when a scan fails, runs out of time, finds no vulnerability database on the agent, hits a size or resource limit, or cannot be placed (no node has a scanner agent that can scan the image). With blocking off, the same outcomes only warn and the switch goes on.
+
+An old vulnerability database does not block by itself. A result made against one still counts, and the step shows the age warning next to it (see [the database and its age](#the-vulnerability-database-and-its-age)).
+
+### The 15-minute budget
+
+Each check gets one fixed wait of 15 minutes. It covers the queue, any pull and the scan. It is not a setting, and it is the same where the environment's own scan limits are longer.
+
+- A first scan of a large image that takes longer than this is refused as Unverified with the code `gate_timeout`, when blocking is on. With blocking off, the timeout only warns.
+- The queued scan is not cancelled. It goes on, and its result still lands for the badges.
+- Deploy again once it has landed. TierPlan reuses the stored result and the check answers at once.
+
+### Overrides
+
+**Allow overrides** is a setting of each environment, and it is on by default. It only matters while blocking is on.
+
+- The permission is `vulns.override`. Admins hold it. Operators hold it only when it is granted.
+- A refusal offers **Override and deploy…**, **Override and update…**, **Override and create…** or **Override and apply…**, and the review offers **Deploy anyway…** or **Update anyway…** for an image it already expects to refuse.
+- You must give a reason of 1 to 500 characters on one line.
+- An override must name each image that is refused, so it names at least one. It covers those images for this one operation, and no other.
+- It is checked when you confirm, and checked again when the operation holds the environment, so a permission or a setting that changed meanwhile is respected. An image that changed since you reviewed it is not covered by the old reason.
+- It is used once and never stored for later.
+- It covers a block and an Unverified refusal alike.
+- It is never available to an automatic deploy or update. Open the stack and deploy it by hand.
+- It is never available for a whole bulk update. Override one item from its own row.
+
+### What is recorded
+
+- `vuln.block_recorded`, one row for each refused image, with the findings counted, the highest ones, the threshold, or for an Unverified refusal the reason code. The user is the actor, or `system` for an automatic deploy.
+- `vuln.override_used`, one row for each image an override covered, with your reason. The reason is held nowhere else.
+- The operation's own audit row, such as a deploy, an update, `service.created` or `service.updated`, ends with the code `vuln_blocked` or `vuln_unverified`. A refused automatic deploy fails like any other failed automatic deploy.
+
+### Images pulled only for the check
+
+A check can pull an image to a node that did not hold it. If the switch is then refused, cancelled, or fails before anything is changed, TierPlan removes those images again from each node, without force. An image that was there before, or that a container now uses, stays. The step lists any image that stayed and where, so you can remove it under **Images**.
+
 ## Settings and the environment card
 
 **Settings > Vulnerabilities** (open with `settings.read`, change with `settings.write`) has four cards.
 
-1. **Scanning defaults.** Whether new environments, and the ones that follow the default, scan; the schedule; and the **Notify at** and **Block at** thresholds. Each threshold is a band choice, or **Custom…** with a number. Saving shows a message when someone else changed the settings first, so you can reload them.
+1. **Scanning defaults.** Whether new environments, and the ones that follow the default, scan; the schedule; the **Notify at** and **Block at** thresholds; and the two switches of [scan before switch](#scan-before-switch): **Block vulnerable images** (`block_enabled`, off by default) and **Allow overrides** (`override_allowed`, on by default). Each threshold is a band choice, or **Custom…** with a number. Saving shows a message when someone else changed the settings first, so you can reload them.
 2. **Vulnerability database.** When the database on the server was built, when TierPlan last refreshed it and the last error, if there was one; a **Refresh now** button; and a table of each environment's database age and state (see [below](#the-vulnerability-database-and-its-age)).
 3. **Ignores for all environments.** The list of ignores that apply everywhere, with add, edit and remove. It is shown only to someone with `vulns.ignore_all`.
 4. **About the scanner.** What scans the images, the offline limit described [below](#what-the-offline-scanner-misses-java), and a link to this page.
@@ -193,7 +280,7 @@ Each environment has a **Vulnerability scanning** card on its settings page, bes
 
 - **Scan images for vulnerabilities**, on or off (`vulns.toggle`).
 - **Scan schedule** (`vulns.schedule`).
-- **Notify at** and **Block at** (`vulns.policy`).
+- **Notify at** and **Block at**, **Block vulnerable images** and **Allow overrides** (`vulns.policy`). Each of the two switches follows the default or is set for the environment. Blocking needs scanning on and an agent, and can be switched off while scanning is off. While scanning is off the card says blocking is paused, and the stored choice comes back with scanning. Allow overrides only matters while blocking is on.
 - **Ignores for this environment**, with the all-environment ignores that apply listed below them, read-only (`vulns.ignore`).
 - **Muted alerts**, the repositories that are muted, each with **Unmute alerts** (`vulns.ignore`).
 
@@ -235,11 +322,12 @@ Seeing findings needs `images.read` on the environment (Viewer). The rest, with 
 | `vulns.scan` | Operator | **Scan now** and **Cancel scan** |
 | `vulns.toggle` | Admin | Scanning on or off for the environment |
 | `vulns.schedule` | Admin | The environment's scan schedule and scan limits |
-| `vulns.policy` | Admin | The environment's notify and block thresholds |
+| `vulns.policy` | Admin | The environment's notify and block thresholds, **Block vulnerable images** and **Allow overrides** |
+| `vulns.override` | Operator when granted, Admin always | Deploy, update, create or change a service past a vulnerability refusal, with a reason. See [Overrides](#overrides) |
 | `vulns.ignore` | Admin | Ignores for the environment, and mutes |
 | `vulns.ignore_all` | Instance admin | Ignores for all environments |
 | `vulns.share` | Instance admin | Whether an environment's results are shared with other environments |
 | `settings.read` | Instance admin | Opens Settings > Vulnerabilities |
-| `settings.write` | Instance admin | The defaults, **Refresh now** |
+| `settings.write` | Instance admin | The defaults, including the two switches, and **Refresh now** |
 
 [permissions.md](permissions.md) is generated from the code and is the exact list. The server checks every one of these again when you act, whatever the page shows.

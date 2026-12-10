@@ -131,7 +131,17 @@
       "store_error": "TierPlan couldn't save the result",
       "stale_db": "the database was older than the last result",
       "source_revoked": "the earlier result can't be trusted, so a full scan is needed",
+      "gate_timeout": "The scan didn't finish within 15 minutes. It keeps running, and its result will show on the Vulnerabilities page.",
+      "no_capable_holder": "No agent that can scan {{platform}} was available.",
+      "no_result": "the scan ended without a result TierPlan could read",
+      "local_socket_only": "only the server's own Docker socket holds the image, and that can't be scanned",
+      "agent_needs_update": "the agent on the host needs an update before it can scan",
+      "pull_failed": "the image couldn't be pulled to scan it",
       "unknown": "the scanner gave no reason"
+    },
+    "failClause": {
+      "gate_timeout": "the scan didn't finish within 15 minutes",
+      "no_capable_holder": "no agent that can scan {{platform}} was available"
     },
     "docsLink": "How scanning works"
   }

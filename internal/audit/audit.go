@@ -501,10 +501,17 @@ const (
 	ActionVulnAlertsUnmuted = "vuln.alerts_unmuted"
 )
 
-// Names reserved for Phase 35 (D-21). Nothing in Phase 33 writes them: the audited override is GATE-04.
+// The two actions of the scan-before-switch gate (GATE-04), written by the gate itself from internal/vulnscan and not by
+// a route, one row per image. Both are targeted at the environment (TargetType "environment", EnvID set) and carry
+// subject_kind, subject, image, digests (the content keys), outcome ("blocked" or "unverified"), threshold as CVSS text
+// with one decimal and db_built (RFC 3339 UTC, absent when no result was judged); a blocked image adds block_count and
+// finding_ids (at most 10, highest score first), an unverified one reason_code.
 const (
-	ActionVulnOverrideUsed  = "vuln.override_used"
+	// A switch was refused. The actor is the caller, or SystemVulnScan for an automatic deploy or update.
 	ActionVulnBlockRecorded = "vuln.block_recorded"
+	// A refusal was overridden and the switch went ahead. The same details plus reason, the typed text, which is kept
+	// whole up to MaxIgnoreReasonDetail like an ignore's reason.
+	ActionVulnOverrideUsed = "vuln.override_used"
 )
 
 // ActionAuthLinkRefused is an anonymous visitor's refused use of an invite or
@@ -554,11 +561,13 @@ const MaxEvidenceValue = 64 << 10
 // of ignoreReasonKeys get this limit; every other detail keeps 512 bytes.
 const MaxIgnoreReasonDetail = 2000
 
-// ignoreReasonKeys names the detail keys of each ignore action that hold the free-text reason.
+// ignoreReasonKeys names the detail keys of each ignore action, and of the gate's override, that hold the free-text
+// reason.
 var ignoreReasonKeys = map[string]map[string]bool{
 	ActionVulnIgnoreCreated: {"reason": true},
 	ActionVulnIgnoreRemoved: {"reason": true},
 	ActionVulnIgnoreChanged: {"reason_from": true, "reason_to": true},
+	ActionVulnOverrideUsed:  {"reason": true},
 }
 
 // evidenceKeys names the only (action, detail key) pairs whose value is evidence (D-12): stored

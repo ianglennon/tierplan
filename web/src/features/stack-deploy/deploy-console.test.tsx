@@ -60,7 +60,7 @@ let status: number;
 let reads: number;
 let client: QueryClient;
 // What the caller may do on the environment, and what the server answers a cancel with.
-let role: "viewer" | "operator";
+let role: "viewer" | "operator" | "admin";
 let cancelStatus: number;
 let cancels: Request[];
 // What the stack's page says of the way back, what the server answers a roll back with (202 starts
@@ -73,6 +73,16 @@ let rollbackJob: { state: string; items: Item[] };
 // For a roll back to a chosen revision, the revision it restores and the one it was recorded as (0 is none).
 let jobRevision: number;
 let jobRecorded: number;
+// For the scan gate's refusal (35-21): what the person may do beyond their role, extra fields of the job the
+// server answers (request, updateRequest, trigger), the answers to a deploy and an update that carry an
+// override, the bodies they were sent, and the jobs those start (j3 for a deploy, j4 for an update).
+let meExtras: string[];
+let jobExtra: Record<string, unknown>;
+let deployAnswer: { status: number; type?: string };
+let updateAnswer: { status: number; type?: string; stackId?: string };
+let deployBodies: unknown[];
+let updateBodies: unknown[];
+let resentJob: { state: string; items: Item[] };
 
 const item = (over: Item): Record<string, unknown> => ({
   code: "",
@@ -101,6 +111,7 @@ function jobBody(over: Partial<{ state: string; items: Item[]; id: string; mode:
     finishedAt: j.state === "running" ? "" : "2026-10-19T12:00:09Z",
     items: j.items.map(item),
     output,
+    ...(over.id === undefined || over.id === "j3" ? jobExtra : {}),
   };
 }
 
@@ -131,6 +142,13 @@ beforeEach(() => {
   rollbackJob = { state: "running", items: [check, services] };
   jobRevision = 0;
   jobRecorded = 0;
+  meExtras = [];
+  jobExtra = {};
+  deployAnswer = { status: 202 };
+  updateAnswer = { status: 202 };
+  deployBodies = [];
+  updateBodies = [];
+  resentJob = { state: "running", items: [check, lookup, services] };
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   // The job query keeps its own retry rule; a zero delay makes its three tries instant.
@@ -140,7 +158,9 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
-      if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: role } }));
+      if (path === "/api/me") {
+        return Response.json(makeMe({ envs: { [ENV]: role }, extras: { [ENV]: meExtras } }));
+      }
       if (path === "/api/environments") {
         return Response.json({ items: [{ id: ENV, name: "Prod", envType: "swarm" }] });
       }
@@ -176,6 +196,33 @@ beforeEach(() => {
           },
           { status: rollbackAnswer.status },
         );
+      }
+      if (path === `/api/env/${ENV}/stacks/${STACK}/deploys` && req.method === "POST") {
+        deployBodies.push(await req.json());
+        if (deployAnswer.status === 202) return Response.json({ jobId: "j3" }, { status: 202 });
+        return Response.json(
+          { type: deployAnswer.type, title: "x", status: deployAnswer.status, detail: "d" },
+          { status: deployAnswer.status },
+        );
+      }
+      if (path === `/api/env/${ENV}/updates/run` && req.method === "POST") {
+        updateBodies.push(await req.json());
+        if (updateAnswer.status === 202) {
+          return Response.json(
+            { jobId: "j4", ...(updateAnswer.stackId ? { stackId: updateAnswer.stackId } : {}) },
+            { status: 202 },
+          );
+        }
+        return Response.json(
+          { type: updateAnswer.type, title: "x", status: updateAnswer.status, detail: "d" },
+          { status: updateAnswer.status },
+        );
+      }
+      if (
+        path === `/api/env/${ENV}/stacks/${STACK}/deploys/j3` ||
+        path === `/api/env/${ENV}/stacks/${STACK}/deploys/j4`
+      ) {
+        return Response.json(jobBody({ ...resentJob, id: path.endsWith("j3") ? "j3" : "j4" }));
       }
       if (path === `/api/env/${ENV}/stacks/${STACK}/deploys/j2`) {
         return Response.json(jobBody({ ...rollbackJob, id: "j2", mode: "rollback" }));
@@ -1935,6 +1982,168 @@ describe("the result of a deploy that stopped", () => {
   });
 });
 
+// The images pulled only for the scan (plan 35-24, D-18): the server records which the stop removed
+// again and which it could not; the console says so and decides nothing.
+describe("the cleanup of images pulled only for the scan", () => {
+  // The item a stopped deploy ends with; scanPulledRemoved and scanPulledLeft are strings.
+  const ended = (result: Record<string, string>): Item => ({
+    id: "cleanup",
+    label: "Clean up",
+    state: "done",
+    result,
+  });
+  const cancelled = (result: Record<string, string>): typeof job => ({
+    state: "cancelled",
+    items: [
+      check,
+      { ...services, state: "cancelled", code: "cancelled" },
+      row("api", "cancelled", { code: "not_run" }),
+      ended(result),
+    ],
+  });
+  const failed = (result: Record<string, string>): typeof job => ({
+    state: "failed",
+    items: [
+      check,
+      { ...services, state: "failed" },
+      row("api", "failed", { code: "service_rejected", detail: "no such image" }),
+      ended(result),
+    ],
+  });
+
+  it("says one image pulled only for the scan was removed again after a cancel", async () => {
+    job = cancelled({ scanPulledRemoved: "1" });
+    mount();
+    expect(
+      await screen.findByText("The 1 image pulled only for the scan was removed again."),
+    ).toBeTruthy();
+  });
+
+  it("pluralises the removed sentence", async () => {
+    job = cancelled({ scanPulledRemoved: "2" });
+    mount();
+    expect(
+      await screen.findByText("The 2 images pulled only for the scan were removed again."),
+    ).toBeTruthy();
+  });
+
+  it("says it in a failed deploy too, beside the objects removed", async () => {
+    job = failed({ scanPulledRemoved: "2" });
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("The 2 images pulled only for the scan were removed again."),
+    ).toBeTruthy();
+  });
+
+  it("names the image TierPlan could not remove and the node it is on", async () => {
+    job = cancelled({ scanPulledLeft: JSON.stringify([{ image: "nginx:1.27", node: "node-b" }]) });
+    mount();
+    expect(
+      await screen.findByText(
+        "TierPlan couldn't remove nginx:1.27 from node-b. Remove it under Images.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/removed again/)).toBeNull();
+  });
+
+  it("names two images left on one node once, and one sentence for each node", async () => {
+    job = failed({
+      scanPulledLeft: JSON.stringify([
+        { image: "nginx:1.27", node: "node-b" },
+        { image: "redis:7", node: "node-c" },
+        { image: "alpine:3", node: "node-b" },
+      ]),
+    });
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText(
+        "TierPlan couldn't remove nginx:1.27, alpine:3 from node-b. Remove it under Images.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(alert).getByText(
+        "TierPlan couldn't remove redis:7 from node-c. Remove it under Images.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("reports a failed removal without changing how the outcome reads", async () => {
+    job = cancelled({
+      scanPulledRemoved: "1",
+      scanPulledLeft: JSON.stringify([{ image: "nginx:1.27", node: "node-b" }]),
+    });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(
+      screen.getByText("The 1 image pulled only for the scan was removed again."),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("TierPlan couldn't remove nginx:1.27 from node-b. Remove it under Images."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Deploy failed")).toBeNull();
+  });
+
+  it("draws no left sentence for a scanPulledLeft that is not valid JSON, and still renders", async () => {
+    job = cancelled({ scanPulledRemoved: "1", scanPulledLeft: "{not json" });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(
+      screen.getByText("The 1 image pulled only for the scan was removed again."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/couldn't remove/)).toBeNull();
+  });
+
+  it("draws no left sentence for JSON of the wrong shape", async () => {
+    job = cancelled({ scanPulledLeft: JSON.stringify({ image: "nginx", node: "n" }) });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(screen.queryByText(/couldn't remove/)).toBeNull();
+  });
+
+  it("draws an image reference and a node name as text, never as markup", async () => {
+    job = cancelled({
+      scanPulledLeft: JSON.stringify([{ image: "<b>x</b>:1", node: "<i>n</i>" }]),
+    });
+    mount();
+    const sentence = await screen.findByText(
+      "TierPlan couldn't remove <b>x</b>:1 from <i>n</i>. Remove it under Images.",
+    );
+    expect(sentence.querySelector("b, i")).toBeNull();
+  });
+
+  it("treats a count that is not a number as none", async () => {
+    job = cancelled({ scanPulledRemoved: "many" });
+    mount();
+    expect(await screen.findByText("Deploy cancelled")).toBeTruthy();
+    expect(screen.queryByText(/removed again/)).toBeNull();
+  });
+
+  it("says nothing of the scan for a done deploy", async () => {
+    job = {
+      state: "done",
+      items: [
+        check,
+        { ...services, state: "done" },
+        row("api", "done"),
+        ended({ scanPulledRemoved: "1" }),
+      ],
+    };
+    mount();
+    await screen.findByText("Deploy complete");
+    expect(screen.queryByText(/pulled only for the scan/)).toBeNull();
+  });
+
+  it("says nothing of the scan for a stop without the keys", async () => {
+    job = cancelled({});
+    mount();
+    await screen.findByText("Deploy cancelled");
+    expect(screen.queryByText(/removed again/)).toBeNull();
+    expect(screen.queryByText(/couldn't remove/)).toBeNull();
+  });
+});
+
 // Cancel deploy (plan 07-18): asks first, sends one cancel, says Cancelling… until the job reports
 // it.
 describe("cancelling a deploy", () => {
@@ -2015,6 +2224,46 @@ describe("cancelling a deploy", () => {
     // The result's title, and the polite region saying it once.
     expect(screen.getAllByText("Deploy cancelled")).toHaveLength(2);
     expect(screen.queryByText("Cancelling…")).toBeNull();
+  });
+
+  // While the scan step is the one running, a cancel also removes what the scan pulled (D-09, D-18).
+  describe("during the scan", () => {
+    const scanStep = (state: Item["state"]): Item => ({
+      id: "scan",
+      label: "Scan images",
+      state,
+    });
+    const note = "Images pulled only for the scan are removed again.";
+
+    it("adds that images pulled only for the scan are removed again", async () => {
+      role = "operator";
+      await mountLive(jobBody({ items: [check, scanStep("running"), services] }));
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel deploy" }));
+      expect(within(dialog()).getByText(note)).toBeTruthy();
+      // The rest of the dialog reads as it always does.
+      expect(
+        within(dialog()).getByText(
+          "TierPlan stops at the step it has reached. Services already updated stay updated, and objects created for this deploy that nothing uses are removed.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("does not say it once the scan is done", async () => {
+      role = "operator";
+      await mountLive(
+        jobBody({ items: [check, scanStep("done"), services, row("api", "running")] }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel deploy" }));
+      expect(within(dialog()).getByText("Cancel this deploy?")).toBeTruthy();
+      expect(within(dialog()).queryByText(note)).toBeNull();
+    });
+
+    it("does not say it while another step runs, or when the job has no scan step", async () => {
+      role = "operator";
+      await mountLive(jobBody({ items: [check, lookup, services] }));
+      fireEvent.click(await screen.findByRole("button", { name: "Cancel deploy" }));
+      expect(within(dialog()).queryByText(note)).toBeNull();
+    });
   });
 
   it("goes back to the job as it is when the deploy had already ended", async () => {
@@ -2480,5 +2729,320 @@ describe("a restore of the deployed revision", () => {
       mode: "restore",
       revision: 5,
     });
+  });
+});
+
+// The scan gate's refusal in the console (plan 35-21, GATE-02, GATE-03, GATE-04, S3, D-16 b): the refusal Alert
+// in place of the generic failure, and the override that sends the job's own request again.
+describe("a deploy the scan gate refused", () => {
+  const KEY = "sha256:aaa linux/amd64";
+  const scanStep = (over: Partial<Item> = {}): Item => ({
+    id: "scan",
+    label: "Check for vulnerabilities",
+    state: "failed",
+    code: "vuln_blocked",
+    message: "nginx:1.27 has 1 finding at or above 9.0.",
+    result: {
+      outcome: "refused",
+      code: "vuln_blocked",
+      image: "nginx:1.27",
+      keys: JSON.stringify([KEY]),
+      blocking: "true",
+      overrideAllowed: "true",
+      automatic: "false",
+    },
+    ...over,
+  });
+  const blockedRow = (over: Partial<Item> = {}): Item => ({
+    id: "scan:nginx:1.27|linux/amd64",
+    label: "nginx:1.27",
+    state: "done",
+    parent: "scan",
+    kind: "scan",
+    result: {
+      phase: "done",
+      outcome: "blocked",
+      image: "nginx:1.27",
+      platform: "linux/amd64",
+      key: "aaa_linux_amd64",
+      blockCount: "1",
+      threshold: "9.0",
+      source: "new",
+      node: "n1",
+    },
+    ...over,
+  });
+  const notRun = (id: string, label: string): Item => ({
+    id,
+    label,
+    state: "skipped",
+    code: "not_run",
+  });
+  const refusedItems = (step: Partial<Item> = {}, sub: Item[] = [blockedRow()]): Item[] => [
+    check,
+    scanStep(step),
+    ...sub,
+    notRun("services", "Deploy services"),
+  ];
+  const request = { draftVersion: 4, pins: [{ service: "web", image: "nginx:1.27" }] };
+
+  // The console in a router that can follow the resend to its job, as the app's routes do.
+  function mountRouted() {
+    function ConsoleRoute() {
+      const { envId, stackId, jobId } = useParams({ strict: false }) as {
+        envId: string;
+        stackId: string;
+        jobId: string;
+      };
+      return <DeployConsole key={jobId} envId={envId} stackId={stackId} jobId={jobId} />;
+    }
+    const root = createRootRoute();
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({
+          getParentRoute: () => root,
+          path: "/env/$envId/stacks/$stackId/deploys/$jobId",
+          component: ConsoleRoute,
+        }),
+        createRoute({ getParentRoute: () => root, path: "/env/$envId/update-jobs/$jobId" }),
+        createRoute({ getParentRoute: () => root, path: "/env/$envId/stacks/$stackId/editor" }),
+        createRoute({ getParentRoute: () => root, path: "/env/$envId/stacks/$stackId" }),
+      ]),
+      history: createMemoryHistory({ initialEntries: [`/env/${ENV}/stacks/${STACK}/deploys/j1`] }),
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <RouterProvider router={router} />
+          <Toaster />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    return router;
+  }
+
+  const typeReason = (value: string) =>
+    fireEvent.change(screen.getByRole("textbox", { name: "Reason" }), { target: { value } });
+
+  beforeEach(() => {
+    role = "operator";
+    meExtras = ["vulns.override"];
+    jobExtra = { request };
+    job = { state: "failed", items: refusedItems() };
+  });
+
+  it("shows the refusal in place of the generic failure and keeps the ways on", async () => {
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Deploy blocked by vulnerabilities")).toBeTruthy();
+    expect(within(alert).getByRole("button", { name: "Override and deploy…" })).toBeTruthy();
+    expect(screen.queryByText("Deploy failed")).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to editing" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open stack" })).toBeTruthy();
+    // The way back stays offered after a refusal.
+    expect(screen.getByRole("button", { name: "Roll back to previous version" })).toBeTruthy();
+  });
+
+  it("opens the dialog with every refused key, sends the job's own request with the override, and replaces the console", async () => {
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Deploy with known vulnerabilities?",
+    });
+    expect(within(dialog).getByText("nginx:1.27")).toBeTruthy();
+    typeReason(" accepted until the patch ships ");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(deployBodies).toHaveLength(1));
+    // The server's copy of the request, unchanged, with only the override added.
+    expect(deployBodies[0]).toEqual({
+      ...request,
+      vulnOverride: { reason: "accepted until the patch ships", keys: [KEY] },
+    });
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j3"),
+    );
+    // Replaced, not pushed: Back leaves the console and does not return to the refused one.
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("announces the refusal once, by the image, when the job ends in front of the person", async () => {
+    await mountLive(jobBody({ state: "running", items: [check, lookup, services] }));
+    act(() => source().sendFrame("snapshot", jobBody({ state: "failed", items: refusedItems() })));
+    await screen.findByText("Deploy blocked by vulnerabilities");
+    const spoken = Array.from(document.querySelectorAll('[data-slot="deploy-announcer"] p')).map(
+      (p) => p.textContent,
+    );
+    expect(spoken).toEqual(["nginx:1.27 is blocked by vulnerabilities"]);
+  });
+  it("offers no override on an automatic job, whatever the permission", async () => {
+    role = "admin";
+    jobExtra = { trigger: "poll", commit: "1a2b3c4" };
+    job = {
+      state: "failed",
+      items: refusedItems({
+        result: { ...scanStep().result, automatic: "true" },
+      }),
+    };
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText(
+        "This ran on its own, so it can't be overridden. Open the stack to deploy it by hand.",
+      ),
+    ).toBeTruthy();
+    // The permission has loaded by now; the button is still not there.
+    await screen.findByRole("button", { name: "Roll back to previous version" });
+    expect(screen.queryByRole("button", { name: "Override and deploy…" })).toBeNull();
+  });
+
+  it("offers no override on a job with no request, even if the server did not call it automatic", async () => {
+    jobExtra = {};
+    mount();
+    const alert = await screen.findByRole("alert");
+    await screen.findByRole("button", { name: "Roll back to previous version" });
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(within(alert).getByText(/This ran on its own/)).toBeTruthy();
+  });
+
+  it("offers no override when the refusal names no key to cover", async () => {
+    // An image no node could be found for ends with no key; an override must name one.
+    const { key: _key, ...rowResult } = blockedRow().result as Record<string, string>;
+    job = {
+      state: "failed",
+      items: refusedItems(
+        {
+          code: "vuln_unverified",
+          result: { ...scanStep().result, code: "vuln_unverified", keys: "[]" },
+        },
+        [
+          blockedRow({
+            result: { ...rowResult, outcome: "unverified", reasonCode: "no_capable_holder" },
+          }),
+        ],
+      ),
+    };
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByText("Deploy stopped: couldn't check for vulnerabilities"),
+    ).toBeTruthy();
+    await screen.findByRole("button", { name: "Roll back to previous version" });
+    expect(within(alert).queryByRole("button")).toBeNull();
+    expect(within(alert).queryByText(/This ran on its own/)).toBeNull();
+    expect(within(alert).queryByText(/You can't override/)).toBeNull();
+  });
+
+  it("says what permission is missing for a person without vulns.override", async () => {
+    meExtras = [];
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(
+      await within(alert).findByText(
+        /You can't override a vulnerability block\. Ask an administrator/,
+      ),
+    ).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("says overrides are off when the environment does not allow them", async () => {
+    job = {
+      state: "failed",
+      items: refusedItems({ result: { ...scanStep().result, overrideAllowed: "false" } }),
+    };
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(await within(alert).findByText(/Overrides are turned off in Prod/)).toBeTruthy();
+    expect(within(alert).queryByRole("button")).toBeNull();
+  });
+
+  it("keeps the dialog open with the sentence and the typed reason when overrides were turned off meanwhile", async () => {
+    deployAnswer = { status: 409, type: "vuln_override_not_allowed" };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const dialog = await screen.findByRole("dialog");
+    typeReason("accepted");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    expect(await within(dialog).findByText(/Overrides were turned off in Prod/)).toBeTruthy();
+    expect(
+      (within(dialog).getByRole("textbox", { name: "Reason" }) as HTMLTextAreaElement).value,
+    ).toBe("accepted");
+    expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j1");
+  });
+
+  it("shows the new refusal when the resend is refused again for a key the override did not name", async () => {
+    // The gate judged the new job and found a second image: its own key, in its own console.
+    resentJob = {
+      state: "failed",
+      items: refusedItems(
+        {
+          message: "redis:7 has 1 finding at or above 9.0.",
+          result: {
+            ...scanStep().result,
+            image: "redis:7",
+            keys: JSON.stringify(["sha256:bbb linux/amd64"]),
+          },
+        },
+        [
+          blockedRow({
+            id: "scan:redis:7|linux/amd64",
+            label: "redis:7",
+            result: { ...blockedRow().result, image: "redis:7", key: "bbb_linux_amd64" },
+          }),
+        ],
+      ),
+    };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const dialog = await screen.findByRole("dialog");
+    typeReason("accepted");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j3"),
+    );
+    // The new console shows the new refusal, and its override names the new key, not the old one.
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    expect(await screen.findByText(/redis:7 has findings at or above/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and deploy…" }));
+    const second = await screen.findByRole("dialog");
+    expect(within(second).getByText("redis:7")).toBeTruthy();
+    typeReason("again");
+    fireEvent.click(within(second).getByRole("button", { name: "Deploy anyway" }));
+    await waitFor(() => expect(deployBodies).toHaveLength(2));
+    expect((deployBodies[1] as { vulnOverride: { keys: string[] } }).vulnOverride.keys).toEqual([
+      "sha256:bbb linux/amd64",
+    ]);
+  });
+
+  it("resends a stack job the update route started through the update route", async () => {
+    const updateRequest = { kind: "service", name: "web", expect: { web: "sha256:bbb" } };
+    jobExtra = { updateRequest };
+    updateAnswer = { status: 202, stackId: STACK };
+    const router = mountRouted();
+    fireEvent.click(await screen.findByRole("button", { name: "Override and update…" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Update with known vulnerabilities?",
+    });
+    typeReason("patched next week");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update anyway" }));
+    await waitFor(() => expect(updateBodies).toHaveLength(1));
+    expect(updateBodies[0]).toEqual({
+      ...updateRequest,
+      vulnOverride: { reason: "patched next week", keys: [KEY] },
+    });
+    // The deploy route got nothing.
+    expect(deployBodies).toHaveLength(0);
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/env/e1/stacks/s1/deploys/j4"),
+    );
+    expect(router.history.canGoBack()).toBe(false);
+  });
+
+  it("words a job started as an update as an update, not a deploy", async () => {
+    jobMode = "update";
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Update blocked by vulnerabilities")).toBeTruthy();
+    expect(await within(alert).findByRole("button", { name: "Override and update…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Override and deploy…" })).toBeNull();
   });
 });

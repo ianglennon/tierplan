@@ -19,7 +19,7 @@
         },
         "block": {
           "label": "Block at",
-          "help": "Stored for blocking, which is off. Nothing is stopped by this yet."
+          "help": "Images with a finding at or above this score are blocked when blocking is on."
         },
         "save": "Save scanning defaults",
         "saving": "Saving…",
@@ -33,6 +33,20 @@
           "title": "Couldn't load the scanning defaults.",
           "body": "Check the connection and try again.",
           "retry": "Retry loading settings"
+        }
+      },
+      "gate": {
+        "block": {
+          "label": "Block vulnerable images",
+          "help": "Refuse a deploy or update when an image has a finding at or above {{threshold}}. Rollbacks are never blocked.",
+          "needsScanning": "Turn on scanning first. Blocking needs a scan.",
+          "paused": "Blocking is paused while scanning is off.",
+          "refusedScanning": "Turn on scanning for {{environment}} before turning on blocking."
+        },
+        "override": {
+          "label": "Allow overrides",
+          "help": "Let people with the permission “Override a vulnerability block” deploy or update past a block by typing a reason. Every override is logged.",
+          "onlyWhileBlocking": "This only matters while blocking is on."
         }
       },
       "schedule": {
@@ -98,7 +112,7 @@
       "originInherited": "Inherited from global",
       "originSet": "Set for this environment",
       "useGlobal": "Use global",
-      "blockHelp": "Stored for blocking, which is off. Nothing is stopped by this yet.",
+      "blockHelp": "Images with a finding at or above this score are blocked when blocking is on.",
       "save": "Save scanning settings",
       "saving": "Saving…",
       "saved": "Scanning settings saved.",

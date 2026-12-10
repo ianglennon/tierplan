@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { CircleCheck, CircleX, Rocket, TriangleAlert, Undo2 } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import type { HealthState } from "@/api/environments";
 import type { StackJobItem } from "@/api/stacks";
-import { type UpdateJobView, useImageUpdateJob } from "@/api/updates";
+import {
+  type UpdateJobView,
+  type UpdateTarget,
+  useImageUpdateJob,
+  useRunUpdate,
+} from "@/api/updates";
 import { LiveChip } from "@/components/live-chip";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { useNow } from "@/components/relative-time";
@@ -27,6 +32,7 @@ import { durationText } from "@/features/janitor/preview-summary";
 import { useEnvName } from "@/features/resources/use-env-name";
 import { Elapsed } from "@/features/stack-deploy/deploy-console";
 import { DeployOutput } from "@/features/stack-deploy/deploy-output";
+import { scanCleanupOf } from "@/features/stack-deploy/deploy-result";
 import { DeployServiceRow } from "@/features/stack-deploy/deploy-service-row";
 import { DeployStepList } from "@/features/stack-deploy/deploy-step-list";
 import { shortDigest } from "@/features/tags/platform-chips";
@@ -38,6 +44,17 @@ import {
   rollbackReasonText,
 } from "@/features/updates/reasons";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
+import {
+  overrideKeysOf,
+  type ScanRefusal,
+  scanRefusalOf,
+  VULN_BLOCKED,
+  VULN_UNVERIFIED,
+} from "@/features/vulns/scan-refusal";
+import { ScanRefusalAlert } from "@/features/vulns/scan-refusal-alert";
+import { FindingsList, findingsOf, numberOf } from "@/features/vulns/scan-step-rows";
+import { VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
+import { usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { keyExists, useT } from "@/i18n/use-t";
 import { formatRelative } from "@/lib/format";
@@ -51,10 +68,13 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 // The steps of an update of a plain service or container, by the id the server gives them. A container
 // is recreated: the new one is created first, the old one is stopped and renamed, the new one starts,
-// is waited for (its health when it has a check), and only then is the old one removed.
+// is waited for (its health when it has a check), and only then is the old one removed. The scan is the
+// gate's check of the pulled image, between the pull and the first write (D-09): only its own line is
+// worded here, its sub-rows (an id of scan:...) pass through for the step list to draw under it.
 const STEP_IDS = [
   "check",
   "pull",
+  "scan",
   "update",
   "wait",
   "health",
@@ -87,9 +107,11 @@ const AFTER_THE_OLD_ONE_WAS_TOUCHED: readonly string[] = ["start", "health"];
 //   rolled_back     the update failed after something changed and the previous version runs again
 //   rollback_failed the update failed and the previous version could not be put back
 //   pull_failed     the image could not be pulled, so nothing was changed and nothing was rolled back
+//   vuln_refused    the scan gate refused the new image, so nothing was changed and nothing was rolled back
 //   failed          any other failure (a refusal, or someone else changed the workload)
 export type UpdateOutcome =
   | "done"
+  | "vuln_refused"
   | "cancelled"
   | "rolled_back"
   | "rollback_failed"
@@ -123,6 +145,8 @@ export function outcomeOf(
 ): UpdateOutcome {
   if (job.state === "cancelled") return "cancelled";
   const items = job.items ?? [];
+  // The gate's refusal stops the update before anything is written, whatever the run's record says.
+  if (scanRefusalOf(items)) return "vuln_refused";
   // A cancel after the swarm took the update is not a failure: the job read partial, with its wait cancelled.
   if (items.some((i) => i.id === "wait" && i.state === "cancelled")) return "cancelled";
   // The run's record is the truth about a rollback, where the server gave it. "failed" is a run that
@@ -325,8 +349,10 @@ export function HealthWait({ name, windowSeconds }: { name: string; windowSecond
 
 // UpdateProgress is the one bar of the console: how many steps have ended well, with the count beside
 // it. Its movement is not announced.
-function UpdateProgress({ items }: { items: readonly StackJobItem[] }) {
+function UpdateProgress({ items: all }: { items: readonly StackJobItem[] }) {
   const t = useT();
+  // The scan's sub-rows are drawn inside its step, not as lines, so they are not steps to count.
+  const items = all.filter((i) => !i.parent);
   const done = items.filter((i) => i.state === "done").length;
   const value = items.length === 0 ? 0 : Math.round((done / items.length) * 100);
   return (
@@ -349,16 +375,29 @@ function Announcer({ job, outcome }: { job: UpdateJobView; outcome: UpdateOutcom
     const was = before.current;
     before.current = job.state;
     if (was !== "running" || job.state === "running") return;
+    const refusal = outcome === "vuln_refused" ? scanRefusalOf(job.items) : undefined;
+    if (refusal) {
+      setSpoken(
+        t(
+          refusal.code === "vuln_unverified"
+            ? "updates.console.announce.vulnUnverified"
+            : "updates.console.announce.vulnBlocked",
+          { image: refusal.image },
+        ),
+      );
+      return;
+    }
     const key = {
       done: "updated",
       cancelled: "cancelled",
       rolled_back: "rolledBack",
       rollback_failed: "rollbackFailed",
       pull_failed: "pullFailed",
+      vuln_refused: "failed",
       failed: "failed",
     }[outcome];
     setSpoken(t(`updates.console.announce.${key}`, { name: job.workload }));
-  }, [job.state, job.workload, outcome, t]);
+  }, [job.state, job.items, job.workload, outcome, t]);
   return (
     <div data-slot="update-announcer" aria-live="polite" className="sr-only">
       {spoken ? <p>{spoken}</p> : null}
@@ -440,6 +479,106 @@ function FailureActions({ envId, job }: { envId: string; job: UpdateJobView }) {
   );
 }
 
+// ScanCleanup is what a stopped update did about the images it pulled only for the scan (D-18): how many
+// it removed again, and the ones it could not remove, by node. The server keeps the ledger and puts it
+// on the item the run ended on; scanCleanupOf is the deploy console's one parser of it, so this draws
+// nothing of its own accord and never throws on a value it cannot read.
+function ScanCleanup({ job }: { job: UpdateJobView }) {
+  const t = useT();
+  const { removed, left } = scanCleanupOf(job.items ?? []);
+  if (removed === 0 && left.length === 0) return null;
+  return (
+    <>
+      {removed > 0 ? (
+        <span className="break-words">
+          {t("updates.console.cleanup.scanRemoved", { count: removed })}
+        </span>
+      ) : null}
+      {left.map((l) => (
+        <span key={l.node} className="break-words">
+          {t("updates.console.cleanup.scanLeft", { list: l.images.join(", "), node: l.node })}
+        </span>
+      ))}
+    </>
+  );
+}
+
+// RefusedUpdate is the result of an update the scan gate refused (GATE-02, GATE-03, S2): the refusal Alert with
+// its one next step, the cleanup of what the scan pulled, and where the workload is now. There is no Update
+// anyway here: the refusal is not a failed version, so nothing is retried with force. "Override and update…" sends
+// the job's own request again, with the reason and the keys the dialog listed and nothing else changed, and opens
+// the new job with replace, so Back leaves the console and does not return to the refused one. A job with no
+// request was started by nobody and is never offered an override.
+function RefusedUpdate({ envId, job }: { envId: string; job: UpdateJobView }) {
+  const navigate = useNavigate();
+  const envName = useEnvName(envId);
+  const run = useRunUpdate(envId);
+  const t = useT();
+  const [overriding, setOverriding] = useState(false);
+  const refusal = scanRefusalOf(job.items);
+  if (!refusal) return null;
+  const request = job.updateRequest;
+
+  async function resend(reason: string, keys: string[]) {
+    if (!request) return;
+    const answer = await run.mutateAsync({
+      workload: { kind: request.kind, name: request.name } as UpdateTarget,
+      expect: request.expect ?? {},
+      force: request.force,
+      vulnOverride: { reason, keys },
+    });
+    void navigate(
+      answer.stackId
+        ? {
+            to: "/env/$envId/stacks/$stackId/deploys/$jobId",
+            params: { envId, stackId: answer.stackId, jobId: answer.jobId },
+            replace: true,
+          }
+        : {
+            to: "/env/$envId/update-jobs/$jobId",
+            params: { envId, jobId: answer.jobId },
+            replace: true,
+          },
+    );
+  }
+
+  return (
+    <div data-slot="update-result" className="flex flex-col gap-2">
+      <ScanRefusalAlert
+        kind="update"
+        code={refusal.code}
+        refusedImages={refusal.images}
+        threshold={refusal.threshold}
+        blocking={refusal.blocking}
+        overrideAllowed={refusal.overrideAllowed}
+        automatic={refusal.automatic || !request}
+        overridable={refusal.keys.length > 0}
+        envId={envId}
+        envName={envName}
+        name={job.workload}
+        onOverride={() => setOverriding(true)}
+      />
+      <p className="flex flex-col gap-1 text-sm">
+        <ScanCleanup job={job} />
+      </p>
+      <div>
+        <OpenService envId={envId} job={job} />
+      </div>
+      {request && refusal.keys.length > 0 ? (
+        <VulnOverrideDialog
+          open={overriding}
+          onOpenChange={setOverriding}
+          kind="update"
+          envName={envName}
+          threshold={refusal.threshold}
+          keys={overrideKeysOf(t, refusal)}
+          onConfirm={resend}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 // Result is how the update ended: the success Alert, or the failure with what TierPlan did about it. A
 // running update has none. A reason is always TierPlan's own words for the code of the step, never the
 // engine's message; the one text taken from the server is the step's own sentence for a failure that
@@ -473,12 +612,14 @@ function Result({
       </Alert>
     );
   }
+  if (outcome === "vuln_refused") return <RefusedUpdate envId={envId} job={job} />;
   if (outcome === "cancelled") {
     return (
       <Alert variant="warning" role="status" data-slot="update-result">
         <AlertTitle>{t("updates.console.cancelled.title")}</AlertTitle>
         <AlertDescription className="flex flex-col items-start gap-2">
           <span className="break-all">{t("updates.console.cancelled.body", { name })}</span>
+          <ScanCleanup job={job} />
           <OpenService envId={envId} job={job} />
         </AlertDescription>
       </Alert>
@@ -497,6 +638,7 @@ function Result({
               ? t("updates.console.pullFailed.body", { name, old })
               : t("updates.console.pullFailed.bodyNoDigest", { name })}
           </span>
+          <ScanCleanup job={job} />
           <FailureActions envId={envId} job={job} />
         </AlertDescription>
       </Alert>
@@ -559,6 +701,7 @@ function Result({
             ? t("updates.console.failed.body", { reason, name })
             : t("updates.console.failed.bodyNoReason", { name })}
         </span>
+        <ScanCleanup job={job} />
         <OpenService envId={envId} job={job} />
       </AlertDescription>
     </Alert>
@@ -576,8 +719,13 @@ type BulkItemOutcome =
   | "done"
   | "rolledBack"
   | "failed"
+  | "blocked"
+  | "unverified"
   | "skipped"
   | "cancelled";
+
+// How many findings a blocked row lists before it says "and n more" (UI-SPEC: 3 per row in a bulk console).
+const BULK_FINDINGS_SHOWN = 3;
 
 // The codes of an item that was not updated because of what it was, or what had changed, when its turn
 // came. Nothing was written for them.
@@ -602,6 +750,9 @@ const BULK_TONE: Record<BulkItemOutcome, HealthState> = {
   done: "online",
   rolledBack: "degraded",
   failed: "offline",
+  // A refusal is a policy outcome with nothing changed, so it is amber and not red.
+  blocked: "degraded",
+  unverified: "degraded",
   skipped: "unknown",
   cancelled: "unknown",
 };
@@ -627,6 +778,9 @@ export function bulkOutcomeOf(job: UpdateJobView, item: StackJobItem): BulkItemO
     case "skipped":
       return "skipped";
     default: {
+      // The gate refused the image before anything was written: not a failure, and nothing was rolled back.
+      if (item.code === VULN_BLOCKED) return "blocked";
+      if (item.code === VULN_UNVERIFIED) return "unverified";
       if (SKIP_CODES.has(item.code)) return "skipped";
       if (item.code === "pull_failed") return "failed";
       const rolled =
@@ -640,6 +794,8 @@ export function bulkOutcomeOf(job: UpdateJobView, item: StackJobItem): BulkItemO
 interface BulkCounts {
   done: number;
   total: number;
+  // The images the scan gate refused or could not check: nothing was changed for them.
+  blocked: number;
   rolledBack: number;
   skipped: number;
   failed: number;
@@ -655,12 +811,14 @@ export function bulkCountsOf(job: UpdateJobView): BulkCounts {
     const done = Number(r.done) || 0;
     const rolledBack = Number(r.rolled_back) || 0;
     const skipped = Number(r.skipped) || 0;
+    const blocked = Number(r.blocked) || 0;
     return {
       done,
       total,
+      blocked,
       rolledBack,
       skipped,
-      failed: Math.max(0, total - done - rolledBack - skipped),
+      failed: Math.max(0, total - done - blocked - rolledBack - skipped),
     };
   }
   const items = bulkItemsOf(job);
@@ -669,23 +827,29 @@ export function bulkCountsOf(job: UpdateJobView): BulkCounts {
   return {
     done: count("done"),
     total: items.length,
+    blocked: count("blocked") + count("unverified"),
     rolledBack: count("rolledBack"),
     skipped: count("skipped") + count("cancelled"),
     failed: count("failed"),
   };
 }
 
-// bulkSentence is "Updated {done} of {total}. {rolled} were rolled back and {skipped} were skipped."
+// bulkSentence is "Updated {done} of {total}. {blocked} blocked by vulnerabilities. {rolled} were rolled back
+// and {skipped} were skipped." A clause that is zero is left out; the blocked one is a sentence of its own
+// right after the updated count.
 function bulkSentence(t: Translate, c: BulkCounts): string {
+  const blocked =
+    c.blocked > 0 ? `${t("updates.console.bulk.partial.blocked", { count: c.blocked })}.` : "";
   const clauses = [
     c.rolledBack > 0 ? t("updates.console.bulk.partial.rolledBack", { count: c.rolledBack }) : "",
     c.failed > 0 ? t("updates.console.bulk.partial.failed", { count: c.failed }) : "",
     c.skipped > 0 ? t("updates.console.bulk.partial.skipped", { count: c.skipped }) : "",
   ].filter(Boolean);
   const updated = t("updates.console.bulk.partial.updated", { done: c.done, total: c.total });
-  if (clauses.length === 0) return updated;
+  const head = blocked ? `${updated} ${blocked}` : updated;
+  if (clauses.length === 0) return head;
   const list = new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(clauses);
-  return `${updated} ${list}.`;
+  return `${head} ${list}.`;
 }
 
 type BulkEnd = "done" | "partial" | "none" | "cancelled";
@@ -706,6 +870,9 @@ function bulkReasonText(t: Translate, job: UpdateJobView, item: StackJobItem): s
       const key = `updates.console.bulk.reason.${item.code}`;
       return keyExists(key) ? t(key, { name }) : t("updates.console.bulk.reason.other", { name });
     }
+    case "blocked":
+    case "unverified":
+      return t("updates.console.bulk.blockedReason", { name });
     case "rolledBack":
       return t("updates.console.bulk.rolledBackReason", {
         reason: rollbackReasonText(t, item.code, { subject: name }),
@@ -719,10 +886,158 @@ function bulkReasonText(t: Translate, job: UpdateJobView, item: StackJobItem): s
   }
 }
 
-function BulkItemRow({ job, item }: { job: UpdateJobView; item: StackJobItem }) {
+// itemStepsOf are the steps of one item of a bulk job, with the item's own prefix taken off their ids, so the
+// readers written for the single update's steps (scanRefusalOf and the scan sub-rows) read them as they are.
+function itemStepsOf(job: UpdateJobView, item: StackJobItem): StackJobItem[] {
+  const prefix = `${item.id}/`;
+  return (job.items ?? [])
+    .filter((i) => i.id.startsWith(prefix))
+    .map((i) => ({
+      ...i,
+      id: i.id.slice(prefix.length),
+      parent: i.parent.startsWith(prefix) ? i.parent.slice(prefix.length) : i.parent,
+    }));
+}
+
+// BlockedFindings are the worst findings of a refused row, at most three, then "and n more" as the single
+// console words it. They are the findings the server put on the refused sub-rows of the item's own scan.
+function BlockedFindings({ rows, envId }: { rows: readonly StackJobItem[]; envId: string }) {
+  const listed = rows.flatMap((r) => findingsOf(r.result?.findings));
+  // An image blocked on more than one platform lists the same finding on each: it is shown once.
+  const seen = new Set<string>();
+  const all = listed.filter((f) => {
+    const id = `${f.id}|${f.pkg}|${f.installed}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  if (all.length === 0) return null;
+  const total =
+    rows.reduce(
+      (sum, r) =>
+        sum + (numberOf(r.result?.findingsTotal) ?? findingsOf(r.result?.findings).length),
+      0,
+    ) -
+    (listed.length - all.length);
+  const shown = all.slice(0, BULK_FINDINGS_SHOWN);
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <FindingsList
+        findings={shown}
+        total={total}
+        envId={envId}
+        repository={rows[0]?.result?.repository ?? ""}
+      />
+    </div>
+  );
+}
+
+// requestOf reads the update a blocked item of a bulk job names in its result (kind, name and the digests
+// the person confirmed): the one update an override of the row starts. An item whose result does not name
+// one is not offered an override.
+function requestOf(
+  item: StackJobItem,
+): { workload: UpdateTarget; expect: Record<string, string> } | undefined {
+  const { kind, name, expect } = item.result ?? {};
+  if (!name || (kind !== "service" && kind !== "container" && kind !== "stack")) return undefined;
+  let digests: Record<string, string> = {};
+  if (expect) {
+    try {
+      const parsed: unknown = JSON.parse(expect);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+      digests = Object.fromEntries(
+        Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === "string"),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  return { workload: { kind, name } as UpdateTarget, expect: digests };
+}
+
+// BlockedOverride is "Override and update…" on a blocked row (D-24). It starts one single update, the row's
+// own, with the reason typed for it and the keys the row's scan refused, and opens that job's console. The
+// bulk console stays in history, so Back returns to it. There is no override of the whole bulk: the bulk
+// request carries none. It is drawn only for a person with vulns.override, where the environment allows
+// overrides and the refusal names a key to cover.
+function BlockedOverride({
+  envId,
+  item,
+  refusal,
+}: {
+  envId: string;
+  item: StackJobItem;
+  refusal: ScanRefusal;
+}) {
+  const t = useT();
+  const navigate = useNavigate();
+  const envName = useEnvName(envId);
+  const run = useRunUpdate(envId);
+  const mayOverride = usePermission("vulns.override", envId);
+  const [open, setOpen] = useState(false);
+  const request = requestOf(item);
+  if (!mayOverride || !refusal.overrideAllowed || refusal.keys.length === 0 || !request) {
+    return null;
+  }
+
+  async function start(reason: string, keys: string[]) {
+    if (!request) return;
+    const answer = await run.mutateAsync({
+      workload: request.workload,
+      expect: request.expect,
+      vulnOverride: { reason, keys },
+    });
+    void navigate(
+      answer.stackId
+        ? {
+            to: "/env/$envId/stacks/$stackId/deploys/$jobId",
+            params: { envId, stackId: answer.stackId, jobId: answer.jobId },
+          }
+        : {
+            to: "/env/$envId/update-jobs/$jobId",
+            params: { envId, jobId: answer.jobId },
+          },
+    );
+  }
+
+  return (
+    <div className="pt-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="max-md:h-11"
+        onClick={() => setOpen(true)}
+      >
+        {t("vulnsGate.refusal.overrideUpdate")}
+      </Button>
+      <VulnOverrideDialog
+        open={open}
+        onOpenChange={setOpen}
+        kind="update"
+        envName={envName}
+        threshold={refusal.threshold}
+        keys={overrideKeysOf(t, refusal)}
+        onConfirm={start}
+      />
+    </div>
+  );
+}
+
+function BulkItemRow({
+  envId,
+  job,
+  item,
+}: {
+  envId: string;
+  job: UpdateJobView;
+  item: StackJobItem;
+}) {
   const t = useT();
   const outcome = bulkOutcomeOf(job, item);
   const reason = bulkReasonText(t, job, item);
+  const refused = outcome === "blocked" || outcome === "unverified";
+  const refusal = refused ? scanRefusalOf(itemStepsOf(job, item)) : undefined;
   return (
     <li
       data-slot="bulk-item"
@@ -733,6 +1048,8 @@ function BulkItemRow({ job, item }: { job: UpdateJobView; item: StackJobItem }) 
         <StatusDot state={BULK_TONE[outcome]} label={t(`updates.console.bulk.state.${outcome}`)} />
       </span>
       {reason ? <span className="text-xs break-words text-muted-foreground">{reason}</span> : null}
+      {refusal ? <BlockedFindings rows={refusal.rows} envId={envId} /> : null}
+      {refusal ? <BlockedOverride envId={envId} item={item} refusal={refusal} /> : null}
     </li>
   );
 }
@@ -872,7 +1189,7 @@ function BulkConsole({
       </div>
       <ul aria-label={t("updates.console.bulk.itemsLabel")} className="flex flex-col">
         {items.map((item) => (
-          <BulkItemRow key={item.id} job={job} item={item} />
+          <BulkItemRow key={item.id} envId={envId} job={job} item={item} />
         ))}
       </ul>
       <DeployOutput lines={follow.output} failed={job.state === "failed"} />

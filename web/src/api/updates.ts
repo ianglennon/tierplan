@@ -628,6 +628,9 @@ export interface RunUpdateVariables {
   // version whose update failed before. Without it the server refuses such a workload with 409
   // previously_failed and changes nothing. It is never sent by anything but that form.
   force?: boolean;
+  // Sent only by the console's "Override and update…", with the reason and the keys the refusal named. The
+  // server checks them before it starts and again when it holds the lock.
+  vulnOverride?: components["schemas"]["VulnOverrideBody"];
 }
 
 // useRunUpdate is the commit of the confirm: the server asks the registry again, takes the lock and
@@ -645,7 +648,7 @@ export function useRunUpdate(envId: string) {
     RunUpdateVariables
   >({
     retry: false,
-    mutationFn: async ({ workload, expect, force }) => {
+    mutationFn: async ({ workload, expect, force, vulnOverride }) => {
       try {
         const res = await api.POST("/api/env/{envId}/updates/run", {
           params: { path: { envId } },
@@ -655,6 +658,7 @@ export function useRunUpdate(envId: string) {
             expect,
             // Left out unless chosen, so an ordinary update sends exactly what it always did.
             ...(force ? { force: true } : {}),
+            ...(vulnOverride ? { vulnOverride } : {}),
           },
         });
         if (!res.data) throw updateFailure("POST", res);
@@ -704,8 +708,11 @@ export type UpdateJobView = StackJob &
     "workload" | "fromDigest" | "toDigest" | "kind" | "runId" | "runState" | "runReason"
   >;
 
+// The update job's own request (an UpdateRunRequest, kept so a refused update can be sent again with an override) is not the stack
+// job's request (a StackDeployRequest), so it is not the view's request. It is the view's updateRequest, the
+// field a stack job started by the update route carries it in, so a console resends either one the same way.
 function asStackJob(job: UpdateJob): UpdateJobView {
-  return { ...job, mode: "update", stackId: "" };
+  return { ...job, request: undefined, updateRequest: job.request, mode: "update", stackId: "" };
 }
 
 // isUpdateJobGone says whether the server answered that the job is not listed: a finished job stays for

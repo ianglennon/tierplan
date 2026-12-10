@@ -23,6 +23,8 @@ export function OperationLockAlert({ lock, envId, envName }: OperationLockAlertP
   const t = useT();
   if (lock.kind === "janitor")
     return <JanitorLockAlert lock={lock} envId={envId} envName={envName} />;
+  if (lock.kind === "service_write" || lock.kind === "image_update" || lock.kind === "ingress")
+    return <WorkloadLockAlert lock={lock} envName={envName} />;
   const link = lock.jobId ? (
     <Link
       to="/env/$envId/stacks/$stackId/deploys/$jobId"
@@ -50,6 +52,30 @@ export function OperationLockAlert({ lock, envId, envName }: OperationLockAlertP
           {t("stackConverge.lock.after")}
         </span>
         {link}
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+// A service write, an image update and an ingress change hold the environment without being a stack's operation: the alert says
+// what is being changed, on which workload when there is one, and has no stack to open. The workload's name is text.
+function WorkloadLockAlert({ lock, envName }: { lock: StackLock; envName: string }) {
+  const t = useT();
+  const key =
+    lock.kind === "service_write"
+      ? "stackConverge.lock.serviceWrite"
+      : lock.kind === "image_update"
+        ? "stackConverge.lock.imageUpdate"
+        : "stackConverge.lock.ingress";
+  return (
+    <Alert variant="warning" data-slot="operation-lock">
+      <Lock aria-hidden="true" />
+      <AlertDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-status-warning-text">
+        <span className="break-words">
+          {t(key, { env: envName, workload: lock.workload ?? "" })}{" "}
+          <RelativeTime value={lock.startedAt} />
+          {t("stackConverge.lock.after")}
+        </span>
       </AlertDescription>
     </Alert>
   );

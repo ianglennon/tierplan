@@ -9,9 +9,12 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/moby/moby/api/types/swarm"
+
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/rbac/compose"
 	"github.com/ianglennon/tierplan/internal/redact"
+	"github.com/ianglennon/tierplan/internal/registry"
 )
 
 // ApplyInput is a spec to apply, as ReviewInput.
@@ -87,7 +90,7 @@ func Apply(ctx context.Context, deps Deps, in ApplyInput) (ApplyResult, error) {
 	if !p.changed {
 		return res, ErrNothingToApply
 	}
-	err = p.commit(ctx, deps, c, &res.Outcome, false, func(raw []byte, auth string) ([]string, error) {
+	err = p.commit(ctx, deps, c, &res.Outcome, false, func(ctx context.Context, raw []byte, auth string) ([]string, error) {
 		return in.Client.ServiceUpdate(ctx, p.detail.ID, in.Version, raw, auth)
 	})
 	return res, err
@@ -97,14 +100,15 @@ func Apply(ctx context.Context, deps Deps, in ApplyInput) (ApplyResult, error) {
 // resolves the digest of a changed tag and sends nothing unpinned; runs the host-escalation policy on
 // the exact spec it will send (*RefusedError); refuses a network, secret or config that does not exist
 // and was not staged (*MissingError) and a caller who may not create the kinds the staged ones are
-// (*ObjectPermissionError), all before anything is written; creates the staged objects in dependency
-// order (networks, secrets, configs), fills their IDs into the spec and judges it again; and calls
-// send once with the bytes and the credential, never retried. When anything after the first creation
+// (*ObjectPermissionError), all before anything is written; asks Deps.Gate, when there is one and the
+// write switches the image, and returns its error unchanged, still before anything is written; creates
+// the staged objects in dependency order (networks, secrets, configs), fills their IDs into the spec and
+// judges it again; and calls send once with the bytes and the credential, never retried. When anything after the first creation
 // fails, every object this write made is removed again in reverse order and out says which were and
 // which could not be. A refusal by Docker is a *RejectedError. No error and no warning carries a value
 // the caller may not see. out is filled as far as the work got. creating names the service step's
 // failure create_failed rather than update_failed.
-func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome, creating bool, send func(raw []byte, auth string) ([]string, error)) error {
+func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome, creating bool, send func(ctx context.Context, raw []byte, auth string) ([]string, error)) error {
 	out.Steps = plannedSteps(p)
 	info, auth, unresolved, err := p.pinImage(ctx, deps, c)
 	out.Image = info
@@ -131,6 +135,18 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 	}
 	if denied := deps.refusedKinds(p.plan.create); len(denied) > 0 {
 		return &ObjectPermissionError{Kinds: denied}
+	}
+	// The gate comes after every refusal that reads and before the first write (GATE-01, D-10).
+	if deps.Gate != nil && switchesImage(creating, imageOf(p.current), info.Ref) {
+		if err := deps.Gate(ctx, p.imageSwitch(info, auth)); err != nil {
+			return err
+		}
+	}
+	if deps.WriteBudget > 0 {
+		// Everything that reads, and the gate, are over: the write starts its own clock, whatever they took.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), deps.WriteBudget)
+		defer cancel()
 	}
 	scrub := func(s string) string {
 		if c.caller.Reveal {
@@ -159,7 +175,7 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 		}
 	}
 
-	warnings, err := send(raw, auth)
+	warnings, err := send(ctx, raw, auth)
 	last := len(out.Steps) - 1
 	if err != nil {
 		var rej *dockerx.SpecRejectedError
@@ -181,6 +197,46 @@ func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome
 		out.Warnings[i] = scrub(w)
 	}
 	return nil
+}
+
+// switchesImage says whether a write switches the service to a new image, which is what the gate is asked about: a create
+// always does; when both references carry a digest it does only if the digests differ; otherwise it does when the reference text
+// differs. The gate scans digests, and a write that keeps the running digest is a redeploy of the same content, exempt as a stack
+// redeploy is (D-20, GATE-05).
+func switchesImage(creating bool, current, next string) bool {
+	if creating {
+		return true
+	}
+	cur, cerr := registry.ParseRef(current)
+	nxt, nerr := registry.ParseRef(next)
+	if cerr == nil && nerr == nil && cur.Digest != "" && nxt.Digest != "" {
+		return cur.Digest != nxt.Digest
+	}
+	return current != next
+}
+
+// imageSwitch is what the write is about to switch the service to, for the gate: the pinned reference, the credential to pull
+// it with and where it will run.
+func (p *prepared) imageSwitch(info ImageInfo, auth string) ImageSwitch {
+	sw := ImageSwitch{Service: p.merged.Name, Ref: info.Ref, Auth: auth}
+	if pl := p.merged.TaskTemplate.Placement; pl != nil {
+		sw.Constraints = slices.Clone(pl.Constraints)
+		for _, plat := range pl.Platforms {
+			sw.Platforms = append(sw.Platforms, platformText(plat))
+		}
+	}
+	return sw
+}
+
+// platformText is a swarm platform as os/arch, the form the gate is given.
+func platformText(p swarm.Platform) string {
+	switch {
+	case p.OS == "":
+		return p.Architecture
+	case p.Architecture == "":
+		return p.OS
+	}
+	return p.OS + "/" + p.Architecture
 }
 
 // refusedKinds lists, in creation order, the kinds of the objects to create that the caller may not

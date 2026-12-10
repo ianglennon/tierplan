@@ -1368,6 +1368,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// Every hook of the scan service is set before its loops start (D-03, D-10, D-18, D-21).
 	vulnScanSvc.wire(vulnScanWiring{
 		Mirror: vdb.mirror, Agents: agentSvc, Janitor: janitorDeps.Runner, Busy: busyFor(updateService.Checker, jobHub),
+		// The scan-before-switch gate (phase 35): the one gate every deploy and image update asks.
+		Nodes: aggregator, Clusters: clusters, Checker: checker, Audit: aud,
+		Kind: func(ctx context.Context, envID string) (string, error) {
+			e, err := envSvc.Get(ctx, envID)
+			return e.Kind, err
+		},
 	})
 	updateService.NextCheck = updateSched.Next
 	// A workload reads updating while an image update of it runs, and busy while another operation holds the environment's lock.
@@ -1381,6 +1387,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Service: updateService, Runs: &updates.RunStore{Q: st.Q, W: st.Write}, Locks: stackLocks, Jobs: jobHub, Aggregator: aggregator,
 		Resolver: resolver, Audit: aud, ConvergeTimeout: cfg.StackConvergeTimeout,
 		ManagedStack: api.NewManagedStackLookup(stackops.Repo{Store: st, Vault: vlt}), SelfContainerID: selfID, Failures: updateFailures, Log: log,
+		Scan: scanGateOf(vulnScanSvc),
 	}
 	// An image update a restart interrupted is found again on startup and rolled back like any failed update (IMG-07, D-12). It starts
 	// once the stack operations are marked interrupted and the environments are being watched.
@@ -1399,7 +1406,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			return audit.Actor{Type: audit.ActorUser, ID: key, Name: name}
 		},
 	}
-	stacksDeps := api.StacksDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Platforms: stackops.NewPlatformMemo(), Audit: aud, Checker: checker, Jobs: jobHub, Store: st, Vault: vlt, Ingress: ingressStore, IngressCerts: certStore, IngressRoutes: routeSources{ingressRecon, ingressSvc}, ConvergeTimeout: cfg.StackConvergeTimeout, Locks: stackLocks, AddressSpaces: addressSpaces, Drift: driftStore, DriftRecheck: driftMonitor.Recheck, RevisionsKept: inst.StackRevisionsKept, SelfContainerID: selfID, SelfNamespace: selfNamespace, GitConns: gitConns, GitSync: gitDeps.Sync, GitDeployed: gitDeps.Sync.Deployed, GitRolledBack: gitDeps.Sync.RolledBack, GitDeployFailed: gitDeps.Sync.DeployFailed, Envs: envSvc, Updates: updateService, Log: log}.WithDeployCancels()
+	stacksDeps := api.StacksDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Platforms: stackops.NewPlatformMemo(), Audit: aud, Checker: checker, Jobs: jobHub, Store: st, Vault: vlt, Ingress: ingressStore, IngressCerts: certStore, IngressRoutes: routeSources{ingressRecon, ingressSvc}, ConvergeTimeout: cfg.StackConvergeTimeout, Locks: stackLocks, AddressSpaces: addressSpaces, Drift: driftStore, DriftRecheck: driftMonitor.Recheck, RevisionsKept: inst.StackRevisionsKept, SelfContainerID: selfID, SelfNamespace: selfNamespace, GitConns: gitConns, GitSync: gitDeps.Sync, GitDeployed: gitDeps.Sync.Deployed, GitRolledBack: gitDeps.Sync.RolledBack, GitDeployFailed: gitDeps.Sync.DeployFailed, Envs: envSvc, Updates: updateService, Scan: scanGateOf(vulnScanSvc), ScanReview: scanReviewOf(vulnScanSvc), Log: log}.WithDeployCancels()
 	// The claims of a stack whose deploy was cut off go back to its last good revision's before anything is served, so a
 	// crash never leaves a failed revision's hostnames held (D-45). A failure is logged and never stops the start.
 	if err := api.RestoreInterruptedIngressClaims(ctx, stacksDeps, interrupted); err != nil {
@@ -1506,7 +1513,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Networks:         api.NetworksDeps{Aggregator: aggregator, Clusters: clusters, AddressSpaces: addressSpaces, Audit: aud, SelfContainerID: selfID, Log: log},
 		AddressSpace:     addressSpaceDeps,
 		Janitor:          janitorDeps,
-		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Log: log},
+		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Scan: scanGateOf(vulnScanSvc), Locks: stackLocks, Jobs: jobHub, Log: log},
 		Updates:          api.UpdatesDeps{Updates: updateService, Checker: checker, Store: st, Audit: aud, Policies: updatePolicies, Scheduler: updateSched, Applier: updateApplier, Stacks: stacksDeps, Log: log},
 		RestartLoop:      api.RestartLoopDeps{Store: st, Clusters: clusters, Aggregator: aggregator, Audit: aud, Log: log},
 		Secrets:          api.SecretsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},

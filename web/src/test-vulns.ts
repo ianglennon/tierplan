@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import type { StackJobItem, StackReviewImage } from "@/api/stacks";
 import type {
   VulnFinding,
   VulnFindingAffected,
@@ -229,4 +230,68 @@ export function vulnCveRow(over: Partial<VulnFindingCve> = {}): VulnFindingCve {
     worstScore: 9.8,
     ...over,
   };
+}
+
+// The scan step of a deploy as the server reports it: done, with the result it sets. A test gives the
+// skip or the outcome it wants in over.result.
+export function scanStepItem(over: Partial<StackJobItem> = {}): StackJobItem {
+  return {
+    code: "",
+    current: 0,
+    detail: "",
+    id: "scan",
+    kind: "step",
+    label: "Check for vulnerabilities",
+    message: "",
+    parent: "",
+    state: "done",
+    total: 0,
+    unit: "",
+    ...over,
+    result: { ...over.result },
+  };
+}
+
+// One sub-row of the scan step, for an image and platform key: waiting, with the node and image a test
+// then overrides. Its result keys are the server's (phase, node, startedAt, source, outcome, badge, ...).
+export function scanSubRow(over: Partial<StackJobItem> = {}): StackJobItem {
+  return {
+    code: "",
+    current: 0,
+    detail: "",
+    id: "scan:nginx@sha256:aaa",
+    kind: "step",
+    label: "nginx@sha256:aaa",
+    message: "",
+    parent: "scan",
+    state: "waiting",
+    total: 0,
+    unit: "",
+    ...over,
+    result: { phase: "waiting", image: "nginx@sha256:aaa", repository: "nginx", ...over.result },
+  };
+}
+
+// The stored verdict of a review row: a clean, scanned image at the default thresholds. A test sets the
+// state, the badge and the verdict it wants to see. Rows that are not scanned carry the badge the server
+// gives them (not_scanned, agent_needed, ...).
+export function reviewVuln(
+  over: Partial<NonNullable<StackReviewImage["vuln"]>> = {},
+): NonNullable<StackReviewImage["vuln"]> {
+  return {
+    badge: { dbAgeDays: 0, dbLevel: "current", reason: "", state: "clean" },
+    keys: ["aaa_linux_amd64"],
+    scannedAt: "2026-12-09T10:00:00Z",
+    state: "verdict",
+    verdict: vulnVerdict(),
+    wouldBlock: false,
+    ...over,
+  };
+}
+
+// One image a switch was refused for, as ScanRefusalAlert is given it: a blocked nginx by default.
+export function refusedImage(
+  over: Partial<{ image: string; platform: string; reasonCode: string }> = {},
+): { image: string; platform?: string; reasonCode?: string } {
+  return { image: "docker.io/library/nginx:1.27", ...over };
 }

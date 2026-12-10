@@ -342,6 +342,9 @@ type FakeConfig struct {
 	// as the engine on the containerd image store does for a registry's refusal (images.go).
 	// A zero Code answers normally.
 	PullStatus FakePullStatus
+	// PullStatusFor is PullStatus for the pulls of one repository only, by the name the daemon is sent without its tag or
+	// digest ("ghcr.io/acme/app", "nginx" for docker.io/library/nginx), so a test can have one image of several fail.
+	PullStatusFor map[string]FakePullStatus
 	// PullStreamError makes a pull stream its progress and then an errorDetail with this
 	// message, as a classic image store does; empty means the pull succeeds.
 	PullStreamError string

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +49,11 @@ var itemMessages = map[string]string{
 	ReasonCancelled:      "The update was cancelled.",
 	"network_full":       "A network the service needs has no free address left.",
 
+	// The reasons of an update the vulnerability gate refused. The scan item shows the gate's own sentence, which names the image;
+	// these are the general words for the run.
+	ReasonVulnBlocked:    "The new version has vulnerabilities at or above the blocking threshold. Nothing was changed.",
+	ReasonVulnUnverified: "The new version could not be checked for vulnerabilities. Nothing was changed.",
+
 	// The reasons and codes of a container's update (plan 12-20).
 	ReasonCreateRefused:    "The new container could not be created, so nothing was changed.",
 	ReasonAgentHostPolicy:  "The node's agent doesn't let TierPlan create containers with host access. Nothing was changed.",
@@ -88,9 +94,20 @@ const (
 // updateService does the update of one plain service and ends the run through end. end is called once, before the last step of
 // the job is finished, and frees the environment's lock. A failure before the swarm was written ends the run failed. A failure
 // after it puts the previous image back (rollbackService) and ends the run rolled_back, or rollback_failed.
-func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, run Run, t target, end endFunc) {
+func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Request, run Run, t target, end endFunc) {
 	// order is the steps still to come, so a failure can end the rest as skipped.
-	order := []string{ItemPull, ItemUpdate, ItemWait}
+	order := []string{ItemPull, stackops.ItemScan, ItemUpdate, ItemWait}
+	// ledger is what the update put on the nodes that they lacked before (the pull's own and the gate's), and wrote says the
+	// write of the service has been sent. A failure before the write removes the ledger again (GATE-06, D-18); the result of that
+	// goes on the item the failure ends with.
+	var (
+		ledger []stackops.PulledImage
+		wrote  bool
+		result map[string]string
+		// refusal is the gate's verdict when it refused the image: its sentence is the message of the scan item that fails, and its
+		// result (the refused keys and the policy flags) stays on that item next to what the cleanup removed.
+		refusal *stackops.GateVerdict
+	)
 	// finish ends the failing step and skips the rest, without ending the run.
 	finish := func(item, code, reason string) {
 		msg := itemMessages[code]
@@ -100,7 +117,12 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, run Run, 
 		if m := stackops.CodeMessage(code); m != "" {
 			msg = m
 		}
-		r.Finish(item, jobs.ItemFailed, code, msg, nil)
+		res := result
+		if item == stackops.ItemScan && refusal != nil {
+			msg = refusal.Message
+			res = mergeResult(stackops.ScanVerdictResult(*refusal), result)
+		}
+		r.Finish(item, jobs.ItemFailed, code, msg, res)
 		skip := false
 		for _, id := range append(order, ItemHealth) {
 			if id == item {
@@ -113,6 +135,11 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, run Run, 
 		}
 	}
 	fail := func(item, code, reason string) {
+		// Before the lock is freed, so no other operation meets the images being removed. An update that wrote keeps them.
+		if !wrote && len(ledger) > 0 {
+			removed, left := stackops.RemovePulled(ctx, a.Aggregator, t.envID, ledger, a.log())
+			result = a.pulledResult(ctx, t, removed, left)
+		}
 		if reason == ReasonCancelled && jobs.Closing(ctx) {
 			// The server is stopping, nobody cancelled: the run is left for recovery to find.
 			end(runLeftOpen, "", "")
@@ -128,8 +155,42 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, run Run, 
 
 	// The pull, on the nodes the service's tasks run on.
 	r.Update(ItemPull, func(it *jobs.Item) { it.State = jobs.ItemRunning })
-	if code, reason := a.pullOnTaskNodes(ctx, r, t); code != "" {
+	code, reason, nodes, added := a.pullOnTaskNodes(ctx, r, t)
+	ledger = append(ledger, added...)
+	if code != "" {
 		fail(ItemPull, code, reason)
+		return
+	}
+
+	// The scan: the gate checks the pinned image on the nodes it was just pulled to, before the service is written.
+	if ctx.Err() != nil {
+		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
+		return
+	}
+	img := stackops.GateImage{Service: t.name, Ref: t.ref}
+	// The gate is always given the pull: where a node lists the image it does nothing, and where a snapshot missed the update's
+	// own pull it puts the image there instead of ending the image as having no holder.
+	pull := a.gatePull(t)
+	if len(nodes) > 0 {
+		for _, n := range nodes {
+			img.Nodes = append(img.Nodes, n.id)
+		}
+	} else {
+		// No task node to pull on: the gate places the image as for a deploy, by the service's constraints, and pulls it with the
+		// credential this update resolved (Open Question 2, D-13).
+		img.Constraints = a.serviceConstraints(ctx, t)
+	}
+	gatePulled, refused, cancelled := a.scanStep(ctx, r, req, t, img, pull)
+	ledger = append(ledger, gatePulled...)
+	if cancelled {
+		fail(stackops.ItemScan, ReasonCancelled, ReasonCancelled)
+		return
+	}
+	if refused != nil {
+		// The gate refused the image: the run ends failed with the gate's code as its reason, before the service is touched, and the
+		// pulls are removed by fail (nothing was written). It is not remembered as a failed version (rememberFailure).
+		refusal = refused
+		fail(stackops.ItemScan, refused.Code, refused.Code)
 		return
 	}
 
@@ -194,6 +255,7 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, run Run, 
 		fail(ItemUpdate, CodeNotRecorded, ReasonEngine)
 		return
 	}
+	wrote = true
 	werr := a.Aggregator.WriteOnManager(context.WithoutCancel(ctx), t.envID, func(c *dockerx.Client) error {
 		var e error
 		if auth == "" {
@@ -455,7 +517,8 @@ func (a *Applier) recordWriteVersion(ctx context.Context, run Run, version uint6
 // workload had. A rolled-back or rollback-failed update, and one whose pull failed (the digest could not even be fetched), remember
 // the digest that failed, so the badge says so and stops offering it until the tag points at another. An update that was cancelled
 // says nothing about the version, and one that was refused before anything changed, other than by its pull, is not remembered
-// either. A failed write is logged and changes nothing else.
+// either. That includes a refusal by the vulnerability gate (vuln_blocked, vuln_unverified): it falls in the default branch, so the
+// badge keeps offering the update and a person may override the refusal (D-17). A failed write is logged and changes nothing else.
 func (a *Applier) rememberFailure(ctx context.Context, run Run, t target, st RunState, cause string) {
 	if a.Failures == nil {
 		return
@@ -553,50 +616,67 @@ func (a *Applier) noteCredential(ctx context.Context, used *registry.Candidate, 
 // pullOnTaskNodes pulls the new image on each node that holds a task the swarm means to run, one node at a time, with the
 // credential the environment resolves for it. It answers the code of the step and the reason of the run when a pull failed, and
 // empty strings when every pull worked or there was nothing to pull on: a node nothing reaches is left to the swarm, which pulls
-// the image itself where the task lands. Nothing is retried.
-func (a *Applier) pullOnTaskNodes(ctx context.Context, r *jobs.Reporter, t target) (code, reason string) {
+// the image itself where the task lands. Nothing is retried. It also answers the nodes it pulled on, which the gate then checks
+// the image on, and the images the pull added: each (node, image) the node lacked before, also when a later node failed, so the
+// caller can remove exactly those if the update stops before it writes.
+func (a *Applier) pullOnTaskNodes(ctx context.Context, r *jobs.Reporter, t target) (code, reason string, nodes []taskNode, added []stackops.PulledImage) {
 	nodes, err := a.taskNodes(ctx, t)
 	if err != nil {
 		a.log().Warn("could not find the nodes a service runs on to pull its new image there", "environment", t.envID, "service", t.name, "error", err)
 		// The swarm pulls the image itself where the tasks land, so the step is not run and the update goes on.
 		r.Finish(ItemPull, jobs.ItemSkipped, stackops.CodeNotRun, "", nil)
-		return "", ""
+		return "", "", nil, nil
 	}
 	if len(nodes) == 0 {
 		r.Finish(ItemPull, jobs.ItemDone, "", "", map[string]string{"nodes": "0"})
-		return "", ""
+		return "", "", nil, nil
 	}
 	header, used, aerr := a.authFor(ctx, t)
 	if aerr != nil {
 		a.log().Error("could not resolve the registry credential of a service image", "environment", t.envID, "service", t.name, "error", aerr)
-		return stackops.CodeRegistryUnresolved, ReasonPullFailed
+		return stackops.CodeRegistryUnresolved, ReasonPullFailed, nodes, nil
 	}
 	index := map[string]int{}
-	for _, node := range nodes {
-		if code, reason := a.pullOn(ctx, r, t, node, header, used, index); code != "" {
-			return code, reason
-		}
+	added, code, reason = pullEach(nodes, t.pullRef, func(node taskNode) (string, string, bool) {
+		return a.pullOn(ctx, r, t, node, header, used, index)
+	})
+	if code != "" {
+		return code, reason, nodes, added
 	}
 	a.noteCredential(ctx, used, "")
 	r.Finish(ItemPull, jobs.ItemDone, "", "", map[string]string{"nodes": strconv.Itoa(len(nodes))})
-	return "", ""
+	return "", "", nodes, added
+}
+
+// pullEach runs the pull on each node in order and stops at the first failure. It answers the images the pulls added, one for each
+// node that lacked ref and got it, including those of the nodes before the one that failed, and the code and reason of that
+// failure, empty strings when every pull worked.
+func pullEach(nodes []taskNode, ref string, pull func(taskNode) (code, reason string, fresh bool)) (added []stackops.PulledImage, code, reason string) {
+	for _, node := range nodes {
+		code, reason, fresh := pull(node)
+		if fresh {
+			added = append(added, stackops.PulledImage{NodeID: node.id, Ref: ref})
+		}
+		if code != "" {
+			return added, code, reason
+		}
+	}
+	return added, "", ""
 }
 
 // pullOn pulls the new image on one node with the header the credential made, reporting its progress on the pull item (index maps a
-// layer to its place in the item and belongs to the one step). It answers
-// the code of the step and the reason of the run when the pull failed, empty strings when it worked. Nothing is retried.
-func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node taskNode, header string, used *registry.Candidate, index map[string]int) (code, reason string) {
+// layer to its place in the item and belongs to the one step). It answers the code of the step and the reason of the run when the
+// pull failed, empty strings when it worked, and fresh when the image was not on the node before and the pull put it there.
+// Nothing is retried.
+func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node taskNode, header string, used *registry.Candidate, index map[string]int) (code, reason string, fresh bool) {
 	r.Output("Pull " + t.image + " on " + node.name)
 	pctx, cancel := context.WithTimeout(ctx, pullTimeout)
 	defer cancel()
-	err := a.Aggregator.WriteOnNode(pctx, t.envID, node.id, func(c *dockerx.Client) error {
-		_, e := c.ImagePull(pctx, t.pullRef, dockerx.PullOptions{EncodedAuth: header}, func(ev dockerx.PullEvent) {
-			r.Update(ItemPull, func(it *jobs.Item) { stackops.ApplyPullEvent(it, index, ev) })
-		})
-		return e
+	absent, err := a.pullRefOn(pctx, t, node.id, header, true, func(ev dockerx.PullEvent) {
+		r.Update(ItemPull, func(it *jobs.Item) { stackops.ApplyPullEvent(it, index, ev) })
 	})
 	if err == nil {
-		return "", ""
+		return "", "", absent
 	}
 	c := stackops.PullErrorCode(err)
 	if c == dockerx.PullCodeFailed || c == stackops.CodeNodeUnreachable {
@@ -604,9 +684,128 @@ func (a *Applier) pullOn(ctx context.Context, r *jobs.Reporter, t target, node t
 	}
 	a.noteCredential(ctx, used, c)
 	if c == dockerx.PullCodeCancelled || ctx.Err() != nil {
-		return ReasonCancelled, ReasonCancelled
+		return ReasonCancelled, ReasonCancelled, false
 	}
-	return c, ReasonPullFailed
+	return c, ReasonPullFailed, false
+}
+
+// pullRefOn is the one pull of the update's image on a node, with the header the credential made: it asks the node whether it
+// has the image, then pulls it (always when pullIfPresent, else only when it was absent) and reports the engine's progress to on,
+// which may be nil. absent says the node lacked the image before and is only meaningful when err is nil. An image the node
+// could not be asked about reads as present, so it is never recorded for removal.
+func (a *Applier) pullRefOn(ctx context.Context, t target, nodeID, header string, pullIfPresent bool, on func(dockerx.PullEvent)) (absent bool, err error) {
+	err = a.Aggregator.WriteOnNode(ctx, t.envID, nodeID, func(c *dockerx.Client) error {
+		if _, _, e := c.ImageDetail(ctx, t.pullRef); dockerx.IsNotFound(e) {
+			absent = true
+		}
+		if !absent && !pullIfPresent {
+			return nil
+		}
+		_, e := c.ImagePull(ctx, t.pullRef, dockerx.PullOptions{EncodedAuth: header}, on)
+		return e
+	})
+	return absent, err
+}
+
+// gatePull is the pull the gate is handed for an image no task node holds (GateRequest.Pull): it pulls on the node the gate chose
+// with the credential this update resolves, and answers true only when the node lacked the image before. The header stays here: it
+// is in no item, output line, log line or request (T-35-12).
+func (a *Applier) gatePull(t target) func(ctx context.Context, nodeID, ref string) (bool, error) {
+	return func(ctx context.Context, nodeID, ref string) (bool, error) {
+		if ref != t.ref {
+			return false, nil // the gate is only ever asked for the image of this update
+		}
+		header, used, err := a.authFor(ctx, t)
+		if err != nil {
+			// The error names the credential by ID and holds no value.
+			a.log().Error("could not resolve the registry credential of an image the gate pulls", "environment", t.envID, "service", t.name, "error", err)
+			return false, err
+		}
+		absent, err := a.pullRefOn(ctx, t, nodeID, header, false, nil)
+		if err != nil {
+			a.noteCredential(ctx, used, stackops.PullErrorCode(err))
+			return false, err
+		}
+		a.noteCredential(ctx, used, "")
+		return absent, nil
+	}
+}
+
+// scanStep is the scan step of an update, for both kinds of workload so their skips and outcomes cannot drift: with no gate, or an
+// environment that is not gated, it ends done with the reason as its result; else it asks the gate about img and ends done with
+// the verdict. Every verdict but a refusal goes on (with blocking off none is a refusal, D-26); cancelled says the update was
+// cancelled at the gate, and refused is a refusal, whose result is put on the scan item here. gatePulled is what the gate pulled, for
+// the cleanup when the update then does not write. When the step is cancelled or refused it is left running, for the caller's
+// failure path to end it failed, with the verdict's code and message (D-17), before anything is written.
+func (a *Applier) scanStep(ctx context.Context, r *jobs.Reporter, req Request, t target, img stackops.GateImage, pull func(context.Context, string, string) (bool, error)) (gatePulled []stackops.PulledImage, refused *stackops.GateVerdict, cancelled bool) {
+	r.Update(stackops.ItemScan, func(it *jobs.Item) { it.State = jobs.ItemRunning })
+	if a.Scan == nil {
+		stackops.FinishScanSkip(r, stackops.SkipGateOff)
+		return nil, nil, false
+	}
+	if pol := a.Scan.Policy(ctx, t.envID); !pol.Gated {
+		skip := pol.Skip
+		if skip == "" {
+			skip = stackops.SkipScanningOff
+		}
+		stackops.FinishScanSkip(r, skip)
+		return nil, nil, false
+	}
+	v := a.Scan.Judge(ctx, stackops.GateRequest{
+		EnvID: t.envID, Subject: t.name, SubjectKind: t.kind, Images: []stackops.GateImage{img}, Pull: pull,
+		Override: req.VulnOverride, Caller: stackops.Caller{Principal: req.Principal, Actor: req.Actor.Name, AuditActor: req.Actor},
+	}, r)
+	if v.Outcome == stackops.GateCancelled || ctx.Err() != nil {
+		return v.Pulled, nil, true
+	}
+	if v.Outcome == stackops.GateRefused {
+		// The refused keys, blocking, overrideAllowed and automatic stay on the item for the console's override (D-16). Finish with
+		// no result keeps them.
+		res := stackops.ScanVerdictResult(v)
+		r.Update(stackops.ItemScan, func(it *jobs.Item) { it.Result = res })
+		return v.Pulled, &v, false
+	}
+	stackops.FinishScanOutcome(r, v)
+	return v.Pulled, nil, false
+}
+
+// serviceConstraints are the placement constraints of the service as it is now, which say where its new image will run. A service
+// that cannot be read has none: the gate then places the image on any node.
+func (a *Applier) serviceConstraints(ctx context.Context, t target) []string {
+	var detail dockerx.ServiceDetail
+	if err := a.Service.Clusters.ClusterRead(ctx, t.envID, func(c *dockerx.Client) error {
+		var e error
+		detail, _, e = c.ServiceInspect(ctx, t.id)
+		return e
+	}); err != nil {
+		a.log().Warn("could not read the placement of a service to check its new image", "environment", t.envID, "service", t.name, "error", err)
+		return nil
+	}
+	var spec swarm.ServiceSpec
+	if json.Unmarshal(detail.Spec, &spec) != nil || spec.TaskTemplate.Placement == nil {
+		return nil
+	}
+	return slices.Clone(spec.TaskTemplate.Placement.Constraints)
+}
+
+// mergeResult is base with the keys of more added, which win. Neither is changed.
+func mergeResult(base, more map[string]string) map[string]string {
+	out := maps.Clone(base)
+	if out == nil {
+		out = map[string]string{}
+	}
+	maps.Copy(out, more)
+	return out
+}
+
+// pulledResult is the result keys of the item a failure ends with when the update removed the images its pulls added: how many
+// went and the ones that stayed, with the nodes' names.
+func (a *Applier) pulledResult(ctx context.Context, t target, removed int, left []stackops.PulledImage) map[string]string {
+	var names func(string) string
+	if targets, err := a.Aggregator.SwarmNodeTargets(context.WithoutCancel(ctx), t.envID); err == nil {
+		names = stackops.NodeNameOf(targets)
+	}
+	return stackops.ScanPulledResult(removed, left, names)
 }
 
 // taskNode is a node the service has a task on that TierPlan can reach.

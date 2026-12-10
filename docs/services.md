@@ -207,6 +207,16 @@ every service change before any of this is looked at.
   live until **Update complete**. The edit is sent with the version of the service you started from.
   If someone else changed the service meanwhile, nothing is written and the page offers
   **Reload service**.
+- **The vulnerability check.** Where the environment checks images, an edit that switches to a new
+  image digest checks that image first (see
+  [vulnerabilities.md](vulnerabilities.md#scan-before-switch)). The apply step shows **Check the
+  image for vulnerabilities** between the lookup and the write. The first check of an image can take
+  up to 15 minutes, and **Cancel** stops it while it waits, with nothing changed. If the environment
+  blocks vulnerable images and refuses the image, the step says why and nothing is written. **Override
+  and apply...** offers a reason to those who hold `vulns.override`, where the environment allows
+  overrides, and sends the same change again. While the check runs, other changes to the service are
+  refused with "Service *name* is being changed on *environment*". An edit that keeps the running
+  digest is not checked.
 - **Auto-rollback.** "Roll back automatically if an update fails" is a checkbox in two places that
   are one setting: the Update policy card and the Review step. It is saved on the service
   (`UpdateConfig.FailureAction`): ticked, a failed update rolls back by itself; unticked, a failed
@@ -235,6 +245,11 @@ same review. A name that is already taken is refused before anything is created.
 to its digest like any other. Global services are a choice in the form; jobs are created from the Spec tab. The
 permission is `services.manage` (Admin); making a missing secret, config or network along the way needs
 the permission for that object as well.
+
+Where the environment checks images, a new service's image is checked before anything is created, the same
+way as an edit that switches image. The apply step shows the check, and it can be cancelled while it waits.
+A refusal says why and offers **Override and create...** to those allowed it. See
+[vulnerabilities.md](vulnerabilities.md#scan-before-switch).
 
 ## Tasks and placement
 
@@ -440,7 +455,7 @@ line of a log. The audit page filters them by action and by environment.
 |--------|--------------|
 | `service.scaled` | A scale, with the old and new count. A bulk shares a bulk ID |
 | `service.force_updated`, `service.rolled_back` | A force update (with the image and digest) or a rollback |
-| `service.updated`, `service.created`, `service.removed` | An edit applied or refused, a service created, a service removed |
+| `service.updated`, `service.created`, `service.removed` | An edit applied or refused, a service created, a service removed. A create or edit the vulnerability check stopped ends with the code `vuln_blocked`, `vuln_unverified` or `cancelled` |
 | `network.created`, `secret.created`, `config.created` | An object made on its own page, or made by an apply or a rotate (with the source) |
 | `network.removed`, `secret.removed`, `config.removed` | An object removed, including by cleanup after a failed apply |
 | `secret.rotated`, `config.rotated` | A rotate, with the services moved and skipped |

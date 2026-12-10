@@ -21,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stackops"
 )
@@ -43,6 +44,9 @@ const (
 	MetaFrom     = "fromDigest"
 	MetaTo       = "toDigest"
 	MetaBulk     = "bulk"
+	// MetaRequest is the JSON of the request a person started the update with, without any override, so the console can send it
+	// again (D-16 b). Only a person's single update has it, never a bulk one.
+	MetaRequest = "request"
 	// MetaEnvName is the environment's name when the update started, for the header's list of jobs.
 	MetaEnvName = "envName"
 )
@@ -91,6 +95,10 @@ const (
 	ReasonHostReadOnly     = "host_read_only"
 	ReasonContainerChanged = "container_changed"
 	ReasonRestoreFailed    = "restore_failed"
+	// The reasons of an update the vulnerability gate refused at the scan step (phase 35, D-17). They equal the stackops codes
+	// CodeVulnBlocked and CodeVulnUnverified, which the scan item carries as its code. Nothing was changed.
+	ReasonVulnBlocked    = "vuln_blocked"
+	ReasonVulnUnverified = "vuln_unverified"
 )
 
 // The codes of a NotUpdatableError.
@@ -203,6 +211,15 @@ type Request struct {
 	// ErrPreviouslyFailed, and with it a workload in any other state is updated as usual. Nothing but a person's request sets it:
 	// not a schedule, not a bulk update, not an automatic path.
 	Force bool
+	// VulnOverride is the reasoned override a person sent with the update, which the scan step puts on the gate's request (D-14).
+	// Principal is that person, whom the gate judges it for (D-15). Both live only in memory, as Force: nothing but a person's
+	// request through the update route sets them, never a schedule or a bulk update, and neither is stored with the run, the job
+	// or the memory of a failed version.
+	VulnOverride *stackops.GateOverride
+	Principal    *rbac.Principal
+	// Echo is the JSON of the person's request as the update route received it, with no override in it; Start keeps it in the
+	// job's meta as MetaRequest. Only the update route sets it.
+	Echo string
 }
 
 // Applier updates workloads to the newer image their check found.
@@ -226,7 +243,12 @@ type Applier struct {
 	// SelfContainerID is the ID of the container TierPlan's server runs in. That container is never updated from here: stopping it
 	// would end the update. Empty when TierPlan cannot tell.
 	SelfContainerID string
-	Log             *slog.Logger
+	// Scan is the scan-before-switch gate (phase 35): an update asks it about the new image after the pull and before the
+	// first write to the engine. While the environment does not block it is advisory, so no verdict stops an update but a cancel; when it blocks, a
+	// refused verdict (vuln_blocked or vuln_unverified) stops the update before anything is written, unless an override covers
+	// it. Nil means no gate and the scan step ends done with skip=gate_off, as stackops.Deps.Scan.
+	Scan stackops.ScanGate
+	Log  *slog.Logger
 }
 
 func (a *Applier) log() *slog.Logger {
@@ -313,6 +335,9 @@ func (a *Applier) Start(ctx context.Context, req Request) (string, error) {
 	}
 	if req.BulkID != "" {
 		meta[MetaBulk] = req.BulkID
+	}
+	if req.Echo != "" {
+		meta[MetaRequest] = req.Echo
 	}
 
 	// The job needs the run to be on record first, and the run records the job: the job waits on ready until the row is
@@ -573,12 +598,16 @@ func pinnedRef(specImage string, followed registry.Ref, to string) string {
 	return followed.Repo() + ":" + followed.Tag + "@" + to
 }
 
+// scanLabel is the label of the scan step of an update (D-09).
+const scanLabel = "Check for vulnerabilities"
+
 // itemSpecs are the steps of the job.
 func (a *Applier) itemSpecs(t target) []jobs.ItemSpec {
 	if t.kind == "container" {
 		return []jobs.ItemSpec{
 			{ID: ItemCheck, Label: "Check the new version", Kind: stackops.KindStep},
 			{ID: ItemPull, Label: "Pull the image", Kind: stackops.KindStep},
+			{ID: stackops.ItemScan, Label: scanLabel, Kind: stackops.KindStep},
 			{ID: ItemCreate, Label: "Create the new container", Kind: stackops.KindStep},
 			{ID: ItemSwap, Label: "Stop and rename the old container", Kind: stackops.KindStep},
 			{ID: ItemStart, Label: "Start the new container", Kind: stackops.KindStep},
@@ -587,6 +616,7 @@ func (a *Applier) itemSpecs(t target) []jobs.ItemSpec {
 	specs := []jobs.ItemSpec{
 		{ID: ItemCheck, Label: "Check the new version", Kind: stackops.KindStep},
 		{ID: ItemPull, Label: "Pull the image", Kind: stackops.KindStep},
+		{ID: stackops.ItemScan, Label: scanLabel, Kind: stackops.KindStep},
 		{ID: ItemUpdate, Label: "Update " + t.name, Kind: stackops.KindStep},
 		{ID: ItemWait, Label: "Wait for the new tasks", Kind: stackops.KindStep},
 	}
@@ -616,10 +646,10 @@ func (a *Applier) runOne(ctx context.Context, r *jobs.Reporter, req Request, run
 	r.Finish(ItemCheck, jobs.ItemDone, "", "", map[string]string{"from": t.from, "to": t.to, "image": t.image})
 
 	if t.kind == "container" {
-		a.updateContainer(ctx, r, run, t, end)
+		a.updateContainer(ctx, r, req, run, t, end)
 		return
 	}
-	a.updateService(ctx, r, run, t, end)
+	a.updateService(ctx, r, req, run, t, end)
 }
 
 // newEnd is the one place the run of a plain workload's update ends: the run on record, the memory of the digest, the audit entries

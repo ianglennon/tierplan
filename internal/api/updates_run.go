@@ -6,7 +6,9 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -42,6 +44,9 @@ type UpdateRunRequest struct {
 	Name   string            `json:"name" minLength:"1" maxLength:"255" doc:"The service's or container's name, or the stack's name for kind stack"`
 	Force  bool              `json:"force,omitempty" doc:"True when a person chooses to try again, for this one service or container, a version whose update failed before (Update anyway). Without it such a workload is refused with 409 previously_failed and nothing is changed. It is ignored for a workload that has no failed update, and for kind stack, which never retries a failed version"`
 	Expect map[string]string `json:"expect,omitempty" maxProperties:"100" doc:"For each service name (the compose service name on a standalone host; the container's name for kind container), the digest the confirm showed. The server compares it with what the registry says now and refuses with 409 update_moved when they differ; it never deploys a digest from the request"`
+	// VulnOverride is a person's reasoned override of the vulnerability gate for this one update (D-14). It is request scoped: it
+	// reaches the gate with the request and is kept nowhere. A bulk update never carries one (D-24).
+	VulnOverride *VulnOverrideBody `json:"vulnOverride,omitempty" required:"false" doc:"Left out unless a person overrides a vulnerability refusal for this one update: why they accept the risk and the content keys the refusal named. Needs vulns.override on the environment and an environment that allows overrides; refused before anything starts with 403 vuln_override_forbidden, 409 vuln_override_not_allowed, 422 vuln_override_reason or 422 vuln_override_keys. It is judged again by the gate when the update holds the lock, and it is stored nowhere: not in the job, the run or the memory of a failed version. A bulk update takes none"`
 }
 
 // UpdateRunInput is the path and body of the update route.
@@ -74,6 +79,7 @@ type UpdateJobPathInput struct {
 type UpdateJobBody struct {
 	ID         string               `json:"id" doc:"The job ID"`
 	RunID      string               `json:"runId" doc:"The update's run, kept after the job leaves the server's history"`
+	Request    *UpdateRunRequest    `json:"request,omitempty" doc:"Left out unless set: the request a person started this update with, without any override. Send it again with vulnOverride to override a vulnerability refusal. A bulk update, and a service or stack the update deployed as a revision of its stack (see updateRequest on that stack's deploy job), have none"`
 	Kind       string               `json:"kind" enum:"service,container,stack,bulk" doc:"What is updated; bulk for the job of a bulk update of several workloads of the environment, whose items are those workloads in order and a summary (see POST /api/fleet/updates/run)"`
 	Workload   string               `json:"workload" doc:"The service's, container's or stack's name"`
 	FromDigest string               `json:"fromDigest" doc:"The digest it ran"`
@@ -189,13 +195,18 @@ func runImageUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, env *
 	if d.Applier == nil {
 		return UpdateRunBody{}, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Updates are not available right now.")
 	}
+	// The first check of an override (D-15), for every kind, before anything is looked up or started: a person who could never be
+	// honoured is told at once. The gate checks again when the update holds the lock.
+	if err := checkVulnOverride(ctx, d.Checker, d.Applier.Scan, p, env.ID, in.Body.VulnOverride); err != nil {
+		return UpdateRunBody{}, err
+	}
 	// A stack, and a service of a stack TierPlan manages, are updated through a revision of that stack (plan 12-18).
 	switch in.Body.Kind {
 	case "container":
 		return runContainerUpdate(ctx, d, p, env, in)
 	case "stack":
 		// An update of a whole stack never retries a failed version, whatever the request says (D-14).
-		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{Stack: in.Body.Name})
+		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{Stack: in.Body.Name, VulnOverride: in.Body.VulnOverride.gate()})
 	case "service":
 		stackID, err := d.Applier.ManagedStackOf(ctx, env.ID, in.Body.Name)
 		switch {
@@ -204,12 +215,13 @@ func runImageUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, env *
 		case err != nil:
 			return UpdateRunBody{}, updateRunProblem(d, env, err)
 		case stackID != "":
-			return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: stackID, Services: []string{strings.TrimPrefix(in.Body.Name, "/")}, Force: in.Body.Force})
+			return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: stackID, Services: []string{strings.TrimPrefix(in.Body.Name, "/")}, Force: in.Body.Force, VulnOverride: in.Body.VulnOverride.gate()})
 		}
 	}
 	jobID, err := d.Applier.Start(ctx, updates.Request{
 		EnvID: env.ID, EnvName: env.Name, Kind: in.Body.Kind, Name: in.Body.Name, Expect: in.Body.Expect, Force: in.Body.Force,
 		Actor: p.AuditActor(), IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Owner: stackJobOwner(p),
+		VulnOverride: in.Body.VulnOverride.gate(), Principal: p, Echo: updateEcho(in.Body),
 	})
 	if err != nil {
 		return UpdateRunBody{}, updateRunProblem(d, env, err)
@@ -253,11 +265,12 @@ func runContainerUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, e
 		case serr != nil:
 			return UpdateRunBody{}, stackLookupProblem(d.Stacks, env.ID, serr)
 		}
-		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: c.StackID, Services: []string{c.Service}, Force: in.Body.Force})
+		return runStackUpdate(ctx, d, p, env, in, stackUpdateRun{StackID: c.StackID, Services: []string{c.Service}, Force: in.Body.Force, VulnOverride: in.Body.VulnOverride.gate()})
 	}
 	jobID, err := d.Applier.Start(ctx, updates.Request{
 		EnvID: env.ID, EnvName: env.Name, Kind: "container", Name: in.Body.Name, Expect: in.Body.Expect, Force: in.Body.Force,
 		Actor: p.AuditActor(), IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent, Owner: stackJobOwner(p),
+		VulnOverride: in.Body.VulnOverride.gate(), Principal: p, Echo: updateEcho(in.Body),
 	})
 	if errors.Is(err, updates.ErrWorkloadGone) {
 		return UpdateRunBody{}, workloadGone("container")
@@ -367,6 +380,7 @@ func updateJobBody(j jobs.Job, output []jobs.Output) UpdateJobBody {
 		Bulk: j.Meta[updates.MetaBulk], State: j.State, CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt),
 		Items: make([]StackJobItemBody, 0, len(j.Items)), Output: make([]StackJobOutputLine, 0, len(output)),
 	}
+	b.Request = decodeUpdateRequest(j.ID, j.Meta[updates.MetaRequest])
 	for _, it := range j.Items {
 		b.Items = append(b.Items, stackJobItemBody(it))
 	}
@@ -374,6 +388,33 @@ func updateJobBody(j jobs.Job, output []jobs.Output) UpdateJobBody {
 		b.Output = append(b.Output, stackJobOutputLine(o))
 	}
 	return b
+}
+
+// updateEcho is the request a job keeps so that a person can send it again: the body as it was sent, without the override
+// (an override is request scoped and is stored with no job, run or memory of a failed version). A request that does not encode is
+// left out.
+func updateEcho(body UpdateRunRequest) string {
+	body.VulnOverride = nil
+	b, err := json.Marshal(body)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// decodeUpdateRequest reads a job's kept request back. An empty value, and one that does not decode, answer nil (the latter is
+// logged at debug); an override that somehow is there is not answered either.
+func decodeUpdateRequest(jobID, raw string) *UpdateRunRequest {
+	if raw == "" {
+		return nil
+	}
+	var req UpdateRunRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		slog.Debug("an update job's request does not decode and is left out", "job", jobID, "error", err)
+		return nil
+	}
+	req.VulnOverride = nil
+	return &req
 }
 
 // serveUpdateJobStream follows one update through the shared job stream: the job as it stands, a frame for each change and a

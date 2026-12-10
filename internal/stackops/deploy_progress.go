@@ -34,6 +34,7 @@ func DeployItemSpecs() []jobs.ItemSpec {
 	return []jobs.ItemSpec{
 		{ID: ItemCheck, Label: "Check the stack", Kind: KindStep},
 		{ID: ItemLookup, Label: "Look up images", Kind: KindStep},
+		{ID: ItemScan, Label: "Check for vulnerabilities", Kind: KindStep},
 		{ID: ItemNetworks, Label: "Networks", Kind: KindGroup},
 		{ID: ItemObjects, Label: "Secrets and configs", Kind: KindGroup},
 		{ID: ItemServices, Label: "Deploy services", Kind: KindStep},

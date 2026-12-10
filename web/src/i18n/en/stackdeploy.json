@@ -94,13 +94,16 @@
       "running": "{{service}} is running",
       "failed": "{{service}} failed: {{reason}}",
       "complete": "Deploy complete",
-      "cancelled": "Deploy cancelled"
+      "cancelled": "Deploy cancelled",
+      "vulnBlocked": "{{image}} is blocked by vulnerabilities",
+      "vulnUnverified": "{{image}} couldn't be checked"
     },
     "cancel": {
       "action": "Cancel deploy",
       "pending": "Cancelling…",
       "title": "Cancel this deploy?",
       "body": "TierPlan stops at the step it has reached. Services already updated stay updated, and objects created for this deploy that nothing uses are removed.",
+      "scanNote": "Images pulled only for the scan are removed again.",
       "keep": "Keep deploying",
       "confirm": "Cancel deploy",
       "finished": "This deploy has already ended.",
@@ -111,6 +114,9 @@
       "removed_other": "The {{count}} objects created for this deploy that nothing uses were removed.",
       "removedCancelled": "Objects created for this deploy that nothing uses were removed.",
       "left": "TierPlan couldn't remove {{list}}. Remove them under Networks, Secrets or Configs.",
+      "scanRemoved_one": "The {{count}} image pulled only for the scan was removed again.",
+      "scanRemoved_other": "The {{count}} images pulled only for the scan were removed again.",
+      "scanLeft": "TierPlan couldn't remove {{list}} from {{node}}. Remove it under Images.",
       "object": "{{kind}} {{name}}",
       "label": "Cleaned up"
     },
@@ -171,6 +177,8 @@
         "needs_admin": "The stack uses host access that needs Admin.",
         "policy_unavailable": "The host-access policy could not be applied.",
         "image_unresolved": "An image could not be looked up.",
+        "vuln_blocked": "An image has vulnerabilities at or above the blocking threshold, so nothing was changed.",
+        "vuln_unverified": "TierPlan couldn't check an image for vulnerabilities, so nothing was changed.",
         "registry_unreachable": "A registry could not be reached.",
         "pull_denied": "The registry refused the pull.",
         "pull_unauthorized": "The registry asked for a sign-in the pull did not have.",
