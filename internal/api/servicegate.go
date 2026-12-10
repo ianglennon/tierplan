@@ -46,6 +46,11 @@ const (
 	itemServiceImage = "image"
 	itemServiceWrite = "service"
 
+	// serviceStageStart is the item a failure ends before the gate has been reached: the write's own refusals (the service
+	// changed, an object is missing, the caller may not make it) are the write's, and only a lookup that could not resolve the
+	// image fails the image item.
+	serviceStageStart = itemServiceWrite
+
 	problemServiceJobNotFound = "service_job_not_found"
 	// problemJobPastScan is the 409 of a cancel that came when the scan was over: the write is being made and is never cut short.
 	problemJobPastScan = "job_past_scan"
@@ -177,7 +182,7 @@ func startServiceWrite(ctx context.Context, d ServicesDeps, p *rbac.Principal, e
 	if !ok {
 		return "", operationLocked(envName, held)
 	}
-	run := &serviceWriteRun{d: d, p: p, envID: envID, w: w, reqCtx: context.WithoutCancel(ctx), release: release, ready: make(chan struct{}), stage: itemServiceImage}
+	run := &serviceWriteRun{d: d, p: p, envID: envID, w: w, reqCtx: context.WithoutCancel(ctx), release: release, ready: make(chan struct{}), stage: serviceStageStart}
 	meta := map[string]string{metaServiceMode: w.mode, metaServiceName: w.name, metaServiceBy: p.Name}
 	if w.serviceID != "" {
 		meta[metaServiceID] = w.serviceID
@@ -375,17 +380,16 @@ func (j *serviceWriteRun) pull(sw swarmops.ImageSwitch) func(ctx context.Context
 func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 	var (
 		code, message string
-		failed        = j.stage
+		failed        = serviceFailedItem(j.stage, err)
 		result        map[string]string
 		refusal       *serviceGateRefused
-		unres         *swarmops.ImageUnresolvedError
 	)
 	switch {
 	case errors.As(err, &refusal):
-		code, message, failed = refusal.verdict.Code, refusal.verdict.Message, stackops.ItemScan
+		code, message = refusal.verdict.Code, refusal.verdict.Message
 		result = stackops.ScanVerdictResult(refusal.verdict)
 	case errors.Is(err, errServiceScanCancelled):
-		code, message, failed = jobs.CodeCancelled, "Cancelled while the image was being checked. Nothing was changed.", stackops.ItemScan
+		code, message = jobs.CodeCancelled, "Cancelled while the image was being checked. Nothing was changed."
 	default:
 		var problem error
 		var hm *huma.ErrorModel
@@ -400,9 +404,6 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		result = map[string]string{}
 		if raw, merr := json.Marshal(problemBody(problem)); merr == nil {
 			result[serviceResultProblem] = string(raw)
-		}
-		if errors.As(err, &unres) {
-			failed = itemServiceImage
 		}
 	}
 
@@ -434,6 +435,24 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 			j.r.Finish(id, jobs.ItemSkipped, stackops.CodeNotRun, "", nil)
 		}
 	}
+}
+
+// serviceFailedItem is the item a failure ends, given the stage the job had reached: the scan item for a refusal, a cancel and the
+// recheck of the subnets (which stage names), the image item only for an image the lookup could not resolve, and otherwise the
+// item the job was on. A refusal that comes before the gate (the service changed, an object is missing) is the write's, not the
+// lookup's: the image item reads done when the image was pinned.
+func serviceFailedItem(stage string, err error) string {
+	var (
+		refusal *serviceGateRefused
+		unres   *swarmops.ImageUnresolvedError
+	)
+	switch {
+	case errors.As(err, &refusal), errors.Is(err, errServiceScanCancelled):
+		return stackops.ItemScan
+	case errors.As(err, &unres):
+		return itemServiceImage
+	}
+	return stage
 }
 
 // verb is how the problem of a failed write words what was attempted.
