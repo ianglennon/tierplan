@@ -5,6 +5,13 @@ package agents_test
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -177,4 +184,79 @@ func TestARetireExtraCannotDropTheTag(t *testing.T) {
 			t.Errorf("details = %v, want tag=security and the extra source kept", d)
 		}
 	})
+}
+
+// retireCallSites is the names of the functions in files that call a selector named RevokeAgent,
+// the sqlc query that turns an agent row to revoked, sorted and without repeats.
+func retireCallSites(fset *token.FileSet, files []*ast.File) []string {
+	seen := map[string]bool{}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RevokeAgent" {
+					seen[fn.Name.Name] = true
+				}
+				return true
+			})
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestEveryAgentRowRetireIsEnumerated fails when a function other than the three below calls the
+// RevokeAgent query: a new path that retires an agent row. Add it to the tests in this file, make it
+// tag its audit entry security (D-06), and add its name to the set here.
+func TestEveryAgentRowRetireIsEnumerated(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []*ast.File
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || filepath.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		files = append(files, f)
+	}
+	if len(files) == 0 {
+		t.Fatal("no non-test .go files parsed: the guard would pass on nothing")
+	}
+
+	// A new retire path must also be added to the tests in this file and must tag its entry (D-06).
+	want := []string{"Revoke", "retireRows", "revokeKeepingHost"}
+	if got := retireCallSites(fset, files); !slices.Equal(got, want) {
+		t.Errorf("functions that call RevokeAgent = %v, want %v: a new retire path must be listed here, tested above and security-tagged (D-06)", got, want)
+	}
+
+	// The checker reports a call in a function it was not told about.
+	seeded, err := parser.ParseFile(fset, "seeded.go", `package agents
+type svc struct{ q interface{ RevokeAgent() } }
+func (s *svc) newRetire() { s.q.RevokeAgent() }
+func (s *svc) unrelated() { s.q.GetAgent() }
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := retireCallSites(fset, []*ast.File{seeded}); !slices.Equal(got, []string{"newRetire"}) {
+		t.Errorf("the seeded source reported %v, want [newRetire]", got)
+	}
 }

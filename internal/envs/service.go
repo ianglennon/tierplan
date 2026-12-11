@@ -963,7 +963,10 @@ func (s *Service) revokeAgentsOf(ctx context.Context, tx *sql.Tx, q *sqlc.Querie
 		if err := s.aud.RecordTx(ctx, tx, audit.Entry{
 			Actor: actor, Action: audit.ActionAgentRevoked, TargetType: "agent", TargetID: a.ID,
 			EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua,
-			Details: map[string]string{"node": a.Name, "fingerprint": a.CertFingerprint, "reason": removedReason},
+			Details: map[string]string{
+				"node": a.Name, "fingerprint": a.CertFingerprint, "reason": removedReason,
+				audit.DetailTag: audit.TagSecurity, // an agent identity retired: the Security view lists it (D-06)
+			},
 		}); err != nil {
 			return fmt.Errorf("audit agent revoked: %w", err)
 		}
