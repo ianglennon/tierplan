@@ -1463,6 +1463,13 @@ if command -v jq >/dev/null 2>&1; then
   expect pass "uat-https-ledger-claim-new-host" scripts/uat-https.sh ledger-claim "${uat_ledger}" a.example.org
   expect fail "uat-https-ledger-claim-same-host-again" scripts/uat-https.sh ledger-claim "${uat_ledger}" a.example.org
   expect_out "uat-https-ledger-claim-same-host-again says so" "already had a production order"
+  # A failed attempt is retried by TierPlan's governor: it is evidence, not the end of the order.
+  expect pass "uat-https-attempt-failed-on-failed-state" scripts/uat-https.sh attempt-failed failed 1 false error
+  expect pass "uat-https-attempt-failed-on-error-only" scripts/uat-https.sh attempt-failed ordering 0 false error
+  expect fail "uat-https-attempt-failed-not-while-ordering" scripts/uat-https.sh attempt-failed ordering 0 false ok
+  expect fail "uat-https-order-not-failed-after-one-attempt" scripts/uat-https.sh order-failed failed 1 false error
+  expect pass "uat-https-order-failed-after-two-attempts" scripts/uat-https.sh order-failed failed 2 false error
+  expect fail "uat-https-order-not-failed-on-a-fresh-row" scripts/uat-https.sh order-failed queued 0 false ok
   expect fail "uat-https-ledger-ok-one-of-two-listed" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org a.example.org
   expect_out "uat-https-ledger-ok-one-of-two-listed names it" "a.example.org already had"
   expect pass "uat-https-ledger-ok-unlisted" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org

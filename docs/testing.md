@@ -191,10 +191,12 @@ What it does, in order:
 | `UAT_MIN_TOKEN_HOURS` | `48` | The run stops before it builds when the token lapses sooner. |
 | `UAT_PORT` | `7536` | The loopback port TierPlan's 7480 is published on. |
 | `UAT_KEEP` | unset | Set to `1` to keep the host up after a successful run, for further checks. |
+| `UAT_MAX_FAILED_ATTEMPTS` | `2` | How many failed attempts in a row end a hostname's order. |
+| `UAT_ORDER_DEADLINE` | `900` | Seconds to wait for one hostname's certificate. |
 | `UAT_SKIP_BUILD` | unset | Set to `1` to reuse the images of an earlier run. For debugging the script only. |
 | `UAT_ISSUER` | `production` | `staging` orders from Let's Encrypt's staging directory instead, to diagnose a failed run without touching the production limits. TierPlan never serves a staging certificate, so the run ends for each hostname when its DNS is proven (`dns_proven_on_staging`): no served check and no restart window. It keeps the certificate rows and TierPlan's log for the own route as `failure-self-staging-*` files. A staging run never counts for the checklist. |
 
-**Exit codes.** 0 passed. 1 a step failed. 2 a missing tool or a leftover host (run `down`). 3 a guard refused and nothing was built: the token is not usable, or a hostname is already in the order ledger. 4 a production order failed. 5 the evidence holds the token or a token-shaped name.
+**Exit codes.** 0 passed. 1 a step failed. 2 a missing tool or a leftover host (run `down`). 3 a guard refused and nothing was built: the token is not usable, or a hostname is already in the order ledger. 4 a production order failed: `UAT_MAX_FAILED_ATTEMPTS` attempts in a row failed, or no certificate came within `UAT_ORDER_DEADLINE`. A single failed attempt is not the end of an order: TierPlan's issuance governor retries it on Let's Encrypt's schedule (after 1 minute, then 10), and those retries belong to the same order, so the run keeps each failure's evidence as `failure-<app|self>-attempt<N>-*` files and waits. 5 the evidence holds the token or a token-shaped name.
 
 **One order per hostname, never repeated.** The run orders one production certificate for each of its two hostnames and never tries one again. When an order fails, the script withdraws that hostname at once (it removes the labelled stack, or switches the own route off), so that TierPlan's issuance governor cannot try it again, records `order failed: <host>` and exits 4. Rerunning with the same `UAT_PREFIX` would order the same names again, and Let's Encrypt allows 5 certificates for one exact set of names in 7 days (50 per registered domain), so use a new `UAT_PREFIX` after a failure.
 
@@ -204,7 +206,7 @@ What it does, in order:
 
 **What it leaves behind.** Nothing, unless `UAT_KEEP=1` on a successful run. The stacks and the domain are removed through the API first, so TierPlan withdraws its own records, then the container and its volumes are removed. The persistent dev swarm's `tierplan-dev-*` containers are never touched, and the evidence records them before and after.
 
-The helpers `token-ok`, `token-path-ok`, `scan-names`, `window-of`, `ledger-ok` and `ledger-claim` are plain functions of their arguments with no network, and `make test-scripts` proves each of them in both directions.
+The helpers `token-ok`, `token-path-ok`, `scan-names`, `window-of`, `ledger-ok`, `ledger-claim`, `attempt-failed` and `order-failed` are plain functions of their arguments with no network, and `make test-scripts` proves each of them in both directions.
 
 ## The swarm suite
 

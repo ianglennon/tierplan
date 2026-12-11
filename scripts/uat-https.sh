@@ -40,6 +40,9 @@
 #   UAT_EVIDENCE           where the evidence goes, default .devdata/uat-https
 #   UAT_MIN_TOKEN_HOURS    the run stops before it builds anything when the token lapses sooner, default 48
 #   UAT_PORT               the loopback port TierPlan's 7480 is published on, default 7536
+#   UAT_MAX_FAILED_ATTEMPTS how many failed attempts in a row end an order (default 2). TierPlan retries a
+#                          failed attempt itself (1 minute, then 10); each failure's evidence is kept.
+#   UAT_ORDER_DEADLINE     seconds to wait for one hostname's certificate (default 900)
 #   UAT_KEEP               set to 1 to keep the host up after a successful run (tear it down with `down`)
 #   UAT_ISSUER             production (default) or staging. staging is for diagnosing a failed run against Let's
 #                          Encrypt's staging directory, which has its own limits. TierPlan never serves a staging
@@ -173,6 +176,21 @@ ledger_claim() {
     || { echo "uat-https: could not write the order ledger ${ledger}" >&2; return 1; }
 }
 
+# order_failed STATE FAILURES...: the one order of a hostname has failed for good. TierPlan's issuance governor
+# retries a failed attempt on Let's Encrypt's own schedule (1 minute, then 10, internal/acme/ledger.go), and those
+# retries are part of the same order: the harness never orders a hostname again itself. A failed attempt is
+# therefore kept as evidence (attempt_failed) and waited out; the order has failed once UAT_MAX_FAILED_ATTEMPTS
+# attempts in a row failed (default 2, about 11 minutes in), or at the deadline (UAT_ORDER_DEADLINE seconds).
+order_failed() {
+  [ "${2:-0}" -ge "${MAX_FAILED_ATTEMPTS:-${UAT_MAX_FAILED_ATTEMPTS:-2}}" ]
+}
+
+# attempt_failed STATE FAILURES STAGING FLAG: a failed attempt the governor will retry.
+attempt_failed() {
+  case "$1" in failed | renewal_failed) return 0 ;; esac
+  [ "${2:-0}" != 0 ] || [ "${4:-ok}" = error ]
+}
+
 mode="${1:-run}"
 case "${mode}" in
   token-ok) shift; token_ok "$@"; exit $? ;;
@@ -181,9 +199,11 @@ case "${mode}" in
   window-of) shift; window_of "$@"; exit $? ;;
   ledger-ok) shift; ledger_ok "$@"; exit $? ;;
   ledger-claim) shift; ledger_claim "$@"; exit $? ;;
+  attempt-failed) shift; attempt_failed "$@"; exit $? ;;
+  order-failed) shift; order_failed "$@"; exit $? ;;
   run | rehearse | down) ;;
   *)
-    echo "usage: $0 [run|rehearse|down]   (helpers: token-ok, token-path-ok, scan-names, window-of, ledger-ok, ledger-claim)" >&2
+    echo "usage: $0 [run|rehearse|down]   (helpers: token-ok, token-path-ok, scan-names, window-of, ledger-ok, ledger-claim, attempt-failed, order-failed)" >&2
     exit 2
     ;;
 esac
@@ -198,6 +218,8 @@ EVIDENCE="${UAT_EVIDENCE:-.devdata/uat-https}"
 LEDGER="${UAT_LEDGER:-${ROOT}/.devdata/uat-https-orders.ledger}"
 PORT="${UAT_PORT:-7536}"
 KEEP="${UAT_KEEP:-}"
+MAX_FAILED_ATTEMPTS="${UAT_MAX_FAILED_ATTEMPTS:-2}"
+ORDER_DEADLINE="${UAT_ORDER_DEADLINE:-900}"
 SKIP_BUILD="${UAT_SKIP_BUILD:-}"
 ISSUER="${UAT_ISSUER:-production}"
 case "${ISSUER}" in production | staging) ;; *) echo "uat-https: UAT_ISSUER must be production or staging" >&2; exit 2 ;; esac
@@ -732,11 +754,6 @@ cert_state() {
     '[.items[]? | select(.hostname == $h)][0] | if . == null then "none 0 false" else "\(.state) \(.consecutiveFailures // 0) \(.staging // false) \(if .lastError then "error" else "ok" end)" end' 2>/dev/null || echo "unknown 0 false ok"
 }
 
-# order_failed STATE...: an order failed when the certificate row says so.
-order_failed() {
-  case "$1" in failed | renewal_failed) return 0 ;; esac
-  [ "${2:-0}" != 0 ] || [ "${4:-ok}" = error ]
-}
 
 # capture_failure LABEL: what a failed order leaves nowhere else, written before the hostname is withdrawn and the
 # host is torn down (the teardown removes TierPlan's data and logs): the certificate rows, the budget, the ingress
@@ -756,9 +773,14 @@ capture_failure() {
 # wait_certificate HOST WITHDRAW-FUNCTION: waits for the one order of a hostname. A failed
 # order withdraws the hostname at once, so the issuance governor cannot try it again.
 wait_certificate() {
-  local host="$1" withdraw="$2" i state failures staging flag last=""
-  for ((i = 0; i < 400; i++)); do
+  local host="$1" withdraw="$2" state failures staging flag last="" seen=0 start="${SECONDS}"
+  while ((SECONDS - start < ORDER_DEADLINE)); do
     read -r state failures staging flag <<<"$(cert_state "${host}")"
+    if attempt_failed "${state}" "${failures}" "${staging}" "${flag}" && [ "${failures}" != "${seen}" ]; then
+      seen="${failures}"
+      capture_failure "app-attempt${failures}"
+      step "certificate of ${host}: attempt ${failures} failed; TierPlan retries it on its own schedule, waiting"
+    fi
     if [ "${state} ${failures} ${staging} ${flag}" != "${last}" ]; then
       step "certificate of ${host}: ${state}"
       last="${state} ${failures} ${staging} ${flag}"
@@ -851,9 +873,15 @@ run_tail() {
   step "stack redeployed with the tierplan-self lines"
   last=""
   state=""
-  for ((i = 0; i < 400; i++)); do
+  local seen=0 start="${SECONDS}"
+  while ((SECONDS - start < ORDER_DEADLINE)); do
     if api_up; then
       read -r read_state failures staging flag <<<"$(cert_state "${SELF_HOST}")"
+      if attempt_failed "${read_state}" "${failures}" "${staging}" "${flag}" && [ "${failures}" != "${seen}" ]; then
+        seen="${failures}"
+        capture_failure "self-attempt${failures}"
+        step "certificate of ${SELF_HOST}: attempt ${failures} failed; TierPlan retries it on its own schedule, waiting"
+      fi
       if order_failed "${read_state}" "${failures}" "${staging}" "${flag}"; then
         capture_failure self
         withdraw_self
