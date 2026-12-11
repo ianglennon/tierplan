@@ -914,7 +914,7 @@ run_tail() {
   step "${SELF_HOST} answers with TierPlan's page"
   restart_window route
   if [ "${ISSUER}" = production ]; then
-    step "Real certificates: ${APP_HOST} (labelled stack), ${SELF_HOST} (self route); Let's Encrypt production; one order each, none retried"
+    step "Real certificates: ${APP_HOST} (labelled stack), ${SELF_HOST} (self route); Let's Encrypt production; one order each, never re-ordered by this run"
   else
     step "Staging diagnosis only, not the release UAT: ${APP_HOST}, ${SELF_HOST} on the staging issuer"
   fi
