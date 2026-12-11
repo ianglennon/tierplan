@@ -1467,9 +1467,12 @@ if command -v jq >/dev/null 2>&1; then
   expect pass "uat-https-attempt-failed-on-failed-state" scripts/uat-https.sh attempt-failed failed 1 false error
   expect pass "uat-https-attempt-failed-on-error-only" scripts/uat-https.sh attempt-failed ordering 0 false error
   expect fail "uat-https-attempt-failed-not-while-ordering" scripts/uat-https.sh attempt-failed ordering 0 false ok
-  expect fail "uat-https-order-not-failed-after-one-attempt" scripts/uat-https.sh order-failed failed 1 false error
-  expect pass "uat-https-order-failed-after-two-attempts" scripts/uat-https.sh order-failed failed 2 false error
-  expect fail "uat-https-order-not-failed-on-a-fresh-row" scripts/uat-https.sh order-failed queued 0 false ok
+  expect fail "uat-https-order-not-failed-after-one-attempt" env -u MAX_FAILED_ATTEMPTS -u UAT_MAX_FAILED_ATTEMPTS scripts/uat-https.sh order-failed failed 1 false error
+  expect pass "uat-https-order-failed-after-two-attempts" env -u MAX_FAILED_ATTEMPTS -u UAT_MAX_FAILED_ATTEMPTS scripts/uat-https.sh order-failed failed 2 false error
+  expect fail "uat-https-order-not-failed-on-a-fresh-row" env -u MAX_FAILED_ATTEMPTS -u UAT_MAX_FAILED_ATTEMPTS scripts/uat-https.sh order-failed queued 0 false ok
+  expect fail "uat-https-order-failed-follows-the-limit" env -u MAX_FAILED_ATTEMPTS UAT_MAX_FAILED_ATTEMPTS=3 scripts/uat-https.sh order-failed failed 2 false error
+  expect pass "uat-https-refuses-a-zero-attempt-limit" bash -c 'UAT_MAX_FAILED_ATTEMPTS=0 scripts/uat-https.sh rehearse 2>&1 >/dev/null | grep -q "UAT_MAX_FAILED_ATTEMPTS must"'
+  expect pass "uat-https-refuses-a-word-deadline" bash -c 'UAT_ORDER_DEADLINE=abc scripts/uat-https.sh rehearse 2>&1 >/dev/null | grep -q "UAT_ORDER_DEADLINE must"'
   expect fail "uat-https-ledger-ok-one-of-two-listed" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org a.example.org
   expect_out "uat-https-ledger-ok-one-of-two-listed names it" "a.example.org already had"
   expect pass "uat-https-ledger-ok-unlisted" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org
