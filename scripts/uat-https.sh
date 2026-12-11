@@ -1,0 +1,644 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 The TierPlan Authors
+#
+# The real-certificate HTTPS UAT (HARD-04): the hand run of Phase 28 as one command. It
+# checks the Cloudflare token, builds the images from HEAD, starts a throwaway Docker swarm
+# (one privileged docker:29-dind container), installs TierPlan in it from the stack file in
+# docs/install-in-swarm.md, switches ingress on, orders ONE production Let's Encrypt
+# certificate for a labelled stack's hostname and ONE for TierPlan's own route, checks what
+# is served for each from this machine (curl with the system roots, then the issuer of the
+# certificate), measures the self route's restart window, and removes everything it made.
+#
+#   scripts/uat-https.sh [run]      the real UAT: production certificates, two orders in all
+#   scripts/uat-https.sh rehearse   everything up to the first order; no Cloudflare call
+#   scripts/uat-https.sh down       tear the throwaway host down (what UAT_KEEP=1 leaves)
+#
+# Helpers, pure functions of their arguments with no network (scripts/test-scripts.sh):
+#   token-ok <json-file>            a Cloudflare token-verify answer is active and not about to lapse
+#   token-path-ok <path>            a token file outside the work tree, or one git ignores
+#   scan-names <dir> <token-file>   no token-shaped file name and no file holding the token
+#   window-of <log> <ready-ms>      milliseconds from readiness to the first 200 in a probe log
+#
+# Environment (all optional):
+#   UAT_CF_TOKEN_FILE      the Cloudflare token file, default tokens/cf. It needs Zone:DNS:Edit and
+#                          Zone:Zone:Read for UAT_DOMAIN. The token is read only into a header that
+#                          never touches a command line, a log or the evidence.
+#   UAT_DOMAIN             the registered domain the hostnames sit under, default homelab.org.uk
+#   UAT_PREFIX             the hostnames are ${UAT_PREFIX}-app.${UAT_DOMAIN} and
+#                          ${UAT_PREFIX}-self.${UAT_DOMAIN}, default uat36. One production order is
+#                          made per hostname and never repeated: after a failed run, use a new prefix.
+#   UAT_EVIDENCE           where the evidence goes, default .devdata/uat-https
+#   UAT_MIN_TOKEN_HOURS    the run stops before it builds anything when the token lapses sooner, default 48
+#   UAT_PORT               the loopback port TierPlan's 7480 is published on, default 7536
+#   UAT_KEEP               set to 1 to keep the host up after a successful run (tear it down with `down`)
+#   UAT_SKIP_BUILD         set to 1 to reuse the images a previous run built (debugging only)
+#
+# Exit codes: 0 passed, 1 a step failed, 2 usage or a missing tool, 3 the token is not usable,
+# 4 a production order failed (its hostname was withdrawn first), 5 the evidence holds the token
+# or a token-shaped name.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+ROOT="$(pwd)"
+
+# ---------------------------------------------------------------------------------------
+# Helpers: pure, no network. They run before anything else is looked at.
+# ---------------------------------------------------------------------------------------
+
+# token-ok JSON-FILE: the answer of Cloudflare's token verify call. The token must be active,
+# and when it has an expiry it must be at least UAT_MIN_TOKEN_HOURS (default 48) away.
+token_ok() {
+  local file="${1:-}" hours="${UAT_MIN_TOKEN_HOURS:-48}" status exp exp_s now_s
+  [ -f "${file}" ] || { echo "uat-https: token-ok: no such file: ${file}" >&2; return 1; }
+  status="$(jq -er '.result.status' "${file}" 2>/dev/null)" || { echo "uat-https: the token verify answer has no status" >&2; return 1; }
+  if [ "${status}" != "active" ]; then
+    echo "uat-https: the token is not active (status ${status})" >&2
+    return 1
+  fi
+  exp="$(jq -r '.result.expires_on // empty' "${file}" 2>/dev/null)" || return 1
+  if [ -z "${exp}" ]; then
+    echo "uat-https: token ok: active, no expiry"
+    return 0
+  fi
+  exp_s="$(date -u -d "${exp}" +%s 2>/dev/null)" || { echo "uat-https: the token's expires_on is not a date: ${exp}" >&2; return 1; }
+  now_s="$(date -u +%s)"
+  if [ $((exp_s - now_s)) -lt $((hours * 3600)) ]; then
+    echo "uat-https: the token expires ${exp}, sooner than ${hours} hours from now" >&2
+    return 1
+  fi
+  echo "uat-https: token ok: active, expires_on ${exp}"
+}
+
+# token-path-ok PATH: a token file inside the work tree must be ignored by git, or it could
+# be committed. A file outside the work tree is fine.
+token_path_ok() {
+  local path="${1:-}" abs top
+  [ -n "${path}" ] || { echo "uat-https: token-path-ok: no path" >&2; return 1; }
+  abs="$(realpath -- "${path}" 2>/dev/null)" || { echo "uat-https: the token file does not exist" >&2; return 1; }
+  [ -f "${abs}" ] || { echo "uat-https: the token path is not a file" >&2; return 1; }
+  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  case "${abs}" in
+    "${top}"/*)
+      if ! git check-ignore -q -- "${abs}"; then
+        echo "uat-https: the token file is inside the work tree and git does not ignore it" >&2
+        return 1
+      fi
+      ;;
+  esac
+}
+
+# scan-names DIR TOKEN-FILE: no file or directory name under DIR holds a token-shaped string
+# (40 or more of A-Z a-z 0-9 _ -), and no file under DIR holds the token. Prints file names
+# only, with a token-shaped run in a name masked, never a file's content.
+scan_names() {
+  local dir="${1:-}" tokfile="${2:-}" pat hits=0 rel hit
+  [ -d "${dir}" ] || { echo "uat-https: scan-names: no such directory: ${dir}" >&2; return 1; }
+  [ -f "${tokfile}" ] || { echo "uat-https: scan-names: no such token file" >&2; return 1; }
+  while IFS= read -r rel; do
+    [ -n "${rel}" ] || continue
+    if printf '%s' "${rel}" | grep -Eq '[A-Za-z0-9_-]{40}'; then
+      echo "uat-https: token-shaped file name: $(printf '%s' "${rel}" | sed -E 's/[A-Za-z0-9_-]{40,}/<token-shaped>/g')" >&2
+      hits=$((hits + 1))
+    fi
+  done < <(find "${dir}" -mindepth 1 -printf '%P\n')
+  pat="$(mktemp)"
+  tr -d '[:space:]' <"${tokfile}" >"${pat}"
+  if [ ! -s "${pat}" ]; then
+    rm -f "${pat}"
+    echo "uat-https: scan-names: the token file is empty, so nothing could be searched for" >&2
+    return 1
+  fi
+  printf '\n' >>"${pat}"
+  while IFS= read -r hit; do
+    [ -n "${hit}" ] || continue
+    echo "uat-https: file holds the token: ${hit}" >&2
+    hits=$((hits + 1))
+  done < <(grep -rlF -f "${pat}" -- "${dir}" 2>/dev/null || true)
+  rm -f "${pat}"
+  [ "${hits}" -eq 0 ]
+}
+
+# window-of LOG READY-MS: LOG holds one "<epoch ms> <http code>" line per probe. Prints the
+# milliseconds from READY-MS to the first 200 at or after it, and 0 when the first probe at or
+# after READY-MS already read 200 (the route never stopped answering). Fails when no 200 follows.
+window_of() {
+  local log="${1:-}" ready="${2:-}"
+  [ -f "${log}" ] || { echo "uat-https: window-of: no such log: ${log}" >&2; return 1; }
+  case "${ready}" in '' | *[!0-9]*) echo "uat-https: window-of: ready-ms must be a number" >&2; return 1 ;; esac
+  awk -v ready="${ready}" '
+    $1 >= ready {
+      if (!seen) { seen = 1; if ($2 == 200) { print 0; found = 1; exit } }
+      if ($2 == 200) { print $1 - ready; found = 1; exit }
+    }
+    END { exit found ? 0 : 1 }' "${log}" || { echo "uat-https: no 200 follows readiness in ${log}" >&2; return 1; }
+}
+
+mode="${1:-run}"
+case "${mode}" in
+  token-ok) shift; token_ok "$@"; exit $? ;;
+  token-path-ok) shift; token_path_ok "$@"; exit $? ;;
+  scan-names) shift; scan_names "$@"; exit $? ;;
+  window-of) shift; window_of "$@"; exit $? ;;
+  run | rehearse | down) ;;
+  *)
+    echo "usage: $0 [run|rehearse|down]   (helpers: token-ok, token-path-ok, scan-names, window-of)" >&2
+    exit 2
+    ;;
+esac
+
+# ---------------------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------------------
+CF_TOKEN_FILE="${UAT_CF_TOKEN_FILE:-tokens/cf}"
+DOMAIN="${UAT_DOMAIN:-homelab.org.uk}"
+PREFIX="${UAT_PREFIX:-uat36}"
+EVIDENCE="${UAT_EVIDENCE:-.devdata/uat-https}"
+PORT="${UAT_PORT:-7536}"
+KEEP="${UAT_KEEP:-}"
+SKIP_BUILD="${UAT_SKIP_BUILD:-}"
+APP_HOST="${PREFIX}-app.${DOMAIN}"
+SELF_HOST="${PREFIX}-self.${DOMAIN}"
+APP_STACK="${PREFIX}app"
+PLAIN_STACK="${PREFIX}plain"
+
+RIG=tp-uat-https
+RIG_LABEL=tierplan.uat-https=true
+DIND_IMAGE=docker:29-dind
+TP_STACK=tierplan # the stack TierPlan itself is deployed as; its service is tierplan_tierplan
+
+# Everything this script writes is private to its user: the admin password file and the work
+# directory hold secrets of the throwaway host.
+umask 077
+case "${EVIDENCE}" in /*) ;; *) EVIDENCE="${ROOT}/${EVIDENCE}" ;; esac
+mkdir -p "${EVIDENCE}"
+WORK="$(mktemp -d)"
+
+DIND_IP=""
+PUB=""
+BASE=""
+CSRF=""
+ENV_ID=""
+HTTP_CODE=""
+API_BODY=""
+SUCCESS=""
+TORN_DOWN=""
+OWNED="" # set once this run has started the throwaway host; only then may it tear it down
+SHA8="$(git rev-parse --short=8 HEAD 2>/dev/null || echo unknown)"
+
+step() {
+  printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >>"${EVIDENCE}/steps.txt"
+  printf 'uat-https: %s\n' "$*"
+}
+
+die() {
+  local code="$1"
+  shift
+  step "FAIL: $*"
+  printf 'uat-https: %s\n' "$*" >&2
+  exit "${code}"
+}
+
+# poll SECONDS WHAT COMMAND...: runs the command once a second until it succeeds, or gives up
+# and says what it was waiting for. Never a fixed sleep.
+poll() {
+  local deadline="$1" what="$2" i
+  shift 2
+  for ((i = 0; i < deadline; i++)); do
+    if "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  step "gave up waiting for ${what} after ${deadline}s"
+  return 1
+}
+
+rig() { docker exec "${RIG}" "$@"; }
+rig_i() { docker exec -i "${RIG}" "$@"; } # for a command that reads its standard input
+rig_exists() { docker container inspect "${RIG}" >/dev/null 2>&1; }
+tp_cid() { rig docker ps -q --filter name=tierplan_tierplan --filter status=running 2>/dev/null | head -n 1; }
+devswarm_list() { docker ps -a --filter name=tierplan-dev- --format '{{.Names}} {{.ID}}' | sort; }
+
+# ---------------------------------------------------------------------------------------
+# API calls to the throwaway TierPlan, over its own certificate and nothing else
+# ---------------------------------------------------------------------------------------
+
+# api METHOD PATH [BODY] sets HTTP_CODE and API_BODY. The body goes in on stdin, so a body that
+# holds a secret never appears on a command line. Not run in a subshell.
+api() {
+  local method="$1" path="$2" body="${3-}"
+  local -a args=(-sS -o "${WORK}/api.out" -w '%{http_code}' --max-time 60 --cacert "${EVIDENCE}/server.crt"
+    -b "${WORK}/jar" -c "${WORK}/jar" -X "${method}" -H "Origin: ${PUB}")
+  [ -n "${CSRF}" ] && args+=(-H "X-CSRF-Token: ${CSRF}")
+  : >"${WORK}/api.out"
+  if [ -n "${body}" ]; then
+    HTTP_CODE="$(printf '%s' "${body}" | curl "${args[@]}" -H 'Content-Type: application/json' --data-binary @- "${BASE}${path}")" || true
+  else
+    HTTP_CODE="$(curl "${args[@]}" "${BASE}${path}" </dev/null)" || true
+  fi
+  API_BODY="$(cat "${WORK}/api.out")"
+}
+
+api_up() { curl -sS -o /dev/null --max-time 5 --cacert "${EVIDENCE}/server.crt" "${PUB}/healthz" >/dev/null 2>&1; }
+
+# api_ok WHAT METHOD PATH [BODY]: a call that must answer 2xx.
+api_ok() {
+  local what="$1"
+  shift
+  api "$@"
+  case "${HTTP_CODE}" in
+    2??) ;;
+    *) die 1 "${what}: HTTP ${HTTP_CODE} $(printf '%s' "${API_BODY}" | jq -r '.type // empty' 2>/dev/null)" ;;
+  esac
+}
+
+login() {
+  local pw
+  pw="$(cat "${EVIDENCE}/admin-password")"
+  rm -f "${WORK}/jar"
+  CSRF=""
+  api POST /api/auth/login "$(jq -nc --arg u admin --arg p "${pw}" '{username:$u,password:$p}')"
+  [ "${HTTP_CODE}" = 200 ] || return 1
+  CSRF="$(printf '%s' "${API_BODY}" | jq -r .csrfToken)"
+  [ -n "${CSRF}" ] && [ "${CSRF}" != null ]
+}
+
+# wait_job PATH WHAT SECONDS: reads a job until it ends; fails when it does not end done.
+wait_job() {
+  local path="$1" what="$2" deadline="$3" i state=""
+  for ((i = 0; i < deadline; i++)); do
+    api GET "${path}"
+    state="$(printf '%s' "${API_BODY}" | jq -r '.state // empty' 2>/dev/null || true)"
+    case "${state}" in
+      done) return 0 ;;
+      failed | cancelled) step "${what}: the job ended ${state}"; return 1 ;;
+    esac
+    sleep 1
+  done
+  step "${what}: the job did not end within ${deadline}s"
+  return 1
+}
+
+# ---------------------------------------------------------------------------------------
+# Teardown: the stacks, the domain and the route through the API first, then the host
+# ---------------------------------------------------------------------------------------
+teardown_api() {
+  local id name
+  [ -f "${EVIDENCE}/server.crt" ] && [ -f "${EVIDENCE}/admin-password" ] && [ -n "${PUB}" ] || return 0
+  api_up || { step "teardown: TierPlan does not answer, so its records go with the host"; return 0; }
+  login || { step "teardown: could not sign in, so its records go with the host"; return 0; }
+  api GET /api/environments
+  ENV_ID="$(printf '%s' "${API_BODY}" | jq -r '[.items[]? | select(.name == "uat-https")][0].id // empty' 2>/dev/null || true)"
+  [ -n "${ENV_ID}" ] || return 0
+  api GET "/api/env/${ENV_ID}/ingress/status"
+  if [ "$(printf '%s' "${API_BODY}" | jq -r '.selfRoute.on // false' 2>/dev/null || echo false)" = true ]; then
+    api DELETE "/api/env/${ENV_ID}/ingress/self"
+    step "teardown: TierPlan's own route switched off (HTTP ${HTTP_CODE})"
+  fi
+  api GET "/api/env/${ENV_ID}/stacks"
+  while IFS=$'\t' read -r id name; do
+    [ -n "${id}" ] || continue
+    case "${name}" in "${APP_STACK}" | "${PLAIN_STACK}") ;; *) continue ;; esac
+    api POST "/api/env/${ENV_ID}/stacks/${id}/remove" "$(jq -nc --arg n "${name}" '{confirmName:$n,volumes:[],keepDefinition:false}')"
+    step "teardown: stack ${name} removed (HTTP ${HTTP_CODE})"
+    if [ "${HTTP_CODE}" = 202 ]; then
+      wait_job "/api/env/${ENV_ID}/stacks/${id}/deploys/$(printf '%s' "${API_BODY}" | jq -r .jobId)" "removing ${name}" 60 || true
+    fi
+    api GET "/api/env/${ENV_ID}/stacks"
+  done < <(printf '%s' "${API_BODY}" | jq -r '.items[]? | [.id, .name] | @tsv' 2>/dev/null || true)
+  api GET "/api/env/${ENV_ID}/ingress/domains"
+  while IFS= read -r id; do
+    [ -n "${id}" ] || continue
+    api DELETE "/api/env/${ENV_ID}/ingress/domains/${id}"
+    step "teardown: domain ${DOMAIN} deleted (HTTP ${HTTP_CODE})"
+  done < <(printf '%s' "${API_BODY}" | jq -r --arg d "${DOMAIN}" '.items[]? | select(.suffix == $d) | .id' 2>/dev/null || true)
+}
+
+teardown() {
+  [ -z "${TORN_DOWN}" ] || return 0
+  TORN_DOWN=1
+  if ! rig_exists; then
+    step "teardown: no ${RIG} to remove"
+    return 0
+  fi
+  DIND_IP="${DIND_IP:-$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${RIG}" 2>/dev/null || true)}"
+  if [ -n "${DIND_IP}" ]; then
+    PUB="https://${DIND_IP}:7480"
+    BASE="${PUB}"
+  fi
+  teardown_api || true
+  docker rm -f -v "${RIG}" >/dev/null 2>&1 || step "teardown: could not remove ${RIG}"
+  step "teardown: ${RIG} removed"
+}
+
+check_devswarm() {
+  [ -f "${EVIDENCE}/dev-swarm-before.txt" ] || return 0
+  devswarm_list >"${EVIDENCE}/dev-swarm-after.txt"
+  if cmp -s "${EVIDENCE}/dev-swarm-before.txt" "${EVIDENCE}/dev-swarm-after.txt"; then
+    step "the dev swarm's tierplan-dev-* containers are unchanged"
+  else
+    step "FAIL: the dev swarm's tierplan-dev-* containers differ from before the run"
+    return 1
+  fi
+}
+
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  if [ "${mode}" != down ] && [ -n "${KEEP}" ] && [ -n "${SUCCESS}" ] && [ "${rc}" -eq 0 ]; then
+    step "kept: ${RIG} stays up (UAT_KEEP=1); tear it down with: scripts/uat-https.sh down"
+  elif [ "${mode}" = down ] || [ -n "${OWNED}" ]; then
+    teardown || true
+  fi
+  check_devswarm || rc=1
+  rm -rf "${WORK}"
+  exit "${rc}"
+}
+trap on_exit EXIT
+
+# ---------------------------------------------------------------------------------------
+# Steps shared by rehearse and run
+# ---------------------------------------------------------------------------------------
+need_tools() {
+  local t
+  for t in docker jq openssl curl make git tar awk timeout; do
+    command -v "${t}" >/dev/null 2>&1 || die 2 "${t} is not installed"
+  done
+  docker info >/dev/null 2>&1 || die 2 "the Docker engine does not answer"
+  [ "$(docker version --format '{{.Server.Arch}}')" = amd64 ] || die 2 "this harness builds linux/amd64 images only"
+}
+
+build_images() {
+  if [ -n "${SKIP_BUILD}" ]; then
+    step "build skipped (UAT_SKIP_BUILD): the images of an earlier run are reused"
+  else
+    step "building the server, agent and ingress images from ${SHA8}"
+    make e2e-image agent-image ingress-image >"${EVIDENCE}/build.log" 2>&1 || die 1 "the image build failed; see ${EVIDENCE}/build.log"
+  fi
+  {
+    echo "commit $(git rev-parse HEAD)$(git diff --quiet HEAD -- 2>/dev/null || echo ' (tree not clean)')"
+    docker image inspect --format '{{index .RepoTags 0}} {{.Id}}' tierplan:e2e tierplan-agent:dev tierplan-ingress:dev
+  } >"${EVIDENCE}/images.txt"
+  step "images built from ${SHA8} (images.txt)"
+}
+
+load_image() { # LOCAL-TAG INNER-TAG
+  docker save "$1" | rig_i docker load >/dev/null
+  rig docker tag "$1" "$2"
+}
+
+rig_up() {
+  rig_exists && die 2 "${RIG} already exists; run: scripts/uat-https.sh down"
+  step "starting the throwaway swarm host ${RIG}"
+  docker run -d --privileged --name "${RIG}" --hostname "${RIG}" --label "${RIG_LABEL}" \
+    --add-host ghcr.io:127.0.0.1 -e DOCKER_TLS_CERTDIR= -p "127.0.0.1:${PORT}:7480" "${DIND_IMAGE}" >/dev/null \
+    || die 1 "could not start ${RIG} (is port ${PORT} free?)"
+  OWNED=1
+  poll 90 "the engine in ${RIG}" rig docker info || die 1 "the engine in ${RIG} did not start"
+  DIND_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${RIG}")"
+  [ -n "${DIND_IP}" ] || die 1 "${RIG} has no address"
+  PUB="https://${DIND_IP}:7480"
+  BASE="${PUB}"
+  rig docker swarm init --advertise-addr "${DIND_IP}" >/dev/null || die 1 "docker swarm init failed in ${RIG}"
+  load_image tierplan:e2e "ghcr.io/ianglennon/tierplan:uat-${SHA8}"
+  docker save tierplan-agent:dev | rig_i docker load >/dev/null
+  docker save tierplan-ingress:dev | rig_i docker load >/dev/null
+  if docker image inspect traefik/whoami:v1.10 >/dev/null 2>&1; then
+    docker save traefik/whoami:v1.10 | rig_i docker load >/dev/null
+  fi
+  step "${RIG} is a one-node swarm at ${DIND_IP}, with the images loaded"
+}
+
+# The stack file is the one in docs/install-in-swarm.md, with this build's image and this node.
+write_stack_file() {
+  awk '/^## The stack file/ { s = 1; next } s && /^```yaml/ { b = 1; next } s && b && /^```/ { exit } s && b { print }' docs/install-in-swarm.md \
+    | sed -e "s#image: ghcr.io/ianglennon/tierplan:.*#image: ghcr.io/ianglennon/tierplan:uat-${SHA8}#" -e "s/NODE-HOSTNAME/${RIG}/" \
+      >"${EVIDENCE}/tierplan.yml"
+  grep -q "uat-${SHA8}" "${EVIDENCE}/tierplan.yml" && grep -q "${RIG}" "${EVIDENCE}/tierplan.yml" \
+    || die 1 "could not read the stack file out of docs/install-in-swarm.md"
+}
+
+# The same file with the lines the card of TierPlan's own route shows (docs/install-in-swarm.md).
+write_self_stack_file() {
+  awk '/^    deploy:/ && !done { print "    networks:"; print "      - tierplan-self"; done = 1 } { print }
+       END { print ""; print "networks:"; print "  tierplan-self:"; print "    external: true" }' \
+    "${EVIDENCE}/tierplan.yml" >"${EVIDENCE}/tierplan-self.yml"
+}
+
+stack_deploy() { # FILE
+  rig_i sh -c 'cat > /tmp/tierplan-stack.yml' <"$1"
+  rig docker stack deploy -c /tmp/tierplan-stack.yml "${TP_STACK}" >/dev/null 2>&1 || die 1 "docker stack deploy of TierPlan failed"
+}
+
+tp_healthy() { [ -n "$(rig docker ps -q --filter name=tierplan_tierplan --filter health=healthy 2>/dev/null)" ]; }
+
+# new_task_healthy OLD-CONTAINER-ID: a running TierPlan task other than OLD, and healthy.
+new_task_healthy() {
+  local cid
+  cid="$(tp_cid)"
+  [ -n "${cid}" ] && [ "${cid}" != "$1" ] && tp_healthy
+}
+
+fetch_cert() {
+  local cid
+  cid="$(tp_cid)"
+  [ -n "${cid}" ] || return 1
+  rig docker cp "${cid}:/data/tls/server.crt" - | tar -xOf - >"${EVIDENCE}/server.crt.new" || return 1
+  grep -q 'BEGIN CERTIFICATE' "${EVIDENCE}/server.crt.new" || return 1
+  mv "${EVIDENCE}/server.crt.new" "${EVIDENCE}/server.crt"
+}
+
+install_tierplan() {
+  local cid token pw code
+  write_stack_file
+  stack_deploy "${EVIDENCE}/tierplan.yml"
+  poll 120 "TierPlan to turn healthy" tp_healthy || die 1 "TierPlan did not turn healthy"
+  fetch_cert || die 1 "could not read TierPlan's certificate from its data volume"
+  cid="$(tp_cid)"
+  # Setup goes over the published loopback port: the first certificate covers 127.0.0.1.
+  token="$(rig docker exec "${cid}" /usr/local/bin/tierplan setup-token)" || die 1 "could not read the setup token"
+  pw="$(openssl rand -hex 16)"
+  printf '%s' "${pw}" >"${EVIDENCE}/admin-password"
+  chmod 600 "${EVIDENCE}/admin-password"
+  code="$(printf '%s' "$(jq -nc --arg t "${token}" --arg p "${pw}" --arg u "${PUB}" \
+    '{token:$t,username:"admin",password:$p,instanceName:"UAT HTTPS",publicUrl:$u}')" \
+    | curl -sS -o "${WORK}/setup.json" -w '%{http_code}' --max-time 60 --cacert "${EVIDENCE}/server.crt" \
+      -H 'Content-Type: application/json' --data-binary @- "https://127.0.0.1:${PORT}/api/setup/complete")" || code=000
+  [ "${code}" = 200 ] || die 1 "setup answered HTTP ${code}"
+  step "setup done: admin, public URL ${PUB}"
+  # The certificate takes the public URL's host at the next start; restart so the API calls verify it.
+  rig docker service update --force --detach=true "${TP_STACK}_tierplan" >/dev/null 2>&1 || die 1 "could not restart TierPlan"
+  poll 120 "the restarted TierPlan task to turn healthy" new_task_healthy "${cid}" || die 1 "TierPlan did not come back after setup"
+  fetch_cert || die 1 "could not read TierPlan's certificate after setup"
+  openssl x509 -in "${EVIDENCE}/server.crt" -noout -ext subjectAltName | grep -q "${DIND_IP}" \
+    || die 1 "TierPlan's certificate does not name ${DIND_IP}"
+  poll 60 "TierPlan at ${PUB}" api_up || die 1 "TierPlan does not answer at ${PUB} over its own certificate"
+  login || die 1 "could not sign in"
+  step "TierPlan answers at ${PUB} over its own certificate (server.crt), no -k"
+}
+
+add_swarm() {
+  local cmd image tag
+  api_ok "adding the swarm environment" POST /api/environments '{"kind":"agent","name":"uat-https"}'
+  ENV_ID="$(printf '%s' "${API_BODY}" | jq -r .id)"
+  image="$(printf '%s' "${API_BODY}" | jq -r .install.image)"
+  tag="${image##*:}"
+  cmd="$(printf '%s' "${API_BODY}" | jq -r .install.swarm.command)"
+  # The release names resolve to this host, so the images built here stand in for them.
+  rig docker tag tierplan-agent:dev "${image}"
+  rig docker tag tierplan-ingress:dev "ghcr.io/ianglennon/tierplan-ingress:${tag}"
+  printf '%s\n' "${cmd}" | rig_i sh >/dev/null 2>&1 || die 1 "the agent install command failed"
+  poll 120 "the agent to connect" env_online || die 1 "the agent did not connect"
+  step "swarm environment ${ENV_ID} online, agent image ${image}"
+}
+
+env_online() {
+  api GET /api/environments
+  [ "$(printf '%s' "${API_BODY}" | jq -r --arg e "${ENV_ID}" '.items[]? | select(.id == $e) | .status.state')" = online ]
+}
+
+ingress_ready() {
+  api GET "/api/env/${ENV_ID}/ingress/status"
+  printf '%s' "${API_BODY}" | jq -e '.enabled == true and .nodes.expected >= 1 and .nodes.ready == .nodes.expected' >/dev/null
+}
+
+enable_ingress() {
+  local job
+  api_ok "switching ingress on" POST "/api/env/${ENV_ID}/ingress/enable" '{}'
+  job="$(printf '%s' "${API_BODY}" | jq -r .jobId)"
+  wait_job "/api/env/${ENV_ID}/ingress/jobs/${job}" "the ingress job" 180 || die 1 "the ingress job did not finish"
+  poll 180 "a connected proxy node" ingress_ready || die 1 "no proxy node became ready"
+  step "ingress is on, the proxy node is ready"
+}
+
+# create_stack NAME COMPOSE: creates the stack and sets STACK_ID.
+STACK_ID=""
+create_stack() {
+  local name="$1" compose="$2"
+  api_ok "creating stack ${name}" POST "/api/env/${ENV_ID}/stacks" "$(jq -nc --arg n "${name}" --arg c "${compose}" '{name:$n,compose:$c}')"
+  STACK_ID="$(printf '%s' "${API_BODY}" | jq -r .id)"
+}
+
+# deploy_stack: deploys the draft of STACK_ID. Sets HTTP_CODE; on 202 waits for the job.
+deploy_stack() {
+  local version job
+  api_ok "reading the draft" GET "/api/env/${ENV_ID}/stacks/${STACK_ID}/draft"
+  version="$(printf '%s' "${API_BODY}" | jq -r .version)"
+  api POST "/api/env/${ENV_ID}/stacks/${STACK_ID}/deploys" "$(jq -nc --argjson v "${version}" '{draftVersion:$v}')"
+  [ "${HTTP_CODE}" = 202 ] || return 1
+  job="$(printf '%s' "${API_BODY}" | jq -r .jobId)"
+  wait_job "/api/env/${ENV_ID}/stacks/${STACK_ID}/deploys/${job}" "the stack deploy" 180
+}
+
+app_compose() { # labelled
+  printf 'services:\n  web:\n    image: traefik/whoami:v1.10\n'
+  if [ "${1:-}" = labelled ]; then
+    printf '    deploy:\n      labels:\n        tierplan.ingress.host: %s\n        tierplan.ingress.port: "80"\n' "${APP_HOST}"
+  fi
+}
+
+# ---------------------------------------------------------------------------------------
+# Served checks and the restart window
+# ---------------------------------------------------------------------------------------
+
+# restart_window KIND: restarts TierPlan's task and measures how long the address stays dark.
+# route probes TierPlan's own route (SELF_HOST); direct probes TierPlan's own port, for the rehearsal.
+restart_window() {
+  local kind="$1" url old probe_pid ready_pid ready_ms window
+  local -a probe_args
+  if [ "${kind}" = route ]; then
+    probe_args=(--resolve "${SELF_HOST}:443:${DIND_IP}")
+    url="https://${SELF_HOST}/"
+  else
+    probe_args=(--cacert "${EVIDENCE}/server.crt")
+    url="${PUB}/healthz"
+  fi
+  : >"${EVIDENCE}/restart-probe.log"
+  rm -f "${WORK}/ready.ms"
+  old="$(tp_cid)"
+  (
+    trap - EXIT
+    while :; do
+      code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "${probe_args[@]}" "${url}" 2>/dev/null)" || true
+      printf '%s %s\n' "$(date +%s%3N)" "${code:-000}" >>"${EVIDENCE}/restart-probe.log"
+      sleep 0.2
+    done
+  ) &
+  probe_pid=$!
+  (
+    trap - EXIT
+    while :; do
+      if docker exec "${RIG}" sh -c 'cid=$(docker ps -q --filter name=tierplan_tierplan --filter status=running | head -n 1); [ -n "$cid" ] && [ "$cid" != "$1" ] && docker exec "$cid" /usr/local/bin/tierplan healthcheck' sh "${old}" >/dev/null 2>&1; then
+        date +%s%3N >"${WORK}/ready.ms"
+        break
+      fi
+      sleep 0.2
+    done
+  ) &
+  ready_pid=$!
+  rig docker service update --force --detach=true "${TP_STACK}_tierplan" >/dev/null 2>&1 || die 1 "could not restart TierPlan"
+  poll 120 "the new task to pass its own health check" test -s "${WORK}/ready.ms" || true
+  ready_ms="$(cat "${WORK}/ready.ms" 2>/dev/null || true)"
+  if [ -n "${ready_ms}" ]; then
+    poll 120 "a 200 after readiness" awk -v r="${ready_ms}" '$1 >= r && $2 == 200 { f = 1 } END { exit !f }' "${EVIDENCE}/restart-probe.log" || true
+  fi
+  kill "${probe_pid}" "${ready_pid}" 2>/dev/null || true
+  wait "${probe_pid}" "${ready_pid}" 2>/dev/null || true
+  [ -n "${ready_ms}" ] || die 1 "the restarted TierPlan never passed its own health check"
+  window="$(window_of "${EVIDENCE}/restart-probe.log" "${ready_ms}")" || die 1 "no 200 through ${url} followed the restart"
+  printf 'window_ms=%s\n' "${window}" >"${EVIDENCE}/restart-window-${kind}.txt"
+  [ "${kind}" != route ] || cp "${EVIDENCE}/restart-window-route.txt" "${EVIDENCE}/restart-window.txt"
+  step "restart window (${kind}): window_ms=${window}"
+  poll 120 "TierPlan after the restart" tp_healthy || die 1 "TierPlan did not turn healthy after the restart"
+  poll 60 "TierPlan at ${PUB}" api_up || die 1 "TierPlan does not answer after the restart"
+}
+
+# ---------------------------------------------------------------------------------------
+# rehearse: up to the first production order, no Cloudflare call
+# ---------------------------------------------------------------------------------------
+rehearse_tail() {
+  # Registering a domain tests the Cloudflare token, so a labelled stack cannot be deployed
+  # here: the refusal is the most this mode can prove about the labels.
+  create_stack "${APP_STACK}" "$(app_compose labelled)"
+  if deploy_stack; then
+    die 1 "the labelled stack deployed with no domain registered"
+  fi
+  [ "${HTTP_CODE}" = 409 ] && [ "$(printf '%s' "${API_BODY}" | jq -r .type 2>/dev/null)" = ingress_refused ] \
+    || die 1 "the labelled stack was not refused as ingress_refused (HTTP ${HTTP_CODE})"
+  step "route of ${APP_HOST}: refused with no domain registered (ingress_refused); waiting_certificate is read in the run mode, after the domain is registered, because registering a domain calls Cloudflare"
+  create_stack "${PLAIN_STACK}" "$(app_compose plain)"
+  deploy_stack || die 1 "the unlabelled stack did not deploy"
+  step "stack ${PLAIN_STACK} deployed through the API"
+  if timeout 10 bash -c "exec 3<>/dev/tcp/${DIND_IP}/443" 2>/dev/null; then
+    step "the proxy answers on ${DIND_IP}:443"
+  else
+    die 1 "nothing answers on ${DIND_IP}:443"
+  fi
+  restart_window direct
+}
+
+# ---------------------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------------------
+if [ "${mode}" = down ]; then
+  step "down: tearing ${RIG} down"
+  teardown
+  exit 0
+fi
+
+: >"${EVIDENCE}/steps.txt"
+step "uat-https ${mode} at ${SHA8}: ${APP_HOST}, ${SELF_HOST}"
+need_tools
+devswarm_list >"${EVIDENCE}/dev-swarm-before.txt"
+build_images
+rig_up
+install_tierplan
+add_swarm
+enable_ingress
+if [ "${mode}" = run ]; then
+  die 2 "the real run arrives with the next change; use rehearse"
+fi
+rehearse_tail
+step "rehearse done: everything up to the first production order, no Cloudflare call"
+SUCCESS=1
