@@ -353,8 +353,12 @@ check_devswarm() {
 }
 
 on_exit() {
-  local rc=$?
+  local rc=$? jobs_left
   trap - EXIT
+  # The restart window's probe and readiness loops run in the background: stop them before anything else.
+  jobs_left="$(jobs -p)"
+  # shellcheck disable=SC2086 # the job ids are numbers, one per word
+  [ -z "${jobs_left}" ] || kill ${jobs_left} 2>/dev/null || true
   if [ "${mode}" != down ] && [ -n "${KEEP}" ] && [ -n "${SUCCESS}" ] && [ "${rc}" -eq 0 ]; then
     step "kept: ${RIG} stays up (UAT_KEEP=1); tear it down with: scripts/uat-https.sh down"
   elif [ "${mode}" = down ] || [ -n "${OWNED}" ]; then
@@ -369,6 +373,9 @@ on_exit() {
   exit "${rc}"
 }
 trap on_exit EXIT
+# A signal ends the run through the EXIT trap too, so it reaps the background loops and tears down.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---------------------------------------------------------------------------------------
 # Steps shared by rehearse and run
@@ -594,7 +601,7 @@ served_check() {
 # restart_window KIND: restarts TierPlan's task and measures how long the address stays dark.
 # route probes TierPlan's own route (SELF_HOST); direct probes TierPlan's own port, for the rehearsal.
 restart_window() {
-  local kind="$1" url old probe_pid ready_pid ready_ms window
+  local kind="$1" url old probe_pid ready_pid ready_ms window parent="$$"
   local -a probe_args
   if [ "${kind}" = route ]; then
     probe_args=(--resolve "${SELF_HOST}:443:${DIND_IP}")
@@ -608,7 +615,7 @@ restart_window() {
   old="$(tp_cid)"
   (
     trap - EXIT
-    while :; do
+    while kill -0 "${parent}" 2>/dev/null; do # the loop ends with the script even when nothing killed it
       code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 "${probe_args[@]}" "${url}" 2>/dev/null)" || true
       printf '%s %s\n' "$(date +%s%3N)" "${code:-000}" >>"${EVIDENCE}/restart-probe.log"
       sleep 0.2
@@ -617,7 +624,7 @@ restart_window() {
   probe_pid=$!
   (
     trap - EXIT
-    while :; do
+    while kill -0 "${parent}" 2>/dev/null; do
       if docker exec "${RIG}" sh -c 'cid=$(docker ps -q --filter name=tierplan_tierplan --filter status=running | head -n 1); [ -n "$cid" ] && [ "$cid" != "$1" ] && docker exec "$cid" /usr/local/bin/tierplan healthcheck' sh "${old}" >/dev/null 2>&1; then
         date +%s%3N >"${WORK}/ready.ms"
         break
