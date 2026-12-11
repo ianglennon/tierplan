@@ -9,6 +9,7 @@ import { useVulnFindings } from "@/api/vuln-findings";
 import { NoAccessState } from "@/components/no-access-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { envList, envParam } from "@/features/stacks/list-search";
+import { VulnsCreditLine } from "@/features/vulns/credit-line";
 import { CveFindingsList } from "@/features/vulns/cve-findings-list";
 import { VulnsDocsLink } from "@/features/vulns/docs-link";
 import {
@@ -55,8 +56,8 @@ function useReadableSearch(search: FindingsSearch): { search: FindingsSearch; re
 }
 
 // VulnerabilitiesPage is the page of every image's findings (D-02). The order, top to bottom, is
-// the title and the docs link, the toolbar, the notices, the list, the truncation footer and the
-// Unscored section; the later page plans insert theirs in that order.
+// the title and the docs link, the toolbar, the notices, the list, the truncation footer, the
+// Unscored section and the credit line, which closes the page in every state but no-access (D-03).
 export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPageProps) {
   const t = useT();
   const { data: me } = useMe();
@@ -112,6 +113,7 @@ export function VulnerabilitiesPage({ search, onChange }: VulnerabilitiesPagePro
           <UnscoredSection answer={findings.data} search={search} />
         </>
       )}
+      <VulnsCreditLine />
     </div>
   );
 }

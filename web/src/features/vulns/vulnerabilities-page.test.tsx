@@ -720,3 +720,79 @@ describe("Truncation footer", () => {
     expect(rowButtons.length).toBeLessThanOrEqual(502);
   });
 });
+
+describe("Credit line", () => {
+  const SENTENCE = /Vulnerability data comes from the Trivy database/;
+  const creditLink = () => screen.findByRole("link", { name: /^Credits and licences/ });
+
+  // The page column is the h1's grandparent: the title row sits in it, then the blocks.
+  const column = () =>
+    screen.getByRole("heading", { name: "Vulnerabilities" }).parentElement
+      ?.parentElement as HTMLElement;
+
+  it("is drawn while the first answer loads", async () => {
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mount();
+    await screen.findByRole("heading", { name: "Vulnerabilities" });
+    expect(await screen.findByText(SENTENCE)).toBeTruthy();
+    expect(await creditLink()).toBeTruthy();
+    release?.();
+    await screen.findByRole("region", { name: "e1" });
+  });
+
+  it("is drawn when the whole request fails", async () => {
+    status = 500;
+    mount();
+    expect(await screen.findByText("Nothing to show")).toBeTruthy();
+    expect(screen.getByText(SENTENCE)).toBeTruthy();
+    expect(await creditLink()).toBeTruthy();
+  });
+
+  it("is drawn in the empty state", async () => {
+    answer = noRows();
+    mount();
+    expect(await screen.findByText("No vulnerabilities found")).toBeTruthy();
+    expect(screen.getByText(SENTENCE)).toBeTruthy();
+    expect(await creditLink()).toBeTruthy();
+  });
+
+  it("is the last element of the page column, after the findings and the Unscored section", async () => {
+    answer = vulnFindings({
+      unscored: {
+        cves: [],
+        images: [vulnFindingsImage({ key: "u0", names: ["legacy0:1"], unscored: 2 })],
+        total: 1,
+        truncated: false,
+      },
+    });
+    mount();
+    await screen.findByRole("region", { name: "e1" });
+    const unscored = await screen.findByTestId("unscored-section");
+    const line = screen.getByText(SENTENCE).closest("p") as HTMLElement;
+    expect(column().lastElementChild).toBe(line);
+    expect(unscored.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      screen.getByRole("region", { name: "e1" }).compareDocumentPosition(line) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("leaves the title row with only its How scanning works link", async () => {
+    mount();
+    await screen.findByRole("region", { name: "e1" });
+    const row = screen.getByRole("heading", { name: "Vulnerabilities" })
+      .parentElement as HTMLElement;
+    expect(within(row).getAllByRole("link")).toHaveLength(1);
+    expect(within(row).getByRole("link", { name: "How scanning works" })).toBeTruthy();
+  });
+
+  it("is not drawn for a person who may read no environment's images", async () => {
+    me = makeMe({});
+    mount();
+    await screen.findByText(/No access|ask/i);
+    expect(screen.queryByText(SENTENCE)).toBeNull();
+    expect(screen.queryByRole("link", { name: /^Credits and licences/ })).toBeNull();
+  });
+});
