@@ -32,6 +32,10 @@
 #   UAT_MIN_TOKEN_HOURS    the run stops before it builds anything when the token lapses sooner, default 48
 #   UAT_PORT               the loopback port TierPlan's 7480 is published on, default 7536
 #   UAT_KEEP               set to 1 to keep the host up after a successful run (tear it down with `down`)
+#   UAT_ISSUER             production (default) or staging. staging is for diagnosing a failed run against Let's
+#                          Encrypt's staging directory, which has its own limits. TierPlan never serves a staging
+#                          certificate, so each hostname's run ends when its DNS is proven: no served check, no
+#                          restart window, and never the "Real certificates:" line.
 #   UAT_SKIP_BUILD         set to 1 to reuse the images a previous run built (debugging only)
 #
 # Exit codes: 0 passed, 1 a step failed, 2 usage or a missing tool, 3 the token is not usable,
@@ -157,6 +161,8 @@ EVIDENCE="${UAT_EVIDENCE:-.devdata/uat-https}"
 PORT="${UAT_PORT:-7536}"
 KEEP="${UAT_KEEP:-}"
 SKIP_BUILD="${UAT_SKIP_BUILD:-}"
+ISSUER="${UAT_ISSUER:-production}"
+case "${ISSUER}" in production | staging) ;; *) echo "uat-https: UAT_ISSUER must be production or staging" >&2; exit 2 ;; esac
 APP_HOST="${PREFIX}-app.${DOMAIN}"
 SELF_HOST="${PREFIX}-self.${DOMAIN}"
 APP_STACK="${PREFIX}app"
@@ -675,6 +681,21 @@ order_failed() {
   [ "${2:-0}" != 0 ] || [ "${4:-ok}" = error ]
 }
 
+# capture_failure LABEL: what a failed order leaves nowhere else, written before the hostname is withdrawn and the
+# host is torn down (the teardown removes TierPlan's data and logs): the certificate rows, the budget, the ingress
+# status and the tail of TierPlan's own log. The scan at the end of the run covers these files like all the others.
+capture_failure() {
+  local label="$1"
+  api GET "/api/env/${ENV_ID}/ingress/certificates"
+  printf '%s' "${API_BODY}" >"${EVIDENCE}/failure-${label}-certificates.json"
+  api GET "/api/env/${ENV_ID}/ingress/certificates/budget"
+  printf '%s' "${API_BODY}" >"${EVIDENCE}/failure-${label}-budget.json"
+  api GET "/api/env/${ENV_ID}/ingress/status"
+  printf '%s' "${API_BODY}" >"${EVIDENCE}/failure-${label}-status.json"
+  rig docker service logs --no-task-ids --tail 600 "${TP_STACK}_tierplan" >"${EVIDENCE}/failure-${label}-tierplan.log" 2>&1 || true
+  step "failure evidence kept: failure-${label}-certificates.json, -budget.json, -status.json, -tierplan.log"
+}
+
 # wait_certificate HOST WITHDRAW-FUNCTION: waits for the one order of a hostname. A failed
 # order withdraws the hostname at once, so the issuance governor cannot try it again.
 wait_certificate() {
@@ -689,7 +710,12 @@ wait_certificate() {
       [ "${staging}" = false ] || die 1 "the certificate of ${host} is a staging one"
       return 0
     fi
+    # A staging certificate is never served (it proves the DNS and stops), so a staging diagnosis ends its wait here.
+    if [ "${ISSUER}" = staging ] && [ "${state}" = dns_proven_on_staging ]; then
+      return 0
+    fi
     if order_failed "${state}" "${failures}" "${staging}" "${flag}"; then
+      capture_failure app
       "${withdraw}"
       step "order failed: ${host}"
       printf 'uat-https: the production order for %s failed; the hostname was withdrawn and not ordered again. Use a new UAT_PREFIX to run again.\n' "${host}" >&2
@@ -697,6 +723,7 @@ wait_certificate() {
     fi
     sleep 1
   done
+  capture_failure app
   "${withdraw}"
   step "order failed: ${host} (no certificate within the deadline)"
   exit 4
@@ -717,7 +744,7 @@ withdraw_self() {
 
 register_domain() {
   local body
-  body="$(jq -nc --arg s "${DOMAIN}" --rawfile t "${CF_TOKEN_FILE}" '{suffix:$s,issuer:"production",token:($t | gsub("\\s"; ""))}')"
+  body="$(jq -nc --arg s "${DOMAIN}" --arg i "${ISSUER}" --rawfile t "${CF_TOKEN_FILE}" '{suffix:$s,issuer:$i,token:($t | gsub("\\s"; ""))}')"
   api POST "/api/env/${ENV_ID}/ingress/domains" "${body}"
   body=""
   case "${HTTP_CODE}" in
@@ -725,7 +752,7 @@ register_domain() {
     *) die 1 "registering ${DOMAIN} answered HTTP ${HTTP_CODE} $(printf '%s' "${API_BODY}" | jq -r '.type // empty' 2>/dev/null)" ;;
   esac
   printf '%s' "${API_BODY}" >"${EVIDENCE}/domain.json"
-  step "domain ${DOMAIN} registered with the production issuer"
+  step "domain ${DOMAIN} registered with the ${ISSUER} issuer"
   api_ok "accepting the certificate authority's terms" PUT /api/ingress/certificates/account '{"agreeTos":true}'
 }
 
@@ -745,11 +772,15 @@ run_tail() {
   state="$(printf '%s' "${API_BODY}" | jq -r --arg h "${APP_HOST}" '[.routes[]? | select(.hostname == $h)][0].state // "none"')"
   step "route of ${APP_HOST}: ${state}"
   wait_certificate "${APP_HOST}" withdraw_app
-  poll 180 "the route of ${APP_HOST} to serve" route_serving || die 1 "the route of ${APP_HOST} did not reach serving"
-  api GET "/api/env/${ENV_ID}/ingress/routes"
-  printf '%s' "${API_BODY}" >"${EVIDENCE}/routes-app.json"
-  step "route of ${APP_HOST}: serving"
-  served_check "${APP_HOST}" app
+  if [ "${ISSUER}" = staging ]; then
+    step "staging diagnosis: ${APP_HOST} proved its DNS on the staging issuer; a staging certificate is never served, so the served checks are skipped"
+  else
+    poll 180 "the route of ${APP_HOST} to serve" route_serving || die 1 "the route of ${APP_HOST} did not reach serving"
+    api GET "/api/env/${ENV_ID}/ingress/routes"
+    printf '%s' "${API_BODY}" >"${EVIDENCE}/routes-app.json"
+    step "route of ${APP_HOST}: serving"
+    served_check "${APP_HOST}" app
+  fi
 
   # TierPlan's own route: the second and last order.
   api_ok "switching TierPlan's own route on" POST "/api/env/${ENV_ID}/ingress/self" "$(jq -nc --arg h "${SELF_HOST}" '{hostname:$h}')"
@@ -765,6 +796,7 @@ run_tail() {
     if api_up; then
       read -r read_state failures staging flag <<<"$(cert_state "${SELF_HOST}")"
       if order_failed "${read_state}" "${failures}" "${staging}" "${flag}"; then
+        capture_failure self
         withdraw_self
         step "order failed: ${SELF_HOST}"
         printf 'uat-https: the production order for %s failed; its route was switched off and not ordered again. Use a new UAT_PREFIX to run again.\n' "${SELF_HOST}" >&2
@@ -776,10 +808,16 @@ run_tail() {
         last="${state}"
       fi
       [ "${state}" != serving ] || break
+      if [ "${ISSUER}" = staging ] && [ "${read_state}" = dns_proven_on_staging ]; then
+        capture_failure self-staging
+        step "staging diagnosis: ${SELF_HOST} proved its DNS on the staging issuer; the own route is not served, so the window and the served checks are skipped"
+        return 0
+      fi
     fi
     sleep 1
   done
   if [ "${state:-}" != serving ]; then
+    capture_failure self
     withdraw_self
     step "order failed: ${SELF_HOST} (the route did not serve within the deadline)"
     exit 4
@@ -788,7 +826,11 @@ run_tail() {
   grep -qi 'tierplan' "${EVIDENCE}/served-self.html" || die 1 "${SELF_HOST} did not answer with TierPlan's page"
   step "${SELF_HOST} answers with TierPlan's page"
   restart_window route
-  step "Real certificates: ${APP_HOST} (labelled stack), ${SELF_HOST} (self route); Let's Encrypt production; one order each, none retried"
+  if [ "${ISSUER}" = production ]; then
+    step "Real certificates: ${APP_HOST} (labelled stack), ${SELF_HOST} (self route); Let's Encrypt production; one order each, none retried"
+  else
+    step "Staging diagnosis only, not the release UAT: ${APP_HOST}, ${SELF_HOST} on the staging issuer"
+  fi
 }
 
 route_serving() {
