@@ -11,6 +11,18 @@ Work through this in order for every release. TierPlan follows Semantic Versioni
 
 ## Every release
 
+### The v0.3.0 run, in order
+
+The scanner image changed in this release: its SBOM now declares Trivy's licence (Apache-2.0) and its NOTICE credits the vulnerability data. The agent compiles in the scanner's digest, so the three steps below run in this order and not another. A tag made before step 2 ships an agent that pins the old scanner image, and `release.yml` refuses the tag while the pin is empty.
+
+1. **Release the scanner image.** Run the **Scanner release** workflow on `main` with the next free tag for the Trivy version in `scripts/scanner-source.sh` (`<trivy-version>-<n>`). It builds, signs the index digest with keyless cosign and prints the pin JSON. Verify the signature with **cosign v3** and make the GHCR package public, as the scanner image item below says. Trivy itself does not change here, so the 14-day cooling-off of that item does not apply to this release.
+2. **Land the agent's pin PR.** Paste the JSON into `agent/internal/scan/pin/scanner.pin.json` in a pull request and merge it. `scripts/scanner-pin-check.sh --published` must print nothing and exit 0 on the release commit.
+3. **Tag TierPlan.** Only now make the `v0.3.0` tag on that release commit (the tag item at the end of this list). The release workflow runs the same pin check before goreleaser.
+
+The checks below are in the order a release goes. Do not tick the tag item before the real-certificate items, the scanner items and the release UAT are ticked.
+
+### The checks
+
 - [ ] The branch to release from is `main`, and CI is **green**, including `make lint`, `make test`, `make gen-check`, `make licences`, `make spdx`, `make dco`, the Docker engine matrix (`make test-int`), `make release-check` and the end-to-end job (`make e2e`) and the proxy job (`make proxy-smoke`).
 - [ ] `docs/` and the README still match the code: every `TIERPLAN_*` setting in `internal/config/config.go` is in the README table, and the README's `docker run` command matches `web/src/features/environments/docker-run-snippet.ts`.
 - [ ] Dependencies changed? Run `make gen` and commit `web/public/third-party-notices.json`, and look at `make licences` output for new licences.
@@ -66,6 +78,15 @@ Work through this in order for every release. TierPlan follows Semantic Versioni
      ```
 
   The identity names `scanner-release.yml`, not `release.yml`: the scanner image is signed by its own workflow. It is exact and ends in `@refs/heads/main`, never a pattern: a dispatch runs the workflow file of the branch it names, so a branch could drop the workflow's own main-only check, but an image it signs carries that branch's ref in its certificate and fails this verify. Do not paste a pin whose digest fails it. The first publication happens after the phase that added the scanner has merged, and it is the one step of that phase that only the maintainer can do.
+- [ ] **The scanner image's SBOM and NOTICE.** The scanner image is the one image that carries a hand-written SBOM entry next to BuildKit's own scan, because a scan of the Trivy binary alone reports its licence as NOASSERTION. Check the released index digest, not a local build:
+
+  ```sh
+  docker buildx imagetools inspect ghcr.io/ianglennon/tierplan-scanner@sha256:<index digest from the pin> --format '{{ json .SBOM }}' \
+    | jq -r '[.. | .packages? // empty | .[] | select(.name == "trivy") | [.name, .versionInfo, .licenseDeclared] | @tsv] | unique | .[]'
+  ```
+
+  It must print `trivy`, `0.76.2` (the version in `scripts/scanner-source.sh`) and `Apache-2.0` for each platform's entry, and no other licence for `trivy`. A line with `NOASSERTION`, or no line, means the entry was not merged: do not loosen the filter and do not release. The image also holds `/usr/share/doc/tierplan-scanner/NOTICE.md`, which points to the data credits at [vulnerabilities.md](vulnerabilities.md#data-sources-and-credits) and carries the NVD sentence, and `/licenses/trivy/LICENSE`. `make scanner-image-smoke` checks the SBOM entry, the NOTICE and the licence text before the release.
+- [ ] **The data-source credits agree on all three surfaces.** The vulnerability database is built from sources whose licences ask for a notice. On the release build, Settings > About shows **Vulnerability data** with the NVD sentence ("This product uses data from the NVD API but is not endorsed or certified by the NVD"), the Vulnerabilities page ends with its credit line (which links to About, or to the docs when the reader lacks `settings.read`), and [vulnerabilities.md](vulnerabilities.md#data-sources-and-credits) lists the same sources with the same notices. The list is one file in the code and `credits.test.ts` ties the page and the docs to it, so it must be green in the CI run above. A source added to the list without a notice, or a notice edited in one place only, fails that test.
 - [ ] **The keepalived source tarball is attached to the release, and it is the one the image was built from.** keepalived is GPL-2.0-or-later and the tarball is the source offer for the binary in `tierplan-keepalived`, so a release without it is not releasable. Check, on the release page, that `keepalived-2.4.3.tar.gz` is attached and that it is listed in `checksums.txt` (whose signature is verified below). Then:
 
   ```sh
@@ -82,7 +103,7 @@ Work through this in order for every release. TierPlan follows Semantic Versioni
   - **The `stacks` project of `make e2e` ran** (look for `stacks.spec.ts` in `.devdata/test/e2e.json`): a stack is created, checked, reviewed, deployed, edited and removed on the managed host, and a stack with a secret file is deployed through a real agent and the secret is read inside the container.
   - **The agent image was rebuilt and published with this release, and the agents on your own hosts are updated.** A standalone stack needs the agent's container create, archive, rename and image inspect routes, which an agent from before Phase 7 does not have: a deploy to such a host is refused by the agent until it is updated (Settings > Environments, or [agent-updates.md](agent-updates.md)).
   - **`stacks.md` still says what the code does.** Its "Behaviour that is still open" and "What Phase 7 does not do" lists are true as written: an item that was decided or built since is removed there, and nothing deferred is described as shipped.
-- [ ] **A real Let's Encrypt certificate replaces the self-signed one with an agent connected (DNS-01 on the dev swarm).** Pebble proves the code; only a real order proves the account, the zone and the chain a browser and an agent trust. The setup is the one in [https.md](https.md#lets-encrypt-with-dns-01-through-cloudflare).
+- [ ] **A real Let's Encrypt certificate replaces the self-signed one with an agent connected (DNS-01 on the dev swarm).** Pebble proves the code; only a real order proves the account, the zone and the chain a browser and an agent trust. `make uat-https` runs the order and the served-chain check of this item in one command on a throwaway swarm (see [testing.md](testing.md#the-real-certificate-https-uat)), with one production order per hostname; the dev-swarm steps below, the agent staying connected through the swap and the restart, are still run by hand. The setup is the one in [https.md](https.md#lets-encrypt-with-dns-01-through-cloudflare).
   - **Preconditions.**
     - You are on the commit being released, the tree is clean and you have noted `git rev-parse HEAD`.
     - `env | grep TIERPLAN_ACME_` prints neither `TIERPLAN_ACME_DIRECTORY_URL` nor `TIERPLAN_ACME_CA_FILE`, so nothing points at a test CA.
@@ -100,7 +121,7 @@ Work through this in order for every release. TierPlan follows Semantic Versioni
     8. Optional: with HSTS off, **Stop using Let's Encrypt**. The agent stays connected over its pin.
 
   Last run: 2026-11-13 | build c9dde2b70f0f254a512d959ab394f67f090088e2 | pass: Let's Encrypt certificate issued and served, agents re-enrolled by themselves after a guarded reinstall, stayed connected through the swap and reconnected after a server restart
-- [ ] **What Phases 18 to 28 add: ingress. A labelled stack and TierPlan itself are served through the ingress with real certificates, and the HLD's failure table holds.** Pebble and the Traefik test harness prove the code; only a run on a real swarm with a real zone proves that the virtual IP moves across a real switch, that a production certificate chains for a client that verifies it, and that TierPlan stays reachable when its own route is off or broken. The setup is the one in [ingress.md](ingress.md) and [install-in-swarm.md](install-in-swarm.md).
+- [ ] **What Phases 18 to 28 add: ingress. A labelled stack and TierPlan itself are served through the ingress with real certificates, and the HLD's failure table holds.** `make uat-https` is the automated form of steps 2 to 5 and of the restart window (see [testing.md](testing.md#the-real-certificate-https-uat)): it orders one production certificate for each of its two hostnames, a stack's and TierPlan's own, and never repeats an order. It does not replace the virtual IP on a real switch or the failure table below, which stay manual. Pebble and the Traefik test harness prove the code; only a run on a real swarm with a real zone proves that the virtual IP moves across a real switch, that a production certificate chains for a client that verifies it, and that TierPlan stays reachable when its own route is off or broken. The setup is the one in [ingress.md](ingress.md) and [install-in-swarm.md](install-in-swarm.md).
   - **Preconditions.**
     - You are on the commit being released, the tree is clean and you have noted `git rev-parse HEAD`.
     - The images are built from that commit (`make image`, `make ingress-image`, `make keepalived-image`, `make agent-image`) and loaded into the nodes of the rig. The rig is the throwaway three-node swarm of `scripts/vip-l2-rig.sh` on a macvlan network, so the address is a real one on a real switch. It never touches the persistent dev swarm.
@@ -129,6 +150,18 @@ Work through this in order for every release. TierPlan follows Semantic Versioni
     11. **Tear down.** Switch the virtual IP and ingress off, remove the stack and the `tierplan-self` lines, then `scripts/vip-l2-rig.sh down`. Expect nothing left on the dev swarm and no `tp-l2-*` container or network on this machine (`docker ps -a --filter label=tierplan.l2-rig=true` prints nothing). No token is left in the evidence, and `go clean -cache` has run on this host and on the CI runners.
 
   Last run: 2026-11-27 | build e3057d2db33e31a11f7ea405cf8a199c2f1da16a | issues, all minor and none blocked a step: both routes served on their own production certificates and verified from another machine, routes kept serving with TierPlan stopped across a proxy restart and a node reboot, the virtual IP moved in 3.4 s, and 7480 kept working with ingress broken. Open: TierPlan's own route drops for about 45 s after TierPlan restarts, a false "Requests don't match the public URL" warning names the self route's host, the node status stays ready while the proxy service is gone, and switching the self route on or off moves the virtual IP (1 to 2 s of misses on every route). v0.2.0 is tagged on a later commit by maintainer waiver (2026-11-28): the seven UAT fixes since e3057d2d were re-checked on the staging rig at 4375300c, and PR #51 (bell links, self-network observation order) and the Traefik v3.7.20 bump are covered by CI only.
+- [ ] **The release UAT passed on the release commit.** This is a gate item, like the real-certificate items above: it is run by a person on the dev swarm and one offline host, and the tag waits for it. It covers:
+  - An **offline host** is scanned from the mirror: it receives the vulnerability database from TierPlan, and its scan reports the mirror's build time.
+  - **Blocking** is switched on for one environment and a deploy with a finding at the threshold is **blocked**. It is **overridden** with a reason, the override shows in the audit log, and blocking is switched back off.
+  - The **bell catches up** after a TierPlan restart: findings raised while the server was down appear once, not again.
+  - **TierPlan's own route with the proxy gone**: the card reads No proxy connected, and Serving again when the proxy is back.
+  - **The 502 window** after a TierPlan restart on Engine 29 is about a second with the server image's own health check (it was about five), and the install doc's note for Engine 24 (up to 30 seconds) is still true.
+  - The **Security audit filter** lists a retired agent's entry, and nothing else.
+  - The **credits** on About, the Vulnerabilities page and the docs (the credits item above).
+
+  Run `make uat-https` for the certificate part of it. Record the result below; an old line does not count for a new build.
+
+  Last run: not yet run for v0.3.0 | build <commit> | <result>
 - [ ] Tag `vX.Y.Z` (for example `v0.1.0`) on the release commit and push the tag. Only a `v*` tag runs the release workflow.
 - [ ] The release workflow finished: archives for `linux/amd64` and `linux/arm64`, `checksums.txt`, the four images (server, agent, ingress and keepalived), the keepalived source tarball, and the signatures and SBOMs below.
 - [ ] **Verify the signatures.** The workflow signs with keyless cosign, so the identity is the release workflow of this repository. Verifying needs **cosign v3** (`cosign version` must report v3). The release workflow installs cosign with `sigstore/cosign-installer` v4.1.2, whose default cosign is v3, and `sign-blob --bundle` writes the `.sigstore.json` bundle format that v3 reads: signed with v3, verify with v3. An older cosign can fail on the bundle or on the image signature for that reason alone. Look at what `cosign verify` prints and confirm the identity and issuer are what you expect. The commands below are for the server image and the archive checksums; the agent, ingress and keepalived images are verified above:
