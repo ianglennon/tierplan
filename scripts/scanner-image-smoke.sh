@@ -13,8 +13,9 @@
 #     socket, a read-only root and the pids limit, so the sandbox is proven from inside;
 #   - `idle` on a fresh named volume creates the layout (owned so that 65532 can write it)
 #     and stops with exit code 0 on docker stop (SIGTERM handled, not killed);
-#   - the licence text and the notice are in the image with a size above zero (names and
-#     sizes from the archive docker cp makes, never contents);
+#   - the licence text, the notice and the SBOM entry (tierplan-scanner.spdx.json) are in the image with a size above zero
+#     (names and sizes from the archive docker cp makes, never contents), and the SBOM entry
+#     is SPDX 2.3 and declares Trivy 0.76.2 as Apache-2.0 (D-05);
 #   - with SCANNER_MULTIARCH=1, tierplan-scanner:dev-amd64 and :dev-arm64 (make
 #     scanner-image-multiarch) have the architecture they name, and the trivy and
 #     tierplan-scanner binaries in each are ELF files for that machine (e_machine 0x3e or
@@ -143,7 +144,7 @@ code="$(docker inspect -f '{{.State.ExitCode}}' "${name}")"
 [ "${code}" = "0" ] || fail "idle exited with ${code} on docker stop, want 0 (SIGTERM handled, not killed)"
 pass "idle stops cleanly on docker stop (exit code 0)"
 
-# 6. The licence text and the notice, from the listing of the archive docker cp makes of
+# 6. The licence text, the notice and the SBOM entry, from the listing of the archive docker cp makes of
 #    a container that was created and never started.
 name="tierplan-scanner-smoke-$$-files"
 CONTAINERS+=("${name}")
@@ -151,11 +152,18 @@ docker create --label "${OWNER_LABEL}" --name "${name}" "${SCANNER_TAG}" >/dev/n
   || fail "could not create a container from ${SCANNER_TAG}"
 docker cp "${name}:/" - | tar -tvf - >"${WORK}/listing" || fail "could not list the image filesystem"
 awk '{ n = $6; sub(/^\.?\/?/, "/", n); print $3, n }' "${WORK}/listing" >"${WORK}/sizes"
-for f in /licenses/trivy/LICENSE /usr/share/doc/tierplan-scanner/NOTICE.md; do
+SBOM=/usr/share/tierplan/sbom/tierplan-scanner.spdx.json
+for f in /licenses/trivy/LICENSE /usr/share/doc/tierplan-scanner/NOTICE.md "${SBOM}"; do
   size="$(awk -v f="${f}" '$2 == f { print $1; exit }' "${WORK}/sizes")"
   [ -n "${size}" ] || fail "${f} is missing from the image"
   [ "${size}" -gt 0 ] || fail "${f} is empty"
   pass "${f} is in the image (${size} bytes)"
+done
+# The SBOM entry is the one file whose content is read: the licence claim is the point of it.
+docker cp "${name}:${SBOM}" - | tar -xO >"${WORK}/sbom.json" || fail "could not read ${SBOM} out of the image"
+for want in '"spdxVersion": "SPDX-2.3"' '"versionInfo": "0.76.2"' '"licenseDeclared": "Apache-2.0"'; do
+  grep -qF -- "${want}" "${WORK}/sbom.json" || fail "${SBOM} lacks ${want}"
+  pass "${SBOM} has ${want}"
 done
 
 # 7. The two architecture variants, from `make scanner-image-multiarch`.
