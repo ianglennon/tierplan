@@ -57,6 +57,7 @@ export function hasFilters(search: AuditSearch): boolean {
   return (
     Boolean(search.user) ||
     Boolean(search.bulk) ||
+    Boolean(search.tag) ||
     (search.action?.length ?? 0) > 0 ||
     (search.range ?? DEFAULT_RANGE) !== DEFAULT_RANGE
   );
@@ -263,6 +264,49 @@ function ActionFilter({
   );
 }
 
+// The Category select cannot hold an empty item value, so "all" stands for no tag.
+const ALL_CATEGORIES = "all";
+
+// CategoryFilter is the category select (D-07): "All categories", or the entries
+// recorded with the security tag. It copies RangeFilter's markup.
+function CategoryFilter({
+  value,
+  onChange,
+}: {
+  value: "security" | undefined;
+  onChange: (tag: "security" | undefined) => void;
+}) {
+  const t = useT();
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1">
+      <Label
+        id={`${id}-label`}
+        htmlFor={`${id}-category`}
+        className="text-xs text-muted-foreground"
+      >
+        {t("audit.filters.category")}
+      </Label>
+      <Select
+        value={value ?? ALL_CATEGORIES}
+        onValueChange={(v) => onChange(v === "security" ? "security" : undefined)}
+      >
+        <SelectTrigger
+          id={`${id}-category`}
+          aria-labelledby={`${id}-label ${id}-category`}
+          className="w-44 max-md:h-11"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent position="popper">
+          <SelectItem value={ALL_CATEGORIES}>{t("audit.filters.categoryAll")}</SelectItem>
+          <SelectItem value="security">{t("audit.filters.categorySecurity")}</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
 // RangeFilter is the preset select and, for "Custom range…", a range calendar
 // popover. The days are calendar days in the browser's time zone, both
 // included (UI-SPEC); the URL holds them as YYYY-MM-DD.
@@ -426,7 +470,7 @@ function BulkChip({ bulk, onRemove }: { bulk: string; onRemove: () => void }) {
   );
 }
 
-// FilterBar is the audit log's controls (D-43): user, action, time range, the
+// FilterBar is the audit log's controls (D-43): user, action, category, time range, the
 // bulk chip when set, Clear filters and Export. Every change is written to the URL by the caller.
 export function FilterBar({ search, onChange, onClear }: FilterBarProps) {
   const t = useT();
@@ -437,6 +481,7 @@ export function FilterBar({ search, onChange, onClear }: FilterBarProps) {
     >
       <UserFilter value={search.user} onChange={(user) => onChange({ user })} />
       <ActionFilter value={search.action ?? []} onChange={(action) => onChange({ action })} />
+      <CategoryFilter value={search.tag} onChange={(tag) => onChange({ tag })} />
       <RangeFilter search={search} onChange={onChange} />
       {search.bulk ? (
         <BulkChip bulk={search.bulk} onRemove={() => onChange({ bulk: undefined })} />
