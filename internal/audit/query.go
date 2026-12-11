@@ -43,6 +43,9 @@ type Filter struct {
 	From    time.Time
 	To      time.Time
 	Bulk    string
+	// Tag keeps only the entries whose details carry this tag (DetailTag), for
+	// example TagSecurity. Empty means every entry (HARD-03).
+	Tag string
 
 	Scoped bool
 	Envs   []string
@@ -114,7 +117,7 @@ func (f Filter) params(cursor int64, limit int) (sqlc.ListAuditPageParams, error
 		return sqlc.ListAuditPageParams{}, err
 	}
 	p := sqlc.ListAuditPageParams{
-		Actor: f.Actor, Actions: string(enc), Bulk: f.Bulk, Cursor: cursor, Lim: int64(limit),
+		Actor: f.Actor, Actions: string(enc), Bulk: f.Bulk, Tag: f.Tag, Cursor: cursor, Lim: int64(limit),
 		Scoped: scoped, AnyEnv: anyEnv, Envs: envs,
 	}
 	if !f.From.IsZero() {

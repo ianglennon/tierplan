@@ -47,6 +47,9 @@ SELECT * FROM audit_log WHERE seq = ?;
 -- bulk is the bulk-operation ID of the container actions (D-14), compared to the
 -- bulk detail of an entry on a fixed JSON path; empty means every entry. Like the
 -- other filters it is ANDed with the scope clause, before the cursor and limit.
+-- tag is the tag detail of an entry (audit.DetailTag), compared on a fixed JSON
+-- path; empty means every entry, and security is the one value the API allows.
+-- It sits inside the scoped query, so a scoped reader sees only their own.
 -- actor_deleted is a display-time join to the user tombstone (D-22c): the signed
 -- row is never rewritten when a user is deleted.
 SELECT a.*, CAST(COALESCE(u.deleted_at IS NOT NULL, 0) AS INTEGER) AS actor_deleted
@@ -58,6 +61,8 @@ WHERE (CAST(sqlc.arg(actor) AS TEXT) = '' OR a.actor_name = sqlc.arg(actor))
   AND (CAST(sqlc.arg(to_ts) AS INTEGER) = 0 OR a.ts <= sqlc.arg(to_ts))
   AND (CAST(sqlc.arg(bulk) AS TEXT) = ''
        OR json_extract(a.details, '$.bulk') = sqlc.arg(bulk))
+  AND (CAST(sqlc.arg(tag) AS TEXT) = ''
+       OR json_extract(a.details, '$.tag') = sqlc.arg(tag))
   AND (CAST(sqlc.arg(cursor) AS INTEGER) = 0 OR a.seq < sqlc.arg(cursor))
   AND (CAST(sqlc.arg(scoped) AS INTEGER) = 0
        OR (CAST(sqlc.arg(any_env) AS INTEGER) = 1 AND a.env_id IS NOT NULL)

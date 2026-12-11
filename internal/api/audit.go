@@ -70,12 +70,13 @@ type AuditFilterInput struct {
 	From   string   `query:"from" format:"date-time" doc:"Only entries at or after this time (RFC 3339)"`
 	To     string   `query:"to" format:"date-time" doc:"Only entries at or before this time (RFC 3339)"`
 	Bulk   string   `query:"bulk" format:"uuid" doc:"Only entries of one bulk operation: those whose bulk detail is this ID (the bulkId a container action answers with). 422 when it is not a UUID"`
+	Tag    string   `query:"tag" enum:"security" doc:"Only entries whose tag detail is this value; security lists the agent retires and the other security-relevant entries"`
 }
 
 // filter turns the query parameters into an audit.Filter. A time that does not
 // parse is a 422 (huma already rejects most before this runs).
 func (in *AuditFilterInput) filter() (audit.Filter, error) {
-	f := audit.Filter{Actor: in.User, Actions: in.Action, Bulk: in.Bulk}
+	f := audit.Filter{Actor: in.User, Actions: in.Action, Bulk: in.Bulk, Tag: in.Tag}
 	for _, p := range []struct {
 		raw  string
 		dest *time.Time

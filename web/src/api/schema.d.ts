@@ -20788,6 +20788,8 @@ export interface operations {
                 to?: string;
                 /** @description Only entries of one bulk operation: those whose bulk detail is this ID (the bulkId a container action answers with). 422 when it is not a UUID */
                 bulk?: string;
+                /** @description Only entries whose tag detail is this value; security lists the agent retires and the other security-relevant entries */
+                tag?: "security";
                 /** @description The nextCursor of the previous page; leave out for the newest entries */
                 cursor?: number;
                 /** @description Entries per page; 50 by default, at most 100 (larger values are clamped) */
@@ -20863,6 +20865,8 @@ export interface operations {
                 to?: string;
                 /** @description Only entries of one bulk operation: those whose bulk detail is this ID (the bulkId a container action answers with). 422 when it is not a UUID */
                 bulk?: string;
+                /** @description Only entries whose tag detail is this value; security lists the agent retires and the other security-relevant entries */
+                tag?: "security";
                 /** @description csv or json */
                 format?: "csv" | "json";
             };
