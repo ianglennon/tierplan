@@ -84,6 +84,14 @@
       "commitUnknown": "Unknown",
       "licence": "Licence",
       "source": "Source",
+      "vulnData": {
+        "heading": "Vulnerability data",
+        "description": "TierPlan's vulnerability database is built and published by Aqua Security for Trivy. TierPlan mirrors it unmodified. These are the sources it is built from and the notices their licences ask for.",
+        "sourceAria": "{{name}} (opens in a new tab)",
+        "licenceAria": "{{licence}} licence text (opens in a new tab)",
+        "foot": "The full list and the licence texts are in the docs.",
+        "footLink": "Data sources and credits"
+      },
       "notices": {
         "heading": "Third-party notices",
         "description": "TierPlan includes the open source software below, each under its own licence.",
