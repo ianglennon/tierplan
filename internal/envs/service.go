@@ -184,6 +184,9 @@ type Service struct {
 	connected map[string]map[string]*tunnel.Session
 	// envWatchers are told when an agent environment gains its first connected agent and loses its last.
 	envWatchers []watcher
+	// sessionWatchers are told of every agent session that becomes ready, a reconnect and a second agent of an
+	// environment included.
+	sessionWatchers []func(envID string)
 }
 
 // NewService returns the registry. dockerHost is the raw DOCKER_HOST setting
@@ -552,6 +555,7 @@ func (s *Service) Connected(sess *tunnel.Session) {
 	byAgent[sess.AgentID] = sess
 	ctx := s.runCtx
 	watchers := slices.Clone(s.envWatchers)
+	sessionWatchers := slices.Clone(s.sessionWatchers)
 	s.mu.Unlock()
 
 	key := AgentTarget(sess.AgentID)
@@ -565,6 +569,9 @@ func (s *Service) Connected(sess *tunnel.Session) {
 		for _, w := range watchers {
 			w.started(sess.EnvID)
 		}
+	}
+	for _, w := range sessionWatchers {
+		w(sess.EnvID)
 	}
 }
 
@@ -607,6 +614,18 @@ func (s *Service) WatchAgentEnvironments(started, stopped func(envID string)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.envWatchers = append(s.envWatchers, watcher{started: started, stopped: stopped})
+}
+
+// WatchAgentSessions registers a callback for every agent session that becomes ready, by the environment's ID: an
+// environment's first agent, a second one, and an agent that reconnects after a TierPlan restart or a dropped tunnel.
+// WatchAgentEnvironments announces only the first agent of an environment, which is too little for a worker that must
+// catch up whenever an agent comes back (the findings bell, IN-05). The callbacks run on the goroutine that reports the
+// session, after the service's lock is released, from a slice cloned under it, so a slow callback cannot hold the lock
+// or deadlock a reconnect. They must be cheap and must not block.
+func (s *Service) WatchAgentSessions(connected func(envID string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionWatchers = append(s.sessionWatchers, connected)
 }
 
 var _ tunnel.Observer = (*Service)(nil)

@@ -136,6 +136,58 @@ func TestAQuickReconnectIsAnnouncedInOrderAndLeavesOneWorker(t *testing.T) {
 	}
 }
 
+// The environment watcher hears only the first agent of an environment, so a worker that must catch up whenever an agent
+// comes back (the findings bell after a TierPlan restart, IN-05) listens for sessions instead: every one that becomes
+// ready is announced, a second agent and a reconnect included. The watcher runs outside the service's lock, so one that
+// reads the service back does not deadlock a reconnect (T-36-16; run under -race).
+func TestWatchAgentSessionsFiresOnEverySession(t *testing.T) {
+	r := newSwarmRigBare(t, managerNodes(), nil)
+	env := r.env
+	started, stopped := make(chan string, 8), make(chan string, 8)
+	r.svc.WatchAgentEnvironments(func(id string) { started <- id }, func(id string) { stopped <- id })
+	sessions := make(chan string, 8)
+	r.svc.WatchAgentSessions(func(id string) {
+		// A watcher that takes the service's lock proves it is not called with it held.
+		r.svc.mu.Lock()
+		_ = len(r.svc.connected[id])
+		r.svc.mu.Unlock()
+		sessions <- id
+	})
+
+	a1 := r.connect(t, env, managerConfig(1, r.nodes, nil), managerFacts(1))
+	r.srv.Events.WaitLen(t, 1)
+	if got := announced(t, sessions, "the first session"); got != env.ID {
+		t.Fatalf("first session announced %q, want the environment %s", got, env.ID)
+	}
+
+	// A second agent of the environment is a session start though not a new environment.
+	r.connect(t, env, managerConfig(2, r.nodes, nil), managerFacts(2))
+	r.srv.Events.WaitLen(t, 2)
+	if got := announced(t, sessions, "the second agent's session"); got != env.ID {
+		t.Fatalf("second session announced %q, want the environment %s", got, env.ID)
+	}
+
+	// The first agent leaves and comes back: a reconnect is a session start too.
+	r.srv.Hub.Kick(a1.id, tunnel.DisconnectClosed)
+	r.srv.Events.WaitLen(t, 3)
+	r.reconnect(t, a1)
+	r.srv.Events.WaitLen(t, 4)
+	if got := announced(t, sessions, "the reconnect's session"); got != env.ID {
+		t.Fatalf("reconnect announced %q, want the environment %s", got, env.ID)
+	}
+
+	if len(sessions) != 0 {
+		t.Errorf("%d more session announcements than the three sessions", len(sessions))
+	}
+	// The environment watcher is unchanged: one start, and no stop while an agent stayed connected.
+	if got := announced(t, started, "the start"); got != env.ID {
+		t.Fatalf("started = %q, want the environment %s", got, env.ID)
+	}
+	if len(started) != 0 || len(stopped) != 0 {
+		t.Errorf("the environment watcher heard %d more starts and %d stops, want its first start only", len(started), len(stopped))
+	}
+}
+
 func TestEventRowsOfAnAgentEnvironmentAreItsMergedFeedAsPlainRows(t *testing.T) {
 	r := newTunRig(t, nil)
 	r.pastGrace()
