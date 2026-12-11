@@ -352,6 +352,10 @@ on_exit() {
     teardown || true
   fi
   check_devswarm || rc=1
+  # A run that stopped early still ends with the evidence scan.
+  if [ "${mode}" = run ] && [ -z "${SUCCESS}" ] && [ -f "${CF_TOKEN_FILE}" ] && ! scan_names "${EVIDENCE}" "${CF_TOKEN_FILE}"; then
+    [ "${rc}" -ne 0 ] || rc=5
+  fi
   rm -rf "${WORK}"
   exit "${rc}"
 }
@@ -367,6 +371,23 @@ need_tools() {
   done
   docker info >/dev/null 2>&1 || die 2 "the Docker engine does not answer"
   [ "$(docker version --format '{{.Server.Arch}}')" = amd64 ] || die 2 "this harness builds linux/amd64 images only"
+}
+
+# The Cloudflare token check: first thing in the real run, before anything is built.
+token_check() {
+  local code
+  if ! token_path_ok "${CF_TOKEN_FILE}"; then
+    step "FAIL: the token file ${CF_TOKEN_FILE} is not usable"
+    exit 3
+  fi
+  code="$(curl -sS -o "${WORK}/token-verify.json" -w '%{http_code}' --max-time 30 \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' <"${CF_TOKEN_FILE}")") \
+    https://api.cloudflare.com/client/v4/user/tokens/verify)" || code=000
+  step "token check: HTTP ${code}, $(jq -c '.result | {status, expires_on}' "${WORK}/token-verify.json" 2>/dev/null || echo 'no readable answer')"
+  if ! token_ok "${WORK}/token-verify.json"; then
+    step "FAIL: the Cloudflare token is not active or lapses within ${UAT_MIN_TOKEN_HOURS:-48} hours; nothing was built or ordered"
+    exit 3
+  fi
 }
 
 build_images() {
@@ -542,6 +563,25 @@ app_compose() { # labelled
 # Served checks and the restart window
 # ---------------------------------------------------------------------------------------
 
+# served_check HOST LABEL: the host answers 200 from here with the system roots (no
+# verification switched off, and the address given with --resolve), and the issuer of the
+# certificate it serves is Let's Encrypt production, not staging.
+served_check() {
+  local host="$1" label="$2" issuer
+  served_200() {
+    [ "$(curl -sS -o "${EVIDENCE}/served-${label}.html" -w '%{http_code}' --max-time 15 --resolve "${host}:443:${DIND_IP}" "https://${host}/" 2>/dev/null)" = 200 ]
+  }
+  poll 180 "https://${host}/ to answer 200 over the system roots" served_200 || die 1 "https://${host}/ did not answer 200 with a certificate the system roots verify"
+  issuer="$(openssl s_client -connect "${DIND_IP}:443" -servername "${host}" </dev/null 2>/dev/null | openssl x509 -noout -issuer)"
+  printf '%s\n' "${issuer}" >"${EVIDENCE}/issuer-${label}.txt"
+  case "${issuer}" in
+    *STAGING* | *Staging*) die 1 "${host} is served with a staging certificate: ${issuer}" ;;
+    *"Let's Encrypt"*) ;;
+    *) die 1 "${host} is not served with a Let's Encrypt certificate: ${issuer}" ;;
+  esac
+  step "${host} served: HTTP 200 over the system roots, ${issuer}"
+}
+
 # restart_window KIND: restarts TierPlan's task and measures how long the address stays dark.
 # route probes TierPlan's own route (SELF_HOST); direct probes TierPlan's own port, for the rehearsal.
 restart_window() {
@@ -619,6 +659,144 @@ rehearse_tail() {
 }
 
 # ---------------------------------------------------------------------------------------
+# run: the two production orders
+# ---------------------------------------------------------------------------------------
+
+# cert_state HOST: prints "<state> <failures> <staging>" of the certificate row of a hostname.
+cert_state() {
+  api GET "/api/env/${ENV_ID}/ingress/certificates"
+  printf '%s' "${API_BODY}" | jq -r --arg h "$1" \
+    '[.items[]? | select(.hostname == $h)][0] | if . == null then "none 0 false" else "\(.state) \(.consecutiveFailures // 0) \(.staging // false) \(if .lastError then "error" else "ok" end)" end' 2>/dev/null || echo "unknown 0 false ok"
+}
+
+# order_failed STATE...: an order failed when the certificate row says so.
+order_failed() {
+  case "$1" in failed | renewal_failed) return 0 ;; esac
+  [ "${2:-0}" != 0 ] || [ "${4:-ok}" = error ]
+}
+
+# wait_certificate HOST WITHDRAW-FUNCTION: waits for the one order of a hostname. A failed
+# order withdraws the hostname at once, so the issuance governor cannot try it again.
+wait_certificate() {
+  local host="$1" withdraw="$2" i state failures staging flag last=""
+  for ((i = 0; i < 400; i++)); do
+    read -r state failures staging flag <<<"$(cert_state "${host}")"
+    if [ "${state} ${failures} ${staging} ${flag}" != "${last}" ]; then
+      step "certificate of ${host}: ${state}"
+      last="${state} ${failures} ${staging} ${flag}"
+    fi
+    if [ "${state}" = valid ]; then
+      [ "${staging}" = false ] || die 1 "the certificate of ${host} is a staging one"
+      return 0
+    fi
+    if order_failed "${state}" "${failures}" "${staging}" "${flag}"; then
+      "${withdraw}"
+      step "order failed: ${host}"
+      printf 'uat-https: the production order for %s failed; the hostname was withdrawn and not ordered again. Use a new UAT_PREFIX to run again.\n' "${host}" >&2
+      exit 4
+    fi
+    sleep 1
+  done
+  "${withdraw}"
+  step "order failed: ${host} (no certificate within the deadline)"
+  exit 4
+}
+
+withdraw_app() {
+  api GET "/api/env/${ENV_ID}/stacks"
+  local id
+  id="$(printf '%s' "${API_BODY}" | jq -r --arg n "${APP_STACK}" '[.items[]? | select(.name == $n)][0].id // empty')"
+  [ -z "${id}" ] || api POST "/api/env/${ENV_ID}/stacks/${id}/remove" "$(jq -nc --arg n "${APP_STACK}" '{confirmName:$n,volumes:[],keepDefinition:false}')"
+  step "withdrawn: ${APP_HOST} (its stack, and so its route label, removed; HTTP ${HTTP_CODE})"
+}
+
+withdraw_self() {
+  api DELETE "/api/env/${ENV_ID}/ingress/self"
+  step "withdrawn: ${SELF_HOST} (TierPlan's own route switched off; HTTP ${HTTP_CODE})"
+}
+
+register_domain() {
+  local body
+  body="$(jq -nc --arg s "${DOMAIN}" --rawfile t "${CF_TOKEN_FILE}" '{suffix:$s,issuer:"production",token:($t | gsub("\\s"; ""))}')"
+  api POST "/api/env/${ENV_ID}/ingress/domains" "${body}"
+  body=""
+  case "${HTTP_CODE}" in
+    2??) ;;
+    *) die 1 "registering ${DOMAIN} answered HTTP ${HTTP_CODE} $(printf '%s' "${API_BODY}" | jq -r '.type // empty' 2>/dev/null)" ;;
+  esac
+  printf '%s' "${API_BODY}" >"${EVIDENCE}/domain.json"
+  step "domain ${DOMAIN} registered with the production issuer"
+  api_ok "accepting the certificate authority's terms" PUT /api/ingress/certificates/account '{"agreeTos":true}'
+}
+
+self_state() {
+  api GET "/api/env/${ENV_ID}/ingress/status"
+  printf '%s' "${API_BODY}" | jq -r '.selfRoute.state // empty' 2>/dev/null || true
+}
+
+run_tail() {
+  local job state last="" i read_state flag failures staging
+  register_domain
+
+  # The labelled stack: its hostname's one production order.
+  create_stack "${APP_STACK}" "$(app_compose labelled)"
+  deploy_stack || die 1 "the labelled stack did not deploy (HTTP ${HTTP_CODE})"
+  api GET "/api/env/${ENV_ID}/ingress/routes"
+  state="$(printf '%s' "${API_BODY}" | jq -r --arg h "${APP_HOST}" '[.routes[]? | select(.hostname == $h)][0].state // "none"')"
+  step "route of ${APP_HOST}: ${state}"
+  wait_certificate "${APP_HOST}" withdraw_app
+  poll 180 "the route of ${APP_HOST} to serve" route_serving || die 1 "the route of ${APP_HOST} did not reach serving"
+  api GET "/api/env/${ENV_ID}/ingress/routes"
+  printf '%s' "${API_BODY}" >"${EVIDENCE}/routes-app.json"
+  step "route of ${APP_HOST}: serving"
+  served_check "${APP_HOST}" app
+
+  # TierPlan's own route: the second and last order.
+  api_ok "switching TierPlan's own route on" POST "/api/env/${ENV_ID}/ingress/self" "$(jq -nc --arg h "${SELF_HOST}" '{hostname:$h}')"
+  job="$(printf '%s' "${API_BODY}" | jq -r .jobId)"
+  wait_job "/api/env/${ENV_ID}/ingress/jobs/${job}" "the own-route job" 120 || { withdraw_self; die 1 "the own-route job failed; the route was switched off and no order was made"; }
+  step "own route on for ${SELF_HOST}: waiting for the tierplan-self lines"
+  write_self_stack_file
+  stack_deploy "${EVIDENCE}/tierplan-self.yml"
+  step "stack redeployed with the tierplan-self lines"
+  last=""
+  state=""
+  for ((i = 0; i < 400; i++)); do
+    if api_up; then
+      read -r read_state failures staging flag <<<"$(cert_state "${SELF_HOST}")"
+      if order_failed "${read_state}" "${failures}" "${staging}" "${flag}"; then
+        withdraw_self
+        step "order failed: ${SELF_HOST}"
+        printf 'uat-https: the production order for %s failed; its route was switched off and not ordered again. Use a new UAT_PREFIX to run again.\n' "${SELF_HOST}" >&2
+        exit 4
+      fi
+      state="$(self_state)"
+      if [ "${state}" != "${last}" ]; then
+        step "own route state: ${state:-unknown}"
+        last="${state}"
+      fi
+      [ "${state}" != serving ] || break
+    fi
+    sleep 1
+  done
+  if [ "${state:-}" != serving ]; then
+    withdraw_self
+    step "order failed: ${SELF_HOST} (the route did not serve within the deadline)"
+    exit 4
+  fi
+  served_check "${SELF_HOST}" self
+  grep -qi 'tierplan' "${EVIDENCE}/served-self.html" || die 1 "${SELF_HOST} did not answer with TierPlan's page"
+  step "${SELF_HOST} answers with TierPlan's page"
+  restart_window route
+  step "Real certificates: ${APP_HOST} (labelled stack), ${SELF_HOST} (self route); Let's Encrypt production; one order each, none retried"
+}
+
+route_serving() {
+  api GET "/api/env/${ENV_ID}/ingress/routes"
+  [ "$(printf '%s' "${API_BODY}" | jq -r --arg h "${APP_HOST}" '[.routes[]? | select(.hostname == $h)][0].state // empty')" = serving ]
+}
+
+# ---------------------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------------------
 if [ "${mode}" = down ]; then
@@ -631,14 +809,22 @@ fi
 step "uat-https ${mode} at ${SHA8}: ${APP_HOST}, ${SELF_HOST}"
 need_tools
 devswarm_list >"${EVIDENCE}/dev-swarm-before.txt"
+if [ "${mode}" = run ]; then
+  token_check
+fi
 build_images
 rig_up
 install_tierplan
 add_swarm
 enable_ingress
 if [ "${mode}" = run ]; then
-  die 2 "the real run arrives with the next change; use rehearse"
+  run_tail
+  if ! scan_names "${EVIDENCE}" "${CF_TOKEN_FILE}"; then
+    die 5 "the evidence holds the token or a token-shaped name"
+  fi
+  step "evidence scan: no token-shaped file name, no file holds the token"
+else
+  rehearse_tail
+  step "rehearse done: everything up to the first production order, no Cloudflare call"
 fi
-rehearse_tail
-step "rehearse done: everything up to the first production order, no Cloudflare call"
 SUCCESS=1
