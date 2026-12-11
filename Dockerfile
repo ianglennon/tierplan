@@ -40,7 +40,14 @@ EXPOSE 7480
 
 # A distroless image has no curl, so the binary probes itself. It always probes
 # https and verifies TierPlan's own certificate (D-03, D-86).
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+#
+# During the 20 s start period the engine probes every second (--start-interval),
+# so after a restart the swarm VIP admits the new task about a second after
+# TierPlan answers, rather than at the engine's default 5 s start probe. Measured
+# on Engine 29 in Phase 36 (D-14): the window was 5.0 s, now about 1.0 s. Engine 24
+# ignores the flag and first probes at the 30 s interval, so there the window can last
+# until then. The steady 30 s interval is unchanged.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --start-interval=1s --retries=3 \
   CMD ["/usr/local/bin/tierplan", "healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/tierplan"]
