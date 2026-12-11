@@ -1437,6 +1437,25 @@ if command -v jq >/dev/null 2>&1; then
   fi
   expect fail "uat-https-window-of-no-200-after-readiness" scripts/uat-https.sh window-of "${uat}/probe-no-200-after.log" 1000
   expect fail "uat-https-window-of-bad-ready" scripts/uat-https.sh window-of "${uat}/probe-dark.log" soon
+
+  # A snapshot of the dev swarm left by an earlier run is not this run's: a run that stops before it
+  # takes its own (here the first tool check fails, with docker missing from PATH) neither compares
+  # against it nor lets the comparison replace its exit code.
+  uat_rc() { "$@" >/dev/null 2>&1; echo "exit=$?"; }
+  mkdir -p "${uat}/ev-stale" "${uat}/bin-nodocker"
+  for uat_tool in bash git mktemp dirname mkdir date rm grep cat; do
+    ln -sf "$(command -v "${uat_tool}")" "${uat}/bin-nodocker/${uat_tool}"
+  done
+  printf 'tierplan-dev-m1 0000000000000000\n' >"${uat}/ev-stale/dev-swarm-before.txt"
+  expect pass "uat-https-stale-snapshot-run" uat_rc env PATH="${uat}/bin-nodocker" UAT_EVIDENCE="${uat}/ev-stale" UAT_LEDGER="${uat}/stale.ledger" "$(command -v bash)" scripts/uat-https.sh rehearse
+  if [ "${LAST_OUT}" != "exit=2" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-stale-snapshot-run gave '${LAST_OUT}', want exit=2 (a missing tool, not a dev swarm comparison)"
+    failures=$((failures + 1))
+  fi
+  if [ -e "${uat}/ev-stale/dev-swarm-before.txt" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-stale-snapshot-run left the earlier run's dev-swarm-before.txt"
+    failures=$((failures + 1))
+  fi
 else
   echo "test-scripts: jq is not on PATH; skipping the uat-https helper cases"
 fi

@@ -189,6 +189,7 @@ HTTP_CODE=""
 API_BODY=""
 SUCCESS=""
 TORN_DOWN=""
+BEFORE_TAKEN="" # set once this run has recorded the dev swarm's containers; only then may it compare them
 OWNED="" # set once this run has started the throwaway host; only then may it tear it down
 SHA8="$(git rev-parse --short=8 HEAD 2>/dev/null || echo unknown)"
 
@@ -339,7 +340,9 @@ teardown() {
 }
 
 check_devswarm() {
-  [ -f "${EVIDENCE}/dev-swarm-before.txt" ] || return 0
+  # Only a run that recorded the dev swarm before its own work may judge it afterwards: a snapshot
+  # left by an earlier run says nothing about this one.
+  [ -n "${BEFORE_TAKEN}" ] && [ -f "${EVIDENCE}/dev-swarm-before.txt" ] || return 0
   devswarm_list >"${EVIDENCE}/dev-swarm-after.txt"
   if cmp -s "${EVIDENCE}/dev-swarm-before.txt" "${EVIDENCE}/dev-swarm-after.txt"; then
     step "the dev swarm's tierplan-dev-* containers are unchanged"
@@ -849,8 +852,9 @@ fi
 
 : >"${EVIDENCE}/steps.txt"
 step "uat-https ${mode} at ${SHA8}: ${APP_HOST}, ${SELF_HOST}"
+rm -f "${EVIDENCE}/dev-swarm-before.txt" "${EVIDENCE}/dev-swarm-after.txt"
 need_tools
-devswarm_list >"${EVIDENCE}/dev-swarm-before.txt"
+devswarm_list >"${EVIDENCE}/dev-swarm-before.txt" && BEFORE_TAKEN=1
 if [ "${mode}" = run ]; then
   token_check
 fi
