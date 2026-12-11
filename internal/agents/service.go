@@ -1037,7 +1037,8 @@ func (s *Service) Revoke(ctx context.Context, actor audit.Actor, envID, agentID,
 	if changed == 0 {
 		return ErrAlreadyRevoked
 	}
-	details := map[string]string{"node": row.Name, "fingerprint": row.CertFingerprint}
+	details := map[string]string{"node": row.Name, "fingerprint": row.CertFingerprint,
+		audit.DetailTag: audit.TagSecurity} // a retire, found again in the Security view (HARD-03, D-06)
 	if reason != "" {
 		details["reason"] = reason
 	}

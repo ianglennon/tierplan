@@ -577,8 +577,8 @@ var evidenceKeys = map[string]string{ActionNetworkInspectSaved: "inspect"}
 
 // DetailTag is the Details key of an entry's tag, and TagSecurity the value that marks an entry
 // as security-relevant: a copied agent identity caught on a hello, for one. The audit log
-// filters on Details[DetailTag] == TagSecurity (HARD-03), so a writer sets exactly this key
-// and value.
+// filters on Details[DetailTag] == TagSecurity through GET /api/audit?tag=security (HARD-03), and
+// every agent retire writes it, so a writer sets exactly this key and value.
 const (
 	DetailTag   = "tag"
 	TagSecurity = "security"
