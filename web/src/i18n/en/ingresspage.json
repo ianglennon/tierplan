@@ -82,7 +82,7 @@
       "no_running_task": "{{service}} has no running task.",
       "no_certificate": "No certificate has been asked for yet.",
       "not_in_bundle": "The proxies' settings don't include this route yet.",
-      "no_nodes": "No node is enrolled to serve it.",
+      "no_nodes": "No ingress proxy is connected to serve it.",
       "nodes_behind": "On {{applied}} of {{total}} nodes. The rest are still updating.",
       "ingress_off": "Ingress is off.",
       "engine_unreadable": "TierPlan couldn't read this environment just now.",

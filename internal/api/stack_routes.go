@@ -37,12 +37,13 @@ type RouteSources interface {
 	Live(nodeID string) bool
 }
 
-// StackRouteBody is one route of a stack and what it is doing now.
+// StackRouteBody is one route of a stack and what it is doing now. no_proxy is the state a route reads when no ingress
+// node is connected to the hub (D-13), so a route nothing serves is never reported as serving.
 type StackRouteBody struct {
 	Hostname string `json:"hostname" doc:"The route's hostname"`
 	Path     string `json:"path" doc:"The path prefix the route serves, / for the whole host"`
 	Service  string `json:"service" doc:"The service's name in the compose file"`
-	State    string `json:"state" enum:"serving,pending,waiting_certificate,backend_not_running,not_attached,ingress_off" doc:"serving: every active ingress node applied a bundle that holds the route. pending: the route is not in the current bundle yet, or not every active node has applied it. waiting_certificate: the route is left out until its hostname has a certificate, and reason says why. backend_not_running: the service runs no replica, or the stack is stopped. not_attached: the service is not on the ingress network, so it needs a redeploy. ingress_off: the environment's ingress is switched off. Derived when read, stored nowhere"`
+	State    string `json:"state" enum:"serving,pending,waiting_certificate,no_proxy,backend_not_running,not_attached,ingress_off" doc:"serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. pending: the route is not in the current bundle yet, or not every connected node has applied it yet. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: the route is left out until its hostname has a certificate, and reason says why. backend_not_running: the service runs no replica, or the stack is stopped. not_attached: the service is not on the ingress network, so it needs a redeploy. ingress_off: the environment's ingress is switched off. Derived when read, stored nowhere"`
 	Reason   string `json:"reason" doc:"For waiting_certificate, why the certificate is not served: no_certificate (none yet) or certificate_not_ready (one exists and cannot be served yet). Empty for every other state"`
 	Stopped  bool   `json:"stopped" doc:"True when state is backend_not_running because the stack is stopped. A stopped stack keeps its hostnames"`
 	// Conditions are the route's five conditions, derived by the same call that derives the state.

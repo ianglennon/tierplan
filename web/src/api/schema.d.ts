@@ -17623,10 +17623,10 @@ export interface components {
             /** @description The service's name in the compose file */
             service: string;
             /**
-             * @description serving: every active ingress node applied a bundle that holds the route. pending: the route is not in the current bundle yet, or not every active node has applied it. waiting_certificate: the route is left out until its hostname has a certificate, and reason says why. backend_not_running: the service runs no replica, or the stack is stopped. not_attached: the service is not on the ingress network, so it needs a redeploy. ingress_off: the environment's ingress is switched off. Derived when read, stored nowhere
+             * @description serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. pending: the route is not in the current bundle yet, or not every connected node has applied it yet. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: the route is left out until its hostname has a certificate, and reason says why. backend_not_running: the service runs no replica, or the stack is stopped. not_attached: the service is not on the ingress network, so it needs a redeploy. ingress_off: the environment's ingress is switched off. Derived when read, stored nowhere
              * @enum {string}
              */
-            state: "serving" | "pending" | "waiting_certificate" | "backend_not_running" | "not_attached" | "ingress_off";
+            state: "serving" | "pending" | "waiting_certificate" | "no_proxy" | "backend_not_running" | "not_attached" | "ingress_off";
             /** @description True when state is backend_not_running because the stack is stopped. A stopped stack keeps its hostnames */
             stopped: boolean;
         };

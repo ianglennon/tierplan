@@ -31,6 +31,9 @@ function dotOf(state: RouteHeadlineState, stopped: boolean): HealthState {
     case "waiting_certificate":
     case "not_attached":
       return "degraded";
+    case "no_proxy":
+      // Amber, not red: right after a TierPlan restart the proxies take a few seconds to reconnect.
+      return "degraded";
     case "backend_not_running":
       return stopped ? "unknown" : "offline";
     case "ingress_off":

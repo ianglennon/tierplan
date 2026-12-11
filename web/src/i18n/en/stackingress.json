@@ -74,6 +74,12 @@
         "waiting_certificate": {
           "label": "Waiting for certificate"
         },
+        "no_proxy": {
+          "label": "No proxy connected",
+          "detail": "No ingress proxy is connected, so nothing is served.",
+          "detailStandalone": "The proxy isn't connected, so nothing is served.",
+          "detailNodes": "{{ready}} of {{expected}} proxy nodes are ready."
+        },
         "backend_not_running": {
           "label": "Backend not running",
           "stopped": "The stack is stopped.",
