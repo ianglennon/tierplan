@@ -139,7 +139,7 @@ func holderEventTable() []struct {
 		}
 	}
 	add("image", true, "pull", "tag", "untag", "delete", "load", "import")
-	add("node", true, "create", "remove")
+	add("node", true, "create", "update", "remove")
 	add("container", true, "create", "destroy")
 	add("service", true, "create", "update", "remove")
 	add("container", false, "start", "die", "stop", "kill", "update", "rename")
@@ -148,7 +148,6 @@ func holderEventTable() []struct {
 	add("secret", false, "create")
 	add("config", false, "create")
 	add("image", false, "push", "save")
-	add("node", false, "update")
 	out = append(out,
 		tc{"image delete invalidate-only", inv("image", "delete"), false},
 		tc{"container destroy invalidate-only", inv("container", "destroy"), false},

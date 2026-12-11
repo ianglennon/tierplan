@@ -1074,6 +1074,49 @@ func TestVulnScanAgentSessionStartCatchesBellUp(t *testing.T) {
 	})
 }
 
+// IN-05, D-16: a swarm node that comes back reaches the server only as a node update event (the feed drops its old and
+// new state), and the image its containers hold is held again once it is. The update kicks the reconciler, so the bell
+// catches up within one coalesce with no new stored result.
+func TestVulnScanNodeBackCatchesBellUp(t *testing.T) {
+	l := newLedgerRig(t)
+	l.closeBaseline(t)
+	l.runReconciler(t)
+	if nw := l.bell(t).New; len(nw) != 0 {
+		t.Fatalf("bell New = %+v after the opening reconcile of an environment that holds nothing, want none", nw)
+	}
+
+	// The watch follows the environment, as monitor.Watch announces it in the server.
+	l.vs.holderWatch.Clock = l.clk
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.vs.holderWatch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testsupport.Await(t, "the holder watch to stop", done)
+	})
+	l.vs.holderWatch.EnvStarted(l.env.ID)
+	if got := testsupport.Await(t, "the watch to subscribe", l.feed.subscribed); got != l.env.ID {
+		t.Fatalf("the watch subscribed to %q, want %q", got, l.env.ID)
+	}
+
+	// The node returns: its image is held and its result is stored already, and the event is all that tells the server.
+	k := ledgerKey(1)
+	l.holders.add(l.env.ID, scanHolder(l.env.ID, k, "nginx:1.27"))
+	l.store(t, k, vulnscan.ScopeShared, finding("CVE-2026-0001", 9.8))
+	l.feed.send(l.env.ID, dockerx.EventRow{
+		ID: "1", Time: ledgerT0.Add(time.Second), TimeNano: ledgerT0.UnixNano() + 1,
+		Type: "node", Scope: "swarm", Action: "update", ActorID: "node-1",
+	})
+	l.coalesce(t)
+	nw := l.bell(t).New
+	if len(nw) != 1 || nw[0].Repository != "docker.io/library/nginx" {
+		t.Fatalf("bell New = %+v one coalesce after the node update, want nginx raised", nw)
+	}
+}
+
 // noNodes is the gate's node reader for a test that only looks at what the wiring builds.
 type noNodes struct{}
 
