@@ -15,7 +15,7 @@ const (
 	CondBackendHealthy = "backend_healthy"
 	// CondCertificateReady: the route's hostname has a certificate the bundle can carry.
 	CondCertificateReady = "certificate_ready"
-	// CondApplied: every active node applied a bundle that holds the route.
+	// CondApplied: the connected nodes applied a bundle that holds the route, and at least one node is connected.
 	CondApplied = "applied"
 )
 
@@ -35,7 +35,7 @@ const (
 	ReasonNoCertificate       = "no_certificate"
 	ReasonCertificateNotReady = "certificate_not_ready"
 	ReasonNotInBundle         = "not_in_bundle"
-	ReasonNoNodes             = "no_nodes"
+	ReasonNoNodes             = "no_nodes" // no connected node
 	ReasonNodesBehind         = "nodes_behind"
 	ReasonIngressOff          = "ingress_off"
 	ReasonEngineUnreadable    = "engine_unreadable"
@@ -53,8 +53,8 @@ type Condition struct {
 	// Message is the hint of the failure of a certificate that is not ready because its last order failed, otherwise
 	// empty.
 	Message string
-	// Applied and Total are the active nodes that applied the bundle and the active nodes there are. They are set on the
-	// CondApplied condition only.
+	// Applied and Total are the connected nodes that applied the bundle and the active (enrolled, not revoked) nodes there are.
+	// They are set on the CondApplied condition only.
 	Applied, Total int
 }
 
@@ -134,18 +134,22 @@ func certificateCondition(in RouteStateInput, key RouteKey) Condition {
 	return c
 }
 
-// appliedCondition is whether every active node applied a bundle that holds the route.
+// appliedCondition is whether the connected nodes applied a bundle that holds the route (D-13). With no bundle it is unknown.
+// With readable nodes and none connected it is not ready with no_nodes, given before not_in_bundle because a route no proxy
+// serves is no_proxy whatever the bundle holds. Then a route the bundle leaves out is not_in_bundle, unreadable nodes are
+// unknown, a connected node on an older bundle is nodes_behind, and otherwise it is ready: an offline node holding the
+// current bundle adds nothing and one holding an old bundle takes nothing away.
 func appliedCondition(in RouteStateInput, key RouteKey) Condition {
 	switch {
 	case !in.BundleKnown:
 		return unknown(CondApplied, ReasonNoBundle)
+	case !in.NodesUnreadable && in.LiveNodes <= 0:
+		return notReady(CondApplied, ReasonNoNodes)
 	case !in.InBundle[key]:
 		return notReady(CondApplied, ReasonNotInBundle)
 	case in.NodesUnreadable:
 		return unknown(CondApplied, ReasonEngineUnreadable)
-	case in.ActiveNodes <= 0:
-		return notReady(CondApplied, ReasonNoNodes)
-	case in.AppliedNodes < in.ActiveNodes:
+	case in.AppliedNodes < in.LiveNodes:
 		return notReady(CondApplied, ReasonNodesBehind)
 	default:
 		return ready(CondApplied)
@@ -207,7 +211,8 @@ func SystemRouteConditions(in RouteStateInput, r ingress.Route, attached, attach
 
 // SystemRouteState is the state and reason of a system route from its conditions, with RouteStates' precedence: ingress off,
 // then the backend not running, then not attached (reason self_not_attached), then unknown when the network or the backend
-// could not be read, then waiting for a certificate (reason the certificate's), then pending, and serving last. A condition
+// could not be read, then waiting for a certificate (reason the certificate's), then no proxy (no node is connected: the applied
+// condition is not ready with no_nodes), then pending, and serving last. A condition
 // list that is not the five of SystemRouteConditions is unknown.
 func SystemRouteState(conds []Condition) (state, reason string) {
 	by := map[string]Condition{}
@@ -229,6 +234,8 @@ func SystemRouteState(conds []Condition) (state, reason string) {
 		return RouteUnknown, ""
 	case cert.State == CondNotReady:
 		return RouteWaitingCertificate, cert.Reason
+	case applied.State == CondNotReady && applied.Reason == ReasonNoNodes:
+		return RouteNoProxy, ""
 	case cert.State != CondReady || applied.State != CondReady:
 		return RoutePending, ""
 	}

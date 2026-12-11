@@ -17,11 +17,12 @@ import (
 // systemRoute is TierPlan's own route as the store holds it.
 var systemRoute = ingress.Route{Hostname: "tp.apps.example.org", PathPrefix: "/", Service: "tierplan", Port: 7480, Scheme: ingress.SchemeHTTPS}
 
-// systemServingInput is the environment's input with the system route in the current bundle and both active nodes applied it.
+// systemServingInput is the environment's input with the system route in the current bundle and both active nodes connected
+// and applied it.
 func systemServingInput() stackops.RouteStateInput {
 	key := stackops.RouteKey{Hostname: systemRoute.Hostname, Path: "/"}
 	return stackops.RouteStateInput{
-		Enabled: true, BundleKnown: true, NodesApplied: true, ActiveNodes: 2, AppliedNodes: 2,
+		Enabled: true, BundleKnown: true, NodesApplied: true, ActiveNodes: 2, LiveNodes: 2, AppliedNodes: 2,
 		InBundle: map[stackops.RouteKey]bool{key: true},
 	}
 }
@@ -142,6 +143,53 @@ func TestSystemRouteConditions(t *testing.T) {
 		t.Parallel()
 		if state, _ := stackops.SystemRouteState(nil); state != stackops.RouteUnknown {
 			t.Errorf("state of no conditions = %q, want unknown", state)
+		}
+	})
+}
+
+// D-13: with no node connected the system route's applied condition is not ready with no_nodes and its state is no_proxy
+// with an empty reason, the state RouteStates gives a stack route from the same input; self not attached still wins.
+func TestSystemRouteStateNoProxy(t *testing.T) {
+	t.Parallel()
+	noProxy := func() stackops.RouteStateInput {
+		in := systemServingInput()
+		in.LiveNodes, in.AppliedNodes, in.NodesApplied = 0, 0, false
+		return in
+	}
+	t.Run("no connected node is no_proxy with no reason", func(t *testing.T) {
+		t.Parallel()
+		conds := stackops.SystemRouteConditions(noProxy(), systemRoute, true, true)
+		if a := conds[4]; a.State != stackops.CondNotReady || a.Reason != stackops.ReasonNoNodes {
+			t.Errorf("applied = %s/%s, want not_ready/no_nodes", a.State, a.Reason)
+		}
+		if state, reason := stackops.SystemRouteState(conds); state != stackops.RouteNoProxy || reason != "" {
+			t.Errorf("state = %q (%q), want no_proxy with an empty reason", state, reason)
+		}
+	})
+	t.Run("self not attached still wins", func(t *testing.T) {
+		t.Parallel()
+		conds := stackops.SystemRouteConditions(noProxy(), systemRoute, false, true)
+		if state, reason := stackops.SystemRouteState(conds); state != stackops.RouteNotAttached || reason != stackops.ReasonSelfNotAttached {
+			t.Errorf("state = %q (%q), want not_attached (self_not_attached)", state, reason)
+		}
+	})
+	t.Run("the stack route state is the same from the same input", func(t *testing.T) {
+		t.Parallel()
+		in := noProxy()
+		in.Routes = []ingress.Route{systemRoute}
+		in.Running, in.Attached = map[string]int{"tierplan": 1}, map[string]bool{"tierplan": true}
+		got := stackops.RouteStates(in)
+		state, _ := stackops.SystemRouteState(stackops.SystemRouteConditions(in, systemRoute, true, true))
+		if len(got) != 1 || got[0].State != state || state != stackops.RouteNoProxy {
+			t.Errorf("RouteStates = %+v, SystemRouteState = %q, want both no_proxy", got, state)
+		}
+	})
+	t.Run("a connected node that applied the bundle serves", func(t *testing.T) {
+		t.Parallel()
+		in := systemServingInput()
+		in.ActiveNodes, in.LiveNodes, in.AppliedNodes = 3, 1, 1
+		if state, _ := stackops.SystemRouteState(stackops.SystemRouteConditions(in, systemRoute, true, true)); state != stackops.RouteServing {
+			t.Errorf("state = %q, want serving", state)
 		}
 	})
 }
