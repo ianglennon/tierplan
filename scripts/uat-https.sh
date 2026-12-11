@@ -265,7 +265,7 @@ login() {
   pw="$(cat "${EVIDENCE}/admin-password")"
   rm -f "${WORK}/jar"
   CSRF=""
-  api POST /api/auth/login "$(jq -nc --arg u admin --arg p "${pw}" '{username:$u,password:$p}')"
+  api POST /api/auth/login "$(UAT_PW="${pw}" jq -nc '{username:"admin",password:env.UAT_PW}')"
   [ "${HTTP_CODE}" = 200 ] || return 1
   CSRF="$(printf '%s' "${API_BODY}" | jq -r .csrfToken)"
   [ -n "${CSRF}" ] && [ "${CSRF}" != null ]
@@ -498,8 +498,9 @@ install_tierplan() {
   pw="$(openssl rand -hex 16)"
   printf '%s' "${pw}" >"${EVIDENCE}/admin-password"
   chmod 600 "${EVIDENCE}/admin-password"
-  code="$(printf '%s' "$(jq -nc --arg t "${token}" --arg p "${pw}" --arg u "${PUB}" \
-    '{token:$t,username:"admin",password:$p,instanceName:"UAT HTTPS",publicUrl:$u}')" \
+  # The secrets reach jq through its environment, never its command line.
+  code="$(printf '%s' "$(UAT_TOKEN="${token}" UAT_PW="${pw}" UAT_URL="${PUB}" jq -nc \
+    '{token:env.UAT_TOKEN,username:"admin",password:env.UAT_PW,instanceName:"UAT HTTPS",publicUrl:env.UAT_URL}')" \
     | curl -sS -o "${WORK}/setup.json" -w '%{http_code}' --max-time 60 --cacert "${EVIDENCE}/server.crt" \
       -H 'Content-Type: application/json' --data-binary @- "https://127.0.0.1:${PORT}/api/setup/complete")" || code=000
   [ "${code}" = 200 ] || die 1 "setup answered HTTP ${code}"
