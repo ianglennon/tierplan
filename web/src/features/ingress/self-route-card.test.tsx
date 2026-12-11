@@ -8,7 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { SelfRouteCard, selfRouteHeadline } from "@/features/ingress/self-route-card";
+import {
+  SelfRouteCard,
+  selfRouteHeadline,
+  selfRouteRefetchInterval,
+} from "@/features/ingress/self-route-card";
 import { SettingsTab } from "@/features/ingress/settings-tab";
 import { routeHeadline } from "@/features/stacks/route-state";
 import i18n from "@/i18n";
@@ -31,6 +35,7 @@ type Write = { method: string; path: string; body: Json };
 
 let envType: "swarm" | "standalone";
 let ingressOn: boolean;
+let nodes: { expected: number; enrolled: number; ready: number };
 let selfRoute: Json | undefined;
 let statusAnswer: (() => Promise<Response> | Response) | null;
 let statusCalls: number;
@@ -84,7 +89,7 @@ function statusBody(env: string): Json {
     redeploy: [],
     accessLogs: false,
     tokenDisabled: false,
-    nodes: { expected: 1, enrolled: 1, ready: 1 },
+    nodes,
     ...(env === ENV && selfRoute ? { selfRoute } : {}),
   };
 }
@@ -109,6 +114,7 @@ beforeEach(() => {
   setCsrfToken(null);
   envType = "swarm";
   ingressOn = true;
+  nodes = { expected: 1, enrolled: 1, ready: 1 };
   selfRoute = route();
   statusAnswer = null;
   statusCalls = 0;
@@ -578,6 +584,93 @@ describe("every state", () => {
       ),
     ).toBeTruthy();
     expect(within(region).queryByText(/Serve TierPlan itself/)).toBeNull();
+  });
+});
+
+// D-13: with the proxy service gone the server answers no_proxy, and the card draws that and nothing of its own: no
+// counting of nodes, no Serving, no pulse, and the way to turn the route off stays open.
+describe("no proxy connected (D-13)", () => {
+  const on = { on: true, host: HOST, attached: true, state: "no_proxy" };
+  const first = `No ingress proxy is connected, so nothing is served on ${HOST}. ${DIRECT} keeps working.`;
+
+  it("draws the amber dot, the word and the detail with the server's counts", async () => {
+    nodes = { expected: 2, enrolled: 2, ready: 0 };
+    selfRoute = route(on);
+    mountCard();
+    const region = await card();
+    const lines = Array.from(statusBlock(region).children).map((el) => el.textContent);
+    expect(lines).toEqual(["No proxy connected", `${first} 0 of 2 proxy nodes are ready.`]);
+    const dot = within(statusBlock(region))
+      .getByText("No proxy connected")
+      .parentElement?.querySelector("span[aria-hidden='true']") as HTMLElement;
+    expect(dot.className).toContain("bg-status-warning");
+    expect(dot.className).not.toContain("animate-pulse");
+    expect(region.textContent).not.toContain("Serving");
+    expect(region.textContent).not.toContain("Rolling out");
+    expect(region.textContent).not.toContain("Offline");
+    expect(region.textContent).not.toContain("Down");
+    expect(region.querySelector('[role="status"], [aria-live]')).toBeNull();
+    expect(selfRouteHeadline("no_proxy")).toEqual(routeHeadline("no_proxy", false));
+  });
+
+  it("leaves the nodes sentence out when there are no proxy nodes", async () => {
+    nodes = { expected: 0, enrolled: 0, ready: 0 };
+    selfRoute = route(on);
+    mountCard();
+    const region = await card();
+    const lines = Array.from(statusBlock(region).children).map((el) => el.textContent);
+    expect(lines).toEqual(["No proxy connected", first]);
+  });
+
+  it("keeps its sentence with the host on a standalone host", async () => {
+    nodes = { expected: 1, enrolled: 1, ready: 0 };
+    envType = "standalone";
+    selfRoute = route({ ...on, kind: "standalone" });
+    mountCard();
+    const region = await card();
+    const lines = Array.from(statusBlock(region).children).map((el) => el.textContent);
+    expect(lines).toEqual(["No proxy connected", `${first} 0 of 1 proxy nodes are ready.`]);
+  });
+
+  it("draws the hostname and the direct address as text, never as markup", async () => {
+    const markup = "<b>x</b>.example.org";
+    selfRoute = route({ ...on, host: markup, directAddress: "https://<i>y</i>.example.org" });
+    mountCard();
+    const region = await card();
+    const detail = statusBlock(region).children[1] as HTMLElement;
+    expect(detail.className).toContain("break-words");
+    expect(detail.textContent).toContain(markup);
+    expect(detail.querySelector("b, i")).toBeNull();
+  });
+
+  it("keeps the way to turn the route off open", async () => {
+    selfRoute = route(on);
+    mountCard();
+    const turnOff = await button("Turn off own route");
+    expect(turnOff.disabled).toBe(false);
+    expect(reasonOf(turnOff)).toBeUndefined();
+  });
+
+  it("reads Off, never no_proxy, when the route is not on", async () => {
+    selfRoute = route({ on: false, state: "no_proxy" });
+    mountCard();
+    const region = await card();
+    expect(statusBlock(region).textContent).toBe("Off");
+  });
+
+  it("reads every 10 s while it holds, and again as Serving once a proxy has applied the bundle", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    expect(selfRouteRefetchInterval("no_proxy", false, true)).toBe(10_000);
+    expect(selfRouteRefetchInterval("serving", false, true)).toBe(30_000);
+    selfRoute = route(on);
+    mountCard();
+    const region = await card();
+    expect(statusBlock(region).textContent).toContain("No proxy connected");
+    const before = statusCalls;
+    selfRoute = route({ ...on, state: "serving" });
+    await advance(10_000);
+    expect(statusCalls).toBeGreaterThan(before);
+    await waitUnderFakeClock(() => expect(statusBlock(region).textContent).toBe("Serving"));
   });
 });
 

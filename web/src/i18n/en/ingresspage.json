@@ -468,7 +468,9 @@
           "waitingCertificate": "Nothing is served on {{host}} until it is ready. {{direct}} keeps working.",
           "notAttachedSwarm": "TierPlan's own service isn't on the tierplan-self network yet. Nothing is served on {{host}} until it is. Add the lines below to your stack file and deploy it again.",
           "notAttachedStandalone": "TierPlan's container isn't on the tierplan-self network yet. TierPlan connects it itself on the next check.",
-          "unknown": "TierPlan couldn't read this just now."
+          "unknown": "TierPlan couldn't read this just now.",
+          "noProxy": "No ingress proxy is connected, so nothing is served on {{host}}. {{direct}} keeps working.",
+          "noProxyNodes": "{{ready}} of {{expected}} proxy nodes are ready."
         },
         "offBody": "Serve TierPlan itself on a hostname through ingress, with a certificate. It uses its own network, so the other routes can't reach TierPlan.",
         "facts": {
