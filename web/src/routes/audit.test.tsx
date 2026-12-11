@@ -836,3 +836,119 @@ describe("the scoped view of an env Admin (D-09)", () => {
     );
   });
 });
+
+describe("the Security category (D-07)", () => {
+  const categoryTrigger = () => screen.findByRole("combobox", { name: /^Category/ });
+
+  it("asks the server for tag=security, shows Category Security, and exports the same filter", async () => {
+    renderAt("/audit?tag=security");
+    await screen.findByText("Signed in");
+    expect(lastList().get("tag")).toBe("security");
+    expect((await categoryTrigger()).textContent).toBe("Security");
+    expect(
+      (screen.getByRole("button", { name: "Clear filters" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Export" }), { key: "Enter" });
+    const csv = await screen.findByRole("menuitem", { name: "Export CSV" });
+    const url = new URL(csv.getAttribute("href") as string, "http://tierplan.test");
+    expect(url.searchParams.get("tag")).toBe("security");
+  });
+
+  it("writes tag=security to the URL when Security is chosen and removes it for All categories", async () => {
+    const router = renderAt("/audit");
+    await screen.findByText("Signed in");
+    expect(lastList().has("tag")).toBe(false);
+    fireEvent.keyDown(await categoryTrigger(), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "Security" }));
+    await waitFor(() =>
+      expect((router.state.location.search as Record<string, unknown>).tag).toBe("security"),
+    );
+    await waitFor(() => expect(lastList().get("tag")).toBe("security"));
+    fireEvent.keyDown(await categoryTrigger(), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "All categories" }));
+    await waitFor(() =>
+      expect((router.state.location.search as Record<string, unknown>).tag).toBeUndefined(),
+    );
+    // The page without a tag is the one fetched first and is still fresh, so it is drawn from the cache.
+    await waitFor(async () => expect((await categoryTrigger()).textContent).toBe("All categories"));
+  });
+
+  it("combines with the user filter, and Clear filters removes every one including the tag", async () => {
+    const router = renderAt("/audit?user=alice&tag=security&range=30d");
+    await screen.findByText("Signed in");
+    expect(lastList().get("user")).toBe("alice");
+    expect(lastList().get("tag")).toBe("security");
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => {
+      const search = router.state.location.search as Record<string, unknown>;
+      expect(search.tag).toBeUndefined();
+      expect(search.user).toBeUndefined();
+      expect(search.range).toBe("24h");
+    });
+    await waitFor(() => expect(lastList().has("tag")).toBe(false));
+  });
+
+  it("drops a tag it does not know, renders All categories and asks for no tag", async () => {
+    renderAt("/audit?tag=bogus");
+    await screen.findByText("Signed in");
+    expect((await categoryTrigger()).textContent).toBe("All categories");
+    expect(listCalls().every((c) => !c.search.has("tag"))).toBe(true);
+    expect(screen.queryByText("Couldn't load the audit log.")).toBeNull();
+  });
+
+  it("words the empty state for security entries, with Clear filters", async () => {
+    answer = () => Response.json({ items: [], nextCursor: null, retentionDays: 90 });
+    const router = renderAt("/audit?tag=security&range=30d");
+    expect(await screen.findByText("No audit entries match these filters.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "No security entries in this time range. Try a wider time range or clear the filters.",
+      ),
+    ).toBeTruthy();
+    const buttons = screen.getAllByRole("button", { name: "Clear filters" });
+    fireEvent.click(buttons[buttons.length - 1] as HTMLElement);
+    await waitFor(() =>
+      expect((router.state.location.search as Record<string, unknown>).tag).toBeUndefined(),
+    );
+  });
+
+  it("keeps the ordinary empty body when another filter is set and there is no tag", async () => {
+    answer = () => Response.json({ items: [], nextCursor: null, retentionDays: 90 });
+    renderAt("/audit?user=nobody&range=30d");
+    expect(await screen.findByText("Try a wider time range or clear the filters.")).toBeTruthy();
+    expect(screen.queryByText(/No security entries/)).toBeNull();
+  });
+
+  it("keeps the filter bar and its category while the new page loads", async () => {
+    answer = () => new Promise<Response>(() => {});
+    renderAt("/audit?tag=security");
+    await waitFor(() =>
+      expect(document.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(5),
+    );
+    expect((await categoryTrigger()).textContent).toBe("Security");
+  });
+
+  it("keeps the category beside the error state when the list fails", async () => {
+    answer = () => new Response("{}", { status: 500 });
+    renderAt("/audit?tag=security");
+    expect(await screen.findByText("Couldn't load the audit log.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect((await categoryTrigger()).textContent).toBe("Security");
+  });
+
+  it("draws only the rows the server returns for an environment Admin", async () => {
+    me = ENV_ADMIN;
+    answer = () =>
+      Response.json({
+        items: [
+          entry({ action: "agent.revoked", target: "agent-1", details: { tag: "security" } }),
+        ],
+        nextCursor: null,
+        retentionDays: 90,
+      });
+    renderAt("/audit?tag=security");
+    expect(await screen.findByText("agent-1")).toBeTruthy();
+    expect(lastList().get("tag")).toBe("security");
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+  });
+});

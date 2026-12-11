@@ -477,6 +477,7 @@
     "empty": {
       "title": "No audit entries match these filters.",
       "body": "Try a wider time range or clear the filters.",
+      "bodySecurity": "No security entries in this time range. Try a wider time range or clear the filters.",
       "clear": "Clear filters"
     },
     "error": {
