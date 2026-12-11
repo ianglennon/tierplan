@@ -180,7 +180,8 @@ ledger_claim() {
 # retries a failed attempt on Let's Encrypt's own schedule (1 minute, then 10, internal/acme/ledger.go), and those
 # retries are part of the same order: the harness never orders a hostname again itself. A failed attempt is
 # therefore kept as evidence (attempt_failed) and waited out; the order has failed once UAT_MAX_FAILED_ATTEMPTS
-# attempts in a row failed (default 2, about 11 minutes in), or at the deadline (UAT_ORDER_DEADLINE seconds).
+# attempts in a row failed (default 2, about 2 minutes in: the retry comes a minute after the first failure), or at
+# the deadline (UAT_ORDER_DEADLINE seconds).
 order_failed() {
   [ "${2:-0}" -ge "${MAX_FAILED_ATTEMPTS:-${UAT_MAX_FAILED_ATTEMPTS:-2}}" ]
 }
@@ -223,6 +224,10 @@ ORDER_DEADLINE="${UAT_ORDER_DEADLINE:-900}"
 SKIP_BUILD="${UAT_SKIP_BUILD:-}"
 ISSUER="${UAT_ISSUER:-production}"
 case "${ISSUER}" in production | staging) ;; *) echo "uat-https: UAT_ISSUER must be production or staging" >&2; exit 2 ;; esac
+# Checked here, before the ledger claim: a bad value would otherwise end an order at once (0) or never (abc),
+# and either way spend a production hostname.
+case "${MAX_FAILED_ATTEMPTS}" in '' | *[!0-9]* | 0) echo "uat-https: UAT_MAX_FAILED_ATTEMPTS must be a whole number of at least 1" >&2; exit 2 ;; esac
+case "${ORDER_DEADLINE}" in '' | *[!0-9]* | 0) echo "uat-https: UAT_ORDER_DEADLINE must be a whole number of seconds, at least 1" >&2; exit 2 ;; esac
 APP_HOST="${PREFIX}-app.${DOMAIN}"
 SELF_HOST="${PREFIX}-self.${DOMAIN}"
 APP_STACK="${PREFIX}app"
