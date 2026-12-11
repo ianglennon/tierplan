@@ -97,10 +97,15 @@ func joinDialHosts(sources ...func() []string) func() []string {
 }
 
 // routeSources gives the stack routes what the state of a route is read from: the reconciler's bundle and skipped list,
-// and the hub service's node list (D-24).
+// and the hub service's node list (D-24). hub answers which nodes are connected now (D-13).
 type routeSources struct {
 	*ingressrecon.Reconciler
 	*ingresshub.Service
+	hub *ingresshub.Hub
 }
+
+// Live is whether the node's session is connected now: the rule the ingress status counts a ready proxy by (proxyReady), so
+// a route is never derived as served while no proxy is connected (D-13). Without a hub it answers false.
+func (s routeSources) Live(nodeID string) bool { return s.hub != nil && s.hub.Live(nodeID) }
 
 var _ api.RouteSources = routeSources{}

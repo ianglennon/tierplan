@@ -33,6 +33,8 @@ type RouteSources interface {
 	Current(envID string) (ingressbundle.Bundle, bool)
 	// ListNodes is the environment's ingress nodes, revoked ones included.
 	ListNodes(ctx context.Context, envID string) ([]ingresshub.Node, error)
+	// Live is whether the node's session is connected now, the rule the ingress status counts a ready proxy by (D-13).
+	Live(nodeID string) bool
 }
 
 // StackRouteBody is one route of a stack and what it is doing now.
@@ -249,8 +251,8 @@ func hostServiceFacts(ctx context.Context, d StacksDeps, envID string, stackName
 }
 
 // readBundleState fills in what the reconciler and the nodes say: the routes the current bundle left out and why, the
-// ones it holds, how many active nodes there are and how many applied it, and whether the environment has a bundle at
-// all, and whether the nodes could be read. Only the certificate reasons count as a wait. With no sources the routes are
+// ones it holds, how many active nodes there are, how many of them are connected now and how many of those applied it, and
+// whether the environment has a bundle at all, and whether the nodes could be read. Only the certificate reasons count as a wait. With no sources the routes are
 // pending: nothing says a node has them.
 func (d StacksDeps) readBundleState(ctx context.Context, envID string, in *stackops.RouteStateInput) {
 	src := d.IngressRoutes
@@ -281,21 +283,22 @@ func (d StacksDeps) readBundleState(ctx context.Context, envID string, in *stack
 		in.NodesUnreadable = true
 		return
 	}
-	in.NodesApplied = true
+	// A node counts toward serving only while its session is connected now (D-13, the rule proxyReady uses): a proxy whose
+	// session ended, or whose service was removed, serves nothing whatever bundle it last applied.
 	for _, n := range nodes {
 		if n.Status != "active" {
 			continue
 		}
 		in.ActiveNodes++
+		if !src.Live(n.ID) {
+			continue
+		}
+		in.LiveNodes++
 		if n.AppliedBundleID == bundle.ID {
 			in.AppliedNodes++
-		} else {
-			in.NodesApplied = false
 		}
 	}
-	if in.ActiveNodes == 0 {
-		in.NodesApplied = false
-	}
+	in.NodesApplied = in.LiveNodes > 0 && in.AppliedNodes == in.LiveNodes
 }
 
 // readCertMessages fills in, for each hostname the current bundle left out because its certificate is not ready and
