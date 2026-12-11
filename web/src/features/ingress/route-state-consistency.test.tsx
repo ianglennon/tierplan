@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RoutesTab } from "@/features/ingress/routes-tab";
+import { SelfRouteCard } from "@/features/ingress/self-route-card";
 import { StackRoutes } from "@/features/stacks/stack-routes";
 import "@/i18n";
 import { makeMe } from "@/test-me";
@@ -23,13 +24,13 @@ type Json = Record<string, unknown>;
 
 // The route as the server answers it for both pages: the service web is off the ingress network and runs no
 // replica, so the state is backend_not_running and its two conditions are not ready.
-function fixture(stopped: boolean): Json {
+function fixture(stopped: boolean, state = "backend_not_running"): Json {
   return {
     hostname: "app.example.com",
     path: "/",
     reason: "",
     service: "web",
-    state: "backend_not_running",
+    state,
     stopped,
   };
 }
@@ -45,11 +46,13 @@ function conditions(): Json[] {
 }
 
 let stopped: boolean;
+let routeState: string;
 let client: QueryClient;
 
 beforeEach(() => {
   setCsrfToken(null);
   stopped = false;
+  routeState = "backend_not_running";
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal(
     "fetch",
@@ -57,14 +60,14 @@ beforeEach(() => {
       const path = new URL(req.url).pathname;
       if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: "viewer" } }));
       if (path === `/api/env/${ENV}/stacks/s1/routes`) {
-        return Response.json({ routes: [fixture(stopped)] });
+        return Response.json({ routes: [fixture(stopped, routeState)] });
       }
       if (path === `/api/env/${ENV}/ingress/routes`) {
         return Response.json({
           enabled: true,
           routes: [
             {
-              ...fixture(stopped),
+              ...fixture(stopped, routeState),
               kind: "route",
               ownerKind: "stack",
               port: 8080,
@@ -75,6 +78,31 @@ beforeEach(() => {
               conditions: conditions(),
             },
           ],
+        });
+      }
+      if (path === `/api/env/${ENV}/ingress/status`) {
+        return Response.json({
+          enabled: true,
+          enableFailed: false,
+          disablingIncomplete: false,
+          paused: false,
+          pendingWipes: 0,
+          redeploy: [],
+          accessLogs: false,
+          tokenDisabled: false,
+          nodes: { expected: 1, enrolled: 1, ready: 0 },
+          selfRoute: {
+            here: "yes",
+            on: true,
+            host: "tierplan.example.com",
+            state: routeState,
+            reason: "",
+            directAddress: "https://tierplan.example.com:7480",
+            kind: "swarm_service",
+            attached: true,
+            network: "tierplan-self",
+            carveOut: false,
+          },
         });
       }
       return Response.json({}, { status: 404 });
@@ -145,5 +173,43 @@ describe("a route on the stack page and on the Ingress page", () => {
     expect(dotClass(ingressRow)).toContain("bg-status-unknown");
     expect(dotClass(ingressRow)).toBe(dotClass(stackRow));
     expect(dotClass(stackRow)).not.toContain("bg-status-offline");
+  });
+});
+
+// D-13: with no proxy connected, every surface that draws a route says so in the same word on the same dot, and none of
+// them says Serving. The detail lines are each page's own and are not compared here.
+describe("a route with no proxy connected, on every surface", () => {
+  it("reads No proxy connected on the amber dot on the card, the stack page and the Ingress page", async () => {
+    routeState = "no_proxy";
+    render(
+      <QueryClientProvider client={client}>
+        <TestRouter>
+          <TooltipProvider>
+            <section data-testid="card">
+              <SelfRouteCard envId={ENV} />
+            </section>
+            <section data-testid="stack-page">
+              <StackRoutes envId={ENV} stack={{ id: "s1", stopped, target: "swarm" }} />
+            </section>
+            <section data-testid="ingress-page">
+              <RoutesTab envId={ENV} />
+            </section>
+          </TooltipProvider>
+        </TestRouter>
+      </QueryClientProvider>,
+    );
+    const surfaces = ["card", "stack-page", "ingress-page"];
+    const dots: string[] = [];
+    for (const id of surfaces) {
+      const surface = await screen.findByTestId(id);
+      const word = await waitFor(() => within(surface).getByText("No proxy connected"));
+      const dot = word.parentElement?.querySelector("span[aria-hidden='true']");
+      if (!dot) throw new Error(`no dot beside the word on ${id}`);
+      dots.push(dot.className);
+      expect(within(surface).queryByText("Serving")).toBeNull();
+    }
+    expect(dots[0]).toContain("bg-status-warning");
+    expect(dots[1]).toBe(dots[0]);
+    expect(dots[2]).toBe(dots[0]);
   });
 });
