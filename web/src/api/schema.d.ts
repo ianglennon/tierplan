@@ -10672,10 +10672,10 @@ export interface components {
             /** @description The route's hostname */
             host: string;
             /**
-             * @description serving: every active ingress node applied a bundle that holds the route. pending: the proxies are still picking it up. waiting_certificate: its hostname has no certificate the bundle can carry yet. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived like the route's card on the ingress page
+             * @description serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. pending: the proxies are still picking it up. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: its hostname has no certificate the bundle can carry yet. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived like the route's card on the ingress page
              * @enum {string}
              */
-            state: "serving" | "pending" | "waiting_certificate" | "self_not_attached" | "unknown";
+            state: "serving" | "pending" | "no_proxy" | "waiting_certificate" | "self_not_attached" | "unknown";
         };
         HTTPSStatusBody: {
             /** @description The Let's Encrypt state; left out when this build has no Let's Encrypt support */
@@ -11693,10 +11693,10 @@ export interface components {
             /** @description The name of that stack; empty when stackId is */
             stackName: string;
             /**
-             * @description What the route is doing now, the same state the stack page reads: serving, pending, waiting_certificate, backend_not_running, not_attached or ingress_off. unknown: the engine could not be read, so what runs is not known; for TierPlan's own route, whether TierPlan is on the tierplan-self network is not known yet. TierPlan's own route (ownerKind system) is derived the same way, and reads not_attached while TierPlan is not on the tierplan-self network. Empty for a claim and a reserved name. Derived when read, stored nowhere
+             * @description What the route is doing now, the same state the stack page reads: serving, pending, waiting_certificate, no_proxy, backend_not_running, not_attached or ingress_off. serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. unknown: the engine could not be read, so what runs is not known; for TierPlan's own route, whether TierPlan is on the tierplan-self network is not known yet. TierPlan's own route (ownerKind system) is derived the same way, and reads not_attached while TierPlan is not on the tierplan-self network. Empty for a claim and a reserved name. Derived when read, stored nowhere
              * @enum {string}
              */
-            state: "serving" | "pending" | "waiting_certificate" | "backend_not_running" | "not_attached" | "ingress_off" | "unknown" | "";
+            state: "serving" | "pending" | "waiting_certificate" | "no_proxy" | "backend_not_running" | "not_attached" | "ingress_off" | "unknown" | "";
             /** @description True when state is backend_not_running because the stack is stopped */
             stopped: boolean;
             /** @description True when the proxy removes the path prefix before it forwards a request */
@@ -11749,10 +11749,10 @@ export interface components {
             /** @description In state self_not_attached on a swarm, the next step that puts TierPlan's service on the tierplan-self network; absent otherwise */
             snippet?: components["schemas"]["IngressSelfSnippetBody"];
             /**
-             * @description off: the route is not on here. serving: every active ingress node applied a bundle that holds it. pending: the proxies are still picking it up. waiting_certificate: its hostname has no certificate the bundle can carry yet, and reason says why. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived by the same call as the route's row on the routes list
+             * @description off: the route is not on here. serving: a connected ingress node applied a bundle that holds it, and every connected node applied it. pending: the proxies are still picking it up. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: its hostname has no certificate the bundle can carry yet, and reason says why. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived by the same call as the route's row on the routes list
              * @enum {string}
              */
-            state: "off" | "serving" | "pending" | "waiting_certificate" | "self_not_attached" | "unknown";
+            state: "off" | "serving" | "pending" | "no_proxy" | "waiting_certificate" | "self_not_attached" | "unknown";
         };
         IngressSelfRouteItemBody: {
             /** @description The item: self_hostname, self_certificate, self_network, self_origin and self_carve_out for a switch-on; self_origin_removed and self_network_removed for a switch-off */
@@ -14626,7 +14626,7 @@ export interface components {
         RouteAppliedBody: {
             /**
              * Format: int64
-             * @description The active ingress nodes that applied the current bundle
+             * @description The connected ingress nodes that applied the current bundle
              */
             nodes: number;
             /**
@@ -14651,10 +14651,10 @@ export interface components {
             state: "ok" | "old_agent" | "unmounted" | "offline" | "failed";
         };
         RouteConditionBody: {
-            /** @description How many active ingress nodes applied the bundle; present on the applied condition only */
+            /** @description How many connected ingress nodes applied the bundle, out of the active ones; present on the applied condition only */
             applied?: components["schemas"]["RouteAppliedBody"];
             /**
-             * @description Which condition this is. claim_held: the stack holds the claim the route sits under. network_attached: the service is on the ingress network (for TierPlan's own route, TierPlan is on the tierplan-self network). backend_healthy: the service runs at least one replica (for TierPlan's own route, the proxy can reach TierPlan). certificate_ready: the hostname has a certificate the bundle can carry. applied: every active ingress node applied a bundle that holds the route. A route's conditions always come in this order
+             * @description Which condition this is. claim_held: the stack holds the claim the route sits under. network_attached: the service is on the ingress network (for TierPlan's own route, TierPlan is on the tierplan-self network). backend_healthy: the service runs at least one replica (for TierPlan's own route, the proxy can reach TierPlan). certificate_ready: the hostname has a certificate the bundle can carry. applied: a connected ingress node applied a bundle that holds the route, and every connected node applied it. A route's conditions always come in this order
              * @enum {string}
              */
             code: "claim_held" | "network_attached" | "backend_healthy" | "certificate_ready" | "applied";

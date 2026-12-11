@@ -90,7 +90,7 @@ type IngressSelfRouteBody struct {
 	Here          string                  `json:"here" enum:"yes,unknown" doc:"yes: TierPlan runs in this environment. unknown: TierPlan cannot tell, so it refuses to switch its route on here (refusal says so)"`
 	On            bool                    `json:"on" doc:"True while TierPlan's own route is on in this environment"`
 	Host          string                  `json:"host" doc:"The route's hostname; empty while it is off"`
-	State         string                  `json:"state" enum:"off,serving,pending,waiting_certificate,self_not_attached,unknown" doc:"off: the route is not on here. serving: every active ingress node applied a bundle that holds it. pending: the proxies are still picking it up. waiting_certificate: its hostname has no certificate the bundle can carry yet, and reason says why. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived by the same call as the route's row on the routes list"`
+	State         string                  `json:"state" enum:"off,serving,pending,no_proxy,waiting_certificate,self_not_attached,unknown" doc:"off: the route is not on here. serving: a connected ingress node applied a bundle that holds it, and every connected node applied it. pending: the proxies are still picking it up. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: its hostname has no certificate the bundle can carry yet, and reason says why. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived by the same call as the route's row on the routes list"`
 	Reason        string                  `json:"reason" doc:"For waiting_certificate, no_certificate or certificate_not_ready; for self_not_attached, self_not_attached. Empty for every other state"`
 	DirectAddress string                  `json:"directAddress" doc:"The address that keeps reaching TierPlan whatever the route does, a full URL with the port; empty when that is the page's own origin"`
 	Kind          string                  `json:"kind" enum:"swarm_service,swarm_container,standalone," doc:"How TierPlan runs here: a swarm service, a plain container on a swarm node, or a container on a standalone host. Empty when here is unknown"`
@@ -795,11 +795,12 @@ const (
 	selfStateUnknown     = "unknown"
 )
 
-// selfCardState is the card's word for a system route's state: not_attached is self_not_attached, and a state the card has no
+// selfCardState is the card's word for a system route's state: not_attached is self_not_attached, no_proxy passes through like
+// serving so the card never reads it as unknown, and a state the card has no
 // word for (ingress off or the backend not running, neither of which a route that is on should be in) is unknown.
 func selfCardState(state string) string {
 	switch state {
-	case stackops.RouteServing, stackops.RoutePending, stackops.RouteWaitingCertificate:
+	case stackops.RouteServing, stackops.RoutePending, stackops.RouteWaitingCertificate, stackops.RouteNoProxy:
 		return state
 	case stackops.RouteNotAttached:
 		return selfStateNotAttached

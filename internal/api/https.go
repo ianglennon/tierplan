@@ -130,7 +130,7 @@ type HTTPSStatusBody struct {
 type HTTPSSelfRouteBody struct {
 	EnvID string `json:"envId" doc:"The environment whose ingress serves TierPlan's own route. The page links its ingress page when the reader holds ingress.read there"`
 	Host  string `json:"host" doc:"The route's hostname"`
-	State string `json:"state" enum:"serving,pending,waiting_certificate,self_not_attached,unknown" doc:"serving: every active ingress node applied a bundle that holds the route. pending: the proxies are still picking it up. waiting_certificate: its hostname has no certificate the bundle can carry yet. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived like the route's card on the ingress page"`
+	State string `json:"state" enum:"serving,pending,no_proxy,waiting_certificate,self_not_attached,unknown" doc:"serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. pending: the proxies are still picking it up. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: its hostname has no certificate the bundle can carry yet. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived like the route's card on the ingress page"`
 }
 
 // HTTPSStatusOutput wraps HTTPSStatusBody for huma.
