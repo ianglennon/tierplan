@@ -19,6 +19,8 @@
 #   token-path-ok <path>            a token file outside the work tree, or one git ignores
 #   scan-names <dir> <token-file>   no token-shaped file name and no file holding the token
 #   window-of <log> <ready-ms>      milliseconds from readiness to the first 200 in a probe log
+#   ledger-ok <ledger> <host>...    none of the hostnames has a production order on record in the ledger
+#   ledger-claim <ledger> <host>    records the hostname in the ledger, or fails when it is already there
 #
 # Environment (all optional):
 #   UAT_CF_TOKEN_FILE      the Cloudflare token file, default tokens/cf. It needs Zone:DNS:Edit and
@@ -27,7 +29,14 @@
 #   UAT_DOMAIN             the registered domain the hostnames sit under, default homelab.org.uk
 #   UAT_PREFIX             the hostnames are ${UAT_PREFIX}-app.${UAT_DOMAIN} and
 #                          ${UAT_PREFIX}-self.${UAT_DOMAIN}, default uat36. One production order is
-#                          made per hostname and never repeated: after a failed run, use a new prefix.
+#                          made per hostname and never repeated, in this run or any later one: each
+#                          hostname is written to the order ledger just before its order, and a run
+#                          that finds a hostname there stops (exit 3) before it builds anything. After
+#                          a run that ordered, use a new prefix.
+#   UAT_LEDGER             the order ledger, one hostname per line, default .devdata/uat-https-orders.ledger.
+#                          It lives outside the evidence and the throwaway host, so neither a rerun nor a
+#                          teardown forgets an order. Production runs only: a staging run neither reads
+#                          nor writes it.
 #   UAT_EVIDENCE           where the evidence goes, default .devdata/uat-https
 #   UAT_MIN_TOKEN_HOURS    the run stops before it builds anything when the token lapses sooner, default 48
 #   UAT_PORT               the loopback port TierPlan's 7480 is published on, default 7536
@@ -38,9 +47,9 @@
 #                          restart window, and never the "Real certificates:" line.
 #   UAT_SKIP_BUILD         set to 1 to reuse the images a previous run built (debugging only)
 #
-# Exit codes: 0 passed, 1 a step failed, 2 usage or a missing tool, 3 the token is not usable,
-# 4 a production order failed (its hostname was withdrawn first), 5 the evidence holds the token
-# or a token-shaped name.
+# Exit codes: 0 passed, 1 a step failed, 2 usage or a missing tool, 3 a guard refused before anything
+# was built (the token is not usable, or a hostname already had its production order), 4 a production
+# order failed (its hostname was withdrawn first), 5 the evidence holds the token or a token-shaped name.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -138,15 +147,43 @@ window_of() {
     END { exit found ? 0 : 1 }' "${log}" || { echo "uat-https: no 200 follows readiness in ${log}" >&2; return 1; }
 }
 
+# ledger-ok LEDGER HOST...: the order ledger lists one hostname per line (lines starting with #
+# are comments). Fails, naming each hostname that is already there. A missing ledger is an empty one.
+ledger_ok() {
+  local ledger="${1:-}" host bad=0
+  [ -n "${ledger}" ] || { echo "uat-https: ledger-ok: no ledger path" >&2; return 1; }
+  shift
+  [ "$#" -gt 0 ] || { echo "uat-https: ledger-ok: no hostname" >&2; return 1; }
+  for host in "$@"; do
+    if grep -qxF -- "${host}" "${ledger}" 2>/dev/null; then
+      echo "uat-https: ${host} already had a production order (see ${ledger}); use a new UAT_PREFIX" >&2
+      bad=1
+    fi
+  done
+  [ "${bad}" -eq 0 ]
+}
+
+# ledger-claim LEDGER HOST: records HOST just before its order is made, whether or not the order
+# later succeeds. Fails when HOST is already there or the ledger cannot be written.
+ledger_claim() {
+  local ledger="${1:-}" host="${2:-}"
+  [ -n "${ledger}" ] && [ -n "${host}" ] || { echo "uat-https: ledger-claim: usage: ledger-claim LEDGER HOST" >&2; return 1; }
+  ledger_ok "${ledger}" "${host}" || return 1
+  mkdir -p "$(dirname -- "${ledger}")" && printf '%s\n' "${host}" >>"${ledger}" \
+    || { echo "uat-https: could not write the order ledger ${ledger}" >&2; return 1; }
+}
+
 mode="${1:-run}"
 case "${mode}" in
   token-ok) shift; token_ok "$@"; exit $? ;;
   token-path-ok) shift; token_path_ok "$@"; exit $? ;;
   scan-names) shift; scan_names "$@"; exit $? ;;
   window-of) shift; window_of "$@"; exit $? ;;
+  ledger-ok) shift; ledger_ok "$@"; exit $? ;;
+  ledger-claim) shift; ledger_claim "$@"; exit $? ;;
   run | rehearse | down) ;;
   *)
-    echo "usage: $0 [run|rehearse|down]   (helpers: token-ok, token-path-ok, scan-names, window-of)" >&2
+    echo "usage: $0 [run|rehearse|down]   (helpers: token-ok, token-path-ok, scan-names, window-of, ledger-ok, ledger-claim)" >&2
     exit 2
     ;;
 esac
@@ -158,6 +195,7 @@ CF_TOKEN_FILE="${UAT_CF_TOKEN_FILE:-tokens/cf}"
 DOMAIN="${UAT_DOMAIN:-homelab.org.uk}"
 PREFIX="${UAT_PREFIX:-uat36}"
 EVIDENCE="${UAT_EVIDENCE:-.devdata/uat-https}"
+LEDGER="${UAT_LEDGER:-${ROOT}/.devdata/uat-https-orders.ledger}"
 PORT="${UAT_PORT:-7536}"
 KEEP="${UAT_KEEP:-}"
 SKIP_BUILD="${UAT_SKIP_BUILD:-}"
@@ -204,6 +242,14 @@ die() {
   step "FAIL: $*"
   printf 'uat-https: %s\n' "$*" >&2
   exit "${code}"
+}
+
+# claim_order HOST: on the production issuer, writes HOST to the order ledger right before its order
+# is made, and refuses (exit 3) when it is already there. A staging run never touches the ledger.
+claim_order() {
+  [ "${ISSUER}" = production ] || return 0
+  ledger_claim "${LEDGER}" "$1" || die 3 "$1 is not ordered: it already had a production order, or the ledger could not be written (${LEDGER})"
+  step "order ledger: $1 recorded before its production order"
 }
 
 # poll SECONDS WHAT COMMAND...: runs the command once a second until it succeeds, or gives up
@@ -777,6 +823,7 @@ run_tail() {
   register_domain
 
   # The labelled stack: its hostname's one production order.
+  claim_order "${APP_HOST}"
   create_stack "${APP_STACK}" "$(app_compose labelled)"
   deploy_stack || die 1 "the labelled stack did not deploy (HTTP ${HTTP_CODE})"
   api GET "/api/env/${ENV_ID}/ingress/routes"
@@ -794,6 +841,7 @@ run_tail() {
   fi
 
   # TierPlan's own route: the second and last order.
+  claim_order "${SELF_HOST}"
   api_ok "switching TierPlan's own route on" POST "/api/env/${ENV_ID}/ingress/self" "$(jq -nc --arg h "${SELF_HOST}" '{hostname:$h}')"
   job="$(printf '%s' "${API_BODY}" | jq -r .jobId)"
   wait_job "/api/env/${ENV_ID}/ingress/jobs/${job}" "the own-route job" 120 || { withdraw_self; die 1 "the own-route job failed; the route was switched off and no order was made"; }
@@ -861,6 +909,10 @@ fi
 : >"${EVIDENCE}/steps.txt"
 step "uat-https ${mode} at ${SHA8}: ${APP_HOST}, ${SELF_HOST}"
 rm -f "${EVIDENCE}/dev-swarm-before.txt" "${EVIDENCE}/dev-swarm-after.txt"
+if [ "${mode}" = run ] && [ "${ISSUER}" = production ]; then
+  # Refused before anything is built or any call is made: one production order per hostname, ever.
+  ledger_ok "${LEDGER}" "${APP_HOST}" "${SELF_HOST}" || die 3 "a hostname already had its production order; nothing was built or ordered"
+fi
 need_tools
 devswarm_list >"${EVIDENCE}/dev-swarm-before.txt" && BEFORE_TAKEN=1
 if [ "${mode}" = run ]; then

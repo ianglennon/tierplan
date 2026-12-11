@@ -692,7 +692,7 @@ ci-preflight:
 # in it, orders ONE production Let's Encrypt certificate for a labelled stack's hostname and ONE for
 # TierPlan's own route, checks what is served, measures the self route's restart window and removes
 # everything it made. Variables (environment): UAT_CF_TOKEN_FILE (default tokens/cf), UAT_DOMAIN
-# (homelab.org.uk), UAT_PREFIX (uat36; use a new one after a failed run), UAT_EVIDENCE
+# (homelab.org.uk), UAT_PREFIX (uat36; take a new one after any run that ordered, the order ledger refuses a repeat), UAT_EVIDENCE
 # (.devdata/uat-https), UAT_MIN_TOKEN_HOURS (48), UAT_PORT (7536), UAT_KEEP (set to 1 to keep the host).
 # Other modes: `scripts/uat-https.sh rehearse` (everything up to the first order, no Cloudflare call) and
 # `scripts/uat-https.sh down`. See docs/testing.md. Needs Docker, curl, jq, openssl and make.

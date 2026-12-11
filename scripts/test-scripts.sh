@@ -1456,6 +1456,36 @@ if command -v jq >/dev/null 2>&1; then
     echo "SCRIPT TEST FAIL: uat-https-stale-snapshot-run left the earlier run's dev-swarm-before.txt"
     failures=$((failures + 1))
   fi
+
+  # The order ledger: one production order per hostname, remembered across runs.
+  uat_ledger="${uat}/orders.ledger"
+  expect pass "uat-https-ledger-ok-missing-ledger" scripts/uat-https.sh ledger-ok "${uat}/no-such.ledger" a.example.org b.example.org
+  expect pass "uat-https-ledger-claim-new-host" scripts/uat-https.sh ledger-claim "${uat_ledger}" a.example.org
+  expect fail "uat-https-ledger-claim-same-host-again" scripts/uat-https.sh ledger-claim "${uat_ledger}" a.example.org
+  expect_out "uat-https-ledger-claim-same-host-again says so" "already had a production order"
+  expect fail "uat-https-ledger-ok-one-of-two-listed" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org a.example.org
+  expect_out "uat-https-ledger-ok-one-of-two-listed names it" "a.example.org already had"
+  expect pass "uat-https-ledger-ok-unlisted" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org
+  expect pass "uat-https-ledger-ok-whole-line-only" scripts/uat-https.sh ledger-ok "${uat_ledger}" example.org
+  if [ "$(wc -l <"${uat_ledger}")" -ne 1 ]; then
+    echo "SCRIPT TEST FAIL: uat-https-ledger-claim wrote ${uat_ledger} with other than one line"
+    failures=$((failures + 1))
+  fi
+  # A production run whose hostnames are already in the ledger stops with exit 3 before it needs a tool
+  # or builds anything; a staging run does not read the ledger, so it gets as far as the tool check.
+  mkdir -p "${uat}/ev-ledger"
+  printf '# ordered\nledgerx-app.example.org\nledgerx-self.example.org\n' >"${uat}/run.ledger"
+  expect pass "uat-https-ledger-refuses-a-production-run" uat_rc env UAT_EVIDENCE="${uat}/ev-ledger" UAT_LEDGER="${uat}/run.ledger" UAT_DOMAIN=example.org UAT_PREFIX=ledgerx scripts/uat-https.sh run
+  if [ "${LAST_OUT}" != "exit=3" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-ledger-refuses-a-production-run gave '${LAST_OUT}', want exit=3"
+    failures=$((failures + 1))
+  fi
+  expect pass "uat-https-ledger-refusal-names-the-host" grep -q "FAIL: a hostname already had its production order" "${uat}/ev-ledger/steps.txt"
+  expect pass "uat-https-ledger-ignored-by-staging" uat_rc env PATH="${uat}/bin-nodocker" UAT_ISSUER=staging UAT_EVIDENCE="${uat}/ev-ledger" UAT_LEDGER="${uat}/run.ledger" UAT_DOMAIN=example.org UAT_PREFIX=ledgerx "$(command -v bash)" scripts/uat-https.sh run
+  if [ "${LAST_OUT}" != "exit=2" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-ledger-ignored-by-staging gave '${LAST_OUT}', want exit=2 (the tool check, past the ledger)"
+    failures=$((failures + 1))
+  fi
 else
   echo "test-scripts: jq is not on PATH; skipping the uat-https helper cases"
 fi
