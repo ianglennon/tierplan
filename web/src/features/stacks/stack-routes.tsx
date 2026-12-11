@@ -95,6 +95,16 @@ export function StackRoutes({ envId, stack }: StackRoutesProps) {
         return t(`stackIngress.routes.state.${state}.detail`);
       case "waiting_certificate":
         return waitingCertificateDetail(route.reason, route.conditions, t);
+      case "no_proxy": {
+        // A standalone host has one proxy, so it has no nodes to count. A swarm adds how many of its proxy nodes are
+        // ready, from the applied condition as the server sends it, and only when there are proxy nodes at all.
+        if (standalone) return t("stackIngress.routes.state.no_proxy.detailStandalone");
+        const applied = (route.conditions ?? []).find((c) => c.code === "applied")?.applied;
+        const first = t("stackIngress.routes.state.no_proxy.detail");
+        return applied && applied.total > 0
+          ? `${first} ${t("stackIngress.routes.state.no_proxy.detailNodes", { ready: applied.nodes, expected: applied.total })}`
+          : first;
+      }
       case "backend_not_running":
         if (route.stopped)
           return stack.stopped ? "" : t("stackIngress.routes.state.backend_not_running.stopped");

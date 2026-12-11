@@ -259,13 +259,22 @@ The proxies reach TierPlan on its own port 7480 over HTTPS, and they check TierP
 public URL) against a trust bundle that follows every change of TierPlan's own certificate. The bundle holds TierPlan's own
 certificates only, never the authority that issued them, so another certificate for the same name is refused. The route serves only once its
 certificate is valid and TierPlan is on the `tierplan-self` network. Its state is one of: off, `serving`, `pending` (rolling
-out to the proxies), `waiting_certificate`, `self_not_attached` and `unknown`. The card, the routes list (as a route whose
+out to the proxies), `no_proxy`, `waiting_certificate`, `self_not_attached` and `unknown`. The card, the routes list (as a route whose
 owner is the system), `GET .../ingress/status` (`selfRoute`) and a read-only line on Settings > HTTPS all show it.
+
+No proxy connected (`no_proxy`): no ingress proxy is connected, so nothing is served on the hostname. TierPlan reads it from
+the proxies' own connections, so a route is never reported as serving while nothing serves it. The same state is shown for every
+other route (the stack's Routes tab, and the Ingress page's Routes tab, which also lists it under Needs attention) while no
+proxy is connected, and the page clears it by itself, within ten seconds, when a proxy connects.
 
 When TierPlan restarts, for example for an upgrade, it does not know whether it is still on `tierplan-self` until its first
 ensure pass has looked. Until then it sends the proxies of that environment nothing new, so they keep serving the bundle they
 had, the route included. The pass runs within seconds of the manager's agent reconnecting, and TierPlan waits at most two
-minutes for it. A pass that finds TierPlan no longer on the network takes the route out.
+minutes for it. A pass that finds TierPlan no longer on the network takes the route out. The proxies keep serving throughout, but
+TierPlan itself cannot tell that until they have reconnected: for the few seconds after a TierPlan restart until the proxies
+reconnect, the card and the routes read No proxy connected, and they return to Serving on their own. Nothing needs to be done. The
+direct address answers about a second after TierPlan is ready on Engine 25 and later, and up to 30 seconds after it on Engine 24
+(see [install-in-swarm.md](install-in-swarm.md#deploy)).
 
 The public URL is not changed. While the route is on, TierPlan also accepts changes from `https://<route host>`, an origin it
 takes from the stored route and never from a header (see [reverse-proxy.md](reverse-proxy.md#the-public-url-decides-everything)).
@@ -988,6 +997,7 @@ The codes of switching ingress itself on and off are in the sections above.
 | `disable_self_network_failed` | The `self_network` step of an ingress switch-off could not read or remove `tierplan-self`, for a reason other than something still being on it. Switch off again. |
 | `tierplan_attached` | Not a failure: the `self_network` step of an ingress switch-off kept `tierplan-self`, because TierPlan's own task or container is still on it. See [Folding and removing](#folding-and-removing). |
 | `self_not_attached` | TierPlan's own route is on, but TierPlan's swarm service is not on `tierplan-self` yet, so nothing is served on the hostname. It is the route's state, the reason of its condition and a warning in the switch-on preview. Add the stack-file lines (see [Turning it on](#turning-it-on)). |
+| `no_proxy` | The state of a route, TierPlan's own included, while no ingress proxy is connected to TierPlan, so nothing is served on the hostname. It reads No proxy connected, with the detail "No ingress proxy is connected, so nothing is served", on the card, the routes list and the stack's Routes tab, and appears under Needs attention on the Ingress page. For a few seconds after a TierPlan restart it is expected, and it clears when the proxies reconnect. If it stays, look at the ingress node: it is stopped, cannot reach TierPlan, or was revoked. |
 | `not_observed` | The reason of the route's network condition before an ensure pass has looked at `tierplan-self`. The route's state reads `unknown` until the next pass, within a minute. |
 | `self_network_reserved` | A stack's check refuses its compose file: it declares a network called `tierplan-self`, points at it as an external network, or names it as a network mode. Every member of that network can send TierPlan a client address it believes and answer the name the proxies reach TierPlan by, so only TierPlan and the proxies are on it. Use another network. Only the swarm stack TierPlan's own service runs in may name it, as an external network. |
 | `self_network_foreign_member` | On the card and in the server log: a service or container other than the ingress proxy and TierPlan is on `tierplan-self`. Until it leaves, TierPlan believes no client address forwarded over the network, so sign-in throttling and the audit log record the proxy's address. Take it off the network. |

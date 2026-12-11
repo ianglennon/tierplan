@@ -162,6 +162,52 @@ TierPlan serves HTTPS only, so no suite talks plain HTTP to it, and none turns c
 
 **The insecure-TLS gate.** `scripts/insecure-tls-check.sh` (part of `make lint`) fails on any switch that turns verification off. In Go the one reviewed file allowed to name Go's skip-verification setting is `agent/internal/connect/tls.go`, where it is replaced by a check. The gate also scans `e2e/`, `scripts/` and `docs/proxy/`, and the Vite configs (`web/vite*.ts`), for the Playwright, Node, Caddy, Traefik, nginx and curl spellings of "do not verify". A new test helper trusts a pinned certificate or a generated CA instead.
 
+## The real-certificate HTTPS UAT
+
+`make uat-https` runs the real-certificate UAT that the release checklist's ingress item describes, as one command: a labelled stack and TierPlan's own route, each served with a Let's Encrypt production certificate that a client verifying the chain accepts. Pebble and the fake DNS provider prove the code. Only a real order proves the account, the zone and the chain, so run it for the release UAT, and again after a change to certificates or ingress.
+
+What it does, in order:
+
+1. Checks the Cloudflare token (one call to the token verify endpoint). It prints only the HTTP status, the token's `status` and its `expires_on`, and stops before it builds anything when the token is not active or lapses within `UAT_MIN_TOKEN_HOURS`.
+2. Builds the server, agent and ingress images from HEAD (`make e2e-image agent-image ingress-image`).
+3. Starts a throwaway swarm: one privileged `docker:29-dind` container named `tp-uat-https` and labelled `tierplan.uat-https=true`, with the images loaded into it. It installs TierPlan from the stack file in [install-in-swarm.md](install-in-swarm.md), completes setup, adds the swarm and its agent, and switches ingress on. Every call to TierPlan uses `curl --cacert` on TierPlan's own generated certificate, read from its data volume. Nothing turns verification off.
+4. Registers `UAT_DOMAIN` with the production issuer and the token, accepts Let's Encrypt's terms of service for the throwaway install, deploys a one-service stack labelled `${UAT_PREFIX}-app.${UAT_DOMAIN}`, and waits for its one order.
+5. Checks what is served: `curl --resolve <host>:443:<address>` without `-k`, against the system roots, must answer 200, and `openssl s_client` must show an issuer that contains `Let's Encrypt` and not `STAGING`.
+6. Switches TierPlan's own route on for `${UAT_PREFIX}-self.${UAT_DOMAIN}`, adds the `tierplan-self` lines, deploys again, waits for the route to serve and runs the same checks on it.
+7. Measures the self route's restart window. It restarts TierPlan's task and records, in `restart-window.txt`, the milliseconds from TierPlan passing its own health check to the first 200 through the route (0 when the route never stopped answering).
+8. Scans the evidence directory for the token (below) and tears everything down.
+
+**Modes.** `make uat-https` or `scripts/uat-https.sh run` is the real run. `scripts/uat-https.sh rehearse` runs steps 2 and 3, deploys an unlabelled stack through the API, checks that the proxy answers on port 443 and measures a restart window on TierPlan's own port, then tears down. It makes no Cloudflare call, so it cannot register a domain, and a stack with a route label is refused without one: the rehearsal proves that refusal (`ingress_refused`) and nothing past it. `scripts/uat-https.sh down` tears the throwaway host down the same way a run does.
+
+**Variables.** All are optional.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `UAT_CF_TOKEN_FILE` | `tokens/cf` | The Cloudflare token file, needing Zone:DNS:Edit and Zone:Zone:Read for the domain. A path inside the work tree is refused unless git ignores it. |
+| `UAT_DOMAIN` | `homelab.org.uk` | The registered domain the hostnames sit under. |
+| `UAT_PREFIX` | `uat36` | The hostnames are `${UAT_PREFIX}-app.${UAT_DOMAIN}` and `${UAT_PREFIX}-self.${UAT_DOMAIN}`. |
+| `UAT_LEDGER` | `.devdata/uat-https-orders.ledger` | The order ledger (below): one hostname per line, with `#` comment lines allowed. It sits outside the evidence directory and the throwaway host. |
+| `UAT_EVIDENCE` | `.devdata/uat-https` | Where the evidence goes: `steps.txt` (one line per step), the issuer lines, the served pages, the restart probe log and `restart-window.txt`. |
+| `UAT_MIN_TOKEN_HOURS` | `48` | The run stops before it builds when the token lapses sooner. |
+| `UAT_PORT` | `7536` | The loopback port TierPlan's 7480 is published on. |
+| `UAT_KEEP` | unset | Set to `1` to keep the host up after a successful run, for further checks. |
+| `UAT_MAX_FAILED_ATTEMPTS` | `2` | How many failed attempts in a row end a hostname's order. |
+| `UAT_ORDER_DEADLINE` | `900` | Seconds to wait for one hostname's certificate. |
+| `UAT_SKIP_BUILD` | unset | Set to `1` to reuse the images of an earlier run. For debugging the script only. |
+| `UAT_ISSUER` | `production` | `staging` orders from Let's Encrypt's staging directory instead, to diagnose a failed run without touching the production limits. TierPlan never serves a staging certificate, so the run ends for each hostname when its DNS is proven (`dns_proven_on_staging`): no served check and no restart window. It keeps the certificate rows and TierPlan's log for the own route as `failure-self-staging-*` files. A staging run never counts for the checklist. |
+
+**Exit codes.** 0 passed. 1 a step failed. 2 a missing tool or a leftover host (run `down`). 3 a guard refused and nothing was built: the token is not usable, or a hostname is already in the order ledger. 4 a production order failed: `UAT_MAX_FAILED_ATTEMPTS` attempts in a row failed, or no certificate came within `UAT_ORDER_DEADLINE`. A single failed attempt is not the end of an order: TierPlan's issuance governor retries it on Let's Encrypt's schedule (after 1 minute, then 10), and those retries belong to the same order, so the run keeps each failure's evidence as `failure-<app|self>-attempt<N>-*` files and waits. 5 the evidence holds the token or a token-shaped name.
+
+**One order per hostname, never repeated.** The run orders one production certificate for each of its two hostnames and never tries one again. When an order fails, the script withdraws that hostname at once (it removes the labelled stack, or switches the own route off), so that TierPlan's issuance governor cannot try it again, records `order failed: <host>` and exits 4. Rerunning with the same `UAT_PREFIX` would order the same names again, and Let's Encrypt allows 5 certificates for one exact set of names in 7 days (50 per registered domain), so use a new `UAT_PREFIX` after a failure.
+
+**The order ledger.** The throwaway host, and with it TierPlan's own issuance governor, is destroyed at the end of every run, so the script keeps its own memory of what it has ordered: `.devdata/uat-https-orders.ledger` (override with `UAT_LEDGER`), one hostname per line, gitignored with the rest of `.devdata`. A production run reads it before it builds anything and stops with exit 3 when either of its two hostnames is in it, naming the hostname. It writes each hostname to the ledger just before that hostname's order is made (the labelled stack's deploy, and the own-route switch-on), whether or not the order then succeeds, so a failed order stays on record. Take a new `UAT_PREFIX` for every run that ordered. A staging run (`UAT_ISSUER=staging`) neither reads nor writes the ledger. A hostname whose order was made some other way (by hand, or on another machine) can be added to the file by hand, and a line can be removed once its seven-day window has passed and the order is known not to count. The helpers `ledger-ok` and `ledger-claim` are the same checks as plain functions. Before it withdraws the hostname, the run keeps what the teardown would remove: the certificate rows, the budget, the ingress status and the tail of TierPlan's log, as `failure-<app|self>-*` files in the evidence directory.
+
+**The token stays in its file.** It goes into a process-substituted header, never onto a command line, into a log or into the evidence, and the script never traces its own commands. The one place it is sent to TierPlan, the domain registration, passes it on standard input. The run ends with a scan of the evidence directory: it lists the file names (never contents) of any file that holds the token and any file name with a 40-character token-shaped string, and exits 5 on a hit.
+
+**What it leaves behind.** Nothing, unless `UAT_KEEP=1` on a successful run. The stacks and the domain are removed through the API first, so TierPlan withdraws its own records, then the container and its volumes are removed. The persistent dev swarm's `tierplan-dev-*` containers are never touched, and the evidence records them before and after.
+
+The helpers `token-ok`, `token-path-ok`, `scan-names`, `window-of`, `ledger-ok`, `ledger-claim`, `attempt-failed` and `order-failed` are plain functions of their arguments with no network, and `make test-scripts` proves each of them in both directions.
+
 ## The swarm suite
 
 Each swarm test needs a real swarm of dind nodes, and starting one costs about half of a test's time. The tests that leave the swarm itself as they found it (they make and remove their own services, secrets, configs, networks and volumes, and install and remove agents) take turns on one swarm of three managers and a worker: they are cases in `sharedSwarmCases`, run as subtests of `TestSwarmShared` (`internal/agents/swarm_shared_test.go`). Each case still gets its own TierPlan and agent environment. After each case `dockertest.Swarm.Reset` removes everything a test can leave (services, secrets, configs, networks, volumes, containers, images, node labels, the test registry's files and sign-in) and checks the swarm against the baseline recorded when it started; a swarm that fails the check is removed and a new one started, and the log says so.

@@ -811,7 +811,8 @@ func (s *Service) retireReplaced(ctx context.Context, tx *sql.Tx, q *sqlc.Querie
 }
 
 // retireRows revokes each of olds as replaced by replacedBy, in the caller's transaction, with
-// no block and one agent.revoked row each. extra adds details to every row. It returns the IDs
+// no block and one agent.revoked row each. extra adds details to every row, except the security
+// tag, which is always set (D-06). It returns the IDs
 // it revoked, for afterRevoke once the transaction has committed; a row that was revoked
 // already is skipped.
 func (s *Service) retireRows(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, envID string, actor audit.Actor, olds []sqlc.Agent, replacedBy string, ts int64, ip, ua string, extra map[string]string) ([]string, error) {
@@ -832,6 +833,8 @@ func (s *Service) retireRows(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, e
 			"swarm_node": old.SwarmNodeID.String, "replaced_by": replacedBy,
 		}
 		maps.Copy(details, extra)
+		// Set after the merge so no extra map can replace it: every retire is in the Security view (D-06).
+		details[audit.DetailTag] = audit.TagSecurity
 		if err := s.aud.RecordTx(ctx, tx, audit.Entry{
 			Actor: actor, Action: audit.ActionAgentRevoked, TargetType: targetAgent, TargetID: old.ID,
 			EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua, Details: details,
@@ -1037,7 +1040,8 @@ func (s *Service) Revoke(ctx context.Context, actor audit.Actor, envID, agentID,
 	if changed == 0 {
 		return ErrAlreadyRevoked
 	}
-	details := map[string]string{"node": row.Name, "fingerprint": row.CertFingerprint}
+	details := map[string]string{"node": row.Name, "fingerprint": row.CertFingerprint,
+		audit.DetailTag: audit.TagSecurity} // a retire, found again in the Security view (HARD-03, D-06)
 	if reason != "" {
 		details["reason"] = reason
 	}
@@ -1095,7 +1099,8 @@ func (s *Service) RevokeRemovedNode(ctx context.Context, actor audit.Actor, envI
 // revokeKeepingHost is the revoke that makes no block, for an agent whose node has gone from its
 // swarm: its row becomes revoked and one audit row says why, in one transaction. After the commit
 // the agent's session is closed and the environment is told. extra is added to the audit entry's
-// details; a key the entry already sets keeps its own value.
+// details; a key the entry already sets keeps its own value, and the entry is always tagged security
+// (D-06).
 func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envID, agentID, reason, action, ip, ua string, extra map[string]string) error {
 	ts := s.now().UTC().UnixNano()
 
@@ -1127,6 +1132,9 @@ func (s *Service) revokeKeepingHost(ctx context.Context, actor audit.Actor, envI
 			details[k] = v
 		}
 	}
+	// Set after the extra loop, so no caller's extra can drop or replace it: every retire is in the
+	// Security view (D-06).
+	details[audit.DetailTag] = audit.TagSecurity
 	if err := s.aud.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: action, TargetType: targetAgent, TargetID: agentID,
 		EnvID: envID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua, Details: details,

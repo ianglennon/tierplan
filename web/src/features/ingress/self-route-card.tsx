@@ -43,6 +43,9 @@ const SETTLING: ReadonlySet<SelfRouteState> = new Set([
   "self_not_attached",
   "waiting_certificate",
   "pending",
+  // No proxy is connected: right after a TierPlan restart the proxies take a few seconds to reconnect, and a person is
+  // watching for the route to come back (D-13).
+  "no_proxy",
 ]);
 
 // selfRouteHeadline is the one map from the self route's state to its dot and word, for the card and the HTTPS page's
@@ -189,6 +192,21 @@ export function SelfRouteCard({ envId }: { envId: string }) {
         });
         const reasonKey = `stackIngress.routes.reason.${self?.reason}`;
         return self?.reason && keyExists(reasonKey) ? `${t(reasonKey)} ${second}` : second;
+      }
+      case "no_proxy": {
+        // The server's counts, as the Ingress card reads them; the card counts nothing itself. The second sentence is
+        // left out when there are no proxy nodes to count.
+        const first = t("ingressPage.settings.selfRoute.detail.noProxy", {
+          host: self?.host,
+          direct,
+        });
+        const expected = data?.nodes?.expected ?? 0;
+        return expected > 0
+          ? `${first} ${t("ingressPage.settings.selfRoute.detail.noProxyNodes", {
+              ready: data?.nodes?.ready ?? 0,
+              expected,
+            })}`
+          : first;
       }
       case "self_not_attached":
         return standalone

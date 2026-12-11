@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -686,6 +686,18 @@ ci-clean:
 # Docker's root has less than TIERPLAN_CI_MIN_FREE_GB (default 20) free.
 ci-preflight:
 	scripts/ci-preflight.sh
+
+# The real-certificate HTTPS UAT (HARD-04): checks the Cloudflare token, builds the images from HEAD,
+# starts a throwaway swarm (a privileged docker:29-dind container named tp-uat-https), installs TierPlan
+# in it, orders ONE production Let's Encrypt certificate for a labelled stack's hostname and ONE for
+# TierPlan's own route, checks what is served, measures the self route's restart window and removes
+# everything it made. Variables (environment): UAT_CF_TOKEN_FILE (default tokens/cf), UAT_DOMAIN
+# (homelab.org.uk), UAT_PREFIX (uat36; take a new one after any run that ordered, the order ledger refuses a repeat), UAT_EVIDENCE
+# (.devdata/uat-https), UAT_MIN_TOKEN_HOURS (48), UAT_PORT (7536), UAT_KEEP (set to 1 to keep the host).
+# Other modes: `scripts/uat-https.sh rehearse` (everything up to the first order, no Cloudflare call) and
+# `scripts/uat-https.sh down`. See docs/testing.md. Needs Docker, curl, jq, openssl and make.
+uat-https: scripts/uat-https.sh
+	scripts/uat-https.sh run
 
 # The upgrade proof (D-34, PLAT-02, D-11, D-13): run the previous build in TierPlan's
 # self-signed mode (TIERPLAN_TLS_SELF_SIGNED=true) behind an https public URL, put state

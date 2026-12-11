@@ -739,3 +739,126 @@ func TestAuditBulkThatIsNotAUUIDIsRefused422OnTheListAndTheExport(t *testing.T) 
 		}
 	}
 }
+
+// logTagged appends one entry on an environment whose details carry a tag ("" for
+// none), like the agent retire entries (HARD-03).
+func (f *auditFix) logTagged(t *testing.T, at time.Time, actor, action, target, envID, tag string) {
+	t.Helper()
+	w := audit.NewWriter(f.st, f.v, slog.New(slog.DiscardHandler), func() time.Time { return at })
+	details := map[string]string{"k": "v"}
+	if tag != "" {
+		details[audit.DetailTag] = tag
+	}
+	err := w.Record(context.Background(), audit.Entry{
+		Actor:  audit.Actor{Type: audit.ActorUser, ID: "id-" + actor, Name: actor},
+		Action: action, TargetType: "agent", TargetID: target, EnvID: envID,
+		Result: audit.ResultSuccess, IP: "198.51.100.7", UserAgent: "ua", Details: details,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newTagFix holds, on top of the scope fixture, a security-tagged revoke on each
+// environment, an untagged revoke, a block and a tagged entry of another action.
+func newTagFix(t *testing.T) *scopeFix {
+	t.Helper()
+	f := newScopeFix(t)
+	at := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	f.logTagged(t, at, "alice", "agent.revoked", "sec-a", scopeEnvA, audit.TagSecurity)
+	f.logTagged(t, at, "alice", "agent.revoked", "plain-a", scopeEnvA, "")
+	f.logTagged(t, at, "alice", "agent.blocked", "block-a", scopeEnvA, "")
+	f.logTagged(t, at, "erin", "agent.revoked", "sec-b", scopeEnvB, audit.TagSecurity)
+	f.logTagged(t, at, "alice", "agent.enrolled", "sec-a-enrol", scopeEnvA, audit.TagSecurity)
+	return f
+}
+
+func TestAuditListFiltersOnSecurityTag(t *testing.T) {
+	t.Parallel()
+	f := newTagFix(t)
+	got := f.get(t, "/api/audit?tag=security", f.cookie).list(t)
+	if fmt.Sprint(targetsOf(got)) != "[sec-a-enrol sec-b sec-a]" {
+		t.Errorf("tag=security = %v, want only the tagged entries newest first", targetsOf(got))
+	}
+	for _, it := range got.Items {
+		if it.Details[audit.DetailTag] != audit.TagSecurity {
+			t.Errorf("entry %s carries tag %q", it.Target, it.Details[audit.DetailTag])
+		}
+	}
+	both := f.get(t, "/api/audit?tag=security&action=agent.revoked", f.cookie).list(t)
+	if fmt.Sprint(targetsOf(both)) != "[sec-b sec-a]" {
+		t.Errorf("tag=security with action=agent.revoked = %v, want the tagged revokes only", targetsOf(both))
+	}
+	if all := f.get(t, "/api/audit", f.cookie).list(t); len(all.Items) < 10 {
+		t.Errorf("no tag returned %d entries, want the tagged and untagged alike", len(all.Items))
+	}
+}
+
+func TestAuditTagRejectsAnUnknownValue(t *testing.T) {
+	t.Parallel()
+	f := newTagFix(t)
+	for _, bad := range []string{"other", "Security", "x' OR '1'='1"} {
+		for _, path := range []string{"/api/audit?tag=", "/api/audit/export?format=csv&tag=", "/api/audit/export?format=json&tag="} {
+			if rec := f.get(t, path+url.QueryEscape(bad), f.cookie); rec.code != http.StatusUnprocessableEntity {
+				t.Errorf("%s%s: status = %d, want 422", path, bad, rec.code)
+			}
+		}
+	}
+}
+
+func TestAuditExportFiltersOnSecurityTag(t *testing.T) {
+	t.Parallel()
+	f := newTagFix(t)
+	rec := f.get(t, "/api/audit/export?format=csv&tag=security", f.cookie)
+	if rec.code != http.StatusOK {
+		t.Fatalf("csv export: status %d: %s", rec.code, rec.body)
+	}
+	rows, err := csv.NewReader(strings.NewReader(rec.body)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targets []string
+	for _, r := range rows[1:] {
+		targets = append(targets, r[6])
+	}
+	if fmt.Sprint(targets) != "[sec-a-enrol sec-b sec-a]" {
+		t.Errorf("csv export of tag security = %v, want the tagged entries newest first", targets)
+	}
+
+	rec = f.get(t, "/api/audit/export?format=json&tag=security", f.cookie)
+	var got []struct {
+		Target  string            `json:"target"`
+		Details map[string]string `json:"details"`
+	}
+	if err := json.Unmarshal([]byte(rec.body), &got); err != nil {
+		t.Fatalf("json export: %v (%s)", err, rec.body)
+	}
+	if len(got) != 3 {
+		t.Fatalf("json export of tag security = %+v, want three entries", got)
+	}
+	for _, g := range got {
+		if g.Details[audit.DetailTag] != audit.TagSecurity {
+			t.Errorf("json export holds an entry %s tagged %q", g.Target, g.Details[audit.DetailTag])
+		}
+	}
+}
+
+func TestAuditTagFilterKeepsTheEnvironmentScope(t *testing.T) {
+	t.Parallel()
+	f := newTagFix(t)
+	// carol administers A: the tagged entries of A only, never the one on B.
+	got := f.as(t, "carol", "/api/audit?tag=security").list(t)
+	if fmt.Sprint(targetsOf(got)) != "[sec-a-enrol sec-a]" {
+		t.Errorf("an env Admin of A read %v with tag=security, want the tagged entries on A", targetsOf(got))
+	}
+	for _, format := range []string{"csv", "json"} {
+		rec := f.as(t, "carol", "/api/audit/export?format="+format+"&tag=security")
+		if rec.code != http.StatusOK || strings.Contains(rec.body, "sec-b") {
+			t.Errorf("%s export: status %d, body leaks the entry of B: %q", format, rec.code, rec.body)
+		}
+	}
+	// An instance admin reads the tagged entries of both.
+	if all := f.get(t, "/api/audit?tag=security", f.cookie).list(t); len(all.Items) != 3 {
+		t.Errorf("an instance admin read %v, want all three tagged entries", targetsOf(all))
+	}
+}

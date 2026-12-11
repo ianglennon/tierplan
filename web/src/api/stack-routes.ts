@@ -22,16 +22,17 @@ export function routesKey(envId: string, stackId: string) {
   return [...stackKey(envId, stackId), "routes"] as const;
 }
 
-// settling says whether any route is still moving towards serving: pending (not every node has it) or waiting
-// for a certificate. Those are the states a person is watching, so they are read faster.
+// settling says whether any route is still moving towards serving: pending (not every node has it), waiting for a
+// certificate, or with no proxy connected. Those are the states a person is watching, so they are read faster; the
+// proxies reconnect within seconds of a TierPlan restart, so no_proxy is read faster until it clears.
 export function settling(data: StackRoutes | undefined): boolean {
   return (data?.routes ?? []).some(
-    (r) => r.state === "pending" || r.state === "waiting_certificate",
+    (r) => r.state === "pending" || r.state === "waiting_certificate" || r.state === "no_proxy",
   );
 }
 
 // The routes a stack holds and the state each is in, derived by the server when read (D-24). Read every 10 s while
-// any route is pending or waiting for a certificate, and otherwise with the page's 30-second refresh while the page
+// any route is pending, waiting for a certificate or with no proxy connected, and otherwise with the page's 30-second refresh while the page
 // is visible. A failed read is not retried.
 export function stackRoutesQuery(envId: string, stackId: string) {
   return queryOptions({

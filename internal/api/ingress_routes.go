@@ -25,20 +25,20 @@ import (
 // the stack page reads and the five conditions behind it. It is derived by the same stackops.RouteStates call the stack
 // page's routes are, so the two pages never disagree. Nothing here carries a certificate, a key or a token.
 
-// RouteAppliedBody is how many active ingress nodes applied the bundle that holds a route.
+// RouteAppliedBody is how many connected ingress nodes applied the bundle that holds a route, out of the active ones.
 type RouteAppliedBody struct {
-	Nodes int `json:"nodes" doc:"The active ingress nodes that applied the current bundle"`
+	Nodes int `json:"nodes" doc:"The connected ingress nodes that applied the current bundle"`
 	Total int `json:"total" doc:"The active ingress nodes the environment has"`
 }
 
 // RouteConditionBody is one of a route's five conditions.
 type RouteConditionBody struct {
-	Code    string            `json:"code" enum:"claim_held,network_attached,backend_healthy,certificate_ready,applied" doc:"Which condition this is. claim_held: the stack holds the claim the route sits under. network_attached: the service is on the ingress network (for TierPlan's own route, TierPlan is on the tierplan-self network). backend_healthy: the service runs at least one replica (for TierPlan's own route, the proxy can reach TierPlan). certificate_ready: the hostname has a certificate the bundle can carry. applied: every active ingress node applied a bundle that holds the route. A route's conditions always come in this order"`
+	Code    string            `json:"code" enum:"claim_held,network_attached,backend_healthy,certificate_ready,applied" doc:"Which condition this is. claim_held: the stack holds the claim the route sits under. network_attached: the service is on the ingress network (for TierPlan's own route, TierPlan is on the tierplan-self network). backend_healthy: the service runs at least one replica (for TierPlan's own route, the proxy can reach TierPlan). certificate_ready: the hostname has a certificate the bundle can carry. applied: a connected ingress node applied a bundle that holds the route, and every connected node applied it. A route's conditions always come in this order"`
 	State   string            `json:"state" enum:"ready,not_ready,unknown" doc:"ready: the condition holds. not_ready: it was read and does not hold. unknown: what it depends on was not read, for example the engine could not be reached or ingress is off; it is never reported ready"`
 	Reason  string            `json:"reason" doc:"Why the condition is not ready or unknown; empty when it is ready. One of not_attached, stack_stopped, no_running_task, no_certificate, certificate_not_ready, not_in_bundle, no_nodes, nodes_behind, ingress_off, engine_unreadable or no_bundle; for TierPlan's own route also self_not_attached (TierPlan is not on the tierplan-self network), not_observed (no check has read that since TierPlan started) or self_input_invalid (TierPlan's own route cannot be rendered from what it knows of itself)"`
 	Message string            `json:"message" doc:"A short sentence from the server saying why, for a person; empty when the condition is ready. For certificate_not_ready it is the hint of the certificate's last failed order when failed is true"`
 	Failed  bool              `json:"failed,omitempty" doc:"On certificate_ready with reason certificate_not_ready: true when the certificate waits because its last order failed (a failed or invalid order, or the backoff after one), and message is then that failure's hint. Absent otherwise"`
-	Applied *RouteAppliedBody `json:"applied,omitempty" doc:"How many active ingress nodes applied the bundle; present on the applied condition only"`
+	Applied *RouteAppliedBody `json:"applied,omitempty" doc:"How many connected ingress nodes applied the bundle, out of the active ones; present on the applied condition only"`
 }
 
 // IngressRouteBody is one row of the environment's route list.
@@ -53,7 +53,7 @@ type IngressRouteBody struct {
 	Scheme     string               `json:"scheme" enum:"http,https," doc:"The scheme the proxy speaks to the backend; empty for a claim or a reserved name"`
 	Strip      bool                 `json:"strip" doc:"True when the proxy removes the path prefix before it forwards a request"`
 	OwnerKind  string               `json:"ownerKind" enum:"stack,system," doc:"stack: a stack owns the hostname. system: TierPlan itself does. Empty for a reserved name, which nothing owns"`
-	State      string               `json:"state" enum:"serving,pending,waiting_certificate,backend_not_running,not_attached,ingress_off,unknown," doc:"What the route is doing now, the same state the stack page reads: serving, pending, waiting_certificate, backend_not_running, not_attached or ingress_off. unknown: the engine could not be read, so what runs is not known; for TierPlan's own route, whether TierPlan is on the tierplan-self network is not known yet. TierPlan's own route (ownerKind system) is derived the same way, and reads not_attached while TierPlan is not on the tierplan-self network. Empty for a claim and a reserved name. Derived when read, stored nowhere"`
+	State      string               `json:"state" enum:"serving,pending,waiting_certificate,no_proxy,backend_not_running,not_attached,ingress_off,unknown," doc:"What the route is doing now, the same state the stack page reads: serving, pending, waiting_certificate, no_proxy, backend_not_running, not_attached or ingress_off. serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. unknown: the engine could not be read, so what runs is not known; for TierPlan's own route, whether TierPlan is on the tierplan-self network is not known yet. TierPlan's own route (ownerKind system) is derived the same way, and reads not_attached while TierPlan is not on the tierplan-self network. Empty for a claim and a reserved name. Derived when read, stored nowhere"`
 	Reason     string               `json:"reason" doc:"For waiting_certificate, why the certificate is not served: no_certificate or certificate_not_ready. For not_attached on TierPlan's own route, self_not_attached. Empty for every other state"`
 	Stopped    bool                 `json:"stopped" doc:"True when state is backend_not_running because the stack is stopped"`
 	Conditions []RouteConditionBody `json:"conditions" doc:"The route's five conditions in their fixed order, TierPlan's own route's included; empty for a claim and a reserved name"`
@@ -392,7 +392,7 @@ func conditionMessage(reason, service string) string {
 	case stackops.ReasonNotInBundle:
 		return "The route is not in the proxy's current bundle yet."
 	case stackops.ReasonNoNodes:
-		return "No ingress node is active to serve the route."
+		return "No ingress proxy is connected to serve the route."
 	case stackops.ReasonNodesBehind:
 		return "Some ingress nodes have not applied the current bundle yet."
 	case stackops.ReasonIngressOff:

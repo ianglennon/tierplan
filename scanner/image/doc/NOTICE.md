@@ -18,3 +18,9 @@ Trivy's own dependencies are compiled into its binary. Their licences are checke
 The Java database in `/usr/local/share/tierplan-scanner/java-db/` is an empty schema-1 database that TierPlan generated. It holds no Aqua Security data. It exists so that Trivy starts offline when an image holds no Java archives. The vulnerability database that scans use is not in the image: the TierPlan agent installs it on the scanner volume.
 
 The `tierplan-scanner` program in this image (`/usr/local/bin/tierplan-scanner`) is TierPlan's own wrapper and is licensed AGPL-3.0-or-later. Its source is at https://github.com/ianglennon/tierplan in the `scanner` directory. It is a separate program that runs Trivy as a child process; it is not linked with Trivy.
+
+## Vulnerability data
+
+The vulnerability database the scanner reads is Aqua Security's trivy-db, which TierPlan mirrors unmodified. The sources it is built from, and the notices their licences ask for, are listed in one place: https://github.com/ianglennon/tierplan/blob/main/docs/vulnerabilities.md#data-sources-and-credits
+
+This product uses data from the NVD API but is not endorsed or certified by the NVD.

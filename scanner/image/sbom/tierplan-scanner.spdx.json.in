@@ -1,0 +1,68 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "tierplan-scanner",
+  "documentNamespace": "https://spdx.org/spdxdocs/tierplan-scanner-trivy-0.76.2-@TRIVY_SHA256@",
+  "creationInfo": {
+    "created": "@CREATED@",
+    "creators": [
+      "Tool: tierplan scanner/Dockerfile"
+    ]
+  },
+  "documentDescribes": [
+    "SPDXRef-Package-trivy",
+    "SPDXRef-Package-tierplan-scanner"
+  ],
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package-trivy",
+      "name": "trivy",
+      "versionInfo": "0.76.2",
+      "downloadLocation": "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/@TRIVY_FILE@",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "NOASSERTION",
+      "homepage": "https://trivy.dev/",
+      "description": "Aqua Security's vulnerability scanner, the unmodified release binary for the image's architecture; its licence text is at /licenses/trivy/LICENSE",
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "@TRIVY_SHA256@"
+        }
+      ],
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:github/aquasecurity/trivy@v0.76.2"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Package-tierplan-scanner",
+      "name": "tierplan-scanner",
+      "versionInfo": "NOASSERTION",
+      "downloadLocation": "https://github.com/ianglennon/tierplan",
+      "filesAnalyzed": false,
+      "licenseConcluded": "AGPL-3.0-or-later",
+      "licenseDeclared": "AGPL-3.0-or-later",
+      "copyrightText": "Copyright 2026 The TierPlan Authors",
+      "homepage": "https://github.com/ianglennon/tierplan",
+      "description": "The TierPlan scanner wrapper, a separate program that runs Trivy as a child process; its source is the scanner directory of the TierPlan repository"
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-trivy"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-tierplan-scanner"
+    }
+  ]
+}

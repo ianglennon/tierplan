@@ -291,6 +291,14 @@ func (v *vulnScan) onStored(_ vulnscan.Key, scope vulnscan.Scope) {
 	v.reconciler.Kick(string(scope))
 }
 
+// agentSessionStarted is the envs service's session watcher: it runs on every agent session that becomes ready, a second
+// agent of an environment and a reconnect included. After a TierPlan restart the reconciler's opening pass runs before
+// the agents reconnect and sees an empty holder set, so a reconnect must not wait for the next stored result, a policy
+// change or the daily sweep (IN-05, D-15). It only records work, and the reconciler coalesces it over its window.
+func (v *vulnScan) agentSessionStarted(envID string) {
+	v.reconciler.Kick(envID)
+}
+
 // policyReloadTimeout bounds the policy cache reload after a committed save (AP-04).
 const policyReloadTimeout = 30 * time.Second
 

@@ -423,6 +423,94 @@ describe("the Ingress page's Routes tab", () => {
     expect(screen.getByText("2 routes: 1 serving, 1 need attention, 0 stopped.")).toBeTruthy();
   });
 
+  describe("a route with no proxy connected (D-13)", () => {
+    const FIRST = "No ingress proxy is connected, so nothing is served.";
+    const withApplied = (nodes: number, total: number): Json[] =>
+      conditions({ applied: "not_ready" }).map((c) =>
+        c.code === "applied" ? { ...c, reason: "no_nodes", applied: { nodes, total } } : c,
+      );
+    const own = (over: Json = {}): Json =>
+      route({
+        hostname: "tierplan.example.com",
+        ownerKind: "system",
+        service: "tierplan",
+        stackId: "",
+        stackName: "",
+        port: 7480,
+        scheme: "https",
+        state: "no_proxy",
+        conditions: withApplied(0, 3),
+        ...over,
+      });
+
+    it("draws a stack route and TierPlan's own with the word and the same detail, never Serving", async () => {
+      swarm = true;
+      serve([route({ state: "no_proxy", conditions: withApplied(0, 3) }), own()]);
+      mount();
+      const t = await table();
+      for (const host of ["app.example.com", "tierplan.example.com"]) {
+        const row = rowOf(t, host);
+        expect(within(row).getByText("No proxy connected")).toBeTruthy();
+        expect(within(row).getByText(`${FIRST} 0 of 3 proxy nodes are ready.`)).toBeTruthy();
+        expect(within(row).queryByText("Serving")).toBeNull();
+        const dot = row.querySelector("span[aria-hidden='true']") as HTMLElement;
+        expect(dot.className).toContain("bg-status-warning");
+        expect(dot.className).not.toContain("animate-pulse");
+      }
+    });
+
+    it("leaves the nodes sentence out when there are no proxy nodes", async () => {
+      swarm = true;
+      serve([
+        route({ hostname: "a.example.com", state: "no_proxy", conditions: withApplied(0, 0) }),
+        route({ hostname: "b.example.com", state: "no_proxy", conditions: conditions() }),
+        route({ hostname: "c.example.com", state: "no_proxy", conditions: null }),
+      ]);
+      mount();
+      const t = await table();
+      expect(within(t).getAllByText(FIRST)).toHaveLength(3);
+      expect(within(t).queryByText(/proxy nodes are ready/)).toBeNull();
+    });
+
+    it("words a standalone host's route without nodes", async () => {
+      serve([route({ state: "no_proxy", conditions: withApplied(0, 1) }), own()]);
+      mount();
+      const t = await table();
+      expect(
+        within(t).getAllByText("The proxy isn't connected, so nothing is served."),
+      ).toHaveLength(2);
+      expect(within(t).queryByText(/proxy nodes are ready/)).toBeNull();
+    });
+
+    it("counts each no_proxy route as needing attention and lists it in Needs attention", async () => {
+      swarm = true;
+      serve([
+        route({ hostname: "ok.example.com" }),
+        route({ hostname: "a.example.com", state: "no_proxy", conditions: withApplied(0, 3) }),
+        own(),
+        route({ hostname: "off.example.com", state: "ingress_off" }),
+      ]);
+      mount();
+      const t = await table();
+      expect(screen.getByText("4 routes: 1 serving, 2 need attention, 0 stopped.")).toBeTruthy();
+      fireEvent.click(screen.getByRole("radio", { name: "Needs attention" }));
+      expect(within(t).getAllByRole("row").slice(1)).toHaveLength(2);
+      expect(within(t).getByText("a.example.com")).toBeTruthy();
+      expect(within(t).getByText("tierplan.example.com")).toBeTruthy();
+      expect(within(t).queryByText("ok.example.com")).toBeNull();
+      expect(within(t).queryByText("off.example.com")).toBeNull();
+    });
+
+    it("still reads Ingress is off for a route of an environment with ingress off", async () => {
+      serve([route({ state: "ingress_off" })]);
+      mount();
+      const t = await table();
+      const row = rowOf(t, "app.example.com");
+      expect(within(row).getByText("Ingress is off")).toBeTruthy();
+      expect(within(row).queryByText("No proxy connected")).toBeNull();
+    });
+  });
+
   describe("held and reserved names, the filter and the summary (D-08, D-25, U-16)", () => {
     const claim = (over: Json = {}): Json => ({
       kind: "claim",

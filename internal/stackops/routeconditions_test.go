@@ -24,7 +24,7 @@ var conditionOrder = []string{
 }
 
 // servingInput is a route that serves: ingress on, the service runs and is attached, the route is in the current bundle
-// and both active nodes applied it.
+// and both active nodes are connected and applied it.
 func servingInput() stackops.RouteStateInput {
 	key := stackops.RouteKey{Hostname: "app.example.com", Path: "/"}
 	return stackops.RouteStateInput{
@@ -36,6 +36,7 @@ func servingInput() stackops.RouteStateInput {
 		NodesApplied: true,
 		BundleKnown:  true,
 		ActiveNodes:  2,
+		LiveNodes:    2,
 		AppliedNodes: 2,
 	}
 }
@@ -120,15 +121,19 @@ func TestRouteConditionsTable(t *testing.T) {
 		{"not in the bundle", func(in *stackops.RouteStateInput) { in.InBundle = nil }, stackops.RoutePending, false,
 			[5]cond{ok, ok, ok, ok, {stackops.CondNotReady, stackops.ReasonNotInBundle}}, [2]int{2, 2}, ""},
 		{"no active nodes", func(in *stackops.RouteStateInput) {
-			in.ActiveNodes, in.AppliedNodes, in.NodesApplied = 0, 0, false
-		}, stackops.RoutePending, false,
+			in.ActiveNodes, in.LiveNodes, in.AppliedNodes, in.NodesApplied = 0, 0, 0, false
+		}, stackops.RouteNoProxy, false,
 			[5]cond{ok, ok, ok, ok, {stackops.CondNotReady, stackops.ReasonNoNodes}}, [2]int{0, 0}, ""},
+		{"active nodes but none connected", func(in *stackops.RouteStateInput) {
+			in.LiveNodes, in.AppliedNodes, in.NodesApplied = 0, 0, false
+		}, stackops.RouteNoProxy, false,
+			[5]cond{ok, ok, ok, ok, {stackops.CondNotReady, stackops.ReasonNoNodes}}, [2]int{0, 2}, ""},
 		{"nodes behind", func(in *stackops.RouteStateInput) {
-			in.ActiveNodes, in.AppliedNodes, in.NodesApplied = 3, 1, false
+			in.ActiveNodes, in.LiveNodes, in.AppliedNodes, in.NodesApplied = 3, 3, 1, false
 		}, stackops.RoutePending, false,
 			[5]cond{ok, ok, ok, ok, {stackops.CondNotReady, stackops.ReasonNodesBehind}}, [2]int{1, 3}, ""},
 		{"nodes unreadable is unknown, never no_nodes", func(in *stackops.RouteStateInput) {
-			in.NodesUnreadable, in.ActiveNodes, in.AppliedNodes, in.NodesApplied = true, 0, 0, false
+			in.NodesUnreadable, in.ActiveNodes, in.LiveNodes, in.AppliedNodes, in.NodesApplied = true, 0, 0, 0, false
 		}, stackops.RoutePending, false,
 			[5]cond{ok, ok, ok, ok, {stackops.CondUnknown, stackops.ReasonEngineUnreadable}}, [2]int{0, 0}, ""},
 		{"engine unreadable", func(in *stackops.RouteStateInput) {
@@ -179,6 +184,56 @@ func TestRouteConditionsTable(t *testing.T) {
 						t.Errorf("serving route has %q %q", c.Code, c.State)
 					}
 				}
+			}
+		})
+	}
+}
+
+// D-13: the applied condition counts connected nodes. No connected node gives no_nodes before not_in_bundle, a connected
+// node on an older bundle gives nodes_behind, and an offline node adds to the total only.
+func TestAppliedConditionOnConnectedNodes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		mutate     func(*stackops.RouteStateInput)
+		wantState  string
+		wantReason string
+		wantCounts [2]int
+	}{
+		{"no connected node, route not in the bundle, is no_nodes", func(in *stackops.RouteStateInput) {
+			in.LiveNodes, in.AppliedNodes, in.InBundle = 0, 0, nil
+		}, stackops.CondNotReady, stackops.ReasonNoNodes, [2]int{0, 2}},
+		{"not in the bundle with a connected node is not_in_bundle", func(in *stackops.RouteStateInput) {
+			in.LiveNodes, in.AppliedNodes, in.InBundle = 1, 1, nil
+		}, stackops.CondNotReady, stackops.ReasonNotInBundle, [2]int{1, 2}},
+		{"one of two connected nodes applied is nodes_behind", func(in *stackops.RouteStateInput) {
+			in.LiveNodes, in.AppliedNodes = 2, 1
+		}, stackops.CondNotReady, stackops.ReasonNodesBehind, [2]int{1, 2}},
+		{"one of one connected applied, three active, is ready with 1 of 3", func(in *stackops.RouteStateInput) {
+			in.ActiveNodes, in.LiveNodes, in.AppliedNodes = 3, 1, 1
+		}, stackops.CondReady, "", [2]int{1, 3}},
+		{"unreadable nodes with the route in the bundle are unknown", func(in *stackops.RouteStateInput) {
+			in.NodesUnreadable, in.LiveNodes, in.AppliedNodes = true, 0, 0
+		}, stackops.CondUnknown, stackops.ReasonEngineUnreadable, [2]int{0, 2}},
+		{"no bundle is unknown no_bundle whatever is connected", func(in *stackops.RouteStateInput) {
+			in.BundleKnown, in.LiveNodes, in.AppliedNodes = false, 0, 0
+		}, stackops.CondUnknown, stackops.ReasonNoBundle, [2]int{0, 2}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := servingInput()
+			tc.mutate(&in)
+			got := stackops.RouteStates(in)
+			if len(got) != 1 {
+				t.Fatalf("states = %+v, want one", got)
+			}
+			a := got[0].Conditions[4]
+			if a.Code != stackops.CondApplied || a.State != tc.wantState || a.Reason != tc.wantReason {
+				t.Errorf("applied = %q %q %q, want %q %q", a.Code, a.State, a.Reason, tc.wantState, tc.wantReason)
+			}
+			if a.Applied != tc.wantCounts[0] || a.Total != tc.wantCounts[1] {
+				t.Errorf("applied counts = %d of %d, want %d of %d", a.Applied, a.Total, tc.wantCounts[0], tc.wantCounts[1])
 			}
 		})
 	}

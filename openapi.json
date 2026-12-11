@@ -9147,10 +9147,11 @@
             "type": "string"
           },
           "state": {
-            "description": "serving: every active ingress node applied a bundle that holds the route. pending: the proxies are still picking it up. waiting_certificate: its hostname has no certificate the bundle can carry yet. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived like the route's card on the ingress page",
+            "description": "serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. pending: the proxies are still picking it up. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: its hostname has no certificate the bundle can carry yet. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived like the route's card on the ingress page",
             "enum": [
               "serving",
               "pending",
+              "no_proxy",
               "waiting_certificate",
               "self_not_attached",
               "unknown"
@@ -11601,11 +11602,12 @@
             "type": "string"
           },
           "state": {
-            "description": "What the route is doing now, the same state the stack page reads: serving, pending, waiting_certificate, backend_not_running, not_attached or ingress_off. unknown: the engine could not be read, so what runs is not known; for TierPlan's own route, whether TierPlan is on the tierplan-self network is not known yet. TierPlan's own route (ownerKind system) is derived the same way, and reads not_attached while TierPlan is not on the tierplan-self network. Empty for a claim and a reserved name. Derived when read, stored nowhere",
+            "description": "What the route is doing now, the same state the stack page reads: serving, pending, waiting_certificate, no_proxy, backend_not_running, not_attached or ingress_off. serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. unknown: the engine could not be read, so what runs is not known; for TierPlan's own route, whether TierPlan is on the tierplan-self network is not known yet. TierPlan's own route (ownerKind system) is derived the same way, and reads not_attached while TierPlan is not on the tierplan-self network. Empty for a claim and a reserved name. Derived when read, stored nowhere",
             "enum": [
               "serving",
               "pending",
               "waiting_certificate",
+              "no_proxy",
               "backend_not_running",
               "not_attached",
               "ingress_off",
@@ -11754,11 +11756,12 @@
             "description": "In state self_not_attached on a swarm, the next step that puts TierPlan's service on the tierplan-self network; absent otherwise"
           },
           "state": {
-            "description": "off: the route is not on here. serving: every active ingress node applied a bundle that holds it. pending: the proxies are still picking it up. waiting_certificate: its hostname has no certificate the bundle can carry yet, and reason says why. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived by the same call as the route's row on the routes list",
+            "description": "off: the route is not on here. serving: a connected ingress node applied a bundle that holds it, and every connected node applied it. pending: the proxies are still picking it up. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: its hostname has no certificate the bundle can carry yet, and reason says why. self_not_attached: TierPlan is not on the tierplan-self network, so nothing is served on the hostname. unknown: what it depends on could not be read just now. Derived by the same call as the route's row on the routes list",
             "enum": [
               "off",
               "serving",
               "pending",
+              "no_proxy",
               "waiting_certificate",
               "self_not_attached",
               "unknown"
@@ -18836,7 +18839,7 @@
         "additionalProperties": false,
         "properties": {
           "nodes": {
-            "description": "The active ingress nodes that applied the current bundle",
+            "description": "The connected ingress nodes that applied the current bundle",
             "format": "int64",
             "type": "integer"
           },
@@ -18895,10 +18898,10 @@
         "properties": {
           "applied": {
             "$ref": "#/components/schemas/RouteAppliedBody",
-            "description": "How many active ingress nodes applied the bundle; present on the applied condition only"
+            "description": "How many connected ingress nodes applied the bundle, out of the active ones; present on the applied condition only"
           },
           "code": {
-            "description": "Which condition this is. claim_held: the stack holds the claim the route sits under. network_attached: the service is on the ingress network (for TierPlan's own route, TierPlan is on the tierplan-self network). backend_healthy: the service runs at least one replica (for TierPlan's own route, the proxy can reach TierPlan). certificate_ready: the hostname has a certificate the bundle can carry. applied: every active ingress node applied a bundle that holds the route. A route's conditions always come in this order",
+            "description": "Which condition this is. claim_held: the stack holds the claim the route sits under. network_attached: the service is on the ingress network (for TierPlan's own route, TierPlan is on the tierplan-self network). backend_healthy: the service runs at least one replica (for TierPlan's own route, the proxy can reach TierPlan). certificate_ready: the hostname has a certificate the bundle can carry. applied: a connected ingress node applied a bundle that holds the route, and every connected node applied it. A route's conditions always come in this order",
             "enum": [
               "claim_held",
               "network_attached",
@@ -26194,11 +26197,12 @@
             "type": "string"
           },
           "state": {
-            "description": "serving: every active ingress node applied a bundle that holds the route. pending: the route is not in the current bundle yet, or not every active node has applied it. waiting_certificate: the route is left out until its hostname has a certificate, and reason says why. backend_not_running: the service runs no replica, or the stack is stopped. not_attached: the service is not on the ingress network, so it needs a redeploy. ingress_off: the environment's ingress is switched off. Derived when read, stored nowhere",
+            "description": "serving: a connected ingress node applied a bundle that holds the route, and every connected node applied it. pending: the route is not in the current bundle yet, or not every connected node has applied it yet. no_proxy: no ingress proxy is connected, so nothing is served on the hostname. waiting_certificate: the route is left out until its hostname has a certificate, and reason says why. backend_not_running: the service runs no replica, or the stack is stopped. not_attached: the service is not on the ingress network, so it needs a redeploy. ingress_off: the environment's ingress is switched off. Derived when read, stored nowhere",
             "enum": [
               "serving",
               "pending",
               "waiting_certificate",
+              "no_proxy",
               "backend_not_running",
               "not_attached",
               "ingress_off"
@@ -33480,6 +33484,19 @@
             }
           },
           {
+            "description": "Only entries whose tag detail is this value; security lists the agent retires and the other security-relevant entries",
+            "explode": false,
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "description": "Only entries whose tag detail is this value; security lists the agent retires and the other security-relevant entries",
+              "enum": [
+                "security"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "The nextCursor of the previous page; leave out for the newest entries",
             "explode": false,
             "in": "query",
@@ -33647,6 +33664,19 @@
             "schema": {
               "description": "Only entries of one bulk operation: those whose bulk detail is this ID (the bulkId a container action answers with). 422 when it is not a UUID",
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only entries whose tag detail is this value; security lists the agent retires and the other security-relevant entries",
+            "explode": false,
+            "in": "query",
+            "name": "tag",
+            "schema": {
+              "description": "Only entries whose tag detail is this value; security lists the agent retires and the other security-relevant entries",
+              "enum": [
+                "security"
+              ],
               "type": "string"
             }
           },

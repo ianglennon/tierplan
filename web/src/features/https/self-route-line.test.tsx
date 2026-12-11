@@ -149,11 +149,22 @@ describe("TierPlan's own route on Settings > HTTPS (D-16, UI-SPEC S2)", () => {
     expect(document.querySelector("[data-slot=alert]")).toBeNull();
   });
 
+  it("draws no_proxy as No proxy connected on the amber dot, never as Serving (D-13)", async () => {
+    const line = await lineReady(selfRouteOf({ state: "no_proxy" }));
+    const word = line.getByText("No proxy connected");
+    const dot = word.parentElement?.querySelector("span[aria-hidden='true']");
+    expect(dot?.className).toContain("bg-status-warning");
+    expect(dot?.className).not.toContain("animate-pulse");
+    expect(line.queryByText("Serving")).toBeNull();
+    expect(line.queryByText("Rolling out")).toBeNull();
+  });
+
   it("uses the card's words for the other states", async () => {
     const words: [HTTPSSelfRoute["state"], string][] = [
       ["pending", "Rolling out"],
       ["waiting_certificate", "Waiting for certificate"],
       ["self_not_attached", "Not attached"],
+      ["no_proxy", "No proxy connected"],
     ];
     for (const [state, word] of words) {
       const line = await lineReady(selfRouteOf({ state }));

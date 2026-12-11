@@ -25,6 +25,9 @@ sleep_probe_dir="internal/zzforbidigoprobe"
 quarantine_probe_dir="internal/zzquarantineprobe"
 depguard_probe_dir="internal/zzdepguardprobe"
 api_probe_file="internal/api/zzserial_probe_test.go"
+# Token-path probes for scripts/uat-https.sh: one git ignores, one it does not.
+uat_ignored_probe=".devdata/zz-uat-token-probe"
+uat_unignored_probe="scripts/zz-uat-token-probe"
 vite_pid=""
 stop_vite() {
   if [ -n "${vite_pid}" ]; then
@@ -33,7 +36,7 @@ stop_vite() {
     vite_pid=""
   fi
 }
-trap 'stop_vite; rm -rf "${scratch}" "${ui_probe}" "${sleep_probe_dir}" "${quarantine_probe_dir}" "${depguard_probe_dir}" "${api_probe_file}"' EXIT
+trap 'stop_vite; rm -rf "${scratch}" "${ui_probe}" "${sleep_probe_dir}" "${quarantine_probe_dir}" "${depguard_probe_dir}" "${api_probe_file}" "${uat_ignored_probe}" "${uat_unignored_probe}"' EXIT
 
 # expect <fail|pass> <name> <command...>
 expect() {
@@ -1364,6 +1367,134 @@ if command -v jq >/dev/null 2>&1; then
   expect fail "scanner-pin-wrapperproto-3" wp_run '.wrapperProto = 3'
 else
   echo "test-scripts: jq is not on PATH; skipping the scanner-pin-check cases"
+fi
+
+# --- scripts/uat-https.sh helpers (HARD-04): pure functions, so each is proved in both directions ---
+# The "tokens" here are made up; the real token file is never read.
+if command -v jq >/dev/null 2>&1; then
+  uat="${scratch}/uat"
+  mkdir -p "${uat}"
+  uat_future() { date -u -d "+$1 hours" +%Y-%m-%dT%H:%M:%SZ; }
+  printf '{"success":true,"result":{"id":"made-up","status":"active"}}\n' >"${uat}/active-no-expiry.json"
+  printf '{"success":true,"result":{"id":"made-up","status":"disabled"}}\n' >"${uat}/disabled.json"
+  printf '{"success":true,"result":{"id":"made-up","status":"active","expires_on":"%s"}}\n' "$(uat_future 24)" >"${uat}/active-24h.json"
+  printf '{"success":true,"result":{"id":"made-up","status":"active","expires_on":"%s"}}\n' "$(uat_future 72)" >"${uat}/active-72h.json"
+  printf 'not json {' >"${uat}/malformed.json"
+  expect pass "uat-https-token-ok-active-no-expiry" scripts/uat-https.sh token-ok "${uat}/active-no-expiry.json"
+  expect fail "uat-https-token-ok-disabled" scripts/uat-https.sh token-ok "${uat}/disabled.json"
+  expect_out "uat-https-token-ok-disabled says so" "is not active"
+  expect fail "uat-https-token-ok-24h-ahead" env UAT_MIN_TOKEN_HOURS=48 scripts/uat-https.sh token-ok "${uat}/active-24h.json"
+  expect_out "uat-https-token-ok-24h-ahead says so" "sooner than 48 hours"
+  expect pass "uat-https-token-ok-72h-ahead" env UAT_MIN_TOKEN_HOURS=48 scripts/uat-https.sh token-ok "${uat}/active-72h.json"
+  expect fail "uat-https-token-ok-malformed" scripts/uat-https.sh token-ok "${uat}/malformed.json"
+  expect fail "uat-https-token-ok-missing-file" scripts/uat-https.sh token-ok "${uat}/no-such.json"
+
+  # token-path-ok: outside the work tree, or inside it and ignored, passes; tracked or unignored fails.
+  printf 'made-up-token\n' >"${uat}/token-outside"
+  mkdir -p .devdata
+  printf 'made-up-token\n' >"${uat_ignored_probe}"
+  printf 'made-up-token\n' >"${uat_unignored_probe}"
+  expect pass "uat-https-token-path-outside-tree" scripts/uat-https.sh token-path-ok "${uat}/token-outside"
+  expect pass "uat-https-token-path-ignored-inside-tree" scripts/uat-https.sh token-path-ok "${uat_ignored_probe}"
+  expect fail "uat-https-token-path-unignored-inside-tree" scripts/uat-https.sh token-path-ok "${uat_unignored_probe}"
+  expect_out "uat-https-token-path-unignored says so" "does not ignore it"
+  expect fail "uat-https-token-path-tracked-inside-tree" scripts/uat-https.sh token-path-ok Makefile
+  expect fail "uat-https-token-path-missing" scripts/uat-https.sh token-path-ok "${uat}/no-such-token"
+  rm -f "${uat_ignored_probe}" "${uat_unignored_probe}"
+
+  # scan-names: file names only, never content.
+  uat_token="AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd"
+  printf '%s\n' "${uat_token}" >"${uat}/scan-token"
+  mkdir -p "${uat}/scan-clean" "${uat}/scan-name" "${uat}/scan-content"
+  printf 'plain evidence\n' >"${uat}/scan-clean/steps.txt"
+  printf 'plain evidence\n' >"${uat}/scan-name/$(printf 'a%.0s' $(seq 1 40))"
+  printf 'issuer line with %s inside\n' "${uat_token}" >"${uat}/scan-content/issuer.txt"
+  expect pass "uat-https-scan-names-clean" scripts/uat-https.sh scan-names "${uat}/scan-clean" "${uat}/scan-token"
+  expect fail "uat-https-scan-names-token-shaped-name" scripts/uat-https.sh scan-names "${uat}/scan-name" "${uat}/scan-token"
+  expect_out "uat-https-scan-names-token-shaped-name masks it" "<token-shaped>"
+  expect fail "uat-https-scan-names-token-in-content" scripts/uat-https.sh scan-names "${uat}/scan-content" "${uat}/scan-token"
+  expect_out "uat-https-scan-names-token-in-content names the file" "issuer.txt"
+  if grep -qF -- "${uat_token}" <<<"${LAST_OUT}"; then
+    echo "SCRIPT TEST FAIL: uat-https-scan-names-token-in-content printed the token"
+    failures=$((failures + 1))
+  fi
+  : >"${uat}/empty-token"
+  expect fail "uat-https-scan-names-empty-token-file" scripts/uat-https.sh scan-names "${uat}/scan-clean" "${uat}/empty-token"
+
+  # window-of: milliseconds from readiness to the first 200 at or after it.
+  printf '900 000\n1100 000\n1300 000\n1500 200\n1700 200\n' >"${uat}/probe-dark.log"
+  printf '900 000\n1100 200\n1300 200\n' >"${uat}/probe-never-dark.log"
+  printf '900 200\n1100 000\n1300 000\n' >"${uat}/probe-no-200-after.log"
+  expect pass "uat-https-window-of-dark-then-200" scripts/uat-https.sh window-of "${uat}/probe-dark.log" 1000
+  if [ "${LAST_OUT}" != "500" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-window-of-dark-then-200 printed '${LAST_OUT}', want 500"
+    failures=$((failures + 1))
+  fi
+  expect pass "uat-https-window-of-never-dark" scripts/uat-https.sh window-of "${uat}/probe-never-dark.log" 1000
+  if [ "${LAST_OUT}" != "0" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-window-of-never-dark printed '${LAST_OUT}', want 0"
+    failures=$((failures + 1))
+  fi
+  expect fail "uat-https-window-of-no-200-after-readiness" scripts/uat-https.sh window-of "${uat}/probe-no-200-after.log" 1000
+  expect fail "uat-https-window-of-bad-ready" scripts/uat-https.sh window-of "${uat}/probe-dark.log" soon
+
+  # A snapshot of the dev swarm left by an earlier run is not this run's: a run that stops before it
+  # takes its own (here the first tool check fails, with docker missing from PATH) neither compares
+  # against it nor lets the comparison replace its exit code.
+  uat_rc() { "$@" >/dev/null 2>&1; echo "exit=$?"; }
+  mkdir -p "${uat}/ev-stale" "${uat}/bin-nodocker"
+  for uat_tool in bash git mktemp dirname mkdir date rm grep cat; do
+    ln -sf "$(command -v "${uat_tool}")" "${uat}/bin-nodocker/${uat_tool}"
+  done
+  printf 'tierplan-dev-m1 0000000000000000\n' >"${uat}/ev-stale/dev-swarm-before.txt"
+  expect pass "uat-https-stale-snapshot-run" uat_rc env PATH="${uat}/bin-nodocker" UAT_EVIDENCE="${uat}/ev-stale" UAT_LEDGER="${uat}/stale.ledger" "$(command -v bash)" scripts/uat-https.sh rehearse
+  if [ "${LAST_OUT}" != "exit=2" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-stale-snapshot-run gave '${LAST_OUT}', want exit=2 (a missing tool, not a dev swarm comparison)"
+    failures=$((failures + 1))
+  fi
+  if [ -e "${uat}/ev-stale/dev-swarm-before.txt" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-stale-snapshot-run left the earlier run's dev-swarm-before.txt"
+    failures=$((failures + 1))
+  fi
+
+  # The order ledger: one production order per hostname, remembered across runs.
+  uat_ledger="${uat}/orders.ledger"
+  expect pass "uat-https-ledger-ok-missing-ledger" scripts/uat-https.sh ledger-ok "${uat}/no-such.ledger" a.example.org b.example.org
+  expect pass "uat-https-ledger-claim-new-host" scripts/uat-https.sh ledger-claim "${uat_ledger}" a.example.org
+  expect fail "uat-https-ledger-claim-same-host-again" scripts/uat-https.sh ledger-claim "${uat_ledger}" a.example.org
+  expect_out "uat-https-ledger-claim-same-host-again says so" "already had a production order"
+  # A failed attempt is retried by TierPlan's governor: it is evidence, not the end of the order.
+  expect pass "uat-https-attempt-failed-on-failed-state" scripts/uat-https.sh attempt-failed failed 1 false error
+  expect pass "uat-https-attempt-failed-on-error-only" scripts/uat-https.sh attempt-failed ordering 0 false error
+  expect fail "uat-https-attempt-failed-not-while-ordering" scripts/uat-https.sh attempt-failed ordering 0 false ok
+  expect fail "uat-https-order-not-failed-after-one-attempt" scripts/uat-https.sh order-failed failed 1 false error
+  expect pass "uat-https-order-failed-after-two-attempts" scripts/uat-https.sh order-failed failed 2 false error
+  expect fail "uat-https-order-not-failed-on-a-fresh-row" scripts/uat-https.sh order-failed queued 0 false ok
+  expect fail "uat-https-ledger-ok-one-of-two-listed" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org a.example.org
+  expect_out "uat-https-ledger-ok-one-of-two-listed names it" "a.example.org already had"
+  expect pass "uat-https-ledger-ok-unlisted" scripts/uat-https.sh ledger-ok "${uat_ledger}" b.example.org
+  expect pass "uat-https-ledger-ok-whole-line-only" scripts/uat-https.sh ledger-ok "${uat_ledger}" example.org
+  if [ "$(wc -l <"${uat_ledger}")" -ne 1 ]; then
+    echo "SCRIPT TEST FAIL: uat-https-ledger-claim wrote ${uat_ledger} with other than one line"
+    failures=$((failures + 1))
+  fi
+  # A production run whose hostnames are already in the ledger stops with exit 3 before it needs a tool
+  # or builds anything; a staging run does not read the ledger, so it gets as far as the tool check.
+  mkdir -p "${uat}/ev-ledger"
+  printf '# ordered\nledgerx-app.example.org\nledgerx-self.example.org\n' >"${uat}/run.ledger"
+  expect pass "uat-https-ledger-refuses-a-production-run" uat_rc env UAT_EVIDENCE="${uat}/ev-ledger" UAT_LEDGER="${uat}/run.ledger" UAT_DOMAIN=example.org UAT_PREFIX=ledgerx scripts/uat-https.sh run
+  if [ "${LAST_OUT}" != "exit=3" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-ledger-refuses-a-production-run gave '${LAST_OUT}', want exit=3"
+    failures=$((failures + 1))
+  fi
+  expect pass "uat-https-ledger-refusal-names-the-host" grep -q "FAIL: a hostname already had its production order" "${uat}/ev-ledger/steps.txt"
+  expect pass "uat-https-ledger-ignored-by-staging" uat_rc env PATH="${uat}/bin-nodocker" UAT_ISSUER=staging UAT_EVIDENCE="${uat}/ev-ledger" UAT_LEDGER="${uat}/run.ledger" UAT_DOMAIN=example.org UAT_PREFIX=ledgerx "$(command -v bash)" scripts/uat-https.sh run
+  if [ "${LAST_OUT}" != "exit=2" ]; then
+    echo "SCRIPT TEST FAIL: uat-https-ledger-ignored-by-staging gave '${LAST_OUT}', want exit=2 (the tool check, past the ledger)"
+    failures=$((failures + 1))
+  fi
+else
+  echo "test-scripts: jq is not on PATH; skipping the uat-https helper cases"
 fi
 
 if [ "${failures}" -ne 0 ]; then

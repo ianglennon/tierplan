@@ -9,8 +9,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/ianglennon/tierplan/internal/ingresshub"
+	"github.com/ianglennon/tierplan/internal/ingresshub/ingresstest"
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -65,5 +68,39 @@ func TestJoinDialHostsJoinsEverySource(t *testing.T) {
 	}
 	if got := joinDialHosts()(); len(got) != 0 {
 		t.Errorf("joinDialHosts with no sources = %v, want none", got)
+	}
+}
+
+// D-13: the server's route sources ask the ingress hub who is connected now, so a proxy whose session ended stops counting
+// at once, and a source with no hub counts nobody.
+func TestRouteSourcesLiveAsksTheHub(t *testing.T) {
+	srv := ingresstest.Start(t, ingresstest.Options{})
+	env := srv.NewEnvironment(t, "swarm")
+	srv.Nodes.Set(env.ID, "n1")
+	srv.Bundles.Set(env.ID, ingresstest.MakeBundle(t, 1, "a.example.com"))
+	id := ingresstest.NewIdentity()
+	conn := srv.Enrol(t, id, ingresstest.Dial{Token: env.Token, Name: "node-n1", SwarmNodeID: "n1"})
+	ctx := testsupport.Context(t)
+	if _, err := srv.Hub.AwaitSession(ctx, id.NodeID, func(s *ingresshub.Session) bool { return s != nil }); err != nil {
+		t.Fatalf("the node was never registered: %v", err)
+	}
+
+	src := routeSources{hub: srv.Hub}
+	if !src.Live(id.NodeID) {
+		t.Error("a node with a connected session is not live")
+	}
+	if src.Live("no-such-node") {
+		t.Error("a node with no session is live")
+	}
+	if (routeSources{}).Live(id.NodeID) {
+		t.Error("route sources with no hub report a node live")
+	}
+
+	_ = conn.WS.Close(websocket.StatusNormalClosure, "bye")
+	if _, err := srv.Hub.AwaitSession(ctx, id.NodeID, func(s *ingresshub.Session) bool { return s == nil }); err != nil {
+		t.Fatalf("the session of the node is still registered: %v", err)
+	}
+	if src.Live(id.NodeID) {
+		t.Error("a node whose session ended is still live")
 	}
 }

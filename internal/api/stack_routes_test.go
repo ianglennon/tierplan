@@ -48,6 +48,8 @@ type routeSourcesFake struct {
 	nodes   []ingresshub.Node
 	// nodesErr is the error the node read answers, when set.
 	nodesErr error
+	// live is whether a node's session is connected now; nil answers true for every node, as a fleet that is all connected.
+	live func(nodeID string) bool
 }
 
 func (s *routeSourcesFake) Skipped(string) []ingressrender.Skipped { return s.skipped }
@@ -57,6 +59,7 @@ func (s *routeSourcesFake) Current(string) (ingressbundle.Bundle, bool) {
 func (s *routeSourcesFake) ListNodes(context.Context, string) ([]ingresshub.Node, error) {
 	return s.nodes, s.nodesErr
 }
+func (s *routeSourcesFake) Live(nodeID string) bool { return s.live == nil || s.live(nodeID) }
 
 // routeStates reads the routes of the stack as the caller and returns hostname+path to state.
 func routeStates(t *testing.T, c *roleCaller, stackID string) (map[string]string, stackRoutesAnswer) {
@@ -200,9 +203,9 @@ func TestStackRoutesRoute(t *testing.T) {
 		{"one active node behind is pending", func() {
 			*src = routeSourcesFake{bundle: bundle("b2", "c.apps.example.com"), have: true, nodes: []ingresshub.Node{node("b2"), node("b1")}}
 		}, "pending", "", "", ""},
-		{"no active node is pending", func() {
+		{"no active node is no_proxy: nothing is connected to serve the route", func() {
 			*src = routeSourcesFake{bundle: bundle("b1", "c.apps.example.com"), have: true}
-		}, "pending", "", "", ""},
+		}, "no_proxy", "", "", "not_ready/no_nodes"},
 		{"a route left out for a certificate is waiting, with the reason", func() {
 			*src = routeSourcesFake{
 				bundle: bundle("b1"), have: true, nodes: []ingresshub.Node{node("b1")},
@@ -438,4 +441,78 @@ func TestStackRoutesCarryConditions(t *testing.T) {
 			t.Errorf("certificate_ready = %+v, want certificate_not_ready, not failed, with %q", c, notReady)
 		}
 	})
+}
+
+// noProxyRig is a standalone stack with one running container on the ingress network, whose route is in the bundle b1.
+func noProxyRig(t *testing.T) (*roleCaller, stackAnswer, *routeSourcesFake, ingressbundle.Bundle) {
+	t.Helper()
+	web := dockertest.FakeContainer{
+		ID: "w1", Names: []string{"/w1"}, Image: "nginx:1.27", State: "running",
+		Networks: map[string]dockertest.FakeEndpoint{ingress.NetworkName: {NetworkID: "id-" + ingress.NetworkName}},
+		Labels:   map[string]string{"com.docker.compose.project": "solo", "com.docker.compose.service": "web"},
+	}
+	viewer, st, src, key := standaloneRoutesRig(t, []dockertest.FakeContainer{web}, true)
+	b := ingressbundle.Bundle{ID: "b1"}
+	b.Manifest.Routes = append(b.Manifest.Routes, ingressbundle.RouteEntry{Hostname: strings.TrimSuffix(key, "/"), PathPrefix: "/", Stack: "solo"})
+	return viewer, st, src, b
+}
+
+// D-13: a route reads serving only while a proxy node is connected. With the node's session gone, the route is no_proxy
+// whatever bundle the node last applied, and the applied condition says no_nodes.
+func TestStackRoutesNoProxyWhenNoNodeIsConnected(t *testing.T) {
+	t.Parallel()
+	viewer, st, src, b := noProxyRig(t)
+	*src = routeSourcesFake{
+		bundle: b, have: true, nodes: []ingresshub.Node{{ID: "n1", Status: "active", AppliedBundleID: "b1"}},
+		live: func(string) bool { return false },
+	}
+	_, got := routeStates(t, viewer, st.ID)
+	if len(got.Routes) != 1 || got.Routes[0].State != "no_proxy" || got.Routes[0].Reason != "" {
+		t.Fatalf("routes = %+v, want the one route no_proxy with no reason", got.Routes)
+	}
+	// The node comes back: the same bundle serves at once, with no wait.
+	src.live = nil
+	if _, got := routeStates(t, viewer, st.ID); got.Routes[0].State != "serving" {
+		t.Errorf("after the proxy connects, route = %+v, want serving", got.Routes[0])
+	}
+}
+
+// A connected node that applied the bundle serves the route even while another active node is offline.
+func TestStackRoutesServingNeedsAConnectedAppliedNode(t *testing.T) {
+	t.Parallel()
+	viewer, st, src, b := noProxyRig(t)
+	*src = routeSourcesFake{
+		bundle: b, have: true,
+		nodes: []ingresshub.Node{{ID: "n1", Status: "active", AppliedBundleID: "b1"}, {ID: "n2", Status: "active", AppliedBundleID: "b1"}},
+		live:  func(id string) bool { return id == "n1" },
+	}
+	_, got := routeStates(t, viewer, st.ID)
+	if got.Routes[0].State != "serving" {
+		t.Fatalf("route = %+v, want serving with one of two active nodes connected and applied", got.Routes[0])
+	}
+}
+
+// nodes_behind compares the applied count with the connected count: an offline node that holds the current bundle adds
+// nothing, and a connected node on an older bundle keeps the route pending.
+func TestStackRoutesNodesBehindCountsConnectedNodesOnly(t *testing.T) {
+	t.Parallel()
+	viewer, st, src, b := noProxyRig(t)
+	*src = routeSourcesFake{
+		bundle: b, have: true,
+		nodes: []ingresshub.Node{
+			{ID: "n1", Status: "active", AppliedBundleID: "b1"},
+			{ID: "n2", Status: "active", AppliedBundleID: "b0"},
+			{ID: "n3", Status: "active", AppliedBundleID: "b1"},
+		},
+		live: func(id string) bool { return id != "n3" },
+	}
+	_, got := routeStates(t, viewer, st.ID)
+	if got.Routes[0].State != "pending" {
+		t.Fatalf("route = %+v, want pending", got.Routes[0])
+	}
+	for _, c := range got.Routes[0].Conditions {
+		if c.Code == "applied" && (c.State+"/"+c.Reason != "not_ready/nodes_behind" || c.Applied == nil || c.Applied.Nodes != 1 || c.Applied.Total != 3) {
+			t.Errorf("applied = %+v, want not_ready/nodes_behind, 1 applied of 3 active", c)
+		}
+	}
 }

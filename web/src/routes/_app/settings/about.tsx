@@ -18,6 +18,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { fetchVersion } from "@/components/version-footer";
+import { CREDITS, creditsDocsUrl, NVD_NOTICE } from "@/features/vulns/credits";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { withBase } from "@/lib/base-path";
@@ -217,6 +218,69 @@ function Build() {
   );
 }
 
+// The credits for the vulnerability data (FIND-05, D-01, D-03). The list, the names, the licences and
+// the notices are static constants in credits.ts, drawn as text: nothing here is translated, fetched
+// or rendered as HTML. The block depends on no request, so a hash link lands on it on first paint.
+function VulnerabilityData() {
+  const t = useT();
+  return (
+    <section
+      id="vulnerability-data"
+      aria-labelledby="vulnerability-data-heading"
+      className="flex scroll-mt-4 flex-col gap-4"
+    >
+      <div className="flex flex-col gap-1">
+        <h2 id="vulnerability-data-heading" className="text-base font-semibold">
+          {t("settings.about.vulnData.heading")}
+        </h2>
+        <p className="text-xs text-muted-foreground">{t("settings.about.vulnData.description")}</p>
+      </div>
+      <p className="text-sm">{NVD_NOTICE}</p>
+      <ul className="rounded-md border px-4">
+        {CREDITS.map((c) => (
+          <li key={c.name} className="flex flex-col gap-1 border-b py-2 last:border-b-0">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <a
+                href={c.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={t("settings.about.vulnData.sourceAria", { name: c.name })}
+                className={`${linkClass} min-w-0 break-words text-sm`}
+              >
+                {c.name}
+              </a>
+              <a
+                href={c.licenceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={t("settings.about.vulnData.licenceAria", { licence: c.licence })}
+                className={`${linkClass} min-w-0 break-words text-xs`}
+              >
+                {c.licence}
+              </a>
+            </div>
+            <p className="break-words text-xs text-muted-foreground">{c.notice}</p>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-muted-foreground">
+        {t("settings.about.vulnData.foot")}{" "}
+        <a
+          href={creditsDocsUrl()}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={t("settings.about.vulnData.sourceAria", {
+            name: t("settings.about.vulnData.footLink"),
+          })}
+          className={linkClass}
+        >
+          {t("settings.about.vulnData.footLink")}
+        </a>
+      </p>
+    </section>
+  );
+}
+
 // Settings > About (D-60, D-61, PLAT-05): the exact build, its licence, where the
 // source is and every third-party notice. Anyone with settings access can read it.
 function AboutTab() {
@@ -227,6 +291,7 @@ function AboutTab() {
   return (
     <div className="flex flex-col gap-8">
       <Build />
+      <VulnerabilityData />
       <Notices />
     </div>
   );

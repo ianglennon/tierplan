@@ -92,6 +92,38 @@ func TestQueryClampsTheLimit(t *testing.T) {
 	}
 }
 
+func TestQueryFiltersOnTag(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	for i, tag := range []string{audit.TagSecurity, "other", ""} {
+		f.clk.Set(t0.Add(time.Duration(i) * time.Minute))
+		e := ent(fmt.Sprintf("test.tag%d", i))
+		e.Details = map[string]string{"k": "v"}
+		if tag != "" {
+			e.Details[audit.DetailTag] = tag
+		}
+		if err := f.w.Record(ctx, e); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+	}
+	rows, _, err := audit.Query(ctx, f.s, audit.Filter{Tag: audit.TagSecurity}, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Action != "test.tag0" {
+		t.Fatalf("tag security returned %d rows (%v), want the one tagged security", len(rows), rows)
+	}
+	all, _, err := audit.Query(ctx, f.s, audit.Filter{}, 0, 100)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("no tag returned %d rows, err %v; want all three", len(all), err)
+	}
+	// The tag is ANDed with the other filters.
+	none, _, err := audit.Query(ctx, f.s, audit.Filter{Tag: audit.TagSecurity, Actions: []string{"test.tag1"}}, 0, 100)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("tag security with the other entry's action returned %d rows, err %v; want none", len(none), err)
+	}
+}
+
 func TestQueryFiltersByActorActionsAndInclusiveTimeRange(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

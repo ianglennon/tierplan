@@ -147,6 +147,77 @@ describe("the stack's Routes card", () => {
     expect(row.querySelector(`[aria-hidden="true"].${dot}`)).not.toBeNull();
   });
 
+  describe("a route with no proxy connected (D-13)", () => {
+    const applied = (nodes: number, total: number): Json[] => [
+      { code: "claim_held", state: "ready", reason: "", message: "" },
+      {
+        code: "applied",
+        state: "not_ready",
+        reason: "no_nodes",
+        message: "",
+        applied: { nodes, total },
+      },
+    ];
+    const FIRST = "No ingress proxy is connected, so nothing is served.";
+
+    it("says No proxy connected, then how many proxy nodes are ready, in amber and never Serving", async () => {
+      serve([route({ state: "no_proxy", conditions: applied(0, 3) })]);
+      mount();
+      const c = await card();
+      const row = rowOf(c, "app.example.com");
+      expect(within(row).getByText("No proxy connected")).toBeTruthy();
+      expect(within(row).getByText(`${FIRST} 0 of 3 proxy nodes are ready.`)).toBeTruthy();
+      expect(within(row).queryByText("Serving")).toBeNull();
+      // Amber, not red, and it does not pulse.
+      const dot = row.querySelector("[aria-hidden='true'].bg-status-warning");
+      expect(dot).not.toBeNull();
+      expect(dot?.className).not.toContain("animate-pulse");
+      expect(row.querySelector(".bg-status-offline")).toBeNull();
+      expect(c.querySelector("[aria-live]")).toBeNull();
+    });
+
+    it("leaves the nodes sentence out when the environment has no proxy nodes", async () => {
+      serve([
+        route({ hostname: "a.example.com", state: "no_proxy", conditions: applied(0, 0) }),
+        route({ hostname: "b.example.com", state: "no_proxy", conditions: null }),
+        route({ hostname: "c.example.com", state: "no_proxy" }),
+      ]);
+      mount();
+      const c = await card();
+      expect(within(c).getAllByText(FIRST)).toHaveLength(3);
+      expect(within(c).queryByText(/proxy nodes are ready/)).toBeNull();
+    });
+
+    it("words a standalone host's route without nodes", async () => {
+      serve([route({ state: "no_proxy", conditions: applied(0, 1) })]);
+      mount(false, "standalone");
+      const c = await card();
+      expect(within(c).getByText("The proxy isn't connected, so nothing is served.")).toBeTruthy();
+      expect(within(c).queryByText(/node/)).toBeNull();
+    });
+
+    it("reads Ingress is off for a route of an environment with ingress off, never no_proxy", async () => {
+      serve([route({ state: "ingress_off" })]);
+      mount();
+      const c = await card();
+      expect(within(c).getByText("Ingress is off")).toBeTruthy();
+      expect(within(c).queryByText("No proxy connected")).toBeNull();
+    });
+
+    it("returns to Serving on a later read, with no grace timer", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+      serve([route({ state: "no_proxy", conditions: applied(0, 3) })]);
+      mount();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText("No proxy connected")).toBeTruthy();
+      serve([route({ state: "serving" })]);
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(calls).toBe(2);
+      expect(screen.getByText("Serving")).toBeTruthy();
+      expect(screen.queryByText("No proxy connected")).toBeNull();
+    });
+  });
+
   it("says under Waiting for certificate that the last order failed, with the failure's hint", async () => {
     const hint = "A CAA record on the domain does not allow this certificate authority to issue.";
     const cert = (over: Json) => ({
@@ -406,6 +477,12 @@ describe("the routes read's refresh", () => {
     vi.useFakeTimers();
     expect(interval([route(), route({ state: "pending" })])).toBe(10_000);
     expect(interval([route({ state: "waiting_certificate" })])).toBe(10_000);
+  });
+
+  it("is 10 s while a route has no proxy connected, as the proxies reconnect within seconds of a restart", () => {
+    vi.useFakeTimers();
+    expect(interval([route(), route({ state: "no_proxy" })])).toBe(10_000);
+    expect(interval([route({ state: "ingress_off" })])).toBe(LIST_REFETCH_MS);
   });
 
   it("follows the page's 30 s refresh otherwise", () => {

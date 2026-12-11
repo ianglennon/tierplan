@@ -12,7 +12,7 @@ import (
 
 // The states of a route, as the stack page reads them (D-24). They are derived on read and stored nowhere.
 const (
-	// RouteServing: every active node applied a bundle that holds the route.
+	// RouteServing: a connected node applied a bundle that holds the route, and every connected node did.
 	RouteServing = "serving"
 	// RoutePending: the route is not in the current bundle yet, or not every active node has applied it.
 	RoutePending = "pending"
@@ -24,6 +24,9 @@ const (
 	RouteNotAttached = "not_attached"
 	// RouteIngressOff: the environment's ingress is switched off.
 	RouteIngressOff = "ingress_off"
+	// RouteNoProxy: no connected proxy node serves the environment, so nothing is served on the hostname (D-13). It is decided
+	// from the ingress hub's live sessions, not from what a node last applied.
+	RouteNoProxy = "no_proxy"
 )
 
 // RouteKey names a route by its hostname and path prefix, the pair the renderer's skipped list and the bundle's manifest
@@ -50,11 +53,12 @@ type RouteStateInput struct {
 	Skipped map[RouteKey]string
 	// InBundle says which routes the current bundle holds.
 	InBundle map[RouteKey]bool
-	// NodesApplied is true when there is at least one active node and every active node's applied bundle is the current one.
+	// NodesApplied is true when at least one node is connected now and every connected node's applied bundle is the current one.
 	NodesApplied bool
-	// ActiveNodes is how many nodes of the environment are active, and AppliedNodes how many of those applied the current
-	// bundle. They feed the applied condition's N of M; NodesApplied stays the legacy single answer.
-	ActiveNodes, AppliedNodes int
+	// ActiveNodes is how many nodes of the environment are active (enrolled, not revoked), LiveNodes how many of those are
+	// connected now, and AppliedNodes how many of the connected nodes applied the current bundle. They feed the applied
+	// condition's N of M; NodesApplied stays the legacy single answer.
+	ActiveNodes, LiveNodes, AppliedNodes int
 	// NodesUnreadable is true when the environment's nodes could not be read, so how many are active and how many applied the
 	// bundle is not known: the applied condition is unknown, never "no node is active".
 	NodesUnreadable bool
@@ -84,7 +88,8 @@ type RouteState struct {
 
 // RouteStates derives the state of each route of a stack, in hostname then path order. The first test that holds
 // decides: ingress off, then the backend not running (a stopped stack's routes all read so, since it keeps its claims),
-// then not attached, then waiting for a certificate, then pending, and serving last. A stack on a swarm and one on a
+// then not attached, then waiting for a certificate, then no proxy (a known bundle, readable nodes and no node connected
+// now), then pending, and serving last. A stack on a swarm and one on a
 // standalone host are derived the same way; only where Running and Attached are read from differs.
 func RouteStates(in RouteStateInput) []RouteState {
 	out := make([]RouteState, 0, len(in.Routes))
@@ -100,6 +105,8 @@ func RouteStates(in RouteStateInput) []RouteState {
 			s.State = RouteNotAttached
 		case reason != "":
 			s.State, s.Reason = RouteWaitingCertificate, reason
+		case in.BundleKnown && !in.NodesUnreadable && in.LiveNodes <= 0:
+			s.State = RouteNoProxy
 		case !in.InBundle[key] || !in.NodesApplied:
 			s.State = RoutePending
 		default:

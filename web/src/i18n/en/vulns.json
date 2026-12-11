@@ -147,6 +147,11 @@
       "gate_timeout": "the scan didn't finish within 15 minutes",
       "no_capable_holder": "no agent that can scan {{platform}} was available"
     },
-    "docsLink": "How scanning works"
+    "docsLink": "How scanning works",
+    "credit": {
+      "line": "Vulnerability data comes from the Trivy database and the sources behind it, including the NVD.",
+      "link": "Credits and licences",
+      "linkNewTab": "Credits and licences (opens in a new tab)"
+    }
   }
 }

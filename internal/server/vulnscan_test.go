@@ -1030,6 +1030,93 @@ func TestVulnScanHolderLeavesAndReturnsRaisesAgain(t *testing.T) {
 	}
 }
 
+// IN-05, D-15: after a TierPlan restart the reconciler's opening pass runs before the agents reconnect and sees nothing
+// held, and the holder watch is only told of an environment's first agent. An agent session start (a second agent, a
+// reconnect) kicks the reconciler through the envs service's session watcher, so the bell catches up within one coalesce
+// with no new stored result. The control run holds the same and advances the same clock with no kick.
+func TestVulnScanAgentSessionStartCatchesBellUp(t *testing.T) {
+	// start is the rig after the opening reconcile, which found nothing held, with the image now held and its result
+	// already stored, as when the agents reconnect after the pass.
+	start := func(t *testing.T) *ledgerRig {
+		l := newLedgerRig(t)
+		l.closeBaseline(t)
+		l.runReconciler(t)
+		if nw := l.bell(t).New; len(nw) != 0 {
+			t.Fatalf("bell New = %+v after the opening reconcile of an environment that holds nothing, want none", nw)
+		}
+		k := ledgerKey(1)
+		l.holders.add(l.env.ID, scanHolder(l.env.ID, k, "nginx:1.27"))
+		l.store(t, k, vulnscan.ScopeShared, finding("CVE-2026-0001", 9.8))
+		return l
+	}
+
+	t.Run("a session start", func(t *testing.T) {
+		l := start(t)
+		l.vs.agentSessionStarted(l.env.ID)
+		l.coalesce(t)
+		nw := l.bell(t).New
+		if len(nw) != 1 || nw[0].Repository != "docker.io/library/nginx" {
+			t.Fatalf("bell New = %+v one coalesce after the session start, want nginx raised", nw)
+		}
+	})
+
+	t.Run("control with no kick", func(t *testing.T) {
+		l := start(t)
+		l.clk.Advance(vulnscan.DefaultAlertCoalesce)
+		select {
+		case r := <-l.reports:
+			t.Fatalf("a reconcile of %s ran with no kick", r.env)
+		default:
+		}
+		if nw := l.bell(t).New; len(nw) != 0 {
+			t.Fatalf("bell New = %+v with no kick, want none: the catch-up must come from the session start", nw)
+		}
+	})
+}
+
+// IN-05, D-16: a swarm node that comes back reaches the server only as a node update event (the feed drops its old and
+// new state), and the image its containers hold is held again once it is. The update kicks the reconciler, so the bell
+// catches up within one coalesce with no new stored result.
+func TestVulnScanNodeBackCatchesBellUp(t *testing.T) {
+	l := newLedgerRig(t)
+	l.closeBaseline(t)
+	l.runReconciler(t)
+	if nw := l.bell(t).New; len(nw) != 0 {
+		t.Fatalf("bell New = %+v after the opening reconcile of an environment that holds nothing, want none", nw)
+	}
+
+	// The watch follows the environment, as monitor.Watch announces it in the server.
+	l.vs.holderWatch.Clock = l.clk
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		l.vs.holderWatch.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testsupport.Await(t, "the holder watch to stop", done)
+	})
+	l.vs.holderWatch.EnvStarted(l.env.ID)
+	if got := testsupport.Await(t, "the watch to subscribe", l.feed.subscribed); got != l.env.ID {
+		t.Fatalf("the watch subscribed to %q, want %q", got, l.env.ID)
+	}
+
+	// The node returns: its image is held and its result is stored already, and the event is all that tells the server.
+	k := ledgerKey(1)
+	l.holders.add(l.env.ID, scanHolder(l.env.ID, k, "nginx:1.27"))
+	l.store(t, k, vulnscan.ScopeShared, finding("CVE-2026-0001", 9.8))
+	l.feed.send(l.env.ID, dockerx.EventRow{
+		ID: "1", Time: ledgerT0.Add(time.Second), TimeNano: ledgerT0.UnixNano() + 1,
+		Type: "node", Scope: "swarm", Action: "update", ActorID: "node-1",
+	})
+	l.coalesce(t)
+	nw := l.bell(t).New
+	if len(nw) != 1 || nw[0].Repository != "docker.io/library/nginx" {
+		t.Fatalf("bell New = %+v one coalesce after the node update, want nginx raised", nw)
+	}
+}
+
 // noNodes is the gate's node reader for a test that only looks at what the wiring builds.
 type noNodes struct{}
 

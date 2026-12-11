@@ -1205,6 +1205,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// monitored is not announced.
 	monitor.Watch(vulnScanSvc.holderWatch.EnvStarted, vulnScanSvc.holderWatch.EnvStopped)
 	envSvc.WatchAgentEnvironments(vulnScanSvc.holderWatch.EnvStarted, vulnScanSvc.holderWatch.EnvStopped)
+	// Every agent session start kicks the reconciler, not only an environment's first: after a restart the agents
+	// reconnect after the opening pass, and the bell catches up within one coalesce (IN-05, D-15).
+	envSvc.WatchAgentSessions(vulnScanSvc.agentSessionStarted)
 	// Git over HTTPS dials through the same policy. go-git keeps its protocols in a package variable, so the
 	// transport is installed once, here, before any route can run a git call (Phase 9, T-09-01).
 	gitx.InstallTransport(registryEgress)
@@ -1406,7 +1409,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			return audit.Actor{Type: audit.ActorUser, ID: key, Name: name}
 		},
 	}
-	stacksDeps := api.StacksDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Platforms: stackops.NewPlatformMemo(), Audit: aud, Checker: checker, Jobs: jobHub, Store: st, Vault: vlt, Ingress: ingressStore, IngressCerts: certStore, IngressRoutes: routeSources{ingressRecon, ingressSvc}, ConvergeTimeout: cfg.StackConvergeTimeout, Locks: stackLocks, AddressSpaces: addressSpaces, Drift: driftStore, DriftRecheck: driftMonitor.Recheck, RevisionsKept: inst.StackRevisionsKept, SelfContainerID: selfID, SelfNamespace: selfNamespace, GitConns: gitConns, GitSync: gitDeps.Sync, GitDeployed: gitDeps.Sync.Deployed, GitRolledBack: gitDeps.Sync.RolledBack, GitDeployFailed: gitDeps.Sync.DeployFailed, Envs: envSvc, Updates: updateService, Scan: scanGateOf(vulnScanSvc), ScanReview: scanReviewOf(vulnScanSvc), Log: log}.WithDeployCancels()
+	stacksDeps := api.StacksDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Platforms: stackops.NewPlatformMemo(), Audit: aud, Checker: checker, Jobs: jobHub, Store: st, Vault: vlt, Ingress: ingressStore, IngressCerts: certStore, IngressRoutes: routeSources{Reconciler: ingressRecon, Service: ingressSvc, hub: ingressHub}, ConvergeTimeout: cfg.StackConvergeTimeout, Locks: stackLocks, AddressSpaces: addressSpaces, Drift: driftStore, DriftRecheck: driftMonitor.Recheck, RevisionsKept: inst.StackRevisionsKept, SelfContainerID: selfID, SelfNamespace: selfNamespace, GitConns: gitConns, GitSync: gitDeps.Sync, GitDeployed: gitDeps.Sync.Deployed, GitRolledBack: gitDeps.Sync.RolledBack, GitDeployFailed: gitDeps.Sync.DeployFailed, Envs: envSvc, Updates: updateService, Scan: scanGateOf(vulnScanSvc), ScanReview: scanReviewOf(vulnScanSvc), Log: log}.WithDeployCancels()
 	// The claims of a stack whose deploy was cut off go back to its last good revision's before anything is served, so a
 	// crash never leaves a failed revision's hostnames held (D-45). A failure is logged and never stops the start.
 	if err := api.RestoreInterruptedIngressClaims(ctx, stacksDeps, interrupted); err != nil {

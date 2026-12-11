@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import "@/i18n";
 import { makeMe } from "@/test-me";
-import { FilterBar } from "./filter-bar";
+import { FilterBar, hasFilters } from "./filter-bar";
 import type { AuditSearch } from "./filters";
 
 const BULK = "018f0000-0000-7000-8000-000000000001";
@@ -66,5 +66,64 @@ describe("FilterBar bulk chip", () => {
     expect(clear.disabled).toBe(false);
     fireEvent.click(clear);
     expect(onClear).toHaveBeenCalled();
+  });
+});
+
+async function chooseCategory(option: string) {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: /^Category/ }), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: option }));
+}
+
+describe("FilterBar category", () => {
+  it("puts Category between Action and Time range, named by its label and its value", async () => {
+    mount({ range: "24h" });
+    const category = await screen.findByRole("combobox", { name: /^Category/ });
+    expect(category.textContent).toBe("All categories");
+    const range = screen.getByRole("combobox", { name: /^Time range/ });
+    expect(category.compareDocumentPosition(range) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const action = screen.getByRole("button", { name: /Action/ });
+    expect(
+      action.compareDocumentPosition(category) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const user = screen.getByRole("button", { name: /user/i });
+    expect(user.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("reads 'Category Security' when the tag is set", async () => {
+    mount({ range: "24h", tag: "security" });
+    const trigger = await screen.findByRole("combobox", { name: /^Category/ });
+    expect(trigger.textContent).toBe("Security");
+    // The name is the label and the value: aria-labelledby names the label and the trigger itself,
+    // as the Time range select does, so a browser reads "Category Security".
+    const [labelId, valueId] = (trigger.getAttribute("aria-labelledby") ?? "").split(" ");
+    expect(document.getElementById(labelId ?? "")?.textContent).toBe("Category");
+    expect(valueId).toBe(trigger.id);
+  });
+
+  it("sets the tag when Security is chosen and removes it when All categories is", async () => {
+    const first = mount({ range: "24h" });
+    await chooseCategory("Security");
+    expect(first.onChange).toHaveBeenCalledWith({ tag: "security" });
+    cleanup();
+    const second = mount({ range: "24h", tag: "security" });
+    await chooseCategory("All categories");
+    expect(second.onChange).toHaveBeenCalledWith({ tag: undefined });
+  });
+
+  it("counts a tag as something Clear filters can clear, on its own", () => {
+    expect(hasFilters({ range: "24h", tag: "security" })).toBe(true);
+    expect(hasFilters({ range: "24h" })).toBe(false);
+    const { onClear } = mount({ range: "24h", tag: "security" });
+    const clear = screen.getByRole("button", { name: "Clear filters" }) as HTMLButtonElement;
+    expect(clear.disabled).toBe(false);
+    fireEvent.click(clear);
+    expect(onClear).toHaveBeenCalled();
+  });
+
+  it("makes the trigger 44px high under 768px and 176px wide", async () => {
+    mount({ range: "24h" });
+    const trigger = await screen.findByRole("combobox", { name: /^Category/ });
+    expect(trigger.className).toContain("max-md:h-11");
+    expect(trigger.className).toContain("w-44");
   });
 });

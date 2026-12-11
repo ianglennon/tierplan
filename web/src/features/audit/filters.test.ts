@@ -737,6 +737,48 @@ describe("exportUrl and listParams", () => {
   });
 });
 
+describe("the category (tag) filter", () => {
+  it("reads tag=security from the URL, sends it to the list and the export, and parses to itself", () => {
+    const parsed = auditSearchSchema.parse(fromUrl("tag=security"));
+    expect(parsed.tag).toBe("security");
+    expect(listParams(parsed, NOW).get("tag")).toBe("security");
+    expect(new URL(exportUrl("csv", parsed, NOW), "http://x").searchParams.get("tag")).toBe(
+      "security",
+    );
+    expect(new URL(exportUrl("json", parsed, NOW), "http://x").searchParams.get("tag")).toBe(
+      "security",
+    );
+    expect(auditSearchSchema.parse(parsed)).toEqual(parsed);
+  });
+
+  it("sends no tag parameter when there is none", () => {
+    const parsed = auditSearchSchema.parse({});
+    expect(parsed.tag).toBeUndefined();
+    expect(listParams(parsed, NOW).has("tag")).toBe(false);
+    expect(new URL(exportUrl("csv", parsed, NOW), "http://x").searchParams.has("tag")).toBe(false);
+  });
+
+  it("drops a tag it does not know without an error and sends nothing", () => {
+    for (const bad of ["other", "Security", "", 7, true, ["security"]]) {
+      const parsed = auditSearchSchema.parse({ tag: bad });
+      expect(parsed.tag).toBeUndefined();
+      expect(listParams(parsed, NOW).has("tag")).toBe(false);
+    }
+  });
+
+  it("combines with the other filters", () => {
+    const parsed = auditSearchSchema.parse({
+      user: "admin",
+      action: "agent.revoked",
+      tag: "security",
+    });
+    const params = listParams(parsed, NOW);
+    expect(params.get("user")).toBe("admin");
+    expect(params.getAll("action")).toEqual(["agent.revoked"]);
+    expect(params.get("tag")).toBe("security");
+  });
+});
+
 describe("formatDay and parseDay", () => {
   it("write and read a calendar day of the browser's time zone", () => {
     const date = new Date(2026, 8, 3, 15, 30);

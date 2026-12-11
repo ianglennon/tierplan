@@ -179,6 +179,118 @@ func TestRoutesListDerivesTheSystemRow(t *testing.T) {
 
 }
 
+// selfNoProxyRig is a swarm environment with ingress on, a stack route on stackRouteHost that is attached and running, and
+// TierPlan's own route on systemRouteHost, on and attached. One active ingress node applied the bundle that holds both
+// routes, and no node is connected: the proxy service is gone (D-13).
+func selfNoProxyRig(t *testing.T) (*envFix, envBody, *roleCaller, *routeSourcesFake, *selfFactsFake) {
+	t.Helper()
+	src, facts := &routeSourcesFake{}, &selfFactsFake{}
+	f, e := stackEnvCfg(t, func(c *dockertest.FakeConfig) {
+		c.Networks = append(c.Networks, dockertest.FakeNetwork{ID: "ing-net", Name: ingress.NetworkName, Driver: "overlay", Scope: "swarm"})
+		c.ServiceRows = append(c.ServiceRows, shopService(1, ingress.NetworkName))
+	}, func(f *envFix) { f.stackIngressRoutes, f.stackSelfRoute = src, facts })
+	seed := seedIngressWorld(t, f, e)
+	if _, err := f.st.Write.Exec(
+		`INSERT INTO stacks (id, env_id, name, target, created_by, created_at) VALUES (?, ?, ?, 'swarm', 'tester', 1)`,
+		"stack-shop", e.ID, "shop"); err != nil {
+		t.Fatalf("seed the swarm stack: %v", err)
+	}
+	decl := ingress.Declaration{Service: "web", Host: stackRouteHost, Label: "tierplan.ingress.host", Port: 8080}
+	if _, err := f.stackDeps.Ingress.ReplaceStackRoutes(context.Background(), ingressstore.ReplaceInput{EnvID: e.ID, StackID: "stack-shop", Actor: "admin", Decls: []ingress.Declaration{decl}}); err != nil {
+		t.Fatalf("claim %s: %v", stackRouteHost, err)
+	}
+	if _, err := f.stackDeps.Ingress.SetEnabled(context.Background(), e.ID, true, "admin", nil); err != nil {
+		t.Fatal(err)
+	}
+	claimSystemRoute(t, f, e, seed)
+	facts.set(e.ID, ingressdeploy.SelfRouteFacts{Here: ingressdeploy.SelfHereYes, On: true, Host: systemRouteHost, Attached: true, AttachedKnown: true})
+
+	b := ingressbundle.Bundle{ID: "b1"}
+	b.Manifest.Routes = []ingressbundle.RouteEntry{
+		{Hostname: stackRouteHost, PathPrefix: "/", Stack: "shop"},
+		{Hostname: systemRouteHost, PathPrefix: "/"},
+	}
+	*src = routeSourcesFake{
+		bundle: b, have: true, nodes: []ingresshub.Node{{ID: "node-1", Status: "active", AppliedBundleID: "b1"}},
+		live: func(string) bool { return false },
+	}
+	return f, e, f.caller(t, e, "viewer-1", "viewer"), src, facts
+}
+
+const stackRouteHost = "app." + ingressDomain
+
+// TestIngressRoutesNoProxy: with the proxy service gone, the environment's route list answers no_proxy for a stack route and
+// for TierPlan's own route, never serving, and the applied condition reads no_nodes with no node applied of the one active
+// (D-13). A reconnected node brings both back to serving.
+func TestIngressRoutesNoProxy(t *testing.T) {
+	t.Parallel()
+	_, _, viewer, src, _ := selfNoProxyRig(t)
+
+	got, _ := ingressRoutesOf(t, viewer)
+	byHost := map[string]ingressRouteAnswer{}
+	for _, r := range got.Routes {
+		if r.Kind == "route" {
+			byHost[r.Hostname] = r
+		}
+	}
+	for _, host := range []string{stackRouteHost, systemRouteHost} {
+		r, ok := byHost[host]
+		if !ok {
+			t.Fatalf("rows = %+v, want a route on %s", got.Routes, host)
+		}
+		if r.State != stackops.RouteNoProxy || r.Reason != "" {
+			t.Errorf("%s: state %q reason %q, want no_proxy with no reason", host, r.State, r.Reason)
+		}
+		if len(r.Conditions) != 5 {
+			t.Fatalf("%s: conditions = %+v, want five", host, r.Conditions)
+		}
+		c := r.Conditions[4]
+		if c.Code != stackops.CondApplied || c.State != stackops.CondNotReady || c.Reason != stackops.ReasonNoNodes ||
+			c.Message != "No ingress proxy is connected to serve the route." || c.Applied == nil || c.Applied.Nodes != 0 || c.Applied.Total != 1 {
+			t.Errorf("%s: applied = %+v, want not_ready no_nodes, 0 of 1, with the connected-proxy sentence", host, c)
+		}
+	}
+
+	src.live = nil
+	got, _ = ingressRoutesOf(t, viewer)
+	for _, r := range got.Routes {
+		if r.Kind == "route" && r.State != stackops.RouteServing {
+			t.Errorf("%s with the node connected: state %q, want serving", r.Hostname, r.State)
+		}
+	}
+}
+
+// TestSelfRouteCardNoProxy: the ingress status's selfRoute reads no_proxy, never unknown or serving, when the route is on,
+// attached and in the bundle and no node is connected; with the route off it still reads off.
+func TestSelfRouteCardNoProxy(t *testing.T) {
+	t.Parallel()
+	facts := &selfFactsFake{}
+	src := &routeSourcesFake{}
+	f := newSelfRouteFix(t, func(df *deployFix, _ *ingressdeploy.Deps) {
+		df.stackSelfRoute, df.stackIngressRoutes = facts, src
+	})
+	viewer := f.asRoleOn(t, "self-viewer", f.envA, "viewer")
+	b := ingressbundle.Bundle{ID: "b1"}
+	b.Manifest.Routes = []ingressbundle.RouteEntry{{Hostname: selfRouteHost, PathPrefix: "/"}}
+	*src = routeSourcesFake{
+		bundle: b, have: true, nodes: []ingresshub.Node{{ID: "node-1", Status: "active", AppliedBundleID: "b1"}},
+		live: func(string) bool { return false },
+	}
+
+	facts.set(f.envA, ingressdeploy.SelfRouteFacts{
+		Here: ingressdeploy.SelfHereYes, On: true, Host: selfRouteHost, Kind: ingressdeploy.SelfKindSwarmService,
+		Attached: true, AttachedKnown: true,
+	})
+	if s := selfStatusOf(t, f, viewer, f.envA); s == nil || s.State != stackops.RouteNoProxy || s.Reason != "" || !s.On {
+		t.Errorf("selfRoute = %+v, want on with state no_proxy and no reason", s)
+	}
+
+	facts.set(f.envA, ingressdeploy.SelfRouteFacts{Here: ingressdeploy.SelfHereYes, Kind: ingressdeploy.SelfKindSwarmService, AttachedKnown: true})
+	if s := selfStatusOf(t, f, viewer, f.envA); s == nil || s.On || s.State != "off" {
+		t.Errorf("selfRoute = %+v, want off with the route off", s)
+	}
+}
+
 // selfStatusAnswer is the selfRoute object of the ingress status.
 type selfStatusAnswer struct {
 	Here          string `json:"here"`

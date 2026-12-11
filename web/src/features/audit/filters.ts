@@ -358,6 +358,9 @@ export const auditSearchSchema = z.object({
   user: text,
   action: actions,
   bulk,
+  // The category of entries to show (D-07). "security" is the only one; any other
+  // value, such as one from an old or hand-edited URL, is dropped, never an error.
+  tag: z.enum(["security"]).optional().catch(undefined),
   range: z.enum(RANGES).default(DEFAULT_RANGE).catch(DEFAULT_RANGE),
   from: day,
   to: day,
@@ -370,6 +373,8 @@ export interface AuditSearch {
   action?: string[] | undefined;
   // One bulk operation's ID (D-14): only the entries it left.
   bulk?: string | undefined;
+  // The category filter: only entries recorded with this tag.
+  tag?: "security" | undefined;
   range?: Range | undefined;
   from?: string | undefined;
   to?: string | undefined;
@@ -641,13 +646,14 @@ export function actionLabel(key: string, t: Translate, details?: Record<string, 
 }
 
 // listParams are the API's filter parameters for a search: the user, one
-// repeated action parameter per action, the bulk ID, and from and to. A cursor and a page
+// repeated action parameter per action, the bulk ID, the tag, and from and to. A cursor and a page
 // size are the list's business, not a filter, so they are not here.
 export function listParams(search: AuditSearch, now: Date): URLSearchParams {
   const params = new URLSearchParams();
   if (search.user) params.set("user", search.user);
   for (const action of search.action ?? []) params.append("action", action);
   if (search.bulk) params.set("bulk", search.bulk);
+  if (search.tag) params.set("tag", search.tag);
   const { from, to } = rangeFor(search, now);
   if (from) params.set("from", from);
   if (to) params.set("to", to);

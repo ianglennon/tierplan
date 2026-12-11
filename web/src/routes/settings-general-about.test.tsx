@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
 import { Toaster } from "@/components/ui/sonner";
+import { CREDITS, creditsDocsUrl, NVD_NOTICE } from "@/features/vulns/credits";
 import { resetBasePathForTests } from "@/lib/base-path";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
@@ -917,6 +918,89 @@ describe("About tab", () => {
     const source = main().getByRole("link", { name: "Source code (opens in a new tab)" });
     expect(source.getAttribute("href")).toBe("https://example.test");
     expect(source.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("credits the vulnerability data from one list between Build and the third-party notices (FIND-05)", async () => {
+    renderAt("/settings/about");
+    const region = await screen.findByRole("region", { name: "Vulnerability data" });
+    expect(region.id).toBe("vulnerability-data");
+    expect(region.className).toContain("scroll-mt-4");
+    expect(screen.getByRole("heading", { name: "Vulnerability data" }).tagName).toBe("H2");
+
+    // Document order: Build, then the credits, then the third-party notices.
+    const notices = await screen.findByRole("region", { name: "Third-party notices list" });
+    const build = await screen.findByText("v0.1.0 (0123456)");
+    const follows = (a: Node, b: Node) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(build, region)).toBe(true);
+    expect(follows(region, notices)).toBe(true);
+
+    // The NVD sentence comes first after the description, in the normal text colour.
+    const nvd = within(region).getByText(NVD_NOTICE);
+    expect(nvd.className).toContain("text-sm");
+    expect(nvd.className).not.toContain("muted");
+    const paragraphs = Array.from(region.querySelectorAll(":scope > p"));
+    expect(paragraphs[0]).toBe(nvd);
+
+    // One item per credit, in the list's order, with the name, licence and notice drawn as text.
+    expect(CREDITS.length).toBeGreaterThanOrEqual(15);
+    const items = within(region).getAllByRole("listitem");
+    expect(items).toHaveLength(CREDITS.length);
+    CREDITS.forEach((c, i) => {
+      const item = within(items[i] as HTMLElement);
+      const name = item.getByRole("link", { name: `${c.name} (opens in a new tab)` });
+      expect(name.textContent).toBe(c.name);
+      expect(name.getAttribute("href")).toBe(c.url);
+      const licence = item.getByRole("link", {
+        name: `${c.licence} licence text (opens in a new tab)`,
+      });
+      expect(licence.getAttribute("href")).toBe(c.licenceUrl);
+      expect(item.getByText(c.notice)).toBeTruthy();
+    });
+
+    // The Wolfi and Chainguard row names Chainguard as the creator and links the 2026-09-01 licence.
+    const wolfi = within(items[CREDITS.length - 1] as HTMLElement);
+    expect(wolfi.getByText(/created by Chainguard/)).toBeTruthy();
+    expect(
+      wolfi
+        .getByRole("link", { name: /Chainguard licence \(2026-09-01\) licence text/ })
+        .getAttribute("href"),
+    ).toBe("https://www.chainguard.dev/legal/chainguard-license-for-commercial-scanners");
+
+    // The foot line links the docs section.
+    const foot = within(region).getByRole("link", {
+      name: "Data sources and credits (opens in a new tab)",
+    });
+    expect(foot.getAttribute("href")).toBe(creditsDocsUrl());
+    expect(foot.getAttribute("href")).toContain("#data-sources-and-credits");
+
+    // Every anchor opens in a new tab with rel noopener noreferrer, and nothing is injected as HTML.
+    const anchors = Array.from(region.querySelectorAll("a"));
+    expect(anchors).toHaveLength(CREDITS.length * 2 + 1);
+    for (const a of anchors) {
+      expect(a.getAttribute("target")).toBe("_blank");
+      expect(a.getAttribute("rel")).toBe("noopener noreferrer");
+      expect(a.getAttribute("aria-label")).toMatch(/\(opens in a new tab\)$/);
+    }
+    expect(region.querySelector("a a, script, img")).toBeNull();
+  });
+
+  it("draws the credits before the version request answers", async () => {
+    const answer = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (req: Request | string) => {
+        const path =
+          typeof req === "string" ? new URL(req, ORIGIN).pathname : new URL(req.url).pathname;
+        // The version never answers: the credits do not wait for it.
+        if (path === "/api/version") return new Promise<Response>(() => {});
+        return answer(req);
+      }),
+    );
+    renderAt("/settings/about");
+    const region = await screen.findByRole("region", { name: "Vulnerability data" });
+    expect(within(region).getAllByRole("listitem")).toHaveLength(CREDITS.length);
+    expect(screen.queryByText("v0.1.0 (0123456)")).toBeNull();
   });
 
   it("lists every third-party notice with package, version and licence in a scrollable region", async () => {

@@ -292,12 +292,14 @@ WHERE (CAST(?1 AS TEXT) = '' OR a.actor_name = ?1)
   AND (CAST(?4 AS INTEGER) = 0 OR a.ts <= ?4)
   AND (CAST(?5 AS TEXT) = ''
        OR json_extract(a.details, '$.bulk') = ?5)
-  AND (CAST(?6 AS INTEGER) = 0 OR a.seq < ?6)
-  AND (CAST(?7 AS INTEGER) = 0
-       OR (CAST(?8 AS INTEGER) = 1 AND a.env_id IS NOT NULL)
-       OR a.env_id IN (SELECT value FROM json_each(CAST(?9 AS TEXT))))
+  AND (CAST(?6 AS TEXT) = ''
+       OR json_extract(a.details, '$.tag') = ?6)
+  AND (CAST(?7 AS INTEGER) = 0 OR a.seq < ?7)
+  AND (CAST(?8 AS INTEGER) = 0
+       OR (CAST(?9 AS INTEGER) = 1 AND a.env_id IS NOT NULL)
+       OR a.env_id IN (SELECT value FROM json_each(CAST(?10 AS TEXT))))
 ORDER BY a.seq DESC
-LIMIT ?10
+LIMIT ?11
 `
 
 type ListAuditPageParams struct {
@@ -306,6 +308,7 @@ type ListAuditPageParams struct {
 	FromTs  int64
 	ToTs    int64
 	Bulk    string
+	Tag     string
 	Cursor  int64
 	Scoped  int64
 	AnyEnv  int64
@@ -345,6 +348,9 @@ type ListAuditPageRow struct {
 // bulk is the bulk-operation ID of the container actions (D-14), compared to the
 // bulk detail of an entry on a fixed JSON path; empty means every entry. Like the
 // other filters it is ANDed with the scope clause, before the cursor and limit.
+// tag is the tag detail of an entry (audit.DetailTag), compared on a fixed JSON
+// path; empty means every entry, and security is the one value the API allows.
+// It sits inside the scoped query, so a scoped reader sees only their own.
 // actor_deleted is a display-time join to the user tombstone (D-22c): the signed
 // row is never rewritten when a user is deleted.
 func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([]ListAuditPageRow, error) {
@@ -354,6 +360,7 @@ func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([
 		arg.FromTs,
 		arg.ToTs,
 		arg.Bulk,
+		arg.Tag,
 		arg.Cursor,
 		arg.Scoped,
 		arg.AnyEnv,

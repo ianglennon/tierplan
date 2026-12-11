@@ -33,7 +33,10 @@ var holderActions = map[string]map[string]bool{
 	holderEventImage: {
 		"pull": true, "tag": true, "untag": true, "delete": true, "load": true, "import": true,
 	},
-	holderEventNode:      {"create": true, "remove": true},
+	// A node's update is how a swarm node comes back (its state goes from down to ready) or drains, and what it holds
+	// changes with it. The event feed drops state.old and state.new (dockerx keptAttributes), so the watch cannot tell a
+	// return from a label edit: every node update kicks, and the reconciler's 30 s coalesce absorbs the extras (D-16).
+	holderEventNode:      {"create": true, "update": true, "remove": true},
 	holderEventContainer: {"create": true, "destroy": true},
 	holderEventService:   {"create": true, "update": true, "remove": true},
 }

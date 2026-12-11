@@ -119,6 +119,8 @@ Then add the lines above, deploy again, and turn ingress on. TierPlan takes the 
 
 The stack is called `tierplan` here, so the service is `tierplan_tierplan`. To update TierPlan later, change the tag in the file and run the same `docker stack deploy` command again. The old task stops first, then the new one starts, on the same volume. See [docs/upgrade.md](upgrade.md).
 
+While TierPlan restarts it cannot answer, and the swarm holds traffic back from the new task until the task's health check passes. The TierPlan image asks its health check every second while it starts. On Docker Engine 25 and later, TierPlan's own route and the direct address answer again about a second after TierPlan is ready. Engine 24 ignores that setting of the image, so there the swarm can keep holding traffic back until the first health probe, which comes 30 seconds after the task starts. The stack file needs no setting for this.
+
 ## Add the swarm
 
 A swarm node is not managed as a separate "Local" host. On a swarm node, setup and **Settings** show **Add this swarm** where a standalone host shows **Manage this host**.

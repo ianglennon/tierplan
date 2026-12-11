@@ -135,3 +135,48 @@ func TestHTTPSStatusCarriesTheSelfRouteLine(t *testing.T) {
 		}
 	})
 }
+
+// TestHTTPSSelfRouteNoProxy: the HTTPS status's self route line reads no_proxy, never serving, when the route is on and in the
+// bundle and no ingress node is connected.
+func TestHTTPSSelfRouteNoProxy(t *testing.T) {
+	t.Parallel()
+	src, facts := &routeSourcesFake{}, &selfFactsFake{}
+	leaf := httpsLeaf(t, pkix.Name{CommonName: "TierPlan self-signed"}, []string{"localhost"}, nil)
+	f, e := stackEnvCfg(t, func(c *dockertest.FakeConfig) {
+		c.Networks = append(c.Networks, dockertest.FakeNetwork{ID: "ing-net", Name: ingress.NetworkName, Driver: "overlay", Scope: "swarm"})
+	}, func(ef *envFix) {
+		ef.stackIngressRoutes, ef.stackSelfRoute = src, facts
+		ef.https = api.HTTPSDeps{
+			Served: func() api.ServedCertificate { return api.ServedCertificate{Source: api.SourceSelfSigned, Leaf: leaf} },
+			SelfRoute: func(ctx context.Context) (string, string, string, bool) {
+				return api.IngressDeployDeps{Routes: ef.stackDeps}.SelfRouteLine(ctx)
+			},
+		}
+	})
+	seed := seedIngressWorld(t, f, e)
+	if _, err := f.stackDeps.Ingress.SetEnabled(context.Background(), e.ID, true, "admin", nil); err != nil {
+		t.Fatal(err)
+	}
+	claimSystemRoute(t, f, e, seed)
+	facts.set(e.ID, ingressdeploy.SelfRouteFacts{
+		Here: ingressdeploy.SelfHereYes, On: true, Host: systemRouteHost, Kind: ingressdeploy.SelfKindSwarmService,
+		Attached: true, AttachedKnown: true,
+	})
+	*src = *systemServedBundle(ingresshub.Node{ID: "node-1", Status: "active", AppliedBundleID: "b1"})
+	src.live = func(string) bool { return false }
+	cookie, _ := f.signIn(t, "admin", false)
+
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/https/status", cookie: cookie})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/https/status: %d %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		SelfRoute *httpsSelfRouteAnswer `json:"selfRoute"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if s := body.SelfRoute; s == nil || s.EnvID != e.ID || s.Host != systemRouteHost || s.State != stackops.RouteNoProxy {
+		t.Fatalf("selfRoute = %+v, want {%s %s no_proxy}", s, e.ID, systemRouteHost)
+	}
+}

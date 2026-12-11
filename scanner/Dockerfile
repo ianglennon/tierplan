@@ -24,9 +24,11 @@
 # helper is needed. The Java DB stub is baked in: it is an empty schema-1 database,
 # enough for Trivy to start offline when a scan does not look at Java archives.
 #
-# The image carries its evidence: Trivy's licence text at /licenses/trivy/LICENSE and a
+# The image carries its evidence: Trivy's licence text at /licenses/trivy/LICENSE, a
 # notice at /usr/share/doc/tierplan-scanner/NOTICE.md naming the source, the hashes and the
-# signing identity. The build context needs scanner/image/ (data/, java-db/ and doc/).
+# signing identity, and an SPDX entry at /usr/share/tierplan/sbom/tierplan-scanner.spdx.json
+# that declares Trivy's and the wrapper's licences. The build context needs scanner/image/
+# (data/, java-db/, doc/ and sbom/).
 #
 # The Alpine build base is the one keepalived/Dockerfile uses, pinned by its multi-arch
 # index digest. Bump deliberately, never by tag.
@@ -37,7 +39,15 @@ FROM --platform=$BUILDPLATFORM alpine:3.24@sha256:f59abe656b692d901e184be3445e08
 
 ARG TARGETARCH
 
+# The SBOM entry for Trivy and the wrapper is a hand-written SPDX template with three
+# placeholders: the tarball's file name and sha256, taken from the variables the verified
+# RUN below already selected (so no second copy of a hash exists), and a created time from
+# SOURCE_DATE_EPOCH (the epoch when unset) so a rebuild is identical. BuildKit's SBOM
+# scanner finds Trivy by its Go build info and declares no licence for it; it merges this
+# file, which does (D-05). The build fails if a placeholder is left.
+ARG SOURCE_DATE_EPOCH=0
 COPY build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz /src/
+COPY scanner/image/sbom/tierplan-scanner.spdx.json.in /src/tierplan-scanner.spdx.json.in
 
 RUN set -eu; \
     case "${TARGETARCH}" in \
@@ -48,7 +58,12 @@ RUN set -eu; \
     cd /src; \
     echo "${sum}  ${file}" | sha256sum -c -; \
     mkdir -p /out; \
-    tar -xzf "${file}" -C /out trivy LICENSE
+    tar -xzf "${file}" -C /out trivy LICENSE; \
+    mkdir -p /out/sbom; \
+    created="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"; \
+    sed -e "s/@TRIVY_FILE@/${file}/g" -e "s/@TRIVY_SHA256@/${sum}/g" -e "s/@CREATED@/${created}/g" \
+      /src/tierplan-scanner.spdx.json.in >/out/sbom/tierplan-scanner.spdx.json; \
+    ! grep -Eq '@[A-Z_0-9]+@' /out/sbom/tierplan-scanner.spdx.json
 
 FROM gcr.io/distroless/static-debian13@sha256:58133991db06659feaabe0f4e97a35cebf15ef4ea08f8a4c6d2ee5f75e4aa6a0
 
@@ -68,6 +83,7 @@ LABEL org.opencontainers.image.title="TierPlan scanner" \
 
 COPY --from=trivy /out/trivy /usr/local/bin/trivy
 COPY --from=trivy /out/LICENSE /licenses/trivy/LICENSE
+COPY --from=trivy /out/sbom/tierplan-scanner.spdx.json /usr/share/tierplan/sbom/tierplan-scanner.spdx.json
 COPY scanner/image/doc/NOTICE.md /usr/share/doc/tierplan-scanner/NOTICE.md
 COPY $TARGETPLATFORM/tierplan-scanner /usr/local/bin/tierplan-scanner
 COPY scanner/image/java-db/ /usr/local/share/tierplan-scanner/java-db/

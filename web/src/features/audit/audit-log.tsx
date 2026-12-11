@@ -364,7 +364,9 @@ export function AuditLog() {
             <EmptyTitle role="heading" aria-level={2} className="text-base">
               {t("audit.empty.title")}
             </EmptyTitle>
-            <EmptyDescription>{t("audit.empty.body")}</EmptyDescription>
+            <EmptyDescription>
+              {t(search.tag === "security" ? "audit.empty.bodySecurity" : "audit.empty.body")}
+            </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button variant="outline" onClick={clear}>

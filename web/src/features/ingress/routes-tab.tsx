@@ -120,6 +120,16 @@ function detailOf(
       return t(`stackIngress.routes.state.${r.state}.detail`);
     case "waiting_certificate":
       return waitingCertificateDetail(r.reason, r.conditions, t);
+    case "no_proxy": {
+      // The same two sentences as the stack page: a standalone host has one proxy and no nodes to count, and a swarm
+      // adds the ready count from the applied condition as the server sends it, only when it has proxy nodes.
+      if (standalone) return t("stackIngress.routes.state.no_proxy.detailStandalone");
+      const applied = (r.conditions ?? []).find((c) => c.code === "applied")?.applied;
+      const first = t("stackIngress.routes.state.no_proxy.detail");
+      return applied && applied.total > 0
+        ? `${first} ${t("stackIngress.routes.state.no_proxy.detailNodes", { ready: applied.nodes, expected: applied.total })}`
+        : first;
+    }
     case "backend_not_running":
       if (r.stopped) return t("stackIngress.routes.state.backend_not_running.stopped");
       return t(
