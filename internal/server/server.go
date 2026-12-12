@@ -1195,7 +1195,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The scan service (phase 32): its loops and the hooks that join it to the mirror, the agents, the janitor and the
 	// policy are set below, once those exist, and started with the other background work.
 	vulnScanSvc := buildVulnScan(vulnScanInputs{
-		Store: st, Hub: tunnelHub, Jobs: jobHub, Audit: aud, Policy: scanCache, Mirror: vdb.built, Clock: vdbOpts.Clock, Log: log,
+		Store: st, Hub: tunnelHub, Jobs: jobHub, Audit: aud, Policy: scanCache, Mirror: vdb.built, MirrorPending: vdb.firstFetchPending, Clock: vdbOpts.Clock, Log: log,
 		Holders: &vulnscan.HolderSource{Snaps: aggregator, Inputs: envSvc, Identity: vulnscan.NewIdentityReader(aggregator), Log: log},
 		Events:  aggregator.EventRows,
 	})

@@ -230,6 +230,11 @@ func (h *Hub) DBPromoted(schema int) {
 		if s.notePromoted(build.BuiltAt) {
 			continue
 		}
+		// A transfer that waits for a place in the server has not chosen its build yet: it reads the mirror once
+		// it has one, so it sends this build. An offer now would only fail on the session's busy slot.
+		if s.dbBusy() {
+			continue
+		}
 		if !h.worthOffering(s, schema, build) {
 			continue
 		}

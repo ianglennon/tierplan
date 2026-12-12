@@ -113,6 +113,9 @@ type Decision struct {
 	// OfferDB lists agents that need a DB push before a rematch can go to them. The
 	// planner acts on it itself; the queue only leaves the item queued.
 	OfferDB []string
+	// AwaitMirror says a full scan waits for the mirror's first DB, which is on its way (a fetch is running or the
+	// schema was never checked). The service bounds that wait with FirstFetchWait.
+	AwaitMirror bool
 }
 
 // Item is one piece of queued work. Next passes the planner a copy, so reading its

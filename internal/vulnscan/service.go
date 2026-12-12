@@ -97,6 +97,8 @@ type ServiceConfig struct {
 	Ingest  *Ingester
 	// Mirror returns the build time of the DB of a schema that the server's mirror holds.
 	Mirror func(schema int) (time.Time, bool)
+	// MirrorPending reports whether the mirror's first DB of a schema is on its way. Nil means never.
+	MirrorPending func(schema int) bool
 	// Clock is the clock of the tick and of the hard deadline; nil means the wall clock.
 	Clock stackops.Clock
 	// Tick is how often the waiting items are planned again; zero means DefaultTick.
@@ -129,6 +131,8 @@ type Service struct {
 	busy map[ItemID]map[string]bool
 	// offers holds, for each item waiting for a DB, when each agent was offered one (D-10a).
 	offers map[ItemID]map[string]time.Time
+	// fetching holds, for each item waiting for the mirror's first DB (Decision.AwaitMirror), when it began to wait.
+	fetching map[ItemID]time.Time
 	// groups holds, for each running hint item, the inspect IDs it has exported and the keys it stored (D-04).
 	groups map[ItemID]*hintGroup
 	// revoked holds the agents revoked since the server started (NoteRevoked): a scan that was on one of them when
@@ -165,7 +169,7 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 	return &Service{
 		ServiceConfig: cfg, queue: NewQueue(caps), inflight: NewInFlight(), kick: make(chan struct{}, 1),
-		busy: map[ItemID]map[string]bool{}, offers: map[ItemID]map[string]time.Time{}, groups: map[ItemID]*hintGroup{},
+		busy: map[ItemID]map[string]bool{}, offers: map[ItemID]map[string]time.Time{}, fetching: map[ItemID]time.Time{}, groups: map[ItemID]*hintGroup{},
 		revoked: map[string]bool{},
 	}
 }
@@ -518,9 +522,15 @@ func (s *Service) planner(ctx context.Context, p *pass) func(*Item, Load) Decisi
 		}
 		in := PlanInput{
 			Item: it, Holders: usable, Facts: s.factsOf, Load: load, Caps: s.queue.Caps(), Mirror: secondsMirror(s.Mirror),
-			ScanOn: func(envID string) bool { return s.policy(envID).Enabled },
+			MirrorPending: s.MirrorPending, ScanOn: func(envID string) bool { return s.policy(envID).Enabled },
 		}
 		d := Plan(in)
+		if d.AwaitMirror && s.fetchWaited(it.ID) {
+			// The mirror's first DB has not landed in FirstFetchWait: place the scan as before, where it fails
+			// db_missing, rather than keep it queued behind a fetch that may never succeed.
+			in.NoDBWait = true
+			d = Plan(in)
+		}
 		if d.Wait && len(d.OfferDB) > 0 {
 			d = s.offerDB(it, d)
 			if d.Drop != "" && it.Mode == ModeScan {
@@ -592,12 +602,32 @@ func (s *Service) clearBusy() {
 	clear(s.busy)
 }
 
+// FirstFetchWait bounds how long a full scan waits for the mirror's first DB (Decision.AwaitMirror): the scheduler's
+// first round after scanning is turned on starts within DefaultJitter, and the download takes minutes. The DB push
+// that follows has its own bound, tunnel.DBInstallWait, counted from the offer.
+const FirstFetchWait = 30 * time.Minute
+
+// fetchWaited records when item id began to wait for the mirror's first DB and reports whether it has waited
+// FirstFetchWait.
+func (s *Service) fetchWaited(id ItemID) bool {
+	now := s.Clock.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	since, ok := s.fetching[id]
+	if !ok {
+		s.fetching[id] = now
+		return false
+	}
+	return now.Sub(since) >= FirstFetchWait
+}
+
 // forget drops what the service keeps about an item that ended.
 func (s *Service) forget(id ItemID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.busy, id)
 	delete(s.offers, id)
+	delete(s.fetching, id)
 	delete(s.groups, id)
 }
 
@@ -610,6 +640,9 @@ func (s *Service) prune() {
 		ids = append(ids, id)
 	}
 	for id := range s.offers {
+		ids = append(ids, id)
+	}
+	for id := range s.fetching {
 		ids = append(ids, id)
 	}
 	for id := range s.groups {
