@@ -4,6 +4,7 @@
 package vulnscan
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -433,9 +434,20 @@ func TestPlanScanWaitsForFirstDB(t *testing.T) {
 		}
 	})
 
-	t.Run("the mirror holds no DB", func(t *testing.T) {
+	// Found by the v0.3.0 scan check: on a fresh install the first pass ran while the mirror was still fetching its
+	// first DB, so every in-use image failed db_missing until the next periodic pass.
+	t.Run("the mirror is still fetching its first DB", func(t *testing.T) {
 		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
 		in.Mirror = func(int) (time.Time, bool) { return time.Time{}, false }
+		d := Plan(in)
+		if !d.Wait || d.Assign != nil || d.Drop != "" || !slices.Equal(d.OfferDB, []string{"a"}) {
+			t.Errorf("Plan = %+v, want Wait with OfferDB [a]: the mirror's first DB is on its way", d)
+		}
+	})
+
+	t.Run("no mirror at all", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.Mirror = nil
 		if got := agentOf(t, Plan(in)); got != "a" {
 			t.Errorf("chose %q, want a: no DB is coming, so the scan is placed", got)
 		}

@@ -129,6 +129,42 @@ func olderFacts(schema int, builtAt time.Time) *wire.ScanFacts {
 	return f
 }
 
+// TestPromotionOffersAnAgentWithNoDBAtOnce: an agent that holds no DB cannot scan until it gets one, as on the first
+// promotion after scanning is turned on, so a promotion offers it at once. An agent that holds an older build keeps
+// its random spread (D-05). Found by the v0.3.0 scan check: the first DB reached a fresh agent about 12 minutes after
+// the mirror promoted it, while its first-pass scans had already failed db_missing.
+func TestPromotionOffersAnAgentWithNoDBAtOnce(t *testing.T) {
+	t.Parallel()
+	blob := dbwiretest.FixtureBlob(t)
+	src := newFakeDBSource() // the mirror has nothing at hello, as on a fresh install
+	timers := newManualTimers()
+	srv := timed(t, func(h *tunnel.Hub) *tunnel.Hub {
+		return h.WithScanSetting(&fixedSetting{setting: tunnel.ScanSettingOn}).WithDBSource(src).UnpacedDB().
+			WithDBTimer(timers.timer).
+			WithDBRand(func(int64) int64 { return int64(9 * time.Minute) })
+	})
+	env := srv.NewEnvironment(t, "Production")
+
+	none := scanFacts()
+	none.DB, none.DBSyncSchema, none.DBSchema = wire.ScanDBAbsent, blob.Schema, blob.Schema
+	fresh := enrolScanNode(t, srv, env, "node-fresh", none)
+	helloDone(t, srv, fresh)
+	older := enrolScanNode(t, srv, env, "node-older", olderFacts(blob.Schema, blob.UpdatedAt.Add(-48*time.Hour)))
+	helloDone(t, srv, older)
+	if n := timers.armed(); n != 0 {
+		t.Fatalf("%d offers wait before the mirror holds a DB, want 0", n)
+	}
+
+	src.add(blob, blob.Schema)
+	srv.Hub.DBPromoted(blob.Schema)
+
+	delays := timers.seen()
+	slices.Sort(delays)
+	if want := []time.Duration{0, 9 * time.Minute}; !slices.Equal(delays, want) {
+		t.Errorf("the offers were delayed %v, want %v: none for the agent with no DB, the spread for the older one", delays, want)
+	}
+}
+
 func TestPromotionFansOutUnderTheServerWideCap(t *testing.T) {
 	t.Parallel()
 	blob := dbwiretest.FixtureBlob(t)

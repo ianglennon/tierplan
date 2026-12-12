@@ -318,7 +318,11 @@ func (r *idRig) dial(t *testing.T, env tunneltest.Environment, name string, fact
 // connect dials the agent a, which says it scans, and answers its scan and DB streams from the world.
 func (r *idRig) connect(t *testing.T, envID, name string, a tunneltest.Agent) *fakeNode {
 	t.Helper()
+	// The agent holds a DB, as a real one must to scan: a scan for an agent with none waits for the mirror's first
+	// DB (the first-pass wait), and the rig's mirror is empty unless a test fills it. The build is old, so any DB the
+	// mirror promotes is newer.
 	a.Scan = scanFacts(r.schema)
+	a.Scan.DB, a.Scan.DBSchema, a.Scan.DBUpdatedAt = wire.ScanDBPresent, r.schema, "2020-01-01T00:00:00Z"
 	c := r.srv.Dial(t, a)
 	if c.Welcome == nil {
 		t.Fatalf("the agent of %s was refused: %+v (err %v)", name, c.Refuse, c.Err)

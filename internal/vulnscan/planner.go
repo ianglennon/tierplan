@@ -185,7 +185,8 @@ func Plan(in PlanInput) Decision {
 		cands = current
 	} else if offer := dbWanted(in, cands); len(offer) > 0 {
 		// No candidate holds a DB yet, as on the first pass after scanning is turned on: a scan placed now would
-		// only fail db_missing and wait for the next pass. The mirror holds one, so wait for the push instead.
+		// only fail db_missing and wait for the next pass. Wait for the push instead, also while the mirror is
+		// still fetching its first DB: its promotion offers the DB to an agent that holds none at once.
 		return Decision{Wait: true, OfferDB: offer}
 	}
 
@@ -224,9 +225,12 @@ func Plan(in PlanInput) Decision {
 	}}
 }
 
-// dbWanted lists the agents a full scan should wait for a DB push to (no candidate holds any DB, the mirror holds
-// one of the schema the agent reads, and scanning is on in its environment), or nil when the scan should be placed
-// now: NoDBWait is set, a candidate holds a DB, or no DB is coming.
+// dbWanted lists the agents a full scan should wait for a DB push to (no candidate holds any DB, the agent reads a
+// schema and scanning is on in its environment), or nil when the scan should be placed now: NoDBWait is set, a
+// candidate holds a DB, or no DB is coming. The mirror need not hold a DB yet: on a fresh install the first pass
+// runs while the mirror's first fetch is under way, and a scan placed then fails db_missing until the next
+// periodic pass. The wait stays bounded, because the service sets NoDBWait once the offer has had
+// tunnel.DBInstallWait, so a mirror that never fills ends in db_missing as before.
 func dbWanted(in PlanInput, cands []candidate) []string {
 	if in.NoDBWait || in.Mirror == nil || in.ScanOn == nil {
 		return nil
@@ -239,9 +243,7 @@ func dbWanted(in PlanInput, cands []candidate) []string {
 		if c.f.DBSchema <= 0 || !in.ScanOn(c.h.EnvID) || slices.Contains(offer, c.h.AgentID) {
 			continue
 		}
-		if _, ok := in.Mirror(c.f.DBSchema); ok {
-			offer = append(offer, c.h.AgentID)
-		}
+		offer = append(offer, c.h.AgentID)
 	}
 	slices.Sort(offer)
 	return offer
