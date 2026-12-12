@@ -4,16 +4,16 @@ The `tierplan-ingress` image contains one third-party program, Traefik.
 
 | | |
 |---|---|
-| Program | Traefik v3.7.20 |
-| Source | https://github.com/traefik/traefik/tree/v3.7.20 |
-| Commit | bec3192cb16fb88406afc322c2d6b0de03b7201e |
+| Program | Traefik v3.7.22 |
+| Source | https://github.com/traefik/traefik/tree/v3.7.22 |
+| Commit | 696005eb6e46cebd9067153c2047b1507c401876 |
 | Licence | MIT, the text is in `LICENSE.md` beside this file |
 
 Traefik is a separate program copied into the image as its own binary. It is not linked into TierPlan code, and TierPlan does not modify it.
 
 ## Reviewed exceptions in Traefik's dependency tree
 
-TierPlan's licence gate (`make licences`, `scripts/licences-check.sh`) checks every Go package in Traefik's build against an allowlist on every change. Ten reviewed exceptions were needed for Traefik v3.7.20, recorded in `licence-exceptions.txt`:
+TierPlan's licence gate (`make licences`, `scripts/licences-check.sh`) checks every Go package in Traefik's build against an allowlist on every change. Ten reviewed exceptions were needed for Traefik v3.7.22, recorded in `licence-exceptions.txt`:
 
 - `github.com/nrdcg/oci-go-sdk` is dual-licensed under UPL-1.0 or Apache-2.0. Either may be chosen, and TierPlan takes Apache-2.0.
 - `github.com/nrdcg/vegadns` has a LICENSE file that holds only the Apache-2.0 notice, so the scanner cannot classify it. It is Apache-2.0.

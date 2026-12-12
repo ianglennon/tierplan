@@ -23,7 +23,7 @@
 # are bumped together and the same script checks they agree. Both digests are
 # multi-arch indexes: buildx picks the platform from them. Bump deliberately,
 # never by tag.
-FROM traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28 AS traefik
+FROM traefik:v3.7.22@sha256:bf60d74737622fa3afae634d6d438eb3504befd8c31ea0d89728455e66f57cc2 AS traefik
 
 FROM gcr.io/distroless/static-debian13@sha256:58133991db06659feaabe0f4e97a35cebf15ef4ea08f8a4c6d2ee5f75e4aa6a0
 
