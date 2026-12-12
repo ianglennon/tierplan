@@ -387,6 +387,12 @@ func TestSchedulerFirstFetchPending(t *testing.T) {
 	if s.FirstFetchPending(2) {
 		t.Error("pending with no round scheduled (scanning not in use), want not pending")
 	}
+	inUse := &atomic.Bool{}
+	s.ScanningInUse = inUse.Load
+	inUse.Store(true)
+	if !s.FirstFetchPending(2) {
+		t.Error("not pending just after scanning was turned on, before Run looked, want pending")
+	}
 	s.setNext(now.Add(DefaultJitter), true)
 	if !s.FirstFetchPending(2) {
 		t.Error("not pending with the first round due within the jitter, want pending")

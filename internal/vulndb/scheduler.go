@@ -96,7 +96,12 @@ func (s *Scheduler) FirstFetchPending(schema int) bool {
 		return true
 	}
 	next, ok := s.NextCheck()
-	return ok && !next.After(s.clock().Now().Add(DefaultJitter+idleRecheck))
+	if !ok {
+		// Scanning was just turned on and Run has not scheduled a round yet. It does within idleRecheck, and from
+		// then the time of that round decides; until then a first pass must not slip past the fetch.
+		return s.inUse()
+	}
+	return !next.After(s.clock().Now().Add(DefaultJitter + idleRecheck))
 }
 
 func (s *Scheduler) setNext(at time.Time, ok bool) {
