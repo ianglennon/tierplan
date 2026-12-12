@@ -103,6 +103,9 @@ type PlanInput struct {
 	Caps Caps
 	// Mirror returns the build time of the DB of a schema that the server's mirror holds.
 	Mirror func(schema int) (time.Time, bool)
+	// MirrorPending reports whether the mirror's first DB of a schema is on its way: it holds none, and a fetch is
+	// running or the schema was never checked. Nil means never.
+	MirrorPending func(schema int) bool
 	// ScanOn says whether scanning is turned on for an environment.
 	ScanOn func(envID string) bool
 	// NoDBWait places a full scan even when no candidate holds a DB yet. The service sets it once the DB it
@@ -183,10 +186,14 @@ func Plan(in PlanInput) Decision {
 			return Decision{Wait: true, OfferDB: offer}
 		}
 		cands = current
-	} else if offer := dbWanted(in, cands); len(offer) > 0 {
+	} else if offer, fetching := dbWanted(in, cands); len(offer) > 0 {
 		// No candidate holds a DB yet, as on the first pass after scanning is turned on: a scan placed now would
 		// only fail db_missing and wait for the next pass. The mirror holds one, so wait for the push instead.
 		return Decision{Wait: true, OfferDB: offer}
+	} else if fetching {
+		// The same, on a fresh install whose mirror is still fetching its first DB: wait for it to land. Its
+		// promotion offers it at once to an agent that holds none.
+		return Decision{Wait: true, AwaitMirror: true}
 	}
 
 	caps := in.Caps
@@ -226,25 +233,30 @@ func Plan(in PlanInput) Decision {
 
 // dbWanted lists the agents a full scan should wait for a DB push to (no candidate holds any DB, the mirror holds
 // one of the schema the agent reads, and scanning is on in its environment), or nil when the scan should be placed
-// now: NoDBWait is set, a candidate holds a DB, or no DB is coming.
-func dbWanted(in PlanInput, cands []candidate) []string {
+// now: NoDBWait is set, a candidate holds a DB, or no DB is coming. fetching says that, with no agent to offer to,
+// the mirror's first DB of a schema an agent reads is on its way (MirrorPending), so the scan should wait for it.
+// A gate scan never waits for a fetch: the deploy it holds has a budget of its own (GateBudget), and a fetch that
+// fails would spend all of it. A mirror whose fetch failed, or whose upstream does not publish the schema, is not
+// pending, so the scan is placed at once and fails db_missing as before.
+func dbWanted(in PlanInput, cands []candidate) (offer []string, fetching bool) {
 	if in.NoDBWait || in.Mirror == nil || in.ScanOn == nil {
-		return nil
+		return nil, false
 	}
-	var offer []string
 	for _, c := range cands {
 		if !c.f.DBBuiltAt.IsZero() {
-			return nil
+			return nil, false
 		}
 		if c.f.DBSchema <= 0 || !in.ScanOn(c.h.EnvID) || slices.Contains(offer, c.h.AgentID) {
 			continue
 		}
 		if _, ok := in.Mirror(c.f.DBSchema); ok {
 			offer = append(offer, c.h.AgentID)
+		} else if in.Item.Priority != PriorityGate && in.MirrorPending != nil && in.MirrorPending(c.f.DBSchema) {
+			fetching = true
 		}
 	}
 	slices.Sort(offer)
-	return offer
+	return offer, fetching && len(offer) == 0
 }
 
 // filterCandidates keeps the holders whose agent can take work, and when there are none

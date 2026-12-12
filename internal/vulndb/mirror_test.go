@@ -975,3 +975,60 @@ func TestRefreshUnchangedClearsTheLastError(t *testing.T) {
 		t.Fatalf("row = %+v, want the same DB and the new check time", row)
 	}
 }
+
+// TestFirstFetchPending: the scan service waits for the mirror's first DB only while it is on its way, a refresh
+// is running or the schema was never checked. A check that found nothing usable means no DB is coming before a
+// later round, so a scan must not wait for one. Found by the v0.3.0 scan check on main's :edge images.
+func TestFirstFetchPending(t *testing.T) {
+	ctx := context.Background()
+	rg := newRig(t)
+	at := rg.clock.Now()
+
+	if !rg.m.FirstFetchPending(2) {
+		t.Error("a schema with no state row reads as not pending, want pending: its first round is to come")
+	}
+	if err := rg.ss.Ensure(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if !rg.m.FirstFetchPending(2) {
+		t.Error("a schema never checked reads as not pending, want pending")
+	}
+
+	if err := rg.ss.Ensure(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := rg.ss.RecordFailure(ctx, 3, "ref", dbwire.ErrFetchFailed, "no route", at); err != nil {
+		t.Fatal(err)
+	}
+	if rg.m.FirstFetchPending(3) {
+		t.Error("a schema whose first fetch failed reads as pending, want not pending: no DB is coming")
+	}
+	rg.m.mu.Lock()
+	rg.m.calls = map[int]*call{3: {done: make(chan struct{})}}
+	rg.m.mu.Unlock()
+	if !rg.m.FirstFetchPending(3) {
+		t.Error("a schema with a refresh running reads as not pending, want pending")
+	}
+	rg.m.mu.Lock()
+	rg.m.calls = nil
+	rg.m.mu.Unlock()
+
+	if err := rg.ss.Ensure(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := rg.ss.RecordCheck(ctx, 4, "ref", "sha256:"+strings.Repeat("a", 64), at); err != nil {
+		t.Fatal(err)
+	}
+	if rg.m.FirstFetchPending(4) {
+		t.Error("a schema checked with nothing promoted reads as pending, want not pending")
+	}
+
+	if err := rg.ss.RecordPromotion(ctx, 2, Promotion{
+		Digest: "sha256:" + strings.Repeat("b", 64), Size: 1, SHA256: strings.Repeat("b", 64), BuiltAt: at, FetchedAt: at, CheckedAt: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rg.m.FirstFetchPending(2) {
+		t.Error("a schema the mirror holds a DB of reads as pending, want not pending")
+	}
+}

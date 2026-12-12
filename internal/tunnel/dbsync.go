@@ -322,6 +322,11 @@ func (h *Hub) offerDB(s *Session) {
 		return
 	}
 	h.db.NoteSchema(schema)
+	// A transfer in flight, or waiting for a place, sends the newest build when its turn comes: a second sync would
+	// only fail on the busy slot. Each item waiting for the first DB offers it once the DB lands.
+	if s.dbBusy() {
+		return
+	}
 	if _, ok := h.currentBuild(s); !ok {
 		return
 	}

@@ -83,6 +83,27 @@ func (s *Scheduler) NextCheck() (time.Time, bool) {
 	return s.next, s.nextOK
 }
 
+// FirstFetchPending reports whether the mirror's first DB of schema is on its way, the signal a full scan waits on
+// instead of failing db_missing: the mirror holds none and has not failed it (Mirror.FirstFetchPending), and a
+// refresh of it runs now or the next round is due within DefaultJitter, as after scanning is turned on. A schema
+// that was never checked but whose next round is hours away (a restart in the middle of its first fetch, a refresh
+// that ended before it recorded anything) is not pending, so nothing waits on it.
+func (s *Scheduler) FirstFetchPending(schema int) bool {
+	if !s.Mirror.FirstFetchPending(schema) {
+		return false
+	}
+	if s.Mirror.Refreshing(schema) {
+		return true
+	}
+	next, ok := s.NextCheck()
+	if !ok {
+		// Scanning was just turned on and Run has not scheduled a round yet. It does within idleRecheck, and from
+		// then the time of that round decides; until then a first pass must not slip past the fetch.
+		return s.inUse()
+	}
+	return !next.After(s.clock().Now().Add(DefaultJitter + idleRecheck))
+}
+
 func (s *Scheduler) setNext(at time.Time, ok bool) {
 	s.mu.Lock()
 	s.next, s.nextOK = at, ok

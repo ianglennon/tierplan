@@ -230,11 +230,22 @@ func (h *Hub) DBPromoted(schema int) {
 		if s.notePromoted(build.BuiltAt) {
 			continue
 		}
+		// A transfer that waits for a place in the server has not chosen its build yet: it reads the mirror once
+		// it has one, so it sends this build. An offer now would only fail on the session's busy slot.
+		if s.dbBusy() {
+			continue
+		}
 		if !h.worthOffering(s, schema, build) {
 			continue
 		}
-		spread := int64(PromotionSpread)
-		d := time.Duration(min(max(h.randFor()(spread+1), 0), spread))
+		// An agent that holds no DB at all cannot scan until it gets one, as on the first promotion after
+		// scanning is turned on, so it is offered at once. The transfer queue's caps still pace a swarm of them.
+		// An agent that holds an older build keeps scanning with it, so its offer is spread (D-05).
+		var d time.Duration
+		if !s.dbSnapshot().BuiltAt.IsZero() {
+			spread := int64(PromotionSpread)
+			d = time.Duration(min(max(h.randFor()(spread+1), 0), spread))
+		}
 		h.armDBOffer(s, d, DBStateQueued)
 	}
 }

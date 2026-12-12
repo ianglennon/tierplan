@@ -70,6 +70,8 @@ type vulnScanInputs struct {
 	Policy *vulnscan.PolicyCache
 	// Mirror gives the build time of the DB of a schema the mirror holds.
 	Mirror func(schema int) (time.Time, bool)
+	// MirrorPending says whether the mirror's first DB of a schema is on its way.
+	MirrorPending func(schema int) bool
 	// Events opens the merged event feed of an environment, as envs.Aggregator.EventRows does; the holder watch follows
 	// each monitored environment's feed with it (D-16). Nil follows nothing.
 	Events func(ctx context.Context, envID string) (backlog []dockerx.EventRow, ch <-chan dockerx.EventRow, cancel func())
@@ -137,7 +139,7 @@ func buildVulnScan(in vulnScanInputs) *vulnScan {
 	alerts := &vulnscan.AlertStore{Q: in.Store.Q, W: in.Store.Write}
 	ingest := &vulnscan.Ingester{Store: st, Audit: sink, Now: now, Mirror: in.Mirror, Log: in.Log}
 	service := vulnscan.NewService(vulnscan.ServiceConfig{
-		Store: st, Policy: in.Policy, Holders: in.Holders, Hub: in.Hub, Ingest: ingest, Mirror: in.Mirror, Clock: in.Clock, Log: in.Log,
+		Store: st, Policy: in.Policy, Holders: in.Holders, Hub: in.Hub, Ingest: ingest, Mirror: in.Mirror, MirrorPending: in.MirrorPending, Clock: in.Clock, Log: in.Log,
 	})
 	v := &vulnScan{
 		store:   st,

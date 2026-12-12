@@ -525,6 +525,64 @@ func TestServiceScanWaitsForFirstDB(t *testing.T) {
 	})
 }
 
+// TestServiceScanWaitsForMirrorFetch: on a fresh install the first pass runs while the mirror is still fetching its
+// first DB. A full scan waits for the DB to land instead of failing db_missing until the next periodic pass, and is
+// placed as before once it has waited FirstFetchWait. Found by the v0.3.0 scan check on main's :edge images.
+func TestServiceScanWaitsForMirrorFetch(t *testing.T) {
+	setup := func(t *testing.T) (*rig, *atomic.Bool, <-chan Event) {
+		t.Helper()
+		k := storeKey(1)
+		r := newRig(t, "env-a")
+		landed := &atomic.Bool{}
+		r.svc.Mirror = func(int) (time.Time, bool) {
+			if landed.Load() {
+				return ingestDBBuilt, true
+			}
+			return time.Time{}, false
+		}
+		r.svc.MirrorPending = func(int) bool { return !landed.Load() }
+		r.addClassic("env-a", "agent-a", k)
+		r.setDB("agent-a", time.Time{})
+		r.setPolicy("env-a", Overrides{Enabled: ptr(true)})
+		r.start()
+		w, ev := newWaiter("env-a")
+		r.svc.Submit(keyReq(k, "env-a", PriorityPeriodic, w))
+		r.clk.Tick(t, DefaultTick)
+		r.clk.Tick(t, DefaultTick)
+		if n, offers := len(r.hub.requests()), r.hub.offered(); n != 0 || len(offers) != 0 {
+			t.Fatalf("scans = %d, offers = %v while the mirror fetches; want none", n, offers)
+		}
+		return r, landed, ev
+	}
+
+	t.Run("the DB lands", func(t *testing.T) {
+		r, landed, ev := setup(t)
+		landed.Store(true)
+		r.clk.Tick(t, DefaultTick)
+		if got := testsupport.Await(t, "an offer of the DB", r.hub.offerCh); got != "agent-a" {
+			t.Fatalf("offered to %q, want agent-a", got)
+		}
+		r.setDB("agent-a", ingestDBBuilt)
+		r.clk.Tick(t, DefaultTick)
+		out, _ := awaitOutcome(t, ev)
+		if out.State != StateScanned {
+			t.Fatalf("outcome = %+v, want scanned", out)
+		}
+		if n := len(r.hub.requests()); n != 1 {
+			t.Errorf("scans = %d, want one, once the DB was there", n)
+		}
+	})
+
+	t.Run("the DB never lands", func(t *testing.T) {
+		r, _, ev := setup(t)
+		r.clk.Tick(t, FirstFetchWait)
+		awaitOutcome(t, ev)
+		if n, offers := len(r.hub.requests()), r.hub.offered(); n != 1 || len(offers) != 0 {
+			t.Errorf("scans = %d, offers = %v; want the scan placed once FirstFetchWait is over, and no offer", n, offers)
+		}
+	})
+}
+
 func TestServiceOrder(t *testing.T) {
 	r := newRig(t, "env-a")
 	blocker, low, high := storeKey(1), storeKey(2), storeKey(3)

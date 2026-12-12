@@ -433,9 +433,47 @@ func TestPlanScanWaitsForFirstDB(t *testing.T) {
 		}
 	})
 
-	t.Run("the mirror holds no DB", func(t *testing.T) {
+	// Found by the v0.3.0 scan check: on a fresh install the first pass ran while the mirror was still fetching its
+	// first DB, so every in-use image failed db_missing until the next periodic pass.
+	empty := func(int) (time.Time, bool) { return time.Time{}, false }
+	pending := func(v bool) func(int) bool { return func(int) bool { return v } }
+
+	t.Run("the mirror is still fetching its first DB", func(t *testing.T) {
 		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
-		in.Mirror = func(int) (time.Time, bool) { return time.Time{}, false }
+		in.Mirror, in.MirrorPending = empty, pending(true)
+		d := Plan(in)
+		if !d.Wait || !d.AwaitMirror || d.Assign != nil || d.Drop != "" || len(d.OfferDB) != 0 {
+			t.Errorf("Plan = %+v, want Wait with AwaitMirror and no offer: the mirror's first DB is on its way", d)
+		}
+	})
+
+	t.Run("the mirror holds no DB and none is coming", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.Mirror, in.MirrorPending = empty, func(int) bool { return false }
+		if got := agentOf(t, Plan(in)); got != "a" {
+			t.Errorf("chose %q, want a: the mirror's fetch failed, so the scan is placed", got)
+		}
+	})
+
+	t.Run("a gate scan does not wait for the fetch", func(t *testing.T) {
+		in := planInput(planItem(PriorityGate, ModeScan), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.Mirror, in.MirrorPending = empty, pending(true)
+		if got := agentOf(t, Plan(in)); got != "a" {
+			t.Errorf("chose %q, want a: the deploy's own budget would run out behind the fetch", got)
+		}
+	})
+
+	t.Run("NoDBWait ends the wait for the fetch", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.Mirror, in.MirrorPending, in.NoDBWait = empty, pending(true), true
+		if got := agentOf(t, Plan(in)); got != "a" {
+			t.Errorf("chose %q, want a", got)
+		}
+	})
+
+	t.Run("no mirror at all", func(t *testing.T) {
+		in := planInput(scan(), []Holder{holderOf("e1", "a", "worker")}, map[string]AgentFacts{"a": none})
+		in.Mirror, in.MirrorPending = nil, pending(true)
 		if got := agentOf(t, Plan(in)); got != "a" {
 			t.Errorf("chose %q, want a: no DB is coming, so the scan is placed", got)
 		}

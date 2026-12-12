@@ -572,6 +572,10 @@ func (s *Session) acquireDB() bool {
 	}
 }
 
+// dbBusy reports whether the session's DB transfer slot is taken: a transfer is in
+// flight, or waits for a place in the server (it chooses its build only once it has one).
+func (s *Session) dbBusy() bool { return len(s.dbs) > 0 }
+
 // releaseDB gives the DB transfer slot back.
 func (s *Session) releaseDB() {
 	if s.dbs == nil {

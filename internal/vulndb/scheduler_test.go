@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/registry/registrytest"
+	"github.com/ianglennon/tierplan/proto/dbwire"
 	"github.com/ianglennon/tierplan/proto/dbwire/dbwiretest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -371,5 +372,53 @@ func TestSchedulerDropsTheSchemasNoAgentReportedAfterTheRound(t *testing.T) {
 	}
 	if !slices.Equal(schemas, []int{2}) {
 		t.Fatalf("state rows = %v, want only schema 2", schemas)
+	}
+}
+
+// TestSchedulerFirstFetchPending: a scan waits for the mirror's first DB only while a fetch runs or the next round
+// is due within DefaultJitter, as after scanning is turned on. A schema never checked whose next round is hours
+// away, or with no round scheduled, is not pending (round-2 review WR-02 of the v0.3.0 first-pass fix).
+func TestSchedulerFirstFetchPending(t *testing.T) {
+	rg := newRig(t)
+	clk := newSchedClock(rg.clock.Now())
+	s := &Scheduler{Mirror: rg.m, Clock: clk, Log: discardLog()}
+	now := clk.Now()
+
+	if s.FirstFetchPending(2) {
+		t.Error("pending with no round scheduled (scanning not in use), want not pending")
+	}
+	inUse := &atomic.Bool{}
+	s.ScanningInUse = inUse.Load
+	inUse.Store(true)
+	if !s.FirstFetchPending(2) {
+		t.Error("not pending just after scanning was turned on, before Run looked, want pending")
+	}
+	s.setNext(now.Add(DefaultJitter), true)
+	if !s.FirstFetchPending(2) {
+		t.Error("not pending with the first round due within the jitter, want pending")
+	}
+	s.setNext(now.Add(6*time.Hour), true)
+	if s.FirstFetchPending(2) {
+		t.Error("pending with the next round six hours away, want not pending")
+	}
+	rg.m.mu.Lock()
+	rg.m.calls = map[int]*call{2: {done: make(chan struct{})}}
+	rg.m.mu.Unlock()
+	if !s.FirstFetchPending(2) {
+		t.Error("not pending while a refresh of the schema runs, want pending")
+	}
+	rg.m.mu.Lock()
+	rg.m.calls = nil
+	rg.m.mu.Unlock()
+
+	if err := rg.ss.Ensure(context.Background(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := rg.ss.RecordFailure(context.Background(), 2, "ref", dbwire.ErrFetchFailed, "no route", now); err != nil {
+		t.Fatal(err)
+	}
+	s.setNext(now.Add(time.Minute), true)
+	if s.FirstFetchPending(2) {
+		t.Error("pending after the first fetch failed, want not pending even with a round due")
 	}
 }
