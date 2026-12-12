@@ -24,6 +24,14 @@ ROOT="$(pwd)"
 
 GO_LICENSES="github.com/google/go-licenses/v2@v2.0.1"
 
+# One Go for the whole gate. go-licenses must load packages with the same Go it was
+# built with, or it fails to load any ("some errors occurred when loading"). A
+# `toolchain` line in a scanned go.mod (Traefik v3.7.22 has toolchain go1.27.5), a
+# GOTOOLCHAIN in the environment or a future line in TierPlan's own go.mod would
+# otherwise switch the build and the scans to different Go versions. The `go` lines
+# still bind: a module that needs a newer Go than this one fails loudly.
+export GOTOOLCHAIN=local
+
 # `go run` with GOARCH set would compile go-licenses itself for the target
 # architecture and then fail to execute it ("exec format error" for arm64 on an
 # amd64 host). Build the tool once for the host, then point it at each target
