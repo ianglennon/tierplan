@@ -479,14 +479,13 @@ func (m *Mirror) Latest(schema int) (Build, bool) {
 	return Build{Schema: schema, Digest: row.Digest, Size: row.Size, BuiltAt: row.BuiltAt}, true
 }
 
-// FirstFetchPending reports whether the first DB of schema is on its way: the mirror holds none, and a refresh of
-// it is running or it was never checked. A schema whose check found nothing usable (a failure, a schema upstream
+// FirstFetchPending reports whether the first DB of schema may be on its way: the mirror holds none, and a refresh
+// of it is running or it was never checked. A schema whose check found nothing usable (a failure, a schema upstream
 // does not publish, no route to a registry) is not pending: no DB is coming before a later round, so a scan that
-// waits for one would only wait. An unreadable state reads as not pending.
+// waits for one would only wait. An unreadable state reads as not pending. "Never checked" alone does not say when
+// a check comes; Scheduler.FirstFetchPending adds that.
 func (m *Mirror) FirstFetchPending(schema int) bool {
-	m.mu.Lock()
-	_, running := m.calls[schema]
-	m.mu.Unlock()
+	running := m.Refreshing(schema)
 	row, ok, err := m.Store.Get(m.readCtx(), schema)
 	if err != nil {
 		m.log().Warn("vulndb: read the mirror state", "schema", schema, "err", err)
@@ -496,6 +495,14 @@ func (m *Mirror) FirstFetchPending(schema int) bool {
 		return false
 	}
 	return running || !ok || (row.LastCheckAt.IsZero() && row.ConsecutiveFailures == 0)
+}
+
+// Refreshing reports whether a refresh of schema is running now.
+func (m *Mirror) Refreshing(schema int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, running := m.calls[schema]
+	return running
 }
 
 // Open opens the blob with digest for reading, but only when it is the promoted blob of schema or the one

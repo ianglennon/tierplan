@@ -106,7 +106,7 @@ func (v *vulnDB) built(schema int) (time.Time, bool) {
 }
 
 // firstFetchPending says whether the mirror's first DB of schema is on its way, the scan service's MirrorPending.
-func (v *vulnDB) firstFetchPending(schema int) bool { return v.mirror.FirstFetchPending(schema) }
+func (v *vulnDB) firstFetchPending(schema int) bool { return v.sched.FirstFetchPending(schema) }
 
 // transferSettings is where the hub reads the sender's settings. The hub asks from a session's goroutine, a few
 // times a second while a transfer runs, so each read is bounded. A read that fails keeps the last settings that
