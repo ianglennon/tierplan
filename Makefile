@@ -617,6 +617,7 @@ edge-context:
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan -path '*linux_amd64*' -print | head -n 1)" dist/edge/linux/amd64/tierplan
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan -path '*linux_arm64*' -print | head -n 1)" dist/edge/linux/arm64/tierplan
 	cp Dockerfile dist/edge/Dockerfile
+	cp LICENSE NOTICE dist/edge/
 	mkdir -p dist/edge/build/sbom
 	cp $(WEB_SBOM) dist/edge/build/sbom/tierplan-web.spdx.json
 	mkdir -p dist/edge-agent/linux/amd64 dist/edge-agent/linux/arm64 dist/edge-agent/agent/image
@@ -716,10 +717,10 @@ uat-https: scripts/uat-https.sh
 #
 # The baseline is UPGRADE_BASE_REF, a commit (CI passes the pull request's base, or the
 # previous commit on a push). It is BUILT here from a detached git worktree with the
-# same recipe as e2e-image (including the web SBOM, when that revision's Dockerfile
-# copies one), not pulled: there is no released image before v0.1.0 and
-# the repository is private, so a registry has nothing to offer and a commit is the
-# only baseline that is both available and honest. The worktree and the build context
+# same recipe as e2e-image (including the web SBOM, and LICENSE and NOTICE from that
+# revision's own tree, when that revision's Dockerfile copies them), not pulled: there
+# is no released image before v0.1.0 and the repository is private, so a registry has
+# nothing to offer and a commit is the only baseline that is both available and honest. The worktree and the build context
 # are removed on exit, even when the smoke fails. Needs Docker with buildx, pnpm, curl
 # and jq, and the ref reachable in this clone (CI checks out with fetch-depth 0).
 UPGRADE_BASE_REF ?= origin/main
@@ -736,6 +737,9 @@ upgrade-smoke: e2e-image agent-image
 	pnpm -C $(UPGRADE_BASE_DIR)/web build; \
 	touch $(UPGRADE_BASE_DIR)/web/dist/.gitkeep; \
 	mkdir -p $(UPGRADE_BASE_CTX)/linux/amd64; \
+	if grep -q 'COPY LICENSE NOTICE' $(UPGRADE_BASE_DIR)/Dockerfile; then \
+		cp $(UPGRADE_BASE_DIR)/LICENSE $(UPGRADE_BASE_DIR)/NOTICE $(UPGRADE_BASE_CTX)/; \
+	fi; \
 	(cd $(UPGRADE_BASE_DIR) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o $(CURDIR)/$(UPGRADE_BASE_CTX)/linux/amd64/tierplan ./cmd/tierplan); \
 	if grep -q 'build/sbom/' $(UPGRADE_BASE_DIR)/Dockerfile; then \
 		(cd $(UPGRADE_BASE_DIR) && scripts/web-sbom.sh $(CURDIR)/$(UPGRADE_BASE_CTX)/build/sbom/tierplan-web.spdx.json); \

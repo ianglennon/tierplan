@@ -91,6 +91,7 @@ archives:
     name_template: "tierplan_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
+      - NOTICE
       - README*
       # Merged into the archive's SBOM by syft's SBOM cataloger (scripts/sbom-archive.sh).
       - src: build/sbom/tierplan-web.spdx.json
@@ -142,9 +143,12 @@ dockers_v2:
     platforms:
       - linux/amd64
       - linux/arm64
-    # The web SBOM is copied into the image by the Dockerfile (D-25, D-40).
+    # The web SBOM is copied into the image by the Dockerfile (D-25, D-40), and so are
+    # LICENSE and NOTICE, into /licenses/tierplan/.
     extra_files:
       - build/sbom/tierplan-web.spdx.json
+      - LICENSE
+      - NOTICE
     labels:
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
