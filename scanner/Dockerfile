@@ -24,11 +24,12 @@
 # helper is needed. The Java DB stub is baked in: it is an empty schema-1 database,
 # enough for Trivy to start offline when a scan does not look at Java archives.
 #
-# The image carries its evidence: Trivy's licence text at /licenses/trivy/LICENSE, a
+# The image carries its evidence: Trivy's licence text at /licenses/trivy/LICENSE,
+# TierPlan's own licence and notice at /licenses/tierplan/ (LICENSE and NOTICE), a
 # notice at /usr/share/doc/tierplan-scanner/NOTICE.md naming the source, the hashes and the
 # signing identity, and an SPDX entry at /usr/share/tierplan/sbom/tierplan-scanner.spdx.json
-# that declares Trivy's and the wrapper's licences. The build context needs scanner/image/
-# (data/, java-db/, doc/ and sbom/).
+# that declares Trivy's and the wrapper's licences. The build context needs LICENSE and
+# NOTICE at its root and scanner/image/ (data/, java-db/, doc/ and sbom/).
 #
 # The Alpine build base is the one keepalived/Dockerfile uses, pinned by its multi-arch
 # index digest. Bump deliberately, never by tag.
@@ -73,7 +74,7 @@ LABEL org.opencontainers.image.title="TierPlan scanner" \
       org.opencontainers.image.description="Trivy 0.76.2 and the TierPlan wrapper: the sandboxed vulnerability scanner a TierPlan agent runs on its host" \
       org.opencontainers.image.source="https://github.com/ianglennon/tierplan" \
       org.opencontainers.image.url="https://github.com/ianglennon/tierplan" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND Apache-2.0" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="The TierPlan Authors" \
       tierplan.role="scanner" \
       tierplan.keep="true" \
@@ -83,6 +84,7 @@ LABEL org.opencontainers.image.title="TierPlan scanner" \
 
 COPY --from=trivy /out/trivy /usr/local/bin/trivy
 COPY --from=trivy /out/LICENSE /licenses/trivy/LICENSE
+COPY LICENSE NOTICE /licenses/tierplan/
 COPY --from=trivy /out/sbom/tierplan-scanner.spdx.json /usr/share/tierplan/sbom/tierplan-scanner.spdx.json
 COPY scanner/image/doc/NOTICE.md /usr/share/doc/tierplan-scanner/NOTICE.md
 COPY $TARGETPLATFORM/tierplan-scanner /usr/local/bin/tierplan-scanner

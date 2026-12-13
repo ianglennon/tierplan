@@ -15,7 +15,10 @@
 #     and stops with exit code 0 on docker stop (SIGTERM handled, not killed);
 #   - the licence text, the notice and the SBOM entry (tierplan-scanner.spdx.json) are in the image with a size above zero
 #     (names and sizes from the archive docker cp makes, never contents), and the SBOM entry
-#     is SPDX 2.3 and declares Trivy 0.76.2 as Apache-2.0 (D-05);
+#     is SPDX 2.3, declares Trivy 0.76.2 as Apache-2.0 and the wrapper as Apache-2.0, each
+#     declared and concluded (two lines of each, D-05, D-07);
+#   - the image label org.opencontainers.image.licenses is Apache-2.0 and /licenses/tierplan/
+#     holds TierPlan's LICENSE and NOTICE (scripts/image-licence-files.sh, D-03, D-06);
 #   - with SCANNER_MULTIARCH=1, tierplan-scanner:dev-amd64 and :dev-arm64 (make
 #     scanner-image-multiarch) have the architecture they name, and the trivy and
 #     tierplan-scanner binaries in each are ELF files for that machine (e_machine 0x3e or
@@ -165,6 +168,16 @@ for want in '"spdxVersion": "SPDX-2.3"' '"versionInfo": "0.76.2"' '"licenseDecla
   grep -qF -- "${want}" "${WORK}/sbom.json" || fail "${SBOM} lacks ${want}"
   pass "${SBOM} has ${want}"
 done
+# Trivy and the wrapper are two packages, each Apache-2.0: the single match above is met by
+# Trivy alone, so count the lines (D-07).
+for field in licenseDeclared licenseConcluded; do
+  n="$(grep -cF -- "\"${field}\": \"Apache-2.0\"" "${WORK}/sbom.json" || true)"
+  [ "${n}" = "2" ] || fail "${SBOM} has ${n} ${field} Apache-2.0 lines, want 2 (Trivy and the wrapper)"
+  pass "${SBOM} has two ${field} Apache-2.0 lines (Trivy and the wrapper)"
+done
+
+# TierPlan's own licence and notice, and the label, by the helper every image smoke shares.
+scripts/image-licence-files.sh "${SCANNER_TAG}" Apache-2.0 || fail "the licence files check failed for ${SCANNER_TAG}"
 
 # 7. The two architecture variants, from `make scanner-image-multiarch`.
 if [ "${SCANNER_MULTIARCH:-}" = "1" ]; then

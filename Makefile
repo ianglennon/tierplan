@@ -542,7 +542,8 @@ keepalived-image-smoke:
 # checksums file and each tarball's sha256, and the Dockerfile unpacks the one for the
 # target architecture and checks its hash again, so building needs the network once. The
 # context is laid out as goreleaser lays it out: $TARGETPLATFORM/tierplan-scanner (a plain
-# build of the wrapper), build/scanner/ with the tarballs and scanner/image (the Java DB
+# build of the wrapper), build/scanner/ with the tarballs, LICENSE and NOTICE at the root
+# and scanner/image (the Java DB
 # stub, the /data directory and the notice the Dockerfile copies). SCANNER_CTX is
 # overridable (a relative path or an absolute one) so two builds on one runner can use
 # separate contexts. Needs Docker with buildx, cosign and curl.
@@ -554,13 +555,14 @@ SCANNER_TAG ?= tierplan-scanner:dev
 # image (the scanner release workflow builds the index from it, D-15, SCAN-07): the
 # source tarballs verified by scripts/scanner-source.sh, the wrapper cross-compiled for
 # linux/amd64 and linux/arm64 under $(SCANNER_CTX)/linux/<arch>/tierplan-scanner,
-# build/scanner/ and scanner/image.
+# build/scanner/, scanner/image, and LICENSE and NOTICE at the context root.
 scanner-context:
 	scripts/scanner-source.sh
 	rm -rf $(SCANNER_CTX)
 	mkdir -p $(SCANNER_CTX)/linux/amd64 $(SCANNER_CTX)/linux/arm64 $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
 	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
 	cp -R scanner/image $(SCANNER_CTX)/scanner/image
+	cp LICENSE NOTICE $(SCANNER_CTX)/
 	for arch in amd64 arm64; do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
 			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
