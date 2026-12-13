@@ -15,8 +15,8 @@
 # and on every other change too.
 #
 # go-licenses reports only what the target package imports, so test-only
-# dependencies are excluded. The project's own module is ignored because
-# AGPL-3.0 is not a dependency licence.
+# dependencies are excluded. The project's own module is ignored because it is
+# TierPlan itself, not a dependency.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

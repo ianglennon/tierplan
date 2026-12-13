@@ -9,13 +9,15 @@
 # that changes licence in a later version fails again and is re-reviewed.
 #
 # Every entry needs a reviewed reason. An entry is a decision, not a convenience:
-# GPL-2.0-only, SSPL, BUSL and Commons Clause code must not be added here.
+# GPL-3.0, LGPL-3.0, GPL-2.0-only, SSPL, BUSL, Commons Clause and any other network-copyleft
+# licence must not be added here.
 
 # --- Reviewed 2026-10-01 (plan 01-04), against the real production tree ---
 
 # Geist and Geist Mono variable fonts, bundled as font files and served to browsers.
 # SIL OFL 1.1 explicitly permits bundling and redistribution with software and applies to
-# the font files only (data, not linked code), so it does not interact with the AGPL.
+# the font files only (data, not linked code), so it places no condition on the licence of
+# TierPlan's code.
 # Obligation: keep the OFL notice in the third-party notices (plan 26).
 npm @fontsource-variable/geist OFL-1.1  # font data bundled with the SPA; OFL permits redistribution, notice kept
 npm @fontsource-variable/geist-mono OFL-1.1  # same as above
@@ -23,7 +25,7 @@ npm @fontsource-variable/geist-mono OFL-1.1  # same as above
 # The next three arrive only through the shadcn CLI (a pinned `dependencies` entry
 # approved at 01-01), which is build-time tooling that is never part of the SPA bundle
 # or the shipped binary. They are permissive licences that carry attribution only.
-npm argparse Python-2.0  # via shadcn > cosmiconfig > js-yaml; PSF-style permissive, GPL-compatible, tooling only
+npm argparse Python-2.0  # via shadcn > cosmiconfig > js-yaml; PSF-style permissive, tooling only
 npm caniuse-lite CC-BY-4.0  # via shadcn > babel > browserslist; browser-support data, attribution only, tooling only
 npm isexe BlueOak-1.0.0  # via shadcn > dotenvx > which; permissive, attribution only, tooling only
 npm minimatch BlueOak-1.0.0  # via shadcn > ts-morph; permissive, attribution only, tooling only
@@ -32,8 +34,9 @@ npm minimatch BlueOak-1.0.0  # via shadcn > ts-morph; permissive, attribution on
 
 # Trusted-proxy aware client IP resolution (rightmost-trusted-range strategy), approved at 01-01.
 # 0BSD (BSD Zero Clause) is a public-domain-equivalent permissive licence with no attribution
-# requirement, OSI approved and compatible with the AGPL. The allowlist has no 0BSD entry yet.
-go github.com/realclientip/realclientip-go BSD-0-Clause  # permissive, no obligations, AGPL-compatible
+# requirement and OSI approved. The allowlist names it 0BSD, so the scanner's spelling (BSD-0-Clause)
+# needs this line.
+go github.com/realclientip/realclientip-go BSD-0-Clause  # permissive, no obligations
 
 # --- Reviewed 2026-10-19 (plan 07-20), the Compose SDK's dependency tree ---
 
@@ -41,7 +44,7 @@ go github.com/realclientip/realclientip-go BSD-0-Clause  # permissive, no obliga
 # through buildkit. go-licenses prints "no license found" for them because each LICENSE file holds only the
 # Apache License 2.0 notice ("Licensed under the Apache License, Version 2.0 ..."), 13 lines, and not the full
 # text it matches against. The notice is read from the module cache at the pinned version and matches the
-# upstream repository, so each is Apache-2.0, which may be included in an AGPL-3.0 work. The licence column
+# upstream repository, so each is Apache-2.0, the licence of TierPlan itself. The licence column
 # is what the scanner reports (Unknown), as the rule above requires; a new version that changes its LICENSE
 # file is re-reviewed.
 go github.com/in-toto/attestation Unknown  # Apache-2.0 notice in LICENSE (v1.2.0); go-licenses cannot classify the short file
@@ -77,7 +80,7 @@ go github.com/alibabacloud-go/endpoint-util Unknown  # v1.1.0 has no LICENSE fil
 # compile or link it: the agent drives it over the scanner container's stdin and stdout. It is
 # distributed, so its compiled-in modules are gated (scripts/licences-check.sh, the Trivy leg, the same
 # on linux/amd64 and linux/arm64). Three rows failed the allowlist; these three lines clear them. Each is
-# permissive or electable as Apache-2.0, so each holds whether TierPlan is AGPL-3.0 or Apache-2.0.
+# permissive or electable as Apache-2.0, so each can be redistributed under Apache-2.0 alone.
 go github.com/apparentlymart/go-textseg/v15 Unicode-DFS-2016  # LICENSE of v15.0.0: MIT for the code, Unicode-DFS-2016 for the generated grapheme tables; permissive, attribution only
 go github.com/spdx/tools-golang GPL-2.0  # LICENSE.code of v0.5.7: "Apache-2.0 OR GPL-2.0-or-later" at the user's option; TierPlan takes Apache-2.0
 go github.com/xi2/xz XZ  # LICENSE of 48954b6210f8: all files "put into the public domain. You can do whatever you want with these files"
