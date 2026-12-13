@@ -110,13 +110,17 @@ expect pass "licence-pnpm-ok" licence pnpm-json scripts/testdata/licences/pnpm-o
 expect fail "licence-go-unknown" licence go-csv scripts/testdata/licences/go-unknown.csv
 expect_out "licence-go-unknown line" "LICENCE FAIL: go example.invalid/unknown/module Unknown"
 expect pass "licence-go-ok" licence go-csv scripts/testdata/licences/go-ok.csv
+# D-12: TierPlan is Apache-2.0, so a GPL-3.0 dependency is refused outright.
+expect fail "licence-go-gpl3" licence go-csv scripts/testdata/licences/go-gpl3.csv
+expect_out "licence-go-gpl3 line" "LICENCE FAIL: go example.invalid/seeded/gpl3 GPL-3.0-or-later"
 
-# Denied families named in D-70, and the or-later / only distinction.
-for lic in "SSPL-1.0" "BUSL-1.1" "Commons-Clause" "GPL-3.0" "LGPL-3.0-only" "GPL-2.0-only" "(MIT AND GPL-2.0-only)"; do
+# Denied families named in D-70; every GPL-3.0 and LGPL-3.0 spelling is denied (D-12).
+for lic in "SSPL-1.0" "BUSL-1.1" "Commons-Clause" "GPL-3.0" "LGPL-3.0-only" "GPL-2.0-only" "(MIT AND GPL-2.0-only)" \
+  "GPL-3.0-or-later" "LGPL-3.0-or-later" "GPL-3.0+" "LGPL-3.0+" "GPL-3.0-only" "AGPL-3.0-or-later"; do
   printf 'example.invalid/denied,https://example.invalid/LICENSE,"%s"\n' "${lic}" >"${scratch}/denied.csv"
   expect fail "licence-denied-${lic}" licence go-csv "${scratch}/denied.csv"
 done
-for lic in "GPL-3.0-or-later" "LGPL-3.0-or-later" "(MIT OR GPL-2.0-only)" "(MIT AND ISC)" "MPL-2.0"; do
+for lic in "(MIT OR GPL-2.0-only)" "(MIT AND ISC)" "MPL-2.0"; do
   printf 'example.invalid/allowed,https://example.invalid/LICENSE,"%s"\n' "${lic}" >"${scratch}/allowed.csv"
   expect pass "licence-allowed-${lic}" licence go-csv "${scratch}/allowed.csv"
 done
