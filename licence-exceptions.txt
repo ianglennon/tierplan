@@ -9,8 +9,9 @@
 # that changes licence in a later version fails again and is re-reviewed.
 #
 # Every entry needs a reviewed reason. An entry is a decision, not a convenience:
-# GPL-3.0, LGPL-3.0, GPL-2.0-only, SSPL, BUSL, Commons Clause and any other network-copyleft
-# licence must not be added here.
+# a package whose only licence is GPL-3.0, LGPL-3.0, GPL-2.0-only, SSPL, BUSL, Commons Clause or
+# any other network-copyleft licence must not be added here for TierPlan's own binaries or the SPA.
+# A dual-licensed package may be added when TierPlan takes its permissive branch (spdx/tools-golang).
 
 # --- Reviewed 2026-10-01 (plan 01-04), against the real production tree ---
 
@@ -56,7 +57,7 @@ go gotest.tools/v3 Unknown  # Apache-2.0 notice in LICENSE (v3.5.2); go-licenses
 # The tierplan-ingress image copies the Traefik v3.7.22 binary. TierPlan does not compile it but
 # distributes it, so its 419 Go packages (the same on linux/amd64 and linux/arm64) are gated too
 # (scripts/licences-check.sh, the Traefik leg). Eleven rows failed the allowlist; these ten lines
-# clear them. Nothing here is BSL, SSPL, GPL-2.0-only or proprietary.
+# clear them. Nothing here is GPL-3.0, LGPL-3.0, BSL, SSPL, GPL-2.0-only or proprietary.
 go github.com/nrdcg/oci-go-sdk UPL-1.0  # dual-licensed UPL-1.0 or Apache-2.0 (LICENSE.txt of v1065.131.0: "You may choose either license"); TierPlan takes Apache-2.0
 go github.com/nrdcg/vegadns Unknown  # LICENSE of v0.3.0 holds only the Apache-2.0 notice ("Copyright 2018, Cisco Systems, Inc."); go-licenses cannot classify the short file
 go github.com/traefik/traefik/dynamic/ext Unknown  # nested module of the Traefik repository with no LICENSE of its own; MIT LICENSE.md at the repository root

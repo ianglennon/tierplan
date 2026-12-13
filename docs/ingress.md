@@ -921,7 +921,7 @@ the build compiles anything), and TierPlan's own helper, which is the program's 
 manager.
 
 - **Licence.** keepalived is **GPL-2.0-or-later**; the helper and the rest of TierPlan are Apache-2.0. The GPL code is in
-  this image alone, never in the server, agent or ingress images. TierPlan's own licence and notice are at `/licenses/tierplan/` in the image. The licence text is in the image at
+  this image alone, never in the server, agent or ingress images. TierPlan's own licence and notice are at `/licenses/tierplan/` in the image. keepalived's licence text is in the image at
   `/licenses/keepalived/COPYING`, and a notice naming the source and its hash is at `/usr/share/doc/tierplan-keepalived/NOTICE.md`.
   The image labels `org.tierplan.keepalived.source` and `org.tierplan.keepalived.sha256` carry the same.
 - **Source.** The unmodified tarball, `keepalived-2.4.3.tar.gz`, is attached to every GitHub release and listed in the signed

@@ -16,7 +16,9 @@
 // Policy (D-14): TierPlan is Apache-2.0 and is redistributed as binaries and
 // images, so the allowlist holds permissive licences and MPL-2.0's file-level weak
 // copyleft only. GPL-3.0 and LGPL-3.0 in every spelling, AGPL, GPL-2.0-only, SSPL,
-// BUSL and Commons Clause are never added to it, and never granted as exceptions.
+// BUSL and Commons Clause are never added to it. An exception may take the
+// permissive branch of a dual licence; one for a package whose only licence is
+// one of these is never granted for TierPlan's own binaries or the SPA.
 // keepalived (GPL-2.0-or-later) is a separate program in its own image, not a
 // dependency of TierPlan's binaries, and is not scanned by this gate. Anything not
 // allowed (including classifier names that cannot be resolved, and Unknown) fails
