@@ -180,7 +180,8 @@ dockers_v2:
 
   # The ingress image: Traefik, pinned by digest, and the supervisor on distroless.
   # extra_files puts ingress/image/state and ingress/image/doc at the same relative
-  # paths in the build context, which the Dockerfile reads. The same tag rules as the
+  # paths in the build context, which the Dockerfile reads, and LICENSE and NOTICE
+  # at its root (they end up in /licenses/tierplan/). The same tag rules as the
   # other images. Its SBOM attestation lists Go modules only, Traefik's included (D-26).
   - id: tierplan-ingress
     ids: [tierplan-ingress]
@@ -196,6 +197,8 @@ dockers_v2:
     extra_files:
       - ingress/image/state
       - ingress/image/doc
+      - LICENSE
+      - NOTICE
     labels:
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"

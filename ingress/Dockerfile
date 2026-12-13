@@ -4,7 +4,8 @@
 # The ingress image. goreleaser (dockers_v2) builds it: it puts the supervisor
 # for each platform at $TARGETPLATFORM/tierplan-ingress in the build context and
 # copies the extra files ingress/image/state/ and ingress/image/doc/ to the same
-# relative paths. To build it by hand, lay a context out the same way
+# relative paths, plus LICENSE and NOTICE at the context root, which land in
+# /licenses/tierplan/. To build it by hand, lay a context out the same way
 # (`make ingress-image` does).
 #
 # Two programs live here: Traefik, copied out of the official image by digest,
@@ -33,7 +34,7 @@ LABEL org.opencontainers.image.title="TierPlan ingress" \
       org.opencontainers.image.description="One ingress node: Traefik run by a supervisor that fetches its routes and certificates from a TierPlan server over an outbound channel" \
       org.opencontainers.image.source="https://github.com/ianglennon/tierplan" \
       org.opencontainers.image.url="https://github.com/ianglennon/tierplan" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND MIT" \
+      org.opencontainers.image.licenses="Apache-2.0 AND MIT" \
       org.opencontainers.image.vendor="The TierPlan Authors"
 
 COPY --from=traefik /usr/local/bin/traefik /usr/local/bin/traefik
@@ -46,6 +47,10 @@ COPY ingress/image/doc/ /usr/share/doc/traefik/
 # The node's root: cache, certificates and Traefik's state. Owned by 1000 and
 # private; the extra file only makes the directory non-empty in the build context.
 COPY --chown=1000:1000 --chmod=0700 ingress/image/state/ /var/lib/tierplan-ingress/
+
+# TierPlan's own licence and notice (Apache-2.0), beside Traefik's MIT licence and
+# notice in /usr/share/doc/traefik/ above.
+COPY LICENSE NOTICE /licenses/tierplan/
 
 USER 1000:1000
 VOLUME ["/var/lib/tierplan-ingress"]

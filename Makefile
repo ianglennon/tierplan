@@ -485,7 +485,7 @@ agent-image-smoke:
 # The ingress image for this machine's architecture, tagged INGRESS_TAG (default
 # tierplan-ingress:dev) and loaded into the local engine. The context is laid out as
 # goreleaser lays it out: $TARGETPLATFORM/tierplan-ingress plus ingress/image/state/
-# and ingress/image/doc/. Traefik comes from the digest-pinned official image inside
+# and ingress/image/doc/, and LICENSE and NOTICE at the root. Traefik comes from the digest-pinned official image inside
 # the Dockerfile, so building needs the network. The supervisor is a plain build
 # (version "dev"); set INGRESS_VERSION=v0.1.0 to stamp one. INGRESS_CTX is overridable
 # (a relative path or an absolute one) so two builds on one runner can use separate
@@ -499,6 +499,7 @@ ingress-image:
 	mkdir -p $(INGRESS_CTX)/linux/$(INGRESS_ARCH) $(INGRESS_CTX)/ingress/image
 	cp -R ingress/image/state $(INGRESS_CTX)/ingress/image/state
 	cp -R ingress/image/doc $(INGRESS_CTX)/ingress/image/doc
+	cp LICENSE NOTICE $(INGRESS_CTX)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(INGRESS_ARCH) go -C ingress build -trimpath \
 		-ldflags "-s -w $(if $(INGRESS_VERSION),-X $(INGRESS_VERSION_PKG).Version=$(INGRESS_VERSION))" \
 		-o $(abspath $(INGRESS_CTX))/linux/$(INGRESS_ARCH)/tierplan-ingress ./cmd/tierplan-ingress
@@ -631,6 +632,7 @@ edge-context:
 	cp -R ingress/image/state dist/edge-ingress/ingress/image/state
 	cp -R ingress/image/doc dist/edge-ingress/ingress/image/doc
 	cp ingress/Dockerfile dist/edge-ingress/Dockerfile
+	cp LICENSE NOTICE dist/edge-ingress/
 	scripts/keepalived-source.sh
 	mkdir -p dist/edge-keepalived/linux/amd64 dist/edge-keepalived/linux/arm64 dist/edge-keepalived/keepalived dist/edge-keepalived/build/keepalived
 	cp dist/edge-ingress/linux/amd64/tierplan-ingress dist/edge-keepalived/linux/amd64/tierplan-ingress
