@@ -1,0 +1,8 @@
+TierPlan
+Copyright 2026 The TierPlan Authors
+
+TierPlan includes third-party software, each part under its own licence. The
+list of those parts and their licences is on Settings > About in the web
+interface, generated from web/public/third-party-notices.json. The images that
+bundle a third-party program carry its licence text under /licenses/ and a
+notice under /usr/share/doc/<image>/.

@@ -457,7 +457,7 @@ image-smoke:
 
 # The agent image for this machine's architecture, tagged AGENT_TAG (default
 # tierplan-agent:dev) and loaded into the local engine. The context is laid out as goreleaser lays it
-# out: $TARGETPLATFORM/tierplan-agent plus agent/image/state/. The binary is a
+# out: $TARGETPLATFORM/tierplan-agent plus agent/image/state/ plus LICENSE and NOTICE. The binary is a
 # plain build (version "dev"); set AGENT_VERSION=v0.1.0 to stamp one. The
 # self-update tests build two, make agent-image AGENT_VERSION=v0.2.0
 # AGENT_TAG=tierplan-agent:v0.2.0 and the same for v0.2.1. Needs Docker with buildx.
@@ -469,6 +469,7 @@ agent-image:
 	rm -rf $(AGENT_CTX)
 	mkdir -p $(AGENT_CTX)/linux/$(AGENT_ARCH) $(AGENT_CTX)/agent/image
 	cp -R agent/image/state $(AGENT_CTX)/agent/image/state
+	cp LICENSE NOTICE $(AGENT_CTX)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(AGENT_ARCH) go -C agent build -trimpath \
 		-ldflags "-s -w $(if $(AGENT_VERSION),-X $(AGENT_VERSION_PKG).Version=$(AGENT_VERSION))" \
 		-o $(CURDIR)/$(AGENT_CTX)/linux/$(AGENT_ARCH)/tierplan-agent ./cmd/tierplan-agent

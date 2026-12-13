@@ -8,6 +8,9 @@
 # capability left, no-new-privileges is set even where the platform cannot ask
 # for it (a swarm service), the state directory is writable by that user, a
 # root-only token file was readable before the drop, and the token is in no log.
+# It also checks that the image carries LICENSE and NOTICE at /licenses/tierplan/
+# and the label org.opencontainers.image.licenses Apache-2.0
+# (scripts/image-licence-files.sh).
 #
 # Two runs:
 #   standalone  token in the environment, --security-opt no-new-privileges
@@ -181,5 +184,9 @@ docker rm -f "${SECBOX}" >/dev/null
 run_case swarm-like "${TOKEN_FILE}" \
   -v "${SECVOL}:/run/secrets:ro" \
   -e TIERPLAN_AGENT_JOIN_TOKEN_FILE=/run/secrets/tierplan-agent-token
+
+# The licence files and label, through the helper every image smoke shares.
+scripts/image-licence-files.sh "${IMAGE}" "Apache-2.0" \
+  || fail "the image does not carry TierPlan's LICENSE and NOTICE at /licenses/tierplan/ with the label Apache-2.0"
 
 echo "AGENT IMAGE SMOKE OK (${IMAGE}): the agent runs as UID 1000 under both install styles"

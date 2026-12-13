@@ -4,7 +4,9 @@
 # The agent image. goreleaser (dockers_v2) builds it: it puts the binary for
 # each platform at $TARGETPLATFORM/tierplan-agent in the build context and copies
 # the extra file agent/image/state/ to the same relative path. To build it by
-# hand, lay a context out the same way (`make agent-image` does).
+# hand, lay a context out the same way (`make agent-image` does). The context
+# also needs LICENSE and NOTICE at its root; the image carries them at
+# /licenses/tierplan/.
 #
 # The base is the same distroless "static" digest as the server image (no shell,
 # no package manager, no libc), the root-capable variant and not :nonroot. The
@@ -23,7 +25,7 @@ LABEL org.opencontainers.image.title="TierPlan agent" \
       org.opencontainers.image.description="Connects one Docker host to a TierPlan server; it dials out, so the host needs no inbound port" \
       org.opencontainers.image.source="https://github.com/ianglennon/tierplan" \
       org.opencontainers.image.url="https://github.com/ianglennon/tierplan" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="The TierPlan Authors"
 
 COPY $TARGETPLATFORM/tierplan-agent /usr/local/bin/tierplan-agent
@@ -33,6 +35,7 @@ COPY $TARGETPLATFORM/tierplan-agent /usr/local/bin/tierplan-agent
 # CAP_CHOWN (RESEARCH A1, A16). The extra file only makes the directory
 # non-empty in the build context.
 COPY --chown=1000:1000 --chmod=0700 agent/image/state/ /var/lib/tierplan-agent/
+COPY LICENSE NOTICE /licenses/tierplan/
 VOLUME ["/var/lib/tierplan-agent"]
 
 # No HEALTHCHECK: a distroless image has no curl, and the server judges the
