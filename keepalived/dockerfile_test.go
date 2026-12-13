@@ -168,7 +168,7 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	}
 	// The notice says TierPlan's part is Apache-2.0 and where TierPlan's own licence is.
 	notice := readFile(t, "image/doc/NOTICE.md")
-	for _, want := range []string{"`/licenses/tierplan/LICENSE`", "Apache-2.0"} {
+	for _, want := range []string{"`/licenses/tierplan/LICENSE`", "is TierPlan's own helper and is licensed Apache-2.0"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("the notice does not contain %s", want)
 		}

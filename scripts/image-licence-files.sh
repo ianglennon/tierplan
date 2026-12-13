@@ -32,7 +32,7 @@ OWNER_LABEL="tierplan.ci.owner=${TIERPLAN_CI_OWNER:-local-$$}"
 WORK="$(mktemp -d)"
 
 cleanup() {
-  docker rm -f "${NAME}" >/dev/null 2>&1 || true
+  docker rm -fv "${NAME}" >/dev/null 2>&1 || true
   rm -rf "${WORK}"
 }
 trap cleanup EXIT

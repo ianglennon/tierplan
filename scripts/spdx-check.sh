@@ -35,7 +35,9 @@ EXEMPT_PREFIXES=(
 LICENSE_RE='(^|[[:space:]])SPDX-License-Identifier:[[:space:]]*Apache-2\.0[[:space:]]*(\*/|-->)?[[:space:]]*$'
 COPYRIGHT_LINE="SPDX-FileCopyrightText: 2026 The TierPlan Authors"
 # An AGPL identifier. Case-sensitive. Written so this script's own text never matches.
-AGPL_RE='SPDX-License-Identifier:[[:space:]]*AGPL'
+# Anywhere on the identifier line, so a compound expression (Apache-2.0 AND
+# AGPL-3.0-or-later) is refused too.
+AGPL_RE='SPDX-License-Identifier:.*[^A-Za-z]AGPL-[0-9]'
 
 is_exempt() {
   local f="$1" prefix
@@ -61,7 +63,16 @@ else
   mapfile -t files < <(git ls-files '*.go' '*.ts' '*.tsx' '*.sql')
   # Any tracked text file that mentions an AGPL identifier anywhere; the 5-line
   # window is applied below, so an identifier quoted further down is not a header.
-  mapfile -t agpl_files < <(git grep -l -I -E "$AGPL_RE" || true)
+  # git grep exits 1 for no match; anything above that is a git error, and an
+  # empty list from a failed scan must not pass.
+  agpl_rc=0
+  agpl_out="$(git grep -l -I -E "$AGPL_RE")" || agpl_rc=$?
+  if [ "$agpl_rc" -gt 1 ]; then
+    echo "SPDX check: git grep failed (exit $agpl_rc)" >&2
+    exit 2
+  fi
+  agpl_files=()
+  [ -z "$agpl_out" ] || mapfile -t agpl_files <<<"$agpl_out"
 fi
 
 failed=0

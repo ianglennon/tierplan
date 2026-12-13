@@ -308,7 +308,7 @@ func TestScannerImageJavaDBIsTheTestStub(t *testing.T) {
 // docs point readers to.
 func TestScannerNoticeNamesTierPlanLicence(t *testing.T) {
 	notice := string(readFile(t, "image/doc/NOTICE.md"))
-	for _, want := range []string{"`/licenses/tierplan/LICENSE`", "Apache-2.0"} {
+	for _, want := range []string{"`/licenses/tierplan/LICENSE`", "is TierPlan's own wrapper and is licensed Apache-2.0"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("image/doc/NOTICE.md does not contain %s", want)
 		}
