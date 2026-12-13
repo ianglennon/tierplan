@@ -221,9 +221,6 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	}
 }
 
-// gplName matches gpl and lgpl in lower-case text, and not the "agpl" of AGPL-3.0-or-later.
-var gplName = regexp.MustCompile(`(^|[^a])gpl`)
-
 // TestOnlyTheKeepalivedImageCarriesGPL fails if the server, agent or ingress Dockerfile names keepalived,
 // the keepalived licence directory or the GPL (VIP-06, PROH-26-05). The go-licenses gate scans Go and npm
 // only, and keepalived is neither, so it needs no GPL allowance: this test is what keeps the GPL out.
@@ -235,9 +232,9 @@ func TestOnlyTheKeepalivedImageCarriesGPL(t *testing.T) {
 				t.Errorf("%s names %q; GPL code belongs in keepalived/Dockerfile alone", path, w)
 			}
 		}
-		// "gpl" as a licence name (GPL, LGPL) but not inside AGPL, the licence of every header here.
-		if m := gplName.FindString(text); m != "" {
-			t.Errorf("%s names the GPL (%q); GPL code belongs in keepalived/Dockerfile alone", path, strings.TrimSpace(m))
+		// Any GPL or LGPL name means GPL code outside keepalived's image.
+		if strings.Contains(text, "gpl") {
+			t.Errorf("%s names the GPL; GPL code belongs in keepalived/Dockerfile alone", path)
 		}
 	}
 }

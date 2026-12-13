@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "@/api/client";
 
 // Build-time source URL (Vite define, env TIERPLAN_SOURCE_URL). It keeps the
-// AGPL section 13 source link on screen even when /api/version is unreachable.
+// source link on screen even when /api/version is unreachable.
 declare const __TIERPLAN_SOURCE_URL__: string;
 
 // Links use the accent ink with a 2px focus ring (UI-SPEC Color, accent use 3 and 4).
@@ -23,7 +23,7 @@ export async function fetchVersion() {
 }
 
 // VersionFooter shows the running version, linked to the exact source tree it
-// was built from, plus a link to the source root (AGPL section 13, PLAT-05).
+// was built from, plus a link to the source root (PLAT-05).
 // If the API cannot be reached it falls back to the wordmark and the
 // build-time source link, so the source link is never missing.
 export function VersionFooter() {
