@@ -913,8 +913,10 @@ describe("About tab", () => {
     expect(commit.getAttribute("rel")).toBe("noopener noreferrer");
 
     expect(main().getByText("Version", { selector: "dt" })).toBeTruthy();
-    expect(main().getByText("Licence", { selector: "dt" })).toBeTruthy();
-    expect(main().getByText("AGPL-3.0-or-later")).toBeTruthy();
+    // Scoped to the Licence row: the vulnerability-data credits print Apache-2.0 too.
+    expect(main().getByText("Licence", { selector: "dt" }).nextElementSibling?.textContent).toBe(
+      "Apache-2.0",
+    );
     const source = main().getByRole("link", { name: "Source code (opens in a new tab)" });
     expect(source.getAttribute("href")).toBe("https://example.test");
     expect(source.getAttribute("rel")).toBe("noopener noreferrer");
