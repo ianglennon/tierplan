@@ -34,7 +34,7 @@ func (q *Queries) EnsureVulnDBState(ctx context.Context, arg EnsureVulnDBStatePa
 }
 
 const getVulnDBState = `-- name: GetVulnDBState :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT schema, upstream_ref, manifest_digest, digest, size, sha256, unpacked_size, built_at, fetched_at, last_check_at, last_error_code, last_error_detail, consecutive_failures, prev_digest, last_reported_at, refusal_code, refusal_count, updated_at FROM vuln_db_state WHERE schema = ?

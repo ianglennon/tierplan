@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # The upgrade proof an operator would run by hand (D-34, PLAT-02, D-11, D-13): put

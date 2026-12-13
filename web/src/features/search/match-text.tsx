@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // matchRange finds the first case-insensitive occurrence of needle in text, by comparing slices

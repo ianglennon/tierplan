@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 package main
@@ -71,7 +71,7 @@ func operatorCell(r rbac.MatrixRow) string {
 func writePermissionsMarkdown(w io.Writer, rows []rbac.MatrixRow) error {
 	var b strings.Builder
 	b.WriteString("<!-- " + generatedBy + " -->\n")
-	b.WriteString("<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n")
+	b.WriteString("<!-- SPDX-License-Identifier: Apache-2.0 -->\n")
 	b.WriteString("<!-- SPDX-FileCopyrightText: 2026 The TierPlan Authors -->\n\n")
 	b.WriteString("# Roles and permissions\n\n")
 	b.WriteString("This page is generated from the permission registry in `internal/rbac/permissions.go` by `make gen`. " +

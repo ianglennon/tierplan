@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # The real-certificate HTTPS UAT (HARD-04): the hand run of Phase 28 as one command. It

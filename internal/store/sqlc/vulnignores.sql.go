@@ -95,7 +95,7 @@ func (q *Queries) GetVulnIgnore(ctx context.Context, id string) (VulnIgnore, err
 }
 
 const insertVulnIgnore = `-- name: InsertVulnIgnore :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO vuln_ignores (id, vuln_id, pkg, repository, env_id, category, reason, expires_at,

@@ -26,7 +26,7 @@ func (q *Queries) AcceptIngressCertTerms(ctx context.Context, arg AcceptIngressC
 }
 
 const getIngressCertState = `-- name: GetIngressCertState :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT id, paused_reason, terms_accepted_at, terms_accepted_by, updated_at FROM ingress_cert_state WHERE id = 1

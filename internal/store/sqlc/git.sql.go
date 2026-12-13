@@ -205,7 +205,7 @@ func (q *Queries) GetGitRepo(ctx context.Context, id string) (GetGitRepoRow, err
 }
 
 const insertGitCredential = `-- name: InsertGitCredential :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO git_credentials (

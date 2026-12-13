@@ -215,7 +215,7 @@ func (q *Queries) GetUserLinkByHash(ctx context.Context, arg GetUserLinkByHashPa
 }
 
 const insertInvitedUser = `-- name: InsertInvitedUser :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
    Queries of the access service (internal/access): users, one-time links, teams

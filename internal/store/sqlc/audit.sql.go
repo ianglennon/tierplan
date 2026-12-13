@@ -117,7 +117,7 @@ func (q *Queries) InsertAudit(ctx context.Context, arg InsertAuditParams) (int64
 }
 
 const lastAuditHMAC = `-- name: LastAuditHMAC :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT hmac FROM audit_log ORDER BY seq DESC LIMIT 1

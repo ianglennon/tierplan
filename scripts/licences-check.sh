@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # Licence gate (D-70). Checks the Go dependencies of the server binary, the agent

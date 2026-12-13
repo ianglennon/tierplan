@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
+-- SPDX-License-Identifier: Apache-2.0
 -- SPDX-FileCopyrightText: 2026 The TierPlan Authors
 --
 -- HTTPS settings that are not Let's Encrypt's (Phase 16): the HSTS toggle and the progress of its

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
+-- SPDX-License-Identifier: Apache-2.0
 -- SPDX-FileCopyrightText: 2026 The TierPlan Authors
 --
 -- Let's Encrypt over DNS-01 through Cloudflare (Phase 15): the validation settings, the sealed

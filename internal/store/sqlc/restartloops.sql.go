@@ -28,7 +28,7 @@ func (q *Queries) DeleteRestartLoopMute(ctx context.Context, arg DeleteRestartLo
 }
 
 const getRestartLoopSettings = `-- name: GetRestartLoopSettings :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT restart_loop_failures, restart_loop_window_minutes FROM environments WHERE id = ?

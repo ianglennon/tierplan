@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # SPDX header gate (D-68). Every tracked .go, .ts, .tsx and .sql file must carry
@@ -24,7 +24,7 @@ EXEMPT_PREFIXES=(
   "scripts/testdata/spdx/missing.go"
 )
 
-LICENSE_LINE="SPDX-License-Identifier: AGPL-3.0-or-later"
+LICENSE_LINE="SPDX-License-Identifier: Apache-2.0"
 COPYRIGHT_LINE="SPDX-FileCopyrightText: 2026 The TierPlan Authors"
 
 use_exemptions=1

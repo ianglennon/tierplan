@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 package acme
@@ -614,7 +614,7 @@ func TestHTTPSDocs(t *testing.T) {
 	proxy := repoText(t, "docs/reverse-proxy.md")
 	configSrc := repoText(t, "internal/config/config.go")
 
-	if !strings.HasPrefix(guide, "<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n<!-- SPDX-FileCopyrightText: 2026 The TierPlan Authors -->\n") {
+	if !strings.HasPrefix(guide, "<!-- SPDX-License-Identifier: Apache-2.0 -->\n<!-- SPDX-FileCopyrightText: 2026 The TierPlan Authors -->\n") {
 		t.Error("docs/https.md does not start with the two SPDX comment lines")
 	}
 

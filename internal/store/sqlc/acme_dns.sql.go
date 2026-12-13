@@ -616,7 +616,7 @@ func (q *Queries) SetACMEValidationUntested(ctx context.Context, arg SetACMEVali
 }
 
 const upsertACMEDNSCredential = `-- name: UpsertACMEDNSCredential :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO acme_dns_credentials (provider, token_sealed, created_at) VALUES (?, ?, ?)

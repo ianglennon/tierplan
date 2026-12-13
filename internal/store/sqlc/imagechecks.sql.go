@@ -10,7 +10,7 @@ import (
 )
 
 const getImageChecks = `-- name: GetImageChecks :many
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT host, repo, tag, cred_id, digest, is_index, platforms, checked_at, success_at, error_code

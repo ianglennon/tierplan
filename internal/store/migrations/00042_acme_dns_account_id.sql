@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
+-- SPDX-License-Identifier: Apache-2.0
 -- SPDX-FileCopyrightText: 2026 The TierPlan Authors
 --
 -- The provider account a ledger row's zone belongs to (Phase 15, review WR-04).

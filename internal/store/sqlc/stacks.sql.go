@@ -455,7 +455,7 @@ func (q *Queries) InsertSnapshotVar(ctx context.Context, arg InsertSnapshotVarPa
 }
 
 const insertStack = `-- name: InsertStack :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO stacks (id, env_id, name, target, source_kind, source_ref, created_by, created_at, stopped)

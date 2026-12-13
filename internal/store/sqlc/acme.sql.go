@@ -55,7 +55,7 @@ func (q *Queries) FinishACMERun(ctx context.Context, arg FinishACMERunParams) er
 }
 
 const getACMEAccount = `-- name: GetACMEAccount :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT directory_url, account_url, key_sealed, contact, tos_url, created_at FROM acme_account WHERE directory_url = ?

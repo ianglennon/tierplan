@@ -38,7 +38,7 @@ func (q *Queries) FinishBackupRun(ctx context.Context, arg FinishBackupRunParams
 }
 
 const getBackupSchedule = `-- name: GetBackupSchedule :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT id, enabled, frequency, weekday, time_utc, keep, passphrase_sealed, updated_at, updated_by

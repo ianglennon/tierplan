@@ -70,7 +70,7 @@ func (q *Queries) ListImageUpdateFailures(ctx context.Context, envID string) ([]
 }
 
 const upsertImageUpdateFailure = `-- name: UpsertImageUpdateFailure :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO image_update_failures (env_id, kind, workload, digest, reason, run_id, rollback_failed, failed_at)

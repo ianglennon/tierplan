@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # SC6, the throttled-link spike of Phase 31 (D-03): runs TestSC6 (internal/tunnel/sc6_test.go,

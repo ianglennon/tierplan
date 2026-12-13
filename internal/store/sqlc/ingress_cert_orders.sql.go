@@ -121,7 +121,7 @@ func (q *Queries) InsertIngressCertIssuance(ctx context.Context, arg InsertIngre
 }
 
 const insertIngressCertOrder = `-- name: InsertIngressCertOrder :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO ingress_cert_orders (id, cert_id, directory_url, order_url, kind, names, profile, replaces, account_url,

@@ -153,7 +153,7 @@ func (q *Queries) ReleaseIngressCertOrdering(ctx context.Context, arg ReleaseIng
 }
 
 const resetIngressCertOrdering = `-- name: ResetIngressCertOrdering :execrows
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 UPDATE ingress_certs SET phase = 'queued', updated_at = ? WHERE phase = 'ordering'

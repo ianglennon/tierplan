@@ -326,7 +326,7 @@ func (q *Queries) InsertAgent(ctx context.Context, arg InsertAgentParams) error 
 }
 
 const insertAgentEnvironment = `-- name: InsertAgentEnvironment :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at, name_auto)

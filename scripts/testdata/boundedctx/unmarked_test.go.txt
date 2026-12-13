@@ -1,6 +1,6 @@
 //go:build integration
 
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Fail-first fixture for scripts/test-scripts.sh (boundedctx-check): stored as .txt so the
