@@ -37,7 +37,7 @@ func (q *Queries) GetIngressACMEAccount(ctx context.Context, directoryUrl string
 }
 
 const upsertIngressACMEAccount = `-- name: UpsertIngressACMEAccount :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO ingress_acme_account (directory_url, account_url, key_sealed, contact, tos_url, created_at)

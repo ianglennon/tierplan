@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package gittest builds real git repositories and serves them over smart HTTP, for tests that

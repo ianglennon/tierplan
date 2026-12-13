@@ -151,7 +151,7 @@ func (q *Queries) GetLiveIngressCertByHostname(ctx context.Context, hostname str
 }
 
 const insertIngressCert = `-- name: InsertIngressCert :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO ingress_certs (id, hostname, env_id, domain_id, source, issuer, phase, requested_at, requested_by,

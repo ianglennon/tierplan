@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package keepalived_test pins the shape of the keepalived image (D-26, D-27, D-28):
@@ -153,6 +153,10 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	if !final.has(regexp.MustCompile(`^COPY keepalived/image/licenses/musl/COPYRIGHT /licenses/musl/COPYRIGHT$`)) {
 		t.Errorf("the final stage does not copy musl's COPYRIGHT to /licenses/musl/COPYRIGHT")
 	}
+	// TierPlan's own licence and notice sit in a directory of their own, beside the two third-party ones.
+	if !final.has(regexp.MustCompile(`^COPY LICENSE NOTICE /licenses/tierplan/$`)) {
+		t.Errorf("the final stage does not copy LICENSE and NOTICE to /licenses/tierplan/")
+	}
 	if !build.has(regexp.MustCompile(`case "\$\{MUSL_VERSION\}" in 1\.2\.6-r\*\)`)) {
 		t.Errorf("the build stage does not check that the linked musl is the version of the notice")
 	}
@@ -161,6 +165,13 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	}
 	if !strings.Contains(readFile(t, "image/doc/NOTICE.md"), "`/licenses/musl/COPYRIGHT`") {
 		t.Error("the notice does not say where musl's COPYRIGHT is")
+	}
+	// The notice says TierPlan's part is Apache-2.0 and where TierPlan's own licence is.
+	notice := readFile(t, "image/doc/NOTICE.md")
+	for _, want := range []string{"`/licenses/tierplan/LICENSE`", "is TierPlan's own helper and is licensed Apache-2.0"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("the notice does not contain %s", want)
+		}
 	}
 
 	// The OCI labels (D-26): the source, the two licences and the two keepalived source labels.
@@ -172,7 +183,7 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	}
 	for _, w := range []string{
 		`org.opencontainers.image.source="https://github.com/ianglennon/tierplan"`,
-		`org.opencontainers.image.licenses="AGPL-3.0-or-later AND GPL-2.0-or-later"`,
+		`org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later"`,
 		`org.tierplan.keepalived.source="` + keepalivedSource + `"`,
 		`org.tierplan.keepalived.sha256="` + keepalivedSHA256 + `"`,
 	} {
@@ -217,9 +228,6 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	}
 }
 
-// gplName matches gpl and lgpl in lower-case text, and not the "agpl" of AGPL-3.0-or-later.
-var gplName = regexp.MustCompile(`(^|[^a])gpl`)
-
 // TestOnlyTheKeepalivedImageCarriesGPL fails if the server, agent or ingress Dockerfile names keepalived,
 // the keepalived licence directory or the GPL (VIP-06, PROH-26-05). The go-licenses gate scans Go and npm
 // only, and keepalived is neither, so it needs no GPL allowance: this test is what keeps the GPL out.
@@ -231,9 +239,9 @@ func TestOnlyTheKeepalivedImageCarriesGPL(t *testing.T) {
 				t.Errorf("%s names %q; GPL code belongs in keepalived/Dockerfile alone", path, w)
 			}
 		}
-		// "gpl" as a licence name (GPL, LGPL) but not inside AGPL, the licence of every header here.
-		if m := gplName.FindString(text); m != "" {
-			t.Errorf("%s names the GPL (%q); GPL code belongs in keepalived/Dockerfile alone", path, strings.TrimSpace(m))
+		// Any GPL or LGPL name means GPL code outside keepalived's image.
+		if strings.Contains(text, "gpl") {
+			t.Errorf("%s names the GPL; GPL code belongs in keepalived/Dockerfile alone", path)
 		}
 	}
 }

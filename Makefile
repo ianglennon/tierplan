@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 PKG := github.com/ianglennon/tierplan/internal/buildinfo
@@ -457,7 +457,7 @@ image-smoke:
 
 # The agent image for this machine's architecture, tagged AGENT_TAG (default
 # tierplan-agent:dev) and loaded into the local engine. The context is laid out as goreleaser lays it
-# out: $TARGETPLATFORM/tierplan-agent plus agent/image/state/. The binary is a
+# out: $TARGETPLATFORM/tierplan-agent plus agent/image/state/ plus LICENSE and NOTICE. The binary is a
 # plain build (version "dev"); set AGENT_VERSION=v0.1.0 to stamp one. The
 # self-update tests build two, make agent-image AGENT_VERSION=v0.2.0
 # AGENT_TAG=tierplan-agent:v0.2.0 and the same for v0.2.1. Needs Docker with buildx.
@@ -469,6 +469,7 @@ agent-image:
 	rm -rf $(AGENT_CTX)
 	mkdir -p $(AGENT_CTX)/linux/$(AGENT_ARCH) $(AGENT_CTX)/agent/image
 	cp -R agent/image/state $(AGENT_CTX)/agent/image/state
+	cp LICENSE NOTICE $(AGENT_CTX)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(AGENT_ARCH) go -C agent build -trimpath \
 		-ldflags "-s -w $(if $(AGENT_VERSION),-X $(AGENT_VERSION_PKG).Version=$(AGENT_VERSION))" \
 		-o $(CURDIR)/$(AGENT_CTX)/linux/$(AGENT_ARCH)/tierplan-agent ./cmd/tierplan-agent
@@ -484,7 +485,7 @@ agent-image-smoke:
 # The ingress image for this machine's architecture, tagged INGRESS_TAG (default
 # tierplan-ingress:dev) and loaded into the local engine. The context is laid out as
 # goreleaser lays it out: $TARGETPLATFORM/tierplan-ingress plus ingress/image/state/
-# and ingress/image/doc/. Traefik comes from the digest-pinned official image inside
+# and ingress/image/doc/, and LICENSE and NOTICE at the root. Traefik comes from the digest-pinned official image inside
 # the Dockerfile, so building needs the network. The supervisor is a plain build
 # (version "dev"); set INGRESS_VERSION=v0.1.0 to stamp one. INGRESS_CTX is overridable
 # (a relative path or an absolute one) so two builds on one runner can use separate
@@ -498,6 +499,7 @@ ingress-image:
 	mkdir -p $(INGRESS_CTX)/linux/$(INGRESS_ARCH) $(INGRESS_CTX)/ingress/image
 	cp -R ingress/image/state $(INGRESS_CTX)/ingress/image/state
 	cp -R ingress/image/doc $(INGRESS_CTX)/ingress/image/doc
+	cp LICENSE NOTICE $(INGRESS_CTX)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(INGRESS_ARCH) go -C ingress build -trimpath \
 		-ldflags "-s -w $(if $(INGRESS_VERSION),-X $(INGRESS_VERSION_PKG).Version=$(INGRESS_VERSION))" \
 		-o $(abspath $(INGRESS_CTX))/linux/$(INGRESS_ARCH)/tierplan-ingress ./cmd/tierplan-ingress
@@ -510,7 +512,7 @@ ingress-image:
 # The context is laid out as goreleaser lays it out: $TARGETPLATFORM/tierplan-ingress
 # (the helper, the same plain build as ingress-image) and build/keepalived/ with the
 # tarball, plus keepalived/image (the SBOM template, the notice and the licence texts the Dockerfile
-# copies). KEEPALIVED_CTX is overridable (a relative path or an absolute one) so two
+# copies) and LICENSE and NOTICE at the root. KEEPALIVED_CTX is overridable (a relative path or an absolute one) so two
 # builds on one runner can use separate contexts. Needs Docker with buildx and curl.
 KEEPALIVED_ARCH ?= $(shell go env GOARCH)
 KEEPALIVED_CTX ?= .devdata/keepalived-image
@@ -522,6 +524,7 @@ keepalived-image:
 	cp build/keepalived/keepalived-2.4.3.tar.gz $(KEEPALIVED_CTX)/build/keepalived/keepalived-2.4.3.tar.gz
 	mkdir -p $(KEEPALIVED_CTX)/keepalived
 	cp -R keepalived/image $(KEEPALIVED_CTX)/keepalived/image
+	cp LICENSE NOTICE $(KEEPALIVED_CTX)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(KEEPALIVED_ARCH) go -C ingress build -trimpath -ldflags "-s -w" \
 		-o $(abspath $(KEEPALIVED_CTX))/linux/$(KEEPALIVED_ARCH)/tierplan-ingress ./cmd/tierplan-ingress
 	docker buildx build --platform linux/$(KEEPALIVED_ARCH) -f keepalived/Dockerfile -t $(KEEPALIVED_TAG) --load $(KEEPALIVED_CTX)
@@ -539,7 +542,8 @@ keepalived-image-smoke:
 # checksums file and each tarball's sha256, and the Dockerfile unpacks the one for the
 # target architecture and checks its hash again, so building needs the network once. The
 # context is laid out as goreleaser lays it out: $TARGETPLATFORM/tierplan-scanner (a plain
-# build of the wrapper), build/scanner/ with the tarballs and scanner/image (the Java DB
+# build of the wrapper), build/scanner/ with the tarballs, LICENSE and NOTICE at the root
+# and scanner/image (the Java DB
 # stub, the /data directory and the notice the Dockerfile copies). SCANNER_CTX is
 # overridable (a relative path or an absolute one) so two builds on one runner can use
 # separate contexts. Needs Docker with buildx, cosign and curl.
@@ -551,13 +555,14 @@ SCANNER_TAG ?= tierplan-scanner:dev
 # image (the scanner release workflow builds the index from it, D-15, SCAN-07): the
 # source tarballs verified by scripts/scanner-source.sh, the wrapper cross-compiled for
 # linux/amd64 and linux/arm64 under $(SCANNER_CTX)/linux/<arch>/tierplan-scanner,
-# build/scanner/ and scanner/image.
+# build/scanner/, scanner/image, and LICENSE and NOTICE at the context root.
 scanner-context:
 	scripts/scanner-source.sh
 	rm -rf $(SCANNER_CTX)
 	mkdir -p $(SCANNER_CTX)/linux/amd64 $(SCANNER_CTX)/linux/arm64 $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
 	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
 	cp -R scanner/image $(SCANNER_CTX)/scanner/image
+	cp LICENSE NOTICE $(SCANNER_CTX)/
 	for arch in amd64 arm64; do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
 			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
@@ -616,6 +621,7 @@ edge-context:
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan -path '*linux_amd64*' -print | head -n 1)" dist/edge/linux/amd64/tierplan
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan -path '*linux_arm64*' -print | head -n 1)" dist/edge/linux/arm64/tierplan
 	cp Dockerfile dist/edge/Dockerfile
+	cp LICENSE NOTICE dist/edge/
 	mkdir -p dist/edge/build/sbom
 	cp $(WEB_SBOM) dist/edge/build/sbom/tierplan-web.spdx.json
 	mkdir -p dist/edge-agent/linux/amd64 dist/edge-agent/linux/arm64 dist/edge-agent/agent/image
@@ -623,12 +629,14 @@ edge-context:
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan-agent -path '*linux_arm64*' -print | head -n 1)" dist/edge-agent/linux/arm64/tierplan-agent
 	cp -R agent/image/state dist/edge-agent/agent/image/state
 	cp agent/Dockerfile dist/edge-agent/Dockerfile
+	cp LICENSE NOTICE dist/edge-agent/
 	mkdir -p dist/edge-ingress/linux/amd64 dist/edge-ingress/linux/arm64 dist/edge-ingress/ingress/image
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan-ingress -path '*linux_amd64*' -print | head -n 1)" dist/edge-ingress/linux/amd64/tierplan-ingress
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan-ingress -path '*linux_arm64*' -print | head -n 1)" dist/edge-ingress/linux/arm64/tierplan-ingress
 	cp -R ingress/image/state dist/edge-ingress/ingress/image/state
 	cp -R ingress/image/doc dist/edge-ingress/ingress/image/doc
 	cp ingress/Dockerfile dist/edge-ingress/Dockerfile
+	cp LICENSE NOTICE dist/edge-ingress/
 	scripts/keepalived-source.sh
 	mkdir -p dist/edge-keepalived/linux/amd64 dist/edge-keepalived/linux/arm64 dist/edge-keepalived/keepalived dist/edge-keepalived/build/keepalived
 	cp dist/edge-ingress/linux/amd64/tierplan-ingress dist/edge-keepalived/linux/amd64/tierplan-ingress
@@ -636,6 +644,7 @@ edge-context:
 	cp -R keepalived/image dist/edge-keepalived/keepalived/image
 	cp build/keepalived/keepalived-2.4.3.tar.gz dist/edge-keepalived/build/keepalived/keepalived-2.4.3.tar.gz
 	cp keepalived/Dockerfile dist/edge-keepalived/Dockerfile
+	cp LICENSE NOTICE dist/edge-keepalived/
 
 # --- End-to-end (D-80, D-59, RESEARCH Pattern 11) ---
 # The built image behind Caddy at https://127.0.0.1:8443/tierplan with a generated
@@ -660,10 +669,12 @@ E2E_ARGS ?=
 # the release Dockerfile the way goreleaser does it ($TARGETPLATFORM/tierplan in
 # the build context), tagged tierplan:e2e and loaded into the local engine. The
 # Dockerfile also copies the web SBOM, so it is generated and put into the context
-# at build/sbom/ (D-25, D-40).
+# at build/sbom/ (D-25, D-40). LICENSE and NOTICE go to the context root for the
+# Dockerfile's COPY into /licenses/tierplan/.
 e2e-image: web web-sbom
 	mkdir -p $(E2E_DIST)/linux/amd64
 	mkdir -p $(E2E_DIST)/build/sbom && cp $(WEB_SBOM) $(E2E_DIST)/build/sbom/tierplan-web.spdx.json
+	cp LICENSE NOTICE $(E2E_DIST)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath $(if $(LDFLAGS),-ldflags "$(LDFLAGS)") -o $(E2E_DIST)/linux/amd64/tierplan ./cmd/tierplan
 	docker buildx build --platform linux/amd64 -f Dockerfile -t tierplan:e2e --load $(E2E_DIST)
 
@@ -713,10 +724,10 @@ uat-https: scripts/uat-https.sh
 #
 # The baseline is UPGRADE_BASE_REF, a commit (CI passes the pull request's base, or the
 # previous commit on a push). It is BUILT here from a detached git worktree with the
-# same recipe as e2e-image (including the web SBOM, when that revision's Dockerfile
-# copies one), not pulled: there is no released image before v0.1.0 and
-# the repository is private, so a registry has nothing to offer and a commit is the
-# only baseline that is both available and honest. The worktree and the build context
+# same recipe as e2e-image (including the web SBOM, and LICENSE and NOTICE from that
+# revision's own tree, when that revision's Dockerfile copies them), not pulled: there
+# is no released image before v0.1.0 and the repository is private, so a registry has
+# nothing to offer and a commit is the only baseline that is both available and honest. The worktree and the build context
 # are removed on exit, even when the smoke fails. Needs Docker with buildx, pnpm, curl
 # and jq, and the ref reachable in this clone (CI checks out with fetch-depth 0).
 UPGRADE_BASE_REF ?= origin/main
@@ -733,6 +744,9 @@ upgrade-smoke: e2e-image agent-image
 	pnpm -C $(UPGRADE_BASE_DIR)/web build; \
 	touch $(UPGRADE_BASE_DIR)/web/dist/.gitkeep; \
 	mkdir -p $(UPGRADE_BASE_CTX)/linux/amd64; \
+	if grep -q 'COPY LICENSE NOTICE' $(UPGRADE_BASE_DIR)/Dockerfile; then \
+		cp $(UPGRADE_BASE_DIR)/LICENSE $(UPGRADE_BASE_DIR)/NOTICE $(UPGRADE_BASE_CTX)/; \
+	fi; \
 	(cd $(UPGRADE_BASE_DIR) && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o $(CURDIR)/$(UPGRADE_BASE_CTX)/linux/amd64/tierplan ./cmd/tierplan); \
 	if grep -q 'build/sbom/' $(UPGRADE_BASE_DIR)/Dockerfile; then \
 		(cd $(UPGRADE_BASE_DIR) && scripts/web-sbom.sh $(CURDIR)/$(UPGRADE_BASE_CTX)/build/sbom/tierplan-web.spdx.json); \

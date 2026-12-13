@@ -1,6 +1,6 @@
 //go:build !devspa
 
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package web embeds the built single-page app. dist/ is produced by

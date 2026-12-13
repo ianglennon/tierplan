@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # Runs the ingress image (`make ingress-image` builds tierplan-ingress:dev) the way
@@ -15,7 +15,9 @@
 #   - with no cache and a TierPlan that cannot be reached the node serves nothing:
 #     the readiness endpoint answers 503 with an empty body, the proxy ports 8080
 #     and 8443 refuse connections, the health status is "starting", the log says
-#     there is no verified cached bundle, and the join token is in no log.
+#     there is no verified cached bundle, and the join token is in no log;
+#   - the image carries TierPlan's LICENSE and NOTICE in /licenses/tierplan/ and the
+#     label "Apache-2.0 AND MIT" (scripts/image-licence-files.sh).
 #
 # The TierPlan address is a closed port on the container's own loopback, so the
 # supervisor's dial is refused at once and it backs off. The token is a throwaway
@@ -186,5 +188,9 @@ pass "plain run (no hardening flags): UID and GID 1000, CapEff 0, NoNewPrivs 1 s
 
 docker rm -f "${CURRENT}" >/dev/null
 CURRENT=""
+
+# 4. TierPlan's own licence and notice, and the two-term label (Traefik stays MIT).
+scripts/image-licence-files.sh "${IMAGE}" "Apache-2.0 AND MIT" \
+  || fail "the image does not carry TierPlan's LICENSE and NOTICE with the label Apache-2.0 AND MIT"
 
 echo "INGRESS IMAGE SMOKE PASS"

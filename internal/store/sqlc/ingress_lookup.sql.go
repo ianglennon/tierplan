@@ -10,7 +10,7 @@ import (
 )
 
 const getIngressDomainByID = `-- name: GetIngressDomainByID :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT id, env_id, suffix, issuer, dns_provider, token_sealed, token_updated_at, created_by, created_at, updated_at FROM ingress_domains WHERE id = ?

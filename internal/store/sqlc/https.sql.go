@@ -10,7 +10,7 @@ import (
 )
 
 const getHTTPSState = `-- name: GetHTTPSState :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT id, hsts_enabled, hsts_host, hsts_step, hsts_step_since, hsts_held_until, updated_at FROM https_state WHERE id = 1

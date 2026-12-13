@@ -25,7 +25,7 @@ func (q *Queries) CountACMEDNSRecordsTokenRefused(ctx context.Context, credentia
 }
 
 const countLiveIngressCertsByDomain = `-- name: CountLiveIngressCertsByDomain :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT COUNT(*) FROM ingress_certs WHERE domain_id = ? AND retired_at = 0

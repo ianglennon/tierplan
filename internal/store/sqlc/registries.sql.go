@@ -175,7 +175,7 @@ func (q *Queries) GetRegistryCredentialSecret(ctx context.Context, id string) (s
 }
 
 const insertRegistryCredential = `-- name: InsertRegistryCredential :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO registry_credentials (

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # Checks the keepalived image (`make keepalived-image` builds tierplan-keepalived:dev)
@@ -11,7 +11,10 @@
 #     (/usr/share/doc/tierplan-keepalived/NOTICE.md) are in the image with a size above
 #     zero, and so is the helper (/usr/local/bin/tierplan-ingress);
 #   - the image has no shell, no busybox and no package manager;
-#   - the labels carry the tarball's URL and its sha256.
+#   - the labels carry the tarball's URL and its sha256;
+#   - TierPlan's LICENSE and NOTICE are in /licenses/tierplan/ beside the two third-party
+#     directories, and the licence label is "Apache-2.0 AND GPL-2.0-or-later"
+#     (scripts/image-licence-files.sh).
 #
 # The files are read from the listing of the archive `docker cp` makes of a container
 # that was created and never started; only sizes and names are read, never the contents.
@@ -91,5 +94,9 @@ source_label="$(docker image inspect -f '{{index .Config.Labels "org.tierplan.ke
 hash_label="$(docker image inspect -f '{{index .Config.Labels "org.tierplan.keepalived.sha256"}}' "${IMAGE}")"
 [ "${hash_label}" = "${WANT_SHA256}" ] || fail "label org.tierplan.keepalived.sha256 is '${hash_label}', want ${WANT_SHA256}"
 pass "the labels carry the tarball URL and its sha256"
+
+# 5. TierPlan's own licence and notice, and the two-term label (keepalived stays GPL-2.0-or-later).
+scripts/image-licence-files.sh "${IMAGE}" "Apache-2.0 AND GPL-2.0-or-later" \
+  || fail "the image does not carry TierPlan's LICENSE and NOTICE with the label Apache-2.0 AND GPL-2.0-or-later"
 
 echo "keepalived image smoke: ok"

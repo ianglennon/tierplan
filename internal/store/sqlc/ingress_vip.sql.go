@@ -212,7 +212,7 @@ func (q *Queries) PruneVIPMoves(ctx context.Context, arg PruneVIPMovesParams) er
 }
 
 const putVIP = `-- name: PutVIP :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 

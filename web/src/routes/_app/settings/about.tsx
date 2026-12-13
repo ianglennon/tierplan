@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { useQuery } from "@tanstack/react-query";
@@ -24,7 +24,7 @@ import { useT } from "@/i18n/use-t";
 import { withBase } from "@/lib/base-path";
 
 // The licence is an SPDX identifier, not translatable copy.
-const LICENCE = "AGPL-3.0-or-later";
+const LICENCE = "Apache-2.0";
 
 // Links use the accent ink with a 2px focus ring (UI-SPEC Color, accent use 3).
 const linkClass =

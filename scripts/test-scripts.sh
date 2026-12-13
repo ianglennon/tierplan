@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # Fail-first proof for the check scripts. Each gate must exit non-zero on a seeded
@@ -84,6 +84,28 @@ expect_out "spdx-ui-not-exempt names the file" "SPDX missing: ${ui_probe}"
 rm -f "${ui_probe}"
 expect pass "spdx-generated-path-exempt" scripts/spdx-check.sh --with-exemptions web/src/routeTree.gen.ts
 
+# D-09, D-10: an AGPL header is refused in a file of any type, the exact Apache line is
+# required, and only the 5-line header window counts. The AGPL fixture is exempt in
+# whole-tree mode only, like missing.go.
+expect fail "spdx-agpl" scripts/spdx-check.sh scripts/testdata/spdx/agpl.go
+expect_out "spdx-agpl names the file" "SPDX AGPL header refused: scripts/testdata/spdx/agpl.go"
+expect pass "spdx-agpl-exempt-in-tree" scripts/spdx-check.sh --with-exemptions scripts/testdata/spdx/agpl.go
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n\necho hi\n' >"${scratch}/agpl-any.sh"
+expect fail "spdx-agpl-any-type" scripts/spdx-check.sh "${scratch}/agpl-any.sh"
+expect_out "spdx-agpl-any-type names the file" "SPDX AGPL header refused: ${scratch}/agpl-any.sh"
+printf '<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n\n# Notes\n' >"${scratch}/agpl-note.md"
+expect fail "spdx-agpl-markdown" scripts/spdx-check.sh "${scratch}/agpl-note.md"
+expect_out "spdx-agpl-markdown names the file" "SPDX AGPL header refused: ${scratch}/agpl-note.md"
+printf '// SPDX-License-Identifier: Apache-2.0\n// SPDX-FileCopyrightText: 2026 The TierPlan Authors\n\npackage fixture\n\n// quoted: SPDX-License-Identifier: AGPL-3.0-or-later\n' >"${scratch}/agpl-late.go"
+expect pass "spdx-agpl-after-header" scripts/spdx-check.sh "${scratch}/agpl-late.go"
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: Apache-2.0 AND AGPL-3.0-or-later\n\necho hi\n' >"${scratch}/agpl-compound.sh"
+expect fail "spdx-agpl-compound" scripts/spdx-check.sh "${scratch}/agpl-compound.sh"
+expect_out "spdx-agpl-compound names the file" "SPDX AGPL header refused: ${scratch}/agpl-compound.sh"
+printf '// SPDX-License-Identifier: Apache-2.0 OR MIT\n// SPDX-FileCopyrightText: 2026 The TierPlan Authors\n\npackage fixture\n' >"${scratch}/lookalike.go"
+expect fail "spdx-apache-lookalike" scripts/spdx-check.sh "${scratch}/lookalike.go"
+expect_out "spdx-apache-lookalike reports missing" "SPDX missing: ${scratch}/lookalike.go"
+expect pass "spdx-whole-tree" scripts/spdx-check.sh
+
 # --- Licence gate ---
 expect fail "licence-pnpm-gpl2" licence pnpm-json scripts/testdata/licences/pnpm-gpl2.json
 expect_out "licence-pnpm-gpl2 line" "LICENCE FAIL: npm seeded-gpl2-package GPL-2.0-only"
@@ -91,13 +113,17 @@ expect pass "licence-pnpm-ok" licence pnpm-json scripts/testdata/licences/pnpm-o
 expect fail "licence-go-unknown" licence go-csv scripts/testdata/licences/go-unknown.csv
 expect_out "licence-go-unknown line" "LICENCE FAIL: go example.invalid/unknown/module Unknown"
 expect pass "licence-go-ok" licence go-csv scripts/testdata/licences/go-ok.csv
+# D-12: TierPlan is Apache-2.0, so a GPL-3.0 dependency is refused outright.
+expect fail "licence-go-gpl3" licence go-csv scripts/testdata/licences/go-gpl3.csv
+expect_out "licence-go-gpl3 line" "LICENCE FAIL: go example.invalid/seeded/gpl3 GPL-3.0-or-later"
 
-# Denied families named in D-70, and the or-later / only distinction.
-for lic in "SSPL-1.0" "BUSL-1.1" "Commons-Clause" "GPL-3.0" "LGPL-3.0-only" "GPL-2.0-only" "(MIT AND GPL-2.0-only)"; do
+# Denied families named in D-70; every GPL-3.0 and LGPL-3.0 spelling is denied (D-12).
+for lic in "SSPL-1.0" "BUSL-1.1" "Commons-Clause" "GPL-3.0" "LGPL-3.0-only" "GPL-2.0-only" "(MIT AND GPL-2.0-only)" \
+  "GPL-3.0-or-later" "LGPL-3.0-or-later" "GPL-3.0+" "LGPL-3.0+" "GPL-3.0-only" "AGPL-3.0-or-later"; do
   printf 'example.invalid/denied,https://example.invalid/LICENSE,"%s"\n' "${lic}" >"${scratch}/denied.csv"
   expect fail "licence-denied-${lic}" licence go-csv "${scratch}/denied.csv"
 done
-for lic in "GPL-3.0-or-later" "LGPL-3.0-or-later" "(MIT OR GPL-2.0-only)" "(MIT AND ISC)" "MPL-2.0"; do
+for lic in "(MIT OR GPL-2.0-only)" "(MIT AND ISC)" "MPL-2.0"; do
   printf 'example.invalid/allowed,https://example.invalid/LICENSE,"%s"\n' "${lic}" >"${scratch}/allowed.csv"
   expect pass "licence-allowed-${lic}" licence go-csv "${scratch}/allowed.csv"
 done
@@ -1311,6 +1337,62 @@ FAKE
 chmod +x "${kasmoke}/docker"
 expect fail "keepalived-smoke-fake-docker" env PATH="${kasmoke}:${PATH}" scripts/keepalived-image-smoke.sh
 expect_out "keepalived-smoke-version-survives-long-output" "PASS: keepalived reports v2.4.3"
+
+# --- Image licence files (D-03, D-05): the helper the five image smokes call ---
+# The fake docker answers the four calls the helper makes: image inspect (the label comes from FAKE_LABEL), create and
+# rm (always fine) and cp of /licenses/tierplan, which prints a tar of the tierplan directory under FAKE_TREE. Each tree
+# is the real LICENSE and NOTICE, varied one way per failing case.
+ilf="${scratch}/ilf"
+for case_name in ok no-notice empty-licence extra-file wrong-licence wrong-notice; do
+  mkdir -p "${ilf}/${case_name}/tierplan"
+  cp LICENSE "${ilf}/${case_name}/tierplan/LICENSE"
+  cp NOTICE "${ilf}/${case_name}/tierplan/NOTICE"
+done
+rm "${ilf}/no-notice/tierplan/NOTICE"
+: >"${ilf}/empty-licence/tierplan/LICENSE"
+echo "stray" >"${ilf}/extra-file/tierplan/EXTRA"
+# One changed byte: a stale or different LICENSE copied into the build context.
+sed -i '1s/^/ /' "${ilf}/wrong-licence/tierplan/LICENSE"
+echo "extra line" >>"${ilf}/wrong-notice/tierplan/NOTICE"
+mkdir -p "${scratch}/ilf-bin"
+cat >"${scratch}/ilf-bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+case "$1" in
+  image)
+    case "$2" in
+      inspect)
+        if [ -n "${FAKE_MISSING:-}" ]; then exit 1; fi
+        if [ "$3" = "-f" ]; then printf '%s\n' "${FAKE_LABEL}"; fi
+        exit 0 ;;
+    esac
+    exit 1 ;;
+  create | rm) exit 0 ;;
+  cp) exec tar -C "${FAKE_TREE}" -cf - tierplan ;;
+  *) exit 1 ;;
+esac
+FAKE
+chmod +x "${scratch}/ilf-bin/docker"
+ilf_run() { env PATH="${scratch}/ilf-bin:${PATH}" FAKE_LABEL="$1" FAKE_TREE="$2" scripts/image-licence-files.sh fake:image Apache-2.0; }
+expect pass "image-licence-files-ok" ilf_run "Apache-2.0" "${ilf}/ok"
+expect_out "image-licence-files-ok reports the files" "carries /licenses/tierplan/LICENSE"
+expect fail "image-licence-files-label" ilf_run "Apache-2.0 AND MIT" "${ilf}/ok"
+expect_out "image-licence-files-label fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-label names the label" "label org.opencontainers.image.licenses is 'Apache-2.0 AND MIT'"
+expect fail "image-licence-files-no-notice" ilf_run "Apache-2.0" "${ilf}/no-notice"
+expect_out "image-licence-files-no-notice fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-no-notice says what it holds" "must hold exactly LICENSE and NOTICE"
+expect fail "image-licence-files-empty-licence" ilf_run "Apache-2.0" "${ilf}/empty-licence"
+expect_out "image-licence-files-empty-licence fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-empty-licence says it is empty" "LICENSE of fake:image is empty"
+expect fail "image-licence-files-extra-file" ilf_run "Apache-2.0" "${ilf}/extra-file"
+expect_out "image-licence-files-extra-file fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-extra-file lists the extra file" "tierplan/EXTRA"
+expect fail "image-licence-files-wrong-licence" ilf_run "Apache-2.0" "${ilf}/wrong-licence"
+expect_out "image-licence-files-wrong-licence names the hash" "has sha256"
+expect fail "image-licence-files-wrong-notice" ilf_run "Apache-2.0" "${ilf}/wrong-notice"
+expect_out "image-licence-files-wrong-notice says it differs" "differs from the NOTICE in this repository"
+expect fail "image-licence-files-no-image" env FAKE_MISSING=1 PATH="${scratch}/ilf-bin:${PATH}" FAKE_LABEL="Apache-2.0" FAKE_TREE="${ilf}/ok" scripts/image-licence-files.sh fake:image Apache-2.0
+expect_out "image-licence-files-no-image says it is missing" "fake:image not found"
 
 # --- Scanner source (D-14, SC5): the Trivy checksums file's signature and the tarball hashes ---
 # The fixtures are the real Trivy and Grype release checksums files, their sigstore bundles and the public sigstore

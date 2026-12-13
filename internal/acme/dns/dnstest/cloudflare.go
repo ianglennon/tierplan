@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package dnstest holds fakes for the DNS side of DNS-01 (Phase 15, D-19): a Cloudflare v4 API

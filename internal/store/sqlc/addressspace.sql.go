@@ -173,7 +173,7 @@ func (q *Queries) ListNetworkKeeps(ctx context.Context, envID string) ([]ListNet
 }
 
 const listNetworkSeen = `-- name: ListNetworkSeen :many
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT env_id, node_id, network_id, name, first_seen_at, last_in_use_at FROM network_seen

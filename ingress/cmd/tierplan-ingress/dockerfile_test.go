@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 package main
@@ -76,5 +76,38 @@ func TestDockerfileHealthcheckMatchesConstants(t *testing.T) {
 		if !found {
 			t.Errorf("the Dockerfile has no %q line", want)
 		}
+	}
+}
+
+// TestIngressDockerfileShipsLicenceAndNotice fails when the image's licence label stops being exactly
+// "Apache-2.0 AND MIT" (TierPlan's term first, Traefik's kept) or when LICENSE and NOTICE are no longer
+// copied into /licenses/tierplan/ in the final stage.
+func TestIngressDockerfileShipsLicenceAndNotice(t *testing.T) {
+	raw, err := os.ReadFile("../../Dockerfile")
+	if err != nil {
+		t.Fatalf("read the Dockerfile: %v", err)
+	}
+	text := string(raw)
+
+	if want := `org.opencontainers.image.licenses="Apache-2.0 AND MIT"`; !strings.Contains(text, want) {
+		t.Errorf("the Dockerfile does not contain the label %s", want)
+	}
+
+	lines := strings.Split(text, "\n")
+	lastFrom, copyAt := -1, -1
+	for i, line := range lines {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "FROM ") {
+			lastFrom = i
+		}
+		if line == "COPY LICENSE NOTICE /licenses/tierplan/" {
+			copyAt = i
+		}
+	}
+	if copyAt < 0 {
+		t.Fatal("the Dockerfile has no COPY LICENSE NOTICE /licenses/tierplan/ line")
+	}
+	if copyAt < lastFrom {
+		t.Errorf("COPY LICENSE NOTICE /licenses/tierplan/ is at line %d, before the last FROM at line %d: it is not in the final stage", copyAt+1, lastFrom+1)
 	}
 }

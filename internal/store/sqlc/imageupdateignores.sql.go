@@ -86,7 +86,7 @@ func (q *Queries) InsertImageUpdateIgnore(ctx context.Context, arg InsertImageUp
 }
 
 const listImageUpdateIgnores = `-- name: ListImageUpdateIgnores :many
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT id, env_id, mode, scope, host, repo, tag, kind, name, digest, set_by, set_at

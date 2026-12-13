@@ -138,7 +138,7 @@ func (q *Queries) ImageUpdateRevisionSeqs(ctx context.Context, stackID string) (
 }
 
 const insertImageUpdateRun = `-- name: InsertImageUpdateRun :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO image_update_runs (id, env_id, bulk_id, kind, workload, workload_id, stack_id, items, state, reason, actor, job_id, revision_seq, rollback_seq, old_container, started_at, finished_at)

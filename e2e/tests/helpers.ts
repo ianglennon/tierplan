@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { execFileSync } from "node:child_process";
@@ -227,7 +227,7 @@ export async function openFirstEnvironment(page: Page): Promise<string> {
 // (abc1234)" for a build without a version.
 export const VERSION_TEXT = /TierPlan (v\d|dev)/;
 
-// expectVersionFooter asserts the AGPL section 13 footer is on screen exactly
+// expectVersionFooter asserts the version and source footer is on screen exactly
 // once: the version, and a "Source code" link that opens in a new tab (PLAT-05).
 // The sidebar and the page each own the footer in turn, so a second one
 // showing at once is a bug as much as a missing one (D-37).

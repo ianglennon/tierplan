@@ -46,8 +46,8 @@
       "versionInfo": "NOASSERTION",
       "downloadLocation": "https://github.com/ianglennon/tierplan",
       "filesAnalyzed": false,
-      "licenseConcluded": "AGPL-3.0-or-later",
-      "licenseDeclared": "AGPL-3.0-or-later",
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright 2026 The TierPlan Authors",
       "homepage": "https://github.com/ianglennon/tierplan",
       "description": "The TierPlan scanner wrapper, a separate program that runs Trivy as a child process; its source is the scanner directory of the TierPlan repository"

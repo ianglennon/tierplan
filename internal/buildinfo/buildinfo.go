@@ -1,8 +1,8 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package buildinfo reports which TierPlan build is running and where its
-// source lives (AGPL section 13, D-61, D-62).
+// source lives (D-61, D-62).
 package buildinfo
 
 import (

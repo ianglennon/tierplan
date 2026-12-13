@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
+-- SPDX-License-Identifier: Apache-2.0
 -- SPDX-FileCopyrightText: 2026 The TierPlan Authors
 --
 -- Per-hostname certificates (Phase 20): one Let's Encrypt certificate per hostname over DNS-01, beside

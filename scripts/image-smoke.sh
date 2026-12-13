@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
 # Runs the release image (`make image` builds it) the way a self-hoster does:
@@ -14,7 +14,8 @@
 # verification is ever switched off). Three more checks cover the image itself:
 # it becomes healthy with no TLS variable set, two containers from it serve
 # different SPKI pins, and it ships no key or certificate besides the system CA
-# bundle of its distroless base.
+# bundle of its distroless base. A last check (scripts/image-licence-files.sh) proves the
+# image carries the Apache-2.0 label and LICENSE and NOTICE at /licenses/tierplan/.
 #
 # Environment: IMAGE (default: the local ghcr.io/ianglennon/tierplan snapshot
 # image for this engine's architecture), SMOKE_PORT (default: unset, so Docker
@@ -233,5 +234,9 @@ docker rm -f "${NAME}-export" >/dev/null
 shipped="$(grep -Ei '\.(key|pem|crt)$' "${WORK}/image-files.txt" | grep -vxF "${CA_BUNDLE}" || true)"
 [ -z "${shipped}" ] || fail "the image ships key or certificate files: ${shipped}"
 pass "the image ships no key or certificate besides ${CA_BUNDLE}"
+
+# 9. The image carries TierPlan's own licence: the label, and LICENSE and NOTICE under
+# /licenses/tierplan/ (D-03, D-05).
+scripts/image-licence-files.sh "${IMAGE}" "Apache-2.0" || fail "the image does not carry the Apache-2.0 label, LICENSE and NOTICE"
 
 echo "IMAGE SMOKE OK (${IMAGE})"

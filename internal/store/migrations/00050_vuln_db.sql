@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-or-later
+-- SPDX-License-Identifier: Apache-2.0
 -- SPDX-FileCopyrightText: 2026 The TierPlan Authors
 --
 -- The server's mirror of the Trivy vulnerability DB (Phase 31, D-17): one row per DB schema in use. The

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 //
 // Dependency licence gate (D-70). One allowlist checker for both ecosystems.
@@ -11,10 +11,18 @@
 // each value an array of { name, versions, license, ... }.
 //
 // A licence passes when it is on the allowlist. SPDX expressions are evaluated:
-// OR passes if any branch is allowed, AND needs every branch. Anything else
-// (GPL-2.0-only, SSPL, BUSL, Commons Clause, classifier names such as GPL-3.0
-// that cannot be resolved to an or-later variant, Unknown) fails unless
-// licence-exceptions.txt has a reviewed line:
+// OR passes if any branch is allowed, AND needs every branch.
+//
+// Policy (D-14): TierPlan is Apache-2.0 and is redistributed as binaries and
+// images, so the allowlist holds permissive licences and MPL-2.0's file-level weak
+// copyleft only. GPL-3.0 and LGPL-3.0 in every spelling, AGPL, GPL-2.0-only, SSPL,
+// BUSL and Commons Clause are never added to it. An exception may take the
+// permissive branch of a dual licence; one for a package whose only licence is
+// one of these is never granted for TierPlan's own binaries or the SPA.
+// keepalived (GPL-2.0-or-later) is a separate program in its own image, not a
+// dependency of TierPlan's binaries, and is not scanned by this gate. Anything not
+// allowed (including classifier names that cannot be resolved, and Unknown) fails
+// unless licence-exceptions.txt has a reviewed line:
 //
 //   <go|npm> <package-or-module-prefix> <licence>  # reason
 //
@@ -35,8 +43,6 @@ const ALLOWED = new Set([
   "Unlicense",
   "CC0-1.0",
   "Zlib",
-  "LGPL-3.0-or-later",
-  "GPL-3.0-or-later",
 ]);
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -100,9 +106,7 @@ function evaluate(expr) {
       next();
       return false;
     }
-    // "GPL-3.0+" / "LGPL-3.0+" are the deprecated spellings of or-later.
-    const id = t.replace(/^(L?GPL-3\.0)\+$/, "$1-or-later");
-    return ALLOWED.has(id);
+    return ALLOWED.has(t);
   }
 
   const verdict = parseOr();

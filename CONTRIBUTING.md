@@ -4,7 +4,7 @@ Thank you for helping. This page covers the rules a change has to follow and how
 
 ## Licence and sign-off (DCO)
 
-TierPlan is licensed under AGPL-3.0-or-later. By contributing you agree your work can be distributed under it. There is **no CLA**. Instead, every commit carries a `Signed-off-by` line, the [Developer Certificate of Origin](https://developercertificate.org/) sign-off, saying you have the right to submit it.
+TierPlan is licensed under Apache-2.0 (see [LICENSE](LICENSE)). Under section 5 of that licence, a contribution you submit is under the same licence unless you say otherwise. There is **no CLA**. Instead, every commit carries a `Signed-off-by` line, the [Developer Certificate of Origin](https://developercertificate.org/) sign-off, saying you have the right to submit it.
 
 Add it with `git commit -s`, or install the hook once and forget about it:
 
@@ -116,16 +116,16 @@ Things to know:
 Every tracked `.go`, `.ts`, `.tsx` and `.sql` file starts with these two lines (in that file's comment syntax), within its first five lines:
 
 ```
-SPDX-License-Identifier: AGPL-3.0-or-later
+SPDX-License-Identifier: Apache-2.0
 SPDX-FileCopyrightText: 2026 The TierPlan Authors
 ```
 
-`make spdx` fails on a file without them. Only these are exempt: generated files (`Code generated ... DO NOT EDIT.`, `web/src/api/schema.d.ts`, `web/src/routeTree.gen.ts`, `internal/store/sqlc/`) and the deliberately header-less fail-first fixture `scripts/testdata/spdx/missing.go`. Nothing else is exempt, including copied-in third-party code.
+`make spdx` fails on a file without them. The licence line must be exactly the one shown; a compound expression does not count. `make spdx` also refuses an SPDX identifier of the GNU Affero General Public License, alone or in a compound expression, in the first five lines of any tracked file, whatever its type. Only these are exempt: generated files (`Code generated ... DO NOT EDIT.`, `web/src/api/schema.d.ts`, `web/src/routeTree.gen.ts`, `internal/store/sqlc/`) and the two deliberate fail-first fixtures, `scripts/testdata/spdx/missing.go`, which has no header, and `scripts/testdata/spdx/agpl.go`, which carries the refused header on purpose. Nothing else is exempt, including copied-in third-party code.
 
 Components copied in with `shadcn add` (into `web/src/components/ui/`) must get these three lines at the top before you commit, next to the step that rewrites their `cn` import to `@/lib/utils`:
 
 ```
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 // SPDX-FileCopyrightText: 2023 shadcn. Derived from shadcn/ui (https://github.com/shadcn-ui/ui), used under the MIT licence; see the third-party notices.
 ```
@@ -134,7 +134,7 @@ A leading comment before a `"use client"` directive is fine. The third line keep
 
 ## Dependency licences
 
-TierPlan is AGPL, so what it ships with must be compatible. `make licences` checks the Go dependencies of the server binary (for `linux/amd64` and `linux/arm64`) and the production pnpm dependencies against an allowlist in `scripts/licence-check.mjs`: MIT, BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0, MPL-2.0, 0BSD, Unlicense, CC0-1.0, Zlib, LGPL-3.0-or-later and GPL-3.0-or-later. Anything else fails, including unknown licences. GPL-2.0-only, SSPL, BUSL and Commons Clause code must not be added at all.
+TierPlan is Apache-2.0 and is redistributed as binaries and images, so what it ships with must be under a permissive licence, or MPL-2.0 (weak copyleft at file level). `make licences` checks the Go dependencies of the server, agent and ingress binaries and the scanner wrapper, of the Traefik and Trivy binaries the images ship, for `linux/amd64` and `linux/arm64`, and the production pnpm dependencies, against the allowlist in `scripts/licence-check.mjs`: MIT, BSD-2-Clause, BSD-3-Clause, ISC, Apache-2.0, MPL-2.0, 0BSD, Unlicense, CC0-1.0 and Zlib. Anything else fails, including unknown licences. GPL-3.0, LGPL-3.0, AGPL, GPL-2.0-only, SSPL, BUSL and Commons Clause code must not be added at all. keepalived (GPL-2.0-or-later) ships as a separate program in its own image, not as a dependency of TierPlan's code.
 
 A package under another licence needs a reviewed line in `licence-exceptions.txt` (`<go|npm> <package> <licence>  # reason`) that says why it is acceptable. An exception is a decision, not a convenience, and it matches the exact licence, so a later change of licence fails again.
 

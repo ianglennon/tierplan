@@ -191,7 +191,7 @@ func (q *Queries) GetIngressDomainInEnv(ctx context.Context, arg GetIngressDomai
 }
 
 const getIngressEnv = `-- name: GetIngressEnv :one
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT env_id, enabled, config_version, updated_at, updated_by, certs_version, access_logs, paused, ensure_at, ensure_error FROM ingress_env WHERE env_id = ?

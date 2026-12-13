@@ -328,7 +328,7 @@ func (q *Queries) ListVulnAlertMutesForEnv(ctx context.Context, envID string) ([
 }
 
 const listVulnNotified = `-- name: ListVulnNotified :many
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT env_id, repository, vuln_id, pkg, first_crossed_at, last_crossed_at, baseline, active, score_tenths, fixable

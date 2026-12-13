@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package scanner_test pins the shape of the scanner image (D-14, SCAN-07):
@@ -141,6 +141,8 @@ func TestScannerDockerfileShape(t *testing.T) {
 		`tierplan.trivy.version="` + trivyVersion + `"`,
 		"COPY --from=trivy /out/trivy /usr/local/bin/trivy",
 		"COPY --from=trivy /out/LICENSE /licenses/trivy/LICENSE",
+		`org.opencontainers.image.licenses="Apache-2.0"`,
+		"COPY LICENSE NOTICE /licenses/tierplan/",
 		"COPY --from=trivy /out/sbom/tierplan-scanner.spdx.json /usr/share/tierplan/sbom/tierplan-scanner.spdx.json",
 		"COPY $TARGETPLATFORM/tierplan-scanner /usr/local/bin/tierplan-scanner",
 		"COPY --chown=65532:65532 scanner/image/data/ /data/",
@@ -194,7 +196,7 @@ type spdxDoc struct {
 
 // TestScannerSBOMTemplate fills the three placeholders as the Trivy stage does and checks the
 // result is SPDX 2.3 JSON that declares Trivy 0.76.2 as Apache-2.0 with the tarball's sum and
-// the wrapper as AGPL-3.0-or-later (D-05). BuildKit's own scan of the image declares no licence
+// the wrapper as Apache-2.0 (D-05). BuildKit's own scan of the image declares no licence
 // for Trivy; this document is what closes that gap.
 func TestScannerSBOMTemplate(t *testing.T) {
 	text := string(readFile(t, "image/sbom/tierplan-scanner.spdx.json.in"))
@@ -237,8 +239,8 @@ func TestScannerSBOMTemplate(t *testing.T) {
 			}
 		case "tierplan-scanner":
 			sawWrapper = true
-			if p.Declared != "AGPL-3.0-or-later" || p.Concluded != "AGPL-3.0-or-later" {
-				t.Errorf("the wrapper's licenses are declared %q concluded %q, want AGPL-3.0-or-later", p.Declared, p.Concluded)
+			if p.Declared != "Apache-2.0" || p.Concluded != "Apache-2.0" {
+				t.Errorf("the wrapper's licenses are declared %q concluded %q, want Apache-2.0", p.Declared, p.Concluded)
 			}
 		}
 	}
@@ -297,6 +299,18 @@ func TestScannerImageJavaDBIsTheTestStub(t *testing.T) {
 		want := readFile(t, "../proto/scantest/testdata/java-db/"+name)
 		if !bytes.Equal(got, want) {
 			t.Errorf("scanner/image/java-db/%s differs from proto/scantest/testdata/java-db/%s", name, name)
+		}
+	}
+}
+
+// TestScannerNoticeNamesTierPlanLicence keeps the image notice naming TierPlan's own
+// licence and the path where the image carries it, the path the README and the other
+// docs point readers to.
+func TestScannerNoticeNamesTierPlanLicence(t *testing.T) {
+	notice := string(readFile(t, "image/doc/NOTICE.md"))
+	for _, want := range []string{"`/licenses/tierplan/LICENSE`", "is TierPlan's own wrapper and is licensed Apache-2.0"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("image/doc/NOTICE.md does not contain %s", want)
 		}
 	}
 }

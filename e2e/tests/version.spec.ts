@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-// The version and "Source code" footer on every route (PLAT-05, AGPL section
-// 13), exactly one of it at a time on the expanded sidebar, the collapsed rail
-// and a 375px viewport with the drawer shut and open (D-37). The fixture
+// The version and "Source code" footer on every route (PLAT-05), exactly one
+// of it at a time on the expanded sidebar, the collapsed rail and a 375px
+// viewport with the drawer shut and open (D-37). The fixture
 // behind `test` also fails the spec on any Content-Security-Policy violation
 // or request to another origin (T-01-113, T-01-114, D-16).
 

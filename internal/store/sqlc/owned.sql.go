@@ -116,7 +116,7 @@ func (q *Queries) GetOwnedResource(ctx context.Context, arg GetOwnedResourcePara
 }
 
 const insertOwnedResource = `-- name: InsertOwnedResource :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
    Queries of the owned-resources registry (internal/access/owned.go): automations

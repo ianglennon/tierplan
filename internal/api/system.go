@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package api holds the typed HTTP operations, grouped by area.
@@ -16,7 +16,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
-// VersionBody is the public build identity (AGPL section 13, D-61, D-62).
+// VersionBody is the public build identity: the version, the commit and the
+// source link (D-61, D-62).
 type VersionBody struct {
 	Version       string `json:"version" doc:"Release version, or dev for an untagged build"`
 	Commit        string `json:"commit" doc:"Full source commit, empty when unknown"`

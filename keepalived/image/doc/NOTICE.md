@@ -20,6 +20,6 @@ Neither library ships as a separate file in the image: both are inside the keepa
 
 The unmodified source tarball is attached to every TierPlan release, so the source of the binary in this image is available beside the image itself. The same tarball is published by the keepalived project at the address above.
 
-The `tierplan-ingress` program in this image (`/usr/local/bin/tierplan-ingress`) is TierPlan's own helper and is licensed AGPL-3.0-or-later. It is a separate program that starts keepalived as a child process and talks to it through a configuration file, a log and signals; it is not linked with keepalived.
+The `tierplan-ingress` program in this image (`/usr/local/bin/tierplan-ingress`) is TierPlan's own helper and is licensed Apache-2.0. TierPlan's licence text and notice are in this image at `/licenses/tierplan/LICENSE` and `/licenses/tierplan/NOTICE`. It is a separate program that starts keepalived as a child process and talks to it through a configuration file, a log and signals; it is not linked with keepalived.
 
 The image's SBOM entry for keepalived, OpenSSL and musl is `/usr/share/tierplan/sbom/keepalived.spdx.json`. The Go modules of the helper are listed by the image's SBOM attestation.

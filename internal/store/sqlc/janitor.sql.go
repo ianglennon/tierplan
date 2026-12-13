@@ -483,7 +483,7 @@ func (q *Queries) InsertJanitorKeep(ctx context.Context, arg InsertJanitorKeepPa
 }
 
 const insertJanitorRun = `-- name: InsertJanitorRun :exec
-/* SPDX-License-Identifier: AGPL-3.0-or-later
+/* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 INSERT INTO janitor_runs (id, env_id, trigger, actor, state, reason, job_id, started_at)
