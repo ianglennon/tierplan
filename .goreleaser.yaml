@@ -207,10 +207,12 @@ dockers_v2:
 
   # The keepalived image (D-26, D-27): keepalived 2.4.3 compiled from the verified
   # source tarball in the Dockerfile's build stage, and the ingress helper as PID 1
-  # (ids: the helper is the tierplan-ingress build). keepalived is GPL-2.0-or-later and
-  # the helper AGPL-3.0-or-later, so the GPL code lives in this image alone (VIP-06).
+  # (ids: the helper is the tierplan-ingress build). keepalived is a separate program
+  # under GPL-2.0-or-later and the helper is Apache-2.0, so the GPL code lives in this
+  # image alone (VIP-06).
   # extra_files puts the tarball and keepalived/image (the SBOM template, the notice and the licence texts)
-  # at the same relative paths in the build context. BuildKit's scanner merges the
+  # at the same relative paths in the build context, and LICENSE and NOTICE at its root
+  # (they end up in /licenses/tierplan/). BuildKit's scanner merges the
   # hand-written SPDX file with the helper's Go SBOM. The same tag rules as the others.
   - id: tierplan-keepalived
     ids: [tierplan-ingress]
@@ -226,6 +228,8 @@ dockers_v2:
     extra_files:
       - keepalived/image
       - build/keepalived/keepalived-2.4.3.tar.gz
+      - LICENSE
+      - NOTICE
     labels:
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"

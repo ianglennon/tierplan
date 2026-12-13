@@ -33,8 +33,10 @@
 # Alpine's package does not carry the file, so it is in keepalived/image/licenses),
 # the SBOM entry at /usr/share/tierplan/sbom/keepalived.spdx.json and a notice at
 # /usr/share/doc/tierplan-keepalived/NOTICE.md naming the source, its hash and its licence.
-# The build context also needs keepalived/image/ (sbom/, doc/ and licenses/) beside the helper and
-# the tarball.
+# TierPlan's own licence and notice (Apache-2.0, for the helper) are at /licenses/tierplan/,
+# a directory of their own beside the two third-party ones.
+# The build context also needs keepalived/image/ (sbom/, doc/ and licenses/) beside the helper,
+# the tarball, and LICENSE and NOTICE at its root.
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
 
 RUN apk add --no-cache build-base linux-headers openssl-dev openssl-libs-static
@@ -76,7 +78,7 @@ LABEL org.opencontainers.image.title="TierPlan keepalived" \
       org.opencontainers.image.description="The virtual IP of a TierPlan swarm: keepalived 2.4.3 (VRRP with authenticated adverts) run by the TierPlan helper, one container per node" \
       org.opencontainers.image.source="https://github.com/ianglennon/tierplan" \
       org.opencontainers.image.url="https://github.com/ianglennon/tierplan" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later AND GPL-2.0-or-later" \
+      org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later" \
       org.opencontainers.image.vendor="The TierPlan Authors" \
       org.tierplan.keepalived.source="https://www.keepalived.org/software/keepalived-2.4.3.tar.gz" \
       org.tierplan.keepalived.sha256="a0faef8e401c143487b131b526df7541c1e33d9b8814642fa9dfe8bb250a9632"
@@ -84,6 +86,7 @@ LABEL org.opencontainers.image.title="TierPlan keepalived" \
 COPY --from=build /out/usr/sbin/keepalived /usr/sbin/keepalived
 COPY --from=build /src/keepalived-2.4.3/COPYING /licenses/keepalived/COPYING
 COPY keepalived/image/licenses/musl/COPYRIGHT /licenses/musl/COPYRIGHT
+COPY LICENSE NOTICE /licenses/tierplan/
 # A reproducible build leaves the build date out of the binary and has keepalived
 # read its configure options from this file at start; without it keepalived prints
 # "Unable to read build config options file" and exits 1, even for --version.

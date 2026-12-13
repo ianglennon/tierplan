@@ -512,7 +512,7 @@ ingress-image:
 # The context is laid out as goreleaser lays it out: $TARGETPLATFORM/tierplan-ingress
 # (the helper, the same plain build as ingress-image) and build/keepalived/ with the
 # tarball, plus keepalived/image (the SBOM template, the notice and the licence texts the Dockerfile
-# copies). KEEPALIVED_CTX is overridable (a relative path or an absolute one) so two
+# copies) and LICENSE and NOTICE at the root. KEEPALIVED_CTX is overridable (a relative path or an absolute one) so two
 # builds on one runner can use separate contexts. Needs Docker with buildx and curl.
 KEEPALIVED_ARCH ?= $(shell go env GOARCH)
 KEEPALIVED_CTX ?= .devdata/keepalived-image
@@ -524,6 +524,7 @@ keepalived-image:
 	cp build/keepalived/keepalived-2.4.3.tar.gz $(KEEPALIVED_CTX)/build/keepalived/keepalived-2.4.3.tar.gz
 	mkdir -p $(KEEPALIVED_CTX)/keepalived
 	cp -R keepalived/image $(KEEPALIVED_CTX)/keepalived/image
+	cp LICENSE NOTICE $(KEEPALIVED_CTX)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(KEEPALIVED_ARCH) go -C ingress build -trimpath -ldflags "-s -w" \
 		-o $(abspath $(KEEPALIVED_CTX))/linux/$(KEEPALIVED_ARCH)/tierplan-ingress ./cmd/tierplan-ingress
 	docker buildx build --platform linux/$(KEEPALIVED_ARCH) -f keepalived/Dockerfile -t $(KEEPALIVED_TAG) --load $(KEEPALIVED_CTX)
@@ -640,6 +641,7 @@ edge-context:
 	cp -R keepalived/image dist/edge-keepalived/keepalived/image
 	cp build/keepalived/keepalived-2.4.3.tar.gz dist/edge-keepalived/build/keepalived/keepalived-2.4.3.tar.gz
 	cp keepalived/Dockerfile dist/edge-keepalived/Dockerfile
+	cp LICENSE NOTICE dist/edge-keepalived/
 
 # --- End-to-end (D-80, D-59, RESEARCH Pattern 11) ---
 # The built image behind Caddy at https://127.0.0.1:8443/tierplan with a generated

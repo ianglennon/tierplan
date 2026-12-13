@@ -153,6 +153,10 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	if !final.has(regexp.MustCompile(`^COPY keepalived/image/licenses/musl/COPYRIGHT /licenses/musl/COPYRIGHT$`)) {
 		t.Errorf("the final stage does not copy musl's COPYRIGHT to /licenses/musl/COPYRIGHT")
 	}
+	// TierPlan's own licence and notice sit in a directory of their own, beside the two third-party ones.
+	if !final.has(regexp.MustCompile(`^COPY LICENSE NOTICE /licenses/tierplan/$`)) {
+		t.Errorf("the final stage does not copy LICENSE and NOTICE to /licenses/tierplan/")
+	}
 	if !build.has(regexp.MustCompile(`case "\$\{MUSL_VERSION\}" in 1\.2\.6-r\*\)`)) {
 		t.Errorf("the build stage does not check that the linked musl is the version of the notice")
 	}
@@ -172,7 +176,7 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	}
 	for _, w := range []string{
 		`org.opencontainers.image.source="https://github.com/ianglennon/tierplan"`,
-		`org.opencontainers.image.licenses="AGPL-3.0-or-later AND GPL-2.0-or-later"`,
+		`org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later"`,
 		`org.tierplan.keepalived.source="` + keepalivedSource + `"`,
 		`org.tierplan.keepalived.sha256="` + keepalivedSHA256 + `"`,
 	} {
