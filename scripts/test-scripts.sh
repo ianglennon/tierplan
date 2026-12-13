@@ -84,6 +84,25 @@ expect_out "spdx-ui-not-exempt names the file" "SPDX missing: ${ui_probe}"
 rm -f "${ui_probe}"
 expect pass "spdx-generated-path-exempt" scripts/spdx-check.sh --with-exemptions web/src/routeTree.gen.ts
 
+# D-09, D-10: an AGPL header is refused in a file of any type, the exact Apache line is
+# required, and only the 5-line header window counts. The AGPL fixture is exempt in
+# whole-tree mode only, like missing.go.
+expect fail "spdx-agpl" scripts/spdx-check.sh scripts/testdata/spdx/agpl.go
+expect_out "spdx-agpl names the file" "SPDX AGPL header refused: scripts/testdata/spdx/agpl.go"
+expect pass "spdx-agpl-exempt-in-tree" scripts/spdx-check.sh --with-exemptions scripts/testdata/spdx/agpl.go
+printf '#!/usr/bin/env bash\n# SPDX-License-Identifier: AGPL-3.0-only\n\necho hi\n' >"${scratch}/agpl-any.sh"
+expect fail "spdx-agpl-any-type" scripts/spdx-check.sh "${scratch}/agpl-any.sh"
+expect_out "spdx-agpl-any-type names the file" "SPDX AGPL header refused: ${scratch}/agpl-any.sh"
+printf '<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->\n\n# Notes\n' >"${scratch}/agpl-note.md"
+expect fail "spdx-agpl-markdown" scripts/spdx-check.sh "${scratch}/agpl-note.md"
+expect_out "spdx-agpl-markdown names the file" "SPDX AGPL header refused: ${scratch}/agpl-note.md"
+printf '// SPDX-License-Identifier: Apache-2.0\n// SPDX-FileCopyrightText: 2026 The TierPlan Authors\n\npackage fixture\n\n// quoted: SPDX-License-Identifier: AGPL-3.0-or-later\n' >"${scratch}/agpl-late.go"
+expect pass "spdx-agpl-after-header" scripts/spdx-check.sh "${scratch}/agpl-late.go"
+printf '// SPDX-License-Identifier: Apache-2.0 OR MIT\n// SPDX-FileCopyrightText: 2026 The TierPlan Authors\n\npackage fixture\n' >"${scratch}/lookalike.go"
+expect fail "spdx-apache-lookalike" scripts/spdx-check.sh "${scratch}/lookalike.go"
+expect_out "spdx-apache-lookalike reports missing" "SPDX missing: ${scratch}/lookalike.go"
+expect pass "spdx-whole-tree" scripts/spdx-check.sh
+
 # --- Licence gate ---
 expect fail "licence-pnpm-gpl2" licence pnpm-json scripts/testdata/licences/pnpm-gpl2.json
 expect_out "licence-pnpm-gpl2 line" "LICENCE FAIL: npm seeded-gpl2-package GPL-2.0-only"
