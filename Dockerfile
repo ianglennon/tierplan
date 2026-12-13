@@ -9,7 +9,9 @@
 # writes it; goreleaser copies it in through extra_files). The image carries it at
 # /usr/share/tierplan/sbom/web.spdx.json, so BuildKit's SBOM scanner lists the web
 # interface's npm packages in the image attestation (D-25). A hand build lays it out
-# next to linux/<arch>/tierplan.
+# next to linux/<arch>/tierplan. The context also needs LICENSE and NOTICE at its root
+# (goreleaser copies them in through extra_files); the image carries them at
+# /licenses/tierplan/.
 #
 # The base is distroless "static" (no shell, no package manager, no libc), the
 # root-capable variant and not :nonroot. TierPlan starts as root only to fix the
@@ -26,11 +28,12 @@ LABEL org.opencontainers.image.title="TierPlan" \
       org.opencontainers.image.description="A web-based manager for Docker Swarm clusters and standalone Docker hosts" \
       org.opencontainers.image.source="https://github.com/ianglennon/tierplan" \
       org.opencontainers.image.url="https://github.com/ianglennon/tierplan" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="The TierPlan Authors"
 
 COPY $TARGETPLATFORM/tierplan /usr/local/bin/tierplan
 COPY build/sbom/tierplan-web.spdx.json /usr/share/tierplan/sbom/web.spdx.json
+COPY LICENSE NOTICE /licenses/tierplan/
 
 ENV TIERPLAN_DATA_DIR=/data
 # /data is created root-owned when the volume is new; privdrop hands it to 1000

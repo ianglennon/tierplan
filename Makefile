@@ -661,10 +661,12 @@ E2E_ARGS ?=
 # the release Dockerfile the way goreleaser does it ($TARGETPLATFORM/tierplan in
 # the build context), tagged tierplan:e2e and loaded into the local engine. The
 # Dockerfile also copies the web SBOM, so it is generated and put into the context
-# at build/sbom/ (D-25, D-40).
+# at build/sbom/ (D-25, D-40). LICENSE and NOTICE go to the context root for the
+# Dockerfile's COPY into /licenses/tierplan/.
 e2e-image: web web-sbom
 	mkdir -p $(E2E_DIST)/linux/amd64
 	mkdir -p $(E2E_DIST)/build/sbom && cp $(WEB_SBOM) $(E2E_DIST)/build/sbom/tierplan-web.spdx.json
+	cp LICENSE NOTICE $(E2E_DIST)/
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath $(if $(LDFLAGS),-ldflags "$(LDFLAGS)") -o $(E2E_DIST)/linux/amd64/tierplan ./cmd/tierplan
 	docker buildx build --platform linux/amd64 -f Dockerfile -t tierplan:e2e --load $(E2E_DIST)
 

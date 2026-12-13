@@ -4,6 +4,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"strings"
 	"testing"
@@ -80,5 +82,76 @@ func TestServerDockerfileHealthcheck(t *testing.T) {
 	problems := checkServerHealthcheck(seeded)
 	if len(problems) != 1 || !strings.Contains(problems[0], "--start-interval=1s") {
 		t.Errorf("the matcher on a Dockerfile without the start interval = %v, want one problem naming --start-interval=1s", problems)
+	}
+}
+
+// TestServerDockerfileShipsLicenceAndNotice pins what makes the server image
+// carry TierPlan's own licence (LIC-03, HDR-02): the Apache-2.0 label, and the
+// COPY of LICENSE and NOTICE into /licenses/tierplan/ in the final stage.
+func TestServerDockerfileShipsLicenceAndNotice(t *testing.T) {
+	raw, err := os.ReadFile("../../Dockerfile")
+	if err != nil {
+		t.Fatalf("read the Dockerfile: %v", err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, `org.opencontainers.image.licenses="Apache-2.0"`) {
+		t.Error(`the LABEL lacks org.opencontainers.image.licenses="Apache-2.0"`)
+	}
+	const copyLine = "COPY LICENSE NOTICE /licenses/tierplan/"
+	lines := strings.Split(text, "\n")
+	lastFrom, copyAt := -1, -1
+	for i, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "FROM "):
+			lastFrom = i
+		case strings.TrimSpace(line) == copyLine:
+			copyAt = i
+		}
+	}
+	switch {
+	case copyAt < 0:
+		t.Errorf("the Dockerfile has no line %q", copyLine)
+	case lastFrom < 0 || copyAt < lastFrom:
+		t.Errorf("the line %q must come after the last FROM line", copyLine)
+	}
+}
+
+// TestRepositoryLicenceAndNotice pins the repository's LICENSE to the Apache
+// License 2.0 text and its NOTICE to the copyright header (LIC-01, LIC-02), so a
+// later edit of either fails make test-go.
+func TestRepositoryLicenceAndNotice(t *testing.T) {
+	licence, err := os.ReadFile("../../LICENSE")
+	if err != nil {
+		t.Fatalf("read LICENSE: %v", err)
+	}
+	const apacheSHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+	sum := sha256.Sum256(licence)
+	if got := hex.EncodeToString(sum[:]); got != apacheSHA256 {
+		t.Errorf("sha256 of LICENSE = %s, want the Apache License 2.0 text (%s)", got, apacheSHA256)
+	}
+
+	raw, err := os.ReadFile("../../NOTICE")
+	if err != nil {
+		t.Fatalf("read NOTICE: %v", err)
+	}
+	notice := string(raw)
+	lines := strings.Split(notice, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("NOTICE has %d lines, want at least 3", len(lines))
+	}
+	if lines[0] != "TierPlan" {
+		t.Errorf("NOTICE line 1 = %q, want %q", lines[0], "TierPlan")
+	}
+	if lines[1] != "Copyright 2026 The TierPlan Authors" {
+		t.Errorf("NOTICE line 2 = %q, want %q", lines[1], "Copyright 2026 The TierPlan Authors")
+	}
+	if lines[2] != "" {
+		t.Errorf("NOTICE line 3 = %q, want an empty line", lines[2])
+	}
+	if !strings.HasSuffix(notice, "\n") || strings.HasSuffix(notice, "\n\n") {
+		t.Error("NOTICE must end with exactly one newline")
+	}
+	if strings.Contains(strings.ToLower(notice), "gpl") {
+		t.Error("NOTICE names a copyleft licence (contains \"gpl\")")
 	}
 }
