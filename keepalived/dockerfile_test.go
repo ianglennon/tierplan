@@ -166,6 +166,13 @@ func TestKeepalivedDockerfileShape(t *testing.T) {
 	if !strings.Contains(readFile(t, "image/doc/NOTICE.md"), "`/licenses/musl/COPYRIGHT`") {
 		t.Error("the notice does not say where musl's COPYRIGHT is")
 	}
+	// The notice says TierPlan's part is Apache-2.0 and where TierPlan's own licence is.
+	notice := readFile(t, "image/doc/NOTICE.md")
+	for _, want := range []string{"`/licenses/tierplan/LICENSE`", "Apache-2.0"} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("the notice does not contain %s", want)
+		}
+	}
 
 	// The OCI labels (D-26): the source, the two licences and the two keepalived source labels.
 	var labels string
