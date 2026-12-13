@@ -1312,6 +1312,52 @@ chmod +x "${kasmoke}/docker"
 expect fail "keepalived-smoke-fake-docker" env PATH="${kasmoke}:${PATH}" scripts/keepalived-image-smoke.sh
 expect_out "keepalived-smoke-version-survives-long-output" "PASS: keepalived reports v2.4.3"
 
+# --- Image licence files (D-03, D-05): the helper the five image smokes call ---
+# The fake docker answers the four calls the helper makes: image inspect (the label comes from FAKE_LABEL), create and
+# rm (always fine) and cp of /licenses/tierplan, which prints a tar of the tierplan directory under FAKE_TREE. Each tree
+# is the real LICENSE and NOTICE, varied one way per failing case.
+ilf="${scratch}/ilf"
+for case_name in ok no-notice empty-licence extra-file; do
+  mkdir -p "${ilf}/${case_name}/tierplan"
+  cp LICENSE "${ilf}/${case_name}/tierplan/LICENSE"
+  cp NOTICE "${ilf}/${case_name}/tierplan/NOTICE"
+done
+rm "${ilf}/no-notice/tierplan/NOTICE"
+: >"${ilf}/empty-licence/tierplan/LICENSE"
+echo "stray" >"${ilf}/extra-file/tierplan/EXTRA"
+mkdir -p "${scratch}/ilf-bin"
+cat >"${scratch}/ilf-bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+case "$1" in
+  image)
+    case "$2" in
+      inspect)
+        if [ "$3" = "-f" ]; then printf '%s\n' "${FAKE_LABEL}"; fi
+        exit 0 ;;
+    esac
+    exit 1 ;;
+  create | rm) exit 0 ;;
+  cp) exec tar -C "${FAKE_TREE}" -cf - tierplan ;;
+  *) exit 1 ;;
+esac
+FAKE
+chmod +x "${scratch}/ilf-bin/docker"
+ilf_run() { env PATH="${scratch}/ilf-bin:${PATH}" FAKE_LABEL="$1" FAKE_TREE="$2" scripts/image-licence-files.sh fake:image Apache-2.0; }
+expect pass "image-licence-files-ok" ilf_run "Apache-2.0" "${ilf}/ok"
+expect_out "image-licence-files-ok reports the files" "carries /licenses/tierplan/LICENSE"
+expect fail "image-licence-files-label" ilf_run "Apache-2.0 AND MIT" "${ilf}/ok"
+expect_out "image-licence-files-label fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-label names the label" "label org.opencontainers.image.licenses is 'Apache-2.0 AND MIT'"
+expect fail "image-licence-files-no-notice" ilf_run "Apache-2.0" "${ilf}/no-notice"
+expect_out "image-licence-files-no-notice fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-no-notice says what it holds" "must hold exactly LICENSE and NOTICE"
+expect fail "image-licence-files-empty-licence" ilf_run "Apache-2.0" "${ilf}/empty-licence"
+expect_out "image-licence-files-empty-licence fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-empty-licence says it is empty" "LICENSE of fake:image is empty"
+expect fail "image-licence-files-extra-file" ilf_run "Apache-2.0" "${ilf}/extra-file"
+expect_out "image-licence-files-extra-file fails by name" "IMAGE LICENCE FILES FAIL"
+expect_out "image-licence-files-extra-file lists the extra file" "tierplan/EXTRA"
+
 # --- Scanner source (D-14, SC5): the Trivy checksums file's signature and the tarball hashes ---
 # The fixtures are the real Trivy and Grype release checksums files, their sigstore bundles and the public sigstore
 # trusted root, so --verify-only checks a genuine signature with no network. The Grype pair is the "signed by another

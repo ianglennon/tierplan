@@ -157,8 +157,10 @@ dockers_v2:
 
   # The agent image: distroless with a pre-owned state directory. goreleaser
   # copies an extra file to the same relative path in the build context, so the
-  # Dockerfile reads agent/image/state/. The image is published as its own
-  # repository with the same tag rules (never a floating catch-all tag).
+  # Dockerfile reads agent/image/state/. LICENSE and NOTICE sit at the context
+  # root and the Dockerfile copies them to /licenses/tierplan/. The image is
+  # published as its own repository with the same tag rules (never a floating
+  # catch-all tag).
   - id: tierplan-agent
     ids: [tierplan-agent]
     dockerfile: agent/Dockerfile
@@ -172,6 +174,8 @@ dockers_v2:
       - linux/arm64
     extra_files:
       - agent/image/state
+      - LICENSE
+      - NOTICE
     labels:
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"

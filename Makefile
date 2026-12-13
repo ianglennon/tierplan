@@ -629,6 +629,7 @@ edge-context:
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan-agent -path '*linux_arm64*' -print | head -n 1)" dist/edge-agent/linux/arm64/tierplan-agent
 	cp -R agent/image/state dist/edge-agent/agent/image/state
 	cp agent/Dockerfile dist/edge-agent/Dockerfile
+	cp LICENSE NOTICE dist/edge-agent/
 	mkdir -p dist/edge-ingress/linux/amd64 dist/edge-ingress/linux/arm64 dist/edge-ingress/ingress/image
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan-ingress -path '*linux_amd64*' -print | head -n 1)" dist/edge-ingress/linux/amd64/tierplan-ingress
 	cp "$$(find dist -path 'dist/edge*' -prune -o -type f -name tierplan-ingress -path '*linux_arm64*' -print | head -n 1)" dist/edge-ingress/linux/arm64/tierplan-ingress
