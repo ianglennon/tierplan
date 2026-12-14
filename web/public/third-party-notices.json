@@ -1491,7 +1491,7 @@
   },
   {
     "name": "github.com/containerd/containerd/v2",
-    "version": "v2.4.1",
+    "version": "v2.4.2",
     "licence": "Apache-2.0"
   },
   {
@@ -1726,7 +1726,7 @@
   },
   {
     "name": "github.com/klauspost/compress",
-    "version": "v1.20.0",
+    "version": "v1.20.2",
     "licence": "Apache-2.0 AND BSD-3-Clause AND MIT"
   },
   {
