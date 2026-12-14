@@ -401,6 +401,7 @@ lint:
 	scripts/insecure-tls-check.sh
 	scripts/ingress-pin-check.sh
 	scripts/scanner-pin-check.sh
+	scripts/go-toolchain-check.sh
 	scripts/timeouts-check.sh
 	scripts/no-retries-check.sh
 	scripts/poll-check.sh

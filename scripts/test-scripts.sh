@@ -1582,6 +1582,40 @@ else
   echo "test-scripts: jq is not on PATH; skipping the uat-https helper cases"
 fi
 
+# --- Go toolchain pin gate ---
+# The fixtures pin the host's own Go, so the pass case works on any host. Every case runs
+# with GOTOOLCHAIN=local, so none can download a toolchain and all are deterministic.
+host_go="$(GOTOOLCHAIN=local go env GOVERSION)"
+tcfix="${scratch}/toolchain"
+mk_toolchain_fixture() {
+  local dir="$1" pin="$2" m
+  rm -rf "${dir}"
+  for m in . agent ingress scanner proto; do
+    mkdir -p "${dir}/${m}"
+    printf 'module example.invalid/%s\n\ngo 1.27\n\ntoolchain %s\n' "${m//./root}" "${pin}" >"${dir}/${m}/go.mod"
+  done
+}
+mk_toolchain_fixture "${tcfix}" "${host_go}"
+expect pass "go-toolchain-match" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+printf 'module example.invalid/agent\n\ngo 1.27\n\ntoolchain go9.9.9\n' >"${tcfix}/agent/go.mod"
+expect fail "go-toolchain-module-differs" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-module-differs names the module" "agent/go.mod pins go9.9.9"
+mk_toolchain_fixture "${tcfix}" "${host_go}"
+printf 'module example.invalid/scanner\n\ngo 1.27\n' >"${tcfix}/scanner/go.mod"
+expect fail "go-toolchain-module-missing" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-module-missing names the module" "scanner/go.mod has no toolchain line"
+mk_toolchain_fixture "${tcfix}" "${host_go}"
+printf 'module example.invalid/root\n\ngo 1.27\n' >"${tcfix}/go.mod"
+expect fail "go-toolchain-root-missing" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-root-missing names the file" "go.mod has no toolchain line"
+mk_toolchain_fixture "${tcfix}" "go1.27"
+expect fail "go-toolchain-not-full-release" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-not-full-release says why" "not a full release"
+mk_toolchain_fixture "${tcfix}" "go9.9.9"
+expect fail "go-toolchain-active-differs" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-active-differs names the pin" "go.mod pins go9.9.9"
+expect_out "go-toolchain-active-differs names the host Go" "${host_go}"
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1
