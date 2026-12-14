@@ -711,7 +711,7 @@ func TestEnvVulnDBNeedsEnvironmentsReadOnThatEnvironment(t *testing.T) {
 
 // The transfer ceiling is applied to each transfer, so the published contract and the docs must not call it a total
 // (review A-WR-01, C-WR-01). The committed contract and the agent page are the text an admin reads.
-func TestVulnDBRateCeilingIsDocumentedPerTransfer(t *testing.T) {
+func TestDocsVulnDBRateCeilingIsDocumentedPerTransfer(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("../../openapi.json")
 	if err != nil {

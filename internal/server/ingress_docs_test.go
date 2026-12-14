@@ -75,7 +75,7 @@ func unexportedConst(t *testing.T, file, name string) string {
 	return ""
 }
 
-func TestIngressDocsListEveryStableCode(t *testing.T) {
+func TestDocsIngressListEveryStableCode(t *testing.T) {
 	section := guideSection(ingressGuideText(t), "Stable codes")
 	if section == "" {
 		t.Fatal(`docs/ingress.md has no "## Stable codes" section`)
@@ -134,10 +134,10 @@ func TestIngressDocsListEveryStableCode(t *testing.T) {
 	}
 }
 
-// TestIngressDocsSelfRouteMatchesTheUI ties the "## TierPlan's own route" section to the text the card shows (D-03): its
+// TestDocsIngressSelfRouteMatchesTheUI ties the "## TierPlan's own route" section to the text the card shows (D-03): its
 // stack-file lines are the deployer's snippet, the same as docs/install-in-swarm.md's, and it gives the service update
 // command. The heading is what install-in-swarm.md and reverse-proxy.md link to as #tierplans-own-route.
-func TestIngressDocsSelfRouteMatchesTheUI(t *testing.T) {
+func TestDocsIngressSelfRouteMatchesTheUI(t *testing.T) {
 	section := guideSection(ingressGuideText(t), "TierPlan's own route")
 	if section == "" {
 		t.Fatal(`docs/ingress.md has no "## TierPlan's own route" section, which other pages link to as #tierplans-own-route`)
@@ -150,9 +150,9 @@ func TestIngressDocsSelfRouteMatchesTheUI(t *testing.T) {
 	}
 }
 
-// TestIngressDocsHTTP01QuotesTheRefusal ties the rewritten HTTP-01 section (D-12) to the code: it quotes the swarm refusal as
+// TestDocsIngressHTTP01QuotesTheRefusal ties the rewritten HTTP-01 section (D-12) to the code: it quotes the swarm refusal as
 // preflight.go writes it, and names the carve-out's path and network.
-func TestIngressDocsHTTP01QuotesTheRefusal(t *testing.T) {
+func TestDocsIngressHTTP01QuotesTheRefusal(t *testing.T) {
 	section := guideSection(ingressGuideText(t), "TierPlan's own certificate and HTTP-01")
 	if section == "" {
 		t.Fatal(`docs/ingress.md has no "## TierPlan's own certificate and HTTP-01" section, which https.md links to`)
@@ -176,9 +176,9 @@ func TestIngressDocsHTTP01QuotesTheRefusal(t *testing.T) {
 	}
 }
 
-// TestIngressDocsHaveNoCAHold keeps two stale texts out of every page under docs/: the reason code `ca_hold`, which the code
+// TestDocsIngressHaveNoCAHold keeps two stale texts out of every page under docs/: the reason code `ca_hold`, which the code
 // never wrote (it writes ca_rate_limited), and the promise "A later version lifts this limit", which Phase 28 kept.
-func TestIngressDocsHaveNoCAHold(t *testing.T) {
+func TestDocsIngressHaveNoCAHold(t *testing.T) {
 	banned := []string{"ca_hold", "A later version lifts this limit"}
 	pages := 0
 	docs := os.DirFS("../../docs")

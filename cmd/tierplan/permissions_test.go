@@ -118,7 +118,7 @@ func TestPermissionsRefusesAnUnknownFormatAndNamesTheAllowedOnes(t *testing.T) {
 
 // The committed files are what the generator prints, so a registry change
 // without `make gen` fails here as well as in `make gen-check`.
-func TestTheCommittedPermissionFilesMatchTheGenerator(t *testing.T) {
+func TestDocsCommittedPermissionFilesMatchTheGenerator(t *testing.T) {
 	for format, path := range map[string]string{
 		"markdown":   "../../docs/permissions.md",
 		"typescript": "../../web/src/api/permissions.gen.ts",

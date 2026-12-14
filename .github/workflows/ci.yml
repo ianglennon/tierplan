@@ -36,14 +36,15 @@
 #     make ci-preflight, so a full disk is reported as one.
 #   - Readiness: dind is polled with a deadline (the integration wait step), as are the
 #     swarm suites' wait.ForHTTP and the compose healthchecks; no job sleeps a fixed time.
-#   - Ordering: changes runs first and every other job except spdx and dco needs it;
-#     edge needs changes and every gate.
+#   - Ordering: changes runs first and every other job except spdx and dco needs it (docs
+#     among them); edge needs changes and every gate, and does not need docs.
 #
 # Docs-only fast path (quick task 261214-vb2): the changes job runs scripts/ci-changes.sh,
 # which classifies the change set (the allowlist of prose paths, and its one exception,
 # live in that script). When only prose changed it prints code=false, and then every job
-# except changes, spdx and dco is skipped, edge included, so a docs-only change does not
-# pay for the full suite. Anything the script cannot classify (no diff, a base that is not
+# except changes, spdx, dco and docs is skipped, edge included, so a docs-only change does
+# not pay for the full suite. The docs job runs only then (make docs-check, about 5 to 10
+# minutes in all), because the checks that read prose still have to run. Anything the script cannot classify (no diff, a base that is not
 # in the clone, a shallow clone, any git error) gives code=true and runs everything. main
 # has no branch protection or required checks, so a skipped job blocks nothing. The
 # changes job is a script wrapper, the one exception to D-74's make-target rule; reproduce
@@ -114,6 +115,36 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: scripts/ci-changes.sh "${PR_BASE:-${PUSH_BEFORE}}" "${PR_HEAD:-${GITHUB_SHA}}" | tee -a "${GITHUB_OUTPUT}"
+
+  # Runs only when the change is prose (code == 'false'), because on a code change the
+  # test, web and lint jobs already run these checks. make docs-check runs the Go tests named
+  # TestDocs* (the packages that hold one, found by scripts/docs-check.sh), the web tests
+  # named *.docs.test.ts(x) and the quarantine check; it fails when no TestDocs test exists.
+  # Every test that reads docs or README.md must carry that name, and scripts/docs-tests-check.sh
+  # in make lint enforces it (docs/testing.md "Changes that touch only documentation").
+  docs:
+    needs: changes
+    if: needs.changes.outputs.code == 'false'
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          # The runner VMs keep Go caches between runs; restoring the action cache
+          # over them while another job on the VM builds corrupts them.
+          cache: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          # Per runner, not ~/setup-pnpm: two runners share each VM and its home directory.
+          dest: ${{ runner.temp }}/setup-pnpm
+          package_json_file: web/package.json
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - run: pnpm -C web install --frozen-lockfile
+      - run: make docs-check
 
   lint:
     needs: changes

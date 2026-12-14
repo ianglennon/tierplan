@@ -1013,6 +1013,40 @@ if ! sort -t: -k2,2 -k3,3n -c "${scratch}/bc-run1.out" 2>/dev/null; then
 fi
 expect pass "boundedctx-check-repository" scripts/boundedctx-check.sh
 
+# --- Docs-test naming guard (quick 261214-vb2): a test that reads docs runs in the docs job only if its name says so ---
+dt=scripts/testdata/docstests
+expect fail "docs-tests-go-reads-docs-under-another-name" scripts/docs-tests-check.sh "${dt}/reads_test.go.txt"
+for dt_name in TestGuideSays TestReadmeDirect TestRepoTextDocs TestJoinedPath TestWalk TestEmptyMarker; do
+  expect_out "docs-tests-go-reads names ${dt_name}" "${dt_name} reads docs"
+done
+expect pass "docs-tests-go-clean" scripts/docs-tests-check.sh "${dt}/clean_test.go.txt"
+
+# The real shape of the CA-hold test (os.DirFS over docs/) is seen when it is renamed back.
+dt_dir="${scratch}/dt-real"
+mkdir -p "${dt_dir}"
+sed 's/TestDocsIngressHaveNoCAHold/TestIngressDocsHaveNoCAHold/g' internal/server/ingress_docs_test.go >"${dt_dir}/ingress_docs_test.go"
+expect fail "docs-tests-go-renamed-back" scripts/docs-tests-check.sh "${dt_dir}/ingress_docs_test.go"
+expect_out "docs-tests-go-renamed-back names the test" "TestIngressDocsHaveNoCAHold reads docs"
+
+# Web: a text match on a file that reads a file and names docs/ or README.md.
+dt_web="${scratch}/dt-web"
+mkdir -p "${dt_web}"
+printf '// SPDX\nimport { readFileSync } from "node:fs";\nconst t = readFileSync("../docs/vulnerabilities.md", "utf8");\n' >"${dt_web}/reads.test.ts"
+cp "${dt_web}/reads.test.ts" "${dt_web}/reads.docs.test.ts"
+printf '// SPDX\nconst url = "https://example.invalid/docs/vulnerabilities";\n' >"${dt_web}/links.test.tsx"
+printf '// docs-tests: the e2e job runs this page check too\nimport { readFileSync } from "node:fs";\nconst t = readFileSync("../docs/vulnerabilities.md", "utf8");\n' >"${dt_web}/marked.test.ts"
+printf '// docs-tests:\nimport { readFileSync } from "node:fs";\nconst t = readFileSync("../README.md", "utf8");\n' >"${dt_web}/emptymarker.test.ts"
+expect fail "docs-tests-web-reads-docs-under-another-name" scripts/docs-tests-check.sh "${dt_web}/reads.test.ts"
+expect_out "docs-tests-web-reads names the file" "reads.test.ts: reads a file and names docs/ or README.md"
+expect pass "docs-tests-web-docs-name" scripts/docs-tests-check.sh "${dt_web}/reads.docs.test.ts"
+expect pass "docs-tests-web-url-only" scripts/docs-tests-check.sh "${dt_web}/links.test.tsx"
+expect pass "docs-tests-web-marked" scripts/docs-tests-check.sh "${dt_web}/marked.test.ts"
+expect fail "docs-tests-web-empty-marker" scripts/docs-tests-check.sh "${dt_web}/emptymarker.test.ts"
+expect fail "docs-tests-missing-file" scripts/docs-tests-check.sh "${dt_web}/no-such.test.ts"
+expect fail "docs-tests-not-a-test-file" scripts/docs-tests-check.sh "${dt_web}/not-a-test.txt"
+
+expect pass "docs-tests-check-repository" scripts/docs-tests-check.sh
+
 # IN-01 (06.1-48): in default mode a tracked test file deleted from the working tree is skipped
 # by poll-check, quarantine-check and wallclock-check, and an explicit missing file still fails.
 del="${scratch}/deleted-repo"

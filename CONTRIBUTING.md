@@ -50,6 +50,7 @@ No tool is added to `go.mod` for development: golangci-lint, sqlc, goreleaser, a
 | `make spdx` | Checks SPDX headers (below). |
 | `make licences` | Checks dependency licences against the allowlist (below). |
 | `make dco` | Checks every commit in a range is signed off. |
+| `make docs-check` | The checks that read prose: the `TestDocs*` Go tests, the `*.docs.test.ts(x)` web tests and the quarantine check. CI runs it alone, as the `docs` job, when a change touches only documentation (`docs/testing.md`). |
 | `make e2e` | Playwright against the built image behind Caddy at a subpath, with a `docker:29-dind` sidecar it manages and a second one that hosts a real agent. Needs Docker with buildx and Compose. See below. |
 | `make e2e-copy` | The copy button's legacy fallback in a real Chromium on an insecure origin (`http://tierplan.test`), inside a Dialog and an AlertDialog. Needs no Docker. See below. |
 | `make proxy-smoke` | The built image behind Caddy, nginx and Traefik with the files in `docs/proxy`, plus three deliberately broken nginx setups. Needs Docker, curl and jq. |

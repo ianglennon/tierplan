@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+// Clean fixture for scripts/test-scripts.sh (docs-tests-check): stored as .txt so the tree's Go
+// tools never compile it. Every Test function below is allowed, each for its own reason.
+package probe
+
+import (
+	"os"
+	"testing"
+)
+
+// repoText reads a file below the repository root, as the real helpers do.
+func repoText(t *testing.T, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile("../../" + rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// expectSays only compares; it reads nothing.
+func expectSays(t *testing.T, key, want string) {
+	t.Helper()
+	if key != want {
+		t.Fatalf("%s is not %s", key, want)
+	}
+}
+
+// Reads docs through the helper, and is named for it.
+func TestDocsGuide(t *testing.T) {
+	_ = repoText(t, "docs/guide.md")
+}
+
+// Reads docs and says why it is not named TestDocs*.
+// docs-tests: run by the proxy job, which reads this page too
+func TestMarked(t *testing.T) {
+	_ = repoText(t, "docs/proxy.md")
+}
+
+// Only names a page in its failure text; that is not a read.
+func TestMessageOnly(t *testing.T) {
+	if len(os.Args) < 0 {
+		t.Fatalf("see docs/threat-model.md for why")
+	}
+}
+
+// A map key that names README.md, passed to a function that reads nothing.
+func TestFixtureMap(t *testing.T) {
+	for key, want := range map[string]string{"README.md": "README.md"} {
+		expectSays(t, key, want)
+	}
+}
+
+// A read of a file that is not a doc.
+func TestRepoTextCode(t *testing.T) {
+	_ = repoText(t, "internal/config/config.go")
+}

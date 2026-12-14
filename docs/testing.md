@@ -16,7 +16,7 @@ A Go package is stable when all of these pass on a machine that is under the loa
 
 The web (Vitest) suite is stable when it passes ten runs in a row, each with a different shuffle seed.
 
-The Docker-backed jobs (the integration matrix, the swarm legs, e2e, proxy-smoke and the upgrade smoke) are too slow to repeat twenty times. They are proved by repeated full CI runs of one commit instead: five in a row, all green, with no code change between them (`scripts/ci-gate.sh` judges such a series).
+The Docker-backed jobs (the integration matrix, the swarm legs, e2e, proxy-smoke and the upgrade smoke) are too slow to repeat twenty times. They are proved by repeated full CI runs of one commit instead: five in a row, all green, with no code change between them (`scripts/ci-gate.sh` judges such a series). The series must be of a commit that changes code, because a docs-only commit skips those jobs (see "Changes that touch only documentation") and `ci-gate` counts a skipped job as fine.
 
 Shuffling is permanent. `make test` always runs with `-shuffle=on`, and the web suite always runs shuffled, so order dependence shows up as it is written and every failure prints the seed that reproduces it.
 
@@ -327,6 +327,32 @@ gh run list --workflow CI --branch main --limit 1 --json headSha,conclusion
 ```
 
 The `headSha` must be main's head commit and the `conclusion` must not be `cancelled`. If it is, start that run again with `gh run rerun <id>`. (This is a rerun that measures a commit that never ran, not a rerun of a failure; see "No retries".)
+
+If main's head commit changed only documentation, its run skipped the suite and `edge` by design (see "Changes that touch only documentation"), so check the run of the last commit before it that changed code. `scripts/ci-changes.sh <sha>~1 <sha>` says which commits changed code.
+
+## Changes that touch only documentation
+
+A change to prose does not need the full suite, which takes about 2.5 hours and about 10 runner-hours. So CI starts with a `changes` job that runs `scripts/ci-changes.sh` over the change set: a pull request from where it left main (`base...head`, so a main that moved on does not count), a push to main from the previous main to the new one. It prints `code=false` when every changed path is prose, and `code=true` otherwise.
+
+Prose is `*.md` under `docs/` (at any depth), images under `docs/` (png, jpg, jpeg, gif, svg, webp), and the top-level `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `SECURITY.md`. The one exception is `docs/reverse-proxy.md`: `scripts/proxy-smoke.sh` checks each line of `docs/proxy/*` against it, and the proxy-smoke job is skipped on this path, so a change to it runs everything. A doc that a job outside `make docs-check` starts to read goes on that exception list in the same change. Anything else, including a `.md` file elsewhere and a non-markdown file under `docs/`, is code. A rename is judged by both of its paths.
+
+On `code=false` only `changes`, `spdx`, `dco` (pull requests only) and `docs` run. Every other job is skipped, including `edge`, so a docs-only push to main publishes no `:edge` image: `edge` needs `changes` and its `if` requires `code == 'true'`, and GitHub skips a job whose needs were skipped. `main` has no required checks, so a skipped job blocks nothing.
+
+The `docs` job runs `make docs-check`, which is exactly the checks that read prose:
+
+- The Go tests named `TestDocs*`. `scripts/docs-check.sh` lists each module's packages with `go list`, keeps those whose directory holds a `func TestDocs` and runs `go test -run '^TestDocs'` on only those (today `cmd/tierplan`, `internal/acme`, `internal/api` and `internal/server`). A `TestDocs` test added to a new package is picked up with no edit. The target fails when it finds none, so it cannot pass empty. It does not run `-race`; the `test` job does, on every code change.
+- The web tests named `*.docs.test.ts(x)`, through Vitest's file filter, which exits 1 when it matches no file.
+- `scripts/quarantine-check.sh`, which reads this page.
+
+`gen-check` is not part of it. Its only prose input is `docs/permissions.md`, which `TestDocsCommittedPermissionFilesMatchTheGenerator` also compares with the generator's output.
+
+Expect about 5 to 10 minutes for a docs-only pull request: `changes` takes about a minute, and in parallel `docs` takes 3 to 6 minutes with a warm Go cache (up to about 10 on a cold one), with `spdx` and `dco` under a minute each.
+
+**The naming rule.** A Go test that reads a file under `docs/` or `README.md` is named `TestDocs*`, and a web test that reads one is named `*.docs.test.ts(x)`. `scripts/docs-tests-check.sh` (part of `make lint`) fails on a Go test that reads docs, directly or through a helper of the same directory, and has another name, and on a web test file that reads a file and names `docs/` or `README.md` without the `.docs.test.` name. A test that another job already runs on a prose change can carry a `// docs-tests: <reason>` comment instead (above the func line or at its end in Go, anywhere in the file for web); the reason is required. The check is a parse of the test files, so it cannot see a method used as a helper, a path held in a variable, or a helper in another package: review those. `make test-scripts` proves it in both directions, with seeded fixtures and a real test renamed back. Adding a test is a code change, so `make lint` always runs on the change that would need the rule.
+
+**When in doubt, everything runs.** An empty diff, an empty or all-zero base (the first push of a branch), a base or head that is not in the clone (after a force-push), a shallow clone, a failing `git diff` and a missing merge base all give `code=true`.
+
+To see what CI decided, run `scripts/ci-changes.sh origin/main HEAD` (the reason is on stderr). To run the prose checks yourself, run `make docs-check`. After a docs-only merge, main's run shows only those four jobs; see "Stress runs" for how that changes the post-merge check.
 
 ## Who may run code on the runners
 

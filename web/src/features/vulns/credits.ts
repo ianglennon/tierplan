@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // The credits for the vulnerability data TierPlan mirrors (FIND-05, D-01, D-04). This is the one
-// list: Settings > About renders it, and credits.test.ts fails when docs/vulnerabilities.md does not
+// list: Settings > About renders it, and credits.docs.test.ts fails when docs/vulnerabilities.md does not
 // carry every name and the NVD sentence. The strings are legal text and identifiers, so they stay
 // here word for word and are never i18n keys and never anything the server sends.
 
