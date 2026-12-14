@@ -36,7 +36,18 @@
 #     make ci-preflight, so a full disk is reported as one.
 #   - Readiness: dind is polled with a deadline (the integration wait step), as are the
 #     swarm suites' wait.ForHTTP and the compose healthchecks; no job sleeps a fixed time.
-#   - Ordering: only edge has needs; every other job is independent.
+#   - Ordering: changes runs first and every other job except spdx and dco needs it;
+#     edge needs changes and every gate.
+#
+# Docs-only fast path (quick task 261214-vb2): the changes job runs scripts/ci-changes.sh,
+# which classifies the change set (the allowlist of prose paths, and its one exception,
+# live in that script). When only prose changed it prints code=false, and then every job
+# except changes, spdx and dco is skipped, edge included, so a docs-only change does not
+# pay for the full suite. Anything the script cannot classify (no diff, a base that is not
+# in the clone, a shallow clone, any git error) gives code=true and runs everything. main
+# has no branch protection or required checks, so a skipped job blocks nothing. The
+# changes job is a script wrapper, the one exception to D-74's make-target rule; reproduce
+# it with `scripts/ci-changes.sh <base> <head>`.
 name: CI
 
 on:
@@ -68,6 +79,10 @@ env:
 # check that main's head commit has a run that was not cancelled:
 #   gh run list --workflow CI --branch main --limit 1 --json headSha,conclusion
 # and rerun it with `gh run rerun <id>` if the conclusion is cancelled (docs/testing.md).
+# A docs-only head commit's run skips edge and the full suite by design, so the check
+# looks at the newest main run of a commit that changed code (for example
+# `gh run list --workflow CI --branch main --limit 5 --json headSha,conclusion` and
+# `scripts/ci-changes.sh <sha>~1 <sha>`).
 # Every upload below runs on `failure() || cancelled()`, so a job ended by its timeout
 # still leaves its evidence.
 concurrency:
@@ -75,7 +90,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Classifies the change set first: a pull request is base...head of the pull request, a
+  # push is before...sha. code=false (prose only) skips every job except spdx and dco; any
+  # doubt gives code=true (the script fails safe). Reproduce with
+  # `scripts/ci-changes.sh <base> <head>`. Full history, for the merge base and for a
+  # push's before.
+  changes:
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Classify the change set
+        id: classify
+        # The events are passed through the environment, never spliced into the script
+        # (as in the upgrade job). A pull request has a base and a head sha and no
+        # "before"; a push is the other way round.
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: scripts/ci-changes.sh "${PR_BASE:-${PUSH_BEFORE}}" "${PR_HEAD:-${GITHUB_SHA}}" | tee -a "${GITHUB_OUTPUT}"
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     steps:
@@ -98,6 +140,8 @@ jobs:
       - run: make lint-config lint actionlint
 
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 65
     steps:
@@ -141,6 +185,8 @@ jobs:
   # the test job already sits at its budget; make test-offline has TEST_BUDGET=10m, so 20
   # minutes keep the 10-minute margin scripts/timeouts-check.sh requires.
   offline:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     env:
@@ -169,6 +215,8 @@ jobs:
   # the summary the same way as the Go jobs' (D-21).
   # 40 minutes cover the web suite on a busy self-hosted runner (raised in Phase 12 from 20).
   web:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 40
     steps:
@@ -198,6 +246,8 @@ jobs:
           if-no-files-found: ignore
 
   gen-check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     steps:
@@ -220,6 +270,8 @@ jobs:
       - run: make gen-check
 
   licences:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     steps:
@@ -249,6 +301,8 @@ jobs:
       - run: make spdx
 
   build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     env:
@@ -328,6 +382,8 @@ jobs:
   # internal/dockerx and internal/registry, shuffled); the unit suite runs once,
   # in the test job.
   integration:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     # Two legs can share a 4-core runner VM under -race, which roughly doubles the
     # hosted runner's 11-13 minutes. The virtual IP's real-engine tests (Phase 26) put the
@@ -436,6 +492,8 @@ jobs:
   # (make test-swarm, shuffled); go test allows 80 minutes and the job 90, so a
   # hang ends in Go's goroutine dump and not in a silent kill (D-22).
   swarm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Each leg runs four dind nodes (6-8 GB), so the two legs go to different VMs.
     runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
     # 80 and 90 since Phase 12: the suite takes about 55 minutes on the dev host, too close
@@ -505,6 +563,8 @@ jobs:
   # tag and without Docker: goreleaser check, a snapshot build of this runner's
   # binary, and its version subcommand.
   release-check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 30
     steps:
@@ -534,6 +594,8 @@ jobs:
   # job has no secrets; the privileged dind container is what Docker-in-Docker
   # needs (T-01-115).
   e2e:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Pinned to build01: the Hyper-V runners sit behind the Default Switch NAT, where
     # apt and the Chrome for Testing download stall and time out.
     runs-on: [self-hosted, linux, x64, bp-a]
@@ -593,6 +655,8 @@ jobs:
   # documented configurations, and the three deliberately broken nginx ones that
   # TierPlan must notice.
   proxy-smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 20
     env:
@@ -635,6 +699,8 @@ jobs:
   # about 1 minute plus the builds). It prints one PASS or FAIL line per check and
   # holds back the edge image.
   upgrade:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 30
     env:
@@ -708,12 +774,16 @@ jobs:
   # must block a public image (D-70, D-74), and so must the upgrade proof (D-34) and the swarm legs: the
   # multi-node suite is deterministic now (Phase 6.1), so a red swarm leg is a
   # real defect and must not publish :edge (D-23). dco runs only for pull
-  # requests, so it cannot be needed here.
+  # requests, so it cannot be needed here. On a docs-only push (changes says code=false) the
+  # gates edge needs are skipped, and GitHub skips a job whose needs were skipped unless its
+  # if uses a status-check function (docs.github.com, Workflow syntax, jobs.<job_id>.needs).
+  # edge also checks the changes output itself, so :edge moves only when code did. Its if
+  # must never gain a status-check function (always, success, failure, cancelled).
   # Push and sign are one step in a non-cancelling group, so nothing can leave
   # :edge pushed but unsigned (WR-11).
   edge:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, test, offline, web, gen-check, licences, spdx, build, integration, swarm, release-check, e2e, proxy-smoke, upgrade]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.code == 'true'
+    needs: [changes, lint, test, offline, web, gen-check, licences, spdx, build, integration, swarm, release-check, e2e, proxy-smoke, upgrade]
     concurrency:
       group: edge-publish
       cancel-in-progress: false
