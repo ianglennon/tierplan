@@ -29,6 +29,8 @@ const (
 	ReasonUnsupportedScope    = "unsupported_scope"
 	ReasonAmbiguousCredential = "ambiguous_credential"
 	ReasonRateLimited         = "rate_limited"
+	// ReasonTokensDisabled is the refusal while the server-wide switch is off (D-11).
+	ReasonTokensDisabled = "api_tokens_disabled"
 )
 
 // invalidTokenType and invalidTokenDetail are what every refused bearer is
@@ -50,6 +52,9 @@ type BearerOptions struct {
 	// Usage records each accepted token's last use in memory (D-13). A nil Usage
 	// records nothing.
 	Usage *TokenUsage
+	// Enabled reports the server-wide API token switch (D-11), read on every request
+	// and every recheck. A nil Enabled means on.
+	Enabled func() bool
 }
 
 // Bearer authenticates a personal API token (Phase 40). It reads the token and its
@@ -60,11 +65,12 @@ type Bearer struct {
 	now     func() time.Time
 	limiter *IPLimiter
 	usage   *TokenUsage
+	enabled func() bool
 }
 
 // NewBearer builds a Bearer over st.
 func NewBearer(st *store.Store, o BearerOptions) *Bearer {
-	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage}
+	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage, enabled: o.Enabled}
 	if b.now == nil {
 		b.now = time.Now
 	}
@@ -99,6 +105,11 @@ func invalidToken(reason, tokenID string) *httpx.AuthRefusal {
 // scope and no SessionIDHash, so the Checker applies the owner's current access
 // narrowed by the scope (D-07).
 func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, error) {
+	// The switch is the first check: while it is off nothing is looked up and no
+	// rate-limit budget is peeked or spent (D-11).
+	if !b.on() {
+		return nil, tokensDisabled()
+	}
 	ip := httpx.ClientIP(r.Context())
 	if b.limiter != nil {
 		if limited, wait := b.limiter.Exhausted(ip); limited {
@@ -118,6 +129,22 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 		}
 	}
 	return p, err
+}
+
+// on reports whether the server-wide switch lets tokens work.
+func (b *Bearer) on() bool { return b.enabled == nil || b.enabled() }
+
+// tokensDisabled is the refusal while the switch is off: 403 api_tokens_disabled.
+// Unlike the 401 of a bad token it says why, because it is the same for every
+// token and so tells a caller nothing about any one of them.
+func tokensDisabled() *httpx.AuthRefusal {
+	return &httpx.AuthRefusal{
+		Status:  http.StatusForbidden,
+		Type:    ReasonTokensDisabled,
+		Reason:  ReasonTokensDisabled,
+		Detail:  "API tokens are turned off on this server.",
+		Details: map[string]string{"via": "bearer"},
+	}
 }
 
 // countsAsFailure reports whether a refusal with this reason spends the address's
@@ -185,7 +212,7 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, err
 // deleted and the scope is still one this build honours (D-10). Like the session
 // Recheck it never writes, so an open stream cannot keep a token alive.
 func (b *Bearer) Recheck(ctx context.Context, p *rbac.Principal) (bool, error) {
-	if p == nil || p.Token == nil {
+	if p == nil || p.Token == nil || !b.on() {
 		return false, nil
 	}
 	row, err := b.st.RQ.GetAPITokenForRecheck(ctx, p.Token.ID)

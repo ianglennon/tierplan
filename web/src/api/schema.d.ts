@@ -6050,6 +6050,30 @@ export interface paths {
         patch: operations["updateSettings"];
         trace?: never;
     };
+    "/api/settings/api-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the API token switch
+         * @description enabled is whether API tokens work now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKENS overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read.
+         */
+        get: operations["getAPITokenSettings"];
+        /**
+         * Turn API tokens on or off
+         * @description While off, every API token is refused with 403 api_tokens_disabled on its next request and open token streams end at their next recheck. Tokens are kept and work again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_access_from and api_access_to (on or off). While TIERPLAN_API_TOKENS fixes the switch every write is refused with 409 api_tokens_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateAPITokenSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/janitor": {
         parameters: {
             query?: never;
@@ -7008,6 +7032,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        APITokenSettingsBody: {
+            /** @description Whether API tokens work now: TIERPLAN_API_TOKENS when it is set, otherwise the stored choice. While false every token is refused with 403 api_tokens_disabled */
+            enabled: boolean;
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_API_TOKENS environment variable fixes the switch */
+            locked: boolean;
+            /** @description The choice kept in the database, which TIERPLAN_API_TOKENS overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
+        };
         AcceptIngressCertTermsInputBody: {
             /** @description Must be true: the Admin agrees to the terms of service of the directories, on behalf of this install */
             agreeTos: boolean;
@@ -18491,6 +18525,10 @@ export interface components {
             target: "swarm" | "standalone";
             /** @description Left out when update checks are not available or no service is judged: the states of the stack's services rolled up, as on the stack lists */
             update?: components["schemas"]["StackUpdateBody"];
+        };
+        UpdateAPITokenSettingsInputBody: {
+            /** @description True to let API tokens work, false to refuse every token */
+            enabled: boolean;
         };
         UpdateAgentsBody: {
             /**
@@ -33401,6 +33439,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getAPITokenSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateAPITokenSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAPITokenSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenSettingsBody"];
                 };
             };
             /** @description Error */

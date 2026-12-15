@@ -1470,7 +1470,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	bearerLimiter := auth.NewIPLimiter(6*time.Second, 10, 10*time.Minute, bo.tokenClock)
 	// A token's last use is kept in memory and written once a minute, never on the request path (D-13).
 	tokenUsage := auth.NewTokenUsage(st, log, bo.tokenClock)
-	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage})
+	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage, Enabled: inst.APITokensEnabled})
 	authn = auth.NewCompositeAuthenticator(bearer, authn)
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{

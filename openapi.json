@@ -1,6 +1,33 @@
 {
   "components": {
     "schemas": {
+      "APITokenSettingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Whether API tokens work now: TIERPLAN_API_TOKENS when it is set, otherwise the stored choice. While false every token is refused with 403 api_tokens_disabled",
+            "type": "boolean"
+          },
+          "lockVar": {
+            "description": "The environment variable that fixes the switch; left out when it is not locked",
+            "type": "string"
+          },
+          "locked": {
+            "description": "True while the TIERPLAN_API_TOKENS environment variable fixes the switch",
+            "type": "boolean"
+          },
+          "storedEnabled": {
+            "description": "The choice kept in the database, which TIERPLAN_API_TOKENS overrides without changing and which comes back when the variable is removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "storedEnabled",
+          "locked"
+        ],
+        "type": "object"
+      },
       "AcceptIngressCertTermsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -28121,6 +28148,19 @@
         ],
         "type": "object"
       },
+      "UpdateAPITokenSettingsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "True to let API tokens work, false to refuse every token",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "UpdateAgentsBody": {
         "additionalProperties": false,
         "properties": {
@@ -54529,6 +54569,92 @@
           }
         },
         "summary": "Change the instance name, the public URL or the agent URL",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/api-tokens": {
+      "get": {
+        "description": "enabled is whether API tokens work now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKENS overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read.",
+        "operationId": "getAPITokenSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenSettingsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the API token switch",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "description": "While off, every API token is refused with 403 api_tokens_disabled on its next request and open token streams end at their next recheck. Tokens are kept and work again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_access_from and api_access_to (on or off). While TIERPLAN_API_TOKENS fixes the switch every write is refused with 409 api_tokens_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.",
+        "operationId": "updateAPITokenSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAPITokenSettingsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenSettingsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Turn API tokens on or off",
         "tags": [
           "settings"
         ]
