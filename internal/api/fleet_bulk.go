@@ -157,7 +157,7 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 			"While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. " +
 			"Open to every signed-in person; what they may update is judged for each workload. Reasons: " + bulkReasonsDocText + ".",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetBulkRunInput) (*FleetBulkRunOutput, error) {
+	}, rbac.SelfServiceWrite, func(ctx context.Context, in *FleetBulkRunInput) (*FleetBulkRunOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -176,7 +176,7 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 			"A workload that has no update available now is refused not_selectable. One audit entry image.update_skipped for each workload, all with the same bulk ID in the detail bulk. At most 500 workloads. " +
 			"Open to every signed-in person; what they may skip is judged for each workload. Reasons: " + bulkReasonsDocText + ".",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetBulkSkipInput) (*FleetBulkSkipOutput, error) {
+	}, rbac.SelfServiceWrite, func(ctx context.Context, in *FleetBulkSkipInput) (*FleetBulkSkipOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

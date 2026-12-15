@@ -511,7 +511,7 @@ func RegisterFleet(r *httpx.Router, d FleetDeps) {
 			"An environment that could not be read, or only for some nodes, is named in notIncluded with its reason; an environment the caller may not read is neither listed nor named. " +
 			"At most 8 environments are read at once, each for at most 5 seconds, from the same short-lived snapshots the environment pages use.",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetFailingInput) (*FleetFailingOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *FleetFailingInput) (*FleetFailingOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -536,7 +536,7 @@ func RegisterFleet(r *httpx.Router, d FleetDeps) {
 			"and address pools at 70% or more used, over the environments the caller holds environments.read on. A count that could not be read is null, never 0: " +
 			"so is a 0 that is only the count of the environments that were read while others were not (see notIncluded). An environment the caller may not read is not counted and not named.",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*FleetSummaryOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, _ *struct{}) (*FleetSummaryOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
