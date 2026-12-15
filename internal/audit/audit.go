@@ -59,6 +59,9 @@ var (
 	// SystemVulnScan writes the rows the scan service records on its own: a refused report and the results of a revoked
 	// source (Phase 32, D-02a). Like SystemACME it is an audit actor only and holds no permission.
 	SystemVulnScan = Actor{Type: ActorSystem, ID: "system:vulnscan", Name: "system:vulnscan"}
+	// SystemAPITokens writes the token.expired row, the first refused use of an expired personal API token (Phase 40,
+	// D-14). Like SystemACME it is an audit actor only and holds no permission.
+	SystemAPITokens = Actor{Type: ActorSystem, ID: "system:api-tokens", Name: "system:api-tokens"}
 )
 
 // Result is the outcome of an action.

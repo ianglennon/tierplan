@@ -758,12 +758,27 @@ func truncateEnvID(id string) string {
 // failed write turns the response into a 500: a refusal nobody can see is not
 // allowed to look like a normal one.
 func (r *Router) deny(w http.ResponseWriter, req *http.Request, p *rbac.Principal, status int, ptype, reason, envID, detail string) {
-	if err := r.auditDenial(req, p, reason, envID, nil); err != nil {
+	if err := r.auditDenial(req, p, reason, envID, tokenAuditDetails(p)); err != nil {
 		r.opts.Logger.Error("could not audit a denial; refusing with 500", "error", err, "reason", reason)
 		writeProblem(w, http.StatusInternalServerError, "internal error")
 		return
 	}
 	writeProblemType(w, status, ptype, detail)
+}
+
+// tokenAuditDetails are the audit details of a refusal of a token principal: that it came by
+// bearer and which credential it was, so the refusal is attributable to the token and
+// not only to its owner (D-14). They are nil for any other principal. The entry is
+// built once, so the refusal coalescer keeps them.
+func tokenAuditDetails(p *rbac.Principal) map[string]string {
+	if p == nil || p.Token == nil {
+		return nil
+	}
+	d := map[string]string{"via": "bearer"}
+	if p.Token.ID != "" {
+		d["credential_id"] = p.Token.ID
+	}
+	return d
 }
 
 // refuse answers a credential the Authenticator refused: the refusal's headers,

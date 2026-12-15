@@ -122,7 +122,8 @@ func TestTokenGateComesBeforeEnvironmentVisibility(t *testing.T) {
 
 // TestTokenGateAuditsEachRefusalWithItsCode checks the audit row of every token
 // refusal: one permission.denied row, reason the problem code, target the method
-// and route pattern, the owner as the actor, and no details.
+// and route pattern, the owner as the actor, and the details via bearer and the
+// token's credential_id (D-14).
 func TestTokenGateAuditsEachRefusalWithItsCode(t *testing.T) {
 	cases := []struct {
 		name, method, path, mode, code, target string
@@ -151,8 +152,8 @@ func TestTokenGateAuditsEachRefusalWithItsCode(t *testing.T) {
 			if e.Actor.Type != audit.ActorUser || e.Actor.ID != "admin-user" {
 				t.Fatalf("audit actor = %+v, want the owner admin-user", e.Actor)
 			}
-			if len(e.Details) != 0 {
-				t.Fatalf("audit details = %v, want none", e.Details)
+			if len(e.Details) != 2 || e.Details["via"] != "bearer" || e.Details["credential_id"] != "tok" {
+				t.Fatalf("audit details = %v, want via bearer and credential_id tok", e.Details)
 			}
 		})
 	}
@@ -344,5 +345,24 @@ func TestTokenRecheckFailsClosedWithoutARechecker(t *testing.T) {
 				t.Fatal("a session is refused on an Authenticator that cannot recheck")
 			}
 		})
+	}
+}
+
+// TestTokenAuditDetails: a token principal's refusal names the credential, a token with
+// no ID names only the transport, and any other principal adds nothing (D-14).
+func TestTokenAuditDetails(t *testing.T) {
+	if d := tokenAuditDetails(nil); d != nil {
+		t.Errorf("nil principal: %v, want none", d)
+	}
+	if d := tokenAuditDetails(&rbac.Principal{ID: "u"}); d != nil {
+		t.Errorf("session principal: %v, want none", d)
+	}
+	d := tokenAuditDetails(&rbac.Principal{ID: "u", Token: &rbac.TokenScope{ID: "tok-1"}})
+	if len(d) != 2 || d["via"] != "bearer" || d["credential_id"] != "tok-1" {
+		t.Errorf("token principal: %v, want via bearer and credential_id tok-1", d)
+	}
+	d = tokenAuditDetails(&rbac.Principal{ID: "u", Token: &rbac.TokenScope{}})
+	if _, has := d["credential_id"]; has || d["via"] != "bearer" {
+		t.Errorf("token with no ID: %v, want only via bearer", d)
 	}
 }

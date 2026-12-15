@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -75,11 +76,16 @@ type Bearer struct {
 	enabled func() bool
 	audit   AuditRecorder
 	log     *slog.Logger
+
+	// expiredMu guards expired, the tokens whose expiry was already audited. It is
+	// in memory only, so a restart may write one more row for the same token (AM-03).
+	expiredMu sync.Mutex
+	expired   map[string]struct{}
 }
 
 // NewBearer builds a Bearer over st.
 func NewBearer(st *store.Store, o BearerOptions) *Bearer {
-	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage, enabled: o.Enabled, audit: o.Audit, log: o.Log}
+	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage, enabled: o.Enabled, audit: o.Audit, log: o.Log, expired: map[string]struct{}{}}
 	if b.now == nil {
 		b.now = time.Now
 	}
@@ -167,6 +173,38 @@ func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string) {
 	}
 }
 
+// recordExpired writes the token.expired row of a token's first refused use after its
+// expiry, once per token per process (AM-03). The token is marked first, so concurrent
+// refusals write one row; a failed write is logged and not retried.
+func (b *Bearer) recordExpired(r *http.Request, tokenID, ownerID string, expiresAtNano int64) {
+	if b.audit == nil {
+		return
+	}
+	b.expiredMu.Lock()
+	_, done := b.expired[tokenID]
+	b.expired[tokenID] = struct{}{}
+	b.expiredMu.Unlock()
+	if done {
+		return
+	}
+	err := b.audit.Record(r.Context(), audit.Entry{
+		Actor:      audit.SystemAPITokens,
+		Action:     audit.ActionTokenExpired,
+		TargetType: "user",
+		TargetID:   ownerID,
+		Result:     audit.ResultDenied,
+		IP:         httpx.ClientIP(r.Context()),
+		UserAgent:  r.UserAgent(),
+		Details: map[string]string{
+			"credential_id": tokenID,
+			"expires_at":    time.Unix(0, expiresAtNano).UTC().Format(time.RFC3339),
+		},
+	})
+	if err != nil {
+		b.log.Error("could not audit a token expiry", "error", err, "credential_id", tokenID)
+	}
+}
+
 // on reports whether the server-wide switch lets tokens work.
 func (b *Bearer) on() bool { return b.enabled == nil || b.enabled() }
 
@@ -229,6 +267,9 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, err
 		return nil, invalidToken(ReasonUnknownToken, "")
 	}
 	if reason := b.refusal(tokenState(row)); reason != "" {
+		if reason == ReasonTokenExpired {
+			b.recordExpired(r, row.ID, row.OwnerID, row.ExpiresAt.Int64)
+		}
 		return nil, invalidToken(reason, row.ID)
 	}
 	return &rbac.Principal{
