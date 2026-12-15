@@ -127,7 +127,7 @@ func TestTokenGateAuditsEachRefusalWithItsCode(t *testing.T) {
 			[]func(*http.Request){header("Origin", publicOrigin)}},
 		{"session-only route, write scope", http.MethodPost, "/api/me/password", "write", rbac.TokenSessionRequired, "POST /api/me/password",
 			[]func(*http.Request){header("Origin", publicOrigin)}},
-		{"bare SelfService route reads as session-only (D-02)", http.MethodGet, "/api/me", "write", rbac.TokenSessionRequired, "GET /api/me", nil},
+		{"a session-only self-service GET (D-08)", http.MethodGet, "/api/me", "write", rbac.TokenSessionRequired, "GET /api/me", nil},
 		{"a Never permission", http.MethodGet, "/api/audit", "write", rbac.TokenNotPermitted, "GET /api/audit", nil},
 		{"an invalid mode (D-10)", http.MethodGet, "/api/me", "bogus", rbac.TokenNotPermitted, "GET /api/me", nil},
 	}

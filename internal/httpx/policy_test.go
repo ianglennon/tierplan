@@ -156,8 +156,10 @@ func newFixture(t *testing.T, tweak func(*Options)) *fixture {
 
 	Register(f.r, huma.Operation{OperationID: "readAudit", Method: http.MethodGet, Path: "/api/audit"},
 		rbac.Require(rbac.PermAuditRead), echo)
+	// Session-only, which is what a bare rbac.SelfService meant before checkRoute
+	// refused it (D-02), so the token-gate tests keep their expectations.
 	Register(f.r, huma.Operation{OperationID: "getMe", Method: http.MethodGet, Path: "/api/me"},
-		rbac.SelfService, echo)
+		rbac.SelfServiceSessionOnly, echo)
 	Register(f.r, huma.Operation{OperationID: "getPublic", Method: http.MethodGet, Path: "/api/public"},
 		rbac.Public, echo)
 	Register(f.r, huma.Operation{OperationID: "postPublic", Method: http.MethodPost, Path: "/api/public"},
@@ -988,4 +990,42 @@ func TestAnOversizedEnvironmentIDIsCutInTheRefusalEntry(t *testing.T) {
 	if got := len(entries[0].EnvID); got != 128 {
 		t.Fatalf("recorded environment ID is %d bytes, want it cut to 128", got)
 	}
+}
+
+// TestCheckRouteRefusesAnUnannotatedSelfServiceRoute pins D-02 and D-12: a
+// SelfService route must say what a token may do on it, so registering one with
+// no token annotation panics at startup, naming the method and path, through
+// Register and through Guarded alike.
+func TestCheckRouteRefusesAnUnannotatedSelfServiceRoute(t *testing.T) {
+	const want = "GET /api/me/unclassified is a self-service route with no token annotation"
+	t.Run("Register", func(t *testing.T) {
+		r := New(Options{})
+		msg := panicOf(func() {
+			Register(r, huma.Operation{OperationID: "unclassified", Method: http.MethodGet, Path: "/api/me/unclassified"},
+				rbac.SelfService, echo)
+		})
+		if !strings.Contains(msg, want) {
+			t.Fatalf("panic %q, want one containing %q", msg, want)
+		}
+	})
+	t.Run("Guarded", func(t *testing.T) {
+		r := New(Options{})
+		msg := panicOf(func() {
+			r.Guarded(http.MethodGet, "/api/me/unclassified", rbac.SelfService, http.NotFoundHandler())
+		})
+		if !strings.Contains(msg, want) {
+			t.Fatalf("panic %q, want one containing %q", msg, want)
+		}
+	})
+	t.Run("every annotation registers", func(t *testing.T) {
+		r := New(Options{})
+		if msg := panicOf(func() {
+			r.Guarded(http.MethodGet, "/api/me/a", rbac.SelfServiceRead, http.NotFoundHandler())
+			r.Guarded(http.MethodPost, "/api/me/b", rbac.SelfServiceWrite, http.NotFoundHandler())
+			r.Guarded(http.MethodPost, "/api/me/c", rbac.SelfServiceSessionOnly, http.NotFoundHandler())
+			r.Guarded(http.MethodGet, "/api/me/d", rbac.SelfService.NeverForTokens("a test route"), http.NotFoundHandler())
+		}); msg != "" {
+			t.Fatalf("panicked: %s", msg)
+		}
+	})
 }
