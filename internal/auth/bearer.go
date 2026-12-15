@@ -9,10 +9,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -55,6 +57,11 @@ type BearerOptions struct {
 	// Enabled reports the server-wide API token switch (D-11), read on every request
 	// and every recheck. A nil Enabled means on.
 	Enabled func() bool
+	// Audit receives the token.used row of a token's first use from an address in
+	// an hour (D-14). A nil Audit records nothing.
+	Audit AuditRecorder
+	// Log reports an audit write that failed. A nil Log means slog.Default.
+	Log *slog.Logger
 }
 
 // Bearer authenticates a personal API token (Phase 40). It reads the token and its
@@ -66,13 +73,18 @@ type Bearer struct {
 	limiter *IPLimiter
 	usage   *TokenUsage
 	enabled func() bool
+	audit   AuditRecorder
+	log     *slog.Logger
 }
 
 // NewBearer builds a Bearer over st.
 func NewBearer(st *store.Store, o BearerOptions) *Bearer {
-	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage, enabled: o.Enabled}
+	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage, enabled: o.Enabled, audit: o.Audit, log: o.Log}
 	if b.now == nil {
 		b.now = time.Now
+	}
+	if b.log == nil {
+		b.log = slog.Default()
 	}
 	return b
 }
@@ -119,8 +131,10 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 	p, err := b.authenticate(r, raw)
 	if err == nil && p != nil && p.Token != nil && b.usage != nil {
 		// Success only: a refusal never touches usage. This is a map update, not a write (D-13).
-		// The due flag is for the token.used audit row that 40-15 adds.
-		_ = b.usage.Touch(p.Token.ID, ip, b.now())
+		// A use that opens a new window for this token and address is the one that is audited (D-14).
+		if b.usage.Touch(p.Token.ID, ip, b.now()) {
+			b.recordUsed(r, p, ip)
+		}
 	}
 	if b.limiter != nil {
 		var ref *httpx.AuthRefusal
@@ -129,6 +143,28 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 		}
 	}
 	return p, err
+}
+
+// recordUsed writes the token.used row of a use that opened a window. It is best
+// effort: a failed write is logged, with no token value, and the request goes on
+// (research A6).
+func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string) {
+	if b.audit == nil {
+		return
+	}
+	err := b.audit.Record(r.Context(), audit.Entry{
+		Actor:      p.AuditActor(),
+		Action:     audit.ActionTokenUsed,
+		TargetType: "user",
+		TargetID:   p.ID,
+		Result:     audit.ResultSuccess,
+		IP:         ip,
+		UserAgent:  r.UserAgent(),
+		Details:    map[string]string{"credential_id": p.Token.ID, "via": "bearer"},
+	})
+	if err != nil {
+		b.log.Error("could not audit a token use", "error", err, "credential_id", p.Token.ID)
+	}
 }
 
 // on reports whether the server-wide switch lets tokens work.
