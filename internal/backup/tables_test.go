@@ -59,6 +59,8 @@ func TestEveryTableIsClassifiedForBackups(t *testing.T) {
 func TestTheTablesThatMustNeverTravelAreExcludedAndTheRestIncluded(t *testing.T) {
 	for _, name := range []string{
 		"sessions", "user_links", "env_join_tokens", "backup_runs",
+		// API tokens never travel (CP-9): a restored instance starts with none.
+		"api_tokens", "api_token_envs",
 		// Rebuilt by scanning (Phase 32 D-19): a restored instance scans again.
 		"vuln_results", "vuln_findings", "vuln_inventories", "vuln_aliases", "vuln_failures",
 	} {
