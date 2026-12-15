@@ -344,7 +344,7 @@ The `docs` job runs `make docs-check`, which is exactly the checks that read pro
 - The web tests named `*.docs.test.ts(x)`, through Vitest's file filter, which exits 1 when it matches no file.
 - `scripts/quarantine-check.sh`, which reads this page.
 
-`gen-check` is not part of it. Its only prose input is `docs/permissions.md`, which `TestDocsCommittedPermissionFilesMatchTheGenerator` also compares with the generator's output.
+`gen-check` is not part of it. Its prose inputs are `docs/permissions.md`, which `TestDocsCommittedPermissionFilesMatchTheGenerator` compares with the generator's output, and `docs/token-routes.md`, which `TestDocsTokenRoutesMatchTheRouter` compares with the router. The `docs` job runs both tests, so a hand edit of either page fails there too.
 
 Expect about 5 to 10 minutes for a docs-only pull request: `changes` takes about a minute, and in parallel `docs` takes 3 to 6 minutes with a warm Go cache (up to about 10 on a cold one), with `spdx` and `dco` under a minute each.
 
