@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/pflag"
 
@@ -61,7 +62,10 @@ func newEnforcement(t *testing.T) *enforcement {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := server.Build(context.Background(), cfg, slog.New(slog.DiscardHandler))
+	// The test-only token wrap reads servertest.TokenScopeHeader. A request without
+	// the header is unchanged, so the archetype matrix keeps its expectations (D-16).
+	srv, err := server.Build(context.Background(), cfg, slog.New(slog.DiscardHandler),
+		server.WithAuthenticatorWrap(servertest.WrapTokenAuth))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +83,14 @@ func newEnforcement(t *testing.T) *enforcement {
 // ended by its first flush, which is the handler having answered, so no timer
 // decides how long a stream is given. A refusal is immediate.
 func (e *enforcement) send(a servertest.Archetype, method, path string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.sendAs(a, nil, method, path)
+}
+
+// sendAs is send with a token scope: a non-nil scope rides on the archetype's
+// session in servertest.TokenScopeHeader, so the principal carries the scope as a
+// token's would (Phase 40 brings the real bearer). A nil scope is send exactly.
+func (e *enforcement) sendAs(a servertest.Archetype, scope *rbac.TokenScope, method, path string) *httptest.ResponseRecorder {
 	e.t.Helper()
 	servertest.EnsureEnvironments(e.t, e.srv.Store(), envA, envB)
 	servertest.EnsureGrants(e.t, e.srv.Store(), envA, envB)
@@ -101,6 +113,9 @@ func (e *enforcement) send(a servertest.Archetype, method, path string) *httptes
 		cookie, csrf := servertest.SessionFor(e.t, e.srv, id)
 		req.AddCookie(cookie)
 		req.Header.Set("X-CSRF-Token", csrf)
+	}
+	if scope != nil {
+		req.Header.Set(servertest.TokenScopeHeader, servertest.TokenScopeValue(*scope))
 	}
 	rec := &flushEnds{ResponseRecorder: httptest.NewRecorder(), end: cancel}
 	e.h.ServeHTTP(rec, req)
@@ -233,7 +248,12 @@ func (o outcome) String() string {
 // applies the matrix from the archetype's grant table, written out here
 // independently of the Checker it is testing.
 func expect(a servertest.Archetype, k kind, reg rbac.Permission, envID string) outcome {
-	g := servertest.GrantsOf(a)
+	return expectFor(servertest.GrantsOf(a), k, reg, envID)
+}
+
+// expectFor is expect for a grant table: an archetype's own, or the narrowed one
+// tokenGrants writes for a token scope.
+func expectFor(g servertest.Grants, k kind, reg rbac.Permission, envID string) outcome {
 	if g.Anonymous || g.Disabled {
 		return unauthorized
 	}
@@ -254,7 +274,7 @@ func expect(a servertest.Archetype, k kind, reg rbac.Permission, envID string) o
 		}
 		return forbidden
 	case kindEnvInstance:
-		if o := expect(a, kindEnv, reg, envID); o != allowed || g.InstanceAdmin {
+		if o := expectFor(g, kindEnv, reg, envID); o != allowed || g.InstanceAdmin {
 			return o
 		}
 		return forbidden
@@ -596,4 +616,227 @@ func TestEnvironmentListsShowOnlyWhatEachArchetypeCanSee(t *testing.T) {
 			}
 		})
 	}
+}
+
+// tokenPrincipal is a token scope on an owner's session: what a token of that
+// owner with that scope would be (D-14). The owner is a real archetype account.
+type tokenPrincipal struct {
+	owner servertest.Archetype
+	scope rbac.TokenScope
+}
+
+// tokenScope builds a scope of mode over the environments: nil is every
+// environment, a non-nil slice (empty included) is that list.
+func tokenScope(owner servertest.Archetype, mode rbac.TokenMode, envs []string) rbac.TokenScope {
+	s := rbac.TokenScope{Mode: mode, EnvScope: rbac.TokenEnvsAll}
+	if envs != nil {
+		s.EnvScope, s.Envs = rbac.TokenEnvsListed, envs
+	}
+	s.ID = "tok-" + string(owner) + "-" + mode.String() + "-" + envsLabel(s)
+	return s
+}
+
+// envsLabel names a scope's environments: "all", or "listed[A,B]".
+func envsLabel(s rbac.TokenScope) string {
+	if s.EnvScope != rbac.TokenEnvsListed {
+		return "all"
+	}
+	names := make([]string, 0, len(s.Envs))
+	for _, id := range s.Envs {
+		switch id {
+		case envA:
+			names = append(names, "A")
+		case envB:
+			names = append(names, "B")
+		default:
+			names = append(names, id)
+		}
+	}
+	return "listed[" + strings.Join(names, ",") + "]"
+}
+
+func (p tokenPrincipal) String() string {
+	return string(p.owner) + " " + p.scope.Mode.String() + " token over " + envsLabel(p.scope)
+}
+
+// tokenGrants narrows an archetype's grant table by a token scope, written here
+// from the D-05 rules and not from the Checker: an instance admin's token is
+// Admin on every environment and never an instance admin (D-09); no extra is
+// carried (D-06: every Extra is Never); a read scope caps every role at Viewer; a
+// listed scope keeps a role on A only when A is listed and on B only when B is
+// listed, folding the all-environments role into each listed one; listed [] keeps
+// nothing.
+func tokenGrants(a servertest.Archetype, scope rbac.TokenScope) servertest.Grants {
+	g := servertest.GrantsOf(a)
+	if g.InstanceAdmin {
+		g.InstanceAdmin, g.OnA, g.OnB, g.OnAll = false, rbac.RoleNone, rbac.RoleNone, rbac.RoleAdmin
+	}
+	g.Extras = nil
+	if scope.Mode == rbac.TokenModeRead {
+		g.OnA, g.OnB, g.OnAll = min(g.OnA, rbac.RoleViewer), min(g.OnB, rbac.RoleViewer), min(g.OnAll, rbac.RoleViewer)
+	}
+	if scope.EnvScope == rbac.TokenEnvsListed {
+		onA, onB := rbac.RoleNone, rbac.RoleNone
+		if slices.Contains(scope.Envs, envA) {
+			onA = max(g.OnA, g.OnAll)
+		}
+		if slices.Contains(scope.Envs, envB) {
+			onB = max(g.OnB, g.OnAll)
+		}
+		g.OnA, g.OnB, g.OnAll = onA, onB, rbac.RoleNone
+	}
+	return g
+}
+
+// tokenCodes are the problem codes the token gate refuses with.
+var tokenCodes = map[string]bool{
+	rbac.TokenSessionRequired: true,
+	rbac.TokenReadOnly:        true,
+	rbac.TokenNotPermitted:    true,
+}
+
+// expectToken says what route rec must answer a token of owner a with scope on
+// one environment, and the reason its permission.denied row must carry (empty
+// when allowed). The class is servertest's hand-written expectation and the
+// verdict servertest.ExpectedTokenVerdict, never the code under test. A refused
+// class is a 403 with the token code for every environment, seen, unseen or
+// missing, because the gate runs before visibility (D-05); a class that lets the
+// scope through is judged by the archetype rules applied to tokenGrants.
+func expectToken(t testing.TB, a servertest.Archetype, scope rbac.TokenScope, rec httpx.RouteRecord, k kind, reg rbac.Permission, envID string) (outcome, string) {
+	t.Helper()
+	class, ok := servertest.ExpectedRouteClass(rec)
+	if !ok {
+		t.Errorf("%s %s: servertest.ExpectedRouteClass has no class for it; class the route there", rec.Method, rec.Path)
+		return forbidden, rbac.TokenNotPermitted
+	}
+	if code := servertest.ExpectedTokenVerdict(class, rec.Method, scope.Mode); code != "" {
+		return forbidden, code
+	}
+	g := tokenGrants(a, scope)
+	switch o := expectFor(g, k, reg, envID); {
+	case o == unauthorized:
+		return o, "unauthenticated"
+	case o == notVisible:
+		return o, "environment_not_visible"
+	case o == forbidden && k == kindAudit:
+		return o, "no_audit_scope"
+	case o == forbidden && k == kindEnvInstance && expectFor(g, kindEnv, reg, envID) == allowed:
+		// A narrowed token is never an instance admin.
+		return o, "instance_admin_required"
+	case o == forbidden:
+		return o, "forbidden"
+	default:
+		return o, ""
+	}
+}
+
+// judgeToken sends one request as the token principal and checks the answer and
+// its audit row as the archetype driver does.
+func (e *enforcement) judgeToken(t *testing.T, p tokenPrincipal, rec httpx.RouteRecord, k kind, reg rbac.Permission, envID string) {
+	t.Helper()
+	want, reason := expectToken(t, p.owner, p.scope, rec, k, reg, envID)
+	// The refusal coalescer folds a repeat of one user's refusal of one route,
+	// reason and environment into a count (D-20), and the token principals of one
+	// owner share the owner's user ID. Closing its windows first makes this
+	// refusal a row of its own.
+	if err := e.srv.Refusals().Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	path := fill(rec.Path, envID)
+	scope := p.scope
+	before := e.denials()
+	rr := e.sendAs(p.owner, &scope, rec.Method, path)
+	after := e.denials()
+	who := p.String() + " on " + envID + " " + rec.Method + " " + path
+	envRoute := k == kindEnv || k == kindEnvInstance
+
+	if want == allowed {
+		if rr.Code == http.StatusUnauthorized || rr.Code == http.StatusForbidden ||
+			(envRoute && rr.Code == http.StatusNotFound && problemTypeOf(rr.Body.Bytes()) == "environment_not_found") {
+			t.Errorf("%s: %d %s, but the scope lets the owner's grant through", who, rr.Code, rr.Body)
+		}
+		if after.count != before.count {
+			t.Errorf("%s: an allowed request wrote %d permission.denied rows", who, after.count-before.count)
+		}
+		return
+	}
+
+	wantCode := map[outcome]int{unauthorized: http.StatusUnauthorized, forbidden: http.StatusForbidden, notVisible: http.StatusNotFound}[want]
+	if rr.Code == http.StatusUnprocessableEntity || rr.Code >= http.StatusInternalServerError {
+		t.Errorf("%s: a refusal answered %d, never 422 or 5xx: %s", who, rr.Code, rr.Body)
+		return
+	}
+	if rr.Code != wantCode {
+		t.Errorf("%s: %d %s, want %s (%s)", who, rr.Code, rr.Body, want, reason)
+		return
+	}
+	switch got := problemTypeOf(rr.Body.Bytes()); {
+	case tokenCodes[reason] && got != reason:
+		t.Errorf("%s: problem type %q, want %q", who, got, reason)
+	case want == notVisible && got != "environment_not_found":
+		t.Errorf("%s: problem type %q, want environment_not_found", who, got)
+	}
+	if after.count != before.count+1 {
+		t.Errorf("%s: permission.denied rows went from %d to %d, want one more", who, before.count, after.count)
+		return
+	}
+	if after.target != rec.Method+" "+rec.Path || after.result != "denied" {
+		t.Errorf("%s: audit row target %q result %q, want %q denied", who, after.target, after.result, rec.Method+" "+rec.Path)
+	}
+	if after.reason != reason {
+		t.Errorf("%s: audit reason %q, want %q", who, after.reason, reason)
+	}
+	if (envRoute || (k == kindSelfEnv && want == notVisible)) && after.envID != envID {
+		t.Errorf("%s: audit env_id %q, want the path value", who, after.envID)
+	}
+}
+
+// TestEveryRouteRefusesEveryArchetypeTokenScopeThatLacksItsClass is the
+// enforcement matrix for token scopes (D-14): every route of the assembled
+// server, judged with expectations written independently of the classification
+// and the gate (servertest.ExpectedRouteClass, servertest.ExpectedTokenVerdict
+// and tokenGrants).
+func TestEveryRouteRefusesEveryArchetypeTokenScopeThatLacksItsClass(t *testing.T) {
+	start := time.Now()
+	e := newEnforcement(t)
+	principals := []tokenPrincipal{
+		{owner: servertest.ArchetypeInstanceAdmin, scope: tokenScope(servertest.ArchetypeInstanceAdmin, rbac.TokenModeRead, nil)},
+	}
+
+	judged := map[rbac.RouteClass]int{}
+	for _, rec := range e.srv.Routes() {
+		k, reg := classify(rec)
+		switch k {
+		case kindSkip:
+			continue
+		case kindUnknown:
+			t.Errorf("%s %s: the enforcement harness does not recognise its requirement %+v; add an expectation for it", rec.Method, rec.Path, rec.Req)
+			continue
+		}
+		class, ok := servertest.ExpectedRouteClass(rec)
+		if !ok {
+			t.Errorf("%s %s: servertest.ExpectedRouteClass has no class for it; class the route there", rec.Method, rec.Path)
+			continue
+		}
+		judged[class]++
+		envs := []string{envA}
+		if k == kindEnv || k == kindSelfEnv || k == kindEnvInstance {
+			envs = []string{envA, envB}
+		}
+		t.Run(rec.Method+" "+rec.Path, func(t *testing.T) {
+			for _, envID := range envs {
+				for _, p := range principals {
+					e.judgeToken(t, p, rec, k, reg, envID)
+				}
+			}
+		})
+	}
+
+	// The walk must have met every class a token can be refused or let through by.
+	for _, c := range []rbac.RouteClass{rbac.RouteClassRead, rbac.RouteClassWrite, rbac.RouteClassNever, rbac.RouteClassSessionOnly} {
+		if judged[c] == 0 {
+			t.Errorf("no route of class %s was judged: the harness did not reach the registered routes", c)
+		}
+	}
+	t.Logf("token driver: routes judged by class %v in %s", judged, time.Since(start))
 }
