@@ -47,6 +47,9 @@ func TestTokenRouteOverrides(t *testing.T) {
 		{http.MethodPost, "/api/registries/tags/details", rbac.TokenNotPermitted},
 		// CP-2, G5: a policy write gated by images.read today.
 		{http.MethodPut, "/api/env/{envId}/vulns/scan/policy", rbac.TokenNotPermitted},
+		// Review WR-01: turning on auto-deploy registers an automation that runs
+		// with the owner's full, un-narrowed authority after the token is gone.
+		{http.MethodPut, "/api/env/{envId}/stacks/{stackId}/git/auto-deploy", rbac.TokenNotPermitted},
 		// D-07, D-08: a shell is for a signed-in person: open, attach (the
 		// WebSocket upgrade, sent here as a plain GET because the gate refuses
 		// before any upgrade), list and end one's own, and the shells.manage

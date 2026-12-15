@@ -107,10 +107,12 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET /api/environments/stream":            rbac.RouteClassSessionOnly, // CP-6: long-lived stream
 	"GET /api/pulls/{jobId}/stream":           rbac.RouteClassSessionOnly, // CP-6: long-lived stream
 
-	// Perm overrides, Never (15): logs are unmasked (D-07, CP-5), janitor
+	// Perm overrides, Never (16): logs are unmasked (D-07, CP-5), janitor
 	// evidence carries log lines (CP-5), volume sizes walk every node (D-07),
-	// tag lookups use stored credentials (D-07, CP-5), and the scan-policy PUT
-	// changes policy under images.read (CP-2).
+	// tag lookups use stored credentials (D-07, CP-5), the scan-policy PUT
+	// changes policy under images.read (CP-2), and turning on git auto-deploy
+	// registers an automation that runs with the owner's full authority after
+	// the token is gone (review WR-01).
 	"GET " + e("/containers/{containerId}/logs"):             rbac.RouteClassNever,
 	"GET " + e("/containers/{containerId}/logs/download"):    rbac.RouteClassNever,
 	"GET " + e("/containers/{containerId}/logs/stream"):      rbac.RouteClassNever,
@@ -126,6 +128,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET " + e("/images/tags"):                               rbac.RouteClassNever,
 	"POST " + e("/images/tags/details"):                      rbac.RouteClassNever,
 	"PUT " + e("/vulns/scan/policy"):                         rbac.RouteClassNever,
+	"PUT " + e("/stacks/{stackId}/git/auto-deploy"):          rbac.RouteClassNever,
 
 	// Perm overrides, SessionOnly (8): shells, the shell WebSocket and shell
 	// administration, and the two credential reveals (D-07, D-08).

@@ -6,7 +6,7 @@
 
 This page lists every route the server registers and what an API token scope meets on it. A route's permission gives its class, as listed in [permissions.md](permissions.md); a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. The page is generated from the router by `make gen`; do not edit it by hand.
 
-443 routes by effective class: read 125, write 72, never 208, session-only 20, public 11, exempt 7.
+443 routes by effective class: read 125, write 71, never 209, session-only 20, public 11, exempt 7.
 
 | Method | Path | Requirement | Permission class | Annotation | Effective class | ReadSafe | Read scope | Write scope | Reason |
 |---|---|---|---|---|---|---|---|---|---|
@@ -232,7 +232,7 @@ This page lists every route the server registers and what an API token scope mee
 | POST | /api/env/{envId}/stacks/{stackId}/drift/accept | perm stacks.update (environment) | write | unset | write |  | token_read_only | allow |  |
 | POST | /api/env/{envId}/stacks/{stackId}/files/reveal | perm secrets.reveal (environment) | never | session-only | session-only |  | session_required | session_required | credential reveal is for a signed-in person (D-07, D-08) |
 | GET | /api/env/{envId}/stacks/{stackId}/git | perm stacks.read (environment) | read | unset | read |  | allow | allow |  |
-| PUT | /api/env/{envId}/stacks/{stackId}/git/auto-deploy | perm stacks.deploy (environment) | write | unset | write |  | token_read_only | allow |  |
+| PUT | /api/env/{envId}/stacks/{stackId}/git/auto-deploy | perm stacks.deploy (environment) | write | never | never |  | token_not_permitted | token_not_permitted | turning on auto-deploy registers an automation that acts with the owner's full authority after the token is gone |
 | POST | /api/env/{envId}/stacks/{stackId}/git/check | perm stacks.read (environment) | read | unset | read |  | token_read_only | allow |  |
 | GET | /api/env/{envId}/stacks/{stackId}/git/commits | perm stacks.read (environment) | read | unset | read |  | allow | allow |  |
 | POST | /api/env/{envId}/stacks/{stackId}/git/detach | perm git.manage (environment) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
