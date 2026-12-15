@@ -6,6 +6,7 @@ package server_test
 import (
 	"net/http"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/rbac"
@@ -46,6 +47,19 @@ func TestTokenRouteOverrides(t *testing.T) {
 		{http.MethodPost, "/api/registries/tags/details", rbac.TokenNotPermitted},
 		// CP-2, G5: a policy write gated by images.read today.
 		{http.MethodPut, "/api/env/{envId}/vulns/scan/policy", rbac.TokenNotPermitted},
+		// D-07, D-08: a shell is for a signed-in person: open, attach (the
+		// WebSocket upgrade, sent here as a plain GET because the gate refuses
+		// before any upgrade), list and end one's own, and the shells.manage
+		// administrator's list and end.
+		{http.MethodPost, "/api/env/{envId}/containers/{containerId}/shell", rbac.TokenSessionRequired},
+		{http.MethodGet, "/api/env/{envId}/shell-sessions/{sessionId}/ws", rbac.TokenSessionRequired},
+		{http.MethodGet, "/api/env/{envId}/shells", rbac.TokenSessionRequired},
+		{http.MethodDelete, "/api/env/{envId}/shells/{shellId}", rbac.TokenSessionRequired},
+		{http.MethodGet, "/api/env/{envId}/active-shells", rbac.TokenSessionRequired},
+		{http.MethodDelete, "/api/env/{envId}/active-shells/{shellId}", rbac.TokenSessionRequired},
+		// D-07, D-08: credential reveal is for a signed-in person.
+		{http.MethodPost, "/api/env/{envId}/stacks/{stackId}/files/reveal", rbac.TokenSessionRequired},
+		{http.MethodPost, "/api/env/{envId}/stacks/{stackId}/variables/{name}/reveal", rbac.TokenSessionRequired},
 	}
 
 	param := regexp.MustCompile(`\{[^}]+\}`)
@@ -108,4 +122,27 @@ func TestTokenRouteOverrides(t *testing.T) {
 			}
 		})
 	}
+
+	// T-39-21: the shell attach is refused before the upgrade, so a token never
+	// holds a shell's WebSocket: the answer is a plain JSON problem, never a 101.
+	t.Run("the shell WebSocket upgrade refuses a token before the upgrade", func(t *testing.T) {
+		const ws = "/api/env/{envId}/shell-sessions/{sessionId}/ws"
+		if !known[http.MethodGet+" "+ws] {
+			t.Fatalf("GET %s is not in the router", ws)
+		}
+		scope := &rbac.TokenScope{ID: "tok-override-ws", Mode: rbac.TokenModeRead, EnvScope: rbac.TokenEnvsAll}
+		rec := s.tokenRequest(servertest.ArchetypeOperatorAExec, scope, http.MethodGet, fill(ws))
+		if rec.Code == http.StatusSwitchingProtocols || rec.Header().Get("Upgrade") != "" {
+			t.Fatalf("GET %s with a read scope upgraded: status %d, Upgrade %q", ws, rec.Code, rec.Header().Get("Upgrade"))
+		}
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GET %s with a read scope: status %d, want 403; body %s", ws, rec.Code, rec.Body)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+			t.Fatalf("GET %s with a read scope: Content-Type %q, want a JSON problem", ws, ct)
+		}
+		if got := problemTypeOf(rec.Body.Bytes()); got != rbac.TokenSessionRequired {
+			t.Fatalf("GET %s with a read scope: problem type %q, want %q", ws, got, rbac.TokenSessionRequired)
+		}
+	})
 }

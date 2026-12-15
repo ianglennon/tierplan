@@ -66,7 +66,8 @@ func registerStackVariables(r *httpx.Router, d StacksDeps) {
 			"The answer is never cached. Every reveal is audited as stack.value_revealed with the stack, the kind (file) and the path, never the content; if the audit row cannot be written the content is not sent. " +
 			"A refusal is audited as permission.denied. Needs secrets.reveal (Admin, or an Operator granted the extra).",
 		Tags: []string{"stacks"},
-	}, rbac.Requirement{Perm: rbac.PermSecretsReveal, Scope: rbac.ScopeEnvironment},
+	}, rbac.Requirement{Perm: rbac.PermSecretsReveal, Scope: rbac.ScopeEnvironment}.
+		SessionOnlyForTokens("credential reveal is for a signed-in person (D-07, D-08)"),
 		func(ctx context.Context, in *StackFileRevealInput) (*StackFileRevealOutput, error) {
 			return revealStackFile(ctx, d, in)
 		})
@@ -79,7 +80,8 @@ func registerStackVariables(r *httpx.Router, d StacksDeps) {
 			"The answer is never cached. Every reveal is audited as stack.value_revealed with the stack, the kind (variable) and the name, never the value; if the audit row cannot be written the value is not sent. " +
 			"A refusal is audited as permission.denied. Needs secrets.reveal (Admin, or an Operator granted the extra).",
 		Tags: []string{"stacks"},
-	}, rbac.Requirement{Perm: rbac.PermSecretsReveal, Scope: rbac.ScopeEnvironment},
+	}, rbac.Requirement{Perm: rbac.PermSecretsReveal, Scope: rbac.ScopeEnvironment}.
+		SessionOnlyForTokens("credential reveal is for a signed-in person (D-07, D-08)"),
 		func(ctx context.Context, in *StackVariableRevealInput) (*StackVariableRevealOutput, error) {
 			return revealStackVariable(ctx, d, in)
 		})
