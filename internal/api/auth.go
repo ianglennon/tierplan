@@ -241,7 +241,10 @@ func RegisterAuth(r *httpx.Router, d AuthDeps) {
 			return nil, internal("access", err)
 		}
 		admins := []string{}
-		if !acc.InstanceAdmin && len(acc.Envs) == 0 {
+		// A token is judged on its narrowed access, so a scope with no
+		// environments would look like a user with nothing while its owner is
+		// not one; a token is never told whom to ask (review WR-04).
+		if p.Token == nil && !acc.InstanceAdmin && len(acc.Envs) == 0 {
 			// Only a user with nothing is told whom to ask (D-08).
 			if admins, err = d.Store.RQ.ListActiveInstanceAdmins(ctx); err != nil {
 				return nil, internal("list instance admins", err)

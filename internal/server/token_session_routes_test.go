@@ -66,6 +66,41 @@ func TestTokenSessionRoutes(t *testing.T) {
 		}
 	})
 
+	// Review WR-04: a Listed scope with no environments narrows an Env Admin to
+	// nothing, but the token is not a user with nothing, so it is not told the
+	// instance admins' usernames; the owner's session is not told them either,
+	// and a session that really has nothing still is (D-08).
+	t.Run("GET /api/me tells no token whom to ask", func(t *testing.T) {
+		admins := func(a servertest.Archetype, scope *rbac.TokenScope) []string {
+			t.Helper()
+			rec := s.tokenRequest(a, scope, http.MethodGet, "/api/me")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/me as %s (token %t): status %d, want 200; body %s", a, scope != nil, rec.Code, rec.Body)
+			}
+			var me struct {
+				Administrators []string `json:"administrators"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
+				t.Fatal(err)
+			}
+			return me.Administrators
+		}
+		for _, mode := range []rbac.TokenMode{rbac.TokenModeRead, rbac.TokenModeWrite} {
+			zero := &rbac.TokenScope{ID: "tok-session-zero-" + mode.String(), Mode: mode, EnvScope: rbac.TokenEnvsListed}
+			for _, a := range []servertest.Archetype{servertest.ArchetypeEnvAdminA, servertest.ArchetypeNoGrant} {
+				if got := admins(a, zero); len(got) != 0 {
+					t.Fatalf("GET /api/me as %s with a zero-environment %s scope: administrators %q, want none", a, mode, got)
+				}
+			}
+		}
+		if got := admins(servertest.ArchetypeEnvAdminA, nil); len(got) != 0 {
+			t.Fatalf("GET /api/me as the Env Admin's session: administrators %q, want none", got)
+		}
+		if got := admins(servertest.ArchetypeNoGrant, nil); len(got) == 0 {
+			t.Fatal("GET /api/me as a session with no access: no administrators, want the instance admins (D-08)")
+		}
+	})
+
 	t.Run("logout is session-only and leaves the session", func(t *testing.T) {
 		for _, mode := range []rbac.TokenMode{rbac.TokenModeRead, rbac.TokenModeWrite} {
 			sess := s.session(servertest.ArchetypeViewerA)
