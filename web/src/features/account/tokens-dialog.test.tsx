@@ -10,6 +10,7 @@ import { queryClient } from "@/api/query-client";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { UserMenu } from "@/components/user-menu";
+import { TokensDialog } from "@/features/account/tokens-dialog";
 import "@/i18n";
 
 function token(over: Record<string, unknown> = {}) {
@@ -27,18 +28,39 @@ function token(over: Record<string, unknown> = {}) {
 
 let tokens: Array<Record<string, unknown>>;
 let enabled: boolean;
+let listStatus: number;
+// When set, the list answers only once this resolves.
+let listGate: Promise<void> | null;
+let revoke: (id: string) => Response | Promise<Response>;
+let calls: string[];
+let csrfSeen: Array<string | null>;
 
 beforeEach(() => {
   tokens = [token()];
   enabled = true;
+  listStatus = 200;
+  listGate = null;
+  calls = [];
+  csrfSeen = [];
+  revoke = (id) => {
+    tokens = tokens.filter((t) => t.id !== id);
+    return new Response(null, { status: 204 });
+  };
   setCsrfToken("csrf-1");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
+      calls.push(`${req.method} ${path}`);
+      if (req.method !== "GET") csrfSeen.push(req.headers.get("X-CSRF-Token"));
       if (path === "/api/me/tokens" && req.method === "GET") {
-        return Response.json({ apiTokensEnabled: enabled, tokens });
+        if (listGate) await listGate;
+        return listStatus === 200
+          ? Response.json({ apiTokensEnabled: enabled, tokens })
+          : Response.json({ title: "boom" }, { status: listStatus });
       }
+      const one = /^\/api\/me\/tokens\/([^/]+)$/.exec(path);
+      if (one?.[1] && req.method === "DELETE") return revoke(one[1]);
       return Response.json({}, { status: 404 });
     }),
   );
@@ -50,6 +72,24 @@ afterEach(() => {
   queryClient.clear();
   setCsrfToken(null);
 });
+
+function renderDialog(onOpenChange = vi.fn()) {
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <TokensDialog open onOpenChange={onOpenChange} />
+        <Toaster />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  return onOpenChange;
+}
+
+const dialog = () => screen.findByRole("dialog", { name: "API tokens" });
+const createButton = (d: HTMLElement) =>
+  within(d).getByRole("button", { name: "Create token" }) as HTMLButtonElement;
+const ACCOUNT_NOTE =
+  "If your account is disabled, your tokens stop working. They work again when it is enabled. To stop a token for good, revoke it.";
 
 function renderMenu() {
   render(
@@ -78,5 +118,289 @@ describe("the API tokens dialog from the user menu (D-17)", () => {
     expect(within(d).getByText("tpu_…k2JK")).toBeTruthy();
     expect(within(d).getByText("Read-only")).toBeTruthy();
     await waitFor(() => expect(within(d).getByText("Never used")).toBeTruthy());
+  });
+});
+
+describe("the token list states", () => {
+  it("shows the Empty block, the hint and no table when there are no live tokens (UC-01, UC-32)", async () => {
+    tokens = [];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("No API tokens")).toBeTruthy();
+    expect(
+      within(d).getByText(
+        "Create a token to let a script or a dashboard such as Homepage read from TierPlan.",
+      ),
+    ).toBeTruthy();
+    expect(within(d).queryByRole("table")).toBeNull();
+    expect(within(d).getByText(ACCOUNT_NOTE)).toBeTruthy();
+  });
+
+  it("shows four skeleton rows, aria-busy and a disabled Create token while loading (UC-02)", async () => {
+    let release = () => {};
+    listGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderDialog();
+    const d = await dialog();
+    const table = within(d).getByRole("table", { name: "API tokens" });
+    expect(table.getAttribute("aria-busy")).toBe("true");
+    expect(within(table).getAllByRole("row")).toHaveLength(5); // the header and four skeletons
+    expect(within(d).getByRole("status").textContent).toBe("Loading tokens");
+    expect(createButton(d).disabled).toBe(true);
+    expect(within(d).getByText(ACCOUNT_NOTE)).toBeTruthy();
+
+    release();
+    await within(d).findByText("Homepage");
+    expect(within(d).getByRole("table").getAttribute("aria-busy")).toBeNull();
+  });
+
+  it("shows a failed load as an alert with Retry in place of the table, and Retry reads it again (UC-03)", async () => {
+    listStatus = 500;
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("Couldn't load your tokens.")).toBeTruthy();
+    expect(within(d).getByText("Check the connection and try again.")).toBeTruthy();
+    expect(within(d).queryByRole("table")).toBeNull();
+    expect(createButton(d).disabled).toBe(true);
+    expect(within(d).getByText(ACCOUNT_NOTE)).toBeTruthy();
+
+    listStatus = 200;
+    fireEvent.click(within(d).getByRole("button", { name: "Retry" }));
+    expect(await within(d).findByText("Homepage")).toBeTruthy();
+    expect(within(d).queryByText("Couldn't load your tokens.")).toBeNull();
+  });
+
+  it("shows every column of a token, in the server's order (UC-04, UC-05)", async () => {
+    tokens = [
+      token({
+        id: "a".repeat(32),
+        name: "Dashboard",
+        hint: "tpu_…AAAA",
+        expiresAt: "2099-01-01T00:00:00Z",
+        lastUsedAt: "2026-12-14T10:00:00Z",
+        lastUsedIp: "203.0.113.5",
+      }),
+      token({ id: "b".repeat(32), name: "Old script", hint: "tpu_…BBBB" }),
+      token({
+        id: "c".repeat(32),
+        name: "Lapsed",
+        hint: "tpu_…CCCC",
+        expiresAt: "2026-01-01T00:00:00Z",
+        expired: true,
+      }),
+    ];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Dashboard");
+    for (const h of [
+      "Name",
+      "Access",
+      "Environments",
+      "Created",
+      "Expires",
+      "Last used",
+      "Last IP address",
+      "Actions",
+    ]) {
+      expect(within(d).getByRole("columnheader", { name: h })).toBeTruthy();
+    }
+    const rows = within(d).getAllByRole("row").slice(1);
+    expect(
+      rows.map((r) => within(r).getByText(/^(Dashboard|Old script|Lapsed)$/).textContent),
+    ).toEqual(["Dashboard", "Old script", "Lapsed"]);
+
+    const [used, never, lapsed] = rows as [HTMLElement, HTMLElement, HTMLElement];
+    expect(within(used).getByText("tpu_…AAAA")).toBeTruthy();
+    expect(within(used).getByText("Read-only")).toBeTruthy();
+    expect(within(used).getByText("All")).toBeTruthy();
+    expect(within(used).getByText("203.0.113.5")).toBeTruthy();
+    expect(within(used).queryByText("Never used")).toBeNull();
+    expect(within(used).queryByText("Expired")).toBeNull();
+
+    // Never used, never expires: the words, and a dash for the address.
+    expect(within(never).getByText("Never used")).toBeTruthy();
+    expect(within(never).getByText("Never")).toBeTruthy();
+    expect(within(never).getByText("—")).toBeTruthy();
+
+    // An expired token stays, muted, with its badge.
+    expect(within(lapsed).getByText("Expired")).toBeTruthy();
+    expect(lapsed.className).toContain("text-muted-foreground");
+    expect(within(lapsed).getByRole("button", { name: "Revoke, Lapsed" })).toBeTruthy();
+  });
+
+  it("scrolls inside its wrapper and never hides a column (UC-06)", async () => {
+    renderDialog();
+    const d = await dialog();
+    const table = await within(d).findByRole("table");
+    const wrapper = table.parentElement as HTMLElement;
+    expect(wrapper.className).toContain("max-h-80");
+    expect(wrapper.className).toContain("overflow-x-auto");
+    expect(wrapper.className).toContain("overflow-y-auto");
+    for (const th of within(table).getAllByRole("columnheader")) {
+      expect(th.className).not.toMatch(/\bhidden\b/);
+    }
+  });
+
+  it("shows the hint as plain text, never a button", async () => {
+    renderDialog();
+    const d = await dialog();
+    const hint = await within(d).findByText("tpu_…k2JK");
+    expect(hint.closest("button")).toBeNull();
+    expect(hint.closest("a")).toBeNull();
+    const cell = hint.closest("td") as HTMLElement;
+    expect(within(cell).queryByRole("button")).toBeNull();
+    expect(within(cell).queryByRole("link")).toBeNull();
+  });
+});
+
+describe("the switch-off notice and the account note", () => {
+  it("shows the notice only once the list has loaded, with Create token disabled (UC-29)", async () => {
+    enabled = false;
+    let release = () => {};
+    listGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderDialog();
+    const d = await dialog();
+    expect(within(d).queryByText("API tokens are turned off")).toBeNull();
+
+    release();
+    expect(await within(d).findByText("API tokens are turned off")).toBeTruthy();
+    expect(
+      within(d).getByText(
+        "An admin turned them off for this server. No token works until they are turned back on. You can still revoke your tokens.",
+      ),
+    ).toBeTruthy();
+    expect(createButton(d).disabled).toBe(true);
+    // Listing and revoking keep working while it is off.
+    expect(within(d).getByRole("button", { name: "Revoke, Homepage" })).toBeTruthy();
+    expect(within(d).getByText(ACCOUNT_NOTE)).toBeTruthy();
+  });
+
+  it("shows no notice while API tokens are on", async () => {
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Homepage");
+    expect(within(d).queryByText("API tokens are turned off")).toBeNull();
+    expect(within(d).getByText(ACCOUNT_NOTE)).toBeTruthy();
+  });
+});
+
+describe("revoking a token (TOK-04)", () => {
+  async function openConfirm() {
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Homepage");
+    fireEvent.click(within(d).getByRole("button", { name: "Revoke, Homepage" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Revoke Homepage?" });
+    return { d, confirm };
+  }
+
+  it("asks first, with Cancel focused, and sends nothing until Revoke token is pressed", async () => {
+    const { confirm } = await openConfirm();
+    expect(
+      within(confirm).getByText(
+        "Anything using this token stops working at once. Open live streams that use it end within 15 seconds. This can't be undone.",
+      ),
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(calls.filter((c) => c.startsWith("DELETE"))).toEqual([]);
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls.filter((c) => c.startsWith("DELETE"))).toEqual([]);
+  });
+
+  it("revokes with the CSRF token, toasts, reads the list again and drops the row", async () => {
+    const { d, confirm } = await openConfirm();
+    const before = calls.filter((c) => c === "GET /api/me/tokens").length;
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls).toContain(`DELETE /api/me/tokens/${"t".repeat(32)}`);
+    expect(csrfSeen).toEqual(["csrf-1"]);
+    expect(await screen.findByText("Token revoked.")).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.filter((c) => c === "GET /api/me/tokens").length).toBeGreaterThan(before),
+    );
+    expect(await within(d).findByText("No API tokens")).toBeTruthy();
+    expect(within(d).queryByText("Homepage")).toBeNull();
+    // The row is gone, so focus stays inside the dialog (Create token is not yet
+    // available in this view, so it falls to Close).
+    await waitFor(() => expect(d.contains(document.activeElement)).toBe(true));
+  });
+
+  it("cannot be dismissed while the request runs, and every Revoke is disabled until it ends (UC-18)", async () => {
+    let finish: (r: Response) => void = () => {};
+    revoke = () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    const { d, confirm } = await openConfirm();
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+    await within(confirm).findByText("Revoking…");
+    expect(
+      (within(confirm).getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (within(confirm).getByRole("button", { name: /Revoking/ }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.keyDown(confirm, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(
+      (
+        within(d).getByRole("button", {
+          name: "Revoke, Homepage",
+          hidden: true,
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    finish(new Response(null, { status: 204 }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("shows a failed revoke inside the confirmation and keeps it open (UC-19)", async () => {
+    revoke = () => Response.json({ title: "boom" }, { status: 500 });
+    const { d, confirm } = await openConfirm();
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+
+    const alert = await within(confirm).findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't revoke that token.");
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(within(d).getByText("Homepage", { selector: "span" })).toBeTruthy();
+    // It can be tried again, or backed out of.
+    expect(
+      (within(confirm).getByRole("button", { name: "Revoke token" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("counts a 404 as revoked: closes, toasts and reads the list again (UC-19)", async () => {
+    revoke = () => Response.json({ title: "gone" }, { status: 404 });
+    const { confirm } = await openConfirm();
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(await screen.findByText("Token revoked.")).toBeTruthy();
+    expect(calls.filter((c) => c === "GET /api/me/tokens").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("puts the whole name in the confirmation title so a long name can wrap (UC-20)", async () => {
+    const name = "n".repeat(64);
+    tokens = [token({ name })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findAllByText(name);
+    fireEvent.click(within(d).getByRole("button", { name: `Revoke, ${name}` }));
+    const confirm = await screen.findByRole("alertdialog");
+    const title = within(confirm).getByText(`Revoke ${name}?`);
+    expect(title.className).toContain("break-words");
   });
 });
