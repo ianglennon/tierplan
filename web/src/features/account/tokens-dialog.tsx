@@ -3,7 +3,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Braces, TriangleAlert } from "lucide-react";
-import { type RefObject, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { myTokensQuery, revokeMyToken, type TokenInfo } from "@/api/tokens";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -34,6 +34,8 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
+import { TokenCreateForm } from "@/features/account/token-create-form";
+import { TokenCreatedPanel } from "@/features/account/token-created-panel";
 import { TokensTable } from "@/features/account/tokens-table";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
@@ -41,12 +43,16 @@ import { toastSuccess } from "@/lib/toast";
 // 44px targets under 768px (D-64), the dense 32px size from there up.
 const TOUCH_HEIGHT = "h-11 md:h-8";
 
-// The create form and the show-once panel are views of this same dialog; 40-13
-// adds them. Only the list is rendered until then.
+// The create form and the show-once panel are views of this same dialog, not
+// nested dialogs: a modal on a modal fights the focus trap that Copy relies on.
 type View = "list" | "create" | "created";
 
-// Whether the Create token button opens the create view yet.
-const CREATE_WIRED = false;
+// What the show-once panel needs. The secret lives here, in component state,
+// until Done or until the dialog closes.
+interface Created {
+  token: TokenInfo;
+  secret: string;
+}
 
 interface RevokeTokenDialogProps {
   // The token being revoked; absent while the confirmation is closed.
@@ -153,7 +159,12 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   const t = useT();
   const queryClient = useQueryClient();
   const query = useQuery({ ...myTokensQuery, enabled: open });
-  const [view] = useState<View>("list");
+  const [view, setView] = useState<View>("list");
+  const [created, setCreated] = useState<Created | null>(null);
+  const [creating, setCreating] = useState(false);
+  // Set when the list comes back from the create or created view, so focus goes
+  // to Create token once it is on screen again.
+  const focusCreate = useRef(false);
   const [revoking, setRevoking] = useState<TokenInfo | null>(null);
   const createRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -162,9 +173,29 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   const tokens = data?.tokens ?? [];
   const failed = query.isError && !data;
   const enabled = data?.apiTokensEnabled ?? true;
-  const canCreate = CREATE_WIRED && !!data && !failed && enabled;
+  const canCreate = !!data && !failed && enabled;
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey: myTokensQuery.queryKey });
+
+  // Closing the dialog drops the draft and the secret.
+  useEffect(() => {
+    if (open) return;
+    setView("list");
+    setCreated(null);
+    setCreating(false);
+  }, [open]);
+
+  useEffect(() => {
+    if (view !== "list" || !focusCreate.current) return;
+    focusCreate.current = false;
+    (canCreate ? createRef.current : closeRef.current)?.focus();
+  }, [view, canCreate]);
+
+  function backToList() {
+    focusCreate.current = true;
+    setCreated(null);
+    setView("list");
+  }
 
   function restoreFocus() {
     // The revoked row is gone, so focus goes to Create token, or to Close while
@@ -174,10 +205,24 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // A request in flight and the show-once panel are not dismissed by
+        // Esc, a click outside or Close: the secret cannot be shown again.
+        if (!next && (creating || view === "created")) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent
         className="sm:max-w-240"
         showCloseButton={false}
+        onEscapeKeyDown={(event) => {
+          if (creating || view === "created") event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (creating || view === "created") event.preventDefault();
+        }}
         onCloseAutoFocus={(event) => {
           if (!returnFocusRef?.current) return;
           event.preventDefault();
@@ -185,9 +230,40 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
         }}
       >
         <DialogHeader>
-          <DialogTitle>{t("tokens.title")}</DialogTitle>
-          <DialogDescription>{t("tokens.body")}</DialogDescription>
+          <DialogTitle>
+            {view === "create"
+              ? t("tokens.create.title")
+              : view === "created"
+                ? t("tokens.created.title")
+                : t("tokens.title")}
+          </DialogTitle>
+          <DialogDescription>
+            {view === "create"
+              ? t("tokens.create.body")
+              : view === "created"
+                ? t("tokens.created.body")
+                : t("tokens.body")}
+          </DialogDescription>
         </DialogHeader>
+        {view === "create" ? (
+          <TokenCreateForm
+            onPendingChange={setCreating}
+            onCancel={backToList}
+            onDisabled={() => {
+              // The switch went off since the list loaded: the list says so.
+              refresh();
+              backToList();
+            }}
+            onCreated={(token, secret) => {
+              setCreated({ token, secret });
+              setView("created");
+              refresh();
+            }}
+          />
+        ) : null}
+        {view === "created" && created ? (
+          <TokenCreatedPanel token={created.token} secret={created.secret} onDone={backToList} />
+        ) : null}
         {view === "list" ? (
           <>
             {data && !data.apiTokensEnabled ? (
@@ -256,16 +332,24 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
             <p className="text-xs text-muted-foreground">{t("tokens.accountNote")}</p>
           </>
         ) : null}
-        <DialogFooter>
-          <Button ref={createRef} type="button" className={TOUCH_HEIGHT} disabled={!canCreate}>
-            {t("tokens.createButton")}
-          </Button>
-          <DialogClose asChild>
-            <Button ref={closeRef} type="button" variant="outline" className={TOUCH_HEIGHT}>
-              {t("tokens.close")}
+        {view === "list" ? (
+          <DialogFooter>
+            <Button
+              ref={createRef}
+              type="button"
+              className={TOUCH_HEIGHT}
+              disabled={!canCreate}
+              onClick={() => setView("create")}
+            >
+              {t("tokens.createButton")}
             </Button>
-          </DialogClose>
-        </DialogFooter>
+            <DialogClose asChild>
+              <Button ref={closeRef} type="button" variant="outline" className={TOUCH_HEIGHT}>
+                {t("tokens.close")}
+              </Button>
+            </DialogClose>
+          </DialogFooter>
+        ) : null}
         <RevokeTokenDialog
           token={revoking}
           onClose={() => setRevoking(null)}
