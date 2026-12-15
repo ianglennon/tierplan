@@ -27,14 +27,52 @@ type Requirement struct {
 	Scope       Scope
 	Public      bool
 	SelfService bool
+	// Token is the route's token annotation (D-02). On a Perm route it can only
+	// make the route stricter than its permission; on a SelfService route it is
+	// the route's class, and unset reads as SessionOnly; a Public route has none.
+	Token RouteToken
+	// TokenReason says why a Perm route is overridden (Never, SessionOnly or
+	// ReadSafe). The generated table of route classes prints it.
+	TokenReason string
 }
 
 var (
 	// Public marks a route reachable without authentication.
 	Public = Requirement{Public: true}
 	// SelfService marks a route any signed-in user may call about themselves.
+	// With no token annotation it is SessionOnly for tokens (D-02).
 	SelfService = Requirement{SelfService: true}
+	// SelfServiceRead is a SelfService route a read scope may call (on GET or
+	// HEAD) and a read-write scope may call.
+	SelfServiceRead = Requirement{SelfService: true, Token: RouteTokenRead}
+	// SelfServiceWrite is a SelfService route only a read-write scope may call.
+	SelfServiceWrite = Requirement{SelfService: true, Token: RouteTokenWrite}
+	// SelfServiceSessionOnly is a SelfService route no token scope may call: it
+	// answers a token with session_required (D-08).
+	SelfServiceSessionOnly = Requirement{SelfService: true, Token: RouteTokenSessionOnly}
 )
+
+// NeverForTokens returns a copy of the requirement that refuses every token
+// scope, with the reason the generated table prints.
+func (r Requirement) NeverForTokens(reason string) Requirement {
+	r.Token, r.TokenReason = RouteTokenNever, reason
+	return r
+}
+
+// SessionOnlyForTokens returns a copy of the requirement that answers every
+// token scope with session_required, with the reason the generated table prints.
+func (r Requirement) SessionOnlyForTokens(reason string) Requirement {
+	r.Token, r.TokenReason = RouteTokenSessionOnly, reason
+	return r
+}
+
+// ReadSafeForTokens returns a copy of the requirement marked ReadSafe: a non-GET
+// route over a Read permission that only reads, so a read scope may call it. D-04
+// ships no such route; adding one needs a test that the handler writes nothing.
+func (r Requirement) ReadSafeForTokens(reason string) Requirement {
+	r.Token, r.TokenReason = RouteTokenReadSafe, reason
+	return r
+}
 
 // MustBeValid panics at startup when a route declares no requirement, a
 // contradictory one, a permission that is not in the registry, or a scope that

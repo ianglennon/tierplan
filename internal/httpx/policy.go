@@ -599,6 +599,11 @@ func (r *Router) authorize(w http.ResponseWriter, req *http.Request, need rbac.R
 		r.deny(w, req, nil, http.StatusUnauthorized, "", rbac.ReasonUnauthenticated, envID, "Sign in to continue.")
 		return nil, nil, false
 	}
+	// Before visibility, so a refused class answers the same 403 whether the
+	// environment is seen, unseen or missing (D-05).
+	if !r.tokenGate(w, req, p, need, envID) {
+		return nil, nil, false
+	}
 
 	var env *Env
 	if need.Perm != "" && need.Scope == rbac.ScopeEnvironment {
@@ -656,6 +661,38 @@ func (r *Router) authorize(w http.ResponseWriter, req *http.Request, need rbac.R
 		return nil, nil, false
 	}
 	return p, env, true
+}
+
+// tokenDetails is the detail each token refusal is answered with.
+var tokenDetails = map[string]string{
+	rbac.TokenSessionRequired: "This route needs a signed-in session. An API token cannot use it.",
+	rbac.TokenReadOnly:        "This token is read-only, and this route changes state.",
+	rbac.TokenNotPermitted:    "API tokens cannot use this route.",
+}
+
+// tokenGate refuses a principal that carries a token scope on a route whose
+// effective class does not let that scope in (D-03, D-05). It answers 403 with
+// the problem code, which is also the audit reason of the permission.denied row
+// deny writes; it adds no audit details. A request without a token passes
+// untouched. Without a Checker a token is refused token_not_permitted (fail
+// closed). It reports whether the request may go on.
+func (r *Router) tokenGate(w http.ResponseWriter, req *http.Request, p *rbac.Principal, need rbac.Requirement, envID string) bool {
+	if p == nil || p.Token == nil {
+		return true
+	}
+	code := rbac.TokenNotPermitted
+	if r.opts.Checker != nil {
+		code = r.opts.Checker.TokenVerdict(p, need, req.Method)
+	}
+	if code == "" {
+		return true
+	}
+	detail, ok := tokenDetails[code]
+	if !ok {
+		code, detail = rbac.TokenNotPermitted, tokenDetails[rbac.TokenNotPermitted]
+	}
+	r.deny(w, req, p, http.StatusForbidden, code, code, envID, detail)
+	return false
 }
 
 func (r *Router) publicOrigin() string {

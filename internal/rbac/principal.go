@@ -27,7 +27,16 @@ type Principal struct {
 	// request. It is empty for users and for system principals that act for no
 	// one.
 	OnBehalfOf string
+	// Token is the scope of the API token the request was made with (D-10). It is
+	// nil for a session or a system principal. A token principal keeps Type
+	// PrincipalUser and ID the owner's user ID: the owner's live access, narrowed
+	// by the scope, decides what it may do.
+	Token *TokenScope
 }
+
+// IsToken reports whether the principal is acting through an API token. A nil
+// principal is not.
+func (p *Principal) IsToken() bool { return p != nil && p.Token != nil }
 
 // AuditActor is how the principal appears in the audit log: a user under its
 // ID and name, a system principal under its own name (D-51).

@@ -282,7 +282,7 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			"password that breaks the policy answers 422 with a stable code per field. Attempts are throttled per user and the " +
 			"refusal is 429 rate_limited. Audited as auth.password_changed.",
 		Tags: []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, in *ChangePasswordInput) (*ChangePasswordOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *ChangePasswordInput) (*ChangePasswordOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil || len(p.SessionIDHash) == 0 {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

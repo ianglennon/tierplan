@@ -21,7 +21,11 @@ type Permission struct {
 	// Dangerous marks permissions AUTH-07 treats specially: exec, secret
 	// reveal, volume delete, janitor policy, and the instance-admin-only
 	// tokens, deletes and backups.
-	Dangerous   bool
+	Dangerous bool
+	// TokenClass is what an API token may do with the permission (D-01). Unset
+	// reads as TokenNever, so a permission nobody has classed is not
+	// token-eligible; plan 39-04 sets every entry.
+	TokenClass  TokenClass
 	Description string
 }
 
