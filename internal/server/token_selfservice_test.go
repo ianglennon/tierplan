@@ -87,4 +87,15 @@ func TestTokenSelfServiceRoutes(t *testing.T) {
 			passes(t, servertest.ArchetypeOperatorA, scope("bulk-write", rbac.TokenModeWrite, rbac.TokenEnvsAll), http.MethodPost, path)
 		}
 	})
+
+	t.Run("fleet reads pass a read scope", func(t *testing.T) {
+		for _, path := range []string{"/api/fleet/failing", "/api/fleet/pools", "/api/fleet/updates"} {
+			passes(t, servertest.ArchetypeViewerAll, readAll("fleet-read"), http.MethodGet, path)
+		}
+	})
+
+	t.Run("the update check needs a write scope", func(t *testing.T) {
+		readOnly(t, servertest.ArchetypeViewerAll, readAll("check-read"), http.MethodPost, "/api/fleet/updates/check")
+		passes(t, servertest.ArchetypeOperatorA, scope("check-write", rbac.TokenModeWrite, rbac.TokenEnvsAll), http.MethodPost, "/api/fleet/updates/check")
+	})
 }

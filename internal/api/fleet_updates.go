@@ -312,7 +312,7 @@ func registerFleetUpdates(r *httpx.Router, d FleetDeps, fail func(what string, e
 			"show picks updates (the default), problems, ignored or all; counts gives how many each lists, and coverage what the checks have covered, so an empty list can be worded honestly. " +
 			"An environment that could not be read is named in notIncluded; one the caller may not read is neither listed nor named. At most 8 environments are read at once, each for at most 5 seconds.",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetUpdatesInput) (*FleetUpdatesOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *FleetUpdatesInput) (*FleetUpdatesOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -381,7 +381,7 @@ func registerFleetCheck(r *httpx.Router, d FleetDeps, fail func(what string, err
 			"With no environments given, every environment the caller may read is considered. Answers within 60 seconds; a check that takes longer is 504 check_timed_out, and what it learned stays stored. " +
 			"One request per 30 seconds per caller: another is 429 " + problemTooManyRequests + ".",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetCheckInput) (*FleetCheckOutput, error) {
+	}, rbac.SelfServiceWrite, func(ctx context.Context, in *FleetCheckInput) (*FleetCheckOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
