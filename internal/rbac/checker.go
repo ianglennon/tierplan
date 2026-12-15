@@ -208,7 +208,23 @@ func (c *Checker) Check(ctx context.Context, p *Principal, req Requirement, envI
 	if p == nil {
 		return deny(ReasonUnauthenticated)
 	}
+	if p.Token != nil && p.Type != PrincipalUser {
+		// A token is only ever carried by a user principal (phase 39 D-10).
+		return deny(ReasonForbidden)
+	}
 	if req.SelfService {
+		if p.Token == nil {
+			return Decision{Allowed: true}
+		}
+		// A token whose owner is disabled, deleted or unknown holds nothing, on a
+		// SelfService route too (phase 39 gap G3).
+		a, err := c.Access(ctx, p)
+		if err != nil {
+			return Decision{Reason: ReasonForbidden, Err: fmt.Errorf("rbac: check self service: %w", err)}
+		}
+		if !a.Active {
+			return deny(ReasonOwnerInactive)
+		}
 		return Decision{Allowed: true}
 	}
 	reg, ok := c.reg.Lookup(req.Perm)
@@ -293,7 +309,7 @@ func (c *Checker) EffectivePermissions(ctx context.Context, p *Principal) (globa
 	if p == nil {
 		return nil, perEnv, nil
 	}
-	if p.Type == PrincipalSystem && p.OnBehalfOf == "" {
+	if p.Type == PrincipalSystem && p.OnBehalfOf == "" && p.Token == nil {
 		for _, perm := range SystemPrincipals[p.ID] {
 			reg, ok := c.reg.Lookup(perm)
 			if !ok {

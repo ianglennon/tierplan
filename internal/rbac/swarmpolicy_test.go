@@ -114,3 +114,26 @@ func TestCheckServiceSpecAnAutomationIsJudgedAsItsOwner(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceSpecAnEnvAdminsWriteTokenIsRefusedLikeAnOperator: a token is never
+// an Env Admin for the privileged-service check (phase 39 gap G1, CP-10). An Env
+// Admin's or an instance admin's write token gets the Operator's refusal, with
+// the same findings and message; the owner's session is still accepted.
+func TestServiceSpecAnEnvAdminsWriteTokenIsRefusedLikeAnOperator(t *testing.T) {
+	f := composeFx(t)
+	op := decideService(t, f, user("operator"), "env-a", privilegedService, nil)
+	if op.Allowed {
+		t.Fatalf("operator: %+v, want refused", op)
+	}
+	for _, who := range []string{"envadmin", "root"} {
+		for _, scope := range []rbac.TokenEnvScope{rbac.TokenEnvsAll, rbac.TokenEnvsListed} {
+			d := decideService(t, f, withToken(user(who), rbac.TokenModeWrite, scope, "env-a"), "env-a", privilegedService, nil)
+			if d.Allowed || d.Reason != op.Reason || d.Message != op.Message || len(d.Findings) != len(op.Findings) {
+				t.Errorf("%s token (scope %d): %+v, want the operator's refusal %+v", who, scope, d, op)
+			}
+		}
+		if d := decideService(t, f, user(who), "env-a", privilegedService, nil); !d.Allowed {
+			t.Errorf("%s session: %+v, want allowed (CP-10 changes tokens only)", who, d)
+		}
+	}
+}
