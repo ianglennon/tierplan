@@ -455,6 +455,15 @@ const (
 const (
 	// A personal API token was created. The entry carries credential_id, name, mode, env_scope and expires_at.
 	ActionTokenCreated = "token.created"
+	// A personal API token was revoked, by its owner or because the owner was deleted. The entry carries credential_id,
+	// name and reason (owner_revoked or owner_deleted).
+	ActionTokenRevoked = "token.revoked"
+	// A personal API token was refused for the first time after its expiry, once per token per process. The entry
+	// carries credential_id and expires_at.
+	ActionTokenExpired = "token.expired"
+	// A personal API token authenticated a request: one row per token per client address per hour. The entry carries
+	// credential_id and via (the route class or transport it was presented on).
+	ActionTokenUsed = "token.used"
 )
 
 // The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key

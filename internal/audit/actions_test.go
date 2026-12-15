@@ -90,11 +90,14 @@ func TestEveryPhase3ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
 // carry the token secret or its hash: the presented value is never a detail (D-14).
 var phase40DetailKeys = map[string][]string{
 	audit.ActionTokenCreated: {"credential_id", "name", "mode", "env_scope", "expires_at"},
+	audit.ActionTokenRevoked: {"credential_id", "name", "reason"},
+	audit.ActionTokenExpired: {"credential_id", "expires_at"},
+	audit.ActionTokenUsed:    {"credential_id", "via"},
 }
 
 func TestEveryPhase40ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
-	if got := len(phase40DetailKeys); got != 1 {
-		t.Fatalf("the table covers %d actions, want the 1 of the Phase 40 vocabulary so far", got)
+	if got := len(phase40DetailKeys); got != 4 {
+		t.Fatalf("the table covers %d actions, want the 4 of the Phase 40 vocabulary", got)
 	}
 	f := newFixture(t)
 	for action, keys := range phase40DetailKeys {
