@@ -356,7 +356,7 @@ func registerAllStacks(r *httpx.Router, d StacksDeps) {
 			"run over every environment together, before the 500-row cap, so at most 500 stacks come back across all the groups, " +
 			"with total the number that matched, unfilteredTotal the number before the search and the status filter and statusCounts the chip numbers, counted before them too.",
 		Tags: []string{"stacks"},
-	}, rbac.SelfService, func(ctx context.Context, in *AllStacksInput) (*AllStacksOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *AllStacksInput) (*AllStacksOutput, error) {
 		return listAllStacks(ctx, d, in)
 	})
 }

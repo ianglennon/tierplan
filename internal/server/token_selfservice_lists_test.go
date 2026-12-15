@@ -4,6 +4,7 @@
 package server_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -76,6 +77,44 @@ func TestTokenSelfServiceLists(t *testing.T) {
 			if code := passes(t, servertest.ArchetypeViewerAll, readAll("jobs"), http.MethodGet, path); code != http.StatusOK {
 				t.Fatalf("GET %s with a read scope: status %d, want 200", path, code)
 			}
+		}
+	})
+
+	t.Run("the git, stack and findings lists pass a read scope", func(t *testing.T) {
+		for _, path := range []string{
+			"/api/git/credentials", "/api/git/credentials/cred-missing",
+			"/api/git/repos", "/api/git/repos/repo-missing",
+			"/api/stacks", "/api/stack-jobs", "/api/vulns/findings",
+		} {
+			passes(t, servertest.ArchetypeViewerAll, readAll("git-stacks-findings"), http.MethodGet, path)
+		}
+	})
+
+	t.Run("the stacks list narrows", func(t *testing.T) {
+		// groups answers GET /api/stacks under sc: the number of environment groups,
+		// and whether anything at all (a failed environment or a stack) is listed.
+		groups := func(t *testing.T, sc *rbac.TokenScope) (int, bool) {
+			t.Helper()
+			rec := s.tokenRequest(servertest.ArchetypeViewerAll, sc, http.MethodGet, "/api/stacks")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/stacks with a %s scope: status %d, want 200; body %s", sc.Mode, rec.Code, rec.Body)
+			}
+			var body struct {
+				Groups             []json.RawMessage `json:"groups"`
+				FailedEnvironments []json.RawMessage `json:"failedEnvironments"`
+				Total              int               `json:"total"`
+				UnfilteredTotal    int               `json:"unfilteredTotal"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("GET /api/stacks: decode: %v; body %s", err, rec.Body)
+			}
+			return len(body.Groups), len(body.FailedEnvironments) != 0 || body.Total != 0 || body.UnfilteredTotal != 0
+		}
+		if n, _ := groups(t, readAll("stacks-all")); n != 2 {
+			t.Fatalf("a read scope over all environments answers %d environment groups, want 2 (A and B)", n)
+		}
+		if n, listed := groups(t, scope("stacks-none", rbac.TokenModeRead, rbac.TokenEnvsListed)); n != 0 || listed {
+			t.Fatalf("a read scope listing no environment answers %d groups (anything else: %v), want an empty list", n, listed)
 		}
 	})
 }
