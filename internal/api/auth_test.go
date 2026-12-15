@@ -431,9 +431,13 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	log := slog.New(slog.NewJSONHandler(f.logs, nil))
 	login := auth.NewLogin(f.st, f.sess, f.aud, 5, 30*time.Minute, f.limiter, log, f.clk.now)
 	checker := rbac.NewChecker(f.st)
+	// The composite, like the server: a bearer token or else the session cookie (Phase 40, D-02).
+	composite := auth.NewCompositeAuthenticator(
+		auth.NewBearer(f.st, auth.BearerOptions{Now: f.clk.now, Enabled: f.inst.APITokensEnabled}),
+		auth.NewAuthenticator(f.st, authIdle, f.inst.CookieScope, f.clk.now))
 	opts := httpx.Options{
 		Checker:       checker,
-		Authenticator: auth.NewAuthenticator(f.st, authIdle, f.inst.CookieScope, f.clk.now),
+		Authenticator: composite,
 		Auditor:       f.aud,
 		MutationGuard: auth.NewCSRFGuard(f.sess),
 		PublicOrigin:  f.inst.PublicOrigin,
