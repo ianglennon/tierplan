@@ -608,7 +608,7 @@ func checkPorts(doc, envSection, listen string) []string {
 	return bad
 }
 
-func TestHTTPSDocs(t *testing.T) {
+func TestDocsHTTPS(t *testing.T) {
 	guide := repoText(t, "docs/https.md")
 	readme := repoText(t, "README.md")
 	proxy := repoText(t, "docs/reverse-proxy.md")

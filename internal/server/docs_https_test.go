@@ -108,9 +108,9 @@ func guidePhrasesBite(t *testing.T, doc string, rows []guidePhrase) {
 	}
 }
 
-// TestHTTPSDocsHSTSNumbers: the HSTS ramp, the dwell before each step and the withdrawal window the
+// TestDocsHTTPSHSTSNumbers: the HSTS ramp, the dwell before each step and the withdrawal window the
 // guide quotes are the constants of hsts.go.
-func TestHTTPSDocsHSTSNumbers(t *testing.T) {
+func TestDocsHTTPSHSTSNumbers(t *testing.T) {
 	guide := guideText(t)
 
 	var steps []string
@@ -145,10 +145,10 @@ func TestHTTPSDocsHSTSNumbers(t *testing.T) {
 	guidePhrasesBite(t, guide, rows)
 }
 
-// TestHTTPSDocsServerDefaults: the self-signed certificate's lifetime, the interval at which supplied
+// TestDocsHTTPSServerDefaults: the self-signed certificate's lifetime, the interval at which supplied
 // certificate files are read again, and the TLS floor and HTTP/2 the listener offers, as the guide quotes
 // them.
-func TestHTTPSDocsServerDefaults(t *testing.T) {
+func TestDocsHTTPSServerDefaults(t *testing.T) {
 	guide := guideText(t)
 	const (
 		secDefault = "How TierPlan serves HTTPS by default"

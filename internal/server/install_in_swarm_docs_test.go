@@ -70,7 +70,7 @@ type swarmStackFile struct {
 	Volumes map[string]any `yaml:"volumes"`
 }
 
-func TestInstallInSwarmDocsStackFile(t *testing.T) {
+func TestDocsInstallInSwarmStackFile(t *testing.T) {
 	doc := swarmGuideText(t)
 	section := guideSection(doc, "The stack file")
 	if section == "" {
@@ -156,10 +156,10 @@ func selfRoutePart(doc string) string {
 	return strings.Join(out, "\n")
 }
 
-// TestInstallInSwarmDocsSelfNetworkLinesMatchTheUI ties the optional self network lines of the stack file section to the
+// TestDocsInstallInSwarmSelfNetworkLinesMatchTheUI ties the optional self network lines of the stack file section to the
 // text the UI shows (D-03): the fenced block is the deployer's snippet for the guide's service name, it parses as YAML and
 // names tierplan-self as external, and the page gives the service update command, the order rule and the pre-create command.
-func TestInstallInSwarmDocsSelfNetworkLinesMatchTheUI(t *testing.T) {
+func TestDocsInstallInSwarmSelfNetworkLinesMatchTheUI(t *testing.T) {
 	doc := swarmGuideText(t)
 	stackSection := guideSection(doc, "The stack file")
 	part := selfRoutePart(stackSection)
@@ -211,7 +211,7 @@ func TestInstallInSwarmDocsSelfNetworkLinesMatchTheUI(t *testing.T) {
 	}
 }
 
-func TestInstallInSwarmDocsSectionsAndLinks(t *testing.T) {
+func TestDocsInstallInSwarmSectionsAndLinks(t *testing.T) {
 	doc := swarmGuideText(t)
 	for _, h := range []string{
 		"Before you start",
