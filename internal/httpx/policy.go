@@ -138,9 +138,9 @@ func StillAuthorized(ctx context.Context) bool {
 }
 
 // recheck builds the closure Guarded stores for StillAuthorized: the same checks
-// authorize makes, in the same order (session, visibility, environment, then
-// permission), for this principal, requirement and environment.
-func (r *Router) recheck(route string, p *rbac.Principal, need rbac.Requirement, envID string) func(context.Context) bool {
+// authorize makes, in the same order (session, token, visibility, environment,
+// then permission), for this principal, requirement, method and environment.
+func (r *Router) recheck(route, method string, p *rbac.Principal, need rbac.Requirement, envID string) func(context.Context) bool {
 	return func(ctx context.Context) bool {
 		deny := func(why string, err error) bool {
 			if err != nil {
@@ -156,6 +156,11 @@ func (r *Router) recheck(route string, p *rbac.Principal, need rbac.Requirement,
 		}
 		if r.opts.Checker == nil {
 			return deny("no checker", nil)
+		}
+		// The same token verdict as authorize's tokenGate, so a long-lived route
+		// never keeps a token its class refuses.
+		if p.Token != nil && r.opts.Checker.TokenVerdict(p, need, method) != "" {
+			return deny("token", nil)
 		}
 		if need.Perm != "" && need.Scope == rbac.ScopeEnvironment {
 			// The same order as authorize (D-08): a user whose last grant on the
@@ -293,7 +298,18 @@ func inEnvTree(path string) bool {
 // checkRoute panics at registration when a requirement and its path disagree:
 // an environment-scoped permission must live under /api/env/{envId}/ (so the
 // environment is resolved), and nothing else may (D-48).
+//
+// It also refuses a token annotation the method contradicts (D-02): ReadSafe on a
+// GET or HEAD, which is read already, and a SelfService Read route on any other
+// method, which would refuse every read scope (give it Write or SessionOnly).
 func checkRoute(method, path string, need rbac.Requirement) {
+	isRead := method == http.MethodGet || method == http.MethodHead
+	switch {
+	case need.Token == rbac.RouteTokenReadSafe && isRead:
+		panic(fmt.Sprintf("httpx: %s %s: ReadSafe is for a non-GET route that only reads (D-02)", method, path))
+	case need.SelfService && need.Token == rbac.RouteTokenRead && !isRead:
+		panic(fmt.Sprintf("httpx: %s %s: a SelfService Read route must be a GET or HEAD; give it Write or SessionOnly (D-02)", method, path))
+	}
 	need.MustBeValid()
 	if envScoped := need.Perm != "" && need.Scope == rbac.ScopeEnvironment; envScoped != inEnvTree(path) {
 		panic(fmt.Sprintf("httpx: %s %s: environment-scoped routes, and only those, live under %s/ (D-48)", method, path, envPathPrefix))
@@ -828,7 +844,7 @@ func (r *Router) Guarded(method, path string, need rbac.Requirement, h http.Hand
 			ctx = context.WithValue(ctx, envKey{}, env)
 		}
 		// So a long-lived handler can re-validate what authorised it (WR-02).
-		ctx = context.WithValue(ctx, recheckKey{}, r.recheck(method+" "+path, p, need, envID))
+		ctx = context.WithValue(ctx, recheckKey{}, r.recheck(method+" "+path, method, p, need, envID))
 		h.ServeHTTP(w, req.WithContext(ctx))
 	}))
 }
