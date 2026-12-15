@@ -71,3 +71,33 @@ func TestPullsOwnerSeesOnlyEnvironmentsTheTokenMaySee(t *testing.T) {
 		})
 	}
 }
+
+// A token cancels a pull only where it holds images.pull after narrowing, whoever started
+// the pull: ownership alone would let a token stop its owner's pulls in environments
+// outside its scope (phase 39 gap G2). The session of the user who started it may cancel,
+// as before.
+func TestPullsTokenCancelNeedsImagesPullOnTheEnvironment(t *testing.T) {
+	t.Parallel()
+	d := pullTokenFixture(t)
+	write := func(id string, env rbac.TokenEnvScope, envs ...string) *rbac.TokenScope {
+		return &rbac.TokenScope{ID: id, Mode: rbac.TokenModeWrite, EnvScope: env, Envs: envs}
+	}
+	for _, tc := range []struct {
+		name  string
+		owner string
+		p     *rbac.Principal
+		want  bool
+	}{
+		{"the owner's session", "owner", pullPrincipal("owner", nil), true},
+		{"an Operator owner's write token over all environments", "owner", pullPrincipal("owner", write("t-all", rbac.TokenEnvsAll)), true},
+		{"a write token listing env-a", "owner", pullPrincipal("owner", write("t-a", rbac.TokenEnvsListed, "env-a")), false},
+		{"a Viewer owner's write token", "viewer", pullPrincipal("viewer", write("t-viewer", rbac.TokenEnvsAll)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := jobs.Job{ID: "job-1", Kind: pullJobKind, Owner: "user:" + tc.owner, EnvID: "env-b"}
+			if got := d.mayCancel(context.Background(), tc.p, job); got != tc.want {
+				t.Errorf("mayCancel = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -47,7 +47,7 @@ func registerUpdateJobs(r *httpx.Router, d UpdatesDeps) {
 			"Every update on an environment you may read (environments.read) is listed, whoever started it; an update on any other environment is left out, as if it did not exist. " +
 			"An update that has left the server's history is not listed, and its job answers 404 update_job_not_found.",
 		Tags: []string{"environments"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceRead,
 		func(ctx context.Context, _ *struct{}) (*ImageUpdateJobListOutput, error) {
 			return listImageUpdateJobs(ctx, d)
 		})

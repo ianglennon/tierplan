@@ -295,7 +295,7 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 		Description: "The pull as it stands now, for a browser that returns to a pull it started. A pull is kept for 10 minutes after it ends. " +
 			"Only the user who started it, or an instance admin, can read it; anyone else gets 404 pull_not_found.",
 		Tags: []string{"images"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceRead,
 		func(ctx context.Context, in *PullJobInput) (*PullJobOutput, error) {
 			p := httpx.PrincipalFrom(ctx)
 			if p == nil || d.Jobs == nil {
@@ -316,13 +316,13 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 			"Only the user who started the pull, or a holder of images.pull on the pull's environment, may cancel it: anyone else who may not see the pull gets 404 pull_not_found, and one who sees it but cannot cancel gets 403 (audited as permission.denied). " +
 			"A pull that has already ended answers 409 pull_finished and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried.",
 		Tags: []string{"images"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceWrite,
 		func(ctx context.Context, in *PullCancelInput) (*PullJobOutput, error) {
 			return cancelPull(ctx, d, in)
 		})
 
 	lim := &streamLimiter{max: d.MaxStreamsPerUser, open: map[string]int{}}
-	r.Guarded(http.MethodGet, "/api/pulls/{jobId}/stream", rbac.SelfService, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	r.Guarded(http.MethodGet, "/api/pulls/{jobId}/stream", rbac.SelfServiceSessionOnly, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		servePullStream(w, req, d, lim)
 	}))
 }
@@ -382,7 +382,7 @@ func cancelPull(ctx context.Context, d PullsDeps, in *PullCancelInput) (*PullJob
 	if !ok || !d.pullVisible(ctx, p, job) {
 		return nil, gone
 	}
-	if job.Owner != pullOwner(p) && !d.canPullOn(ctx, p, job.EnvID) {
+	if !d.mayCancel(ctx, p, job) {
 		return nil, d.refuseCancel(ctx, p, job, in.UserAgent)
 	}
 	switch err := d.Jobs.Cancel(in.JobID); {
@@ -415,6 +415,17 @@ func cancelPull(ctx context.Context, d PullsDeps, in *PullCancelInput) (*PullJob
 		return nil, gone
 	}
 	return &PullJobOutput{CacheControl: "no-store", Body: pullJobBody(job)}, nil
+}
+
+// mayCancel reports whether the caller may cancel the job. A session may cancel a pull it
+// started, as before. Anyone else, and every token, needs images.pull on the job's
+// environment, checked after the token's narrowing: being the owner is not enough for a
+// token, whose scope may not reach the environment (phase 39 gap G2).
+func (d PullsDeps) mayCancel(ctx context.Context, p *rbac.Principal, job jobs.Job) bool {
+	if p.Token == nil && job.Owner == pullOwner(p) {
+		return true
+	}
+	return d.canPullOn(ctx, p, job.EnvID)
 }
 
 // canPullOn reports whether the caller holds images.pull on the environment.
