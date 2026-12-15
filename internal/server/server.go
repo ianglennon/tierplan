@@ -1463,7 +1463,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		authn = bo.wrapAuth(authn)
 	}
 	// One credential per request: a TierPlan bearer, or else the session (D-02, D-03).
-	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock})
+	// Failed bearer attempts have a limiter of their own: ten at once, then one per 6 s per address,
+	// so a broken script cannot lock browser sign-in (D-12).
+	bearerLimiter := auth.NewIPLimiter(6*time.Second, 10, 10*time.Minute, bo.tokenClock)
+	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter})
 	authn = auth.NewCompositeAuthenticator(bearer, authn)
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{

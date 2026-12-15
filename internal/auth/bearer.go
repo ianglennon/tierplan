@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/httpx"
@@ -27,6 +28,7 @@ const (
 	ReasonOwnerDisabled       = "owner_disabled"
 	ReasonUnsupportedScope    = "unsupported_scope"
 	ReasonAmbiguousCredential = "ambiguous_credential"
+	ReasonRateLimited         = "rate_limited"
 )
 
 // invalidTokenType and invalidTokenDetail are what every refused bearer is
@@ -42,19 +44,23 @@ const (
 type BearerOptions struct {
 	// Now is the clock tokens expire by. A nil Now means time.Now.
 	Now func() time.Time
+	// Limiter bounds the failed attempts of one client address (D-12). A nil
+	// Limiter means no limit.
+	Limiter *IPLimiter
 }
 
 // Bearer authenticates a personal API token (Phase 40). It reads the token and its
 // owner in one read-pool query per request, caches nothing and never writes, so a
 // revocation or a disabled owner takes effect on the next request (D-07).
 type Bearer struct {
-	st  *store.Store
-	now func() time.Time
+	st      *store.Store
+	now     func() time.Time
+	limiter *IPLimiter
 }
 
 // NewBearer builds a Bearer over st.
 func NewBearer(st *store.Store, o BearerOptions) *Bearer {
-	b := &Bearer{st: st, now: o.Now}
+	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter}
 	if b.now == nil {
 		b.now = time.Now
 	}
@@ -89,6 +95,53 @@ func invalidToken(reason, tokenID string) *httpx.AuthRefusal {
 // scope and no SessionIDHash, so the Checker applies the owner's current access
 // narrowed by the scope (D-07).
 func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, error) {
+	ip := httpx.ClientIP(r.Context())
+	if b.limiter != nil {
+		if limited, wait := b.limiter.Exhausted(ip); limited {
+			return nil, rateLimited(wait)
+		}
+	}
+	p, err := b.authenticate(r, raw)
+	if b.limiter != nil {
+		var ref *httpx.AuthRefusal
+		if errors.As(err, &ref) && countsAsFailure(ref.Reason) {
+			b.limiter.Allow(ip)
+		}
+	}
+	return p, err
+}
+
+// countsAsFailure reports whether a refusal with this reason spends the address's
+// failure budget. A disabled owner does not: the token was right, the account is
+// the cause (research A5).
+func countsAsFailure(reason string) bool {
+	switch reason {
+	case ReasonInvalidFormat, ReasonUnknownToken, ReasonTokenRevoked, ReasonTokenExpired, ReasonUnsupportedScope:
+		return true
+	}
+	return false
+}
+
+// rateLimited is the refusal of an address that has used up its failed attempts:
+// 429 with Retry-After in whole seconds, rounded up, at least 1.
+func rateLimited(wait time.Duration) *httpx.AuthRefusal {
+	secs := int64((wait + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	h := http.Header{}
+	h.Set("Retry-After", strconv.FormatInt(secs, 10))
+	return &httpx.AuthRefusal{
+		Status:  http.StatusTooManyRequests,
+		Type:    "rate_limited",
+		Reason:  ReasonRateLimited,
+		Detail:  "Too many failed token attempts from this address. Try again later.",
+		Header:  h,
+		Details: map[string]string{"via": "bearer"},
+	}
+}
+
+func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, error) {
 	if err := CheckToken(raw); err != nil {
 		return nil, invalidToken(ReasonInvalidFormat, "")
 	}
