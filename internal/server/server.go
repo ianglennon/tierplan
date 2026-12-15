@@ -128,6 +128,8 @@ type Server struct {
 	monitor  *envs.Monitor
 	// drift checks the stacks of the monitored environments for drift in the background.
 	drift *stackops.DriftMonitor
+	// tokenUsage holds personal tokens' last uses until the next flush (D-13).
+	tokenUsage *auth.TokenUsage
 	// gitSync checks the git stacks; its checks and automatic deploys run apart from the poller and are ended and
 	// waited for by Close before the jobs and the database close.
 	gitSync *gitsync.Service
@@ -1466,7 +1468,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// Failed bearer attempts have a limiter of their own: ten at once, then one per 6 s per address,
 	// so a broken script cannot lock browser sign-in (D-12).
 	bearerLimiter := auth.NewIPLimiter(6*time.Second, 10, 10*time.Minute, bo.tokenClock)
-	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter})
+	// A token's last use is kept in memory and written once a minute, never on the request path (D-13).
+	tokenUsage := auth.NewTokenUsage(st, log, bo.tokenClock)
+	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage})
 	authn = auth.NewCompositeAuthenticator(bearer, authn)
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
@@ -1651,6 +1655,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		restart:    restart,
 		listening:  listening,
 		refusals:   refusals,
+		tokenUsage: tokenUsage,
 		cfg:        cfg,
 		log:        log,
 		dataDir:    info,
@@ -1739,6 +1744,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// bg ends, which is before Close shuts the database.
 	srv.background.Go(func() { anonAudit.Run(bg, time.Minute) })
 	srv.background.Go(func() { refusals.Run(bg, 10*time.Second) })
+	// Personal tokens' last uses are written once a minute, and once more when bg ends.
+	srv.background.Go(func() { tokenUsage.Run(bg, time.Minute) })
 	srv.background.Go(func() { agentAudit.Run(bg, time.Minute) })
 	srv.background.Go(func() { ingressAudit.Run(bg, time.Minute) })
 	srv.background.Go(func() { broker.Run(bg) })
@@ -1798,6 +1805,10 @@ func (s *Server) Store() *store.Store { return s.store }
 // Refusals is the coalescer of signed-in users' refusals. Tests sweep it to close
 // a window without waiting a minute.
 func (s *Server) Refusals() *auth.RefusalCoalescer { return s.refusals }
+
+// TokenUsage is the recorder of personal tokens' last uses. Tests call Flush on it
+// instead of waiting a minute.
+func (s *Server) TokenUsage() *auth.TokenUsage { return s.tokenUsage }
 
 // Vault is the loaded master key, for the dependencies later plans add.
 func (s *Server) Vault() *vault.Vault { return s.vault }

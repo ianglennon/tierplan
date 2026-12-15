@@ -47,6 +47,9 @@ type BearerOptions struct {
 	// Limiter bounds the failed attempts of one client address (D-12). A nil
 	// Limiter means no limit.
 	Limiter *IPLimiter
+	// Usage records each accepted token's last use in memory (D-13). A nil Usage
+	// records nothing.
+	Usage *TokenUsage
 }
 
 // Bearer authenticates a personal API token (Phase 40). It reads the token and its
@@ -56,11 +59,12 @@ type Bearer struct {
 	st      *store.Store
 	now     func() time.Time
 	limiter *IPLimiter
+	usage   *TokenUsage
 }
 
 // NewBearer builds a Bearer over st.
 func NewBearer(st *store.Store, o BearerOptions) *Bearer {
-	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter}
+	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage}
 	if b.now == nil {
 		b.now = time.Now
 	}
@@ -102,6 +106,11 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 		}
 	}
 	p, err := b.authenticate(r, raw)
+	if err == nil && p != nil && p.Token != nil && b.usage != nil {
+		// Success only: a refusal never touches usage. This is a map update, not a write (D-13).
+		// The due flag is for the token.used audit row that 40-15 adds.
+		_ = b.usage.Touch(p.Token.ID, ip, b.now())
+	}
 	if b.limiter != nil {
 		var ref *httpx.AuthRefusal
 		if errors.As(err, &ref) && countsAsFailure(ref.Reason) {
