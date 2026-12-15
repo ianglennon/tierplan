@@ -301,7 +301,8 @@ func inEnvTree(path string) bool {
 //
 // It also refuses a token annotation the method contradicts (D-02): ReadSafe on a
 // GET or HEAD, which is read already, and a SelfService Read route on any other
-// method, which would refuse every read scope (give it Write or SessionOnly).
+// method, which would refuse every read scope (give it Write or SessionOnly), and
+// a SelfService route with no token annotation at all.
 func checkRoute(method, path string, need rbac.Requirement) {
 	isRead := method == http.MethodGet || method == http.MethodHead
 	switch {
@@ -309,6 +310,12 @@ func checkRoute(method, path string, need rbac.Requirement) {
 		panic(fmt.Sprintf("httpx: %s %s: ReadSafe is for a non-GET route that only reads (D-02)", method, path))
 	case need.SelfService && need.Token == rbac.RouteTokenRead && !isRead:
 		panic(fmt.Sprintf("httpx: %s %s: a SelfService Read route must be a GET or HEAD; give it Write or SessionOnly (D-02)", method, path))
+	case need.SelfService && need.Token == rbac.RouteTokenUnset:
+		// The run-time default stays SessionOnly (fail closed), but a route must
+		// not reach it by omission: every self-service route says what a token
+		// may do on it (D-02, D-12).
+		panic(fmt.Sprintf("httpx: %s %s is a self-service route with no token annotation (D-02): "+
+			"use rbac.SelfServiceRead, SelfServiceWrite, SelfServiceSessionOnly or SelfService.NeverForTokens", method, path))
 	}
 	need.MustBeValid()
 	if envScoped := need.Perm != "" && need.Scope == rbac.ScopeEnvironment; envScoped != inEnvTree(path) {
