@@ -94,4 +94,71 @@ func TestTokenSessionRoutes(t *testing.T) {
 			t.Fatalf("judged %d SelfService routes under /api/me and /api/auth besides GET /api/me, want at least 10", judged)
 		}
 	})
+
+	// refused sends one token request and expects a 403 with the code; when
+	// audited, it also expects one new permission.denied row with that reason on
+	// the route. Each audited call is a different route, so the refusal coalescer
+	// (D-20) never folds two of them into one row.
+	refused := func(t *testing.T, a servertest.Archetype, scope *rbac.TokenScope, method, path, pattern, code string, audited bool) {
+		t.Helper()
+		before := s.denials()
+		rec := s.tokenRequest(a, scope, method, path)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s with a %s scope: status %d, want 403; body %s", method, path, scope.Mode, rec.Code, rec.Body)
+		}
+		if got := problemTypeOf(rec.Body.Bytes()); got != code {
+			t.Fatalf("%s %s with a %s scope: problem type %q, want %q", method, path, scope.Mode, got, code)
+		}
+		if !audited {
+			return
+		}
+		after := s.denials()
+		if after.count != before.count+1 || after.reason != code || after.target != method+" "+pattern {
+			t.Fatalf("%s %s: audit rows %d to %d, newest reason %q target %q; want one more with %q on %q",
+				method, path, before.count, after.count, after.reason, after.target, code, method+" "+pattern)
+		}
+	}
+
+	// CP-6: a stream needs Phase 40's token-aware Recheck before a token may hold
+	// one open, so the gate refuses it before any stream starts.
+	t.Run("the environments stream is session-only", func(t *testing.T) {
+		const stream = "/api/environments/stream"
+		refused(t, servertest.ArchetypeViewerB, scopeOf("stream", rbac.TokenModeRead), http.MethodGet, stream, stream, rbac.TokenSessionRequired, true)
+		// A second refusal of the same user, route and reason would fold into the
+		// first row (D-20), so the write scope checks the answer only.
+		refused(t, servertest.ArchetypeViewerB, scopeOf("stream", rbac.TokenModeWrite), http.MethodGet, stream, stream, rbac.TokenSessionRequired, false)
+	})
+
+	// CP-6: registry configuration and stored-credential lookups are not for
+	// tokens. The three paths are looked up in the router so a renamed route fails
+	// here instead of passing on a 404.
+	t.Run("registry lists are Never", func(t *testing.T) {
+		want := map[string]bool{"/api/registries": false, "/api/registries/alerts": false, "/api/registries/{credentialId}": false}
+		for _, r := range s.srv.Routes() {
+			if _, ok := want[r.Path]; !ok || r.Method != http.MethodGet {
+				continue
+			}
+			want[r.Path] = true
+			path := strings.ReplaceAll(r.Path, "{credentialId}", "x1")
+			refused(t, servertest.ArchetypeEnvAdminA, scopeOf("registries", rbac.TokenModeWrite), r.Method, path, r.Path, rbac.TokenNotPermitted, true)
+			refused(t, servertest.ArchetypeEnvAdminA, scopeOf("registries", rbac.TokenModeRead), r.Method, path, r.Path, rbac.TokenNotPermitted, false)
+		}
+		for path, seen := range want {
+			if !seen {
+				t.Errorf("GET %s is not in the router", path)
+			}
+		}
+	})
+
+	// D-07: the audit log is the record of what tokens did, so no token reads or
+	// exports it, not even the instance admin's.
+	t.Run("audit is Never even for the instance admin", func(t *testing.T) {
+		for _, path := range []string{"/api/audit", "/api/audit/actors", "/api/audit/export"} {
+			refused(t, servertest.ArchetypeInstanceAdmin, scopeOf("audit", rbac.TokenModeWrite), http.MethodGet, path, path, rbac.TokenNotPermitted, true)
+		}
+		// Without a token the same session still reads the log.
+		if rec := s.tokenRequest(servertest.ArchetypeInstanceAdmin, nil, http.MethodGet, "/api/audit"); rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/audit without a token: status %d, want 200; body %s", rec.Code, rec.Body)
+		}
+	})
 }
