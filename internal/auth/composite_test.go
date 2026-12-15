@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -147,21 +148,23 @@ func TestCompositeOneCredential(t *testing.T) {
 	}
 
 	refusedAlone := []struct {
-		name string
-		req  *http.Request
+		name   string
+		req    *http.Request
+		reason string
 	}{
-		{"two TierPlan bearers", request(true, "Bearer "+tok, "Bearer "+tok2)},
-		{"the same bearer twice", request(true, "Bearer "+tok, "Bearer "+tok)},
-		{"an unknown token", request(true, "Bearer "+unknown)},
-		{"a malformed token", request(true, "Bearer tpu_short")},
-		{"a service marker that is not a token", request(true, "Bearer tps_abc")},
+		{"two TierPlan bearers", request(true, "Bearer "+tok, "Bearer "+tok2), auth.ReasonAmbiguousCredential},
+		{"the same bearer twice", request(true, "Bearer "+tok, "Bearer "+tok), auth.ReasonAmbiguousCredential},
+		{"an unknown token", request(true, "Bearer "+unknown), auth.ReasonUnknownToken},
+		{"a malformed token", request(true, "Bearer tpu_short"), auth.ReasonInvalidFormat},
+		{"a service marker that is not a token", request(true, "Bearer tps_abc"), auth.ReasonInvalidFormat},
 	}
 	for _, tc := range refusedAlone {
-		t.Run(tc.name+" give no principal and no session call", func(t *testing.T) {
+		t.Run(tc.name+" are refused with no session call", func(t *testing.T) {
 			before := f.sess.auths.Load()
 			p, err := f.c.Authenticate(tc.req)
-			if err != nil || p != nil {
-				t.Fatalf("Authenticate = %+v, %v, want no principal and no error", p, err)
+			var ref *httpx.AuthRefusal
+			if p != nil || !errors.As(err, &ref) || ref.Reason != tc.reason {
+				t.Fatalf("Authenticate = %+v, %v, want a refusal with reason %q", p, err, tc.reason)
 			}
 			if got := f.sess.auths.Load(); got != before {
 				t.Fatalf("the session authenticator was asked %d time(s), want 0", got-before)
@@ -169,13 +172,14 @@ func TestCompositeOneCredential(t *testing.T) {
 		})
 	}
 
-	t.Run("a revoked token gives no principal and no session call", func(t *testing.T) {
+	t.Run("a revoked token is refused with no session call", func(t *testing.T) {
 		revoked := f.mint(t, "tok-revoked")
 		f.revoke(t, "tok-revoked")
 		before := f.sess.auths.Load()
 		p, err := f.c.Authenticate(request(true, "Bearer "+revoked))
-		if err != nil || p != nil {
-			t.Fatalf("Authenticate = %+v, %v, want no principal", p, err)
+		var ref *httpx.AuthRefusal
+		if p != nil || !errors.As(err, &ref) || ref.Reason != auth.ReasonTokenRevoked {
+			t.Fatalf("Authenticate = %+v, %v, want a token_revoked refusal", p, err)
 		}
 		if f.sess.auths.Load() != before {
 			t.Fatal("a revoked token fell back to the session")

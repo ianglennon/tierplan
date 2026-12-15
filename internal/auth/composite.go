@@ -5,7 +5,6 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -49,17 +48,12 @@ func (c *Composite) Authenticate(r *http.Request) (*rbac.Principal, error) {
 	case found == 0:
 		return c.session.Authenticate(r)
 	case found > 1:
-		// Refused as ambiguous. Plan 40-04 returns the typed refusal; until then the
-		// request is simply unauthenticated, and never falls back to a cookie.
-		_ = invalidToken(ReasonAmbiguousCredential, "")
-		return nil, nil
+		// Refused as ambiguous, and never rescued by a cookie.
+		return nil, invalidToken(ReasonAmbiguousCredential, "")
 	}
-	p, err := c.bearer.Authenticate(r, token)
-	var refusal *httpx.AuthRefusal
-	if errors.As(err, &refusal) {
-		return nil, nil
-	}
-	return p, err
+	// A *httpx.AuthRefusal is returned as it is: the router answers it (D-02), so
+	// the cookie never rescues a refused token.
+	return c.bearer.Authenticate(r, token)
 }
 
 // tierPlanBearer returns the credential of an Authorization value that is a
