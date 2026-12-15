@@ -101,7 +101,7 @@ func RegisterRecent(r *httpx.Router, d RecentDeps) {
 		Description: "Up to 3 environment IDs, the most recently used first and, for uses at the same instant, in ID order. " +
 			"An environment that was removed, or that the user can no longer read, is left out.",
 		Tags: []string{"environments"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*RecentEnvironmentsOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, _ *struct{}) (*RecentEnvironmentsOutput, error) {
 		p, err := userOf(ctx)
 		if err != nil {
 			return nil, err
@@ -131,7 +131,7 @@ func RegisterRecent(r *httpx.Router, d RecentDeps) {
 			"Only the newest 3 per user are kept. An environment that does not exist and one the user cannot read both answer " +
 			"404 environment_not_found, so the answer never says which exist.",
 		Tags: []string{"environments"},
-	}, rbac.SelfService, func(ctx context.Context, in *RecordRecentInput) (*struct{}, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *RecordRecentInput) (*struct{}, error) {
 		p, err := userOf(ctx)
 		if err != nil {
 			return nil, err

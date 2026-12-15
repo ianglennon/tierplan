@@ -94,11 +94,15 @@ func writePermissionsMarkdown(w io.Writer, rows []rbac.MatrixRow) error {
 		"environments they administer. They cannot grant all-environments scope or instance admin.\n\n")
 	b.WriteString("## Matrix\n\n")
 	b.WriteString("`extra` means an Operator holds the permission only when the assignment carries it. A global permission is held by instance admins alone.\n\n")
-	b.WriteString("| Permission | Scope | Viewer | Operator | Admin | Instance admin | Dangerous | Description |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("The Token class column says what an API token scope may use the permission for: `read` means read-only and " +
+		"read-write tokens, `write` means read-write tokens only, and `never` means no token, whatever its owner holds (D-01). " +
+		"A token never holds more than its owner, and a route can be stricter than its permission: " +
+		"[token-routes.md](token-routes.md) lists the class of every route.\n\n")
+	b.WriteString("| Permission | Scope | Viewer | Operator | Admin | Instance admin | Dangerous | Description | Token class |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, r := range rows {
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | yes | %s | %s |\n",
-			r.Name, r.Scope, yesNo(r.Viewer), operatorCell(r), yesNo(r.Admin), yesNo(r.Dangerous), r.Description)
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | yes | %s | %s | %s |\n",
+			r.Name, r.Scope, yesNo(r.Viewer), operatorCell(r), yesNo(r.Admin), yesNo(r.Dangerous), r.Description, r.TokenClass)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

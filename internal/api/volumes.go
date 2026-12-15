@@ -258,7 +258,8 @@ func RegisterVolumes(r *httpx.Router, d VolumesDeps) {
 			"A volume's size is -1 when the engine cannot say. " +
 			"503 node_unavailable when nodeId is not a connected node of the environment. Needs volumes.read (Viewer) on the environment.",
 		Tags: []string{"environments"},
-	}, rbac.Requirement{Perm: rbac.PermVolumesRead, Scope: rbac.ScopeEnvironment},
+	}, rbac.Requirement{Perm: rbac.PermVolumesRead, Scope: rbac.ScopeEnvironment}.
+		NeverForTokens("a long engine walk on every node; host load from a polling client (D-07)"),
 		func(ctx context.Context, in *VolumeSizesInput) (*VolumeSizesOutput, error) {
 			env := httpx.EnvFrom(ctx)
 			if env == nil {

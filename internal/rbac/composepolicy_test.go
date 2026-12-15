@@ -221,3 +221,26 @@ func TestComposeResolvedRefusesAnUnreadableFileForEveryone(t *testing.T) {
 		}
 	}
 }
+
+// TestComposeAnEnvAdminsWriteTokenIsRefusedLikeAnOperator: a token is never an
+// Env Admin for the privileged-compose check (phase 39 gap G1, CP-10). An Env
+// Admin's or an instance admin's write token gets the Operator's refusal, with
+// the same findings and message; the owner's session is still accepted.
+func TestComposeAnEnvAdminsWriteTokenIsRefusedLikeAnOperator(t *testing.T) {
+	f := composeFx(t)
+	op := decide(t, f, user("operator"), "env-a", privilegedFile)
+	if op.Allowed {
+		t.Fatalf("operator: %+v, want refused", op)
+	}
+	for _, who := range []string{"envadmin", "root"} {
+		for _, scope := range []rbac.TokenEnvScope{rbac.TokenEnvsAll, rbac.TokenEnvsListed} {
+			d := decide(t, f, withToken(user(who), rbac.TokenModeWrite, scope, "env-a"), "env-a", privilegedFile)
+			if d.Allowed || d.Reason != op.Reason || d.Message != op.Message || len(d.Findings) != len(op.Findings) {
+				t.Errorf("%s token (scope %d): %+v, want the operator's refusal %+v", who, scope, d, op)
+			}
+		}
+		if d := decide(t, f, user(who), "env-a", privilegedFile); !d.Allowed {
+			t.Errorf("%s session: %+v, want allowed (CP-10 changes tokens only)", who, d)
+		}
+	}
+}

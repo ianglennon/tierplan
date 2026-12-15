@@ -157,7 +157,8 @@ func RegisterShells(r *httpx.Router, d ShellsDeps) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
-	need := rbac.Requirement{Perm: rbac.PermContainersExec, Scope: rbac.ScopeEnvironment}
+	need := rbac.Requirement{Perm: rbac.PermContainersExec, Scope: rbac.ScopeEnvironment}.
+		SessionOnlyForTokens("an interactive shell is for a signed-in person (D-07, D-08)")
 	if d.Registry != nil && d.Audit != nil {
 		d.Registry.OnEnd(func(s *shells.Session, reason string, res shells.EndResult) {
 			auditShellClosed(d, s, reason, res)
@@ -595,8 +596,10 @@ func shellNotFound() error {
 // administrator's, of everyone's on the environment (shells.manage), each a route of
 // its own so the route harness judges it by one requirement (D-37, T-04-94).
 func registerShellSessions(r *httpx.Router, d ShellsDeps) {
-	manage := rbac.Requirement{Perm: rbac.PermShellsManage, Scope: rbac.ScopeEnvironment}
-	exec := rbac.Requirement{Perm: rbac.PermContainersExec, Scope: rbac.ScopeEnvironment}
+	manage := rbac.Requirement{Perm: rbac.PermShellsManage, Scope: rbac.ScopeEnvironment}.
+		SessionOnlyForTokens("shell administration is for a signed-in person (D-08)")
+	exec := rbac.Requirement{Perm: rbac.PermContainersExec, Scope: rbac.ScopeEnvironment}.
+		SessionOnlyForTokens("an interactive shell is for a signed-in person (D-07, D-08)")
 
 	httpx.Register(r, huma.Operation{
 		OperationID: "listMyShells", Method: http.MethodGet, Path: "/api/env/{envId}/shells",

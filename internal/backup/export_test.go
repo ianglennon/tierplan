@@ -237,6 +237,7 @@ var (
 	sessionMarker = []byte("SESSION-ID-HASH-MARKER-0123456789")
 	linkMarker    = []byte("INVITE-LINK-HASH-MARKER-0123456789")
 	joinMarker    = []byte("JOIN-TOKEN-HASH-MARKER-0123456789")
+	apiMarker     = []byte("API-TOKEN-HASH-MARKER-0123456789")
 )
 
 // seedExcluded adds a row to each table a backup must leave out.
@@ -252,6 +253,10 @@ func (f *exportFixture) seedExcluded(t *testing.T) {
 	f.exec(t, `INSERT INTO ingress_join_tokens (id, env_id, token_hash, generation, created_at, created_by)
 		VALUES ('ij1', 'env-1', ?, 1, 1, 'u1')`, make([]byte, 32))
 	f.exec(t, `INSERT INTO backup_runs (id, source, started_at) VALUES ('r1', 'ui', 1)`)
+	// An API token and its environments never travel (Phase 39, CP-9): a restored instance starts with none.
+	f.exec(t, `INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by)
+		VALUES ('tok-1', 'u1', 'ci', ?, 'h', 'read', 'listed', 1, 'u1')`, apiMarker)
+	f.exec(t, `INSERT INTO api_token_envs (token_id, env_id) VALUES ('tok-1', 'env-1')`)
 	// The state of the last check of a git stack is derived: a restored instance checks again (Phase 9).
 	f.exec(t, `INSERT INTO stacks (id, env_id, name, target, source_kind, created_by, created_at)
 		VALUES ('stack-1', 'env-1', 'web', 'standalone', 'inline', 'u1', 1)`)
@@ -356,7 +361,7 @@ func TestExportSecureDeleteLeavesNoResidueOfExcludedRows(t *testing.T) {
 	}
 	o := openBackup(t, file, exportPass)
 
-	for name, marker := range map[string][]byte{"session id hash": sessionMarker, "invite link hash": linkMarker, "join token hash": joinMarker} {
+	for name, marker := range map[string][]byte{"session id hash": sessionMarker, "invite link hash": linkMarker, "join token hash": joinMarker, "api token hash": apiMarker} {
 		if bytes.Contains(o.dbBytes, marker) {
 			t.Errorf("the %s is still in the backup's database bytes", name)
 		}

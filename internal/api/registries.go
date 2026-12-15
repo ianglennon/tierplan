@@ -1161,7 +1161,7 @@ func RegisterRegistries(r *httpx.Router, d RegistriesDeps) {
 		Description: "An instance admin sees every credential. Anyone who holds images.read on at least one environment sees the instance credentials, and an environment's own credentials " +
 			"when they can read that environment; canManage says whether they may change a credential. A caller with no images.read anywhere gets an empty list. No secret is ever included.",
 		Tags: []string{"registries"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*CredentialListOutput, error) {
+	}, rbac.SelfService.NeverForTokens("registry configuration and stored-credential lookups are not for tokens (CP-6)"), func(ctx context.Context, _ *struct{}) (*CredentialListOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -1197,7 +1197,7 @@ func RegisterRegistries(r *httpx.Router, d RegistriesDeps) {
 			"instance admin gets instance and environment credentials, an Env Admin the credentials of the environments they administer, and everyone else an " +
 			"empty list. A credential with several problems has one item, the most severe. Nothing is renewed automatically.",
 		Tags: []string{"registries"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*CredentialAlertsOutput, error) {
+	}, rbac.SelfService.NeverForTokens("registry configuration and stored-credential lookups are not for tokens (CP-6)"), func(ctx context.Context, _ *struct{}) (*CredentialAlertsOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -1244,7 +1244,7 @@ func RegisterRegistries(r *httpx.Router, d RegistriesDeps) {
 		Summary:     "Read one registry credential",
 		Description: "The credential as the list shows it. One the caller may not see answers exactly like one that does not exist: 404 credential_not_found.",
 		Tags:        []string{"registries"},
-	}, rbac.SelfService, func(ctx context.Context, in *CredentialPathInput) (*CredentialOutput, error) {
+	}, rbac.SelfService.NeverForTokens("registry configuration and stored-credential lookups are not for tokens (CP-6)"), func(ctx context.Context, in *CredentialPathInput) (*CredentialOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

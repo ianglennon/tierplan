@@ -379,6 +379,17 @@ type buildOptions struct {
 	// vulnDB and scanSetting are the Go-only seams of the vulnerability DB mirror (WithVulnDB, WithScanSetting).
 	vulnDB      VulnDBOptions
 	scanSetting tunnel.ScanSettingSource
+	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
+	wrapAuth func(httpx.Authenticator) httpx.Authenticator
+}
+
+// WithAuthenticatorWrap wraps the session authenticator the router uses in wrap. It exists for
+// tests, which put a token scope on a session's principal without a token credential, which no
+// phase before Phase 40 has. It is a Go option only, like WithAddressSpaceClock: no setting, flag
+// or environment variable reaches it, so a production build, which calls Build without it, always
+// authenticates with the session authenticator alone. A nil wrap changes nothing.
+func WithAuthenticatorWrap(wrap func(httpx.Authenticator) httpx.Authenticator) Option {
+	return func(o *buildOptions) { o.wrapAuth = wrap }
 }
 
 // WithRefusalClock replaces the clock of the refusal coalescer, which decides
@@ -1439,11 +1450,15 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	updateRecovery.Stack = api.RecoverStackUpdate(stacksDeps)
 	// The ingress deploy routes, and the HTTPS status's line about TierPlan's own route, which is derived through them.
 	ingressDeployAPI := api.IngressDeployDeps{Service: ingressDeploy, Jobs: jobHub, Checker: checker, Log: log, Routes: stacksDeps}
+	authn := auth.NewAuthenticator(st, cfg.SessionIdleTimeout, inst.CookieScope, nil)
+	if bo.wrapAuth != nil {
+		authn = bo.wrapAuth(authn)
+	}
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
 			Fallback:       spa,
 			Checker:        checker,
-			Authenticator:  auth.NewAuthenticator(st, cfg.SessionIdleTimeout, inst.CookieScope, nil),
+			Authenticator:  authn,
 			EnvResolver:    envSvc,
 			Auditor:        refusals,
 			MutationGuard:  auth.NewCSRFGuard(sessions),

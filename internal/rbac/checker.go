@@ -142,12 +142,23 @@ func (c *Checker) assignments(ctx context.Context, q *sqlc.Queries, userID strin
 // assignment being read. A system principal acting on behalf of an owner holds
 // exactly what the owner holds now (D-14), provided it is one of
 // SystemPrincipals: a forged system name holds nothing.
+//
+// A user principal with a token holds its owner's access as read now, narrowed
+// by the token's scope (phase 39 D-05, Access.narrowForToken): the owner is
+// re-read on every call, never cached on the principal or the scope. A token on
+// any other kind of principal holds nothing.
 func (c *Checker) Access(ctx context.Context, p *Principal) (Access, error) {
 	switch {
 	case p == nil:
 		return Access{}, nil
+	case p.Token != nil && p.Type != PrincipalUser:
+		return Access{}, nil
 	case p.Type == PrincipalUser:
-		return c.AccessQ(ctx, c.s.RQ, p.ID)
+		a, err := c.AccessQ(ctx, c.s.RQ, p.ID)
+		if err != nil || p.Token == nil {
+			return a, err
+		}
+		return a.narrowForToken(p.Token), nil
 	case p.Type == PrincipalSystem && p.OnBehalfOf != "":
 		if _, listed := SystemPrincipals[p.ID]; listed {
 			return c.AccessQ(ctx, c.s.RQ, p.OnBehalfOf)
@@ -197,7 +208,23 @@ func (c *Checker) Check(ctx context.Context, p *Principal, req Requirement, envI
 	if p == nil {
 		return deny(ReasonUnauthenticated)
 	}
+	if p.Token != nil && p.Type != PrincipalUser {
+		// A token is only ever carried by a user principal (phase 39 D-10).
+		return deny(ReasonForbidden)
+	}
 	if req.SelfService {
+		if p.Token == nil {
+			return Decision{Allowed: true}
+		}
+		// A token whose owner is disabled, deleted or unknown holds nothing, on a
+		// SelfService route too (phase 39 gap G3).
+		a, err := c.Access(ctx, p)
+		if err != nil {
+			return Decision{Reason: ReasonForbidden, Err: fmt.Errorf("rbac: check self service: %w", err)}
+		}
+		if !a.Active {
+			return deny(ReasonOwnerInactive)
+		}
 		return Decision{Allowed: true}
 	}
 	reg, ok := c.reg.Lookup(req.Perm)
@@ -215,6 +242,11 @@ func (c *Checker) Check(ctx context.Context, p *Principal, req Requirement, envI
 		return deny(ReasonForbidden)
 	case PrincipalUser:
 		if reg.Scope == ScopeGlobal {
+			// No token holds a global permission in 0.4.0, whoever its owner is
+			// (phase 39 D-09): refused before the instance-admin flag is read.
+			if p.Token != nil {
+				return deny(ReasonForbidden)
+			}
 			// A global permission is an instance admin's alone: no environment
 			// assignment grants one (D-01, D-07), so the assignments are not read.
 			f, err := c.flags(ctx, p.ID)
@@ -277,7 +309,7 @@ func (c *Checker) EffectivePermissions(ctx context.Context, p *Principal) (globa
 	if p == nil {
 		return nil, perEnv, nil
 	}
-	if p.Type == PrincipalSystem && p.OnBehalfOf == "" {
+	if p.Type == PrincipalSystem && p.OnBehalfOf == "" && p.Token == nil {
 		for _, perm := range SystemPrincipals[p.ID] {
 			reg, ok := c.reg.Lookup(perm)
 			if !ok {

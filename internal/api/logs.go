@@ -127,7 +127,8 @@ func RegisterLogs(r *httpx.Router, d LogsDeps) {
 	if d.MaxLifetime <= 0 {
 		d.MaxLifetime = defaultMaxStreamLifetime
 	}
-	need := rbac.Requirement{Perm: rbac.PermContainersRead, Scope: rbac.ScopeEnvironment}
+	need := rbac.Requirement{Perm: rbac.PermContainersRead, Scope: rbac.ScopeEnvironment}.
+		NeverForTokens("logs are shown unmasked (D-23); a token cannot read them in 0.4.0 (D-07)")
 	lim := &streamLimiter{max: d.MaxStreamsPerUser, open: map[string]int{}}
 	mem := newLogAuditMemory(logAuditTTL, logAuditMax, d.Now)
 	r.Guarded(http.MethodGet, "/api/env/{envId}/containers/{containerId}/logs/stream", need, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

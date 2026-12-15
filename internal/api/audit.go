@@ -242,8 +242,9 @@ func RegisterAudit(r *httpx.Router, d AuditDeps) {
 		d.Now = time.Now
 	}
 	// SelfService, like the environment list: the policy only needs a signed-in
-	// caller, and the handler narrows what that caller may read.
-	need := rbac.SelfService
+	// caller, and the handler narrows what that caller may read. No token scope
+	// reaches it (D-07): the log is the record of what tokens did.
+	need := rbac.SelfService.NeverForTokens("audit read and export are accountability data, never for tokens (D-07)")
 	fail := func(what string, err error) error {
 		d.Log.Error("audit request failed", "step", what, "error", err)
 		return huma.Error500InternalServerError("internal error")

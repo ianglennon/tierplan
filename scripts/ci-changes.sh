@@ -39,11 +39,11 @@
 # Why the other docs that checks read are NOT exceptions: on a prose-only change the
 # docs job (make docs-check) runs every check that reads prose. That is the TestDocs*
 # Go tests (README.md, https.md, ingress.md, install-in-swarm.md, agent.md,
-# permissions.md, and every page under docs/ for banned strings), the *.docs.test.*
-# web tests (vulnerabilities.md) and the quarantine check (testing.md). gen-check's
-# only prose input, permissions.md, is compared by a TestDocs test too. No test
-# compares the README's docker run with docker-run-snippet.ts, and nothing reads
-# release-checklist.md.
+# permissions.md, token-routes.md, and every page under docs/ for banned strings), the
+# *.docs.test.* web tests (vulnerabilities.md) and the quarantine check (testing.md).
+# gen-check's prose inputs, permissions.md and token-routes.md, are each compared by a
+# TestDocs test too. No test compares the README's docker run with
+# docker-run-snippet.ts, and nothing reads release-checklist.md.
 #
 # Fail safe: a doubt runs everything. These all give code=true:
 #   an empty or all-zero base (the first push of a branch)

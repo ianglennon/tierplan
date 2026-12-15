@@ -322,7 +322,7 @@ func registerSearch(r *httpx.Router, d FleetDeps, fail func(string, error) error
 			"nothing else is returned, counted or named, and an environment the caller may not read is never named. Environments that could not be searched, or only in part, are named in notSearched with their reason. " +
 			"The search is live: it reads the same short-lived snapshots as the environment pages, at most 8 environments at once and each for at most 3 seconds.",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *SearchInput) (*SearchOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *SearchInput) (*SearchOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

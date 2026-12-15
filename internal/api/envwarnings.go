@@ -234,7 +234,7 @@ func RegisterEnvWarnings(r *httpx.Router, d EnvWarningsDeps) {
 			"and the findings of an environment's first scan for 7 days after it (vuln_findings_baseline). An ignore's reason is never part of an item. " +
 			"Errors come first, then the newest. Names are at most 64 characters.",
 		Tags: []string{"environments"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*EnvWarningsOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, _ *struct{}) (*EnvWarningsOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
