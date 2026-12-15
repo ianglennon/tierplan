@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { queryOptions } from "@tanstack/react-query";
+
+import { api } from "@/api/client";
+import { readProblem } from "@/api/problem";
+import type { components } from "@/api/schema";
+
+export type TokenInfo = components["schemas"]["TokenBody"];
+export type TokenList = components["schemas"]["TokensBody"];
+export type CreateTokenInput = components["schemas"]["CreateTokenBody"];
+
+// The ["tokens", "mine"] query: the signed-in user's live API tokens, newest
+// first, and whether API tokens are switched on for the instance.
+export const myTokensQuery = queryOptions({
+  queryKey: ["tokens", "mine"],
+  queryFn: async () => {
+    const { data } = await api.GET("/api/me/tokens");
+    if (!data) throw new Error("GET /api/me/tokens failed");
+    return data;
+  },
+});
+
+export type CreateTokenResult =
+  // The secret is in this one response only; the caller keeps it in component
+  // state and nowhere else.
+  | { kind: "ok"; token: TokenInfo; secret: string }
+  | { kind: "nameTaken" }
+  // The owner already holds the most live tokens allowed.
+  | { kind: "limit"; count?: number }
+  | { kind: "disabled" }
+  | { kind: "invalid" }
+  | { kind: "error" }
+  // The request itself failed: no answer reached us.
+  | { kind: "unreachable" };
+
+// limitCount reads the live-token count out of the server's sentence, "You have
+// 50 tokens. ...", so the message can name it. Absent when it cannot be read.
+function limitCount(detail: string | undefined): number | undefined {
+  const match = detail ? /(\d+)/.exec(detail) : null;
+  return match?.[1] ? Number(match[1]) : undefined;
+}
+
+// createMyToken makes one read-only token for the caller.
+export async function createMyToken(body: CreateTokenInput): Promise<CreateTokenResult> {
+  try {
+    const { data, error, response } = await api.POST("/api/me/tokens", { body });
+    if (data) return { kind: "ok", token: data.token, secret: data.secret };
+    const problem = readProblem(error, response);
+    if (problem.status === 409) {
+      if (problem.type === "token_name_taken") return { kind: "nameTaken" };
+      if (problem.type === "token_limit") {
+        return { kind: "limit", count: limitCount(problem.detail) };
+      }
+      if (problem.type === "api_tokens_disabled") return { kind: "disabled" };
+    }
+    if (problem.status === 422) return { kind: "invalid" };
+    return { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}
+
+export type RevokeTokenResult = { kind: "ok" } | { kind: "error" };
+
+// revokeMyToken ends one of the caller's tokens; its next request is refused. A
+// token that is already gone counts as done: it is gone, which is what was asked.
+export async function revokeMyToken(id: string): Promise<RevokeTokenResult> {
+  try {
+    const { error, response } = await api.DELETE("/api/me/tokens/{id}", {
+      params: { path: { id } },
+    });
+    if (response.ok) return { kind: "ok" };
+    const problem = readProblem(error, response);
+    if (problem.status === 404) return { kind: "ok" };
+    return { kind: "error" };
+  } catch {
+    return { kind: "error" };
+  }
+}
