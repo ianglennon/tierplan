@@ -450,6 +450,13 @@ const (
 	ActionVulnDBRefreshRequested = "vulndb.refresh_requested"
 )
 
+// The personal API token actions (Phase 40, D-14). The target of every row is the token credential. No detail key holds
+// a secret word, and the presented token value and its hash are never a detail.
+const (
+	// A personal API token was created. The entry carries credential_id, name, mode, env_scope and expires_at.
+	ActionTokenCreated = "token.created"
+)
+
 // The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key
 // containing password, token, secret, key, cookie, session or csrf, so a digest is never recorded under a name like
 // "image_key".

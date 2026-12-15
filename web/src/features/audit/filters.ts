@@ -70,6 +70,7 @@ export const KNOWN_ACTIONS: readonly string[] = [
   "user.admin_revoked",
   "session.revoked",
   "user.sessions_revoked",
+  "token.created",
   "team.created",
   "team.renamed",
   "team.deleted",
