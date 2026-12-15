@@ -5710,6 +5710,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the signed-in user's API tokens
+         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, when each was last used and whether it has expired, and whether API tokens are on for this instance. The secret is never listed. Session only: a token is refused with session_required.
+         */
+        get: operations["listMyTokens"];
+        put?: never;
+        /**
+         * Create a read-only API token
+         * @description Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.
+         */
+        post: operations["createMyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of the caller's API tokens
+         * @description The token stops working at once. An unknown, already revoked or another user's token answers 404 token_not_found. Works while API tokens are off. Audited as token.revoked. Session only: a token is refused with session_required.
+         */
+        delete: operations["revokeMyToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/owned/{kind}/{resourceId}/eligible-owners": {
         parameters: {
             query?: never;
@@ -8184,6 +8228,15 @@ export interface components {
             /** @description 1 to 64 characters; not case-sensitive for uniqueness */
             name: string;
         };
+        CreateTokenBody: {
+            /**
+             * Format: date-time
+             * @description RFC 3339; null or absent means the token never expires. It must be in the future
+             */
+            expiresAt?: string | null;
+            /** @description A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens */
+            name: string;
+        };
         CreateUserBody: {
             /** @description The one-time invite link; it cannot be shown again */
             link: components["schemas"]["LinkBody"];
@@ -8197,6 +8250,12 @@ export interface components {
             email?: string;
             /** @description 3 to 32 characters from a-z, 0-9, dot, dash and underscore; stored lower-case */
             username: string;
+        };
+        CreatedTokenBody: {
+            /** @description The token's secret. It is shown this once and cannot be read again */
+            secret: string;
+            /** @description The new token */
+            token: components["schemas"]["TokenBody"];
         };
         CredentialAlertBody: {
             /**
@@ -18306,6 +18365,37 @@ export interface components {
              */
             state: "passed" | "failed" | "not_checked";
         };
+        TokenBody: {
+            /**
+             * Format: date-time
+             * @description When the token was created
+             */
+            createdAt: string;
+            /** @description Which environments the token reaches: all */
+            envScope: string;
+            /** @description True when the token's expiry has passed */
+            expired: boolean;
+            /**
+             * Format: date-time
+             * @description When the token stops working; absent when it never expires
+             */
+            expiresAt?: string;
+            /** @description The token's prefix and last four characters, to recognise it by */
+            hint: string;
+            /** @description The token's ID, to revoke it by */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the token last authenticated a request; absent when it never has
+             */
+            lastUsedAt?: string;
+            /** @description The address of that request; absent when the token was never used */
+            lastUsedIp?: string;
+            /** @description What the token may do: read */
+            mode: string;
+            /** @description The name the owner gave the token */
+            name: string;
+        };
         TokenStatusBody: {
             /**
              * Format: date-time
@@ -18321,6 +18411,12 @@ export interface components {
              * @description Which token this is for the environment, from 1
              */
             generation: number;
+        };
+        TokensBody: {
+            /** @description Whether API tokens are on for this instance. While off, no token authenticates and none can be created */
+            apiTokensEnabled: boolean;
+            /** @description The caller's unrevoked tokens, newest first. Expired ones stay listed */
+            tokens: components["schemas"]["TokenBody"][] | null;
         };
         TransferOwnedInputBody: {
             /** @description The ID of the user who takes it over */
@@ -32602,6 +32698,100 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ShellPreferenceBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listMyTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

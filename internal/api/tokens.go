@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/rbac"
+)
+
+// Problem types of the personal-token routes. The SPA maps each to its copy.
+const (
+	// problemTokenNotFound is a token that is not one of the caller's unrevoked tokens.
+	problemTokenNotFound = "token_not_found"
+	// problemTokenNameTaken is a name one of the caller's live tokens already has.
+	problemTokenNameTaken = "token_name_taken"
+	// problemTokenLimit is the caller already holding the most live tokens allowed.
+	problemTokenLimit = "token_limit"
+	// problemTokensDisabled is a create while the API-token switch is off.
+	problemTokensDisabled = "api_tokens_disabled"
+	// problemTokenName is a name that is empty or too long.
+	problemTokenName = "invalid_token_name"
+	// problemTokenExpiry is an expiry that is not in the future.
+	problemTokenExpiry = "invalid_token_expiry"
+)
+
+// TokenBody is one personal API token as its owner sees it. The secret and its hash
+// never appear: only the create response carries the secret, once.
+type TokenBody struct {
+	ID         string     `json:"id" doc:"The token's ID, to revoke it by"`
+	Name       string     `json:"name" doc:"The name the owner gave the token"`
+	Hint       string     `json:"hint" doc:"The token's prefix and last four characters, to recognise it by"`
+	Mode       string     `json:"mode" doc:"What the token may do: read"`
+	EnvScope   string     `json:"envScope" doc:"Which environments the token reaches: all"`
+	CreatedAt  time.Time  `json:"createdAt" doc:"When the token was created"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty" doc:"When the token stops working; absent when it never expires"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty" doc:"When the token last authenticated a request; absent when it never has"`
+	LastUsedIP string     `json:"lastUsedIp,omitempty" doc:"The address of that request; absent when the token was never used"`
+	Expired    bool       `json:"expired" doc:"True when the token's expiry has passed"`
+}
+
+// TokensBody is the owner's tokens and the instance switch.
+type TokensBody struct {
+	Tokens           []TokenBody `json:"tokens" doc:"The caller's unrevoked tokens, newest first. Expired ones stay listed"`
+	APITokensEnabled bool        `json:"apiTokensEnabled" doc:"Whether API tokens are on for this instance. While off, no token authenticates and none can be created"`
+}
+
+// TokensOutput wraps TokensBody for huma.
+type TokensOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         TokensBody
+}
+
+// CreateTokenBody is what the owner chooses for a new token.
+type CreateTokenBody struct {
+	Name      string     `json:"name" maxLength:"256" doc:"A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty" nullable:"true" doc:"RFC 3339; null or absent means the token never expires. It must be in the future"`
+}
+
+// CreateTokenInput is the create request.
+type CreateTokenInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	Body      CreateTokenBody
+}
+
+// CreatedTokenBody is the new token and its secret.
+type CreatedTokenBody struct {
+	Token  TokenBody `json:"token" doc:"The new token"`
+	Secret string    `json:"secret" doc:"The token's secret. It is shown this once and cannot be read again"`
+}
+
+// CreatedTokenOutput wraps CreatedTokenBody for huma.
+type CreatedTokenOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         CreatedTokenBody
+}
+
+// RevokeTokenInput names one of the caller's own tokens.
+type RevokeTokenInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	ID        string `path:"id" maxLength:"64" doc:"The token's ID, as the token list gives it"`
+}
+
+func tokenBody(t access.TokenInfo) TokenBody {
+	return TokenBody{
+		ID: t.ID, Name: t.Name, Hint: t.Hint, Mode: t.Mode, EnvScope: t.EnvScope,
+		CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP,
+		Expired: t.Expired,
+	}
+}
+
+// tokenError answers the errors the token routes share. It never includes the input.
+func tokenError(d AccessDeps, op string, err error) error {
+	var limit *access.TokenLimitError
+	switch {
+	case errors.Is(err, access.ErrTokenNotFound):
+		return httpx.Problem(http.StatusNotFound, problemTokenNotFound, "That token doesn't exist or has already been revoked.")
+	case errors.Is(err, access.ErrTokenNameTaken):
+		return httpx.Problem(http.StatusConflict, problemTokenNameTaken, "You already have a token with that name. Choose another name.")
+	case errors.As(err, &limit):
+		return httpx.Problem(http.StatusConflict, problemTokenLimit,
+			fmt.Sprintf("You have %d tokens. Revoke one you no longer use, then try again.", limit.Live))
+	case errors.Is(err, access.ErrTokenName):
+		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenName, "A token name is 1 to 64 characters.")
+	case errors.Is(err, access.ErrTokenExpiry):
+		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenExpiry, "The expiry must be in the future.")
+	case errors.Is(err, access.ErrNotFound):
+		return httpx.Problem(http.StatusNotFound, problemUserNotFound, "That user doesn't exist.")
+	}
+	d.Log.Error(op+" failed", "error", err)
+	return huma.Error500InternalServerError("internal error")
+}
+
+// registerTokens registers the owner's personal-token routes. They are session-only: a
+// token can never list, create or revoke tokens (D-15). Every one is scoped by the
+// caller's own user ID.
+func registerTokens(r *httpx.Router, d AccessDeps) {
+	self := func(ctx context.Context) (*rbac.Principal, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		return p, nil
+	}
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "listMyTokens",
+		Method:      http.MethodGet,
+		Path:        "/api/me/tokens",
+		Summary:     "List the signed-in user's API tokens",
+		Description: "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, " +
+			"when each was last used and whether it has expired, and whether API tokens are on for this instance. " +
+			"The secret is never listed. Session only: a token is refused with session_required.",
+		Tags: []string{"account"},
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, _ *struct{}) (*TokensOutput, error) {
+		p, err := self(ctx)
+		if err != nil {
+			return nil, err
+		}
+		list, err := d.Access.ListTokens(ctx, p.ID)
+		if err != nil {
+			return nil, tokenError(d, "list tokens", err)
+		}
+		out := &TokensOutput{CacheControl: "no-store", Body: TokensBody{
+			Tokens: make([]TokenBody, 0, len(list)), APITokensEnabled: d.Instance.APITokensEnabled(),
+		}}
+		for _, t := range list {
+			out.Body.Tokens = append(out.Body.Tokens, tokenBody(t))
+		}
+		return out, nil
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID:   "createMyToken",
+		Method:        http.MethodPost,
+		Path:          "/api/me/tokens",
+		Summary:       "Create a read-only API token",
+		DefaultStatus: http.StatusCreated,
+		Description: "Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. " +
+			"The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. " +
+			"A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token " +
+			"already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. " +
+			"Session only: a token is refused with session_required.",
+		Tags: []string{"account"},
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *CreateTokenInput) (*CreatedTokenOutput, error) {
+		p, err := self(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !d.Instance.APITokensEnabled() {
+			return nil, httpx.Problem(http.StatusConflict, problemTokensDisabled, "API tokens are turned off, so a new token can't be created.")
+		}
+		info, secret, err := d.Access.CreateToken(ctx, p.AuditActor(), p.ID,
+			access.CreateTokenInput{Name: in.Body.Name, ExpiresAt: in.Body.ExpiresAt},
+			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent))
+		if err != nil {
+			return nil, tokenError(d, "create token", err)
+		}
+		return &CreatedTokenOutput{CacheControl: "no-store", Body: CreatedTokenBody{Token: tokenBody(info), Secret: secret}}, nil
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID:   "revokeMyToken",
+		Method:        http.MethodDelete,
+		Path:          "/api/me/tokens/{id}",
+		Summary:       "Revoke one of the caller's API tokens",
+		DefaultStatus: http.StatusNoContent,
+		Description: "The token stops working at once. An unknown, already revoked or another user's token answers " +
+			"404 token_not_found. Works while API tokens are off. Audited as token.revoked. " +
+			"Session only: a token is refused with session_required.",
+		Tags: []string{"account"},
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *RevokeTokenInput) (*struct{}, error) {
+		p, err := self(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := d.Access.RevokeToken(ctx, p.AuditActor(), p.ID, in.ID,
+			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent)); err != nil {
+			return nil, tokenError(d, "revoke token", err)
+		}
+		return nil, nil
+	})
+}
