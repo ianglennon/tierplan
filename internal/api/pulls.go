@@ -284,7 +284,7 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 		Summary:     "The pulls you can follow",
 		Description: "The pulls running or ended in the last 10 minutes, newest first: your own, and for an instance admin or an Env Admin (environments.configure) also those other people started on the environments they administer, with the starter's username. Nobody else sees another person's pull.",
 		Tags:        []string{"images"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceRead,
 		func(ctx context.Context, _ *struct{}) (*PullListOutput, error) {
 			return listPulls(ctx, d)
 		})
@@ -344,7 +344,7 @@ func listPulls(ctx context.Context, d PullsDeps) (*PullListOutput, error) {
 		return v
 	}
 	list := d.Jobs.List(func(j jobs.Job) bool {
-		return j.Kind == pullJobKind && (j.Owner == me || administers(j.EnvID))
+		return j.Kind == pullJobKind && (d.ownerSees(ctx, p, j) || administers(j.EnvID))
 	})
 	body := PullListBody{Pulls: make([]PullSummaryBody, 0, len(list))}
 	for _, j := range list {
@@ -454,10 +454,29 @@ func (d PullsDeps) pullVisible(ctx context.Context, p *rbac.Principal, job jobs.
 	if job.Kind != pullJobKind {
 		return false
 	}
-	if job.Owner == pullOwner(p) {
+	if d.ownerSees(ctx, p, job) {
 		return true
 	}
 	return d.pullAdministers(ctx, p, job.EnvID)
+}
+
+// ownerSees reports whether the caller sees the job as the user who started it. A
+// session does whenever it started the job. A token does only when it also may see the
+// job's environment after narrowing: a job remembers who started it, not with which
+// credential, so ownership alone would let a token narrowed to other environments see
+// its owner's pulls everywhere (phase 39 gap G2).
+func (d PullsDeps) ownerSees(ctx context.Context, p *rbac.Principal, job jobs.Job) bool {
+	if job.Owner != pullOwner(p) {
+		return false
+	}
+	if p.Token == nil {
+		return true
+	}
+	if d.Checker == nil || job.EnvID == "" {
+		return false
+	}
+	ea, err := d.Checker.EnvAccess(ctx, p, job.EnvID)
+	return err == nil && ea.Role != rbac.RoleNone
 }
 
 // pullAdministers reports whether the caller runs the environment: an instance admin, or
