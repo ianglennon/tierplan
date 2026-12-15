@@ -478,7 +478,7 @@ func RegisterEnvironments(r *httpx.Router, d EnvironmentsDeps) {
 		Description: "Each environment comes with its health: for an agent environment the rollup of its agents (pending, reconnecting, online, degraded with its issues, offline, unsupported, revoked or cluster_changed, each with a stable reason code and since), for the local socket the health monitor's status. An environment the caller does not hold " +
 			"environments.read for is left out, so the list never reveals what the caller cannot open.",
 		Tags: []string{"environments"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*EnvironmentListOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, _ *struct{}) (*EnvironmentListOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

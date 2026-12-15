@@ -6,6 +6,7 @@ package server_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/rbac"
@@ -97,5 +98,116 @@ func TestTokenSelfServiceRoutes(t *testing.T) {
 	t.Run("the update check needs a write scope", func(t *testing.T) {
 		readOnly(t, servertest.ArchetypeViewerAll, readAll("check-read"), http.MethodPost, "/api/fleet/updates/check")
 		passes(t, servertest.ArchetypeOperatorA, scope("check-write", rbac.TokenModeWrite, rbac.TokenEnvsAll), http.MethodPost, "/api/fleet/updates/check")
+	})
+
+	// envIDs sends a GET as viewer-all and returns the environment IDs the answer
+	// names, sorted and without repeats, through pick over the decoded body.
+	envIDs := func(t *testing.T, sc *rbac.TokenScope, path string, pick func(body []byte) ([]string, error)) []string {
+		t.Helper()
+		rec := s.tokenRequest(servertest.ArchetypeViewerAll, sc, http.MethodGet, path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d, want 200; body %s", path, rec.Code, rec.Body)
+		}
+		ids, err := pick(rec.Body.Bytes())
+		if err != nil {
+			t.Fatalf("GET %s: decode: %v; body %s", path, err, rec.Body)
+		}
+		slices.Sort(ids)
+		return slices.Compact(ids)
+	}
+
+	t.Run("the environments list narrows", func(t *testing.T) {
+		list := func(body []byte) ([]string, error) {
+			var b struct {
+				Items []struct {
+					ID string `json:"id"`
+				} `json:"items"`
+			}
+			err := json.Unmarshal(body, &b)
+			ids := []string{}
+			for _, it := range b.Items {
+				ids = append(ids, it.ID)
+			}
+			return ids, err
+		}
+		session := envIDs(t, nil, "/api/environments", list)
+		if want := []string{envA, envB}; !slices.Equal(session, want) {
+			t.Fatalf("the session lists %v, want %v", session, want)
+		}
+		if got := envIDs(t, readAll("envs-all"), "/api/environments", list); !slices.Equal(got, session) {
+			t.Fatalf("a read scope over all environments lists %v, want the session's %v", got, session)
+		}
+		if got := envIDs(t, readListed("envs-a", envA), "/api/environments", list); !slices.Equal(got, []string{envA}) {
+			t.Fatalf("a read scope listing A lists %v, want [%s]", got, envA)
+		}
+		if got := envIDs(t, readListed("envs-none"), "/api/environments", list); len(got) != 0 {
+			t.Fatalf("a read scope listing no environment lists %v, want none", got)
+		}
+	})
+
+	t.Run("warnings and search pass a read scope", func(t *testing.T) {
+		warnings := func(body []byte) ([]string, error) {
+			var b struct {
+				Items []struct {
+					EnvID string `json:"envId"`
+				} `json:"items"`
+			}
+			err := json.Unmarshal(body, &b)
+			ids := []string{}
+			for _, it := range b.Items {
+				if it.EnvID != "" {
+					ids = append(ids, it.EnvID)
+				}
+			}
+			return ids, err
+		}
+		search := func(body []byte) ([]string, error) {
+			var b struct {
+				Results []struct {
+					EnvID string `json:"envId"`
+				} `json:"results"`
+				NotSearched []struct {
+					EnvID string `json:"envId"`
+				} `json:"notSearched"`
+			}
+			err := json.Unmarshal(body, &b)
+			ids := []string{}
+			for _, r := range b.Results {
+				ids = append(ids, r.EnvID)
+			}
+			for _, r := range b.NotSearched {
+				ids = append(ids, r.EnvID)
+			}
+			return ids, err
+		}
+		// q is at least two characters (SearchInput), so the plan's q=a would be 422.
+		const searchPath = "/api/search?q=ab"
+		for _, c := range []struct {
+			path string
+			pick func([]byte) ([]string, error)
+		}{
+			{"/api/environments/warnings", warnings},
+			{searchPath, search},
+		} {
+			passes(t, servertest.ArchetypeViewerAll, readAll("ws-all"), http.MethodGet, c.path)
+			// The listed [A] answer names exactly what the session's answer names
+			// of A, so a narrowed scope never sees B and the check is not empty
+			// when the session's answer names A.
+			session := envIDs(t, nil, c.path, c.pick)
+			want := []string{}
+			if slices.Contains(session, envA) {
+				want = append(want, envA)
+			}
+			if got := envIDs(t, readListed("ws-a", envA), c.path, c.pick); !slices.Equal(got, want) {
+				t.Fatalf("GET %s with a read scope listing A names %v, want %v (the session names %v)", c.path, got, want, session)
+			}
+			if got := envIDs(t, readListed("ws-none"), c.path, c.pick); len(got) != 0 {
+				t.Fatalf("GET %s with a read scope listing no environment names %v, want none", c.path, got)
+			}
+			t.Logf("GET %s: the session names %v", c.path, session)
+		}
+		if session := envIDs(t, nil, searchPath, search); !slices.Contains(session, envA) || !slices.Contains(session, envB) {
+			t.Fatalf("GET %s: the session names %v, want both A and B, so the listed check is not empty", searchPath, session)
+		}
 	})
 }
