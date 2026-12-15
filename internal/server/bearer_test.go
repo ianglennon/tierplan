@@ -134,9 +134,11 @@ func (s *bearerServer) mint(a servertest.Archetype, name string, expiresAt *time
 // harness origin when empty) and a JSON Body ("{}" when empty).
 type bearerCall struct {
 	Method, Path, Token, Origin, Body, Addr string
-	Auth                                    []string
-	Cookie                                  *http.Cookie
-	CSRF                                    string
+	// Forwarded is sent as X-Forwarded-For.
+	Forwarded string
+	Auth      []string
+	Cookie    *http.Cookie
+	CSRF      string
 }
 
 // call serves the request through the real handler. It puts environments A and B
@@ -177,6 +179,9 @@ func (s *bearerServer) call(c bearerCall) *httptest.ResponseRecorder {
 	}
 	for _, v := range c.Auth {
 		req.Header.Add("Authorization", v)
+	}
+	if c.Forwarded != "" {
+		req.Header.Set("X-Forwarded-For", c.Forwarded)
 	}
 	if c.Cookie != nil {
 		req.AddCookie(c.Cookie)

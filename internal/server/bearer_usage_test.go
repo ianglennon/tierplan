@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/server/servertest"
 )
@@ -52,6 +53,56 @@ func TestBearerUsage(t *testing.T) {
 		}
 		if r.ip != "2001:db8::1" {
 			t.Errorf("last_used_ip = %q, want 2001:db8::1", r.ip)
+		}
+	})
+
+	t.Run("no write before flush", func(t *testing.T) {
+		raw, id := s.mint(servertest.ArchetypeViewerAll, "usage-nowrite", nil)
+		if rec := s.call(bearerCall{Path: path, Token: raw}); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body)
+		}
+		if r := s.usageRow(id); r.at.Valid || r.ip != "" {
+			t.Fatalf("row written on the request path: %+v", r)
+		}
+		s.flushUsage()
+		if r := s.usageRow(id); !r.at.Valid {
+			t.Fatal("the flush did not write the use")
+		}
+	})
+
+	t.Run("refusals do not touch", func(t *testing.T) {
+		exp := s.clk.now().Add(time.Minute)
+		raw, id := s.mint(servertest.ArchetypeViewerAll, "usage-expired", &exp)
+		s.clk.advance(2 * time.Minute)
+		if rec := s.call(bearerCall{Path: path, Token: raw}); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body %s", rec.Code, rec.Body)
+		}
+		s.flushUsage()
+		if r := s.usageRow(id); r.at.Valid || r.ip != "" {
+			t.Fatalf("a refused request touched the row: %+v", r)
+		}
+	})
+
+	t.Run("forwarded header from an untrusted peer is ignored", func(t *testing.T) {
+		raw, id := s.mint(servertest.ArchetypeViewerAll, "usage-forwarded", nil)
+		rec := s.call(bearerCall{Path: path, Token: raw, Addr: "198.51.100.7:40000", Forwarded: "203.0.113.9"})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body)
+		}
+		s.flushUsage()
+		if r := s.usageRow(id); r.ip != "198.51.100.7" {
+			t.Fatalf("last_used_ip = %q, want 198.51.100.7", r.ip)
+		}
+	})
+
+	t.Run("ipv4 stays dotted", func(t *testing.T) {
+		raw, id := s.mint(servertest.ArchetypeViewerAll, "usage-v4", nil)
+		if rec := s.call(bearerCall{Path: path, Token: raw, Addr: "192.0.2.44:40000"}); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body %s", rec.Code, rec.Body)
+		}
+		s.flushUsage()
+		if r := s.usageRow(id); r.ip != "192.0.2.44" {
+			t.Fatalf("last_used_ip = %q, want 192.0.2.44", r.ip)
 		}
 	})
 }
