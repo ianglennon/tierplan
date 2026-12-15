@@ -326,6 +326,7 @@ func problemTypeOf(body []byte) string {
 }
 
 func TestEveryRouteRefusesEveryArchetypeThatLacksItsRequirement(t *testing.T) {
+	start := time.Now()
 	e := newEnforcement(t)
 
 	var judged = map[kind]int{}
@@ -410,6 +411,7 @@ func TestEveryRouteRefusesEveryArchetypeThatLacksItsRequirement(t *testing.T) {
 			t.Errorf("no route of kind %d was judged: the harness did not reach the registered routes", k)
 		}
 	}
+	t.Logf("archetype driver: %d archetypes over the routes in %s", len(servertest.Archetypes()), time.Since(start))
 }
 
 // An environment a caller has no grant on answers exactly as one that does not
@@ -791,19 +793,132 @@ func (e *enforcement) judgeToken(t *testing.T, p tokenPrincipal, rec httpx.Route
 	}
 }
 
+// tokenOwners are the owners of the token principals: every D-14 owner kind
+// (Viewer, Operator, Admin and the instance admin), with the Viewer and Operator
+// kinds held two ways each.
+var tokenOwners = []servertest.Archetype{
+	servertest.ArchetypeViewerA, servertest.ArchetypeViewerAll,
+	servertest.ArchetypeOperatorA, servertest.ArchetypeOperatorAExec,
+	servertest.ArchetypeEnvAdminA, servertest.ArchetypeInstanceAdmin,
+}
+
+// tokenEnvScopes are the environment scopes every owner's tokens are built
+// with: nil is every environment; the rest are listed [A], listed [B] and
+// listed [].
+var tokenEnvScopes = [][]string{nil, {envA}, {envB}, {}}
+
+// tokenPrincipals is the fixed table the token matrix judges (D-14, research
+// Q1): every owner of tokenOwners x mode read and write x every scope of
+// tokenEnvScopes, 48 principals. Nothing at run time adds to it or takes from it.
+func tokenPrincipals() []tokenPrincipal {
+	var out []tokenPrincipal
+	for _, owner := range tokenOwners {
+		for _, mode := range []rbac.TokenMode{rbac.TokenModeRead, rbac.TokenModeWrite} {
+			for _, envs := range tokenEnvScopes {
+				out = append(out, tokenPrincipal{owner: owner, scope: tokenScope(owner, mode, envs)})
+			}
+		}
+	}
+	return out
+}
+
+// walksEveryRoute says whether a principal is judged on every route: the read and
+// write scopes over every environment of the instance admin and of env-admin-A,
+// the highest-privilege owners, where narrowing matters most. Every other
+// principal is judged on the route sample.
+func walksEveryRoute(p tokenPrincipal) bool {
+	return p.scope.EnvScope == rbac.TokenEnvsAll &&
+		(p.owner == servertest.ArchetypeInstanceAdmin || p.owner == servertest.ArchetypeEnvAdminA)
+}
+
+// tokenRoute is a route record with the harness's view of it.
+type tokenRoute struct {
+	rec   httpx.RouteRecord
+	k     kind
+	reg   rbac.Permission
+	class rbac.RouteClass
+}
+
+// tokenSample is the fixed route sample the narrower principals are judged on.
+// The rule: sort the routes by path, then method; group them by (kind, expected
+// class, method); take the first route of each group; add every route whose
+// expected class is session-only. It returns the sampled routes, keyed
+// "METHOD path", and the number of groups.
+func tokenSample(routes []tokenRoute) (map[string]bool, int) {
+	sorted := slices.Clone(routes)
+	slices.SortFunc(sorted, func(a, b tokenRoute) int {
+		if c := strings.Compare(a.rec.Path, b.rec.Path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.rec.Method, b.rec.Method)
+	})
+	type bucket struct {
+		k      kind
+		class  rbac.RouteClass
+		method string
+	}
+	seen := map[bucket]bool{}
+	sample := map[string]bool{}
+	for _, r := range sorted {
+		b := bucket{r.k, r.class, r.rec.Method}
+		if !seen[b] {
+			seen[b] = true
+			sample[r.rec.Method+" "+r.rec.Path] = true
+		}
+		if r.class == rbac.RouteClassSessionOnly {
+			sample[r.rec.Method+" "+r.rec.Path] = true
+		}
+	}
+	return sample, len(seen)
+}
+
 // TestEveryRouteRefusesEveryArchetypeTokenScopeThatLacksItsClass is the
-// enforcement matrix for token scopes (D-14): every route of the assembled
-// server, judged with expectations written independently of the classification
-// and the gate (servertest.ExpectedRouteClass, servertest.ExpectedTokenVerdict
-// and tokenGrants).
+// enforcement matrix for token scopes (D-14): routes of the assembled server,
+// judged with expectations written independently of the classification and the
+// gate (servertest.ExpectedRouteClass, servertest.ExpectedTokenVerdict and
+// tokenGrants).
+//
+// The principals are the fixed table of tokenPrincipals, 48 of them. The four
+// scope-all principals of the instance admin and env-admin-A are judged on every
+// route. The other 44 are judged on the fixed route sample of tokenSample: the
+// first route of every (kind, expected class, method) group in path-then-method
+// order, plus every session-only route. Environment routes are judged on
+// environments A and B. The run time is measured and logged, and changes nothing
+// that is judged.
 func TestEveryRouteRefusesEveryArchetypeTokenScopeThatLacksItsClass(t *testing.T) {
 	start := time.Now()
 	e := newEnforcement(t)
-	principals := []tokenPrincipal{
-		{owner: servertest.ArchetypeInstanceAdmin, scope: tokenScope(servertest.ArchetypeInstanceAdmin, rbac.TokenModeRead, nil)},
+
+	principals := tokenPrincipals()
+	if len(principals) != 48 {
+		t.Fatalf("the token principal table has %d entries, want 48 (D-14)", len(principals))
+	}
+	// Every owner keeps the listed [A] and listed [] scopes in both modes, so a
+	// later edit cannot drop a D-14 variant unnoticed.
+	for _, owner := range tokenOwners {
+		for _, mode := range []rbac.TokenMode{rbac.TokenModeRead, rbac.TokenModeWrite} {
+			for _, label := range []string{"all", "listed[A]", "listed[B]", "listed[]"} {
+				if !slices.ContainsFunc(principals, func(p tokenPrincipal) bool {
+					return p.owner == owner && p.scope.Mode == mode && envsLabel(p.scope) == label
+				}) {
+					t.Errorf("the token principal table has no %s %s scope over %s", owner, mode, label)
+				}
+			}
+		}
+	}
+	var full, narrow []tokenPrincipal
+	for _, p := range principals {
+		if walksEveryRoute(p) {
+			full = append(full, p)
+		} else {
+			narrow = append(narrow, p)
+		}
+	}
+	if len(full) != 4 || len(narrow) != 44 {
+		t.Fatalf("%d principals walk every route and %d the sample, want 4 and 44", len(full), len(narrow))
 	}
 
-	judged := map[rbac.RouteClass]int{}
+	var routes []tokenRoute
 	for _, rec := range e.srv.Routes() {
 		k, reg := classify(rec)
 		switch k {
@@ -818,15 +933,38 @@ func TestEveryRouteRefusesEveryArchetypeTokenScopeThatLacksItsClass(t *testing.T
 			t.Errorf("%s %s: servertest.ExpectedRouteClass has no class for it; class the route there", rec.Method, rec.Path)
 			continue
 		}
-		judged[class]++
+		routes = append(routes, tokenRoute{rec: rec, k: k, reg: reg, class: class})
+	}
+	sample, buckets := tokenSample(routes)
+	// Every listed scope must meet an environment route of class read called with
+	// GET and one of class write, or the sample proves nothing about narrowing.
+	var readGet, write bool
+	for _, r := range routes {
+		if !sample[r.rec.Method+" "+r.rec.Path] || r.k != kindEnv {
+			continue
+		}
+		readGet = readGet || (r.class == rbac.RouteClassRead && r.rec.Method == http.MethodGet)
+		write = write || r.class == rbac.RouteClassWrite
+	}
+	if !readGet || !write {
+		t.Errorf("the route sample holds an environment read GET route: %v, an environment write route: %v; want both", readGet, write)
+	}
+
+	judged := map[rbac.RouteClass]int{}
+	for _, r := range routes {
+		judged[r.class]++
 		envs := []string{envA}
-		if k == kindEnv || k == kindSelfEnv || k == kindEnvInstance {
+		if r.k == kindEnv || r.k == kindSelfEnv || r.k == kindEnvInstance {
 			envs = []string{envA, envB}
 		}
-		t.Run(rec.Method+" "+rec.Path, func(t *testing.T) {
+		ps := full
+		if sample[r.rec.Method+" "+r.rec.Path] {
+			ps = principals
+		}
+		t.Run(r.rec.Method+" "+r.rec.Path, func(t *testing.T) {
 			for _, envID := range envs {
-				for _, p := range principals {
-					e.judgeToken(t, p, rec, k, reg, envID)
+				for _, p := range ps {
+					e.judgeToken(t, p, r.rec, r.k, r.reg, envID)
 				}
 			}
 		})
@@ -838,5 +976,193 @@ func TestEveryRouteRefusesEveryArchetypeTokenScopeThatLacksItsClass(t *testing.T
 			t.Errorf("no route of class %s was judged: the harness did not reach the registered routes", c)
 		}
 	}
-	t.Logf("token driver: routes judged by class %v in %s", judged, time.Since(start))
+	t.Logf("token driver: %d principals (%d on every route, %d on the sample); %d routes by class %v; %d buckets, %d sampled routes",
+		len(principals), len(full), len(narrow), len(routes), judged, buckets, len(sample))
+	t.Logf("token driver: wall time %s", time.Since(start))
+}
+
+// namedRoutes looks the routes up in the router by "METHOD pattern", so a renamed
+// route fails by name instead of passing on a 404.
+func namedRoutes(t *testing.T, e *enforcement, keys ...string) map[string]httpx.RouteRecord {
+	t.Helper()
+	byKey := map[string]httpx.RouteRecord{}
+	for _, rec := range e.srv.Routes() {
+		byKey[rec.Method+" "+rec.Path] = rec
+	}
+	out := map[string]httpx.RouteRecord{}
+	for _, key := range keys {
+		rec, ok := byKey[key]
+		if !ok {
+			t.Errorf("%s is not in the router", key)
+			continue
+		}
+		out[key] = rec
+	}
+	return out
+}
+
+// tokenRefused asserts that the principal is refused route rec on environment A
+// by the token gate with code: a 403 with the code as its problem type and one new
+// permission.denied row with the code as its reason.
+func (e *enforcement) tokenRefused(t *testing.T, p tokenPrincipal, rec httpx.RouteRecord, code string) {
+	t.Helper()
+	if err := e.srv.Refusals().Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	path := fill(rec.Path, envA)
+	scope := p.scope
+	before := e.denials()
+	rr := e.sendAs(p.owner, &scope, rec.Method, path)
+	after := e.denials()
+	who := p.String() + " " + rec.Method + " " + path
+	if rr.Code != http.StatusForbidden || problemTypeOf(rr.Body.Bytes()) != code {
+		t.Errorf("%s: %d %s, want 403 %s", who, rr.Code, rr.Body, code)
+	}
+	if after.count != before.count+1 || after.reason != code || after.target != rec.Method+" "+rec.Path {
+		t.Errorf("%s: audit rows %d to %d, newest reason %q target %q; want one more with %q", who, before.count, after.count, after.reason, after.target, code)
+	}
+}
+
+// tokenNotRefused asserts that the policy lets the principal through to route
+// rec's handler on environment A: whatever the handler then answers, it is no
+// 401, 403 or token refusal, and no permission.denied row is written.
+func (e *enforcement) tokenNotRefused(t *testing.T, p tokenPrincipal, rec httpx.RouteRecord) {
+	t.Helper()
+	path := fill(rec.Path, envA)
+	scope := p.scope
+	before := e.denials()
+	rr := e.sendAs(p.owner, &scope, rec.Method, path)
+	after := e.denials()
+	who := p.String() + " " + rec.Method + " " + path
+	if rr.Code == http.StatusUnauthorized || rr.Code == http.StatusForbidden || tokenCodes[problemTypeOf(rr.Body.Bytes())] {
+		t.Errorf("%s: %d %s, want the policy to let it through", who, rr.Code, rr.Body)
+	}
+	if after.count != before.count {
+		t.Errorf("%s: an allowed request wrote %d permission.denied rows", who, after.count-before.count)
+	}
+}
+
+// TestTokenScopesOnTheNamedRoutes pins the routes roadmap success criteria 2 and
+// 3 name, by name, for the instance admin's read and write scopes over every
+// environment.
+func TestTokenScopesOnTheNamedRoutes(t *testing.T) {
+	e := newEnforcement(t)
+	owner := servertest.ArchetypeInstanceAdmin
+	read := tokenPrincipal{owner: owner, scope: tokenScope(owner, rbac.TokenModeRead, nil)}
+	write := tokenPrincipal{owner: owner, scope: tokenScope(owner, rbac.TokenModeWrite, nil)}
+	both := []tokenPrincipal{read, write}
+
+	// The shell WebSocket upgrade is refused before any upgrade: a plain 403,
+	// never 101.
+	t.Run("shell WebSocket", func(t *testing.T) {
+		for _, rec := range namedRoutes(t, e, "GET /api/env/{envId}/shell-sessions/{sessionId}/ws") {
+			for _, p := range both {
+				e.tokenRefused(t, p, rec, rbac.TokenSessionRequired)
+			}
+		}
+	})
+	// Agent reconnect, service-job cancel and the read-only POSTs are read class:
+	// a read scope may not POST them, a write scope reaches the handler.
+	for _, key := range []string{
+		"POST /api/env/{envId}/reconnect",
+		"POST /api/env/{envId}/service-jobs/{jobId}/cancel",
+		"POST /api/env/{envId}/janitor/preview",
+		"POST /api/env/{envId}/stacks/{stackId}/render",
+		"POST /api/env/{envId}/stacks/{stackId}/check",
+	} {
+		t.Run(key, func(t *testing.T) {
+			for _, rec := range namedRoutes(t, e, key) {
+				e.tokenRefused(t, read, rec, rbac.TokenReadOnly)
+				e.tokenNotRefused(t, write, rec)
+			}
+		})
+	}
+	// Credential reveal is for a signed-in person.
+	for _, key := range []string{
+		"POST /api/env/{envId}/stacks/{stackId}/files/reveal",
+		"POST /api/env/{envId}/stacks/{stackId}/variables/{name}/reveal",
+	} {
+		t.Run(key, func(t *testing.T) {
+			for _, rec := range namedRoutes(t, e, key) {
+				for _, p := range both {
+					e.tokenRefused(t, p, rec, rbac.TokenSessionRequired)
+				}
+			}
+		})
+	}
+	// Backup files, backup export, audit export and TierPlan's own ingress (the
+	// four InstanceAdminGate routes) are never for a token.
+	for _, key := range []string{
+		"GET /api/backup/files/{name}",
+		"POST /api/backup/export",
+		"GET /api/audit/export",
+		"POST /api/env/{envId}/ingress/self/preview",
+		"POST /api/env/{envId}/ingress/self",
+		"POST /api/env/{envId}/ingress/self/off/preview",
+		"DELETE /api/env/{envId}/ingress/self",
+	} {
+		t.Run(key, func(t *testing.T) {
+			for _, rec := range namedRoutes(t, e, key) {
+				for _, p := range both {
+					e.tokenRefused(t, p, rec, rbac.TokenNotPermitted)
+				}
+			}
+		})
+	}
+	// Every session-only route refuses every token scope.
+	t.Run("every session-only route", func(t *testing.T) {
+		n := 0
+		for _, rec := range e.srv.Routes() {
+			if class, ok := servertest.ExpectedRouteClass(rec); !ok || class != rbac.RouteClassSessionOnly {
+				continue
+			}
+			n++
+			for _, p := range both {
+				e.tokenRefused(t, p, rec, rbac.TokenSessionRequired)
+			}
+		}
+		if n < 19 {
+			t.Errorf("the walk met %d session-only routes, want at least 19", n)
+		}
+		t.Logf("%d session-only routes judged", n)
+	})
+}
+
+// TestTokenUnseenEnvironmentAnswersLikeAMissingOne: a listed scope does not tell
+// an environment outside its list from one that does not exist (D-05, D-08), and
+// a refused class answers the same 403 whether the environment is in the list,
+// outside it or missing, because the gate runs before visibility.
+func TestTokenUnseenEnvironmentAnswersLikeAMissingOne(t *testing.T) {
+	e := newEnforcement(t)
+	owner := servertest.ArchetypeViewerAll
+	p := tokenPrincipal{owner: owner, scope: tokenScope(owner, rbac.TokenModeRead, []string{envA})}
+	scope := p.scope
+
+	recs := namedRoutes(t, e, "GET /api/env/{envId}/summary", "DELETE /api/env/{envId}/address-space/keeps/{name}")
+	if t.Failed() {
+		return
+	}
+	if rr := e.sendAs(owner, &scope, http.MethodGet, "/api/env/"+envA+"/summary"); rr.Code == http.StatusNotFound || rr.Code == http.StatusForbidden {
+		t.Errorf("%s: its own listed environment answers %d %s", p, rr.Code, rr.Body)
+	}
+	unseen := e.sendAs(owner, &scope, http.MethodGet, "/api/env/"+envB+"/summary")
+	missing := e.sendAs(owner, &scope, http.MethodGet, "/api/env/"+envMissing+"/summary")
+	if unseen.Code != http.StatusNotFound || problemTypeOf(unseen.Body.Bytes()) != "environment_not_found" ||
+		unseen.Code != missing.Code || unseen.Body.String() != missing.Body.String() {
+		t.Errorf("%s: environment B answers %d %s, a missing one %d %s; want the same 404 environment_not_found",
+			p, unseen.Code, unseen.Body, missing.Code, missing.Body)
+	}
+
+	rec := recs["DELETE /api/env/{envId}/address-space/keeps/{name}"]
+	var bodies []string
+	for _, envID := range []string{envA, envB, envMissing} {
+		rr := e.sendAs(owner, &scope, rec.Method, fill(rec.Path, envID))
+		if rr.Code != http.StatusForbidden || problemTypeOf(rr.Body.Bytes()) != rbac.TokenReadOnly {
+			t.Errorf("%s on %s %s: %d %s, want 403 %s", p, rec.Method, envID, rr.Code, rr.Body, rbac.TokenReadOnly)
+		}
+		bodies = append(bodies, rr.Body.String())
+	}
+	if bodies[0] != bodies[1] || bodies[1] != bodies[2] {
+		t.Errorf("%s: a write route answers A, B and a missing environment with different bodies: %q", p, bodies)
+	}
 }
