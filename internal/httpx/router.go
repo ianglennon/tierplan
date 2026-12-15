@@ -123,6 +123,7 @@ func New(opts Options) *Router {
 
 	r.mux.Use(middleware.RequestID)
 	r.mux.Use(clientIP(opts.TrustedProxies, opts.LiveTrustedProxies))
+	r.mux.Use(rejectTokenInQuery)
 	if opts.Proxy != nil {
 		r.mux.Use(opts.Proxy.Observe)
 	}
