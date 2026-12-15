@@ -35,6 +35,8 @@ const (
 	tokenModeRead     = "read"
 	tokenEnvScopeAll  = "all"
 	tokenNeverExpires = "never"
+	tokenRevokeManual = "revoked"
+	tokenRevokeOwner  = "owner_deleted"
 	tokenTimeLayout   = "2006-01-02T15:04:05Z07:00"
 )
 
@@ -173,4 +175,101 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 		info.ExpiresAt = &t
 	}
 	return info, secret, nil
+}
+
+// ListTokens lists the owner's unrevoked tokens, newest first and by ID descending
+// among tokens made at the same instant. Expired tokens stay listed, marked
+// Expired; revoked ones are gone (TOK-03).
+func (s *Service) ListTokens(ctx context.Context, ownerID string) ([]TokenInfo, error) {
+	rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("access: list tokens: %w", err)
+	}
+	now := s.now()
+	out := make([]TokenInfo, 0, len(rows))
+	for _, r := range rows {
+		t := TokenInfo{
+			ID: r.ID, Name: r.Name, Hint: r.Hint, Mode: r.Mode, EnvScope: r.EnvScope,
+			CreatedAt: time.Unix(0, r.CreatedAt).UTC(), LastUsedIP: r.LastUsedIp,
+		}
+		if r.ExpiresAt.Valid {
+			e := time.Unix(0, r.ExpiresAt.Int64).UTC()
+			t.ExpiresAt = &e
+			t.Expired = !e.After(now)
+		}
+		if r.LastUsedAt.Valid {
+			u := time.Unix(0, r.LastUsedAt.Int64).UTC()
+			t.LastUsedAt = &u
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// RevokeToken revokes one of the owner's unrevoked tokens. A token that is
+// unknown, already revoked or somebody else's is ErrTokenNotFound and writes
+// nothing (TOK-04).
+func (s *Service) RevokeToken(ctx context.Context, actor audit.Actor, ownerID, tokenID string, opts ...Option) error {
+	o := optionsOf(opts)
+	tx, err := s.Store.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("access: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	q := s.Store.Q.WithTx(tx)
+
+	row, err := q.GetOwnerAPIToken(ctx, sqlc.GetOwnerAPITokenParams{ID: tokenID, OwnerID: ownerID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTokenNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("access: read token: %w", err)
+	}
+	if err := s.revokeTokenTx(ctx, tx, q, actor, ownerID, row.ID, row.Name, tokenRevokeManual, o); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("access: commit: %w", err)
+	}
+	return nil
+}
+
+// revokeTokenTx marks one token revoked and records token.revoked, in the caller's
+// transaction.
+func (s *Service) revokeTokenTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, actor audit.Actor, ownerID, tokenID, name, reason string, o options) error {
+	n, err := q.RevokeAPIToken(ctx, sqlc.RevokeAPITokenParams{
+		RevokedAt: sql.NullInt64{Int64: s.now().UnixNano(), Valid: true},
+		RevokedBy: sql.NullString{String: actor.ID, Valid: true},
+		ID:        tokenID,
+	})
+	if err != nil {
+		return fmt.Errorf("access: revoke token: %w", err)
+	}
+	if n == 0 {
+		return ErrTokenNotFound
+	}
+	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
+		Actor: actor, Action: audit.ActionTokenRevoked, TargetType: "user", TargetID: ownerID,
+		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
+		Details: map[string]string{"credential_id": tokenID, "name": name, "reason": reason},
+	}); err != nil {
+		return fmt.Errorf("access: audit token revoked: %w", err)
+	}
+	return nil
+}
+
+// revokeOwnerTokensTx revokes every unrevoked token of a user being deleted, one
+// token.revoked entry each with reason owner_deleted, in the deletion's own
+// transaction so a refused deletion revokes nothing (D-09).
+func (s *Service) revokeOwnerTokensTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, actor audit.Actor, ownerID string, o options) error {
+	rows, err := q.ListUnrevokedAPITokensByOwner(ctx, ownerID)
+	if err != nil {
+		return fmt.Errorf("access: list owner tokens: %w", err)
+	}
+	for _, r := range rows {
+		if err := s.revokeTokenTx(ctx, tx, q, actor, ownerID, r.ID, r.Name, tokenRevokeOwner, o); err != nil {
+			return err
+		}
+	}
+	return nil
 }

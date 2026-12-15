@@ -318,6 +318,9 @@ func (s *Service) DeleteUser(ctx context.Context, actor audit.Actor, id string, 
 	if _, err := q.DeleteUserMemberships(ctx, id); err != nil {
 		return fmt.Errorf("access: delete memberships: %w", err)
 	}
+	if err := s.revokeOwnerTokensTx(ctx, tx, q, actor, id, o); err != nil {
+		return err
+	}
 	if err := guardLastAdminTx(ctx, q, u); err != nil {
 		return err
 	}
