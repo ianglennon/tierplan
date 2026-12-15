@@ -16,7 +16,7 @@ import (
 // TokenScopeHeader is the request header TokenAuth reads a token scope from. It is
 // test-only: the production authenticator never reads it, and cmd/tierplan never
 // imports this package.
-const TokenScopeHeader = "X-Test-Token-Scope"
+const TokenScopeHeader = "X-Test-Token-Scope" //nolint:gosec // a header name, not a credential
 
 // WrapTokenAuth wraps inner in a TokenAuth. Tests pass it to
 // server.WithAuthenticatorWrap so a session's principal can carry a token scope
