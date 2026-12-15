@@ -64,6 +64,11 @@ func newTokenFixture(t *testing.T, tweak func(*Options)) *fixture {
 	f.grant(t, "viewer", "viewer", "env-on")
 	Register(f.r, huma.Operation{OperationID: "changePassword", Method: http.MethodPost, Path: "/api/me/password"},
 		rbac.SelfServiceSessionOnly, echo)
+	// The summary again, refused to every token: environments.read is Read, so
+	// the placement test needs a route whose class is Never on a permission the
+	// viewer holds.
+	Register(f.r, huma.Operation{OperationID: "envSummaryNoTokens", Method: http.MethodGet, Path: "/api/env/{envId}/summary-no-tokens"},
+		rbac.Require(rbac.PermEnvironmentsRead).NeverForTokens("the D-05 placement test"), echoEnv)
 	return f
 }
 
@@ -77,8 +82,7 @@ func TestTokenGateComesBeforeEnvironmentVisibility(t *testing.T) {
 		for _, env := range []string{"env-on", "env-other", "env-missing", "env-off"} {
 			t.Run(mode+" scope on "+env, func(t *testing.T) {
 				f := newTokenFixture(t, nil)
-				// environments.read has no class yet (39-04), so it reads as Never.
-				rec := do(f.r.Handler(), http.MethodGet, "/api/env/"+env+"/summary", as("viewer"), withToken(mode))
+				rec := do(f.r.Handler(), http.MethodGet, "/api/env/"+env+"/summary-no-tokens", as("viewer"), withToken(mode))
 				if rec.Code != http.StatusForbidden || problemType(t, rec) != rbac.TokenNotPermitted {
 					t.Fatalf("status %d type %q, want 403 %q: %s", rec.Code, problemType(t, rec), rbac.TokenNotPermitted, rec.Body)
 				}
@@ -93,7 +97,7 @@ func TestTokenGateComesBeforeEnvironmentVisibility(t *testing.T) {
 		f := newTokenFixture(t, nil)
 		h := f.r.Handler()
 		for env, want := range map[string]int{"env-on": http.StatusOK, "env-other": http.StatusNotFound, "env-missing": http.StatusNotFound} {
-			if rec := do(h, http.MethodGet, "/api/env/"+env+"/summary", as("viewer")); rec.Code != want {
+			if rec := do(h, http.MethodGet, "/api/env/"+env+"/summary-no-tokens", as("viewer")); rec.Code != want {
 				t.Errorf("%s: status %d, want %d: %s", env, rec.Code, want, rec.Body)
 			}
 		}
@@ -243,7 +247,7 @@ func TestTokenGateRecheckRefusesATokenTheRouteRefuses(t *testing.T) {
 		need            rbac.Requirement
 	}{
 		{"a SelfServiceSessionOnly route", "/api/me/stream", "/api/me/stream", rbac.SelfServiceSessionOnly},
-		{"a Perm route whose permission is Never", "/api/env/{envId}/stream", "/api/env/env-on/stream", rbac.Require(rbac.PermContainersRead)},
+		{"a Perm route whose permission is Never", "/api/env/{envId}/stream", "/api/env/env-on/stream", rbac.Require(rbac.PermEnvironmentsConfigure)},
 	}
 	for _, c := range cases {
 		for _, mode := range []rbac.TokenMode{rbac.TokenModeRead, rbac.TokenModeWrite} {

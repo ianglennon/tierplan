@@ -56,6 +56,9 @@ type MatrixRow struct {
 	Dangerous   bool
 	Description string
 	Need        Need
+	// TokenClass is "read", "write" or "never": what an API token scope may use
+	// the permission for (D-01).
+	TokenClass string
 }
 
 // MatrixRows lists every permission of r in name order, so the generated
@@ -71,6 +74,7 @@ func MatrixRows(r Registry) []MatrixRow {
 			Dangerous:   p.Dangerous,
 			Description: p.Description,
 			Need:        RequirementOf(p),
+			TokenClass:  p.TokenClass.String(),
 		}
 		if env {
 			row.Scope = "environment"

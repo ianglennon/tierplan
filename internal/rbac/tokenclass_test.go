@@ -150,10 +150,16 @@ func TestTokenRouteClass(t *testing.T) {
 			}
 		})
 	}
-	t.Run("every class of the default registry is Never until 39-04", func(t *testing.T) {
-		got, err := rbac.DefaultRegistry().TokenRouteClass(read)
-		if err != nil || got != rbac.RouteClassNever {
-			t.Fatalf("containers.read in the default registry = %s, %v; want never", got, err)
+	t.Run("the default registry's classes decide a bare Perm route", func(t *testing.T) {
+		for p, want := range map[rbac.Perm]rbac.RouteClass{
+			rbac.PermContainersRead:    rbac.RouteClassRead,
+			rbac.PermContainersControl: rbac.RouteClassWrite,
+			rbac.PermVolumesDelete:     rbac.RouteClassNever,
+		} {
+			got, err := rbac.DefaultRegistry().TokenRouteClass(rbac.Require(p))
+			if err != nil || got != want {
+				t.Errorf("%s in the default registry = %s, %v; want %s", p, got, err, want)
+			}
 		}
 	})
 	errs := map[string]rbac.Requirement{
@@ -203,7 +209,7 @@ func TestRequirementTokenAnnotationsAreValidated(t *testing.T) {
 		"SelfService with ReadSafe":           rbac.SelfService.ReadSafeForTokens("why"),
 		"a Perm route raised to Read":         {Perm: rbac.PermContainersExec, Scope: rbac.ScopeEnvironment, Token: rbac.RouteTokenRead},
 		"a Perm route raised to Write":        {Perm: rbac.PermContainersRead, Scope: rbac.ScopeEnvironment, Token: rbac.RouteTokenWrite},
-		"ReadSafe on a permission not Read":   read.ReadSafeForTokens("only reads"),
+		"ReadSafe on a permission not Read":   rbac.Require(rbac.PermContainersControl).ReadSafeForTokens("only reads"),
 		"NeverForTokens without a reason":     read.NeverForTokens(""),
 		"SessionOnlyForTokens without reason": read.SessionOnlyForTokens(""),
 		"ReadSafeForTokens without a reason":  read.ReadSafeForTokens(""),
@@ -229,6 +235,7 @@ func TestRequirementTokenAnnotationsAreValidated(t *testing.T) {
 		"a bare Perm route":                read,
 		"Perm NeverForTokens":              read.NeverForTokens("logs are unmasked"),
 		"Perm SessionOnlyForTokens":        read.SessionOnlyForTokens("reveals a credential"),
+		"Perm ReadSafeForTokens on a Read": read.ReadSafeForTokens("only reads"),
 		"a global Perm NeverForTokens":     rbac.Require(rbac.PermAuditRead).NeverForTokens("why"),
 		"a global Perm with no annotation": rbac.Require(rbac.PermAuditRead),
 	}
@@ -285,9 +292,13 @@ func TestCheckerTokenVerdictFailsClosed(t *testing.T) {
 				t.Errorf("verdict on %+v = %q, want %q", *need, got, want)
 			}
 		}
-		// Every class is Never until 39-04, whatever the owner holds.
-		if got := c.TokenVerdict(p, rbac.Require(rbac.PermContainersRead), http.MethodGet); got != rbac.TokenNotPermitted {
-			t.Errorf("verdict on containers.read = %q, want %q", got, rbac.TokenNotPermitted)
+		// The registry's class decides a bare Perm route (D-01): Read passes
+		// the gate, Never refuses whatever the owner holds.
+		if got := c.TokenVerdict(p, rbac.Require(rbac.PermContainersRead), http.MethodGet); got != "" {
+			t.Errorf("verdict on containers.read = %q, want empty", got)
+		}
+		if got := c.TokenVerdict(p, rbac.Require(rbac.PermVolumesDelete), http.MethodPost); got != rbac.TokenNotPermitted {
+			t.Errorf("verdict on volumes.delete = %q, want %q", got, rbac.TokenNotPermitted)
 		}
 	})
 	t.Run("a route whose class cannot be worked out", func(t *testing.T) {

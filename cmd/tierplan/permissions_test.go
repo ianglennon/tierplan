@@ -38,6 +38,25 @@ func TestPermissionsMarkdownListsEveryPermissionAndTheRulesThatCombineThem(t *te
 	if !strings.Contains(out, "| Permission | Scope | Viewer | Operator | Admin | Instance admin | Dangerous | Description |") {
 		t.Fatalf("no matrix header row in:\n%s", out)
 	}
+	if !strings.Contains(out, "| Description | Token class |") {
+		t.Fatalf("no Token class column after Description in:\n%s", out)
+	}
+	for name, class := range map[string]string{
+		"containers.read": "read", "containers.control": "write", "users.manage": "never",
+	} {
+		found := false
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "| `"+name+"` |") {
+				found = true
+				if !strings.HasSuffix(line, "| "+class+" |") {
+					t.Errorf("the %s row %q does not end with its token class %q", name, line, class)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("no row for %s", name)
+		}
+	}
 	for _, want := range []string{
 		"`containers.read`", "`containers.exec`", "`environments.configure`", "`users.manage`", "`backup.manage`",
 		"union", "Operator", "instance admin", "Delegation",
