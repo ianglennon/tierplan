@@ -366,6 +366,7 @@ type Option func(*buildOptions)
 type buildOptions struct {
 	selfContainerID string
 	refusalClock    func() time.Time
+	tokenClock      func() time.Time
 	addressClock    func() time.Time
 	janitorClock    stackops.Clock
 	tlsRefreshClock stackops.Clock
@@ -396,6 +397,13 @@ func WithAuthenticatorWrap(wrap func(httpx.Authenticator) httpx.Authenticator) O
 // when a minute of repeated refusals has closed. It exists for tests.
 func WithRefusalClock(now func() time.Time) Option {
 	return func(o *buildOptions) { o.refusalClock = now }
+}
+
+// WithTokenClock replaces the clock API tokens expire by, so a test decides when a token has expired
+// without waiting. It exists for tests: it is a Go option only, like WithRefusalClock, and no flag,
+// setting or environment variable reaches it, so a production build always uses time.Now.
+func WithTokenClock(now func() time.Time) Option {
+	return func(o *buildOptions) { o.tokenClock = now }
 }
 
 // WithAddressSpaceClock replaces the clock of the address-space reader, which decides
@@ -1454,6 +1462,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	if bo.wrapAuth != nil {
 		authn = bo.wrapAuth(authn)
 	}
+	// One credential per request: a TierPlan bearer, or else the session (D-02, D-03).
+	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock})
+	authn = auth.NewCompositeAuthenticator(bearer, authn)
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
 			Fallback:       spa,
