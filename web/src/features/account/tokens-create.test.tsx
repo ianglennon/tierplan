@@ -184,3 +184,314 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
     );
   });
 });
+
+describe("validation (UC-08, UC-13)", () => {
+  it.each(["", "   "])(
+    "refuses the name %j with the required error and sends nothing",
+    async (value) => {
+      const { d } = await openCreate();
+      type(d, value);
+      fireEvent.click(submitButton(d));
+      expect(await within(d).findByText("Enter a name.")).toBeTruthy();
+      expect(posts).toHaveLength(0);
+      expect(nameInput(d).getAttribute("aria-invalid")).toBe("true");
+    },
+  );
+
+  it("caps the name field at 64 characters", async () => {
+    const { d } = await openCreate();
+    expect(nameInput(d).maxLength).toBe(64);
+    expect(nameInput(d).autocomplete).toBe("off");
+  });
+
+  it("sends the trimmed name", async () => {
+    const { d } = await openCreate();
+    await createToken(d, "  Homepage  ");
+    expect(posts[0]?.name).toBe("Homepage");
+  });
+});
+
+describe("while creating (UC-09)", () => {
+  it("disables the fieldset, ignores Esc, Cancel and a second submit", async () => {
+    let finish: (r: Response) => void = () => {};
+    create = () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    const { d, onOpenChange } = await openCreate();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    await within(d).findByText("Creating…");
+    expect(d.querySelector("fieldset")?.disabled).toBe(true);
+    expect(within(d).getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(true);
+    fireEvent.keyDown(d, { key: "Escape" });
+    fireEvent.submit(d.querySelector("form") as HTMLFormElement);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Create an API token" })).toBeTruthy();
+
+    finish(created({ name: "Homepage" }));
+    await screen.findByRole("dialog", { name: "Token created" });
+    expect(posts).toHaveLength(1);
+  });
+});
+
+describe("errors (UC-10, UC-30)", () => {
+  it("puts a taken name on Name and focuses it", async () => {
+    create = () => problem(409, "token_name_taken");
+    const { d } = await openCreate();
+    type(d, "Existing");
+    fireEvent.click(submitButton(d));
+    expect(
+      await within(d).findByText("You already have a token with this name. Pick another."),
+    ).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(nameInput(d)));
+    expect(nameInput(d).value).toBe("Existing");
+  });
+
+  it("shows the limit with the count above the form and keeps the values", async () => {
+    create = () => problem(409, "token_limit", "You have 50 tokens. Revoke one.");
+    const { d } = await openCreate();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    const alert = await within(d).findByRole("alert");
+    expect(alert.textContent).toBe(
+      "You have 50 tokens. Revoke one you no longer use, then try again.",
+    );
+    expect(nameInput(d).value).toBe("Homepage");
+  });
+
+  it("shows common.mutationFailed for a 500", async () => {
+    create = () => problem(500, "internal");
+    const { d } = await openCreate();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    expect((await within(d).findByRole("alert")).textContent).toBe(
+      "Something went wrong. Try again.",
+    );
+    expect(nameInput(d).value).toBe("Homepage");
+  });
+
+  it("shows common.errors.unreachable when the request itself fails", async () => {
+    create = () => Promise.reject(new TypeError("network"));
+    const { d } = await openCreate();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    expect((await within(d).findByRole("alert")).textContent).toBe(
+      "Can't reach TierPlan. Check your connection and try again.",
+    );
+  });
+
+  it("returns to the list with the switch-off notice and Create token disabled on api_tokens_disabled", async () => {
+    create = () => {
+      enabled = false;
+      return problem(409, "api_tokens_disabled");
+    };
+    const { d } = await openCreate();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    const list = await screen.findByRole("dialog", { name: "API tokens" });
+    expect(await within(list).findByText("API tokens are turned off")).toBeTruthy();
+    expect(
+      (within(list).getByRole("button", { name: "Create token" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      within(list).queryByText("API tokens are turned off, so a new token can't be created."),
+    ).toBeNull();
+    // The dialog is still usable: Close is the focus fallback.
+    await waitFor(() => expect(list.contains(document.activeElement)).toBe(true));
+  });
+
+  it("Cancel returns to the list and discards the draft", async () => {
+    const { d } = await openCreate();
+    type(d, "Draft");
+    fireEvent.click(within(d).getByRole("button", { name: "Cancel" }));
+    const list = await screen.findByRole("dialog", { name: "API tokens" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(list).getByRole("button", { name: "Create token" }),
+      ),
+    );
+    fireEvent.click(within(list).getByRole("button", { name: "Create token" }));
+    const again = await screen.findByRole("dialog", { name: "Create an API token" });
+    expect(nameInput(again).value).toBe("");
+    expect(posts).toHaveLength(0);
+  });
+});
+
+describe("expiry (UC-11)", () => {
+  it("defaults to 90 days and sends 90 days after now", async () => {
+    const { d } = await openCreate();
+    expect(within(d).getByRole("combobox", { name: "Expires" }).textContent).toContain("90 days");
+    expect(
+      within(d).getByText(
+        `Expires on ${new Date(NOW.getTime() + 90 * DAY_MS).toLocaleDateString()}.`,
+      ),
+    ).toBeTruthy();
+    await createToken(d);
+    expect(posts[0]?.expiresAt).toBe(new Date(NOW.getTime() + 90 * DAY_MS).toISOString());
+  });
+
+  it("sends 30 days for the 30 day preset", async () => {
+    const { d } = await openCreate();
+    await chooseExpiry(d, "30 days");
+    await createToken(d);
+    expect(posts[0]?.expiresAt).toBe(new Date(NOW.getTime() + 30 * DAY_MS).toISOString());
+  });
+
+  it("reveals the date for Custom date, with min today, and sends the end of that local day", async () => {
+    const { d } = await openCreate();
+    expect(within(d).queryByLabelText("Expiry date")).toBeNull();
+    await chooseExpiry(d, "Custom date");
+
+    const date = (await within(d).findByLabelText("Expiry date")) as HTMLInputElement;
+    expect(date.type).toBe("date");
+    expect(date.min).toBe("2026-12-15");
+    expect(within(d).getByText("The token works until the end of this day.")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(date));
+
+    fireEvent.change(date, { target: { value: "2026-12-31" } });
+    await createToken(d);
+    expect(posts[0]?.expiresAt).toBe(new Date(2026, 11, 31, 23, 59, 59, 999).toISOString());
+  });
+
+  it("refuses a custom date that has passed, or none, and sends nothing", async () => {
+    const { d } = await openCreate();
+    await chooseExpiry(d, "Custom date");
+    const date = (await within(d).findByLabelText("Expiry date")) as HTMLInputElement;
+    type(d, "Homepage");
+
+    fireEvent.click(submitButton(d));
+    expect(await within(d).findByText("Pick a date that hasn't passed.")).toBeTruthy();
+
+    fireEvent.change(date, { target: { value: "2026-12-14" } });
+    fireEvent.click(submitButton(d));
+    await waitFor(() => expect(date.getAttribute("aria-invalid")).toBe("true"));
+    expect(posts).toHaveLength(0);
+  });
+
+  it("hides the date again for a preset", async () => {
+    const { d } = await openCreate();
+    await chooseExpiry(d, "Custom date");
+    await within(d).findByLabelText("Expiry date");
+    await chooseExpiry(d, "365 days");
+    await waitFor(() => expect(within(d).queryByLabelText("Expiry date")).toBeNull());
+  });
+
+  it("sends null for Never and says it works until revoked", async () => {
+    const { d } = await openCreate();
+    await chooseExpiry(d, "Never");
+    expect(within(d).getByText("Works until you revoke it.")).toBeTruthy();
+    const panel = await createToken(d);
+    expect(posts[0]?.expiresAt).toBeNull();
+    expect(within(panel).getByText("Never")).toBeTruthy();
+  });
+});
+
+describe("the show-once panel (UC-14, UC-15, UC-17, T-40-34, T-40-35)", () => {
+  it("never leaves the secret in the query cache, the mutation cache, storage or the URL", async () => {
+    const { d } = await openCreate();
+    const panel = await createToken(d);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+
+    expect(everythingHeld()).not.toContain(SECRET);
+    expect(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .every((m) => m.state.status === "idle"),
+    ).toBe(true);
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Done" }));
+    await screen.findByRole("dialog", { name: "API tokens" });
+    expect(everythingHeld()).not.toContain(SECRET);
+    expect(document.body.textContent).not.toContain(SECRET);
+  });
+
+  it("selects the text and toasts env.copy.failed when the clipboard fails, and logs nothing", async () => {
+    const spies = (["log", "error", "warn", "info", "debug"] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => {}),
+    );
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    const { d } = await openCreate();
+    const panel = await createToken(d);
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Copy the API token" }));
+
+    expect(
+      await screen.findByText("Copy failed. Select the text and copy it manually."),
+    ).toBeTruthy();
+    expect(window.getSelection()?.toString()).toBe(SECRET);
+    for (const spy of spies) {
+      for (const call of spy.mock.calls) {
+        expect(JSON.stringify(call)).not.toContain(SECRET);
+      }
+    }
+  });
+
+  it("copies the whole secret", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const { d } = await openCreate();
+    const panel = await createToken(d);
+    fireEvent.click(within(panel).getByRole("button", { name: "Copy the API token" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(SECRET));
+    expect(await within(panel).findByRole("button", { name: "Copied the API token" })).toBeTruthy();
+  });
+
+  it("ignores Esc and a pointer-down outside, and only Done exits", async () => {
+    const { d, onOpenChange } = await openCreate();
+    const panel = await createToken(d);
+
+    fireEvent.keyDown(panel, { key: "Escape" });
+    fireEvent.pointerDown(document.body);
+    fireEvent.click(document.body);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Token created" })).toBeTruthy();
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Done" }));
+    await screen.findByRole("dialog", { name: "API tokens" });
+    expect(screen.queryByText(SECRET)).toBeNull();
+  });
+
+  it("drops the secret when the dialog closes from outside", async () => {
+    const onOpenChange = vi.fn();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <TokensDialog open onOpenChange={onOpenChange} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    const list = await screen.findByRole("dialog", { name: "API tokens" });
+    await within(list).findByText("Existing");
+    const button = within(list).getByRole("button", { name: "Create token" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    const d = await screen.findByRole("dialog", { name: "Create an API token" });
+    await createToken(d);
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <TokensDialog open={false} onOpenChange={onOpenChange} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <TokensDialog open onOpenChange={onOpenChange} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByRole("dialog", { name: "API tokens" });
+    expect(document.body.textContent).not.toContain(SECRET);
+  });
+});

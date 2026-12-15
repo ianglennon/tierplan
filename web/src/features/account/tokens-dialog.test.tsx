@@ -327,9 +327,8 @@ describe("revoking a token (TOK-04)", () => {
     );
     expect(await within(d).findByText("No API tokens")).toBeTruthy();
     expect(within(d).queryByText("Homepage")).toBeNull();
-    // The row is gone, so focus stays inside the dialog (Create token is not yet
-    // available in this view, so it falls to Close).
-    await waitFor(() => expect(d.contains(document.activeElement)).toBe(true));
+    // The row is gone, so focus goes to Create token.
+    await waitFor(() => expect(document.activeElement).toBe(createButton(d)));
   });
 
   it("cannot be dismissed while the request runs, and every Revoke is disabled until it ends (UC-18)", async () => {
