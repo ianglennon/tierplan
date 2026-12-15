@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -375,6 +375,12 @@ hooks:
 test-scripts:
 	scripts/test-scripts.sh
 
+# The checks that read prose, and nothing else: the TestDocs* Go tests, the *.docs.test.* web
+# tests and the quarantine check. It is the docs job's one step (docs/testing.md "Changes that
+# touch only documentation"); scripts/docs-check.sh finds the Go packages itself.
+docs-check:
+	scripts/docs-check.sh $(GO_MODULES)
+
 # --- Lint (D-74) ---
 # Pinned tool versions. All run through `go run`, so nothing is added to go.mod
 # and the linter is built with the local Go toolchain (Pitfall 24).
@@ -401,12 +407,14 @@ lint:
 	scripts/insecure-tls-check.sh
 	scripts/ingress-pin-check.sh
 	scripts/scanner-pin-check.sh
+	scripts/go-toolchain-check.sh
 	scripts/timeouts-check.sh
 	scripts/no-retries-check.sh
 	scripts/poll-check.sh
 	scripts/quarantine-check.sh
 	scripts/wallclock-check.sh
 	scripts/boundedctx-check.sh
+	scripts/docs-tests-check.sh
 	pnpm -C web exec biome ci .
 	pnpm -C web exec tsc --noEmit
 

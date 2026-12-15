@@ -71,6 +71,10 @@ jobs:
           # The runner VMs keep Go caches between runs; restoring the action cache
           # over them while another job on the VM builds corrupts them.
           cache: false
+      # setup-go installs the Go named by go.mod's toolchain line. This step fails the tag
+      # before anything is built when the job's Go, or any module's pin, is not that release.
+      - name: The Go toolchain is the pinned one
+        run: scripts/go-toolchain-check.sh
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:

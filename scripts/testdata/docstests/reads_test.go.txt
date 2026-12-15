@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+// Seeded fixture for scripts/test-scripts.sh (docs-tests-check): stored as .txt so the tree's Go
+// tools never compile it. Every Test function below reads docs and is not named TestDocs*, each
+// by a different route, so each one must be reported.
+package probe
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// guideText reads one page of docs/ for its callers.
+func guideText(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../../docs/guide.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// repoText reads a file below the repository root, as the real helpers do.
+func repoText(t *testing.T, rel string) string {
+	t.Helper()
+	b, err := os.ReadFile("../../" + rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// A helper that reads docs, called by name.
+func TestGuideSays(t *testing.T) {
+	_ = guideText(t)
+}
+
+// A direct read of the README.
+func TestReadmeDirect(t *testing.T) {
+	if _, err := os.ReadFile("../../README.md"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A read helper handed a docs path.
+func TestRepoTextDocs(t *testing.T) {
+	_ = repoText(t, "docs/a.md")
+}
+
+// A path built with filepath.Join.
+func TestJoinedPath(t *testing.T) {
+	if _, err := os.ReadFile(filepath.Join("..", "..", "docs", "b.md")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A walk of the whole directory.
+func TestWalk(t *testing.T) {
+	_ = os.DirFS("../../docs")
+}
+
+// A marker without a reason does not count.
+// docs-tests:
+func TestEmptyMarker(t *testing.T) {
+	_ = repoText(t, "docs/c.md")
+}

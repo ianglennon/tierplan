@@ -263,6 +263,97 @@ if [ "$(grep -c '^Signed-off-by: Test Author <test@example.invalid>$' "${msg}")"
   failures=$((failures + 1))
 fi
 
+# --- CI change classifier (quick 261214-vb2): a docs-only change set runs only the prose checks, and any doubt runs everything ---
+chg_repo="${scratch}/chg-repo"
+mkdir "${chg_repo}"
+chg_git() { git -C "${chg_repo}" -c user.name="Test Author" -c user.email="test@example.invalid" -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+chg_git init -q -b main
+mkdir -p "${chg_repo}/internal" "${chg_repo}/docs/proxy" "${chg_repo}/docs/img" "${chg_repo}/notes"
+for chg_f in internal/x.go docs/guide.md docs/reverse-proxy.md docs/proxy/nginx.conf README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md Makefile; do
+  printf 'base %s\n' "${chg_f}" >"${chg_repo}/${chg_f}"
+done
+chg_git add -A
+chg_git commit -q -m "root"
+chg_root="$(chg_git rev-parse HEAD)"
+
+# chg_branch NAME FILE...: a branch off the root that rewrites each FILE (it is created if missing) in one commit.
+chg_branch() {
+  local name="$1" f
+  shift
+  chg_git checkout -q -b "${name}" "${chg_root}"
+  for f in "$@"; do
+    mkdir -p "$(dirname "${chg_repo}/${f}")"
+    printf 'changed on %s\n' "${name}" >>"${chg_repo}/${f}"
+  done
+  chg_git add -A
+  chg_git commit -q -m "${name}"
+  chg_git rev-parse HEAD
+}
+
+chg_docs="$(chg_branch docs-only docs/guide.md README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md docs/img/diagram.png)"
+chg_docs_go="$(chg_branch docs-plus-go docs/guide.md internal/x.go)"
+chg_revproxy="$(chg_branch reverse-proxy docs/reverse-proxy.md)"
+chg_nonmd="$(chg_branch docs-non-md docs/proxy/nginx.conf)"
+chg_mdout="$(chg_branch md-outside-docs notes/NOTICE.md)"
+chg_othermd="$(chg_branch top-level-other-md NOTES.md)"
+chg_makefile="$(chg_branch top-level-non-md Makefile)"
+chg_git checkout -q -b rename-into-docs "${chg_root}"
+chg_git mv internal/x.go docs/x.md
+chg_git commit -q -m "move a Go file into docs"
+chg_rename="$(chg_git rev-parse HEAD)"
+
+# A main that advanced with a Go change after the fork, and a PR that changes docs only.
+chg_git checkout -q -b main-advanced "${chg_root}"
+printf 'package x // main moved on\n' >>"${chg_repo}/internal/x.go"
+chg_git commit -q -am "main moved on"
+chg_main_tip="$(chg_git rev-parse HEAD)"
+
+# chg_is WANT DIR BASE HEAD: the classifier, run inside DIR, prints exactly code=WANT.
+chg_is() {
+  local want="$1" dir="$2" got
+  got="$(cd "${dir}" && "${ROOT}/scripts/ci-changes.sh" "$3" "$4" 2>/dev/null)" || return 1
+  [ "${got}" = "code=${want}" ]
+}
+chg_zero="0000000000000000000000000000000000000000"
+chg_unknown="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+
+expect pass "ci-changes-docs-only" chg_is false "${chg_repo}" "${chg_root}" "${chg_docs}"
+expect pass "ci-changes-docs-plus-go" chg_is true "${chg_repo}" "${chg_root}" "${chg_docs_go}"
+expect pass "ci-changes-exception-reverse-proxy" chg_is true "${chg_repo}" "${chg_root}" "${chg_revproxy}"
+expect pass "ci-changes-docs-non-md" chg_is true "${chg_repo}" "${chg_root}" "${chg_nonmd}"
+expect pass "ci-changes-md-outside-docs" chg_is true "${chg_repo}" "${chg_root}" "${chg_mdout}"
+expect pass "ci-changes-top-level-other-md" chg_is true "${chg_repo}" "${chg_root}" "${chg_othermd}"
+expect pass "ci-changes-top-level-non-md" chg_is true "${chg_repo}" "${chg_root}" "${chg_makefile}"
+expect pass "ci-changes-rename-into-docs" chg_is true "${chg_repo}" "${chg_root}" "${chg_rename}"
+expect pass "ci-changes-empty-diff" chg_is true "${chg_repo}" "${chg_docs}" "${chg_docs}"
+expect pass "ci-changes-zero-base" chg_is true "${chg_repo}" "${chg_zero}" "${chg_docs}"
+expect pass "ci-changes-empty-base" chg_is true "${chg_repo}" "" "${chg_docs}"
+expect pass "ci-changes-unknown-base" chg_is true "${chg_repo}" "${chg_unknown}" "${chg_docs}"
+expect pass "ci-changes-unknown-head" chg_is true "${chg_repo}" "${chg_root}" "${chg_unknown}"
+expect pass "ci-changes-diverged-pr-docs-only" chg_is false "${chg_repo}" "${chg_main_tip}" "${chg_docs}"
+
+# Outside any work tree: GIT_CEILING_DIRECTORIES stops git from finding a repository above the scratch directory.
+chg_nogit="${scratch}/chg-not-a-repo"
+mkdir "${chg_nogit}"
+chg_not_a_repo() {
+  local got
+  got="$(cd "${chg_nogit}" && GIT_CEILING_DIRECTORIES="${scratch}" "${ROOT}/scripts/ci-changes.sh" "${chg_root}" "${chg_docs}" 2>/dev/null)" || return 1
+  [ "${got}" = "code=true" ]
+}
+expect pass "ci-changes-not-a-repo" chg_not_a_repo
+
+# A shallow clone has both commits but not the history a merge base needs.
+chg_shallow="${scratch}/chg-shallow"
+git clone -q --depth 2 --branch docs-only "file://${chg_repo}" "${chg_shallow}" 2>/dev/null
+chg_shallow_run() {
+  local got
+  got="$(cd "${chg_shallow}" && "${ROOT}/scripts/ci-changes.sh" HEAD~1 HEAD 2>/dev/null)" || return 1
+  [ "${got}" = "code=true" ]
+}
+expect pass "ci-changes-shallow" chg_shallow_run
+
+expect fail "ci-changes-usage" "${ROOT}/scripts/ci-changes.sh"
+
 # --- TLS confinement gate: the setting may appear only in the agent's and the ingress supervisor's tls.go ---
 tls_setting="Insecure""SkipVerify"
 tlsfix="${scratch}/tls-fixture"
@@ -921,6 +1012,40 @@ if ! sort -t: -k2,2 -k3,3n -c "${scratch}/bc-run1.out" 2>/dev/null; then
   failures=$((failures + 1))
 fi
 expect pass "boundedctx-check-repository" scripts/boundedctx-check.sh
+
+# --- Docs-test naming guard (quick 261214-vb2): a test that reads docs runs in the docs job only if its name says so ---
+dt=scripts/testdata/docstests
+expect fail "docs-tests-go-reads-docs-under-another-name" scripts/docs-tests-check.sh "${dt}/reads_test.go.txt"
+for dt_name in TestGuideSays TestReadmeDirect TestRepoTextDocs TestJoinedPath TestWalk TestEmptyMarker; do
+  expect_out "docs-tests-go-reads names ${dt_name}" "${dt_name} reads docs"
+done
+expect pass "docs-tests-go-clean" scripts/docs-tests-check.sh "${dt}/clean_test.go.txt"
+
+# The real shape of the CA-hold test (os.DirFS over docs/) is seen when it is renamed back.
+dt_dir="${scratch}/dt-real"
+mkdir -p "${dt_dir}"
+sed 's/TestDocsIngressHaveNoCAHold/TestIngressDocsHaveNoCAHold/g' internal/server/ingress_docs_test.go >"${dt_dir}/ingress_docs_test.go"
+expect fail "docs-tests-go-renamed-back" scripts/docs-tests-check.sh "${dt_dir}/ingress_docs_test.go"
+expect_out "docs-tests-go-renamed-back names the test" "TestIngressDocsHaveNoCAHold reads docs"
+
+# Web: a text match on a file that reads a file and names docs/ or README.md.
+dt_web="${scratch}/dt-web"
+mkdir -p "${dt_web}"
+printf '// SPDX\nimport { readFileSync } from "node:fs";\nconst t = readFileSync("../docs/vulnerabilities.md", "utf8");\n' >"${dt_web}/reads.test.ts"
+cp "${dt_web}/reads.test.ts" "${dt_web}/reads.docs.test.ts"
+printf '// SPDX\nconst url = "https://example.invalid/docs/vulnerabilities";\n' >"${dt_web}/links.test.tsx"
+printf '// docs-tests: the e2e job runs this page check too\nimport { readFileSync } from "node:fs";\nconst t = readFileSync("../docs/vulnerabilities.md", "utf8");\n' >"${dt_web}/marked.test.ts"
+printf '// docs-tests:\nimport { readFileSync } from "node:fs";\nconst t = readFileSync("../README.md", "utf8");\n' >"${dt_web}/emptymarker.test.ts"
+expect fail "docs-tests-web-reads-docs-under-another-name" scripts/docs-tests-check.sh "${dt_web}/reads.test.ts"
+expect_out "docs-tests-web-reads names the file" "reads.test.ts: reads a file and names docs/ or README.md"
+expect pass "docs-tests-web-docs-name" scripts/docs-tests-check.sh "${dt_web}/reads.docs.test.ts"
+expect pass "docs-tests-web-url-only" scripts/docs-tests-check.sh "${dt_web}/links.test.tsx"
+expect pass "docs-tests-web-marked" scripts/docs-tests-check.sh "${dt_web}/marked.test.ts"
+expect fail "docs-tests-web-empty-marker" scripts/docs-tests-check.sh "${dt_web}/emptymarker.test.ts"
+expect fail "docs-tests-missing-file" scripts/docs-tests-check.sh "${dt_web}/no-such.test.ts"
+expect fail "docs-tests-not-a-test-file" scripts/docs-tests-check.sh "${dt_web}/not-a-test.txt"
+
+expect pass "docs-tests-check-repository" scripts/docs-tests-check.sh
 
 # IN-01 (06.1-48): in default mode a tracked test file deleted from the working tree is skipped
 # by poll-check, quarantine-check and wallclock-check, and an explicit missing file still fails.
@@ -1581,6 +1706,40 @@ if command -v jq >/dev/null 2>&1; then
 else
   echo "test-scripts: jq is not on PATH; skipping the uat-https helper cases"
 fi
+
+# --- Go toolchain pin gate ---
+# The fixtures pin the host's own Go, so the pass case works on any host. Every case runs
+# with GOTOOLCHAIN=local, so none can download a toolchain and all are deterministic.
+host_go="$(GOTOOLCHAIN=local go env GOVERSION)"
+tcfix="${scratch}/toolchain"
+mk_toolchain_fixture() {
+  local dir="$1" pin="$2" m
+  rm -rf "${dir}"
+  for m in . agent ingress scanner proto; do
+    mkdir -p "${dir}/${m}"
+    printf 'module example.invalid/%s\n\ngo 1.27\n\ntoolchain %s\n' "${m//./root}" "${pin}" >"${dir}/${m}/go.mod"
+  done
+}
+mk_toolchain_fixture "${tcfix}" "${host_go}"
+expect pass "go-toolchain-match" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+printf 'module example.invalid/agent\n\ngo 1.27\n\ntoolchain go9.9.9\n' >"${tcfix}/agent/go.mod"
+expect fail "go-toolchain-module-differs" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-module-differs names the module" "agent/go.mod pins go9.9.9"
+mk_toolchain_fixture "${tcfix}" "${host_go}"
+printf 'module example.invalid/scanner\n\ngo 1.27\n' >"${tcfix}/scanner/go.mod"
+expect fail "go-toolchain-module-missing" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-module-missing names the module" "scanner/go.mod has no toolchain line"
+mk_toolchain_fixture "${tcfix}" "${host_go}"
+printf 'module example.invalid/root\n\ngo 1.27\n' >"${tcfix}/go.mod"
+expect fail "go-toolchain-root-missing" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-root-missing names the file" "go.mod has no toolchain line"
+mk_toolchain_fixture "${tcfix}" "go1.27"
+expect fail "go-toolchain-not-full-release" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-not-full-release says why" "not a full release"
+mk_toolchain_fixture "${tcfix}" "go9.9.9"
+expect fail "go-toolchain-active-differs" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
+expect_out "go-toolchain-active-differs names the pin" "go.mod pins go9.9.9"
+expect_out "go-toolchain-active-differs names the host Go" "${host_go}"
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
