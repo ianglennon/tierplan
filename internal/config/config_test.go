@@ -1158,3 +1158,37 @@ func TestACMEEnvNamesAreAllListed(t *testing.T) {
 		}
 	}
 }
+
+func TestAPITokensEnv(t *testing.T) {
+	for _, raw := range []string{"", "on", "ON", "true", "off", "False"} {
+		env := envMap{}
+		if raw != "" {
+			env["TIERPLAN_API_TOKENS"] = raw
+		}
+		c, err := load(t, nil, env, files{})
+		if err != nil {
+			t.Fatalf("TIERPLAN_API_TOKENS=%q: %v", raw, err)
+		}
+		switch raw {
+		case "":
+			if c.APITokens != nil {
+				t.Errorf("empty or unset gave %v, want nil", *c.APITokens)
+			}
+		case "on", "ON", "true":
+			if c.APITokens == nil || !*c.APITokens {
+				t.Errorf("TIERPLAN_API_TOKENS=%q gave %v, want true", raw, c.APITokens)
+			}
+		default:
+			if c.APITokens == nil || *c.APITokens {
+				t.Errorf("TIERPLAN_API_TOKENS=%q gave %v, want false", raw, c.APITokens)
+			}
+		}
+	}
+	_, err := load(t, nil, envMap{"TIERPLAN_API_TOKENS": "maybe"}, files{})
+	if err == nil || !strings.Contains(err.Error(), "TIERPLAN_API_TOKENS") {
+		t.Errorf("TIERPLAN_API_TOKENS=maybe error = %v, want one naming the variable", err)
+	}
+	if !strings.Contains(strings.Join(config.Names(), " "), config.EnvAPITokens) {
+		t.Errorf("Names() does not list %s", config.EnvAPITokens)
+	}
+}
