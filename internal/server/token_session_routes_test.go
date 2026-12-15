@@ -4,7 +4,9 @@
 package server_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -24,13 +26,43 @@ func TestTokenSessionRoutes(t *testing.T) {
 		return &rbac.TokenScope{ID: "tok-session-" + id + "-" + mode.String(), Mode: mode, EnvScope: rbac.TokenEnvsAll}
 	}
 
+	// Review WR-02: the read scope is served on a principal with no session hash,
+	// the shape Phase 40's bearer principal has, and is never handed a CSRF token.
 	t.Run("GET /api/me is Read", func(t *testing.T) {
-		rec := s.tokenRequest(servertest.ArchetypeViewerA, scopeOf("me", rbac.TokenModeRead), http.MethodGet, "/api/me")
-		if rec.Code == http.StatusForbidden {
-			t.Fatalf("status = 403 with a read scope; body %s", rec.Body)
+		for _, mode := range []rbac.TokenMode{rbac.TokenModeRead, rbac.TokenModeWrite} {
+			for _, hashless := range []bool{true, false} {
+				scope := scopeOf("me", mode)
+				var rec *httptest.ResponseRecorder
+				if hashless {
+					rec = s.hashlessTokenRequest(servertest.ArchetypeViewerA, scope, "/api/me")
+				} else {
+					rec = s.tokenRequest(servertest.ArchetypeViewerA, scope, http.MethodGet, "/api/me")
+				}
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET /api/me with a %s scope (hashless %t): status %d, want 200; body %s", mode, hashless, rec.Code, rec.Body)
+				}
+				var me struct {
+					User      struct{ ID string }
+					CSRFToken *string `json:"csrfToken"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
+					t.Fatal(err)
+				}
+				if me.User.ID != s.ids[servertest.ArchetypeViewerA] {
+					t.Fatalf("GET /api/me with a %s scope (hashless %t): user %q, want the owner %q", mode, hashless, me.User.ID, s.ids[servertest.ArchetypeViewerA])
+				}
+				if me.CSRFToken == nil || *me.CSRFToken != "" {
+					t.Fatalf("GET /api/me with a %s scope (hashless %t): csrfToken %v, want present and empty", mode, hashless, me.CSRFToken)
+				}
+			}
 		}
-		if got := problemTypeOf(rec.Body.Bytes()); isTokenRefusal(got) {
-			t.Fatalf("problem type = %q with a read scope", got)
+		// The session alone still gets its CSRF token (D-16).
+		rec := s.tokenRequest(servertest.ArchetypeViewerA, nil, http.MethodGet, "/api/me")
+		var me struct {
+			CSRFToken string `json:"csrfToken"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil || rec.Code != http.StatusOK || me.CSRFToken == "" {
+			t.Fatalf("GET /api/me with the session alone: status %d, csrfToken %q, err %v; want 200 and a token", rec.Code, me.CSRFToken, err)
 		}
 	})
 

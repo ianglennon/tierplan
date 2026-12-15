@@ -18,6 +18,13 @@ import (
 // imports this package.
 const TokenScopeHeader = "X-Test-Token-Scope" //nolint:gosec // a header name, not a credential
 
+// TokenHashlessHeader, sent as "1" beside TokenScopeHeader, makes TokenAuth clear
+// the principal's SessionIDHash, the shape a bearer token's principal has in
+// Phase 40: no session behind it. It is opt-in because the session-side checks a
+// token still rides on in Phase 39 (the CSRF guard on a mutating request, the
+// stream recheck) refuse an empty hash. Test-only, like TokenScopeHeader.
+const TokenHashlessHeader = "X-Test-Token-Hashless" //nolint:gosec // a header name, not a credential
+
 // WrapTokenAuth wraps inner in a TokenAuth. Tests pass it to
 // server.WithAuthenticatorWrap so a session's principal can carry a token scope
 // before a token credential exists (Phase 40).
@@ -27,7 +34,8 @@ func WrapTokenAuth(inner httpx.Authenticator) httpx.Authenticator {
 
 // TokenAuth is a test-only Authenticator: it authenticates through Inner and,
 // when the request carries TokenScopeHeader and Inner found a principal, returns
-// a copy of that principal with Token set from the header. The header never
+// a copy of that principal with Token set from the header (and, with
+// TokenHashlessHeader, no SessionIDHash). The header never
 // creates a principal, so without a session it changes nothing. Never imported
 // by cmd/tierplan.
 type TokenAuth struct {
@@ -73,6 +81,9 @@ func (a TokenAuth) Authenticate(r *http.Request) (*rbac.Principal, error) {
 	}
 	cp := *p
 	cp.Token = scope
+	if r.Header.Get(TokenHashlessHeader) == "1" {
+		cp.SessionIDHash = nil
+	}
 	return &cp, nil
 }
 

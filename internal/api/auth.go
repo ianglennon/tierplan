@@ -147,6 +147,15 @@ func RegisterAuth(r *httpx.Router, d AuthDeps) {
 		}
 		return p, nil
 	}
+	// signedInOrToken is signedIn for the one self-service route a token scope may
+	// call (GET /api/me, D-07): a principal carrying a token has no session behind
+	// it, so it needs no session hash. Every session-only route keeps signedIn.
+	signedInOrToken := func(ctx context.Context) (*rbac.Principal, error) {
+		if p := httpx.PrincipalFrom(ctx); p != nil && p.Token != nil {
+			return p, nil
+		}
+		return signedIn(ctx)
+	}
 	httpx.Register(r, huma.Operation{
 		OperationID: "login",
 		Method:      http.MethodPost,
@@ -211,7 +220,7 @@ func RegisterAuth(r *httpx.Router, d AuthDeps) {
 		Summary:     "Get the signed-in user, their CSRF token and their effective permissions",
 		Tags:        []string{"auth"},
 	}, rbac.SelfServiceRead, func(ctx context.Context, _ *struct{}) (*MeOutput, error) {
-		p, err := signedIn(ctx)
+		p, err := signedInOrToken(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -241,11 +250,17 @@ func RegisterAuth(r *httpx.Router, d AuthDeps) {
 				admins = []string{}
 			}
 		}
+		// A token is never handed a CSRF token: it has no session for one to
+		// belong to, and a bearer request is not a browser's.
+		csrf := ""
+		if p.Token == nil {
+			csrf = d.Sessions.CSRFToken(p.SessionIDHash)
+		}
 		return &MeOutput{
 			CacheControl: "no-store",
 			Body: MeBody{
 				User:           userBody(u),
-				CSRFToken:      d.Sessions.CSRFToken(p.SessionIDHash),
+				CSRFToken:      csrf,
 				Permissions:    perms,
 				Access:         accessBody(acc),
 				Requirements:   requirementsBody(rbac.DefaultRegistry()),

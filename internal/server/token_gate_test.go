@@ -87,6 +87,21 @@ func (s *tokenServer) session(a servertest.Archetype) tokenSession {
 // anything. The wave-4 token tests share it.
 func (s *tokenServer) tokenRequestOn(sess tokenSession, scope *rbac.TokenScope, method, path string) *httptest.ResponseRecorder {
 	s.t.Helper()
+	return s.send(sess, scope, false, method, path)
+}
+
+// hashlessTokenRequest is tokenRequest with servertest.TokenHashlessHeader, so the
+// token's principal has no SessionIDHash: the shape Phase 40's bearer principal
+// has. Only a GET suits it, because the CSRF guard refuses a mutating request
+// with an empty hash until Phase 40 exempts bearer principals.
+func (s *tokenServer) hashlessTokenRequest(a servertest.Archetype, scope *rbac.TokenScope, path string) *httptest.ResponseRecorder {
+	s.t.Helper()
+	return s.send(s.session(a), scope, true, http.MethodGet, path)
+}
+
+// send builds and serves the request of tokenRequestOn and hashlessTokenRequest.
+func (s *tokenServer) send(sess tokenSession, scope *rbac.TokenScope, hashless bool, method, path string) *httptest.ResponseRecorder {
+	s.t.Helper()
 	servertest.EnsureEnvironments(s.t, s.srv.Store(), envA, envB)
 	servertest.EnsureGrants(s.t, s.srv.Store(), envA, envB)
 	ctx, cancel := context.WithCancel(testsupport.Context(s.t))
@@ -110,6 +125,9 @@ func (s *tokenServer) tokenRequestOn(sess tokenSession, scope *rbac.TokenScope, 
 	}
 	if scope != nil {
 		req.Header.Set(servertest.TokenScopeHeader, servertest.TokenScopeValue(*scope))
+		if hashless {
+			req.Header.Set(servertest.TokenHashlessHeader, "1")
+		}
 	}
 	rec := &flushEnds{ResponseRecorder: httptest.NewRecorder(), end: cancel}
 	s.h.ServeHTTP(rec, req)
