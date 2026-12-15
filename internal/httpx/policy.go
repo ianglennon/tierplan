@@ -121,7 +121,8 @@ func EnvFrom(ctx context.Context) *Env {
 
 // StillAuthorized re-runs the policy that let a Guarded request in, against the
 // state of the world now: the session behind the principal must still be valid
-// (when the Authenticator is a SessionRechecker), an environment-scoped route's
+// (when the Authenticator is a SessionRechecker; a principal carrying a token is
+// refused when it is not), an environment-scoped route's
 // environment must still exist and be enabled, and the Checker must still allow
 // the requirement. A long-lived handler calls it periodically and returns when
 // it is false; the client's reconnect then goes through the full policy and gets
@@ -148,7 +149,14 @@ func (r *Router) recheck(route, method string, p *rbac.Principal, need rbac.Requ
 			}
 			return false
 		}
-		if rc, ok := r.opts.Authenticator.(SessionRechecker); ok {
+		rc, canRecheck := r.opts.Authenticator.(SessionRechecker)
+		// A token's revocation and expiry are only seen through Recheck, so a
+		// token never holds a stream open on an Authenticator that cannot recheck
+		// (review WR-03). A session there keeps the old behaviour (D-16).
+		if p.Token != nil && !canRecheck {
+			return deny("token has no recheck", nil)
+		}
+		if canRecheck {
 			valid, err := rc.Recheck(ctx, p)
 			if err != nil || !valid {
 				return deny("session", err)

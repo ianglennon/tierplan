@@ -42,6 +42,11 @@ func (a tokenAuth) Authenticate(r *http.Request) (*rbac.Principal, error) {
 	return p, nil
 }
 
+// Recheck implements SessionRechecker: the fake's principals never expire, and a
+// token principal needs an Authenticator that can recheck to hold a stream open
+// (review WR-03).
+func (tokenAuth) Recheck(context.Context, *rbac.Principal) (bool, error) { return true, nil }
+
 func withToken(mode string) func(*http.Request) { return header(testTokenHeader, mode) }
 
 // newTokenFixture is the policy fixture with tokenAuth, a third, enabled
@@ -288,7 +293,7 @@ func TestTokenGateRecheckRefusesATokenTheRouteRefuses(t *testing.T) {
 		f := newTokenFixture(t, nil)
 		r := New(Options{
 			Checker:       rbac.NewChecker(f.s, rbac.WithRegistry(reg)),
-			Authenticator: fakeAuth{},
+			Authenticator: tokenAuth{},
 			EnvResolver:   fakeEnvs{"env-on": {ID: "env-on", Name: "On", Enabled: true}},
 		})
 		need := rbac.Require(rbac.PermContainersRead)
@@ -306,4 +311,38 @@ func TestTokenGateRecheckRefusesATokenTheRouteRefuses(t *testing.T) {
 			t.Fatal("a read-write scope on a Read POST route is refused at recheck")
 		}
 	})
+}
+
+// TestTokenRecheckFailsClosedWithoutARechecker (review WR-03): a token's
+// revocation and expiry are seen only through SessionRechecker, so on an
+// Authenticator that cannot recheck, StillAuthorized refuses a principal carrying
+// a token, while the same principal without one is still authorised as before
+// (D-16) and an Authenticator that can recheck keeps the token's stream.
+func TestTokenRecheckFailsClosedWithoutARechecker(t *testing.T) {
+	f := newTokenFixture(t, nil)
+	need := rbac.Require(rbac.PermEnvironmentsRead)
+	opts := func(auth Authenticator) Options {
+		return Options{
+			Checker:       rbac.NewChecker(f.s, rbac.WithRegistry(readClassedRegistry())),
+			Authenticator: auth,
+			EnvResolver:   fakeEnvs{"env-on": {ID: "env-on", Name: "On", Enabled: true}},
+		}
+	}
+	ctx := context.Background()
+	for _, mode := range []rbac.TokenMode{rbac.TokenModeRead, rbac.TokenModeWrite} {
+		t.Run(mode.String()+" scope", func(t *testing.T) {
+			p := &rbac.Principal{Type: rbac.PrincipalUser, ID: "admin-user", Name: "admin-user",
+				Token: &rbac.TokenScope{ID: "tok", Mode: mode, EnvScope: rbac.TokenEnvsAll}}
+			if New(opts(fakeAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on")(ctx) {
+				t.Fatal("a token is still authorised on an Authenticator that cannot recheck")
+			}
+			if !New(opts(&recheckAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on")(ctx) {
+				t.Fatal("a token is refused on an Authenticator that can recheck")
+			}
+			p.Token = nil
+			if !New(opts(fakeAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on")(ctx) {
+				t.Fatal("a session is refused on an Authenticator that cannot recheck")
+			}
+		})
+	}
 }
