@@ -61,6 +61,26 @@
         "error": "Enter a whole number from 1 to 50."
       }
     },
+    "apiTokens": {
+      "title": "API tokens",
+      "description": "Let people create tokens so scripts and dashboards can read from the TierPlan API.",
+      "switch": "Allow API tokens",
+      "helper": "On by default. When off, every token is refused, including tokens that already exist, and open streams that use them end. Tokens are kept and work again when you turn this back on. People can still revoke their tokens.",
+      "draftOn": "Saving turns API tokens on.",
+      "draftOff": "Saving turns API tokens off.",
+      "save": "Save API token setting",
+      "saving": "Saving…",
+      "onDone": "API tokens turned on.",
+      "offDone": "API tokens turned off.",
+      "loading": "Loading this setting",
+      "loadFailed": "Couldn't load this setting.",
+      "confirm": {
+        "title": "Turn off API tokens?",
+        "body": "Every token stops working at once and open streams that use them end. Tokens aren't deleted. They work again when you turn this back on.",
+        "cancel": "Cancel",
+        "confirm": "Turn off API tokens"
+      }
+    },
     "environments": {
       "tabTitle": "Environments",
       "loading": "Loading environments…",

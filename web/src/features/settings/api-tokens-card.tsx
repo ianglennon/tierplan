@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useId, useState } from "react";
+
+import { type APITokenSettings, apiTokenSettingsQuery, updateApiTokenSettings } from "@/api/tokens";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { usePermission } from "@/hooks/use-me";
+import { useT } from "@/i18n/use-t";
+import { toastSuccess } from "@/lib/toast";
+
+// 44px targets under 768px (D-64), the dense 32px size from there up.
+const TOUCH_HEIGHT = "h-11 md:h-8";
+
+const HELPER_ID = "api-tokens-helper";
+
+function ApiTokensBody({ settings }: { settings: APITokenSettings }) {
+  const t = useT();
+  const switchId = useId();
+  const queryClient = useQueryClient();
+  const canWrite = usePermission("settings.write");
+  const [draft, setDraft] = useState<boolean | undefined>();
+  const [saving, setSaving] = useState(false);
+
+  const checked = draft ?? settings.storedEnabled;
+  // Save waits for a change: the draft must differ from the choice kept in the database.
+  const dirty = checked !== settings.storedEnabled;
+
+  async function commit(enabled: boolean) {
+    if (!canWrite || saving) return;
+    setSaving(true);
+    const result = await updateApiTokenSettings(enabled);
+    setSaving(false);
+    if (result.kind === "ok") {
+      queryClient.setQueryData(apiTokenSettingsQuery.queryKey, result.settings);
+      void queryClient.invalidateQueries({ queryKey: ["settings", "api-tokens"] });
+      void queryClient.invalidateQueries({ queryKey: ["tokens", "mine"] });
+      setDraft(undefined);
+      toastSuccess(t(enabled ? "settings.apiTokens.onDone" : "settings.apiTokens.offDone"));
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-2 max-md:min-h-11">
+        <Switch
+          id={switchId}
+          checked={checked}
+          onCheckedChange={setDraft}
+          disabled={!canWrite || saving}
+          aria-describedby={HELPER_ID}
+        />
+        <Label htmlFor={switchId}>{t("settings.apiTokens.switch")}</Label>
+      </div>
+      <p id={HELPER_ID} className="text-sm text-muted-foreground">
+        {t("settings.apiTokens.helper")}
+      </p>
+      {dirty ? (
+        <p className="text-xs text-muted-foreground">
+          {t(checked ? "settings.apiTokens.draftOn" : "settings.apiTokens.draftOff")}
+        </p>
+      ) : null}
+      {canWrite ? (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            aria-disabled={!dirty || saving}
+            className={`${TOUCH_HEIGHT} max-md:w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
+            onClick={() => {
+              if (!dirty || saving) return;
+              void commit(checked);
+            }}
+          >
+            {saving ? (
+              <>
+                <Spinner aria-hidden="true" role="presentation" />
+                {t("settings.apiTokens.saving")}
+              </>
+            ) : (
+              t("settings.apiTokens.save")
+            )}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ApiTokensCard is the "API tokens" card of Settings > General (anchor #api-tokens, D-11,
+// D-17): the one switch that lets API tokens work or refuses every one of them. Reading
+// needs settings.read and changing settings.write; the server checks both again.
+export function ApiTokensCard() {
+  const t = useT();
+  const settings = useQuery(apiTokenSettingsQuery);
+
+  return (
+    <Card id="api-tokens" className="max-w-xl scroll-mt-4">
+      <CardHeader>
+        <CardTitle>
+          <h2>{t("settings.apiTokens.title")}</h2>
+        </CardTitle>
+        <CardDescription>{t("settings.apiTokens.description")}</CardDescription>
+      </CardHeader>
+      <CardContent>{settings.data ? <ApiTokensBody settings={settings.data} /> : null}</CardContent>
+    </Card>
+  );
+}

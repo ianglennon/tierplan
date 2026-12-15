@@ -10,6 +10,7 @@ import type { components } from "@/api/schema";
 export type TokenInfo = components["schemas"]["TokenBody"];
 export type TokenList = components["schemas"]["TokensBody"];
 export type CreateTokenInput = components["schemas"]["CreateTokenBody"];
+export type APITokenSettings = components["schemas"]["APITokenSettingsBody"];
 
 // The ["tokens", "mine"] query: the signed-in user's live API tokens, newest
 // first, and whether API tokens are switched on for the instance.
@@ -77,5 +78,41 @@ export async function revokeMyToken(id: string): Promise<RevokeTokenResult> {
     return { kind: "error" };
   } catch {
     return { kind: "error" };
+  }
+}
+
+// The ["settings", "api-tokens"] query: the instance switch for API tokens, what it
+// is worth now, the choice kept in the database and the variable that locks it.
+export const apiTokenSettingsQuery = queryOptions({
+  queryKey: ["settings", "api-tokens"],
+  queryFn: async () => {
+    const { data } = await api.GET("/api/settings/api-tokens");
+    if (!data) throw new Error("GET /api/settings/api-tokens failed");
+    return data;
+  },
+});
+
+export type UpdateApiTokenSettingsResult =
+  | { kind: "ok"; settings: APITokenSettings }
+  // TIERPLAN_API_TOKENS fixes the switch: every write is refused, the fixed value too.
+  | { kind: "locked" }
+  | { kind: "error" }
+  // The request itself failed: no answer reached us.
+  | { kind: "unreachable" };
+
+// updateApiTokenSettings turns API tokens on or off for the instance.
+export async function updateApiTokenSettings(
+  enabled: boolean,
+): Promise<UpdateApiTokenSettingsResult> {
+  try {
+    const { data, error, response } = await api.PUT("/api/settings/api-tokens", {
+      body: { enabled },
+    });
+    if (data) return { kind: "ok", settings: data };
+    const problem = readProblem(error, response);
+    if (problem.status === 409 && problem.type === "api_tokens_locked") return { kind: "locked" };
+    return { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
   }
 }
