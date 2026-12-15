@@ -193,7 +193,7 @@ func RegisterAuth(r *httpx.Router, d AuthDeps) {
 		Description:   "Ends only the session this request was made with and clears its cookie. The user's other devices stay signed in (D-33).",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, in *LogoutInput) (*LogoutOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *LogoutInput) (*LogoutOutput, error) {
 		p, err := signedIn(ctx)
 		if err != nil {
 			return nil, err
@@ -210,7 +210,7 @@ func RegisterAuth(r *httpx.Router, d AuthDeps) {
 		Path:        "/api/me",
 		Summary:     "Get the signed-in user, their CSRF token and their effective permissions",
 		Tags:        []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*MeOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, _ *struct{}) (*MeOutput, error) {
 		p, err := signedIn(ctx)
 		if err != nil {
 			return nil, err
