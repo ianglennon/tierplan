@@ -58,7 +58,8 @@ func registerJanitorEvidence(r *httpx.Router, d JanitorDeps) {
 			"An item that has no evidence, a run that does not exist or one of another environment is 404 janitor_evidence_not_found. " +
 			"The evidence is the container's log, so it needs containers.read on the environment, as reading the container's logs does.",
 		Tags: []string{"environments"},
-	}, rbac.Requirement{Perm: rbac.PermContainersRead, Scope: rbac.ScopeEnvironment},
+	}, rbac.Requirement{Perm: rbac.PermContainersRead, Scope: rbac.ScopeEnvironment}.
+		NeverForTokens("janitor evidence carries the removed objects' content (CP-5)"),
 		func(ctx context.Context, in *JanitorEvidencePathInput) (*JanitorEvidenceOutput, error) {
 			env := httpx.EnvFrom(ctx)
 			if env == nil || d.Runs == nil {

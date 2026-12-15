@@ -128,7 +128,8 @@ func RegisterServiceLogs(r *httpx.Router, d ServiceLogsDeps) {
 	if d.MaxServerDownloads <= 0 {
 		d.MaxServerDownloads = maxServerDownloads
 	}
-	need := rbac.Requirement{Perm: rbac.PermServicesRead, Scope: rbac.ScopeEnvironment}
+	need := rbac.Requirement{Perm: rbac.PermServicesRead, Scope: rbac.ScopeEnvironment}.
+		NeverForTokens("service logs are shown unmasked (D-23, D-07)")
 	lim := &streamLimiter{max: d.MaxStreamsPerUser, open: map[string]int{}}
 	mem := newLogAuditMemory(logAuditTTL, logAuditMax, d.Now)
 	r.Guarded(http.MethodGet, "/api/env/{envId}/services/{serviceId}/logs/stream", need, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

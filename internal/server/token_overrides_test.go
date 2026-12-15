@@ -28,6 +28,24 @@ func TestTokenRouteOverrides(t *testing.T) {
 		{http.MethodGet, "/api/env/{envId}/containers/{containerId}/logs", rbac.TokenNotPermitted},
 		{http.MethodGet, "/api/env/{envId}/containers/{containerId}/logs/stream", rbac.TokenNotPermitted},
 		{http.MethodGet, "/api/env/{envId}/containers/{containerId}/logs/download", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/env/{envId}/services/{serviceId}/logs", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/env/{envId}/services/{serviceId}/logs/stream", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/env/{envId}/services/{serviceId}/logs/download", rbac.TokenNotPermitted},
+		// CP-5: stack and unmanaged-stack logs and the janitor's evidence too.
+		{http.MethodGet, "/api/env/{envId}/stacks/{stackId}/logs/stream", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/env/{envId}/stacks/{stackId}/logs/download", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/env/{envId}/unmanaged-stacks/{name}/logs/stream", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/env/{envId}/unmanaged-stacks/{name}/logs/download", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/env/{envId}/janitor/runs/{runId}/items/{seq}/evidence", rbac.TokenNotPermitted},
+		// D-07: a long engine walk on every node.
+		{http.MethodGet, "/api/env/{envId}/volumes/sizes", rbac.TokenNotPermitted},
+		// D-07, CP-5, CP-6: outbound registry lookups with stored credentials.
+		{http.MethodGet, "/api/env/{envId}/images/tags", rbac.TokenNotPermitted},
+		{http.MethodPost, "/api/env/{envId}/images/tags/details", rbac.TokenNotPermitted},
+		{http.MethodGet, "/api/registries/tags", rbac.TokenNotPermitted},
+		{http.MethodPost, "/api/registries/tags/details", rbac.TokenNotPermitted},
+		// CP-2, G5: a policy write gated by images.read today.
+		{http.MethodPut, "/api/env/{envId}/vulns/scan/policy", rbac.TokenNotPermitted},
 	}
 
 	param := regexp.MustCompile(`\{[^}]+\}`)

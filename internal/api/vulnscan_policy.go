@@ -650,7 +650,8 @@ func registerVulnScanEnvPolicy(r *httpx.Router, d VulnScanDeps) {
 			"A change tells the scan service: turning scanning off cancels the environment's queued scans, turning it on starts a first pass. " +
 			"Turning shareResults off keeps the results already shared until each key's next scan. A change is audited as vuln.scan_policy_changed with the old and new value of every changed field other than the thresholds, and a change of a threshold as vuln.thresholds_changed; a save that changes both writes both. A change of blockEnabled or overrideAllowed is in the vuln.scan_policy_changed row as block_enabled and override_allowed with the old and new value.",
 		Tags: []string{"environments"},
-	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment},
+	}, rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment}.
+		NeverForTokens("changes the environment's scan policy; gated by images.read today (CP-2, G5)"),
 		func(ctx context.Context, in *VulnScanEnvPolicyInput) (*VulnScanEnvPolicyOutput, error) {
 			p, env := httpx.PrincipalFrom(ctx), httpx.EnvFrom(ctx)
 			if p == nil {
