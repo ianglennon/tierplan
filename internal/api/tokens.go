@@ -364,7 +364,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		Description: "Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, " +
 			"shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes " +
 			"first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the " +
-			"expiry and is required (null for never; leaving it out is a 422). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many " +
+			"expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many " +
 			"attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. " +
 			"While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. " +
 			"A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the " +
