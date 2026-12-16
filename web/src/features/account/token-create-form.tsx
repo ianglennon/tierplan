@@ -2,11 +2,11 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 
-import { createMyToken, type TokenInfo } from "@/api/tokens";
+import { createMyToken, myTokensQuery, type TokenInfo } from "@/api/tokens";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
@@ -33,6 +33,9 @@ const KEY = {
   unreachable: "common.errors.unreachable",
   disabled: "tokens.create.disabled",
   passwordRequired: "shell.account.changePassword.errors.currentRequired",
+  passwordIncorrect: "shell.account.changePassword.errors.currentIncorrect",
+  rateLimited: "setup.errors.rateLimited",
+  writesDisabled: "tokens.create.writesDisabled",
 } as const;
 
 const MODES = ["read", "write"] as const;
@@ -85,10 +88,11 @@ export function TokenCreateForm({
   writesEnabled,
 }: TokenCreateFormProps) {
   const t = useT();
+  const queryClient = useQueryClient();
   const [formError, setFormError] = useState<{ key: string; count?: number } | null>(null);
   const inFlight = useRef(false);
-  // gcTime 0 and a reset right after success: the response holds the secret,
-  // and the query cache must never keep it (T-40-34).
+  // The create answer holds the secret and the request holds the password. gcTime 0 and a reset
+  // after every attempt, so the query cache never keeps either (T-40-34, T-41-46).
   const mutation = useMutation({ mutationFn: createMyToken, gcTime: 0 });
 
   const form = useForm<Values>({
@@ -97,7 +101,10 @@ export function TokenCreateForm({
     mode: "onSubmit",
   });
   const accessMode = useWatch({ control: form.control, name: "mode" });
-  const writesOff = !writesEnabled;
+  // Set when the create answers 409 api_writes_disabled, so the card is disabled before the
+  // refetched list says so.
+  const [writesRefused, setWritesRefused] = useState(false);
+  const writesOff = !writesEnabled || writesRefused;
   // The list can say writes went off while the form is open: the choice follows.
   useEffect(() => {
     if (!writesOff) return;
@@ -115,11 +122,19 @@ export function TokenCreateForm({
     onPendingChange(busy);
   }
 
+  function clearPassword() {
+    form.setValue("currentPassword", "");
+  }
+
+  // The password lives in the form and the request only: whatever is typed goes when the form goes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: form is stable for the form's life
+  useEffect(() => () => form.setValue("currentPassword", ""), []);
+
   // Choosing Read-only drops the password from state, so it can't go out with a read token.
   function chooseMode(next: Mode) {
     form.setValue("mode", next);
     if (next === "read") {
-      form.setValue("currentPassword", "");
+      clearPassword();
       form.clearErrors("currentPassword");
     }
   }
@@ -138,8 +153,25 @@ export function TokenCreateForm({
       });
       switch (result.kind) {
         case "ok":
+          clearPassword();
           mutation.reset();
           onCreated(result.token, result.secret);
+          return;
+        case "wrongPassword":
+          clearPassword();
+          form.setError("currentPassword", { type: "server", message: KEY.passwordIncorrect });
+          form.setFocus("currentPassword");
+          return;
+        case "rateLimited":
+          clearPassword();
+          setFormError({ key: KEY.rateLimited });
+          return;
+        case "writesDisabled":
+          setWritesRefused(true);
+          chooseMode("read");
+          setFormError({ key: KEY.writesDisabled });
+          // The list says the same once it is read again, and the dialog's switch with it.
+          void queryClient.invalidateQueries({ queryKey: myTokensQuery.queryKey });
           return;
         case "nameTaken":
           form.setError("name", { type: "server", message: KEY.nameTaken });
@@ -160,6 +192,8 @@ export function TokenCreateForm({
     } catch {
       setFormError({ key: KEY.unreachable });
     } finally {
+      // Whatever the answer, the request's variables (the password) go with it.
+      mutation.reset();
       setBusy(false);
     }
   }
