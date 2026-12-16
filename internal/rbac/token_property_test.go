@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/rbac"
@@ -384,6 +385,46 @@ func TestTokenPropertyReadScopeHoldsOnlyReadClass(t *testing.T) {
 			tok := tokenOf(seedOwner(seed), scope)
 			checkReadOnly(t, f, reg, tok)
 			held += checkSubset(t, f, reg, tok)
+		})
+	}
+	requireSomeHeld(t, held)
+}
+
+// TestTokenPropertyWritesOffHoldsOnlyReadClass (phase 41 D-15): any write scope
+// with write tokens off holds only Read-class permissions, and a subset of what
+// the same scope in read mode holds with writes on.
+func TestTokenPropertyWritesOffHoldsOnlyReadClass(t *testing.T) {
+	base, held := propStore(t), 0
+	for seed := uint64(1); seed <= propSeeds; seed++ {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			rng := propRNG(seed)
+			reg := randomClasses(rng)
+			owner := randomOwner(rng, reg)
+			scope := randomScope(rng)
+			scope.Mode = rbac.TokenModeWrite
+			f := propOwnerIn(t, base, reg, seedOwner(seed), owner)
+			var writes atomic.Bool // off
+			off := &fx{s: f.s, c: rbac.NewChecker(f.s, rbac.WithRegistry(reg), rbac.WithTokenWrites(writes.Load))}
+
+			tok := tokenOf(seedOwner(seed), scope)
+			checkReadOnly(t, off, reg, tok)
+			held += checkSubset(t, off, reg, tok)
+
+			readScope := scope
+			readScope.Mode = rbac.TokenModeRead
+			readTok := tokenOf(seedOwner(seed), readScope)
+			got, want := access(t, off, tok), access(t, f, readTok)
+			for _, e := range propCheckEnvs {
+				ge, we := got.For(e), want.For(e)
+				for _, p := range reg {
+					if ge.Allows(p) && !we.Allows(p) {
+						t.Errorf("a write scope with writes off holds %s on %s, which the same scope in read mode does not", p.Name, e)
+					}
+				}
+			}
+			if tok.Token.Mode != rbac.TokenModeWrite {
+				t.Errorf("the stored mode became %s", tok.Token.Mode)
+			}
 		})
 	}
 	requireSomeHeld(t, held)
