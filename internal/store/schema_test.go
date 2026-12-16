@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -941,6 +942,88 @@ func TestAPITokenRotationColumnsArriveOnA00054Database(t *testing.T) {
 		p, err := b.Authenticate(r, raw)
 		if err != nil || p == nil || p.ID != "u-1" || p.Token == nil || p.Token.ID != "tok-1" {
 			t.Fatalf("Authenticate = %+v, %v; want the owner u-1 through token tok-1", p, err)
+		}
+	})
+
+	exec := func(q string, args ...any) error {
+		_, err := s.Write.ExecContext(ctx, q, args...)
+		return err
+	}
+	const ins = `INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by, prev_hash) VALUES (?, 'u-1', 'ci', ?, 'h', 'read', 'all', 5, 'u-1', ?)`
+
+	t.Run("the columns are the old fourteen then the three rotation columns", func(t *testing.T) {
+		assertColumns(t, s, "api_tokens", []string{
+			"id", "owner_id", "name", "hash", "hint", "mode", "env_scope", "created_at", "created_by",
+			"expires_at", "revoked_at", "revoked_by", "last_used_at", "last_used_ip",
+			"prev_hash", "prev_hint", "prev_expires_at",
+		})
+	})
+
+	t.Run("the migrated row reads NULL for every rotation column", func(t *testing.T) {
+		var h []byte
+		var hint sql.NullString
+		var exp sql.NullInt64
+		if err := s.Read.QueryRowContext(ctx, `SELECT prev_hash, prev_hint, prev_expires_at FROM api_tokens WHERE id = 'tok-1'`).Scan(&h, &hint, &exp); err != nil {
+			t.Fatal(err)
+		}
+		if h != nil || hint.Valid || exp.Valid {
+			t.Errorf("the migrated token reads prev_hash %v, prev_hint %v, prev_expires_at %v; want all NULL", h, hint, exp)
+		}
+	})
+
+	t.Run("many rows may have no previous hash", func(t *testing.T) {
+		for i, id := range []string{"tok-n1", "tok-n2"} {
+			if err := exec(ins, id, []byte{0xc0, byte(i)}, nil); err != nil {
+				t.Fatalf("insert %s with prev_hash NULL: %v", id, err)
+			}
+		}
+	})
+
+	t.Run("two tokens cannot hold the same previous hash", func(t *testing.T) {
+		if err := exec(ins, "tok-p1", []byte{0xd0}, []byte{0xee}); err != nil {
+			t.Fatalf("insert tok-p1: %v", err)
+		}
+		err := exec(ins, "tok-p2", []byte{0xd1}, []byte{0xee})
+		if err == nil {
+			t.Fatal("a second token with the same non-NULL prev_hash was accepted")
+		}
+		if !strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			t.Errorf("the refusal reads %q, want a UNIQUE constraint error", err)
+		}
+	})
+
+	t.Run("the unique index exists and prev_expires_at has none", func(t *testing.T) {
+		rows, err := s.Read.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'api_tokens' AND name LIKE 'api_tokens_prev%'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		var got []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, name)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0] != "api_tokens_prev_hash" {
+			t.Errorf("api_tokens has prev indexes %v, want only api_tokens_prev_hash", got)
+		}
+	})
+
+	t.Run("a fresh database has the same columns and index", func(t *testing.T) {
+		f := migratedFresh(t)
+		assertColumns(t, f, "api_tokens", []string{
+			"id", "owner_id", "name", "hash", "hint", "mode", "env_scope", "created_at", "created_by",
+			"expires_at", "revoked_at", "revoked_by", "last_used_at", "last_used_ip",
+			"prev_hash", "prev_hint", "prev_expires_at",
+		})
+		var n int
+		if err := f.Read.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'api_tokens_prev_hash'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("a fresh database has %d api_tokens_prev_hash indexes (%v), want 1", n, err)
 		}
 	})
 }
