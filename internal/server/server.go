@@ -900,7 +900,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 
 	sessions := auth.NewSessions(st, vlt, cfg.SessionIdleTimeout, cfg.SessionRememberLifetime, nil)
-	checker := rbac.NewChecker(st)
+	checker := rbac.NewChecker(st, rbac.WithTokenWrites(inst.APITokenWritesEnabled))
 	accessSvc := access.New(st, aud, checker, cfg.InviteTTL)
 
 	// Sign-in: 10 attempts at once, then one every 2 seconds, per client address.
