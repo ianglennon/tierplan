@@ -334,10 +334,186 @@ func TestCreateTokenScope(t *testing.T) {
 			t.Fatalf("scope = %+v, want write, listed, [env-a]", *p.Token)
 		}
 	})
+
+	// state counts what a refused create must leave untouched.
+	state := func(t *testing.T, f *ownedFixture) (tokens, envs, audits int) {
+		t.Helper()
+		return f.count(t, `SELECT COUNT(*) FROM api_tokens`), f.count(t, `SELECT COUNT(*) FROM api_token_envs`),
+			f.count(t, `SELECT COUNT(*) FROM audit_log WHERE action = 'token.created'`)
+	}
+	refused := func(t *testing.T, f *ownedFixture, in access.CreateTokenInput, want error) {
+		t.Helper()
+		bt, be, ba := state(t, f)
+		if _, secret, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", in); !errors.Is(err, want) || secret != "" {
+			t.Fatalf("input %+v: err = %v, secret %q; want %v and no secret", in, err, secret, want)
+		}
+		if at, ae, aa := state(t, f); at != bt || ae != be || aa != ba {
+			t.Fatalf("a refused create wrote rows: tokens %d->%d, envs %d->%d, audit %d->%d", bt, at, be, ae, ba, aa)
+		}
+	}
+	setup := func(t *testing.T) *ownedFixture {
+		t.Helper()
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addEnv(t, "env-a", "Alpha")
+		f.addEnv(t, "env-b", "Bravo")
+		f.addEnv(t, "env-c", "Charlie")
+		f.assign(t, "alice", "operator", "env-a")
+		f.assign(t, "alice", "viewer", "env-b")
+		return f
+	}
+
+	t.Run("an empty mode and scope store read and all", func(t *testing.T) {
+		f := setup(t)
+		info, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "plain"})
+		if err != nil || info.Mode != "read" || info.EnvScope != "all" || info.Envs != nil {
+			t.Fatalf("info = %+v, %v; want read, all and no environments", info, err)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_tokens WHERE id = ? AND mode = 'read' AND env_scope = 'all'`, info.ID); n != 1 {
+			t.Fatal("the stored mode and scope are not read and all")
+		}
+	})
+
+	t.Run("a write mode is stored and audited", func(t *testing.T) {
+		f := setup(t)
+		info, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "w", Mode: "write"})
+		if err != nil || info.Mode != "write" || info.EnvScope != "all" {
+			t.Fatalf("info = %+v, %v; want a write, all-environments token", info, err)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_tokens WHERE id = ? AND mode = 'write' AND env_scope = 'all'`, info.ID); n != 1 {
+			t.Fatal("the stored mode is not write")
+		}
+		d := f.detailsMap(t, "token.created")
+		if d["mode"] != "write" || d["env_scope"] != "all" || d["env_count"] != "0" {
+			t.Fatalf("details = %v", d)
+		}
+	})
+
+	t.Run("a mode other than read or write is refused and writes nothing", func(t *testing.T) {
+		f := setup(t)
+		for _, m := range []string{"admin", "WRITE", "Read", " write", "rw"} {
+			refused(t, f, access.CreateTokenInput{Name: "x", Mode: m}, access.ErrTokenMode)
+		}
+	})
+
+	t.Run("a scope other than all or listed is refused and writes nothing", func(t *testing.T) {
+		f := setup(t)
+		for _, sc := range []string{"some", "LISTED", "none", " all"} {
+			refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: sc}, access.ErrTokenEnvScope)
+		}
+	})
+
+	t.Run("a listed token needs environments and an all token takes none", func(t *testing.T) {
+		f := setup(t)
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "listed"}, access.ErrTokenEnvsRequired)
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{}}, access.ErrTokenEnvsRequired)
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "all", EnvIDs: []string{"env-a"}}, access.ErrTokenEnvsUnexpected)
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvIDs: []string{"env-a"}}, access.ErrTokenEnvsUnexpected)
+	})
+
+	t.Run("repeated environment IDs are stored once", func(t *testing.T) {
+		f := setup(t)
+		info, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{
+			Name: "dup", EnvScope: "listed", EnvIDs: []string{"env-a", "env-a", " env-a "},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_token_envs WHERE token_id = ?`, info.ID); n != 1 {
+			t.Fatalf("api_token_envs rows = %d, want 1", n)
+		}
+		if len(info.Envs) != 1 || info.Envs[0].ID != "env-a" || info.Envs[0].Name != "Alpha" {
+			t.Fatalf("envs = %+v, want only Alpha", info.Envs)
+		}
+		if d := f.detailsMap(t, "token.created"); d["env_count"] != "1" || d["env_ids"] != "env-a" {
+			t.Fatalf("details = %v, want env_count 1 and env_ids env-a", d)
+		}
+	})
+
+	t.Run("an unknown and an unseen environment look alike and write nothing", func(t *testing.T) {
+		f := setup(t)
+		// env-c exists but alice has no role there; "env-nope" does not exist.
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{"env-c"}}, access.ErrTokenEnvNotFound)
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{"env-nope"}}, access.ErrTokenEnvNotFound)
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{""}}, access.ErrTokenEnvNotFound)
+		// One bad ID among good ones refuses the whole create, after the name and cap checks.
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{"env-a", "env-b", "env-c"}}, access.ErrTokenEnvNotFound)
+		_, _, e1 := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{"env-c"}})
+		_, _, e2 := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{"env-nope"}})
+		if e1 == nil || e2 == nil || e1.Error() != e2.Error() {
+			t.Fatalf("the two refusals differ: %v vs %v", e1, e2)
+		}
+	})
+
+	t.Run("a viewer role is enough to list an environment", func(t *testing.T) {
+		f := setup(t)
+		if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "v", EnvScope: "listed", EnvIDs: []string{"env-b"}}); err != nil {
+			t.Fatalf("listing a viewer environment = %v, want it accepted", err)
+		}
+	})
+
+	t.Run("an instance admin may list any existing environment but not an unknown one", func(t *testing.T) {
+		f := setup(t)
+		f.addAdmin(t, "root")
+		if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, "root", access.CreateTokenInput{Name: "all-envs", EnvScope: "listed", EnvIDs: []string{"env-c", "env-a"}}); err != nil {
+			t.Fatalf("admin listing existing environments = %v", err)
+		}
+		_, _, err := f.svc.CreateToken(f.ctx, testAdmin, "root", access.CreateTokenInput{Name: "ghost", EnvScope: "listed", EnvIDs: []string{"env-nope"}})
+		if !errors.Is(err, access.ErrTokenEnvNotFound) {
+			t.Fatalf("admin listing an unknown environment = %v, want ErrTokenEnvNotFound", err)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_tokens`); n != 1 {
+			t.Fatalf("api_tokens rows = %d, want 1", n)
+		}
+	})
+
+	t.Run("an environment the owner lost the role on is refused at the next create", func(t *testing.T) {
+		f := setup(t)
+		f.unassign(t, "alice")
+		refused(t, f, access.CreateTokenInput{Name: "x", EnvScope: "listed", EnvIDs: []string{"env-a"}}, access.ErrTokenEnvNotFound)
+	})
+
+	t.Run("token.created carries the sorted environment IDs and their count", func(t *testing.T) {
+		f := setup(t)
+		info, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{
+			Name: "two", Mode: "write", EnvScope: "listed", EnvIDs: []string{"env-b", "env-a"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{
+			"credential_id": info.ID, "owner_id": "alice", "name": "two", "mode": "write",
+			"env_scope": "listed", "env_count": "2", "env_ids": "env-a,env-b", "expires_at": "never",
+		}
+		d := f.detailsMap(t, "token.created")
+		if len(d) != len(want) {
+			t.Fatalf("details = %v, want exactly %v", d, want)
+		}
+		for k, v := range want {
+			if d[k] != v {
+				t.Fatalf("details[%s] = %q, want %q", k, d[k], v)
+			}
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_token_envs WHERE token_id = ?`, info.ID); n != 2 {
+			t.Fatalf("api_token_envs rows = %d, want 2", n)
+		}
+	})
+
+	t.Run("an all token carries env_count 0 and no env_ids", func(t *testing.T) {
+		f := setup(t)
+		if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "plain"}); err != nil {
+			t.Fatal(err)
+		}
+		d := f.detailsMap(t, "token.created")
+		if _, has := d["env_ids"]; has || d["env_count"] != "0" {
+			t.Fatalf("details = %v, want env_count 0 and no env_ids key", d)
+		}
+	})
 }
 
 func TestCreateTokenConcurrency(t *testing.T) {
-	run := func(t *testing.T, f *ownedFixture, names []string) (ok int, errs []error) {
+	plain := func(name string) access.CreateTokenInput { return access.CreateTokenInput{Name: name} }
+	run := func(t *testing.T, f *ownedFixture, names []string, in func(string) access.CreateTokenInput) (ok int, errs []error) {
 		t.Helper()
 		var mu sync.Mutex
 		var wg sync.WaitGroup
@@ -345,7 +521,7 @@ func TestCreateTokenConcurrency(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: name})
+				_, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", in(name))
 				mu.Lock()
 				defer mu.Unlock()
 				if err == nil {
@@ -362,7 +538,7 @@ func TestCreateTokenConcurrency(t *testing.T) {
 	t.Run("eight creates of one name leave one live token", func(t *testing.T) {
 		f := newOwnedFixture(t)
 		f.addUser(t, "alice")
-		ok, errs := run(t, f, slices.Repeat([]string{"same"}, 8))
+		ok, errs := run(t, f, slices.Repeat([]string{"same"}, 8), plain)
 		if ok != 1 || len(errs) != 7 {
 			t.Fatalf("ok = %d, errs = %v; want 1 success and 7 refusals", ok, errs)
 		}
@@ -383,7 +559,7 @@ func TestCreateTokenConcurrency(t *testing.T) {
 		for i := range names {
 			names[i] = fmt.Sprintf("t%02d", i)
 		}
-		ok, errs := run(t, f, names)
+		ok, errs := run(t, f, names, plain)
 		if ok != 50 || len(errs) != 10 {
 			t.Fatalf("ok = %d, errs = %d; want 50 and 10", ok, len(errs))
 		}
@@ -394,6 +570,57 @@ func TestCreateTokenConcurrency(t *testing.T) {
 		}
 		if n := f.count(t, `SELECT COUNT(*) FROM api_tokens WHERE revoked_at IS NULL`); n != 50 {
 			t.Fatalf("live tokens = %d, want 50", n)
+		}
+	})
+
+	listed := func(name string) access.CreateTokenInput {
+		return access.CreateTokenInput{Name: name, Mode: "write", EnvScope: "listed", EnvIDs: []string{"env-a", "env-b"}}
+	}
+
+	t.Run("sixty listed write creates leave exactly fifty tokens and their environment rows", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addEnv(t, "env-a", "Alpha")
+		f.addEnv(t, "env-b", "Bravo")
+		f.assign(t, "alice", "operator", "env-a")
+		f.assign(t, "alice", "operator", "env-b")
+		names := make([]string, 60)
+		for i := range names {
+			names[i] = fmt.Sprintf("t%02d", i)
+		}
+		ok, errs := run(t, f, names, listed)
+		if ok != 50 || len(errs) != 10 {
+			t.Fatalf("ok = %d, errs = %d; want 50 and 10", ok, len(errs))
+		}
+		for _, err := range errs {
+			if !errors.Is(err, access.ErrTokenLimit) {
+				t.Fatalf("err = %v, want ErrTokenLimit", err)
+			}
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_tokens WHERE revoked_at IS NULL`); n != 50 {
+			t.Fatalf("live tokens = %d, want 50", n)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_token_envs`); n != 100 {
+			t.Fatalf("api_token_envs rows = %d, want 100 (50 tokens x 2)", n)
+		}
+	})
+
+	t.Run("two listed creates of one name store one token and its rows", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addEnv(t, "env-a", "Alpha")
+		f.addEnv(t, "env-b", "Bravo")
+		f.assign(t, "alice", "operator", "env-a")
+		f.assign(t, "alice", "operator", "env-b")
+		ok, errs := run(t, f, []string{"same", "same"}, listed)
+		if ok != 1 || len(errs) != 1 || !errors.Is(errs[0], access.ErrTokenNameTaken) {
+			t.Fatalf("ok = %d, errs = %v; want 1 success and ErrTokenNameTaken", ok, errs)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_tokens`); n != 1 {
+			t.Fatalf("api_tokens rows = %d, want 1", n)
+		}
+		if n := f.count(t, `SELECT COUNT(*) FROM api_token_envs`); n != 2 {
+			t.Fatalf("api_token_envs rows = %d, want 2", n)
 		}
 	})
 }
@@ -490,6 +717,109 @@ func TestListTokens(t *testing.T) {
 		bobs, err := f.svc.ListTokens(f.ctx, "bob")
 		if err != nil || len(bobs) != 1 || bobs[0].Name != "bobs" {
 			t.Fatalf("bob = %+v, %v", bobs, err)
+		}
+	})
+
+	t.Run("a listed token's environments come with names, ordered by name, and a live reachable flag", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addEnv(t, "env-1", "Zulu")
+		f.addEnv(t, "env-2", "Alpha")
+		f.addEnv(t, "env-3", "Mike")
+		for _, e := range []string{"env-1", "env-2", "env-3"} {
+			f.assign(t, "alice", "operator", e)
+		}
+		listed, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "l", Mode: "write", EnvScope: "listed", EnvIDs: []string{"env-1", "env-2", "env-3"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mk(t, f, "alice", "everything", nil)
+
+		find := func(t *testing.T, name string) access.TokenInfo {
+			t.Helper()
+			got, err := f.svc.ListTokens(f.ctx, "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, g := range got {
+				if g.Name == name {
+					return g
+				}
+			}
+			t.Fatalf("token %q not listed in %+v", name, got)
+			return access.TokenInfo{}
+		}
+		want := func(t *testing.T, got []access.TokenEnv, w ...access.TokenEnv) {
+			t.Helper()
+			if got == nil || !slices.Equal(got, w) {
+				t.Fatalf("envs = %+v, want %+v", got, w)
+			}
+		}
+
+		l := find(t, "l")
+		if l.ID != listed.ID || l.Mode != "write" || l.EnvScope != "listed" {
+			t.Fatalf("listed = %+v", l)
+		}
+		want(t, l.Envs,
+			access.TokenEnv{ID: "env-2", Name: "Alpha", Reachable: true},
+			access.TokenEnv{ID: "env-3", Name: "Mike", Reachable: true},
+			access.TokenEnv{ID: "env-1", Name: "Zulu", Reachable: true})
+		if e := find(t, "everything"); e.Envs != nil {
+			t.Fatalf("an all token's envs = %+v, want nil", e.Envs)
+		}
+
+		// D-08: the owner loses env-3; it stays listed, marked not reachable.
+		f.exec(t, `DELETE FROM role_assignments WHERE principal_id = 'alice' AND env_id = 'env-3'`)
+		want(t, find(t, "l").Envs,
+			access.TokenEnv{ID: "env-2", Name: "Alpha", Reachable: true},
+			access.TokenEnv{ID: "env-3", Name: "Mike", Reachable: false},
+			access.TokenEnv{ID: "env-1", Name: "Zulu", Reachable: true})
+
+		// The environment itself is deleted: it leaves the list through the foreign key.
+		f.exec(t, `DELETE FROM environments WHERE id = 'env-3'`)
+		want(t, find(t, "l").Envs,
+			access.TokenEnv{ID: "env-2", Name: "Alpha", Reachable: true},
+			access.TokenEnv{ID: "env-1", Name: "Zulu", Reachable: true})
+	})
+
+	t.Run("a listed token whose environments were all deleted lists an empty, non-nil slice", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addEnv(t, "env-1", "Alpha")
+		f.assign(t, "alice", "operator", "env-1")
+		if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "l", EnvScope: "listed", EnvIDs: []string{"env-1"}}); err != nil {
+			t.Fatal(err)
+		}
+		f.exec(t, `DELETE FROM role_assignments WHERE env_id = 'env-1'`)
+		f.exec(t, `DELETE FROM environments WHERE id = 'env-1'`)
+		got, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil || len(got) != 1 || got[0].EnvScope != "listed" || got[0].Envs == nil || len(got[0].Envs) != 0 {
+			t.Fatalf("got = %#v, %v; want one listed token with an empty, non-nil Envs", got, err)
+		}
+	})
+
+	t.Run("each token lists only its own environments, and another owner's are absent", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addUser(t, "bob")
+		f.addEnv(t, "env-1", "Alpha")
+		f.addEnv(t, "env-2", "Bravo")
+		f.assign(t, "alice", "operator", "env-1")
+		f.assign(t, "alice", "operator", "env-2")
+		f.assign(t, "bob", "operator", "env-1")
+		for _, c := range []struct{ owner, name, env string }{{"alice", "a1", "env-1"}, {"alice", "a2", "env-2"}, {"bob", "b1", "env-1"}} {
+			if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, c.owner, access.CreateTokenInput{Name: c.name, EnvScope: "listed", EnvIDs: []string{c.env}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got = %+v, %v", got, err)
+		}
+		for _, g := range got {
+			if len(g.Envs) != 1 || (g.Name == "a1") != (g.Envs[0].ID == "env-1") {
+				t.Fatalf("token %s envs = %+v", g.Name, g.Envs)
+			}
 		}
 	})
 
