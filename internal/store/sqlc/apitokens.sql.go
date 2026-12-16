@@ -128,3 +128,47 @@ func (q *Queries) InsertAPIToken(ctx context.Context, arg InsertAPITokenParams) 
 	)
 	return err
 }
+
+const insertAPITokenEnv = `-- name: InsertAPITokenEnv :exec
+INSERT INTO api_token_envs (token_id, env_id) VALUES (?, ?)
+`
+
+type InsertAPITokenEnvParams struct {
+	TokenID string
+	EnvID   string
+}
+
+// One environment of a listed token; the primary key makes a repeated pair a constraint error.
+func (q *Queries) InsertAPITokenEnv(ctx context.Context, arg InsertAPITokenEnvParams) error {
+	_, err := q.db.ExecContext(ctx, insertAPITokenEnv, arg.TokenID, arg.EnvID)
+	return err
+}
+
+const listAPITokenEnvIDs = `-- name: ListAPITokenEnvIDs :many
+SELECT env_id FROM api_token_envs WHERE token_id = ? ORDER BY env_id
+`
+
+// The environments of a listed token (D-05), read in the same request that authenticates it, so a
+// deleted environment drops out at once. A listed token with no rows holds nothing (Phase 39 D-10).
+func (q *Queries) ListAPITokenEnvIDs(ctx context.Context, tokenID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAPITokenEnvIDs, tokenID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var env_id string
+		if err := rows.Scan(&env_id); err != nil {
+			return nil, err
+		}
+		items = append(items, env_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

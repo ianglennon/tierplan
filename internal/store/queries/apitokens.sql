@@ -22,3 +22,12 @@ WHERE t.id = ?;
 -- Only the hash and the hint are stored, never the token (TOK-02). last_used_ip takes its default.
 INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by, expires_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ListAPITokenEnvIDs :many
+-- The environments of a listed token (D-05), read in the same request that authenticates it, so a
+-- deleted environment drops out at once. A listed token with no rows holds nothing (Phase 39 D-10).
+SELECT env_id FROM api_token_envs WHERE token_id = ? ORDER BY env_id;
+
+-- name: InsertAPITokenEnv :exec
+-- One environment of a listed token; the primary key makes a repeated pair a constraint error.
+INSERT INTO api_token_envs (token_id, env_id) VALUES (?, ?);

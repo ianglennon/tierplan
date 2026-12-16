@@ -267,21 +267,32 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, err
 	if subtle.ConstantTimeCompare(row.Hash, hash) != 1 {
 		return nil, invalidToken(ReasonUnknownToken, "")
 	}
-	if reason := b.refusal(tokenState(row)); reason != "" {
+	state := tokenState(row)
+	if reason := b.refusal(state); reason != "" {
 		if reason == ReasonTokenExpired {
 			b.recordExpired(r, row.ID, row.OwnerID, row.ExpiresAt.Int64)
 		}
 		return nil, invalidToken(reason, row.ID)
 	}
+	// A listed token's environments are read in this request, so a deleted environment
+	// drops out at once (D-05). A failed read is a lookup error, never an All scope.
+	var envs []string
+	if state.EnvScope == envScopeListed {
+		envs, err = b.st.RQ.ListAPITokenEnvIDs(r.Context(), row.ID)
+		if err != nil {
+			return nil, fmt.Errorf("auth: read api token environments: %w", err)
+		}
+	}
+	scope, ok := scopeOf(state, envs)
+	if !ok {
+		// refusal already turned this row away; kept so a future change cannot build a scope from it.
+		return nil, invalidToken(ReasonUnsupportedScope, row.ID)
+	}
 	return &rbac.Principal{
-		Type: rbac.PrincipalUser,
-		ID:   row.OwnerID,
-		Name: row.Username,
-		Token: &rbac.TokenScope{
-			ID:       row.ID,
-			Mode:     rbac.TokenModeRead,
-			EnvScope: rbac.TokenEnvsAll,
-		},
+		Type:  rbac.PrincipalUser,
+		ID:    row.OwnerID,
+		Name:  row.Username,
+		Token: scope,
 	}, nil
 }
 
@@ -321,10 +332,45 @@ type tokenState struct {
 	DeletedAt sql.NullInt64
 }
 
+// The stored strings of a token's mode and environment scope (migration 00054).
+const (
+	modeRead       = "read"
+	modeWrite      = "write"
+	envScopeAll    = "all"
+	envScopeListed = "listed"
+)
+
+// scopeOf is the scope the row's mode and env_scope store, with envs as the
+// environments of a listed token (nil or empty for none, which holds nothing). It
+// reports false for a mode or environment scope this build does not know, and never
+// builds a scope wider than the row: a read row is never write, a listed row is
+// never All. The scope carries no ID.
+func scopeOf(s tokenState, envs []string) (*rbac.TokenScope, bool) {
+	scope := &rbac.TokenScope{ID: s.ID}
+	switch s.Mode {
+	case modeRead:
+		scope.Mode = rbac.TokenModeRead
+	case modeWrite:
+		scope.Mode = rbac.TokenModeWrite
+	default:
+		return nil, false
+	}
+	switch s.EnvScope {
+	case envScopeAll:
+		scope.EnvScope = rbac.TokenEnvsAll
+	case envScopeListed:
+		scope.EnvScope = rbac.TokenEnvsListed
+		scope.Envs = append([]string{}, envs...)
+	default:
+		return nil, false
+	}
+	return scope, true
+}
+
 // refusal is the reason a token in state s is not accepted now, "" when it is. A
 // token that expires at exactly now is expired (TOK-03). A mode or environment
-// scope this build does not honour is refused until Phase 41 widens it, so a
-// token can never act with more than it was understood to have.
+// scope this build does not know is refused (fail closed), so a token can never act
+// with more than it was understood to have. Read and write, all and listed, are known.
 func (b *Bearer) refusal(s tokenState) string {
 	now := b.now().UTC().UnixNano()
 	switch {
@@ -334,7 +380,8 @@ func (b *Bearer) refusal(s tokenState) string {
 		return ReasonTokenExpired
 	case s.Disabled != 0 || s.DeletedAt.Valid:
 		return ReasonOwnerDisabled
-	case s.Mode != "read" || s.EnvScope != "all":
+	}
+	if _, ok := scopeOf(s, nil); !ok {
 		return ReasonUnsupportedScope
 	}
 	return ""

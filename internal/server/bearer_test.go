@@ -99,6 +99,16 @@ func newBearerServer(t *testing.T, env map[string]string, log *slog.Logger) *bea
 // reach the table. A nil expiresAt means the token never expires.
 func (s *bearerServer) mint(a servertest.Archetype, name string, expiresAt *time.Time) (raw, id string) {
 	s.t.Helper()
+	return s.mintScoped(a, name, "read", "all", nil, expiresAt)
+}
+
+// mintScoped stores a personal token of the given mode ("read" or "write") and
+// environment scope ("all" or "listed") for the archetype's user and returns the
+// raw value and the token's ID. A listed token gets one api_token_envs row per
+// envIDs entry; a listed token with no envIDs holds nothing. The Phase 41 server
+// tests mint through it by name.
+func (s *bearerServer) mintScoped(a servertest.Archetype, name, mode, envScope string, envIDs []string, expiresAt *time.Time) (raw, id string) {
+	s.t.Helper()
 	raw, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
 	if err != nil {
 		s.t.Fatal(err)
@@ -115,14 +125,19 @@ func (s *bearerServer) mint(a servertest.Archetype, name string, expiresAt *time
 		Name:      name,
 		Hash:      auth.HashToken(raw),
 		Hint:      auth.TokenHint(raw),
-		Mode:      "read",
-		EnvScope:  "all",
+		Mode:      mode,
+		EnvScope:  envScope,
 		CreatedAt: s.clk.now().UnixNano(),
 		CreatedBy: owner,
 		ExpiresAt: exp,
 	})
 	if err != nil {
 		s.t.Fatal(err)
+	}
+	for _, envID := range envIDs {
+		if err := s.srv.Store().Q.InsertAPITokenEnv(context.Background(), sqlc.InsertAPITokenEnvParams{TokenID: id, EnvID: envID}); err != nil {
+			s.t.Fatal(err)
+		}
 	}
 	return raw, id
 }
