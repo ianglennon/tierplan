@@ -161,8 +161,8 @@ func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string) {
 	err := b.audit.Record(r.Context(), audit.Entry{
 		Actor:      p.AuditActor(),
 		Action:     audit.ActionTokenUsed,
-		TargetType: "user",
-		TargetID:   p.ID,
+		TargetType: audit.TargetTypeAPIToken,
+		TargetID:   p.Token.ID,
 		Result:     audit.ResultSuccess,
 		IP:         ip,
 		UserAgent:  r.UserAgent(),
@@ -190,13 +190,14 @@ func (b *Bearer) recordExpired(r *http.Request, tokenID, ownerID string, expires
 	err := b.audit.Record(r.Context(), audit.Entry{
 		Actor:      audit.SystemAPITokens,
 		Action:     audit.ActionTokenExpired,
-		TargetType: "user",
-		TargetID:   ownerID,
+		TargetType: audit.TargetTypeAPIToken,
+		TargetID:   tokenID,
 		Result:     audit.ResultDenied,
 		IP:         httpx.ClientIP(r.Context()),
 		UserAgent:  r.UserAgent(),
 		Details: map[string]string{
 			"credential_id": tokenID,
+			"owner_id":      ownerID,
 			"expires_at":    time.Unix(0, expiresAtNano).UTC().Format(time.RFC3339),
 		},
 	})

@@ -38,7 +38,7 @@ const (
 	tokenModeRead     = "read"
 	tokenEnvScopeAll  = "all"
 	tokenNeverExpires = "never"
-	tokenRevokeManual = "revoked"
+	tokenRevokeManual = "owner"
 	tokenRevokeOwner  = "owner_deleted"
 	tokenTimeLayout   = "2006-01-02T15:04:05Z07:00"
 )
@@ -157,10 +157,10 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 		return TokenInfo{}, "", fmt.Errorf("access: store token: %w", err)
 	}
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
-		Actor: actor, Action: audit.ActionTokenCreated, TargetType: "user", TargetID: ownerID,
+		Actor: actor, Action: audit.ActionTokenCreated, TargetType: audit.TargetTypeAPIToken, TargetID: id.String(),
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
 		Details: map[string]string{
-			"credential_id": id.String(), "name": name, "mode": tokenModeRead,
+			"credential_id": id.String(), "owner_id": ownerID, "name": name, "mode": tokenModeRead,
 			"env_scope": tokenEnvScopeAll, "expires_at": expiresText,
 		},
 	}); err != nil {
@@ -252,9 +252,9 @@ func (s *Service) revokeTokenTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries
 		return ErrTokenNotFound
 	}
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
-		Actor: actor, Action: audit.ActionTokenRevoked, TargetType: "user", TargetID: ownerID,
+		Actor: actor, Action: audit.ActionTokenRevoked, TargetType: audit.TargetTypeAPIToken, TargetID: tokenID,
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
-		Details: map[string]string{"credential_id": tokenID, "name": name, "reason": reason},
+		Details: map[string]string{"credential_id": tokenID, "owner_id": ownerID, "name": name, "reason": reason},
 	}); err != nil {
 		return fmt.Errorf("access: audit token revoked: %w", err)
 	}

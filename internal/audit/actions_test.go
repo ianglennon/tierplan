@@ -89,9 +89,9 @@ func TestEveryPhase3ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
 // record it must use, for the same reason as phase3DetailKeys. None of them may
 // carry the token secret or its hash: the presented value is never a detail (D-14).
 var phase40DetailKeys = map[string][]string{
-	audit.ActionTokenCreated: {"credential_id", "name", "mode", "env_scope", "expires_at"},
-	audit.ActionTokenRevoked: {"credential_id", "name", "reason"},
-	audit.ActionTokenExpired: {"credential_id", "expires_at"},
+	audit.ActionTokenCreated: {"credential_id", "owner_id", "name", "mode", "env_scope", "expires_at"},
+	audit.ActionTokenRevoked: {"credential_id", "owner_id", "name", "reason"},
+	audit.ActionTokenExpired: {"credential_id", "owner_id", "expires_at"},
 	audit.ActionTokenUsed:    {"credential_id", "via"},
 }
 

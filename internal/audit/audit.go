@@ -453,19 +453,24 @@ const (
 	ActionVulnDBRefreshRequested = "vulndb.refresh_requested"
 )
 
-// The personal API token actions (Phase 40, D-14). The target of every row is the token credential. No detail key holds
-// a secret word, and the presented token value and its hash are never a detail.
+// The personal API token actions (Phase 40, D-14). The target of every row is the token: TargetType TargetTypeAPIToken
+// and TargetID the token's public ID, so the history of one token is found by its ID. No detail key holds a secret
+// word, and the presented token value and its hash are never a detail.
 const (
-	// A personal API token was created. The entry carries credential_id, name, mode, env_scope and expires_at.
+	// TargetTypeAPIToken is the target type of every personal API token row.
+	TargetTypeAPIToken = "api_token"
+
+	// A personal API token was created. The entry carries credential_id (the token's ID again), owner_id, name, mode,
+	// env_scope and expires_at.
 	ActionTokenCreated = "token.created"
 	// A personal API token was revoked, by its owner or because the owner was deleted. The entry carries credential_id,
-	// name and reason (owner_revoked or owner_deleted).
+	// owner_id, name and reason (owner or owner_deleted).
 	ActionTokenRevoked = "token.revoked"
-	// A personal API token was refused for the first time after its expiry, once per token per process. The entry
-	// carries credential_id and expires_at.
+	// A personal API token was refused for the first time after its expiry, once per token per process, by the system
+	// actor system:api-tokens. The entry carries credential_id, owner_id and expires_at.
 	ActionTokenExpired = "token.expired"
-	// A personal API token authenticated a request: one row per token per client address per hour. The entry carries
-	// credential_id and via (the route class or transport it was presented on).
+	// A personal API token authenticated a request: one row per token per client address per hour, by the owner. The
+	// entry carries credential_id and via, always "bearer".
 	ActionTokenUsed = "token.used"
 )
 

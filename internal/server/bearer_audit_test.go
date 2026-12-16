@@ -75,8 +75,8 @@ func TestBearerAudit(t *testing.T) {
 		if r.actorType != "user" || r.actorID != s.ids[servertest.ArchetypeViewerAll] {
 			t.Errorf("actor = %s %s, want the owner", r.actorType, r.actorID)
 		}
-		if r.targetType != "user" || r.targetID != s.ids[servertest.ArchetypeViewerAll] || r.result != "success" {
-			t.Errorf("target = %s %s result %s, want the owner, success", r.targetType, r.targetID, r.result)
+		if r.targetType != "api_token" || r.targetID != id || r.result != "success" {
+			t.Errorf("target = %s %s result %s, want api_token %s, success", r.targetType, r.targetID, r.result, id)
 		}
 		if r.details["credential_id"] != id || r.details["via"] != "bearer" {
 			t.Errorf("details = %v, want credential_id %s and via bearer", r.details, id)
@@ -150,8 +150,11 @@ func TestBearerAudit(t *testing.T) {
 		if r.actorType != "system" || r.actorID != "system:api-tokens" {
 			t.Errorf("actor = %s %s, want system system:api-tokens", r.actorType, r.actorID)
 		}
-		if r.targetType != "user" || r.targetID != s.ids[servertest.ArchetypeViewerAll] {
-			t.Errorf("target = %s %s, want the owner", r.targetType, r.targetID)
+		if r.targetType != "api_token" || r.targetID != id {
+			t.Errorf("target = %s %s, want api_token %s", r.targetType, r.targetID, id)
+		}
+		if r.details["owner_id"] != s.ids[servertest.ArchetypeViewerAll] {
+			t.Errorf("owner_id = %q, want the owner", r.details["owner_id"])
 		}
 		if r.details["credential_id"] != id || r.details["expires_at"] != exp.UTC().Format(time.RFC3339) {
 			t.Errorf("details = %v, want credential_id %s and expires_at %s", r.details, id, exp.UTC().Format(time.RFC3339))

@@ -226,10 +226,13 @@ every 6 seconds; the next one answers `429 rate_limited` with a `Retry-After` he
 lookup. This is separate from the sign-in limit and does not affect signing in. Successful
 requests are not limited.
 
-**What the audit log records.** `token.created` and `token.revoked` (with the reason
-`owner_deleted` when deleting a user revoked it), `token.expired` (the first refused use after a
-token's expiry, once per token for each run of the server, so a restart can write it again), and
-`token.used`: one row per token, address and hour, so a busy script does not fill the log. Every
+**What the audit log records.** `token.created` and `token.revoked` (with the reason `owner` when
+the owner revoked it and `owner_deleted` when deleting a user revoked it), `token.expired` (the
+first refused use after a token's expiry, once per token for each run of the server, so a restart
+can write it again), and `token.used`: one row per token, address and hour, so a busy script does
+not fill the log. All four rows have the target type `api_token` and the token's public ID as the
+target, so filtering the log by that ID gives the history of one token; the details carry the same
+ID as `credential_id`, and the owner's ID as `owner_id` on created, revoked and expired. Every
 refused use of a token is recorded with the reason and the token's identity. No row holds a
 token or any part of one.
 

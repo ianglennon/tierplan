@@ -61,7 +61,7 @@ func TestCreateToken(t *testing.T) {
 		if err := json.Unmarshal([]byte(f.auditDetails(t, "token.created")), &d); err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{"credential_id": info.ID, "name": "build-bot", "mode": "read", "env_scope": "all", "expires_at": "never"}
+		want := map[string]string{"credential_id": info.ID, "owner_id": "alice", "name": "build-bot", "mode": "read", "env_scope": "all", "expires_at": "never"}
 		if len(d) != len(want) {
 			t.Fatalf("details = %v, want exactly %v", d, want)
 		}
@@ -76,8 +76,8 @@ func TestCreateToken(t *testing.T) {
 			}
 		}
 		var tt, tid string
-		if err := f.st.Read.QueryRow(`SELECT target_type, target_id FROM audit_log WHERE action = 'token.created'`).Scan(&tt, &tid); err != nil || tt != "user" || tid != "alice" {
-			t.Fatalf("target = %q %q (%v), want user alice", tt, tid, err)
+		if err := f.st.Read.QueryRow(`SELECT target_type, target_id FROM audit_log WHERE action = 'token.created'`).Scan(&tt, &tid); err != nil || tt != "api_token" || tid != info.ID {
+			t.Fatalf("target = %q %q (%v), want api_token %s", tt, tid, err, info.ID)
 		}
 
 		req := httptest.NewRequest("GET", "/api/fleet/summary", nil)
@@ -496,12 +496,12 @@ func TestRevokeToken(t *testing.T) {
 		if err := json.Unmarshal([]byte(f.auditDetails(t, "token.revoked")), &d); err != nil {
 			t.Fatal(err)
 		}
-		if len(d) != 3 || d["credential_id"] != info.ID || d["name"] != "ci" || d["reason"] != "revoked" {
+		if len(d) != 4 || d["credential_id"] != info.ID || d["owner_id"] != "alice" || d["name"] != "ci" || d["reason"] != "owner" {
 			t.Fatalf("details = %v", d)
 		}
 		var tt, tid string
-		if err := f.st.Read.QueryRow(`SELECT target_type, target_id FROM audit_log WHERE action = 'token.revoked'`).Scan(&tt, &tid); err != nil || tt != "user" || tid != "alice" {
-			t.Fatalf("target = %q %q (%v)", tt, tid, err)
+		if err := f.st.Read.QueryRow(`SELECT target_type, target_id FROM audit_log WHERE action = 'token.revoked'`).Scan(&tt, &tid); err != nil || tt != "api_token" || tid != info.ID {
+			t.Fatalf("target = %q %q (%v), want api_token %s", tt, tid, err, info.ID)
 		}
 		// The revoked secret no longer authenticates.
 		req := httptest.NewRequest("GET", "/api/fleet/summary", nil)
@@ -578,7 +578,7 @@ func TestDeleteUserRevokesTokens(t *testing.T) {
 			t.Fatalf("token.revoked rows = %d, want 3 (one manual, two on delete)", n)
 		}
 		for _, id := range []string{a1.ID, a2.ID} {
-			if n := f.count(t, `SELECT COUNT(*) FROM audit_log WHERE action = 'token.revoked' AND details LIKE ? AND target_id = 'alice'`, `%"credential_id":"`+id+`"%`); n != 1 {
+			if n := f.count(t, `SELECT COUNT(*) FROM audit_log WHERE action = 'token.revoked' AND target_type = 'api_token' AND target_id = ? AND details LIKE '%"owner_id":"alice"%'`, id); n != 1 {
 				t.Fatalf("token %s: %d token.revoked rows, want 1", id, n)
 			}
 		}
