@@ -83,6 +83,74 @@ export async function createMyToken(body: CreateTokenInput): Promise<CreateToken
   }
 }
 
+export type RotateTokenInput = components["schemas"]["RotateMyTokenBody"];
+
+export type RotateTokenResult =
+  // The new secret is in this one response only; the caller keeps it in component state and
+  // nowhere else. previousUntil is when the old secret stops, absent when it stopped at once.
+  | { kind: "ok"; token: TokenInfo; secret: string; previousUntil?: string }
+  // The token is gone: revoked, or never the caller's.
+  | { kind: "notFound" }
+  // Write tokens are switched off for the instance, so a read-and-write token cannot be rotated.
+  | { kind: "writesDisabled" }
+  // API tokens are switched off for the instance.
+  | { kind: "tokensDisabled" }
+  // The rotation would clash with another live token's name.
+  | { kind: "nameTaken" }
+  // The owner already holds the most live tokens allowed.
+  | { kind: "limit"; count?: number }
+  // A read-write token needs the owner's password again, and this one was wrong or empty.
+  | { kind: "wrongPassword" }
+  // Too many password attempts for now.
+  | { kind: "rateLimited" }
+  | { kind: "invalid" }
+  | { kind: "error" }
+  // The request itself failed: no answer reached us.
+  | { kind: "unreachable" };
+
+// rotateMyToken gives one of the caller's tokens a new secret and a new expiry. The old secret
+// keeps working for the overlap unless stopPrevious asks for it to stop at once. A read-and-write
+// token also sends the owner's password.
+export async function rotateMyToken(
+  id: string,
+  body: RotateTokenInput,
+): Promise<RotateTokenResult> {
+  try {
+    const { data, error, response } = await api.POST("/api/me/tokens/{id}/rotate", {
+      params: { path: { id } },
+      body,
+    });
+    if (data) {
+      return {
+        kind: "ok",
+        token: data.token,
+        secret: data.secret,
+        ...(data.previousUntil ? { previousUntil: data.previousUntil } : {}),
+      };
+    }
+    const problem = readProblem(error, response);
+    if (problem.status === 404) return { kind: "notFound" };
+    if (problem.status === 409) {
+      if (problem.type === "api_writes_disabled") return { kind: "writesDisabled" };
+      if (problem.type === "api_tokens_disabled") return { kind: "tokensDisabled" };
+      if (problem.type === "token_name_taken") return { kind: "nameTaken" };
+      if (problem.type === "token_limit") {
+        return { kind: "limit", count: limitCount(problem.detail) };
+      }
+    }
+    if (problem.status === 429) return { kind: "rateLimited" };
+    if (problem.status === 422) {
+      const wrong = problem.fields.some(
+        (f) => f.location === "body.currentPassword" && f.message === "current_password_incorrect",
+      );
+      return wrong ? { kind: "wrongPassword" } : { kind: "invalid" };
+    }
+    return { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}
+
 export type RevokeTokenResult = { kind: "ok" } | { kind: "error" };
 
 // revokeMyToken ends one of the caller's tokens; its next request is refused. A
