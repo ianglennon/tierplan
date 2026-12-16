@@ -28,6 +28,7 @@ function token(over: Record<string, unknown> = {}) {
 
 let tokens: Array<Record<string, unknown>>;
 let enabled: boolean;
+let writesEnabled: boolean;
 let listStatus: number;
 // When set, the list answers only once this resolves.
 let listGate: Promise<void> | null;
@@ -38,6 +39,7 @@ let csrfSeen: Array<string | null>;
 beforeEach(() => {
   tokens = [token()];
   enabled = true;
+  writesEnabled = true;
   listStatus = 200;
   listGate = null;
   calls = [];
@@ -56,7 +58,11 @@ beforeEach(() => {
       if (path === "/api/me/tokens" && req.method === "GET") {
         if (listGate) await listGate;
         return listStatus === 200
-          ? Response.json({ apiTokensEnabled: enabled, tokens })
+          ? Response.json({
+              apiTokensEnabled: enabled,
+              apiTokenWritesEnabled: writesEnabled,
+              tokens,
+            })
           : Response.json({ title: "boom" }, { status: listStatus });
       }
       const one = /^\/api\/me\/tokens\/([^/]+)$/.exec(path);
@@ -284,6 +290,101 @@ describe("the switch-off notice and the account note", () => {
     await within(d).findByText("Homepage");
     expect(within(d).queryByText("API tokens are turned off")).toBeNull();
     expect(within(d).getByText(ACCOUNT_NOTE)).toBeTruthy();
+  });
+});
+
+const WRITES_OFF_TITLE = "Write tokens are turned off";
+const WRITES_OFF_BODY =
+  "An admin turned them off for this server. Tokens that can write act as read-only for now. They work fully again when write tokens are turned back on.";
+const WRITES_OFF_MARKER = "Acts as read-only while write tokens are off";
+
+describe("the writes-off notice and the dialog cap (UC-41-34)", () => {
+  it("shows the writes-off notice and the marker on a write token while API tokens are on and writes are off", async () => {
+    writesEnabled = false;
+    tokens = [token({ mode: "write", name: "Deployer" })];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText(WRITES_OFF_TITLE)).toBeTruthy();
+    expect(within(d).getByText(WRITES_OFF_BODY)).toBeTruthy();
+    expect(within(d).getByText(WRITES_OFF_MARKER)).toBeTruthy();
+    expect(within(d).queryByText("API tokens are turned off")).toBeNull();
+    // The notice comes before the table.
+    const notice = within(d).getByText(WRITES_OFF_TITLE);
+    const table = within(d).getByRole("table");
+    expect(notice.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(createButton(d).disabled).toBe(false);
+  });
+
+  it("shows no writes-off notice or marker while writes are on", async () => {
+    tokens = [token({ mode: "write", name: "Deployer" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Deployer");
+    expect(within(d).getByText("Read and write")).toBeTruthy();
+    expect(within(d).queryByText(WRITES_OFF_TITLE)).toBeNull();
+    expect(within(d).queryByText(WRITES_OFF_MARKER)).toBeNull();
+  });
+
+  it("shows only the API tokens notice when both switches are off, and no marker", async () => {
+    enabled = false;
+    writesEnabled = false;
+    tokens = [token({ mode: "write", name: "Deployer" })];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("API tokens are turned off")).toBeTruthy();
+    expect(within(d).getByText("Deployer")).toBeTruthy();
+    expect(within(d).queryByText(WRITES_OFF_TITLE)).toBeNull();
+    expect(within(d).queryByText(WRITES_OFF_BODY)).toBeNull();
+    expect(within(d).queryByText(WRITES_OFF_MARKER)).toBeNull();
+  });
+
+  it("shows no writes-off notice while the list is still loading", async () => {
+    writesEnabled = false;
+    let release = () => {};
+    listGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderDialog();
+    const d = await dialog();
+    expect(within(d).queryByText(WRITES_OFF_TITLE)).toBeNull();
+    release();
+    expect(await within(d).findByText(WRITES_OFF_TITLE)).toBeTruthy();
+  });
+
+  it("shows the narrowed environments and the overlap line the list carries", async () => {
+    tokens = [
+      token({
+        mode: "write",
+        envScope: "listed",
+        envs: [
+          { id: "e1", name: "Production", reachable: true },
+          { id: "e2", name: "Gone", reachable: false },
+        ],
+        previousUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    ];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("Production")).toBeTruthy();
+    expect(within(d).getByText("No access now")).toBeTruthy();
+    expect(within(d).getByText(/^Old secret works until /)).toBeTruthy();
+  });
+
+  it("caps the dialog's height and scrolls inside it", async () => {
+    renderDialog();
+    const d = await dialog();
+    expect(d.className).toContain("max-h-[90svh]");
+    expect(d.className).toContain("overflow-y-auto");
+  });
+
+  it("describes tokens with the Phase 41 copy", async () => {
+    renderDialog();
+    const d = await dialog();
+    expect(
+      within(d).getByText(
+        "A token lets a script or dashboard use TierPlan as you. It can do only what you can do. You can limit it to reading, or to chosen environments.",
+      ),
+    ).toBeTruthy();
   });
 });
 

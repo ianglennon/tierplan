@@ -173,6 +173,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   const tokens = data?.tokens ?? [];
   const failed = query.isError && !data;
   const enabled = data?.apiTokensEnabled ?? true;
+  const writesEnabled = data?.apiTokenWritesEnabled ?? true;
   const canCreate = !!data && !failed && enabled;
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey: myTokensQuery.queryKey });
@@ -215,7 +216,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
       }}
     >
       <DialogContent
-        className="sm:max-w-240"
+        className="max-h-[90svh] overflow-y-auto sm:max-w-240"
         showCloseButton={false}
         onEscapeKeyDown={(event) => {
           if (creating || view === "created") event.preventDefault();
@@ -247,7 +248,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
         </DialogHeader>
         {view === "create" ? (
           <TokenCreateForm
-            writesEnabled={data?.apiTokenWritesEnabled ?? true}
+            writesEnabled={writesEnabled}
             onPendingChange={setCreating}
             onCancel={backToList}
             onDisabled={() => {
@@ -272,6 +273,14 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
                 <TriangleAlert aria-hidden="true" />
                 <AlertTitle>{t("tokens.off.title")}</AlertTitle>
                 <AlertDescription>{t("tokens.off.body")}</AlertDescription>
+              </Alert>
+            ) : null}
+            {/* Only while API tokens are on: when they are off that notice already says no token works. */}
+            {data?.apiTokensEnabled && !writesEnabled ? (
+              <Alert variant="warning">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>{t("tokens.writesOff.title")}</AlertTitle>
+                <AlertDescription>{t("tokens.writesOff.body")}</AlertDescription>
               </Alert>
             ) : null}
             {failed ? (
@@ -314,6 +323,8 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
                 <TokensTable
                   tokens={data ? tokens : undefined}
                   loading={query.isPending}
+                  apiTokensEnabled={enabled}
+                  writesEnabled={writesEnabled}
                   renderAction={(token) => (
                     <Button
                       type="button"
