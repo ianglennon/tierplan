@@ -224,7 +224,9 @@ variable, and any value other than `on`, `off`, `true` or `false` stops TierPlan
 **Failed attempts are limited.** Each address may make ten failed token attempts, then one more
 every 6 seconds; the next one answers `429 rate_limited` with a `Retry-After` header, before any
 lookup. This is separate from the sign-in limit and does not affect signing in. Successful
-requests are not limited.
+requests are not limited. Behind a reverse proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every
+client appears to come from the proxy's address and shares one failure budget, so a few bad
+attempts from anyone can make the proxy's address answer `429 rate_limited` for every token.
 
 **What the audit log records.** `token.created` and `token.revoked` (with the reason `owner` when
 the owner revoked it and `owner_deleted` when deleting a user revoked it), `token.expired` (the
