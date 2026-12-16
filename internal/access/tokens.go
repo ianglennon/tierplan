@@ -125,6 +125,9 @@ type TokenInfo struct {
 	// Envs are the environments of a listed token, ordered by name. It is nil for
 	// an all-environments token and non-nil, possibly empty, for a listed one.
 	Envs []TokenEnv
+	// PreviousUntil is when the previous secret of a rotation stops working. It is present
+	// while a previous secret is stored and nil otherwise (D-11).
+	PreviousUntil *time.Time
 }
 
 // CreateToken mints a personal token for ownerID and returns its description and
