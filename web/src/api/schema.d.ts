@@ -5719,13 +5719,13 @@ export interface paths {
         };
         /**
          * List the signed-in user's API tokens
-         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, when each was last used and whether it has expired, and whether API tokens are on for this instance. The secret is never listed. Session only: a token is refused with session_required.
+         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret is stored. The secret is never listed. Session only: a token is refused with session_required.
          */
         get: operations["listMyTokens"];
         put?: never;
         /**
-         * Create a read-only API token
-         * @description Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.
+         * Create an API token
+         * @description Makes a token and answers it with its secret. The mode is read (the default) or write; a write token needs currentPassword and the write switch on (409 api_writes_disabled otherwise). The token reaches every environment the caller can read, including ones added later (envScope all, the default), or only the environments in envIds (envScope listed, 1 to 100 IDs of environments the caller can see now). It never reaches more than its owner does. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A listed token with no envIds: 422 envs_required on body.envIds; an all token with envIds: 422 envs_not_allowed; an ID that is unknown or that the caller cannot see: the one 422 env_not_found, which never says which, and nothing is created. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.
          */
         post: operations["createMyToken"];
         delete?: never;
@@ -8299,6 +8299,13 @@ export interface components {
         CreateTokenBody: {
             /** @description Your current password, needed only for mode write; at most 1024 characters */
             currentPassword?: string;
+            /** @description The environments of a listed token: 1 to 100 IDs of environments you can see now. Each ID is at most 64 characters; a longer one is env_not_found */
+            envIds?: string[] | null;
+            /**
+             * @description all (the default): every environment you can see, including ones added later; listed: only envIds
+             * @enum {string}
+             */
+            envScope?: "all" | "listed";
             /**
              * Format: date-time
              * @description RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years
@@ -18446,8 +18453,10 @@ export interface components {
              * @description When the token was created
              */
             createdAt: string;
-            /** @description Which environments the token reaches: all */
+            /** @description Which environments the token reaches: all or listed */
             envScope: string;
+            /** @description The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment */
+            envs?: components["schemas"]["TokenEnvBody"][] | null;
             /** @description True when the token's expiry has passed */
             expired: boolean;
             /**
@@ -18470,6 +18479,19 @@ export interface components {
             mode: string;
             /** @description The name the owner gave the token */
             name: string;
+            /**
+             * Format: date-time
+             * @description When the previous secret of a rotation stops working; present while one is stored
+             */
+            previousUntil?: string;
+        };
+        TokenEnvBody: {
+            /** @description The environment's ID */
+            id: string;
+            /** @description The environment's name, as the server holds it, even when you can no longer see the environment */
+            name: string;
+            /** @description Whether you can reach the environment now. A token never reaches more than its owner, so an unreachable environment stays listed but the token gets nothing from it until the role returns */
+            reachable: boolean;
         };
         TokenStatusBody: {
             /**
@@ -18488,6 +18510,8 @@ export interface components {
             generation: number;
         };
         TokensBody: {
+            /** @description Whether write tokens are on for this instance. While off, a write token authenticates nowhere and none can be created; read tokens are not affected */
+            apiTokenWritesEnabled: boolean;
             /** @description Whether API tokens are on for this instance. While off, no token authenticates and none can be created */
             apiTokensEnabled: boolean;
             /** @description The caller's unrevoked tokens, newest first. Expired ones stay listed */

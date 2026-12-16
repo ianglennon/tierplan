@@ -55,18 +55,31 @@ type TokenBody struct {
 	Name       string     `json:"name" doc:"The name the owner gave the token"`
 	Hint       string     `json:"hint" doc:"The token's prefix and last four characters, to recognise it by"`
 	Mode       string     `json:"mode" doc:"What the token may do: read or write"`
-	EnvScope   string     `json:"envScope" doc:"Which environments the token reaches: all"`
+	EnvScope   string     `json:"envScope" doc:"Which environments the token reaches: all or listed"`
 	CreatedAt  time.Time  `json:"createdAt" doc:"When the token was created"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty" doc:"When the token stops working; absent when it never expires"`
 	LastUsedAt *time.Time `json:"lastUsedAt,omitempty" doc:"When the token last authenticated a request; absent when it never has"`
 	LastUsedIP string     `json:"lastUsedIp,omitempty" doc:"The address of that request; absent when the token was never used"`
 	Expired    bool       `json:"expired" doc:"True when the token's expiry has passed"`
+	// Envs is present for a listed token only. omitzero, not omitempty, keeps a listed token whose
+	// environments were all deleted showing [] while an all-environments token has no key.
+	Envs          []TokenEnvBody `json:"envs,omitzero" doc:"The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment"`
+	PreviousUntil *time.Time     `json:"previousUntil,omitempty" doc:"When the previous secret of a rotation stops working; present while one is stored"`
+}
+
+// TokenEnvBody is one environment of a listed token.
+type TokenEnvBody struct {
+	ID        string `json:"id" doc:"The environment's ID"`
+	Name      string `json:"name" doc:"The environment's name, as the server holds it, even when you can no longer see the environment"`
+	Reachable bool   `json:"reachable" doc:"Whether you can reach the environment now. A token never reaches more than its owner, so an unreachable environment stays listed but the token gets nothing from it until the role returns"`
 }
 
 // TokensBody is the owner's tokens and the instance switch.
 type TokensBody struct {
 	Tokens           []TokenBody `json:"tokens" doc:"The caller's unrevoked tokens, newest first. Expired ones stay listed"`
 	APITokensEnabled bool        `json:"apiTokensEnabled" doc:"Whether API tokens are on for this instance. While off, no token authenticates and none can be created"`
+	// APITokenWritesEnabled is the dialog-level switch: while off, no write token authenticates and none can be created.
+	APITokenWritesEnabled bool `json:"apiTokenWritesEnabled" doc:"Whether write tokens are on for this instance. While off, a write token authenticates nowhere and none can be created; read tokens are not affected"`
 }
 
 // TokensOutput wraps TokensBody for huma.
@@ -126,11 +139,18 @@ func envIDsRead(ids []string) []string {
 }
 
 func tokenBody(t access.TokenInfo) TokenBody {
-	return TokenBody{
+	b := TokenBody{
 		ID: t.ID, Name: t.Name, Hint: t.Hint, Mode: t.Mode, EnvScope: t.EnvScope,
 		CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP,
-		Expired: t.Expired,
+		Expired: t.Expired, PreviousUntil: t.PreviousUntil,
 	}
+	if t.Envs != nil {
+		b.Envs = make([]TokenEnvBody, 0, len(t.Envs))
+		for _, e := range t.Envs {
+			b.Envs = append(b.Envs, TokenEnvBody{ID: e.ID, Name: e.Name, Reachable: e.Reachable})
+		}
+	}
+	return b
 }
 
 // tokenError answers the errors the token routes share. It never includes the input.
@@ -183,7 +203,9 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		Path:        "/api/me/tokens",
 		Summary:     "List the signed-in user's API tokens",
 		Description: "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, " +
-			"when each was last used and whether it has expired, and whether API tokens are on for this instance. " +
+			"each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, " +
+			"and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, " +
+			"each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret is stored. " +
 			"The secret is never listed. Session only: a token is refused with session_required.",
 		Tags: []string{"account"},
 	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, _ *struct{}) (*TokensOutput, error) {
@@ -197,6 +219,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		}
 		out := &TokensOutput{CacheControl: "no-store", Body: TokensBody{
 			Tokens: make([]TokenBody, 0, len(list)), APITokensEnabled: d.Instance.APITokensEnabled(),
+			APITokenWritesEnabled: d.Instance.APITokenWritesEnabled(),
 		}}
 		for _, t := range list {
 			out.Body.Tokens = append(out.Body.Tokens, tokenBody(t))
@@ -208,11 +231,16 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		OperationID:   "createMyToken",
 		Method:        http.MethodPost,
 		Path:          "/api/me/tokens",
-		Summary:       "Create a read-only API token",
+		Summary:       "Create an API token",
 		DefaultStatus: http.StatusCreated,
-		Description: "Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. " +
+		Description: "Makes a token and answers it with its secret. The mode is read (the default) or write; a write token needs " +
+			"currentPassword and the write switch on (409 api_writes_disabled otherwise). The token reaches every environment the " +
+			"caller can read, including ones added later (envScope all, the default), or only the environments in envIds (envScope listed, " +
+			"1 to 100 IDs of environments the caller can see now). It never reaches more than its owner does. " +
 			"The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. " +
-			"A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token " +
+			"A name that is empty or over 64 characters or an expiry that is not in the future: 422. A listed token with no envIds: " +
+			"422 envs_required on body.envIds; an all token with envIds: 422 envs_not_allowed; an ID that is unknown or that the caller " +
+			"cannot see: the one 422 env_not_found, which never says which, and nothing is created. A name a live token " +
 			"already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. " +
 			"Session only: a token is refused with session_required.",
 		Tags: []string{"account"},
