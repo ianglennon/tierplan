@@ -33,6 +33,10 @@ let listStatus: number;
 // When set, the list answers only once this resolves.
 let listGate: Promise<void> | null;
 let revoke: (id: string) => Response | Promise<Response>;
+// What a rotate is answered with.
+let rotate: (id: string) => Response | Promise<Response>;
+// An obviously fake 53-character secret.
+const SECRET = `tpu_${"FAKETOKEN".repeat(6).slice(0, 49)}`;
 let calls: string[];
 let csrfSeen: Array<string | null>;
 
@@ -48,6 +52,12 @@ beforeEach(() => {
     tokens = tokens.filter((t) => t.id !== id);
     return new Response(null, { status: 204 });
   };
+  rotate = (id) =>
+    Response.json({
+      token: tokens.find((t) => t.id === id) ?? token({ id }),
+      secret: SECRET,
+      previousUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    });
   setCsrfToken("csrf-1");
   vi.stubGlobal(
     "fetch",
@@ -65,6 +75,8 @@ beforeEach(() => {
             })
           : Response.json({ title: "boom" }, { status: listStatus });
       }
+      const rotating = /^\/api\/me\/tokens\/([^/]+)\/rotate$/.exec(path);
+      if (rotating?.[1] && req.method === "POST") return rotate(rotating[1]);
       const one = /^\/api\/me\/tokens\/([^/]+)$/.exec(path);
       if (one?.[1] && req.method === "DELETE") return revoke(one[1]);
       return Response.json({}, { status: 404 });
@@ -502,5 +514,30 @@ describe("revoking a token (TOK-04)", () => {
     const confirm = await screen.findByRole("alertdialog");
     const title = within(confirm).getByText(`Revoke ${name}?`);
     expect(title.className).toContain("break-words");
+  });
+});
+
+describe("rotating a token from its row (TOK-05)", () => {
+  // The tracer: Rotate on a row opens the rotate view, the rotation shows the new secret once,
+  // and Done goes back to the list with focus on that row's Rotate.
+  it("rotates a token from its row", async () => {
+    tokens = [token({ name: "ci" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate, ci" }));
+    expect(await within(d).findByText("Rotate ci")).toBeTruthy();
+    expect(within(d).queryByRole("table")).toBeNull();
+
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    expect(await within(d).findByText("Token rotated")).toBeTruthy();
+    expect(within(d).getByText(SECRET)).toBeTruthy();
+    expect(calls).toContain(`POST /api/me/tokens/${"t".repeat(32)}/rotate`);
+
+    fireEvent.click(within(d).getByRole("button", { name: "Done" }));
+    const button = await within(d).findByRole("button", { name: "Rotate, ci" });
+    expect(within(d).queryByText(SECRET)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 });

@@ -36,6 +36,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { TokenCreateForm } from "@/features/account/token-create-form";
 import { TokenCreatedPanel } from "@/features/account/token-created-panel";
+import { TokenRotateForm } from "@/features/account/token-rotate-form";
 import { TokensTable } from "@/features/account/tokens-table";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
@@ -43,15 +44,25 @@ import { toastSuccess } from "@/lib/toast";
 // 44px targets under 768px (D-64), the dense 32px size from there up.
 const TOUCH_HEIGHT = "h-11 md:h-8";
 
-// The create form and the show-once panel are views of this same dialog, not
-// nested dialogs: a modal on a modal fights the focus trap that Copy relies on.
-type View = "list" | "create" | "created";
+// The create form, the rotate form and the show-once panel are views of this same
+// dialog, not nested dialogs: a modal on a modal fights the focus trap that Copy
+// relies on.
+type View = "list" | "create" | "rotate" | "created";
 
 // What the show-once panel needs. The secret lives here, in component state,
 // until Done or until the dialog closes.
 interface Created {
   token: TokenInfo;
   secret: string;
+  kind: "created" | "rotated";
+  // For a rotation: when the old secret stops working.
+  previousUntil?: string;
+}
+
+// Where focus goes when the list comes back: the row's Rotate button for a token
+// that was being rotated, otherwise Create token.
+interface FocusRequest {
+  rotateId?: string;
 }
 
 interface RevokeTokenDialogProps {
@@ -162,9 +173,13 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   const [view, setView] = useState<View>("list");
   const [created, setCreated] = useState<Created | null>(null);
   const [creating, setCreating] = useState(false);
-  // Set when the list comes back from the create or created view, so focus goes
-  // to Create token once it is on screen again.
-  const focusCreate = useRef(false);
+  // The token whose rotate view is open, and whether its request is in flight.
+  const [rotateToken, setRotateToken] = useState<TokenInfo | null>(null);
+  const [rotatePending, setRotatePending] = useState(false);
+  // Set when the list comes back from another view, so focus goes to the row's
+  // Rotate or to Create token once it is on screen again.
+  const focusRequest = useRef<FocusRequest | null>(null);
+  const rotateButtons = useRef(new Map<string, HTMLButtonElement>());
   const [revoking, setRevoking] = useState<TokenInfo | null>(null);
   const createRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -175,6 +190,9 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   const enabled = data?.apiTokensEnabled ?? true;
   const writesEnabled = data?.apiTokenWritesEnabled ?? true;
   const canCreate = !!data && !failed && enabled;
+  // Esc, an outside click and Close are inert while a request runs and while the
+  // secret is on screen: it cannot be shown again.
+  const locked = creating || rotatePending || view === "created";
 
   const refresh = () => void queryClient.invalidateQueries({ queryKey: myTokensQuery.queryKey });
 
@@ -184,18 +202,37 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
     setView("list");
     setCreated(null);
     setCreating(false);
+    setRotateToken(null);
+    setRotatePending(false);
+    focusRequest.current = null;
   }, [open]);
 
+  // Back on the list, focus goes where the request says. It waits while the list
+  // is read again, so a row that has gone does not get it.
+  const settled = !query.isFetching;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: data is the trigger: the rows may have changed
   useEffect(() => {
-    if (view !== "list" || !focusCreate.current) return;
-    focusCreate.current = false;
+    const request = focusRequest.current;
+    if (view !== "list" || !request || !settled) return;
+    focusRequest.current = null;
+    const rotate = request.rotateId ? rotateButtons.current.get(request.rotateId) : undefined;
+    if (rotate && !rotate.disabled) {
+      rotate.focus();
+      return;
+    }
     (canCreate ? createRef.current : closeRef.current)?.focus();
-  }, [view, canCreate]);
+  }, [view, canCreate, settled, data]);
 
-  function backToList() {
-    focusCreate.current = true;
+  function backToList(rotateId?: string) {
+    focusRequest.current = rotateId ? { rotateId } : {};
     setCreated(null);
+    setRotateToken(null);
     setView("list");
+  }
+
+  function setRotateButton(id: string, button: HTMLButtonElement | null) {
+    if (button) rotateButtons.current.set(id, button);
+    else rotateButtons.current.delete(id);
   }
 
   function restoreFocus() {
@@ -205,13 +242,25 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
     target?.focus();
   }
 
+  const rotated = created?.kind === "rotated";
+  let title = t("tokens.title");
+  let description = t("tokens.body");
+  if (view === "create") {
+    title = t("tokens.create.title");
+    description = t("tokens.create.body");
+  } else if (view === "rotate") {
+    title = t("tokens.rotate.title", { name: rotateToken?.name ?? "" });
+    description = t("tokens.rotate.body");
+  } else if (view === "created") {
+    title = rotated ? t("tokens.created.rotated.title") : t("tokens.created.title");
+    description = rotated ? t("tokens.created.rotated.body") : t("tokens.created.body");
+  }
+
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        // A request in flight and the show-once panel are not dismissed by
-        // Esc, a click outside or Close: the secret cannot be shown again.
-        if (!next && (creating || view === "created")) return;
+        if (!next && locked) return;
         onOpenChange(next);
       }}
     >
@@ -219,10 +268,10 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
         className="max-h-[90svh] overflow-y-auto sm:max-w-240"
         showCloseButton={false}
         onEscapeKeyDown={(event) => {
-          if (creating || view === "created") event.preventDefault();
+          if (locked) event.preventDefault();
         }}
         onInteractOutside={(event) => {
-          if (creating || view === "created") event.preventDefault();
+          if (locked) event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
           if (!returnFocusRef?.current) return;
@@ -231,40 +280,58 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
         }}
       >
         <DialogHeader>
-          <DialogTitle>
-            {view === "create"
-              ? t("tokens.create.title")
-              : view === "created"
-                ? t("tokens.created.title")
-                : t("tokens.title")}
-          </DialogTitle>
-          <DialogDescription>
-            {view === "create"
-              ? t("tokens.create.body")
-              : view === "created"
-                ? t("tokens.created.body")
-                : t("tokens.body")}
-          </DialogDescription>
+          <DialogTitle className="break-words">{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         {view === "create" ? (
           <TokenCreateForm
             writesEnabled={writesEnabled}
             onPendingChange={setCreating}
-            onCancel={backToList}
+            onCancel={() => backToList()}
             onDisabled={() => {
               // The switch went off since the list loaded: the list says so.
               refresh();
               backToList();
             }}
             onCreated={(token, secret) => {
-              setCreated({ token, secret });
+              setCreated({ token, secret, kind: "created" });
+              setView("created");
+              refresh();
+            }}
+          />
+        ) : null}
+        {view === "rotate" && rotateToken ? (
+          <TokenRotateForm
+            key={rotateToken.id}
+            token={rotateToken}
+            writesEnabled={writesEnabled}
+            onPendingChange={setRotatePending}
+            onRefetch={refresh}
+            onDiscard={() => {
+              // A request in flight cannot be discarded.
+              if (rotatePending) return;
+              backToList(rotateToken.id);
+            }}
+            onRotated={({ token, secret, previousUntil }) => {
+              setCreated({
+                token,
+                secret,
+                kind: "rotated",
+                ...(previousUntil ? { previousUntil } : {}),
+              });
               setView("created");
               refresh();
             }}
           />
         ) : null}
         {view === "created" && created ? (
-          <TokenCreatedPanel token={created.token} secret={created.secret} onDone={backToList} />
+          <TokenCreatedPanel
+            token={created.token}
+            secret={created.secret}
+            kind={created.kind}
+            {...(created.previousUntil ? { previousUntil: created.previousUntil } : {})}
+            onDone={() => backToList(created.kind === "rotated" ? created.token.id : undefined)}
+          />
         ) : null}
         {view === "list" ? (
           <>
@@ -325,6 +392,12 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
                   loading={query.isPending}
                   apiTokensEnabled={enabled}
                   writesEnabled={writesEnabled}
+                  busy={revoking !== null}
+                  rotateRef={setRotateButton}
+                  onRotate={(token) => {
+                    setRotateToken(token);
+                    setView("rotate");
+                  }}
                   renderAction={(token) => (
                     <Button
                       type="button"

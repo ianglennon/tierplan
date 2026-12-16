@@ -6,6 +6,7 @@ import { type ReactNode, useLayoutEffect, useState } from "react";
 import type { TokenInfo } from "@/api/tokens";
 import { RelativeTime, useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -251,6 +252,13 @@ interface TokensTableProps {
   apiTokensEnabled?: boolean;
   // Whether read-and-write tokens may write now. While off, a stored write token acts as read-only.
   writesEnabled?: boolean;
+  // Rotate is offered on every row when this is set. It sits before the row action.
+  onRotate?: (token: TokenInfo) => void;
+  // Hands the dialog each row's Rotate button (null when the row goes), so it can focus the one for a
+  // token by its ID.
+  rotateRef?: (id: string, button: HTMLButtonElement | null) => void;
+  // A request is in flight elsewhere (a revoke): Rotate waits, as the row action does.
+  busy?: boolean;
   // The row action, such as a Revoke button.
   renderAction: (token: TokenInfo) => ReactNode;
 }
@@ -264,6 +272,9 @@ export function TokensTable({
   loading,
   apiTokensEnabled = true,
   writesEnabled = true,
+  onRotate,
+  rotateRef,
+  busy = false,
   renderAction,
 }: TokensTableProps) {
   const t = useT();
@@ -284,7 +295,7 @@ export function TokensTable({
                 key={c}
                 className={cn(
                   "sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold whitespace-nowrap text-muted-foreground",
-                  c === "actions" && "w-24 text-right",
+                  c === "actions" && "w-40 text-right",
                 )}
               >
                 {t(`tokens.columns.${c}`)}
@@ -339,7 +350,33 @@ export function TokensTable({
                       <span className="text-muted-foreground">{t("tokens.missing")}</span>
                     )}
                   </TableCell>
-                  <TableCell className={cn(CELL, "text-right")}>{renderAction(token)}</TableCell>
+                  <TableCell className={cn(CELL, "text-right")}>
+                    <div className="flex justify-end gap-2">
+                      {onRotate ? (
+                        <Button
+                          ref={(button) => rotateRef?.(token.id, button)}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="max-md:h-11"
+                          // Off while API tokens are off, and for a stored write token while writes
+                          // are off, then pointing at the marker that says why (D-16). An expired
+                          // token can still be rotated (D-10).
+                          disabled={
+                            busy || !apiTokensEnabled || (writesOff && token.mode === "write")
+                          }
+                          aria-describedby={
+                            writesOff && token.mode === "write" ? writesOffId(token) : undefined
+                          }
+                          aria-label={t("tokens.rotate.label", { name: token.name })}
+                          onClick={() => onRotate(token)}
+                        >
+                          {t("tokens.rotate.button")}
+                        </Button>
+                      ) : null}
+                      {renderAction(token)}
+                    </div>
+                  </TableCell>
                 </TableRow>
               ))}
         </TableBody>

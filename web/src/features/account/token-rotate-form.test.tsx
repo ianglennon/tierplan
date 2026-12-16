@@ -166,11 +166,6 @@ describe("what the form shows", () => {
     expect(within(dl).getByText("Alpha, Bravo")).toBeTruthy();
     expect(dl.querySelector("input, select, button, textarea")).toBeNull();
     expect(screen.queryByLabelText("Name")).toBeNull();
-    expect(
-      screen.getByText(
-        "Rotating makes a new secret. The name, access and environments stay the same.",
-      ),
-    ).toBeTruthy();
   });
 
   it("focuses the Expires trigger on mount", () => {

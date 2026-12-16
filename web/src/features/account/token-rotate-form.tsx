@@ -244,7 +244,6 @@ export function TokenRotateForm({
       ) : null}
       <fieldset disabled={pending} className="contents">
         <FieldGroup className="gap-4">
-          <p className="text-sm text-muted-foreground">{t("tokens.rotate.body")}</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
             <dt className="text-xs font-semibold text-muted-foreground">
               {t("tokens.rotate.summaryName")}
