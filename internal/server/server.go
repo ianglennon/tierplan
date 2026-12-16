@@ -902,6 +902,11 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	sessions := auth.NewSessions(st, vlt, cfg.SessionIdleTimeout, cfg.SessionRememberLifetime, nil)
 	checker := rbac.NewChecker(st, rbac.WithTokenWrites(inst.APITokenWritesEnabled))
 	accessSvc := access.New(st, aud, checker, cfg.InviteTTL)
+	// One clock for the access service and the bearer: a rotation's prev_expires_at and the bearer's
+	// comparison against it must read the same time, or a test could not end an overlap (research Pitfall 4).
+	if bo.tokenClock != nil {
+		accessSvc.Now = bo.tokenClock
+	}
 
 	// Five password attempts per user at once, then one every 12 seconds (T-01-60): ample for a
 	// person, slow for a guesser. POST /api/me/password and the token routes that re-ask for the

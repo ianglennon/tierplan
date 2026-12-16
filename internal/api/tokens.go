@@ -126,6 +126,36 @@ type RevokeTokenInput struct {
 	ID        string `path:"id" maxLength:"64" doc:"The token's ID, as the token list gives it"`
 }
 
+// RotateMyTokenBody is what the owner chooses when rotating a token. The name, mode and environments
+// never change.
+type RotateMyTokenBody struct {
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty" nullable:"true" doc:"RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years, and it replaces the old expiry"`
+	StopPrevious bool       `json:"stopPrevious,omitempty" doc:"true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first"`
+	// CurrentPassword has no maxLength tag: the schema's refusal would echo the value, so the handler checks the length instead.
+	CurrentPassword string `json:"currentPassword,omitempty" doc:"Your current password, needed only for a read-write token; at most 1024 characters"`
+}
+
+// RotateMyTokenInput is the rotate request.
+type RotateMyTokenInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	ID        string `path:"id" maxLength:"64" doc:"The token's ID, as the token list gives it"`
+	Body      RotateMyTokenBody
+}
+
+// RotatedMyTokenBody is the rotated token and its new secret.
+type RotatedMyTokenBody struct {
+	Token         TokenBody  `json:"token" doc:"The token, with its new hint"`
+	Secret        string     `json:"secret" doc:"The token's new secret. It is shown this once and cannot be read again"`
+	PreviousUntil *time.Time `json:"previousUntil,omitempty" doc:"When the old secret stops working; absent when it stopped at once"`
+}
+
+// RotatedMyTokenOutput wraps RotatedMyTokenBody for huma.
+type RotatedMyTokenOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         RotatedMyTokenBody
+}
+
 // envIDsRead passes the IDs on, with an over-long one made empty: an empty ID names no
 // environment, so the create refuses it as env_not_found and the answer never carries it.
 func envIDsRead(ids []string) []string {
@@ -275,6 +305,57 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			return nil, tokenError(d, "create token", err)
 		}
 		return &CreatedTokenOutput{CacheControl: "no-store", Body: CreatedTokenBody{Token: tokenBody(info), Secret: secret}}, nil
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "rotateMyToken",
+		Method:      http.MethodPost,
+		Path:        "/api/me/tokens/{id}/rotate",
+		Summary:     "Rotate the secret of one of the caller's API tokens",
+		Description: "Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, " +
+			"shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes " +
+			"first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the " +
+			"expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many " +
+			"attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. " +
+			"While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. " +
+			"A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the " +
+			"future: 422 invalid_token_expiry. Audited as token.rotated. Session only: a token is refused with session_required.",
+		Tags: []string{"account"},
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *RotateMyTokenInput) (*RotatedMyTokenOutput, error) {
+		p, err := self(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !d.Instance.APITokensEnabled() {
+			return nil, httpx.Problem(http.StatusConflict, problemTokensDisabled, "API tokens are turned off, so a token can't be rotated now.")
+		}
+		if len(in.Body.CurrentPassword) > maxTokenPassword {
+			// Refused here, not by the schema, so the response never carries the value.
+			return nil, validationProblem("body.currentPassword", "too_long")
+		}
+		// The stored mode decides the steps, never the request (research Pitfall 10).
+		mode, err := d.Access.TokenMode(ctx, p.ID, in.ID)
+		if err != nil {
+			return nil, tokenError(d, "rotate token", err)
+		}
+		if mode == "write" {
+			if !d.Instance.APITokenWritesEnabled() {
+				return nil, httpx.Problem(http.StatusConflict, rbac.TokenWritesDisabled,
+					"Write tokens are turned off, so a token that can write can't be rotated now.")
+			}
+			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent); err != nil {
+				return nil, err
+			}
+		}
+		info, secret, err := d.Access.RotateToken(ctx, p.AuditActor(), p.ID, in.ID,
+			access.RotateTokenInput{ExpiresAt: in.Body.ExpiresAt, StopPrevious: in.Body.StopPrevious},
+			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent))
+		if err != nil {
+			return nil, tokenError(d, "rotate token", err)
+		}
+		return &RotatedMyTokenOutput{CacheControl: "no-store", Body: RotatedMyTokenBody{
+			Token: tokenBody(info), Secret: secret, PreviousUntil: info.PreviousUntil,
+		}}, nil
 	})
 
 	httpx.Register(r, huma.Operation{

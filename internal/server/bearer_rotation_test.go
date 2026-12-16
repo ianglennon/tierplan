@@ -6,6 +6,7 @@ package server_test
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -48,6 +49,54 @@ func TestBearerRotation(t *testing.T) {
 		}
 		if rec := s.call(bearerCall{Path: path, Token: fresh}); rec.Code != http.StatusOK {
 			t.Fatalf("new secret after the overlap: status = %d, want 200; body %s", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("through the route", func(t *testing.T) {
+		// Without the server's access service sharing the injected token clock, previousUntil
+		// would be wall-clock based and the bearer's comparison (fake clock) would disagree with
+		// it (research Pitfall 4): the old secret would never stop in this test.
+		s := newBearerServer(t, nil, nil)
+		old, id := s.mint(servertest.ArchetypeViewerA, "rotate-route", nil)
+		cookie, csrf := servertest.SessionFor(t, s.srv, s.ids[servertest.ArchetypeViewerA])
+		start := s.clk.now()
+		rec := s.call(bearerCall{Method: http.MethodPost, Path: "/api/me/tokens/" + id + "/rotate", Cookie: cookie, CSRF: csrf, Body: `{"expiresAt":null}`})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("rotate answered %d, want 200; body %s", rec.Code, rec.Body)
+		}
+		var got struct {
+			Secret        string    `json:"secret"`
+			PreviousUntil time.Time `json:"previousUntil"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode rotate response: %v; body %s", err, rec.Body)
+		}
+		if got.Secret == "" || got.Secret == old {
+			t.Fatalf("rotate secret = %q, want a new secret", got.Secret)
+		}
+		if want := start.Add(time.Hour); !got.PreviousUntil.Equal(want) {
+			t.Fatalf("previousUntil = %v, want %v (the injected clock plus one hour)", got.PreviousUntil, want)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", cc)
+		}
+		for name, tok := range map[string]string{"old": old, "new": got.Secret} {
+			if r := s.call(bearerCall{Path: path, Token: tok}); r.Code != http.StatusOK {
+				t.Fatalf("%s secret during the overlap: status = %d, want 200; body %s", name, r.Code, r.Body)
+			}
+		}
+		s.clk.advance(time.Hour)
+		unknown, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := s.call(bearerCall{Path: path, Token: unknown})
+		oldGot := s.call(bearerCall{Path: path, Token: old})
+		if oldGot.Code != http.StatusUnauthorized || !bytes.Equal(oldGot.Body.Bytes(), want.Body.Bytes()) {
+			t.Fatalf("old secret after the hour: status = %d, body %s; want the unknown token's 401 %s", oldGot.Code, oldGot.Body, want.Body)
+		}
+		if r := s.call(bearerCall{Path: path, Token: got.Secret}); r.Code != http.StatusOK {
+			t.Fatalf("new secret after the hour: status = %d, want 200; body %s", r.Code, r.Body)
 		}
 	})
 

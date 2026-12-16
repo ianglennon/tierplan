@@ -58,7 +58,7 @@ func ExpectedPermissionClass(p rbac.Permission) rbac.RouteClass {
 func e(path string) string { return "/api/env/{envId}" + path }
 
 // handRouteClasses is the hand list, keyed "METHOD path": every SelfService
-// route (46, which have no permission to inherit a class from: D-07, D-08, CP-6
+// route (47, which have no permission to inherit a class from: D-07, D-08, CP-6
 // and the D-06 analogy for audit) and every Perm route an annotation makes
 // stricter (D-07, D-08, CP-2, CP-5 and the shells.manage routes).
 var handRouteClasses = map[string]rbac.RouteClass{
@@ -94,7 +94,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET /api/registries/{credentialId}":      rbac.RouteClassNever,
 	"GET /api/registries/tags":                rbac.RouteClassNever,       // D-07: outbound lookup with stored credentials
 	"POST /api/registries/tags/details":       rbac.RouteClassNever,       // CP-5, CP-6
-	"POST /api/auth/logout":                   rbac.RouteClassSessionOnly, // SelfService, SessionOnly (15): D-08
+	"POST /api/auth/logout":                   rbac.RouteClassSessionOnly, // SelfService, SessionOnly (16): D-08
 	"POST /api/me/password":                   rbac.RouteClassSessionOnly,
 	"GET /api/me/profile":                     rbac.RouteClassSessionOnly,
 	"PATCH /api/me/profile":                   rbac.RouteClassSessionOnly,
@@ -106,6 +106,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET /api/me/tokens":                      rbac.RouteClassSessionOnly,
 	"POST /api/me/tokens":                     rbac.RouteClassSessionOnly,
 	"DELETE /api/me/tokens/{id}":              rbac.RouteClassSessionOnly,
+	"POST /api/me/tokens/{id}/rotate":         rbac.RouteClassSessionOnly,
 	"GET /api/me/shell-preferences":           rbac.RouteClassSessionOnly,
 	"GET /api/environments/stream":            rbac.RouteClassSessionOnly, // CP-6: long-lived stream
 	"GET /api/pulls/{jobId}/stream":           rbac.RouteClassSessionOnly, // CP-6: long-lived stream
