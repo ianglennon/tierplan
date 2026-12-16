@@ -3129,6 +3129,10 @@
       "CreateTokenBody": {
         "additionalProperties": false,
         "properties": {
+          "currentPassword": {
+            "description": "Your current password, needed only for mode write; at most 1024 characters",
+            "type": "string"
+          },
           "expiresAt": {
             "description": "RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years",
             "format": "date-time",
@@ -3136,6 +3140,14 @@
               "string",
               "null"
             ]
+          },
+          "mode": {
+            "description": "read (the default) or write. A write token needs currentPassword",
+            "enum": [
+              "read",
+              "write"
+            ],
+            "type": "string"
           },
           "name": {
             "description": "A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens",
@@ -27914,7 +27926,7 @@
             "type": "string"
           },
           "mode": {
-            "description": "What the token may do: read",
+            "description": "What the token may do: read or write",
             "type": "string"
           },
           "name": {

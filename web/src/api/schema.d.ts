@@ -8297,11 +8297,18 @@ export interface components {
             name: string;
         };
         CreateTokenBody: {
+            /** @description Your current password, needed only for mode write; at most 1024 characters */
+            currentPassword?: string;
             /**
              * Format: date-time
              * @description RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years
              */
             expiresAt?: string | null;
+            /**
+             * @description read (the default) or write. A write token needs currentPassword
+             * @enum {string}
+             */
+            mode?: "read" | "write";
             /** @description A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens */
             name: string;
         };
@@ -18459,7 +18466,7 @@ export interface components {
             lastUsedAt?: string;
             /** @description The address of that request; absent when the token was never used */
             lastUsedIp?: string;
-            /** @description What the token may do: read */
+            /** @description What the token may do: read or write */
             mode: string;
             /** @description The name the owner gave the token */
             name: string;
