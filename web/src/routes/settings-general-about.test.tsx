@@ -149,6 +149,9 @@ beforeEach(() => {
       if (path === "/api/settings/janitor") return Response.json(janitorDefaults());
       // The same for the update check defaults card (plan 12-12).
       if (path === "/api/settings/update-checks") return Response.json(updateCheckDefaults());
+      // And the API tokens card (plan 40-14): unanswered, its own Try again button joins the form's.
+      if (path === "/api/settings/api-tokens")
+        return Response.json({ enabled: true, storedEnabled: true, locked: false });
       if (path === "/api/version") {
         return Response.json({
           commit: SHA,
