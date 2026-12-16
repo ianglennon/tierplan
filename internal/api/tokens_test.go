@@ -580,7 +580,7 @@ func TestTokensAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, lrec = f.listTokens(t, cookie)
+		list, _ = f.listTokens(t, cookie)
 		want := f.clk.now().Add(access.TokenRotationOverlap).Format(time.RFC3339Nano)
 		for _, row := range list.Tokens {
 			switch {

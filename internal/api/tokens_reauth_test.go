@@ -310,7 +310,7 @@ func TestTokenPasswordReentry(t *testing.T) {
 			t.Errorf("a read create with a 1025-character password = %d, want a 422 without the value: %s", rec.Code, rec.Body)
 		}
 
-		const secret = "Zq9-never-log-this-guess"
+		const secret = "Zq9-never-log-this-guess" //nolint:gosec // a fixed fake password the test looks for in every output
 		var bodies []string
 		for range 3 {
 			bodies = append(bodies, f.createToken(t, cookie, csrf, writeBody("ci", secret)).Body.String())
