@@ -6050,6 +6050,30 @@ export interface paths {
         patch: operations["updateSettings"];
         trace?: never;
     };
+    "/api/settings/api-token-writes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the write tokens switch
+         * @description enabled is whether read-write API tokens may write now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read; no API token holds it.
+         */
+        get: operations["getAPITokenWriteSettings"];
+        /**
+         * Turn write tokens on or off
+         * @description While off, read-write API tokens act as read-only: their writes are refused with 403 api_writes_disabled on the next request and open token streams that need a write scope end at their next recheck. Tokens are kept and write again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_writes_from and api_writes_to (on or off). While TIERPLAN_API_TOKEN_WRITES fixes the switch every write is refused with 409 api_token_writes_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateAPITokenWriteSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/api-tokens": {
         parameters: {
             query?: never;
@@ -7040,6 +7064,16 @@ export interface components {
             /** @description True while the TIERPLAN_API_TOKENS environment variable fixes the switch */
             locked: boolean;
             /** @description The choice kept in the database, which TIERPLAN_API_TOKENS overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
+        };
+        APITokenWriteSettingsBody: {
+            /** @description Whether read-write API tokens may write now: TIERPLAN_API_TOKEN_WRITES when it is set, otherwise the stored choice. While false read-write tokens act as read-only and their writes are refused with 403 api_writes_disabled */
+            enabled: boolean;
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_API_TOKEN_WRITES environment variable fixes the switch */
+            locked: boolean;
+            /** @description The choice kept in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing and which comes back when the variable is removed */
             storedEnabled: boolean;
         };
         AcceptIngressCertTermsInputBody: {
@@ -18528,6 +18562,10 @@ export interface components {
         };
         UpdateAPITokenSettingsInputBody: {
             /** @description True to let API tokens work, false to refuse every token */
+            enabled: boolean;
+        };
+        UpdateAPITokenWriteSettingsInputBody: {
+            /** @description True to let read-write API tokens write, false to make them act as read-only */
             enabled: boolean;
         };
         UpdateAgentsBody: {
@@ -33439,6 +33477,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getAPITokenWriteSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenWriteSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateAPITokenWriteSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAPITokenWriteSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenWriteSettingsBody"];
                 };
             };
             /** @description Error */

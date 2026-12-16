@@ -112,4 +112,49 @@ func TestBearerWritesSwitch(t *testing.T) {
 			t.Fatalf("the token row changed with the switch:\nbefore %s\nafter  %s", before, after)
 		}
 	})
+
+	t.Run("main switch wins", func(t *testing.T) {
+		s := newBearerServer(t, nil, nil)
+		raw, _ := s.mintScoped(servertest.ArchetypeOperatorA, "writer", "write", "all", nil, nil)
+		if got := s.putWritesSwitch(false); got != http.StatusOK {
+			t.Fatalf("PUT writes off answered %d, want 200", got)
+		}
+		if got := s.putSwitch(false); got != http.StatusOK {
+			t.Fatalf("PUT tokens off answered %d, want 200", got)
+		}
+		rec := s.call(bearerCall{Method: http.MethodPost, Path: scalePath(envA), Token: raw, Body: scaleBody})
+		refused(t, rec.Code, rec.Body.Bytes(), "api_tokens_disabled")
+		rec = s.call(bearerCall{Path: "/api/fleet/summary", Token: raw})
+		refused(t, rec.Code, rec.Body.Bytes(), "api_tokens_disabled")
+	})
+
+	t.Run("read token unaffected", func(t *testing.T) {
+		s := newBearerServer(t, nil, nil)
+		raw, _ := s.mintScoped(servertest.ArchetypeOperatorA, "reader", "read", "all", nil, nil)
+		if got := s.putWritesSwitch(false); got != http.StatusOK {
+			t.Fatalf("PUT writes off answered %d, want 200", got)
+		}
+		rec := s.call(bearerCall{Method: http.MethodPost, Path: scalePath(envA), Token: raw, Body: scaleBody})
+		refused(t, rec.Code, rec.Body.Bytes(), rbac.TokenReadOnly)
+		if rec := s.call(bearerCall{Path: "/api/fleet/summary", Token: raw}); rec.Code != http.StatusOK {
+			t.Fatalf("fleet summary with a read token and writes off: %d, want 200", rec.Code)
+		}
+	})
+
+	t.Run("no token reaches the switch", func(t *testing.T) {
+		s := newBearerServer(t, nil, nil)
+		for _, mode := range []string{"read", "write"} {
+			raw, _ := s.mintScoped(servertest.ArchetypeInstanceAdmin, "admin-"+mode, mode, "all", nil, nil)
+			for _, c := range []bearerCall{
+				{Path: "/api/settings/api-token-writes", Token: raw},
+				{Method: http.MethodPut, Path: "/api/settings/api-token-writes", Token: raw, Body: `{"enabled":false}`},
+			} {
+				rec := s.call(c)
+				refused(t, rec.Code, rec.Body.Bytes(), rbac.TokenNotPermitted)
+			}
+		}
+		if got := s.srv.Instance().APITokenWritesEnabled(); !got {
+			t.Fatal("a token turned the writes switch off")
+		}
+	})
 }
