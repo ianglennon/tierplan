@@ -30,8 +30,11 @@ export function TokenCreatedPanel({ token, secret, onDone }: TokenCreatedPanelPr
     body.current?.querySelector("button")?.focus();
   }, []);
 
+  // min-w-0: DialogContent is a grid, and without it the 53-character token
+  // sets the column's minimum, widening the dialog past a 320px screen (UC-16).
+  // The token scrolls inside its own block instead.
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       <Alert variant="warning">
         <TriangleAlert aria-hidden="true" />
         <AlertTitle>{t("tokens.created.warningTitle")}</AlertTitle>

@@ -185,6 +185,22 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
   });
 });
 
+describe("the show-once panel at a narrow width (UC-16)", () => {
+  // DialogContent is a grid. Its child holding the token keeps min-width: auto
+  // by default, so the 53-character token sets the column's minimum and the
+  // dialog grows past a 320px screen. jsdom cannot lay out, so this pins the
+  // property that prevents it; the 320px screenshot is the visual check.
+  it("lets the dialog's grid item that holds the token shrink, so the token scrolls in its block", async () => {
+    const { d } = await openCreate();
+    const panel = await createToken(d);
+    const pre = within(panel).getByText(SECRET).closest("pre");
+    let item: HTMLElement | null | undefined = pre;
+    while (item && item.parentElement !== d) item = item.parentElement;
+    expect(item, "the token sits inside the dialog").toBeTruthy();
+    expect(item?.className).toMatch(/\bmin-w-0\b/);
+  });
+});
+
 describe("validation (UC-08, UC-13)", () => {
   it.each(["", "   "])(
     "refuses the name %j with the required error and sends nothing",
