@@ -176,19 +176,39 @@ Changing a password, resetting one, disabling a user and restoring a backup also
 
 ## API tokens
 
-An API token lets a script or a dashboard such as Homepage read from TierPlan without a sign-in.
-It is **read-only** and covers **all environments**, and it acts as you and never as more than
-you: it sees what you can see now, so if your access shrinks or grows, so does the token's. It
-cannot create, change or delete anything, and some pages are never open to a token (the audit
-log, container logs and shells, and everything that handles secrets). The list of what a token
-can reach is in [token-routes.md](token-routes.md).
+An API token lets a script or a dashboard such as Homepage call TierPlan without a sign-in. A
+token is either **read-only** or **read and write**, and it covers either **all environments** or
+only the ones you choose. It acts as you and never as more than you: it can do what you can do
+now, so if your access shrinks or grows, so does the token's. A read-only token cannot create,
+change or delete anything. A read-and-write token can do what you can do on the routes open to
+tokens, such as scaling a service or starting a deploy of a stack that already exists. Some things
+are never open to a token, even a read-and-write one: the audit log, container logs and shells,
+everything that handles secrets, creating a stack or a git sync (so a token cannot set up
+something that outlives it), and changing any setting. The list of what a token can reach is in
+[token-routes.md](token-routes.md).
 
 **Create one** from the user menu: **API tokens**, then **Create token**. Give it a name you will
 recognise (up to 64 characters, and each of your live tokens needs its own name) and pick when it
-expires: 30, 90 or 365 days, a date of your choosing, or never. TierPlan shows the token **once**,
-when you create it, and keeps only a hash, so copy it then. If you lose it, revoke it and create
-another. You can have at most 50 live tokens; an expired token no longer counts toward that
-limit and no longer holds its name.
+expires: 30, 90 or 365 days, a date of your choosing, or never. Then choose two more things:
+
+- **Access.** **Read-only** is the default. **Read and write** asks for your current password
+  before the token is made, because the token can then change things as you. A wrong password is
+  refused and audited. The password check shares its limit with changing your password: five
+  attempts between the two, then one more every 12 seconds, so guessing here cannot get around
+  the limit there.
+- **Environments.** **All environments** is the default, and it includes environments added
+  later. **Chosen environments** lets you tick the ones the token may use, from the environments
+  you can see now. A chosen list never grows: an environment added later is not on it. An
+  environment that is not on the list answers exactly as one that does not exist, and a token
+  whose list is empty can reach nothing. If you lose access to a listed environment, the token
+  loses it too on its next request, and has it again if you get it back.
+
+TierPlan shows the token **once**, when you create it, and keeps only a hash, so copy it then.
+If you lose it, revoke it and create another. You can have at most 50 live tokens; an expired
+token no longer counts toward that limit and no longer holds its name.
+
+**A token's access and environments cannot be changed after it is made.** To change either,
+create a new token and revoke the old one.
 
 **Use it** by sending it in an `Authorization: Bearer` header:
 
@@ -204,9 +224,21 @@ itself (it is wrong, unknown, revoked, expired, or its owner is disabled) gets t
 invalid_token` answer, so a caller learns nothing about which it was. The reason is in the audit
 log.
 
-**List and revoke** your tokens in the same dialog. It shows each token's name, expiry, when it
-was last used and from which address, never the token itself. **Revoke** stops a token at once;
-an event stream that is open with it ends within about 15 seconds. Revoking cannot be undone.
+**List and revoke** your tokens in the same dialog. It shows each token's name, access,
+environments, expiry, when it was last used and from which address, never the token itself.
+**Revoke** stops a token at once; an event stream that is open with it ends within about 15
+seconds. Revoking cannot be undone.
+
+**Rotate one** when a token is about to expire or you want a fresh secret: choose **Rotate** on its
+row. The token keeps its name, access and environments, gets a new secret and a new expiry (the
+same choices as when you create one), and the new secret is shown once, like the first. Rotating a
+read-and-write token asks for your current password again. The old secret keeps working for **1
+hour**, so you have time to update a script or a dashboard, or until the token's old expiry if
+that comes sooner; a token that has already expired gets no overlap. Choose **Stop the old secret
+now** if the old secret leaked, and it stops at once. While the overlap runs the list shows **Old
+secret works until** and the time. A token keeps only one old secret, so rotating twice ends the
+oldest at once. Use of the old secret is recorded in the audit log, and after the hour it is
+refused like any wrong token.
 
 **If your account is disabled**, your tokens are refused with the same `401` while it stays
 disabled, and they work again when an admin enables you. To stop a token for good, revoke it.
@@ -221,6 +253,25 @@ list and revoke their tokens (they cannot create one). The variable `TIERPLAN_AP
 answers `409 api_tokens_locked`. The stored value is kept and used again if you remove the
 variable, and any value other than `on`, `off`, `true` or `false` stops TierPlan at startup.
 
+**Turning write tokens off for everyone.** An admin with permission to change settings can switch
+**Allow write tokens** off in Settings > General, under **Allow API tokens**. While it is off,
+read-and-write tokens act as read-only: they keep reading, and a request that writes is refused
+with `403 api_writes_disabled`. An open stream that needs a write is ended at its next check, and
+a stream that only reads keeps running. Jobs a token already started keep running. Creating or
+rotating a read-and-write token answers `409 api_writes_disabled`, and the create form disables
+the choice and says why; read-only tokens can still be made, and every token can still be listed
+and revoked. Turning the switch back on restores every token with nothing to redo. The variable
+`TIERPLAN_API_TOKEN_WRITES=on` or `off` sets the switch from the environment and locks it in
+Settings; every attempt to change it answers `409 api_token_writes_locked`. The stored value is
+kept and used again if you remove the variable, and any value other than `on`, `off`, `true` or
+`false` stops TierPlan at startup. If **Allow API tokens** is off, no token works at all, so the
+writes switch has no effect until it is back on.
+
+**Changing your password does not revoke your tokens.** A token is separate from your sign-in:
+changing or resetting your password ends your sessions but leaves your tokens working. If you
+change your password because a token may have leaked, revoke the token, or rotate it and choose
+**Stop the old secret now**.
+
 **Failed attempts are limited.** Each address may make ten failed token attempts, then one more
 every 6 seconds; the next one answers `429 rate_limited` with a `Retry-After` header, before any
 lookup. This is separate from the sign-in limit and does not affect signing in. Successful
@@ -228,15 +279,18 @@ requests are not limited. Behind a reverse proxy that is not in `TIERPLAN_TRUSTE
 client appears to come from the proxy's address and shares one failure budget, so a few bad
 attempts from anyone can make the proxy's address answer `429 rate_limited` for every token.
 
-**What the audit log records.** `token.created` and `token.revoked` (with the reason `owner` when
-the owner revoked it and `owner_deleted` when deleting a user revoked it), `token.expired` (the
-first refused use after a token's expiry, once per token for each run of the server, so a restart
-can write it again), and `token.used`: one row per token, address and hour, so a busy script does
-not fill the log. All four rows have the target type `api_token` and the token's public ID as the
-target, so filtering the log by that ID gives the history of one token; the details carry the same
-ID as `credential_id`, and the owner's ID as `owner_id` on created, revoked and expired. Every
-refused use of a token is recorded with the reason and the token's identity. No row holds a
-token or any part of one.
+**What the audit log records.** `token.created`, `token.rotated` and `token.revoked` (with the
+reason `owner` when the owner revoked it and `owner_deleted` when deleting a user revoked it),
+`token.expired` (the first refused use after a token's expiry, once per token for each run of the
+server, so a restart can write it again), and `token.used`: one row per token, address and hour,
+so a busy script does not fill the log. A use of the old secret during a rotation's overlap is a
+`token.used` row with `previous` set to `true`. All five rows have the target type `api_token` and
+the token's public ID as the target, so filtering the log by that ID gives the history of one
+token; the details carry the same ID as `credential_id`, and the owner's ID as `owner_id` on
+created, rotated, revoked and expired. Every refused use of a token is recorded with the reason
+and the token's identity; a refusal of the old secret after its hour has the reason `rotated`.
+Changes to the writes switch are recorded as settings changes. No row holds a token or any part
+of one.
 
 ## Automations and ownership
 
