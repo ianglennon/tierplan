@@ -35,3 +35,13 @@ WHERE id = ? AND revoked_at IS NULL;
 SELECT id, name FROM api_tokens
 WHERE owner_id = ? AND revoked_at IS NULL
 ORDER BY created_at, id;
+
+-- name: ListOwnerAPITokenEnvs :many
+-- The environments of the owner's unrevoked listed tokens, with the name from the server (the owner
+-- may no longer see the environment). A deleted environment's row is gone through the foreign key.
+SELECT e.token_id, e.env_id, environments.name
+FROM api_token_envs e
+JOIN environments ON environments.id = e.env_id
+JOIN api_tokens t ON t.id = e.token_id
+WHERE t.owner_id = ? AND t.revoked_at IS NULL
+ORDER BY e.token_id, environments.name, e.env_id;

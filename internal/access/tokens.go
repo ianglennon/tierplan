@@ -316,11 +316,16 @@ func sortTokenEnvs(envs []TokenEnv) {
 
 // ListTokens lists the owner's unrevoked tokens, newest first and by ID descending
 // among tokens made at the same instant. Expired tokens stay listed, marked
-// Expired; revoked ones are gone (TOK-03).
+// Expired; revoked ones are gone (TOK-03). A listed token carries its environments,
+// ordered by name, each with whether the owner reaches it now (D-08).
 func (s *Service) ListTokens(ctx context.Context, ownerID string) ([]TokenInfo, error) {
 	rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("access: list tokens: %w", err)
+	}
+	envs, err := s.tokenEnvsByToken(ctx, ownerID, rows)
+	if err != nil {
+		return nil, err
 	}
 	now := s.now()
 	out := make([]TokenInfo, 0, len(rows))
@@ -328,6 +333,12 @@ func (s *Service) ListTokens(ctx context.Context, ownerID string) ([]TokenInfo, 
 		t := TokenInfo{
 			ID: r.ID, Name: r.Name, Hint: r.Hint, Mode: r.Mode, EnvScope: r.EnvScope,
 			CreatedAt: time.Unix(0, r.CreatedAt).UTC(), LastUsedIP: r.LastUsedIp,
+		}
+		if r.EnvScope == tokenEnvScopeListed {
+			t.Envs = envs[r.ID]
+			if t.Envs == nil {
+				t.Envs = []TokenEnv{}
+			}
 		}
 		if r.ExpiresAt.Valid {
 			e := time.Unix(0, r.ExpiresAt.Int64).UTC()
@@ -339,6 +350,29 @@ func (s *Service) ListTokens(ctx context.Context, ownerID string) ([]TokenInfo, 
 			t.LastUsedAt = &u
 		}
 		out = append(out, t)
+	}
+	return out, nil
+}
+
+// tokenEnvsByToken reads the environments of the owner's listed tokens once and the
+// owner's access once, and groups the environments by token. The names come from the
+// server; Reachable is the owner's role on the environment now, not at create time. It
+// reads nothing when no token is listed.
+func (s *Service) tokenEnvsByToken(ctx context.Context, ownerID string, tokens []sqlc.ListOwnerAPITokensRow) (map[string][]TokenEnv, error) {
+	if !slices.ContainsFunc(tokens, func(t sqlc.ListOwnerAPITokensRow) bool { return t.EnvScope == tokenEnvScopeListed }) {
+		return nil, nil
+	}
+	rows, err := s.Store.RQ.ListOwnerAPITokenEnvs(ctx, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("access: list token environments: %w", err)
+	}
+	owned, err := s.Checker.AccessQ(ctx, s.Store.RQ, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("access: read owner access: %w", err)
+	}
+	out := make(map[string][]TokenEnv)
+	for _, r := range rows {
+		out[r.TokenID] = append(out[r.TokenID], TokenEnv{ID: r.EnvID, Name: r.Name, Reachable: owned.For(r.EnvID).Role != rbac.RoleNone})
 	}
 	return out, nil
 }

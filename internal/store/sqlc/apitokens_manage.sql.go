@@ -55,6 +55,46 @@ func (q *Queries) GetOwnerAPIToken(ctx context.Context, arg GetOwnerAPITokenPara
 	return i, err
 }
 
+const listOwnerAPITokenEnvs = `-- name: ListOwnerAPITokenEnvs :many
+SELECT e.token_id, e.env_id, environments.name
+FROM api_token_envs e
+JOIN environments ON environments.id = e.env_id
+JOIN api_tokens t ON t.id = e.token_id
+WHERE t.owner_id = ? AND t.revoked_at IS NULL
+ORDER BY e.token_id, environments.name, e.env_id
+`
+
+type ListOwnerAPITokenEnvsRow struct {
+	TokenID string
+	EnvID   string
+	Name    string
+}
+
+// The environments of the owner's unrevoked listed tokens, with the name from the server (the owner
+// may no longer see the environment). A deleted environment's row is gone through the foreign key.
+func (q *Queries) ListOwnerAPITokenEnvs(ctx context.Context, ownerID string) ([]ListOwnerAPITokenEnvsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnerAPITokenEnvs, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnerAPITokenEnvsRow
+	for rows.Next() {
+		var i ListOwnerAPITokenEnvsRow
+		if err := rows.Scan(&i.TokenID, &i.EnvID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnerAPITokens = `-- name: ListOwnerAPITokens :many
 SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip
 FROM api_tokens
