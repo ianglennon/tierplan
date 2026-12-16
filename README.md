@@ -5,11 +5,16 @@
   </picture>
 </h1>
 
+[![CI](https://github.com/ianglennon/tierplan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ianglennon/tierplan/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/ianglennon/tierplan?sort=semver)](https://github.com/ianglennon/tierplan/releases)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/ianglennon/tierplan)](go.mod)
+
 TierPlan is an open-source, web-based manager for Docker: many Docker Swarm clusters and standalone Docker hosts, from one place. It aims to be easier to use than Portainer, with nothing held back behind a paid tier.
 
 Licence: [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for the copyright line and where the third-party notices are; every TierPlan image carries both files at `/licenses/tierplan/`.
 
-**Status: early (0.x).** The current release is v0.2.0. Breaking changes are allowed between 0.x minors until 1.0.0. This build lets you install TierPlan, sign in, and look at the Docker host it runs on: a dashboard, containers, images, volumes and networks (read-only), a live event feed, an audit log and settings, users and teams with Viewer, Operator and Admin roles per environment, and encrypted backups you can restore. On a Docker Swarm it also manages services (scale, edit, force update, roll back, create and remove), nodes (drain, promote, label and remove), secrets and configs, shows where tasks run, and merges a service's logs and live stats across its tasks. It also manages **compose stacks**: write a stack in the editor, review what will change, and deploy it to a swarm or a standalone host, with every image pinned to a digest and nothing left behind when you remove it ([docs/stacks.md](docs/stacks.md)). It also shows where each environment's network address space has gone, warns before a swarm pool or overlay runs out, finds orphaned networks and picks right-sized subnets ([docs/networks.md](docs/networks.md)).
+**Status: early (0.x).** The current release is v0.3.2. Breaking changes are allowed between 0.x minors until 1.0.0. This build lets you install TierPlan, sign in, and look at the Docker host it runs on: a dashboard, containers, images, volumes and networks (read-only), a live event feed, an audit log and settings, users and teams with Viewer, Operator and Admin roles per environment, and encrypted backups you can restore. On a Docker Swarm it also manages services (scale, edit, force update, roll back, create and remove), nodes (drain, promote, label and remove), secrets and configs, shows where tasks run, and merges a service's logs and live stats across its tasks. It also manages **compose stacks**: write a stack in the editor, review what will change, and deploy it to a swarm or a standalone host, with every image pinned to a digest and nothing left behind when you remove it ([docs/stacks.md](docs/stacks.md)). It also shows where each environment's network address space has gone, warns before a swarm pool or overlay runs out, finds orphaned networks and picks right-sized subnets ([docs/networks.md](docs/networks.md)).
 
 ## Before you install
 
