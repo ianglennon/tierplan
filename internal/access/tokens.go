@@ -38,8 +38,10 @@ const (
 // The modes and environment scopes a token may carry (Phase 41 D-01, D-05), and the
 // reasons a token is revoked.
 const (
-	tokenModeRead       = "read"
-	tokenModeWrite      = "write"
+	// TokenModeRead and TokenModeWrite are the stored and the API's words for a token's mode.
+	TokenModeRead  = "read"
+	TokenModeWrite = "write"
+
 	tokenEnvScopeAll    = "all"
 	tokenEnvScopeListed = "listed"
 	tokenNeverExpires   = "never"
@@ -252,10 +254,10 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 // tokenModeOf is the stored mode for a requested one: empty means read (D-01).
 func tokenModeOf(mode string) (string, error) {
 	switch mode {
-	case "", tokenModeRead:
-		return tokenModeRead, nil
-	case tokenModeWrite:
-		return tokenModeWrite, nil
+	case "", TokenModeRead:
+		return TokenModeRead, nil
+	case TokenModeWrite:
+		return TokenModeWrite, nil
 	}
 	return "", ErrTokenMode
 }

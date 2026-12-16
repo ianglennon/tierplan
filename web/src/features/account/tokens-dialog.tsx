@@ -189,6 +189,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   const failed = query.isError && !data;
   const enabled = data?.apiTokensEnabled ?? true;
   const writesEnabled = data?.apiTokenWritesEnabled ?? true;
+  const overlapSeconds = data?.rotationOverlapSeconds;
   const canCreate = !!data && !failed && enabled;
   // Esc, an outside click and Close are inert while a request runs and while the
   // secret is on screen: it cannot be shown again.
@@ -307,6 +308,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
             key={rotateToken.id}
             token={rotateToken}
             writesEnabled={writesEnabled}
+            {...(overlapSeconds !== undefined ? { overlapSeconds } : {})}
             onPendingChange={setRotatePending}
             onRefetch={refresh}
             onDiscard={() => {

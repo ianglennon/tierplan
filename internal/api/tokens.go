@@ -84,6 +84,8 @@ type TokensBody struct {
 	APITokensEnabled bool        `json:"apiTokensEnabled" doc:"Whether API tokens are on for this instance. While off, no token authenticates and none can be created"`
 	// APITokenWritesEnabled is the dialog-level switch: while off, a write token still authenticates but acts as read-only.
 	APITokenWritesEnabled bool `json:"apiTokenWritesEnabled" doc:"Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected"`
+	// RotationOverlapSeconds is the server's own constant, so the rotate form never guesses it.
+	RotationOverlapSeconds int `json:"rotationOverlapSeconds" doc:"How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none"`
 }
 
 // TokensOutput wraps TokensBody for huma.
@@ -280,7 +282,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		Summary:     "List the signed-in user's API tokens",
 		Description: "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, " +
 			"each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, " +
-			"and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, " +
+			"whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, " +
 			"each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. " +
 			"The secret is never listed. Session only: a token is refused with session_required.",
 		Tags: []string{"account"},
@@ -295,7 +297,8 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		}
 		out := &TokensOutput{CacheControl: "no-store", Body: TokensBody{
 			Tokens: make([]TokenBody, 0, len(list)), APITokensEnabled: d.Instance.APITokensEnabled(),
-			APITokenWritesEnabled: d.Instance.APITokenWritesEnabled(),
+			APITokenWritesEnabled:  d.Instance.APITokenWritesEnabled(),
+			RotationOverlapSeconds: int(access.TokenRotationOverlap / time.Second),
 		}}
 		for _, t := range list {
 			out.Body.Tokens = append(out.Body.Tokens, tokenBody(t))
@@ -332,7 +335,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			// Refused here, not by the schema, so the response never carries the value.
 			return nil, validationProblem("body.currentPassword", "too_long")
 		}
-		if in.Body.Mode == "write" {
+		if in.Body.Mode == access.TokenModeWrite {
 			if !d.Instance.APITokenWritesEnabled() {
 				return nil, httpx.Problem(http.StatusConflict, rbac.TokenWritesDisabled,
 					"Write tokens are turned off, so a token that can write can't be created.")
@@ -388,7 +391,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		if err != nil {
 			return nil, tokenError(d, "rotate token", err)
 		}
-		if mode == "write" {
+		if mode == access.TokenModeWrite {
 			if !d.Instance.APITokenWritesEnabled() {
 				return nil, httpx.Problem(http.StatusConflict, rbac.TokenWritesDisabled,
 					"Write tokens are turned off, so a token that can write can't be rotated now.")

@@ -5719,7 +5719,7 @@ export interface paths {
         };
         /**
          * List the signed-in user's API tokens
-         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
+         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
          */
         get: operations["listMyTokens"];
         put?: never;
@@ -18556,6 +18556,11 @@ export interface components {
             apiTokenWritesEnabled: boolean;
             /** @description Whether API tokens are on for this instance. While off, no token authenticates and none can be created */
             apiTokensEnabled: boolean;
+            /**
+             * Format: int64
+             * @description How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none
+             */
+            rotationOverlapSeconds: number;
             /** @description The caller's unrevoked tokens, newest first. Expired ones stay listed */
             tokens: components["schemas"]["TokenBody"][] | null;
         };

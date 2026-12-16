@@ -28088,6 +28088,11 @@
             "description": "Whether API tokens are on for this instance. While off, no token authenticates and none can be created",
             "type": "boolean"
           },
+          "rotationOverlapSeconds": {
+            "description": "How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none",
+            "format": "int64",
+            "type": "integer"
+          },
           "tokens": {
             "description": "The caller's unrevoked tokens, newest first. Expired ones stay listed",
             "items": {
@@ -28102,7 +28107,8 @@
         "required": [
           "tokens",
           "apiTokensEnabled",
-          "apiTokenWritesEnabled"
+          "apiTokenWritesEnabled",
+          "rotationOverlapSeconds"
         ],
         "type": "object"
       },
@@ -53617,7 +53623,7 @@
     },
     "/api/me/tokens": {
       "get": {
-        "description": "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.",
+        "description": "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.",
         "operationId": "listMyTokens",
         "responses": {
           "200": {

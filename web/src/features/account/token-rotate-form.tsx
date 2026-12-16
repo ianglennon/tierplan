@@ -25,9 +25,9 @@ import { environmentsText } from "./token-scope-text";
 const TOUCH_HEIGHT = "h-11 md:h-8";
 
 // The old secret keeps working for this long after a rotation, unless the token expires first
-// (D-11). The length is the server's constant; it is written here only to tell when the old expiry
-// comes first.
-const OVERLAP_MS = 60 * 60 * 1000;
+// (D-11). The length is the server's constant and comes with the token list (overlapSeconds); this
+// is used only until the list has loaded, so the form can never be more generous than the server.
+const FALLBACK_OVERLAP_SECONDS = 60 * 60;
 
 const KEY = {
   server: "tokens.rotate.errors.failed",
@@ -76,6 +76,9 @@ interface TokenRotateFormProps {
   token: TokenInfo;
   // False while the server says write tokens are off: a read-and-write token can't be rotated.
   writesEnabled: boolean;
+  // How long the old secret keeps working after a rotation, in seconds, as the server's token list
+  // gives it. Absent until the list is loaded.
+  overlapSeconds?: number;
   onRotated: (rotated: RotatedToken) => void;
   onDiscard: () => void;
   // The server's answer says the list is out of date (the token is gone, or a switch changed):
@@ -90,6 +93,7 @@ interface TokenRotateFormProps {
 export function TokenRotateForm({
   token,
   writesEnabled,
+  overlapSeconds,
   onRotated,
   onDiscard,
   onRefetch,
@@ -228,9 +232,10 @@ export function TokenRotateForm({
 
   // The overlap ends at the old expiry when that comes first, never later (D-11).
   const expiryMs = token.expiresAt ? Date.parse(token.expiresAt) : Number.NaN;
-  const expiresWithinHour =
-    !token.expired && !Number.isNaN(expiryMs) && expiryMs < Date.now() + OVERLAP_MS;
-  const until = expiresWithinHour ? formatClock(token.expiresAt) : undefined;
+  const overlapMs = (overlapSeconds ?? FALLBACK_OVERLAP_SECONDS) * 1000;
+  const expiresWithinOverlap =
+    !token.expired && !Number.isNaN(expiryMs) && expiryMs < Date.now() + overlapMs;
+  const until = expiresWithinOverlap ? formatClock(token.expiresAt) : undefined;
   const keepKey = until ? "keepUntil" : "keep";
 
   const password = form.register("currentPassword");

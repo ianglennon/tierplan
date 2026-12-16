@@ -30,6 +30,8 @@ function token(over: Record<string, unknown> = {}) {
 let tokens: Array<Record<string, unknown>>;
 let enabled: boolean;
 let writesEnabled: boolean;
+// The overlap length the list reports, in seconds.
+let overlapSeconds: number;
 let listStatus: number;
 // When set, the list answers only once this resolves.
 let listGate: Promise<void> | null;
@@ -45,6 +47,7 @@ beforeEach(() => {
   tokens = [token()];
   enabled = true;
   writesEnabled = true;
+  overlapSeconds = 3600;
   listStatus = 200;
   listGate = null;
   calls = [];
@@ -72,6 +75,7 @@ beforeEach(() => {
           ? Response.json({
               apiTokensEnabled: enabled,
               apiTokenWritesEnabled: writesEnabled,
+              rotationOverlapSeconds: overlapSeconds,
               tokens,
             })
           : Response.json({ title: "boom" }, { status: listStatus });
@@ -540,6 +544,19 @@ describe("rotating a token from its row (TOK-05)", () => {
     const button = await within(d).findByRole("button", { name: "Rotate, ci" });
     expect(within(d).queryByText(SECRET)).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  // The rotate form reads the overlap from the list, not from a constant of its own (IN-03): with a
+  // 30 minute overlap a token that expires in 45 minutes does not end the old secret at its expiry.
+  it("gives the rotate form the overlap the list reports", async () => {
+    overlapSeconds = 1800;
+    tokens = [token({ name: "ci", expiresAt: new Date(Date.now() + 45 * 60_000).toISOString() })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate, ci" }));
+    expect(await within(d).findByText("Rotate ci")).toBeTruthy();
+    expect(within(d).queryByText(/Keep the old secret working until/)).toBeNull();
   });
 
   it("lets a long name with no break point wrap in the rotate title (UC-41-26)", async () => {

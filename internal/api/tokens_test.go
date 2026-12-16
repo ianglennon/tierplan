@@ -54,6 +54,8 @@ type tokenListResp struct {
 	Tokens                []tokenResp `json:"tokens"`
 	APITokensEnabled      bool        `json:"apiTokensEnabled"`
 	APITokenWritesEnabled bool        `json:"apiTokenWritesEnabled"`
+	// RotationOverlapSeconds is a pointer so an absent key is told from zero.
+	RotationOverlapSeconds *int `json:"rotationOverlapSeconds"`
 }
 
 type tokenCreatedResp struct {

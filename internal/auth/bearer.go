@@ -295,11 +295,17 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, boo
 	viaPrevious := prev == 1
 	state := tokenState(row)
 	// The token's own state applies to both secrets, in the Phase 40 order, before the overlap is looked at.
-	if reason := b.refusal(state); reason != "" {
+	if reason := b.stateRefusal(state); reason != "" {
 		if reason == ReasonTokenExpired {
 			b.recordExpired(r, row.ID, row.OwnerID, row.ExpiresAt.Int64)
 		}
 		return nil, false, invalidToken(reason, row.ID)
+	}
+	// The scope is built once, here. A mode or environment scope this build does not know is refused (fail
+	// closed), and a scope is never wider than the row (scopeOf).
+	scope, ok := scopeOf(state, nil)
+	if !ok {
+		return nil, false, invalidToken(ReasonUnsupportedScope, row.ID)
 	}
 	// The previous secret works while now is strictly before prev_expires_at: the window is half-open (D-09).
 	if viaPrevious && !b.previousWorks(state) {
@@ -307,17 +313,12 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, boo
 	}
 	// A listed token's environments are read in this request, so a deleted environment
 	// drops out at once (D-05). A failed read is a lookup error, never an All scope.
-	var envs []string
 	if state.EnvScope == envScopeListed {
-		envs, err = b.st.RQ.ListAPITokenEnvIDs(r.Context(), row.ID)
-		if err != nil {
-			return nil, false, fmt.Errorf("auth: read api token environments: %w", err)
+		envs, envErr := b.st.RQ.ListAPITokenEnvIDs(r.Context(), row.ID)
+		if envErr != nil {
+			return nil, false, fmt.Errorf("auth: read api token environments: %w", envErr)
 		}
-	}
-	scope, ok := scopeOf(state, envs)
-	if !ok {
-		// refusal already turned this row away; kept so a future change cannot build a scope from it.
-		return nil, false, invalidToken(ReasonUnsupportedScope, row.ID)
+		scope.Envs = append([]string{}, envs...)
 	}
 	return &rbac.Principal{
 		Type:  rbac.PrincipalUser,
@@ -430,11 +431,10 @@ func scopeOf(s tokenState, envs []string) (*rbac.TokenScope, bool) {
 	return scope, true
 }
 
-// refusal is the reason a token in state s is not accepted now, "" when it is. A
-// token that expires at exactly now is expired (TOK-03). A mode or environment
-// scope this build does not know is refused (fail closed), so a token can never act
-// with more than it was understood to have. Read and write, all and listed, are known.
-func (b *Bearer) refusal(s tokenState) string {
+// stateRefusal is the reason the token's own state turns it away now, "" when it does not: revoked,
+// expired or an owner who is disabled or deleted. A token that expires at exactly now is expired
+// (TOK-03).
+func (b *Bearer) stateRefusal(s tokenState) string {
 	now := b.now().UTC().UnixNano()
 	switch {
 	case s.RevokedAt.Valid:
@@ -443,6 +443,17 @@ func (b *Bearer) refusal(s tokenState) string {
 		return ReasonTokenExpired
 	case s.Disabled != 0 || s.DeletedAt.Valid:
 		return ReasonOwnerDisabled
+	}
+	return ""
+}
+
+// refusal is the reason a token in state s is not accepted now, "" when it is: its own state, then a
+// mode or environment scope this build does not know, which is refused (fail closed), so a token can
+// never act with more than it was understood to have. Read and write, all and listed, are known. The
+// recheck of a stream uses it; authenticate builds the scope itself, once.
+func (b *Bearer) refusal(s tokenState) string {
+	if reason := b.stateRefusal(s); reason != "" {
+		return reason
 	}
 	if _, ok := scopeOf(s, nil); !ok {
 		return ReasonUnsupportedScope

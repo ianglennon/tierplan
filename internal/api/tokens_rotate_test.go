@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ianglennon/tierplan/internal/access"
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/config"
 )
@@ -528,6 +529,10 @@ func TestTokenRotateAPI(t *testing.T) {
 		_, lrec := f.listTokens(t, cookie)
 		if secretShape.MatchString(lrec.Body.String()) || strings.Contains(lrec.Body.String(), got.Secret) || strings.Contains(lrec.Body.String(), old.Secret) {
 			t.Errorf("the list carries a secret: %s", lrec.Body)
+		}
+		// The list tells the client how long the overlap is, from the server's own constant (IN-03).
+		if list, _ := f.listTokens(t, cookie); list.RotationOverlapSeconds == nil || *list.RotationOverlapSeconds != int(access.TokenRotationOverlap/time.Second) {
+			t.Errorf("rotationOverlapSeconds = %v, want %d", list.RotationOverlapSeconds, int(access.TokenRotationOverlap/time.Second))
 		}
 		// Once the overlap is over the list stops reporting it: the old secret no longer works (IN-02).
 		f.clk.t = start.Add(time.Hour)

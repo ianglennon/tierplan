@@ -84,7 +84,11 @@ interface Handlers {
   onPendingChange: Mock<(pending: boolean) => void>;
 }
 
-function renderForm(t: TokenInfo = token(), writesEnabled = true): Handlers {
+function renderForm(
+  t: TokenInfo = token(),
+  writesEnabled = true,
+  overlapSeconds?: number,
+): Handlers {
   const handlers: Handlers = {
     onRotated: vi.fn<(rotated: RotatedToken) => void>(),
     onDiscard: vi.fn<() => void>(),
@@ -93,7 +97,12 @@ function renderForm(t: TokenInfo = token(), writesEnabled = true): Handlers {
   };
   render(
     <QueryClientProvider client={queryClient}>
-      <TokenRotateForm token={t} writesEnabled={writesEnabled} {...handlers} />
+      <TokenRotateForm
+        token={t}
+        writesEnabled={writesEnabled}
+        {...(overlapSeconds !== undefined ? { overlapSeconds } : {})}
+        {...handlers}
+      />
     </QueryClientProvider>,
   );
   return handlers;
@@ -396,6 +405,32 @@ describe("an expired token or one about to expire (UC-41-25)", () => {
       screen.getByText("That is when the token expires, so the old secret can't work any longer."),
     ).toBeTruthy();
     expect(screen.queryByText("Keep the old secret working for 1 hour")).toBeNull();
+  });
+
+  it("takes the overlap length from the server, not from a constant of its own", () => {
+    // A 30 minute overlap and an expiry in 45 minutes: the expiry is not inside the overlap, so
+    // the first option does not end at the expiry. The same expiry is inside a 2 hour overlap.
+    const expiresAt = new Date(NOW.getTime() + 45 * 60_000).toISOString();
+    renderForm(token({ expiresAt }), true, 30 * 60);
+    expect(screen.queryByText(/Keep the old secret working until/)).toBeNull();
+    expect(screen.getByRole("radio", { name: /^Keep the old secret working/ })).toBeTruthy();
+    cleanup();
+    renderForm(token({ expiresAt }), true, 2 * 3600);
+    expect(
+      radio(`Keep the old secret working until ${formatClock(expiresAt)}`).getAttribute(
+        "aria-checked",
+      ),
+    ).toBe("true");
+  });
+
+  it("falls back to 1 hour until the list has loaded", () => {
+    const expiresAt = new Date(NOW.getTime() + 45 * 60_000).toISOString();
+    renderForm(token({ expiresAt }));
+    expect(
+      radio(`Keep the old secret working until ${formatClock(expiresAt)}`).getAttribute(
+        "aria-checked",
+      ),
+    ).toBe("true");
   });
 
   it("keeps the 1 hour wording when the expiry is further off", () => {
