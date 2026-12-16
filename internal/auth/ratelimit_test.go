@@ -153,6 +153,30 @@ func TestIPLimiterCapRefusesNewKeysWhenFullAndSweepsIdleOnes(t *testing.T) {
 	}
 }
 
+// TestIPLimiterExhaustedFailsClosedWhenFull: an address the full table cannot hold is reported
+// exhausted, not free, and a swept table lets it through again (IN-02).
+func TestIPLimiterExhaustedFailsClosedWhenFull(t *testing.T) {
+	c := newClock()
+	l := auth.NewIPLimiter(6*time.Second, 10, 10*time.Minute, c.now)
+	l.SetMaxEntries(2)
+	l.Allow("203.0.113.1")
+	l.Allow("203.0.113.2")
+
+	if ex, wait := l.Exhausted("203.0.113.3"); !ex || wait != 6*time.Second {
+		t.Fatalf("new address, full table: exhausted %v wait %v, want true 6s", ex, wait)
+	}
+	if ex, _ := l.Exhausted("203.0.113.1"); ex {
+		t.Fatal("an address the table holds, with budget left, is exhausted")
+	}
+	if got := l.Len(); got != 2 {
+		t.Fatalf("a peek changed the table to %d entries, want 2", got)
+	}
+	c.advance(11 * time.Minute)
+	if ex, wait := l.Exhausted("203.0.113.3"); ex || wait != 0 {
+		t.Fatalf("after the idle entries aged out: exhausted %v wait %v, want false 0", ex, wait)
+	}
+}
+
 func TestAddrKeyNormalisesLikeTheLimiter(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"an IPv6 address becomes its /64 prefix", "2001:db8:1:2::ffff", "2001:db8:1:2::/64"},
