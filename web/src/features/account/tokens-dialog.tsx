@@ -280,7 +280,9 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
         }}
       >
         <DialogHeader>
-          <DialogTitle className="break-words">{title}</DialogTitle>
+          {/* wrap-anywhere, not break-words: only anywhere lowers the title's min-content, so a 64-character
+              name with no break point cannot widen the dialog's grid past a 320px screen (UC-41-26). */}
+          <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         {view === "create" ? (

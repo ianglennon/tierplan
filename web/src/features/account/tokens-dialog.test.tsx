@@ -542,6 +542,17 @@ describe("rotating a token from its row (TOK-05)", () => {
     await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
+  it("lets a long name with no break point wrap in the rotate title (UC-41-26)", async () => {
+    const name = "n".repeat(64);
+    tokens = [token({ name })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findAllByText(name);
+    fireEvent.click(within(d).getByRole("button", { name: `Rotate, ${name}` }));
+    const title = await within(d).findByText(`Rotate ${name}`);
+    expect(title.className).toContain("wrap-anywhere");
+  });
+
   const rotateBtn = (d: HTMLElement, name: string) =>
     within(d).getByRole("button", { name: `Rotate, ${name}` }) as HTMLButtonElement;
   const revokeBtn = (d: HTMLElement, name: string) =>
