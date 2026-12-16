@@ -68,7 +68,7 @@ type TokenBody struct {
 	// Envs is present for a listed token only. omitzero, not omitempty, keeps a listed token whose
 	// environments were all deleted showing [] while an all-environments token has no key.
 	Envs          []TokenEnvBody `json:"envs,omitzero" doc:"The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment"`
-	PreviousUntil *time.Time     `json:"previousUntil,omitempty" doc:"When the previous secret of a rotation stops working; present while one is stored"`
+	PreviousUntil *time.Time     `json:"previousUntil,omitempty" doc:"When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once"`
 }
 
 // TokenEnvBody is one environment of a listed token.
@@ -281,7 +281,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		Description: "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, " +
 			"each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, " +
 			"and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, " +
-			"each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret is stored. " +
+			"each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. " +
 			"The secret is never listed. Session only: a token is refused with session_required.",
 		Tags: []string{"account"},
 	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, _ *struct{}) (*TokensOutput, error) {

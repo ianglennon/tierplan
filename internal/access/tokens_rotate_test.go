@@ -467,10 +467,17 @@ func TestRotateToken(t *testing.T) {
 				t.Fatalf("%s: PreviousUntil = %v, want %v", name, ti.PreviousUntil, until)
 			}
 		}
-		// The overlap ending does not clear the stored value; stopping it on the next rotation does.
-		f.clk.t = until.Add(time.Hour)
+		// The window is half-open, as the bearer's: one nanosecond before its end the result still shows it,
+		// and at its end and after, the list no longer reports a secret that stopped working (IN-02).
+		f.clk.t = until.Add(-time.Nanosecond)
 		if got := listOf(plain.ID); got.PreviousUntil == nil || !got.PreviousUntil.Equal(until) {
-			t.Fatalf("PreviousUntil after the overlap = %v, want the stored %v", got.PreviousUntil, until)
+			t.Fatalf("PreviousUntil one nanosecond before the overlap ends = %v, want %v", got.PreviousUntil, until)
+		}
+		for name, at := range map[string]time.Time{"at the end": until, "after the end": until.Add(time.Hour)} {
+			f.clk.t = at
+			if got := listOf(plain.ID); got.PreviousUntil != nil {
+				t.Fatalf("PreviousUntil %s of the overlap = %v, want none", name, got.PreviousUntil)
+			}
 		}
 		stopped, _ := rotate(t, f, plain.ID, access.RotateTokenInput{StopPrevious: true})
 		if stopped.PreviousUntil != nil || listOf(plain.ID).PreviousUntil != nil {

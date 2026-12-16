@@ -5719,7 +5719,7 @@ export interface paths {
         };
         /**
          * List the signed-in user's API tokens
-         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret is stored. The secret is never listed. Session only: a token is refused with session_required.
+         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, and whether API tokens and write tokens are on for this instance. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
          */
         get: operations["listMyTokens"];
         put?: never;
@@ -18523,7 +18523,7 @@ export interface components {
             name: string;
             /**
              * Format: date-time
-             * @description When the previous secret of a rotation stops working; present while one is stored
+             * @description When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once
              */
             previousUntil?: string;
         };

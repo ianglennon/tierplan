@@ -125,8 +125,10 @@ type TokenInfo struct {
 	// Envs are the environments of a listed token, ordered by name. It is nil for
 	// an all-environments token and non-nil, possibly empty, for a listed one.
 	Envs []TokenEnv
-	// PreviousUntil is when the previous secret of a rotation stops working. It is present
-	// while a previous secret is stored and nil otherwise (D-11).
+	// PreviousUntil is when the previous secret of a rotation stops working. It is present only
+	// while that secret still works, that is strictly after the moment of the read, and nil
+	// otherwise (D-11, IN-02). The stored previous hash and hint stay in the row until the next
+	// rotation: the audit of a refused old secret needs them (AM-05).
 	PreviousUntil *time.Time
 }
 
@@ -346,7 +348,8 @@ func (s *Service) ListTokens(ctx context.Context, ownerID string) ([]TokenInfo, 
 }
 
 // tokenInfoOfRow is how every result describes a token: the list row, with the environments of
-// a listed token (non-nil, possibly empty) and the end of a stored previous secret.
+// a listed token (non-nil, possibly empty) and the end of the previous secret's overlap while the
+// overlap is still running at now.
 func tokenInfoOfRow(r sqlc.ListOwnerAPITokensRow, envs map[string][]TokenEnv, now time.Time) TokenInfo {
 	t := TokenInfo{
 		ID: r.ID, Name: r.Name, Hint: r.Hint, Mode: r.Mode, EnvScope: r.EnvScope,
@@ -368,8 +371,10 @@ func tokenInfoOfRow(r sqlc.ListOwnerAPITokensRow, envs map[string][]TokenEnv, no
 		t.LastUsedAt = &u
 	}
 	if r.PrevExpiresAt.Valid {
-		p := time.Unix(0, r.PrevExpiresAt.Int64).UTC()
-		t.PreviousUntil = &p
+		// The half-open window of the bearer: the previous secret works while now is before this instant.
+		if p := time.Unix(0, r.PrevExpiresAt.Int64).UTC(); p.After(now) {
+			t.PreviousUntil = &p
+		}
 	}
 	return t
 }

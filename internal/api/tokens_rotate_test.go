@@ -529,6 +529,12 @@ func TestTokenRotateAPI(t *testing.T) {
 		if secretShape.MatchString(lrec.Body.String()) || strings.Contains(lrec.Body.String(), got.Secret) || strings.Contains(lrec.Body.String(), old.Secret) {
 			t.Errorf("the list carries a secret: %s", lrec.Body)
 		}
+		// Once the overlap is over the list stops reporting it: the old secret no longer works (IN-02).
+		f.clk.t = start.Add(time.Hour)
+		if row := listed(t, f, cookie, old.Token.ID); row.PreviousUntil != nil {
+			t.Errorf("listed previousUntil after the overlap = %v, want none", *row.PreviousUntil)
+		}
+		f.clk.t = start
 		// A listed token shows only the rotated one, still with the one overlap.
 		if list, _ := f.listTokens(t, cookie); len(list.Tokens) != 1 {
 			t.Errorf("%d tokens listed after a rotation, want 1", len(list.Tokens))
