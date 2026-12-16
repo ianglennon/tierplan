@@ -198,16 +198,14 @@ func TestEventStreamEndsForAToken(t *testing.T) {
 		_, secret := mintToken(t, f.authFixture, "admin", nil)
 		path := "/api/env/" + f.env.ID + "/containers/any-container/logs/stream"
 		c := openSSEBearer(t, f.authFixture, path, secret, "")
+		// The status is set before the problem body is written, so let the refused request
+		// finish before reading its body: a loaded run can look in between.
+		c.awaitEnd(t, "the refused log stream was answered")
 		if got := c.status0(); got != http.StatusForbidden {
 			t.Fatalf("a token on a log stream = %d, want 403", got)
 		}
 		if body := c.bodyString(); !strings.Contains(body, "token_not_permitted") {
 			t.Fatalf("a token on a log stream was answered %q, want token_not_permitted", body)
-		}
-		select {
-		case <-c.done:
-		case <-testsupport.Context(t).Done():
-			t.Fatal("the refused log stream is still open")
 		}
 	})
 }
