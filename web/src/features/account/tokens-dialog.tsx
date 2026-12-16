@@ -117,7 +117,7 @@ function RevokeTokenDialog({ token, onClose, onDone, restoreFocus }: RevokeToken
         }}
       >
         <AlertDialogHeader>
-          <AlertDialogTitle className="break-words">
+          <AlertDialogTitle className="wrap-anywhere">
             {t("tokens.revoke.title", { name: token?.name ?? "" })}
           </AlertDialogTitle>
           <AlertDialogDescription>{t("tokens.revoke.body")}</AlertDialogDescription>

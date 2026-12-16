@@ -518,7 +518,7 @@ describe("revoking a token (TOK-04)", () => {
     fireEvent.click(within(d).getByRole("button", { name: `Revoke, ${name}` }));
     const confirm = await screen.findByRole("alertdialog");
     const title = within(confirm).getByText(`Revoke ${name}?`);
-    expect(title.className).toContain("break-words");
+    expect(title.className).toContain("wrap-anywhere");
   });
 });
 
