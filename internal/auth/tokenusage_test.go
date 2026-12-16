@@ -101,6 +101,37 @@ func TestTokenUsage(t *testing.T) {
 		}
 	})
 
+	t.Run("the previous secret has a window of its own", func(t *testing.T) {
+		f := newUsageFixture(t)
+		f.token(t, "tok")
+		at := f.clk.now()
+		if !f.u.Touch("tok", "203.0.113.9", at) {
+			t.Fatal("first use of the current secret not due")
+		}
+		if !f.u.TouchPrevious("tok", "203.0.113.9", at.Add(time.Minute)) {
+			t.Fatal("first use of the previous secret swallowed by the current secret's window")
+		}
+		if f.u.TouchPrevious("tok", "203.0.113.9", at.Add(30*time.Minute)) {
+			t.Fatal("second use of the previous secret in the hour is due")
+		}
+		if f.u.Touch("tok", "203.0.113.9", at.Add(31*time.Minute)) {
+			t.Fatal("a previous use opened a second window for the current secret")
+		}
+		if !f.u.TouchPrevious("tok", "203.0.113.9", at.Add(time.Minute+time.Hour)) {
+			t.Fatal("previous use an hour after its window began is not due")
+		}
+		// Both feed the one pending entry, the newer time winning.
+		if f.u.Pending() != 1 {
+			t.Fatalf("pending = %d, want 1 entry per token", f.u.Pending())
+		}
+		if err := f.u.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if gotAt, _ := f.row(t, "tok"); !gotAt.Valid || gotAt.Int64 != at.Add(time.Minute+time.Hour).UnixNano() {
+			t.Errorf("last_used_at = %v, want the newest use", gotAt)
+		}
+	})
+
 	t.Run("flush writes the latest instant and the canonical address", func(t *testing.T) {
 		f := newUsageFixture(t)
 		f.token(t, "tok")
