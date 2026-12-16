@@ -129,7 +129,7 @@ describe("the token list states", () => {
     expect(await within(d).findByText("No API tokens")).toBeTruthy();
     expect(
       within(d).getByText(
-        "Create a token to let a script or a dashboard such as Homepage read from TierPlan.",
+        "Create a token to let a script or a dashboard such as Homepage connect to TierPlan.",
       ),
     ).toBeTruthy();
     expect(within(d).queryByRole("table")).toBeNull();

@@ -8,6 +8,7 @@ import type { TokenInfo } from "@/api/tokens";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TokensTable } from "@/features/account/tokens-table";
 import "@/i18n";
+import { formatClock } from "@/lib/format";
 
 const token = (over: Partial<TokenInfo> = {}): TokenInfo => ({
   id: "t".repeat(32),
@@ -54,6 +55,29 @@ function renderTable(tokens: TokenInfo[]) {
     </TooltipProvider>,
   );
 }
+
+describe("TokensTable Phase 41 cells", () => {
+  // The tracer: a narrowed read-and-write token in a rotation overlap shows its badge, its
+  // environments in the server's order and the end of the old secret.
+  it("shows a narrowed read-and-write token in an overlap", () => {
+    const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    renderTable([
+      token({
+        mode: "write",
+        envScope: "listed",
+        envs: [
+          { id: "e1", name: "Production", reachable: true },
+          { id: "e2", name: "Staging", reachable: true },
+        ],
+        previousUntil: until,
+      }),
+    ]);
+    expect(screen.getByText("Read and write")).toBeTruthy();
+    const names = screen.getAllByText(/^(Production|Staging)$/).map((n) => n.textContent);
+    expect(names).toEqual(["Production", "Staging"]);
+    expect(screen.getByText(`Old secret works until ${formatClock(until)}`)).toBeTruthy();
+  });
+});
 
 describe("TokensTable focus stops (WR-06)", () => {
   it("makes neither the name nor the expiry a tab stop while they fit", () => {
