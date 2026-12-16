@@ -26,7 +26,7 @@ const (
 	// problemTokenLimit is the caller already holding the most live tokens allowed.
 	problemTokenLimit = "token_limit"
 	// problemTokensDisabled is a create while the API-token switch is off.
-	problemTokensDisabled = "api_tokens_disabled"
+	problemTokensDisabled = "api_tokens_disabled" //nolint:gosec // G101: a problem type, not a credential
 	// problemTokenName is a name that is empty or too long.
 	problemTokenName = "invalid_token_name"
 	// problemTokenExpiry is an expiry that is not in the future.

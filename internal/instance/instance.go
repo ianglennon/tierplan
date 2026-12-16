@@ -46,7 +46,7 @@ const (
 
 	// SettingAPITokensEnabled is the server-wide API token switch (D-11): "off" turns tokens off,
 	// anything else, or no row, reads as on.
-	SettingAPITokensEnabled = "api_tokens_enabled"
+	SettingAPITokensEnabled = "api_tokens_enabled" //nolint:gosec // G101: a setting key, not a credential
 )
 
 // The browser-shell limits: the defaults, and the ranges a stored or submitted value

@@ -71,7 +71,7 @@ const (
 	EnvHSTS = "TIERPLAN_HSTS"
 	// EnvAPITokens turns API tokens on or off for the whole server and locks the setting for the
 	// life of the process (D-11, AM-04).
-	EnvAPITokens = "TIERPLAN_API_TOKENS"
+	EnvAPITokens = "TIERPLAN_API_TOKENS" //nolint:gosec // G101: a variable name, not a credential
 )
 
 // The challenge and provider names the environment accepts. They equal acme.ChallengeHTTP01,

@@ -33,7 +33,7 @@ const (
 	ReasonAmbiguousCredential = "ambiguous_credential"
 	ReasonRateLimited         = "rate_limited"
 	// ReasonTokensDisabled is the refusal while the server-wide switch is off (D-11).
-	ReasonTokensDisabled = "api_tokens_disabled"
+	ReasonTokensDisabled = "api_tokens_disabled" //nolint:gosec // G101: a refusal reason, not a credential
 )
 
 // invalidTokenType and invalidTokenDetail are what every refused bearer is

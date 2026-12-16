@@ -10,7 +10,7 @@ import (
 )
 
 // tokenQueryValue is a token-shaped string: tpu_ and 49 base62 characters. It is not a real token.
-const tokenQueryValue = "tpu_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlM"
+const tokenQueryValue = "tpu_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlM" //nolint:gosec // G101: a made-up token shape for a test
 
 // TestTokenInQuery: a token shape in the query string is refused 400 token_in_query on every route
 // and method before authentication, and never echoed (D-05, T-40-07).

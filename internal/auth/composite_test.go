@@ -104,7 +104,7 @@ func request(withCookie bool, authz ...string) *http.Request {
 		r.Header.Add("Authorization", v)
 	}
 	if withCookie {
-		r.AddCookie(&http.Cookie{Name: "session", Value: "cookie-value"})
+		r.AddCookie(&http.Cookie{Name: "session", Value: "cookie-value"}) //nolint:gosec // G124: a request cookie in a test, not a Set-Cookie
 	}
 	return r
 }
