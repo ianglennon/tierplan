@@ -37,6 +37,8 @@ export type CreateTokenResult =
   | { kind: "rateLimited" }
   // Write tokens are switched off for the instance, so a write token cannot be made.
   | { kind: "writesDisabled" }
+  // One of the chosen environments is not one the caller can see now. The server never says which.
+  | { kind: "envNotFound" }
   | { kind: "invalid" }
   | { kind: "error" }
   // The request itself failed: no answer reached us.
@@ -69,7 +71,11 @@ export async function createMyToken(body: CreateTokenInput): Promise<CreateToken
       const wrong = problem.fields.some(
         (f) => f.location === "body.currentPassword" && f.message === "current_password_incorrect",
       );
-      return wrong ? { kind: "wrongPassword" } : { kind: "invalid" };
+      if (wrong) return { kind: "wrongPassword" };
+      const missing = problem.fields.some(
+        (f) => f.location === "body.envIds" && f.message === "env_not_found",
+      );
+      return missing ? { kind: "envNotFound" } : { kind: "invalid" };
     }
     return { kind: "error" };
   } catch {

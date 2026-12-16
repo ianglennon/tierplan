@@ -35,6 +35,9 @@ let enabled: boolean;
 let writes: boolean;
 let lists: number;
 let posts: Array<Record<string, unknown>>;
+// What the environments list answers: the environments the owner can see now.
+let environments: Array<{ id: string; name: string }>;
+let envStatus: number;
 // How the next create is answered.
 let create: (body: Record<string, unknown>) => Response | Promise<Response>;
 
@@ -60,6 +63,12 @@ beforeEach(() => {
   writes = true;
   lists = 0;
   posts = [];
+  environments = [
+    { id: "env-a", name: "Alpha" },
+    { id: "env-b", name: "Bravo" },
+    { id: "env-c", name: "Charlie" },
+  ];
+  envStatus = 200;
   create = created;
   setCsrfToken("csrf-1");
   vi.stubGlobal(
@@ -78,6 +87,10 @@ beforeEach(() => {
         const body = (await req.json()) as Record<string, unknown>;
         posts.push(body);
         return create(body);
+      }
+      if (path === "/api/environments" && req.method === "GET") {
+        if (envStatus !== 200) return Response.json({}, { status: envStatus });
+        return Response.json({ items: environments });
       }
       return Response.json({}, { status: 404 });
     }),
@@ -138,6 +151,12 @@ async function chooseExpiry(d: HTMLElement, option: string) {
   fireEvent.click(options.find((o) => o.textContent === option) as HTMLElement);
 }
 
+async function chooseEnvScope(d: HTMLElement, option: string) {
+  fireEvent.keyDown(within(d).getByRole("combobox", { name: "Environments" }), { key: "Enter" });
+  const options = await screen.findAllByRole("option");
+  fireEvent.click(options.find((o) => o.textContent === option) as HTMLElement);
+}
+
 // submit sends the form and waits for the show-once panel.
 async function createToken(d: HTMLElement, name = "Homepage") {
   type(d, name);
@@ -173,7 +192,9 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
       ),
     ).toBeTruthy();
     expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
-    expect(within(d).getByText("All environments")).toBeTruthy();
+    expect(within(d).getByRole("combobox", { name: "Environments" }).textContent).toContain(
+      "All environments",
+    );
 
     const panel = await createToken(d);
 
@@ -196,6 +217,21 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
         within(list).getByRole("button", { name: "Create token" }),
       ),
     );
+  });
+});
+
+describe("a token for chosen environments (D-05, the tracer)", () => {
+  it("creates a token for one chosen environment and shows it once", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    const alpha = (await within(d).findByRole("checkbox", { name: "Alpha" })) as HTMLButtonElement;
+    fireEvent.click(alpha);
+    const panel = await createToken(d);
+
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.envScope).toBe("listed");
+    expect(posts[0]?.envIds).toEqual(["env-a"]);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
   });
 });
 

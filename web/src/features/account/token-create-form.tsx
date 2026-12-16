@@ -2,10 +2,11 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Controller, useForm, useWatch } from "react-hook-form";
+import { Controller, type FieldErrors, useForm, useWatch } from "react-hook-form";
 
+import { environmentsQuery } from "@/api/environments";
 import { createMyToken, myTokensQuery, type TokenInfo } from "@/api/tokens";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -14,10 +15,18 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n/use-t";
 import { z } from "@/lib/zod-config";
 import { PasswordField } from "./password-field";
+import { TokenEnvPicker } from "./token-env-picker";
 import { expiresAtOf, expiryRefine, expiryShape, TokenExpiryField } from "./token-expiry-field";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
@@ -36,10 +45,15 @@ const KEY = {
   passwordIncorrect: "shell.account.changePassword.errors.currentIncorrect",
   rateLimited: "setup.errors.rateLimited",
   writesDisabled: "tokens.create.writesDisabled",
+  envRequired: "tokens.create.checklist.required",
+  envNotFound: "tokens.create.checklist.notFound",
 } as const;
 
 const MODES = ["read", "write"] as const;
 type Mode = (typeof MODES)[number];
+
+const ENV_SCOPES = ["all", "listed"] as const;
+type EnvScope = (typeof ENV_SCOPES)[number];
 
 // Validation here is UX only: the server checks the name and the date again.
 // Messages are i18n keys, never literals.
@@ -53,12 +67,19 @@ const schema = z
     mode: z.enum(MODES),
     // Read only while mode is write; dropped from the request and from state otherwise.
     currentPassword: z.string(),
+    // Kept while All environments is chosen, so choosing Chosen again finds the ticks; only
+    // sent with envScope listed.
+    envScope: z.enum(ENV_SCOPES),
+    envIds: z.array(z.string()),
     ...expiryShape,
   })
   .superRefine((value, ctx) => {
     expiryRefine(value, ctx);
     if (value.mode === "write" && value.currentPassword === "") {
       ctx.addIssue({ code: "custom", path: ["currentPassword"], message: KEY.passwordRequired });
+    }
+    if (value.envScope === "listed" && value.envIds.length === 0) {
+      ctx.addIssue({ code: "custom", path: ["envIds"], message: KEY.envRequired });
     }
   });
 
@@ -78,8 +99,7 @@ interface TokenCreateFormProps {
 }
 
 // TokenCreateForm is the create view (D-16): a name, the access (read-only, or read and write
-// with the owner's password again), and an expiry. Environments are still fixed text, because
-// every token sees every environment its owner can until the checklist lands.
+// with the owner's password again), the environments (all of them, or a checklist) and an expiry.
 export function TokenCreateForm({
   onCreated,
   onCancel,
@@ -97,7 +117,15 @@ export function TokenCreateForm({
 
   const form = useForm<Values>({
     resolver: zodResolver(schema),
-    defaultValues: { name: "", mode: "read", currentPassword: "", expiry: "d90", date: "" },
+    defaultValues: {
+      name: "",
+      mode: "read",
+      currentPassword: "",
+      envScope: "all",
+      envIds: [],
+      expiry: "d90",
+      date: "",
+    },
     mode: "onSubmit",
   });
   const accessMode = useWatch({ control: form.control, name: "mode" });
@@ -111,6 +139,20 @@ export function TokenCreateForm({
     form.setValue("mode", "read");
     form.setValue("currentPassword", "");
   }, [writesOff, form]);
+  const envScope = useWatch({ control: form.control, name: "envScope" });
+  const envIds = useWatch({ control: form.control, name: "envIds" });
+  // Read at close time of the scope Select, after the choice has landed.
+  const latestScope = useRef(envScope);
+  latestScope.current = envScope;
+  const firstEnvRef = useRef<HTMLButtonElement>(null);
+  const envGroupRef = useRef<HTMLDivElement>(null);
+  // The environments the owner can see now: the picker reads the same query. With none, there is
+  // nothing to choose and the form stays on All environments.
+  const environments = useQuery(environmentsQuery);
+  const noEnvironments = environments.isSuccess && (environments.data.items ?? []).length === 0;
+  useEffect(() => {
+    if (noEnvironments) form.setValue("envScope", "all");
+  }, [noEnvironments, form]);
   const errors = form.formState.errors;
   const errorOf = (name: keyof Values) => {
     const message = errors[name]?.message;
@@ -139,16 +181,40 @@ export function TokenCreateForm({
     }
   }
 
+  function chooseScope(next: EnvScope) {
+    form.setValue("envScope", next);
+    if (next === "all") form.clearErrors("envIds");
+  }
+
+  // The checklist's first checkbox, or the box itself when the list has none to focus.
+  function focusChecklist() {
+    (firstEnvRef.current ?? envGroupRef.current)?.focus();
+  }
+
+  // Fields above the checklist keep the focus the resolver gave them; the checklist is next.
+  function invalid(failed: FieldErrors<Values>) {
+    if (failed.envIds && !failed.name) focusChecklist();
+  }
+
   async function submit(values: Values) {
     if (inFlight.current) return;
     setBusy(true);
     setFormError(null);
+    // A list that failed to load says nothing to choose from: Chosen environments is blocked.
+    if (values.envScope === "listed" && environments.isError) {
+      form.setError("envIds", { type: "validate", message: KEY.envRequired });
+      focusChecklist();
+      setBusy(false);
+      return;
+    }
     try {
       const write = values.mode === "write" && !writesOff;
       const result = await mutation.mutateAsync({
         name: values.name.trim(),
         mode: write ? "write" : "read",
         ...(write ? { currentPassword: values.currentPassword } : {}),
+        envScope: values.envScope,
+        ...(values.envScope === "listed" ? { envIds: values.envIds } : {}),
         expiresAt: expiresAtOf(values, new Date()),
       });
       switch (result.kind) {
@@ -172,6 +238,12 @@ export function TokenCreateForm({
           setFormError({ key: KEY.writesDisabled });
           // The list says the same once it is read again, and the dialog's switch with it.
           void queryClient.invalidateQueries({ queryKey: myTokensQuery.queryKey });
+          return;
+        case "envNotFound":
+          form.setError("envIds", { type: "server", message: KEY.envNotFound });
+          // Read again: the ticks for environments that are gone drop when the answer lands.
+          void queryClient.invalidateQueries({ queryKey: environmentsQuery.queryKey });
+          envGroupRef.current?.focus();
           return;
         case "nameTaken":
           form.setError("name", { type: "server", message: KEY.nameTaken });
@@ -216,7 +288,7 @@ export function TokenCreateForm({
   const password = form.register("currentPassword");
 
   return (
-    <form noValidate onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-4">
+    <form noValidate onSubmit={form.handleSubmit(submit, invalid)} className="flex flex-col gap-4">
       {formErrorText ? (
         <Alert variant="destructive" role="alert">
           <AlertDescription>{formErrorText}</AlertDescription>
@@ -300,6 +372,66 @@ export function TokenCreateForm({
               )}
             />
           </Field>
+          <Field data-invalid={errorOf("envIds") ? true : undefined}>
+            <FieldLabel htmlFor="token-create-env-scope">
+              {t("tokens.create.environments.label")}
+            </FieldLabel>
+            <Controller
+              control={form.control}
+              name="envScope"
+              render={({ field }) => (
+                <Select
+                  value={field.value}
+                  onValueChange={(next) => chooseScope(next as EnvScope)}
+                  disabled={pending}
+                >
+                  <SelectTrigger
+                    id="token-create-env-scope"
+                    className="h-11 w-full md:h-8"
+                    aria-describedby="token-create-env-scope-helper"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent
+                    onCloseAutoFocus={(event) => {
+                      // Choosing Chosen environments moves focus to the checklist it reveals.
+                      if (latestScope.current !== "listed") return;
+                      event.preventDefault();
+                      focusChecklist();
+                    }}
+                  >
+                    <SelectItem value="all">{t("tokens.create.environments.all")}</SelectItem>
+                    <SelectItem value="listed" disabled={noEnvironments}>
+                      {t("tokens.create.environments.chosen")}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
+            />
+            <FieldDescription id="token-create-env-scope-helper">
+              {noEnvironments
+                ? t("tokens.create.environments.helperNone")
+                : t(
+                    envScope === "listed"
+                      ? "tokens.create.environments.helperChosen"
+                      : "tokens.create.environments.helperAll",
+                  )}
+            </FieldDescription>
+            {envScope === "listed" ? (
+              <TokenEnvPicker
+                value={envIds}
+                onChange={(ids) => {
+                  form.setValue("envIds", ids);
+                  form.clearErrors("envIds");
+                }}
+                onDrop={(ids) => form.setValue("envIds", ids)}
+                error={errorOf("envIds")}
+                disabled={pending}
+                firstRef={firstEnvRef}
+                groupRef={envGroupRef}
+              />
+            ) : null}
+          </Field>
           <TokenExpiryField
             idPrefix="token-create"
             control={form.control}
@@ -320,12 +452,6 @@ export function TokenCreateForm({
               inputProps={password}
             />
           ) : null}
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-xs font-semibold text-muted-foreground">
-              {t("tokens.create.environmentsLabel")}
-            </dt>
-            <dd>{t("tokens.create.environmentsValue")}</dd>
-          </dl>
         </FieldGroup>
         <DialogFooter>
           <Button type="button" variant="outline" className={TOUCH_HEIGHT} onClick={onCancel}>
