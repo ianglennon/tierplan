@@ -18750,6 +18750,28 @@
         ],
         "type": "object"
       },
+      "RotateMyTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "currentPassword": {
+            "description": "Your current password, needed only for a read-write token; at most 1024 characters",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years, and it replaces the old expiry",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stopPrevious": {
+            "description": "true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "RotatePreviewBody": {
         "additionalProperties": false,
         "properties": {
@@ -18957,6 +18979,29 @@
           "uid",
           "gid",
           "mode"
+        ],
+        "type": "object"
+      },
+      "RotatedMyTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "previousUntil": {
+            "description": "When the old secret stops working; absent when it stopped at once",
+            "format": "date-time",
+            "type": "string"
+          },
+          "secret": {
+            "description": "The token's new secret. It is shown this once and cannot be read again",
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/TokenBody",
+            "description": "The token, with its new hint"
+          }
+        },
+        "required": [
+          "token",
+          "secret"
         ],
         "type": "object"
       },
@@ -53689,6 +53734,68 @@
           }
         },
         "summary": "Revoke one of the caller's API tokens",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/me/tokens/{id}/rotate": {
+      "post": {
+        "description": "Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry. Audited as token.rotated. Session only: a token is refused with session_required.",
+        "operationId": "rotateMyToken",
+        "parameters": [
+          {
+            "description": "The token's ID, as the token list gives it",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The token's ID, as the token list gives it",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateMyTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedMyTokenBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate the secret of one of the caller's API tokens",
         "tags": [
           "account"
         ]

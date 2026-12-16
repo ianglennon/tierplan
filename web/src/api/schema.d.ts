@@ -5754,6 +5754,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/tokens/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the secret of one of the caller's API tokens
+         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry. Audited as token.rotated. Session only: a token is refused with session_required.
+         */
+        post: operations["rotateMyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/owned/{kind}/{resourceId}/eligible-owners": {
         parameters: {
             query?: never;
@@ -14675,6 +14695,17 @@ export interface components {
              */
             updated: number;
         };
+        RotateMyTokenBody: {
+            /** @description Your current password, needed only for a read-write token; at most 1024 characters */
+            currentPassword?: string;
+            /**
+             * Format: date-time
+             * @description RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years, and it replaces the old expiry
+             */
+            expiresAt?: string | null;
+            /** @description true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first */
+            stopPrevious?: boolean;
+        };
         RotatePreviewBody: {
             /** @description The ID of the object to replace */
             id: string;
@@ -14763,6 +14794,17 @@ export interface components {
             stack: string;
             /** @description The owner of the file; kept */
             uid: string;
+        };
+        RotatedMyTokenBody: {
+            /**
+             * Format: date-time
+             * @description When the old secret stops working; absent when it stopped at once
+             */
+            previousUntil?: string;
+            /** @description The token's new secret. It is shown this once and cannot be read again */
+            secret: string;
+            /** @description The token, with its new hint */
+            token: components["schemas"]["TokenBody"];
         };
         RouteAppliedBody: {
             /**
@@ -32899,6 +32941,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rotateMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateMyTokenBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotatedMyTokenBody"];
+                };
             };
             /** @description Error */
             default: {
