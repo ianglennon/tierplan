@@ -707,6 +707,9 @@ var tokenDetails = map[string]string{
 	rbac.TokenSessionRequired: "This route needs a signed-in session. An API token cannot use it.",
 	rbac.TokenReadOnly:        "This token is read-only, and this route changes state.",
 	rbac.TokenNotPermitted:    "API tokens cannot use this route.",
+	// Write tokens off (phase 41 D-15): the token is not read-only, the server
+	// is not taking writes from tokens.
+	rbac.TokenWritesDisabled: "Write tokens are turned off on this server. This token acts as read-only for now.",
 }
 
 // tokenGate refuses a principal that carries a token scope on a route whose

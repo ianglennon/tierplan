@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -365,4 +366,60 @@ func TestTokenAuditDetails(t *testing.T) {
 	if _, has := d["credential_id"]; has || d["via"] != "bearer" {
 		t.Errorf("token with no ID: %v, want only via bearer", d)
 	}
+}
+
+// writesOffRouter is a router whose Checker reads writes live from flag, over the
+// token fixture's store and the default registry, where containers.control is a
+// Write-class permission and environments.read a Read-class one (phase 41 D-15).
+func writesOffRouter(f *fixture, flag *atomic.Bool) *Router {
+	return New(Options{
+		Checker:       rbac.NewChecker(f.s, rbac.WithTokenWrites(flag.Load)),
+		Authenticator: tokenAuth{},
+		EnvResolver:   fakeEnvs{"env-on": {ID: "env-on", Name: "On", Enabled: true}},
+		Auditor:       f.audit,
+		PublicOrigin:  func() string { return publicOrigin },
+	})
+}
+
+// TestTokenWritesOff: with write tokens off, a stored write token acts as read
+// (phase 41 D-15). The flag is flipped between requests on one router, never
+// rebuilt, so it is read live.
+func TestTokenWritesOff(t *testing.T) {
+	const writePath = "/api/env/env-on/control"
+	t.Run("write route", func(t *testing.T) {
+		f := newTokenFixture(t, nil)
+		f.addUser(t, "operator")
+		f.grant(t, "operator", "operator", "env-on")
+		var flag atomic.Bool
+		flag.Store(true)
+		r := writesOffRouter(f, &flag)
+		Register(r, huma.Operation{OperationID: "control", Method: http.MethodPost, Path: "/api/env/{envId}/control"},
+			rbac.Require(rbac.PermContainersControl), echoEnv)
+		h := r.Handler()
+
+		if rec := do(h, http.MethodPost, writePath, as("operator"), withToken("write"), header("Origin", publicOrigin)); rec.Code != http.StatusOK {
+			t.Fatalf("writes on: status %d, want 200: %s", rec.Code, rec.Body)
+		}
+		if n := len(f.audit.all()); n != 0 {
+			t.Fatalf("writes on: audited %d entries, want none", n)
+		}
+
+		flag.Store(false)
+		rec := do(h, http.MethodPost, writePath, as("operator"), withToken("write"), header("Origin", publicOrigin))
+		if rec.Code != http.StatusForbidden || problemType(t, rec) != rbac.TokenWritesDisabled {
+			t.Fatalf("writes off: status %d type %q, want 403 %q: %s", rec.Code, problemType(t, rec), rbac.TokenWritesDisabled, rec.Body)
+		}
+		if !strings.Contains(rec.Body.String(), tokenDetails[rbac.TokenWritesDisabled]) {
+			t.Fatalf("writes off: body %s lacks the detail %q", rec.Body, tokenDetails[rbac.TokenWritesDisabled])
+		}
+		e := one(t, f.audit)
+		if e.Action != audit.ActionPermissionDenied || e.Reason != rbac.TokenWritesDisabled || e.Actor.ID != "operator" {
+			t.Fatalf("audit = %+v, want permission.denied reason %q by operator", e, rbac.TokenWritesDisabled)
+		}
+
+		flag.Store(true)
+		if rec := do(h, http.MethodPost, writePath, as("operator"), withToken("write"), header("Origin", publicOrigin)); rec.Code != http.StatusOK {
+			t.Fatalf("writes back on: status %d, want 200: %s", rec.Code, rec.Body)
+		}
+	})
 }
