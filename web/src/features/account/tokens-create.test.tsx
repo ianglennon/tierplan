@@ -235,6 +235,186 @@ describe("a token for chosen environments (D-05, the tracer)", () => {
   });
 });
 
+describe("the environments rules of the form (D-05, UC-41-08 to UC-41-16)", () => {
+  const checklist = (d: HTMLElement) =>
+    within(d).getByRole("group", { name: "Environments this token can use" });
+  const scope = (d: HTMLElement) => within(d).getByRole("combobox", { name: "Environments" });
+  const envError =
+    "One of those environments is no longer available. Check your choices and try again.";
+
+  it("says what All environments means and how Chosen differs, and keeps the checklist hidden for All", async () => {
+    const { d } = await openCreate();
+    expect(
+      within(d).getByText(
+        "It can use every environment you can see, including environments added later.",
+      ),
+    ).toBeTruthy();
+    expect(within(d).queryByRole("group", { name: "Environments this token can use" })).toBeNull();
+
+    await chooseEnvScope(d, "Chosen environments");
+    expect(
+      within(d).getByText(
+        "It can use only the environments you tick. Environments added later aren't included.",
+      ),
+    ).toBeTruthy();
+    expect(checklist(d)).toBeTruthy();
+  });
+
+  it("moves focus to the first checkbox when Chosen environments is picked", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    const first = await within(d).findByRole("checkbox", { name: "Alpha" });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+  });
+
+  it("sends envScope all and no envIds key for All environments", async () => {
+    const { d } = await openCreate();
+    await createToken(d);
+    expect(posts[0]?.envScope).toBe("all");
+    expect("envIds" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("keeps the ticks when All is chosen again, sends no envIds, and shows them again for Chosen (UC-41-11)", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    fireEvent.click(await within(d).findByRole("checkbox", { name: "Bravo" }));
+    await chooseEnvScope(d, "All environments");
+    expect(within(d).queryByRole("group", { name: "Environments this token can use" })).toBeNull();
+
+    await chooseEnvScope(d, "Chosen environments");
+    const bravo = await within(d).findByRole("checkbox", { name: "Bravo" });
+    expect(bravo.getAttribute("aria-checked")).toBe("true");
+    expect(within(d).getByText("1 selected")).toBeTruthy();
+
+    await chooseEnvScope(d, "All environments");
+    await createToken(d);
+    expect(posts[0]?.envScope).toBe("all");
+    expect("envIds" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("sends the ticked IDs, in the order they were ticked, with envScope listed", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    fireEvent.click(await within(d).findByRole("checkbox", { name: "Charlie" }));
+    fireEvent.click(within(d).getByRole("checkbox", { name: "Alpha" }));
+    await createToken(d);
+    expect(posts[0]?.envScope).toBe("listed");
+    expect(posts[0]?.envIds).toEqual(["env-c", "env-a"]);
+  });
+
+  it("refuses Chosen with nothing ticked, sends nothing and focuses the first checkbox (UC-41-08)", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    const first = await within(d).findByRole("checkbox", { name: "Alpha" });
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect(await within(d).findByText("Pick at least one environment.")).toBeTruthy();
+    expect(posts).toHaveLength(0);
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    fireEvent.click(first);
+    await waitFor(() => expect(within(d).queryByText("Pick at least one environment.")).toBeNull());
+  });
+
+  it("disables Chosen environments with its reason when the owner sees none, and stays on All (UC-41-14)", async () => {
+    environments = [];
+    const { d } = await openCreate();
+    expect(
+      await within(d).findByText(
+        "You can't see any environments yet, so there's nothing to choose.",
+      ),
+    ).toBeTruthy();
+    fireEvent.keyDown(scope(d), { key: "Enter" });
+    const options = await screen.findAllByRole("option");
+    const chosen = options.find((o) => o.textContent === "Chosen environments") as HTMLElement;
+    expect(chosen.getAttribute("aria-disabled")).toBe("true");
+    // A click on a disabled item chooses nothing; Esc closes the list.
+    fireEvent.click(chosen);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(scope(d).textContent).toContain("All environments");
+    expect(within(d).queryByRole("group", { name: "Environments this token can use" })).toBeNull();
+  });
+
+  it("lets Create work for All environments while the list loads (UC-41-15)", async () => {
+    // The list never answers.
+    const real = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((req: Request) =>
+        new URL(req.url).pathname === "/api/environments"
+          ? new Promise<Response>(() => {})
+          : real(req),
+      ),
+    );
+    const { d } = await openCreate();
+    const panel = await createToken(d);
+    expect(posts[0]?.envScope).toBe("all");
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+  });
+
+  it("blocks Chosen when the list failed to load, and still lets All through (UC-41-16)", async () => {
+    queryClient.setQueryDefaults(["environments"], { retry: false });
+    try {
+      envStatus = 500;
+      const { d } = await openCreate();
+      await chooseEnvScope(d, "Chosen environments");
+      const alert = await within(d).findByText("Couldn't load your environments.");
+      expect(within(checklist(d)).getByText("Couldn't load your environments.")).toBe(alert);
+      type(d, "Homepage");
+      fireEvent.click(submitButton(d));
+
+      expect(await within(d).findByText("Pick at least one environment.")).toBeTruthy();
+      expect(posts).toHaveLength(0);
+
+      await chooseEnvScope(d, "All environments");
+      await createToken(d);
+      expect(posts[0]?.envScope).toBe("all");
+    } finally {
+      queryClient.setQueryDefaults(["environments"], { retry: 1 });
+    }
+  });
+
+  it("puts env_not_found on the checklist, reads the list again, drops the missing tick and focuses the checklist (UC-41-10)", async () => {
+    create = () => {
+      // Alpha is deleted between the render and the create.
+      environments = environments.filter((env) => env.id !== "env-a");
+      return Response.json(
+        {
+          status: 422,
+          title: "Unprocessable Entity",
+          errors: [{ location: "body.envIds", message: "env_not_found" }],
+        },
+        { status: 422 },
+      );
+    };
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    fireEvent.click(await within(d).findByRole("checkbox", { name: "Alpha" }));
+    fireEvent.click(within(d).getByRole("checkbox", { name: "Bravo" }));
+    expect(within(d).getByText("2 selected")).toBeTruthy();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect(await within(d).findByText(envError)).toBeTruthy();
+    await waitFor(() => expect(within(d).queryByRole("checkbox", { name: "Alpha" })).toBeNull());
+    expect(within(d).getByText("1 selected")).toBeTruthy();
+    expect(within(d).getByRole("checkbox", { name: "Bravo" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(checklist(d).contains(document.activeElement)).toBe(true);
+    expect(within(d).getByText(envError)).toBeTruthy();
+    expect(nameInput(d).value).toBe("Homepage");
+
+    // The next try sends what is left.
+    create = created;
+    fireEvent.click(submitButton(d));
+    await screen.findByRole("dialog", { name: "Token created" });
+    expect(posts.at(-1)?.envIds).toEqual(["env-b"]);
+  });
+});
+
 describe("a read and write token (D-01, D-02)", () => {
   const PASSWORD = "correct horse battery";
 
