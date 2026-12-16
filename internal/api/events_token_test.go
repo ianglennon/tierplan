@@ -211,3 +211,95 @@ func TestEventStreamEndsForAToken(t *testing.T) {
 		}
 	})
 }
+
+// awaitHeartbeats reads the stream until n more heartbeats have arrived and fails when it ends first.
+// A heartbeat is written after the tick's recheck of the caller (httpx.StillAuthorized), so n
+// heartbeats after a change prove the stream was rechecked n times and kept.
+func (c *sseConn) awaitHeartbeats(t *testing.T, n int, why string) {
+	t.Helper()
+	ctx := testsupport.Context(t)
+	for beats := 0; beats < n; {
+		select {
+		case fr, ok := <-c.frames:
+			if !ok {
+				t.Fatalf("the stream ended while waiting for heartbeats %s", why)
+			}
+			if fr.comment == "heartbeat" {
+				beats++
+			}
+		case <-ctx.Done():
+			t.Fatalf("only %d of %d heartbeats arrived %s", beats, n, why)
+		}
+	}
+	select {
+	case <-c.done:
+		t.Fatalf("the stream ended %s", why)
+	default:
+	}
+}
+
+// A write token's open stream is a Read route and stays open when the writes switch goes off (plan
+// 41-17, D-15, ROADMAP criterion 5 "in open streams too"): only a Write route is refused. The case of
+// a stream on a Write route is proven at the httpx seam in plan 41-02.
+func TestEventStreamStaysOpenWhenWritesGoOff(t *testing.T) {
+	t.Parallel()
+	const beat = 20 * time.Millisecond
+	f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+	_, secret := mintModeToken(t, f.authFixture, "admin", "write")
+	c := openTokenStream(t, f, secret)
+	c.awaitHeartbeats(t, 1, "before the switch changed")
+
+	f.inst.ApplyAPITokenWrites(false)
+	// The switch took: the same token is refused on a Write route, and the refusal names the switch.
+	rec := f.bearerDo(t, secret, http.MethodPost, "/api/pulls/nope/cancel", "")
+	if rec.Code != http.StatusForbidden || problemType(t, rec) != "api_writes_disabled" {
+		t.Fatalf("a write token on a Write route with writes off = %d %s, want 403 api_writes_disabled", rec.Code, rec.Body)
+	}
+	c.awaitHeartbeats(t, 3, "after the writes went off")
+
+	// A new stream of the same token opens too: reading is not a write.
+	second := openTokenStream(t, f, secret)
+	second.awaitHeartbeats(t, 1, "of a stream opened with writes off")
+
+	// Turning the writes back on changes nothing for the open stream either.
+	f.inst.ApplyAPITokenWrites(true)
+	c.awaitHeartbeats(t, 2, "after the writes came back")
+}
+
+// An open stream outlives a rotation of its token and the end of the overlap (plan 41-17, D-09): the
+// recheck is by token ID, never by secret. A revoke ends it, whichever secret opened it.
+func TestEventStreamSurvivesRotation(t *testing.T) {
+	t.Parallel()
+	const beat = 20 * time.Millisecond
+	f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+	id, oldSecret := mintToken(t, f.authFixture, "admin", nil)
+	onOld := openTokenStream(t, f, oldSecret)
+	onOld.awaitHeartbeats(t, 1, "before the rotation")
+
+	_, newSecret, err := f.access.RotateToken(context.Background(), tokenActor("admin"), "id-admin", id, access.RotateTokenInput{})
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	onNew := openTokenStream(t, f, newSecret)
+	onOld.awaitHeartbeats(t, 3, "after the rotation")
+	onNew.awaitHeartbeats(t, 1, "of a stream opened with the new secret")
+
+	// The overlap ends. The shared fake clock is read by the streams' goroutines, so the row ages
+	// instead, as TestEventStreamEndsForAToken's expired case does: the old secret's overlap ended an
+	// hour ago, as far as every read can tell.
+	if _, err := f.st.Write.Exec(`UPDATE api_tokens SET prev_expires_at = prev_expires_at - ? WHERE id = ?`, int64(2*time.Hour), id); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.call(t, authReq{method: http.MethodGet, path: f.streamPath(), headers: map[string]string{"Authorization": "Bearer " + oldSecret}})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("the old secret after its overlap = %d %s, want 401", rec.Code, rec.Body)
+	}
+	onOld.awaitHeartbeats(t, 3, "after the overlap ended")
+	onNew.awaitHeartbeats(t, 1, "after the overlap ended")
+
+	if err := f.access.RevokeToken(context.Background(), tokenActor("admin"), "id-admin", id); err != nil {
+		t.Fatal(err)
+	}
+	onOld.endsWithinBeats(t, 1, "the rotated token was revoked")
+	onNew.endsWithinBeats(t, 1, "the rotated token was revoked")
+}

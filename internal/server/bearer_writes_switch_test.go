@@ -4,11 +4,14 @@
 package server_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/server/servertest"
 )
@@ -141,6 +144,95 @@ func TestBearerWritesSwitch(t *testing.T) {
 		}
 	})
 
+	t.Run("create and rotate while off", func(t *testing.T) {
+		s := newBearerServer(t, nil, nil)
+		s.setPassword(servertest.ArchetypeOperatorA, switchPassword)
+		cookie, csrf := servertest.SessionFor(t, s.srv, s.ids[servertest.ArchetypeOperatorA])
+		_, writeID := s.mintScoped(servertest.ArchetypeOperatorA, "stored-write", "write", "all", nil, nil)
+		_, readID := s.mintScoped(servertest.ArchetypeOperatorA, "stored-read", "read", "all", nil, nil)
+		storedBefore := s.tokenRowSnapshot(writeID)
+		rowsBefore := s.tokenCount()
+		if got := s.putWritesSwitch(false); got != http.StatusOK {
+			t.Fatalf("PUT off answered %d, want 200", got)
+		}
+		post := func(path, body string) *httptest.ResponseRecorder {
+			return s.call(bearerCall{Method: http.MethodPost, Path: path, Cookie: cookie, CSRF: csrf, Body: body})
+		}
+
+		// A write create and a write rotation are refused, with the right password, and leave nothing.
+		// The routes' own refusal is a 409 conflict, not the gate's 403 on a token's request.
+		conflict := func(rec *httptest.ResponseRecorder, what string) {
+			t.Helper()
+			if rec.Code != http.StatusConflict || problemTypeOf(rec.Body.Bytes()) != rbac.TokenWritesDisabled {
+				t.Fatalf("%s with writes off = %d, body %s; want 409 %s", what, rec.Code, rec.Body, rbac.TokenWritesDisabled)
+			}
+		}
+		conflict(post("/api/me/tokens", `{"name":"new-write","mode":"write","currentPassword":"`+switchPassword+`"}`), "a write create")
+		conflict(post("/api/me/tokens/"+writeID+"/rotate", `{"currentPassword":"`+switchPassword+`"}`), "a write rotation")
+		if n := s.tokenCount(); n != rowsBefore {
+			t.Fatalf("api_tokens holds %d rows, was %d: a refused create left a row", n, rowsBefore)
+		}
+		if after := s.tokenRowSnapshot(writeID); after != storedBefore {
+			t.Fatalf("a refused rotation changed the row:\nbefore %s\nafter  %s", storedBefore, after)
+		}
+		for _, action := range []string{"token.created", "token.rotated"} {
+			if rows := s.auditRows(action); len(rows) != 0 {
+				t.Fatalf("a refused %s left %d audit rows, want none", action, len(rows))
+			}
+		}
+
+		// A read create, a read rotation and a revoke of the write token still work.
+		rec := post("/api/me/tokens", `{"name":"new-read"}`)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("read create with writes off = %d, body %s; want 201", rec.Code, rec.Body)
+		}
+		rec = post("/api/me/tokens/"+readID+"/rotate", `{}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("read rotate with writes off = %d, body %s; want 200", rec.Code, rec.Body)
+		}
+		rec = s.call(bearerCall{Method: http.MethodDelete, Path: "/api/me/tokens/" + writeID, Cookie: cookie, CSRF: csrf})
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("revoking a write token with writes off = %d, body %s; want 204", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("back on restores", func(t *testing.T) {
+		s := newBearerServer(t, nil, nil)
+		s.setPassword(servertest.ArchetypeOperatorA, switchPassword)
+		cookie, csrf := servertest.SessionFor(t, s.srv, s.ids[servertest.ArchetypeOperatorA])
+		// The token is made through the route, as an owner makes one, before the switch goes off.
+		rec := s.call(bearerCall{Method: http.MethodPost, Path: "/api/me/tokens", Cookie: cookie, CSRF: csrf,
+			Body: `{"name":"made-on","mode":"write","currentPassword":"` + switchPassword + `"}`})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("write create = %d, body %s; want 201", rec.Code, rec.Body)
+		}
+		var made struct {
+			Token  struct{ ID string } `json:"token"`
+			Secret string              `json:"secret"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &made); err != nil || made.Secret == "" {
+			t.Fatalf("create answer %s (%v)", rec.Body, err)
+		}
+		scale := func() (int, []byte) {
+			r := s.call(bearerCall{Method: http.MethodPost, Path: scalePath(envA), Token: made.Secret, Body: scaleBody})
+			return r.Code, r.Body.Bytes()
+		}
+		before := s.tokenRowSnapshot(made.Token.ID)
+		if got := s.putWritesSwitch(false); got != http.StatusOK {
+			t.Fatalf("PUT off answered %d, want 200", got)
+		}
+		code, body := scale()
+		refused(t, code, body, rbac.TokenWritesDisabled)
+		if got := s.putWritesSwitch(true); got != http.StatusOK {
+			t.Fatalf("PUT on answered %d, want 200", got)
+		}
+		code, body = scale()
+		passedGate(t, code, body)
+		if after := s.tokenRowSnapshot(made.Token.ID); after != before {
+			t.Fatalf("the token row changed with the switch:\nbefore %s\nafter  %s", before, after)
+		}
+	})
+
 	t.Run("no token reaches the switch", func(t *testing.T) {
 		s := newBearerServer(t, nil, nil)
 		for _, mode := range []string{"read", "write"} {
@@ -157,4 +249,21 @@ func TestBearerWritesSwitch(t *testing.T) {
 			t.Fatal("a token turned the writes switch off")
 		}
 	})
+}
+
+// switchPassword is the password the write-token tests give their owner, so a create or rotation of a
+// write token can re-enter it (D-02). The archetypes' own passwords are random and never known.
+const switchPassword = "a password for the writes switch tests"
+
+// setPassword gives the archetype's user a password the test knows. Call it before the user's session
+// is opened.
+func (s *bearerServer) setPassword(a servertest.Archetype, password string) {
+	s.t.Helper()
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if _, err := s.srv.Store().Write.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, hash, s.ids[a]); err != nil {
+		s.t.Fatal(err)
+	}
 }

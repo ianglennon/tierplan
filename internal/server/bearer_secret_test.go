@@ -49,6 +49,8 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 	logs := &lockedBuffer{}
 	s := newBearerServer(t, nil, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	admin := s.ids[servertest.ArchetypeInstanceAdmin]
+	// The administrator's password is known, so the write create and rotation below can re-enter it.
+	s.setPassword(servertest.ArchetypeInstanceAdmin, switchPassword)
 	cookie, csrf := servertest.SessionFor(t, s.srv, admin)
 
 	// every response but the create responses, as the wire carries them: status line, headers, body.
@@ -125,7 +127,56 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 	s.clk.advance(48 * time.Hour)
 	want(s.call(bearerCall{Path: path, Token: secret2}), http.StatusUnauthorized, "an expired token")
 
-	// The owner's list, then everything pending is written.
+	// Third token: a read-write one, created with the owner's password after a wrong one, then rotated with
+	// an overlap and listed (plan 41-17, D-12, Pitfall 13). The create and rotate responses carry their own
+	// secret once; the passwords, right and wrong, are in no response, audit row or log line at all.
+	const wrongPassword = "not the password of the administrator"
+	passwords := []string{switchPassword, wrongPassword}
+	var ownResponses []struct{ where, text, own string }
+	own := func(where string, rec *httptest.ResponseRecorder, secret string) {
+		var h strings.Builder
+		for k, v := range rec.Header() {
+			fmt.Fprintf(&h, "%s: %s\n", k, strings.Join(v, ", "))
+		}
+		ownResponses = append(ownResponses, struct{ where, text, own string }{where, fmt.Sprintf("%d\n%s\n%s", rec.Code, h.String(), rec.Body), secret})
+	}
+	want(s.call(bearerCall{Method: http.MethodPost, Path: "/api/me/tokens", Cookie: cookie, CSRF: csrf,
+		Body: fmt.Sprintf(`{"name":"leak-three","mode":"write","currentPassword":%q}`, wrongPassword)}), http.StatusUnprocessableEntity, "a write create with a wrong password")
+	rec3 := s.call(bearerCall{Method: http.MethodPost, Path: "/api/me/tokens", Cookie: cookie, CSRF: csrf,
+		Body: fmt.Sprintf(`{"name":"leak-three","mode":"write","currentPassword":%q}`, switchPassword)})
+	var created3 struct {
+		Token struct {
+			ID string `json:"id"`
+		} `json:"token"`
+		Secret string `json:"secret"`
+	}
+	if rec3.Code != http.StatusCreated || json.Unmarshal(rec3.Body.Bytes(), &created3) != nil || created3.Secret == "" {
+		t.Fatalf("write create = %d, want 201 with a secret; body %s", rec3.Code, rec3.Body)
+	}
+	id3, secret3 := created3.Token.ID, created3.Secret
+	if got := strings.Count(rec3.Body.String(), secret3); got != 1 {
+		t.Fatalf("the write create response holds the secret %d times, want once", got)
+	}
+	own("the write create response", rec3, secret3)
+	want(s.call(bearerCall{Path: path, Token: secret3}), http.StatusOK, "the write token")
+
+	rec4 := s.call(bearerCall{Method: http.MethodPost, Path: "/api/me/tokens/" + id3 + "/rotate", Cookie: cookie, CSRF: csrf,
+		Body: fmt.Sprintf(`{"currentPassword":%q}`, switchPassword)})
+	var rotated struct {
+		Secret string `json:"secret"`
+	}
+	if rec4.Code != http.StatusOK || json.Unmarshal(rec4.Body.Bytes(), &rotated) != nil || rotated.Secret == "" {
+		t.Fatalf("rotate = %d, want 200 with a secret; body %s", rec4.Code, rec4.Body)
+	}
+	secret4 := rotated.Secret
+	if got := strings.Count(rec4.Body.String(), secret4); got != 1 || strings.Contains(rec4.Body.String(), secret3) {
+		t.Fatalf("the rotate response holds the new secret %d times or the old one, want the new once and not the old; body %s", got, rec4.Body)
+	}
+	own("the rotate response", rec4, secret4)
+	want(s.call(bearerCall{Path: path, Token: secret4}), http.StatusOK, "the rotated secret")
+	want(s.call(bearerCall{Path: path, Token: secret3}), http.StatusOK, "the previous secret during its overlap")
+
+	// The owner's list, after the rotation, then everything pending is written.
 	want(s.call(bearerCall{Path: "/api/me/tokens", Cookie: cookie}), http.StatusOK, "the owner's token list")
 	s.flushUsage()
 	if err := s.srv.Refusals().Flush(t.Context()); err != nil {
@@ -133,7 +184,7 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 	}
 
 	// The rows the paths above had to write exist, so the scan below reads them.
-	for _, action := range []string{"token.created", "token.used", "token.revoked", "token.expired"} {
+	for _, action := range []string{"token.created", "token.used", "token.revoked", "token.expired", "token.rotated"} {
 		if len(s.auditRows(action)) == 0 {
 			t.Fatalf("no %s audit row was written, so the scan would prove nothing about it", action)
 		}
@@ -141,7 +192,7 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 
 	type secretForm struct{ name, value string }
 	var forms []secretForm
-	for _, sec := range []string{secret1, secret2} {
+	for _, sec := range []string{secret1, secret2, secret3, secret4} {
 		hash := auth.HashToken(sec)
 		forms = append(forms,
 			secretForm{"the secret", sec},
@@ -150,19 +201,33 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 			secretForm{"the hash in base64url", base64.RawURLEncoding.EncodeToString(hash)},
 		)
 	}
-	assertAbsent := func(where, text string) {
+	for _, pw := range passwords {
+		forms = append(forms, secretForm{"a submitted password", pw})
+	}
+	// assertAbsentExcept is assertAbsent for a text that may hold one secret, the one it was answered with.
+	assertAbsentExcept := func(where, text, allowed string) {
 		t.Helper()
 		lower := strings.ToLower(text)
 		for _, f := range forms {
+			if f.value == allowed {
+				continue
+			}
 			if strings.Contains(text, f.value) || strings.Contains(lower, strings.ToLower(f.value)) {
 				t.Errorf("%s holds %s", where, f.name)
 			}
 		}
 	}
+	assertAbsent := func(where, text string) {
+		t.Helper()
+		assertAbsentExcept(where, text, "")
+	}
 
-	// 1. no response but the create responses.
+	// 1. no response but the create responses, and those hold only their own secret.
 	for i, r := range seen {
 		assertAbsent(fmt.Sprintf("response %d", i), r)
+	}
+	for _, r := range ownResponses {
+		assertAbsentExcept(r.where, r.text, r.own)
 	}
 
 	// 2. the audit table, every column of every row.
@@ -171,9 +236,14 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 	// 3. the server's log.
 	assertAbsent("the server's log", logs.String())
 
-	// 4. api_tokens: only the hash is derived from the secret, and the hash is the hash.
-	assertAbsent("api_tokens outside its hash column", s.dumpTableExcept("api_tokens", "hash"))
-	for _, c := range []struct{ id, secret string }{{id1, secret1}, {id2, secret2}} {
+	// 4. api_tokens: only the hash (and, after a rotation, the previous hash) is derived from the secret,
+	// and each is the hash.
+	assertAbsent("api_tokens outside its hash columns", s.dumpTableExcept("api_tokens", "hash", "prev_hash"))
+	var prevHash []byte
+	if err := s.srv.Store().Read.QueryRow(`SELECT prev_hash FROM api_tokens WHERE id = ?`, id3).Scan(&prevHash); err != nil || !bytes.Equal(prevHash, auth.HashToken(secret3)) {
+		t.Errorf("token %s: prev_hash is not the hash of the secret it replaced (err %v)", id3, err)
+	}
+	for _, c := range []struct{ id, secret string }{{id1, secret1}, {id2, secret2}, {id3, secret4}} {
 		var hash []byte
 		var hint string
 		if err := s.srv.Store().Read.QueryRow(`SELECT hash, hint FROM api_tokens WHERE id = ?`, c.id).Scan(&hash, &hint); err != nil {
