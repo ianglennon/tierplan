@@ -371,6 +371,21 @@ describe("expiry (UC-11)", () => {
     expect(posts).toHaveLength(0);
   });
 
+  it("caps the custom date and refuses one beyond the cap, without a RangeError", async () => {
+    const { d } = await openCreate();
+    await chooseExpiry(d, "Custom date");
+    const date = (await within(d).findByLabelText("Expiry date")) as HTMLInputElement;
+    expect(date.max).toBe("2125-12-15");
+    type(d, "Homepage");
+
+    for (const far of ["2200-01-01", "9999-12-31", "275760-09-13"]) {
+      fireEvent.change(date, { target: { value: far } });
+      fireEvent.click(submitButton(d));
+      expect(await within(d).findByText("Pick a date less than 100 years ahead.")).toBeTruthy();
+      expect(posts).toHaveLength(0);
+    }
+  });
+
   it("hides the date again for a preset", async () => {
     const { d } = await openCreate();
     await chooseExpiry(d, "Custom date");

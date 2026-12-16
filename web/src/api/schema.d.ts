@@ -8265,7 +8265,7 @@ export interface components {
         CreateTokenBody: {
             /**
              * Format: date-time
-             * @description RFC 3339; null or absent means the token never expires. It must be in the future
+             * @description RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years
              */
             expiresAt?: string | null;
             /** @description A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens */

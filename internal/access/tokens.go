@@ -27,6 +27,9 @@ const (
 	MaxLiveTokens = 50
 	// MaxTokenName is the longest token name, in Unicode code points.
 	MaxTokenName = 64
+	// MaxTokenYears is how far ahead a custom expiry may lie. It keeps the instant well inside
+	// the range UnixNano can store (it wraps after the year 2262).
+	MaxTokenYears = 100
 )
 
 // The mode and scope every token of this phase carries. Write and
@@ -48,8 +51,8 @@ var (
 	ErrTokenNameTaken = errors.New("access: a live token already has that name")
 	// ErrTokenName is a name that is empty after trimming or over 64 characters.
 	ErrTokenName = errors.New("access: a token name is 1 to 64 characters")
-	// ErrTokenExpiry is an expiry that is not in the future.
-	ErrTokenExpiry = errors.New("access: a token's expiry must be in the future")
+	// ErrTokenExpiry is an expiry that is not in the future or lies more than MaxTokenYears ahead.
+	ErrTokenExpiry = errors.New("access: a token's expiry must be in the future, within 100 years")
 	// ErrTokenLimit is the owner already holding 50 live tokens; the error
 	// returned is a TokenLimitError that carries the count.
 	ErrTokenLimit = errors.New("access: the owner holds the most live tokens allowed")
@@ -102,7 +105,7 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 	var expires sql.NullInt64
 	expiresText := tokenNeverExpires
 	if in.ExpiresAt != nil {
-		if !in.ExpiresAt.After(now) {
+		if !in.ExpiresAt.After(now) || in.ExpiresAt.After(now.AddDate(MaxTokenYears, 0, 0)) {
 			return TokenInfo{}, "", ErrTokenExpiry
 		}
 		expires = sql.NullInt64{Int64: in.ExpiresAt.UnixNano(), Valid: true}

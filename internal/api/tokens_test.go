@@ -181,7 +181,8 @@ func TestTokensAPI(t *testing.T) {
 		f := newAuthFixture(t, config.Config{})
 		cookie, csrf := f.signIn(t, "admin", false)
 		now := f.clk.now()
-		for _, at := range []string{now.Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339)} {
+		far := now.AddDate(100, 1, 0).Format(time.RFC3339)
+		for _, at := range []string{now.Format(time.RFC3339), now.Add(-time.Hour).Format(time.RFC3339), far, "3000-01-01T00:00:00Z"} {
 			rec := f.createToken(t, cookie, csrf, fmt.Sprintf(`{"name":"Late","expiresAt":%q}`, at))
 			if rec.Code != http.StatusUnprocessableEntity || problemType(t, rec) != "invalid_token_expiry" {
 				t.Errorf("expiry %s: %d %s, want 422 invalid_token_expiry", at, rec.Code, rec.Body)

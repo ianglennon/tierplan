@@ -3103,7 +3103,7 @@
         "additionalProperties": false,
         "properties": {
           "expiresAt": {
-            "description": "RFC 3339; null or absent means the token never expires. It must be in the future",
+            "description": "RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years",
             "format": "date-time",
             "type": [
               "string",

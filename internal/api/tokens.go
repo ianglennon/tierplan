@@ -63,7 +63,7 @@ type TokensOutput struct {
 // CreateTokenBody is what the owner chooses for a new token.
 type CreateTokenBody struct {
 	Name      string     `json:"name" maxLength:"256" doc:"A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty" nullable:"true" doc:"RFC 3339; null or absent means the token never expires. It must be in the future"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty" nullable:"true" doc:"RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years"`
 }
 
 // CreateTokenInput is the create request.
@@ -114,7 +114,7 @@ func tokenError(d AccessDeps, op string, err error) error {
 	case errors.Is(err, access.ErrTokenName):
 		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenName, "A token name is 1 to 64 characters.")
 	case errors.Is(err, access.ErrTokenExpiry):
-		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenExpiry, "The expiry must be in the future.")
+		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenExpiry, "The expiry must be in the future and no more than 100 years away.")
 	case errors.Is(err, access.ErrNotFound):
 		return httpx.Problem(http.StatusNotFound, problemUserNotFound, "That user doesn't exist.")
 	}

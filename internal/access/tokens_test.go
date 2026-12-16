@@ -194,6 +194,25 @@ func TestCreateToken(t *testing.T) {
 		}
 	})
 
+	t.Run("an expiry past the storable range is refused", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		for _, year := range []int{3000, 9999} {
+			far := time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC)
+			if _, err := create(t, f, "alice", "ci", &far); !errors.Is(err, access.ErrTokenExpiry) {
+				t.Fatalf("expiry in %d: err = %v, want ErrTokenExpiry", year, err)
+			}
+		}
+		edge := testNow.AddDate(access.MaxTokenYears, 0, 0)
+		if _, err := create(t, f, "alice", "edge", &edge); err != nil {
+			t.Fatalf("expiry exactly %d years ahead = %v, want it accepted", access.MaxTokenYears, err)
+		}
+		over := edge.Add(time.Nanosecond)
+		if _, err := create(t, f, "alice", "over", &over); !errors.Is(err, access.ErrTokenExpiry) {
+			t.Fatalf("expiry just past %d years: err = %v, want ErrTokenExpiry", access.MaxTokenYears, err)
+		}
+	})
+
 	t.Run("no expiry stores NULL and an expiry is stored and audited", func(t *testing.T) {
 		f := newOwnedFixture(t)
 		f.addUser(t, "alice")

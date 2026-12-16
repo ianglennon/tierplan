@@ -28,12 +28,16 @@ const TOUCH_HEIGHT = "h-11 md:h-8";
 
 const NAME_MAX = 64;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// The server refuses an expiry more than 100 years ahead; the date input stops a year short of
+// that, so the end of the last allowed local day never crosses the server's bound.
+const MAX_YEARS_AHEAD = 99;
 
 const KEY = {
   nameRequired: "tokens.create.nameRequired",
   nameTooLong: "tokens.create.nameTooLong",
   nameTaken: "tokens.create.nameTaken",
   datePast: "tokens.create.datePast",
+  dateFar: "tokens.create.dateFar",
   server: "common.mutationFailed",
   unreachable: "common.errors.unreachable",
   disabled: "tokens.create.disabled",
@@ -52,6 +56,12 @@ function localDate(moment: Date): string {
   return `${moment.getFullYear()}-${month}-${day}`;
 }
 
+// maxDate is the last custom date the form offers: the date input's max, and the bound the
+// schema checks.
+function maxDate(now: Date): string {
+  return localDate(new Date(now.getFullYear() + MAX_YEARS_AHEAD, now.getMonth(), now.getDate()));
+}
+
 // Validation here is UX only: the server checks the name and the date again.
 // Messages are i18n keys, never literals.
 const schema = z
@@ -66,9 +76,13 @@ const schema = z
   })
   .superRefine((value, ctx) => {
     if (value.expiry !== "custom") return;
-    // YYYY-MM-DD compares correctly as text.
-    if (value.date === "" || value.date < localDate(new Date())) {
+    // YYYY-MM-DD compares correctly as text, but only with a four-digit year: a date input
+    // accepts years up to 275760, which a text compare would put before today.
+    const now = new Date();
+    if (value.date === "" || value.date < localDate(now)) {
       ctx.addIssue({ code: "custom", path: ["date"], message: KEY.datePast });
+    } else if (!/^\d{4}-\d{2}-\d{2}$/.test(value.date) || value.date > maxDate(now)) {
+      ctx.addIssue({ code: "custom", path: ["date"], message: KEY.dateFar });
     }
   });
 
@@ -273,6 +287,7 @@ export function TokenCreateForm({
                 id="token-create-date"
                 type="date"
                 min={today}
+                max={maxDate(new Date())}
                 {...date}
                 ref={(node) => {
                   date.ref(node);
