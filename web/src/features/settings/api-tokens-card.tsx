@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { type APITokenSettings, apiTokenSettingsQuery, updateApiTokenSettings } from "@/api/tokens";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -43,6 +43,10 @@ function ApiTokensBody({ settings }: { settings: APITokenSettings }) {
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Set synchronously when a save starts. Confirming closes the dialog in the same click, and that
+  // close handler would read the stale `saving` of its own render and drop the draft, so the switch
+  // would snap back to On during the save and after a failure.
+  const committing = useRef(false);
 
   // TIERPLAN_API_TOKENS fixes the switch (D-11): it shows what the variable says, nothing can
   // be saved, and the lock says which variable (the API's) and what is kept underneath. The
@@ -55,9 +59,11 @@ function ApiTokensBody({ settings }: { settings: APITokenSettings }) {
 
   async function commit(enabled: boolean) {
     if (!canWrite || locked || saving) return;
+    committing.current = true;
     setSaving(true);
     setFailure(null);
     const result = await updateApiTokenSettings(enabled);
+    committing.current = false;
     setSaving(false);
     if (result.kind === "ok") {
       queryClient.setQueryData(apiTokenSettingsQuery.queryKey, result.settings);
@@ -147,8 +153,10 @@ function ApiTokensBody({ settings }: { settings: APITokenSettings }) {
         open={confirmOpen}
         onOpenChange={(open) => {
           setConfirmOpen(open);
-          // Cancel, Esc or a click outside: nothing is sent and the switch goes back.
-          if (!open && !saving) setDraft(undefined);
+          // Cancel, Esc or a click outside: nothing is sent and the switch goes back. Confirming
+          // keeps the draft until the save settles: success or a lock clears it in commit, and a
+          // failure keeps it with the error, so Save can retry.
+          if (!open && !committing.current) setDraft(undefined);
         }}
       >
         <AlertDialogContent className="sm:max-w-120">

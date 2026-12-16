@@ -238,6 +238,48 @@ describe("ApiTokensCard", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
+  it("keeps the switch Off while the turn-off save is pending (WR-05)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    let release: (r: Response) => void = () => {};
+    putAnswer = () => new Promise<Response>((resolve) => (release = resolve));
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off API tokens" }));
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("false");
+
+    held = { enabled: false, storedEnabled: false, locked: false };
+    await act(async () => release(Response.json(held)));
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("API tokens turned off."));
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("keeps the switch Off, with the error and Save enabled, when the turn-off save fails (WR-05)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    putAnswer = () => Response.json({}, { status: 500 });
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off API tokens" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Something went wrong. Try again.",
+    );
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(save().getAttribute("aria-disabled")).toBe("false");
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
   it("is read-only without settings.write (UC-25)", async () => {
     me = makeMe({ permissions: { global: ["settings.read"], environments: {} } });
     renderCard();
