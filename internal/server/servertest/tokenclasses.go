@@ -14,7 +14,7 @@ import (
 // This file holds the expected token class of every route (D-12, D-14), written
 // from the decisions (D-06, D-07, D-08 and the AK1 record CP-1 to CP-11) and not
 // from rbac's classification code: nothing here calls Registry.TokenRouteClass,
-// rbac.TokenVerdict or reads a permission's TokenClass, so a bug in that code
+// the rbac verdict function or reads a permission's TokenClass, so a bug in that code
 // cannot hide itself by agreeing with its own test. When a test built on these
 // expectations fails, decide which side is wrong; never copy the code's answer
 // into the hand lists below without a review.
@@ -173,8 +173,26 @@ func ExpectedRouteClass(rec httpx.RouteRecord) (rbac.RouteClass, bool) {
 
 // ExpectedTokenVerdict is the problem code D-03 refuses a token of mode with on
 // a route of class called with method, or "" when the token gets through to the
-// Checker. No route is ReadSafe in Phase 39 (D-04), so there is no ReadSafe input.
-func ExpectedTokenVerdict(class rbac.RouteClass, method string, mode rbac.TokenMode) string {
+// Checker. No route is ReadSafe (D-04), so there is no ReadSafe input.
+//
+// writesOn is whether write tokens are switched on (D-15). With writes off a
+// stored write scope acts as a read scope, so where the write scope would pass
+// and a read scope is refused token_read_only the answer is api_writes_disabled
+// instead; every other expectation is unchanged, and session_required and
+// token_not_permitted are never relabelled. It is written from the rules, never
+// from the rbac verdict function or the Checker, so the code under test cannot vouch for
+// itself.
+func ExpectedTokenVerdict(class rbac.RouteClass, method string, mode rbac.TokenMode, writesOn bool) string {
+	verdict := expectedModeVerdict(class, method, mode)
+	if mode == rbac.TokenModeWrite && !writesOn && verdict == "" &&
+		expectedModeVerdict(class, method, rbac.TokenModeRead) == rbac.TokenReadOnly {
+		return rbac.TokenWritesDisabled
+	}
+	return verdict
+}
+
+// expectedModeVerdict is the D-03 verdict with write tokens on.
+func expectedModeVerdict(class rbac.RouteClass, method string, mode rbac.TokenMode) string {
 	if mode != rbac.TokenModeRead && mode != rbac.TokenModeWrite {
 		return rbac.TokenNotPermitted
 	}

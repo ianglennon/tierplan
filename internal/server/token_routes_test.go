@@ -220,7 +220,7 @@ func TestTokenRouteClassesCoverEveryRoute(t *testing.T) {
 			if rec.Req.Public {
 				v = "" // the gate never runs on a Public route
 			}
-			if exp := servertest.ExpectedTokenVerdict(want, rec.Method, mode); v != exp {
+			if exp := servertest.ExpectedTokenVerdict(want, rec.Method, mode, true); v != exp {
 				t.Errorf("%s: %s scope verdict %q, expected %q", key, mode, v, exp)
 			}
 		}

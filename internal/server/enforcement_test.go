@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -51,13 +52,25 @@ type enforcement struct {
 	// that sent hundreds of them from one address would see later refusals folded
 	// into a summary row instead of one row each.
 	seq int
+	// writesOn is whether write tokens are switched on: false when the server was
+	// built with TIERPLAN_API_TOKEN_WRITES=off (D-15). The token expectation reads
+	// it.
+	writesOn bool
 }
 
 func newEnforcement(t *testing.T) *enforcement {
 	t.Helper()
+	return newEnforcementEnv(t, nil)
+}
+
+// newEnforcementEnv builds the server newEnforcement does with extra environment
+// variables, so the matrix can run a second time with write tokens off.
+func newEnforcementEnv(t *testing.T, extra map[string]string) *enforcement {
+	t.Helper()
 	fl := pflag.NewFlagSet("enforcement", pflag.ContinueOnError)
 	config.BindFlags(fl)
 	env := map[string]string{"TIERPLAN_DATA_DIR": t.TempDir() + "/data"}
+	maps.Copy(env, extra)
 	cfg, err := config.Load(fl, func(k string) string { return env[k] }, os.ReadFile)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +85,8 @@ func newEnforcement(t *testing.T) *enforcement {
 	t.Cleanup(func() { _ = srv.Close() })
 	return &enforcement{
 		t: t, srv: srv, h: srv.Handler(),
-		ids: servertest.SeedArchetypes(t, srv.Store(), envA, envB),
+		ids:      servertest.SeedArchetypes(t, srv.Store(), envA, envB),
+		writesOn: env[config.EnvAPITokenWrites] != "off",
 	}
 }
 
@@ -695,6 +709,7 @@ var tokenCodes = map[string]bool{
 	rbac.TokenSessionRequired: true,
 	rbac.TokenReadOnly:        true,
 	rbac.TokenNotPermitted:    true,
+	rbac.TokenWritesDisabled:  true,
 }
 
 // expectToken says what route rec must answer a token of owner a with scope on
@@ -704,14 +719,14 @@ var tokenCodes = map[string]bool{
 // class is a 403 with the token code for every environment, seen, unseen or
 // missing, because the gate runs before visibility (D-05); a class that lets the
 // scope through is judged by the archetype rules applied to tokenGrants.
-func expectToken(t testing.TB, a servertest.Archetype, scope rbac.TokenScope, rec httpx.RouteRecord, k kind, reg rbac.Permission, envID string) (outcome, string) {
+func expectToken(t testing.TB, writesOn bool, a servertest.Archetype, scope rbac.TokenScope, rec httpx.RouteRecord, k kind, reg rbac.Permission, envID string) (outcome, string) {
 	t.Helper()
 	class, ok := servertest.ExpectedRouteClass(rec)
 	if !ok {
 		t.Errorf("%s %s: servertest.ExpectedRouteClass has no class for it; class the route there", rec.Method, rec.Path)
 		return forbidden, rbac.TokenNotPermitted
 	}
-	if code := servertest.ExpectedTokenVerdict(class, rec.Method, scope.Mode); code != "" {
+	if code := servertest.ExpectedTokenVerdict(class, rec.Method, scope.Mode, writesOn); code != "" {
 		return forbidden, code
 	}
 	g := tokenGrants(a, scope)
@@ -736,7 +751,7 @@ func expectToken(t testing.TB, a servertest.Archetype, scope rbac.TokenScope, re
 // its audit row as the archetype driver does.
 func (e *enforcement) judgeToken(t *testing.T, p tokenPrincipal, rec httpx.RouteRecord, k kind, reg rbac.Permission, envID string) {
 	t.Helper()
-	want, reason := expectToken(t, p.owner, p.scope, rec, k, reg, envID)
+	want, reason := expectToken(t, e.writesOn, p.owner, p.scope, rec, k, reg, envID)
 	// The refusal coalescer folds a repeat of one user's refusal of one route,
 	// reason and environment into a count (D-20), and the token principals of one
 	// owner share the owner's user ID. Closing its windows first makes this
@@ -1042,6 +1057,15 @@ func (e *enforcement) tokenNotRefused(t *testing.T, p tokenPrincipal, rec httpx.
 	}
 }
 
+// readClassPosts are the read-class POST routes the named-routes test pins.
+var readClassPosts = []string{
+	"POST /api/env/{envId}/reconnect",
+	"POST /api/env/{envId}/service-jobs/{jobId}/cancel",
+	"POST /api/env/{envId}/janitor/preview",
+	"POST /api/env/{envId}/stacks/{stackId}/render",
+	"POST /api/env/{envId}/stacks/{stackId}/check",
+}
+
 // TestTokenScopesOnTheNamedRoutes pins the routes roadmap success criteria 2 and
 // 3 name, by name, for the instance admin's read and write scopes over every
 // environment.
@@ -1063,13 +1087,7 @@ func TestTokenScopesOnTheNamedRoutes(t *testing.T) {
 	})
 	// Agent reconnect, service-job cancel and the read-only POSTs are read class:
 	// a read scope may not POST them, a write scope reaches the handler.
-	for _, key := range []string{
-		"POST /api/env/{envId}/reconnect",
-		"POST /api/env/{envId}/service-jobs/{jobId}/cancel",
-		"POST /api/env/{envId}/janitor/preview",
-		"POST /api/env/{envId}/stacks/{stackId}/render",
-		"POST /api/env/{envId}/stacks/{stackId}/check",
-	} {
+	for _, key := range readClassPosts {
 		t.Run(key, func(t *testing.T) {
 			for _, rec := range namedRoutes(t, e, key) {
 				e.tokenRefused(t, read, rec, rbac.TokenReadOnly)
@@ -1125,6 +1143,24 @@ func TestTokenScopesOnTheNamedRoutes(t *testing.T) {
 			t.Errorf("the walk met %d session-only routes, want at least 19", n)
 		}
 		t.Logf("%d session-only routes judged", n)
+	})
+	// With write tokens off (D-15) a write scope acts as a read scope: the read
+	// class POSTs it could reach refuse it as api_writes_disabled, a read scope
+	// keeps token_read_only, and session_required and token_not_permitted are
+	// never relabelled.
+	t.Run("writes off", func(t *testing.T) {
+		off := newEnforcementEnv(t, map[string]string{config.EnvAPITokenWrites: "off"})
+		for _, key := range readClassPosts {
+			for _, rec := range namedRoutes(t, off, key) {
+				off.tokenRefused(t, write, rec, rbac.TokenWritesDisabled)
+				off.tokenRefused(t, read, rec, rbac.TokenReadOnly)
+			}
+		}
+		for _, rec := range namedRoutes(t, off, "GET /api/env/{envId}/shell-sessions/{sessionId}/ws") {
+			for _, p := range both {
+				off.tokenRefused(t, p, rec, rbac.TokenSessionRequired)
+			}
+		}
 	})
 }
 
