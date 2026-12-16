@@ -247,6 +247,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
         </DialogHeader>
         {view === "create" ? (
           <TokenCreateForm
+            writesEnabled={data?.apiTokenWritesEnabled ?? true}
             onPendingChange={setCreating}
             onCancel={backToList}
             onDisabled={() => {

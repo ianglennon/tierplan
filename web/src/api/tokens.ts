@@ -31,6 +31,12 @@ export type CreateTokenResult =
   // The owner already holds the most live tokens allowed.
   | { kind: "limit"; count?: number }
   | { kind: "disabled" }
+  // A read-write token needs the owner's password again, and this one was wrong or empty.
+  | { kind: "wrongPassword" }
+  // Too many password attempts for now.
+  | { kind: "rateLimited" }
+  // Write tokens are switched off for the instance, so a write token cannot be made.
+  | { kind: "writesDisabled" }
   | { kind: "invalid" }
   | { kind: "error" }
   // The request itself failed: no answer reached us.
@@ -43,7 +49,8 @@ function limitCount(detail: string | undefined): number | undefined {
   return match?.[1] ? Number(match[1]) : undefined;
 }
 
-// createMyToken makes one read-only token for the caller.
+// createMyToken makes one token for the caller: read-only, or read and write with the caller's
+// password in the same request.
 export async function createMyToken(body: CreateTokenInput): Promise<CreateTokenResult> {
   try {
     const { data, error, response } = await api.POST("/api/me/tokens", { body });
@@ -55,8 +62,15 @@ export async function createMyToken(body: CreateTokenInput): Promise<CreateToken
         return { kind: "limit", count: limitCount(problem.detail) };
       }
       if (problem.type === "api_tokens_disabled") return { kind: "disabled" };
+      if (problem.type === "api_writes_disabled") return { kind: "writesDisabled" };
     }
-    if (problem.status === 422) return { kind: "invalid" };
+    if (problem.status === 429) return { kind: "rateLimited" };
+    if (problem.status === 422) {
+      const wrong = problem.fields.some(
+        (f) => f.location === "body.currentPassword" && f.message === "current_password_incorrect",
+      );
+      return wrong ? { kind: "wrongPassword" } : { kind: "invalid" };
+    }
     return { kind: "error" };
   } catch {
     return { kind: "unreachable" };

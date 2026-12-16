@@ -3,8 +3,8 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
-import { useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useEffect, useRef, useState } from "react";
+import { Controller, useForm, useWatch } from "react-hook-form";
 
 import { createMyToken, type TokenInfo } from "@/api/tokens";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -12,9 +12,12 @@ import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n/use-t";
 import { z } from "@/lib/zod-config";
+import { PasswordField } from "./password-field";
 import { expiresAtOf, expiryRefine, expiryShape, TokenExpiryField } from "./token-expiry-field";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
@@ -29,7 +32,11 @@ const KEY = {
   server: "common.mutationFailed",
   unreachable: "common.errors.unreachable",
   disabled: "tokens.create.disabled",
+  passwordRequired: "shell.account.changePassword.errors.currentRequired",
 } as const;
+
+const MODES = ["read", "write"] as const;
+type Mode = (typeof MODES)[number];
 
 // Validation here is UX only: the server checks the name and the date again.
 // Messages are i18n keys, never literals.
@@ -40,9 +47,17 @@ const schema = z
       .trim()
       .min(1, { error: KEY.nameRequired })
       .max(NAME_MAX, { error: KEY.nameTooLong }),
+    mode: z.enum(MODES),
+    // Read only while mode is write; dropped from the request and from state otherwise.
+    currentPassword: z.string(),
     ...expiryShape,
   })
-  .superRefine(expiryRefine);
+  .superRefine((value, ctx) => {
+    expiryRefine(value, ctx);
+    if (value.mode === "write" && value.currentPassword === "") {
+      ctx.addIssue({ code: "custom", path: ["currentPassword"], message: KEY.passwordRequired });
+    }
+  });
 
 type Values = z.input<typeof schema>;
 
@@ -54,16 +69,20 @@ interface TokenCreateFormProps {
   // The server says API tokens are off: the dialog goes back to the list.
   onDisabled: () => void;
   onPendingChange: (pending: boolean) => void;
+  // False while the server says write tokens are off: the write card is disabled and the choice
+  // is Read-only (D-16).
+  writesEnabled: boolean;
 }
 
-// TokenCreateForm is the create view (D-16): a name and an expiry. Access and
-// Environments are fixed text, because every token is read-only and sees every
-// environment its owner can.
+// TokenCreateForm is the create view (D-16): a name, the access (read-only, or read and write
+// with the owner's password again), and an expiry. Environments are still fixed text, because
+// every token sees every environment its owner can until the checklist lands.
 export function TokenCreateForm({
   onCreated,
   onCancel,
   onDisabled,
   onPendingChange,
+  writesEnabled,
 }: TokenCreateFormProps) {
   const t = useT();
   const [formError, setFormError] = useState<{ key: string; count?: number } | null>(null);
@@ -74,9 +93,17 @@ export function TokenCreateForm({
 
   const form = useForm<Values>({
     resolver: zodResolver(schema),
-    defaultValues: { name: "", expiry: "d90", date: "" },
+    defaultValues: { name: "", mode: "read", currentPassword: "", expiry: "d90", date: "" },
     mode: "onSubmit",
   });
+  const accessMode = useWatch({ control: form.control, name: "mode" });
+  const writesOff = !writesEnabled;
+  // The list can say writes went off while the form is open: the choice follows.
+  useEffect(() => {
+    if (!writesOff) return;
+    form.setValue("mode", "read");
+    form.setValue("currentPassword", "");
+  }, [writesOff, form]);
   const errors = form.formState.errors;
   const errorOf = (name: keyof Values) => {
     const message = errors[name]?.message;
@@ -88,13 +115,25 @@ export function TokenCreateForm({
     onPendingChange(busy);
   }
 
+  // Choosing Read-only drops the password from state, so it can't go out with a read token.
+  function chooseMode(next: Mode) {
+    form.setValue("mode", next);
+    if (next === "read") {
+      form.setValue("currentPassword", "");
+      form.clearErrors("currentPassword");
+    }
+  }
+
   async function submit(values: Values) {
     if (inFlight.current) return;
     setBusy(true);
     setFormError(null);
     try {
+      const write = values.mode === "write" && !writesOff;
       const result = await mutation.mutateAsync({
         name: values.name.trim(),
+        mode: write ? "write" : "read",
+        ...(write ? { currentPassword: values.currentPassword } : {}),
         expiresAt: expiresAtOf(values, new Date()),
       });
       switch (result.kind) {
@@ -140,6 +179,7 @@ export function TokenCreateForm({
   }
 
   const name = form.register("name");
+  const password = form.register("currentPassword");
 
   return (
     <form noValidate onSubmit={form.handleSubmit(submit)} className="flex flex-col gap-4">
@@ -174,6 +214,58 @@ export function TokenCreateForm({
               <FieldError id="token-create-name-error">{errorOf("name")}</FieldError>
             ) : null}
           </Field>
+          <Field>
+            <FieldLabel id="token-create-access-label">{t("tokens.create.accessGroup")}</FieldLabel>
+            <Controller
+              control={form.control}
+              name="mode"
+              render={({ field }) => (
+                <RadioGroup
+                  value={field.value}
+                  onValueChange={(next) => chooseMode(next as Mode)}
+                  aria-labelledby="token-create-access-label"
+                  disabled={pending}
+                  className="gap-2"
+                >
+                  {MODES.map((mode) => {
+                    const itemId = `token-create-mode-${mode}`;
+                    const blocked = mode === "write" && writesOff;
+                    const labelKey = mode === "write" ? "modeWrite" : "modeRead";
+                    const descriptionKey = blocked
+                      ? "tokens.create.modeWrite.disabledDescription"
+                      : `tokens.create.${labelKey}.description`;
+                    return (
+                      <Label
+                        key={mode}
+                        htmlFor={itemId}
+                        className="flex min-h-14 cursor-pointer items-start gap-3 rounded-lg border p-3 font-normal has-data-[state=checked]:bg-muted has-disabled:cursor-not-allowed has-disabled:opacity-60"
+                      >
+                        <RadioGroupItem
+                          id={itemId}
+                          value={mode}
+                          disabled={blocked || pending}
+                          aria-labelledby={`${itemId}-label`}
+                          aria-describedby={`${itemId}-desc`}
+                          className="mt-0.5"
+                        />
+                        <span className="flex min-w-0 flex-col gap-0.5">
+                          <span id={`${itemId}-label`} className="text-sm font-semibold">
+                            {t(`tokens.create.${labelKey}.label`)}
+                          </span>
+                          <span
+                            id={`${itemId}-desc`}
+                            className="text-xs leading-snug text-muted-foreground"
+                          >
+                            {t(descriptionKey)}
+                          </span>
+                        </span>
+                      </Label>
+                    );
+                  })}
+                </RadioGroup>
+              )}
+            />
+          </Field>
           <TokenExpiryField
             idPrefix="token-create"
             control={form.control}
@@ -181,21 +273,29 @@ export function TokenCreateForm({
             pending={pending}
             dateError={errorOf("date")}
           />
+          {accessMode === "write" ? (
+            <PasswordField
+              id="token-create-password"
+              name="currentPassword"
+              label={t("shell.account.changePassword.current.label")}
+              helper={t("tokens.create.passwordHelper")}
+              error={errorOf("currentPassword")}
+              autoComplete="current-password"
+              showLabel={t("shell.account.changePassword.show")}
+              hideLabel={t("shell.account.changePassword.hide")}
+              inputProps={password}
+            />
+          ) : null}
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-xs font-semibold text-muted-foreground">
-              {t("tokens.create.accessLabel")}
-            </dt>
-            <dd>{t("tokens.create.accessValue")}</dd>
             <dt className="text-xs font-semibold text-muted-foreground">
               {t("tokens.create.environmentsLabel")}
             </dt>
             <dd>{t("tokens.create.environmentsValue")}</dd>
           </dl>
-          <FieldDescription>{t("tokens.create.accessHelper")}</FieldDescription>
         </FieldGroup>
         <DialogFooter>
           <Button type="button" variant="outline" className={TOUCH_HEIGHT} onClick={onCancel}>
-            {t("tokens.create.cancel")}
+            {t("tokens.create.discard")}
           </Button>
           <Button type="submit" className={TOUCH_HEIGHT}>
             {pending ? (

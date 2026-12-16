@@ -114,6 +114,11 @@ const nameInput = (d: HTMLElement) => within(d).getByLabelText("Name") as HTMLIn
 const submitButton = (d: HTMLElement) =>
   within(d).getByRole("button", { name: /^(Create token|Creating…)$/ }) as HTMLButtonElement;
 
+const radio = (d: HTMLElement, name: string) =>
+  within(d).getByRole("radio", { name }) as HTMLButtonElement;
+const passwordInput = (d: HTMLElement) =>
+  within(d).getByLabelText("Current password") as HTMLInputElement;
+
 function type(d: HTMLElement, name: string) {
   fireEvent.change(nameInput(d), { target: { value: name } });
 }
@@ -158,7 +163,7 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
         "Give it a name you'll recognise, such as the script or dashboard that will use it.",
       ),
     ).toBeTruthy();
-    expect(within(d).getByText("Read-only")).toBeTruthy();
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
     expect(within(d).getByText("All environments")).toBeTruthy();
 
     const panel = await createToken(d);
@@ -182,6 +187,26 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
         within(list).getByRole("button", { name: "Create token" }),
       ),
     );
+  });
+});
+
+describe("a read and write token (D-01, D-02)", () => {
+  const PASSWORD = "correct horse battery";
+
+  it("creates a read-write token with the password, shows it once and keeps the password nowhere", async () => {
+    const { d } = await openCreate();
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+
+    fireEvent.click(radio(d, "Read and write"));
+    expect(radio(d, "Read and write").getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(passwordInput(d), { target: { value: PASSWORD } });
+    const panel = await createToken(d);
+
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.mode).toBe("write");
+    expect(posts[0]?.currentPassword).toBe(PASSWORD);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+    expect(everythingHeld()).not.toContain(PASSWORD);
   });
 });
 
@@ -228,7 +253,7 @@ describe("validation (UC-08, UC-13)", () => {
 });
 
 describe("while creating (UC-09)", () => {
-  it("disables the fieldset, ignores Esc, Cancel and a second submit", async () => {
+  it("disables the fieldset, ignores Esc, Discard draft and a second submit", async () => {
     let finish: (r: Response) => void = () => {};
     create = () =>
       new Promise<Response>((resolve) => {
@@ -240,7 +265,9 @@ describe("while creating (UC-09)", () => {
 
     await within(d).findByText("Creating…");
     expect(d.querySelector("fieldset")?.disabled).toBe(true);
-    expect(within(d).getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(true);
+    expect(within(d).getByRole("button", { name: "Discard draft" }).matches(":disabled")).toBe(
+      true,
+    );
     fireEvent.keyDown(d, { key: "Escape" });
     fireEvent.submit(d.querySelector("form") as HTMLFormElement);
     expect(onOpenChange).not.toHaveBeenCalled();
@@ -319,10 +346,10 @@ describe("errors (UC-10, UC-30)", () => {
     await waitFor(() => expect(list.contains(document.activeElement)).toBe(true));
   });
 
-  it("Cancel returns to the list and discards the draft", async () => {
+  it("Discard draft returns to the list and discards the draft", async () => {
     const { d } = await openCreate();
     type(d, "Draft");
-    fireEvent.click(within(d).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
     const list = await screen.findByRole("dialog", { name: "API tokens" });
     await waitFor(() =>
       expect(document.activeElement).toBe(
