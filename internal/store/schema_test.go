@@ -5,12 +5,17 @@ package store_test
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/store"
 )
 
@@ -764,8 +769,8 @@ func TestAPITokensArriveOnA00053Database(t *testing.T) {
 	if from != 53 {
 		t.Fatalf("migrated from %d, want 53", from)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 54 {
-		t.Fatalf("SchemaVersion = %d, %v; want 54", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 55 {
+		t.Fatalf("SchemaVersion = %d, %v; want 55", v, err)
 	}
 	for _, name := range []string{"api_tokens", "api_token_envs"} {
 		if !hasTable(t, s, name) {
@@ -775,6 +780,7 @@ func TestAPITokensArriveOnA00053Database(t *testing.T) {
 	assertColumns(t, s, "api_tokens", []string{
 		"id", "owner_id", "name", "hash", "hint", "mode", "env_scope", "created_at", "created_by",
 		"expires_at", "revoked_at", "revoked_by", "last_used_at", "last_used_ip",
+		"prev_hash", "prev_hint", "prev_expires_at",
 	})
 	assertColumns(t, s, "api_token_envs", []string{"token_id", "env_id"})
 
@@ -870,6 +876,73 @@ func TestAPITokensArriveOnA00053Database(t *testing.T) {
 	if n := count(`SELECT count(*) FROM role_assignments WHERE id = 'ra-1' AND principal_type = 'user' AND principal_id = 'u-2' AND role_id = 'operator' AND env_id = 'env-a'`); n != 1 {
 		t.Error("the role assignment is missing or changed")
 	}
+}
+
+// upTo54 is the embedded migrations as far as 00054, the token schema of Phase 39, the last before the rotation
+// columns (Phase 41).
+func upTo54(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := upTo53(t)
+	data, err := os.ReadFile("migrations/00054_api_tokens.sql") //nolint:gosec // a test reads the embedded migration file by its fixed name
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["00054_api_tokens.sql"] = &fstest.MapFile{Data: data}
+	return m
+}
+
+// migrateFrom54 opens a store, migrates it to 00054, runs setup on it, and migrates it on to the embedded latest. It
+// returns the store and the version the second migration started from.
+func migrateFrom54(t *testing.T, setup func(exec func(q string, args ...any))) (*store.Store, int64) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0-pre", DataDir: dir, Migrations: upTo54(t)}); err != nil {
+		t.Fatal(err)
+	}
+	setup(func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir})
+	if err != nil {
+		t.Fatalf("migrate from 00054: %v", err)
+	}
+	return s, res.From
+}
+
+// A schema-54 database holding a token migrates to 55 and the token still authenticates through the bearer path
+// (Phase 41 D-09, research Pitfall 6).
+func TestAPITokenRotationColumnsArriveOnA00054Database(t *testing.T) {
+	ctx := context.Background()
+	raw, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, from := migrateFrom54(t, func(exec func(string, ...any)) {
+		exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at, password_changed_at) VALUES ('u-1', 'ada', 'x', 1, 1, 1)`)
+		exec(`INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by) VALUES ('tok-1', 'u-1', 'ci', ?, ?, 'read', 'all', 5, 'u-1')`,
+			auth.HashToken(raw), auth.TokenHint(raw))
+	})
+	if from != 54 {
+		t.Fatalf("migrated from %d, want 54", from)
+	}
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 55 {
+		t.Fatalf("SchemaVersion = %d, %v; want 55", v, err)
+	}
+
+	t.Run("the migrated token still authenticates", func(t *testing.T) {
+		fixed := time.Unix(0, 100)
+		b := auth.NewBearer(s, auth.BearerOptions{Now: func() time.Time { return fixed }, Enabled: func() bool { return true }})
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/environments", nil)
+		p, err := b.Authenticate(r, raw)
+		if err != nil || p == nil || p.ID != "u-1" || p.Token == nil || p.Token.ID != "tok-1" {
+			t.Fatalf("Authenticate = %+v, %v; want the owner u-1 through token tok-1", p, err)
+		}
+	})
 }
 
 // assertColumns checks a table has exactly the named columns, in order.

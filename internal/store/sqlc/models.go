@@ -133,20 +133,23 @@ type AgentBlock struct {
 }
 
 type ApiToken struct {
-	ID         string
-	OwnerID    string
-	Name       string
-	Hash       []byte
-	Hint       string
-	Mode       string
-	EnvScope   string
-	CreatedAt  int64
-	CreatedBy  string
-	ExpiresAt  sql.NullInt64
-	RevokedAt  sql.NullInt64
-	RevokedBy  sql.NullString
-	LastUsedAt sql.NullInt64
-	LastUsedIp string
+	ID            string
+	OwnerID       string
+	Name          string
+	Hash          []byte
+	Hint          string
+	Mode          string
+	EnvScope      string
+	CreatedAt     int64
+	CreatedBy     string
+	ExpiresAt     sql.NullInt64
+	RevokedAt     sql.NullInt64
+	RevokedBy     sql.NullString
+	LastUsedAt    sql.NullInt64
+	LastUsedIp    string
+	PrevHash      []byte
+	PrevHint      sql.NullString
+	PrevExpiresAt sql.NullInt64
 }
 
 type ApiTokenEnv struct {
