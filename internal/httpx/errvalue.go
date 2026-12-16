@@ -16,7 +16,8 @@ import (
 //   - a detail about a request field whose value is not a plain scalar (an object or a list):
 //     a list refusal such as maxItems reports every item, for example the environment IDs a
 //     token asked for (T-41-41);
-//   - a detail about a request field whose name says it holds a secret (password, secret, token).
+//   - a detail about a request field whose name says it holds a secret (password, passphrase,
+//     secret, token), or about the environment IDs a token asks for, whatever the value's kind.
 //
 // Details a handler reports under its own codes (a reason, a conflict) are left alone.
 //
@@ -44,7 +45,7 @@ func mustRedact(d *huma.ErrorDetail) bool {
 	if !strings.HasPrefix(d.Location, "body.") && !isParamLocation(d.Location) {
 		return false
 	}
-	if secretLocation(d.Location) {
+	if secretLocation(d.Location) || idListLocation(d.Location) {
 		return true
 	}
 	switch reflect.ValueOf(d.Value).Kind() {
@@ -64,10 +65,16 @@ func isParamLocation(loc string) bool {
 	return false
 }
 
+// idListLocation reports a field that lists IDs the caller asked for, or one item of it: its
+// value is cleared whatever its kind, so a refusal never confirms an ID (T-41-41).
+func idListLocation(loc string) bool {
+	return loc == "body.envIds" || strings.HasPrefix(loc, "body.envIds[")
+}
+
 // secretLocation reports a location whose last field names a secret.
 func secretLocation(loc string) bool {
 	last := strings.ToLower(loc[strings.LastIndexAny(loc, ".]")+1:])
-	for _, w := range []string{"password", "secret", "token"} {
+	for _, w := range []string{"password", "passphrase", "secret", "token"} {
 		if strings.Contains(last, w) {
 			return true
 		}

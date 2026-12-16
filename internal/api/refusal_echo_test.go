@@ -40,6 +40,7 @@ func TestSchemaRefusalsEchoNoSecret(t *testing.T) {
 	}{
 		{"create without a name", http.MethodPost, "/api/me/tokens", `{"mode":"write","currentPassword":"` + marker + `"}`},
 		{"create with an extra key", http.MethodPost, "/api/me/tokens", `{"name":"x","mode":"write","currentPassword":"` + marker + `","extra":1}`},
+		{"create with environments as a string", http.MethodPost, "/api/me/tokens", `{"name":"x","envScope":"listed","envIds":"env-` + marker + `"}`},
 		{"create with too many environments", http.MethodPost, "/api/me/tokens", `{"name":"x","envScope":"listed","envIds":[` + strings.Join(ids, ",") + `]}`},
 		{"rotate with an extra key", http.MethodPost, "/api/me/tokens/" + made.Token.ID + "/rotate", `{"currentPassword":"` + marker + `","extra":1}`},
 		{"password change with an over-long password", http.MethodPost, "/api/me/password", `{"currentPassword":"` + long + `","newPassword":"` + long + `"}`},
