@@ -32,6 +32,8 @@ function token(over: Record<string, unknown> = {}) {
 
 let tokens: Array<Record<string, unknown>>;
 let enabled: boolean;
+let writes: boolean;
+let lists: number;
 let posts: Array<Record<string, unknown>>;
 // How the next create is answered.
 let create: (body: Record<string, unknown>) => Response | Promise<Response>;
@@ -55,6 +57,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   tokens = [token()];
   enabled = true;
+  writes = true;
+  lists = 0;
   posts = [];
   create = created;
   setCsrfToken("csrf-1");
@@ -63,7 +67,12 @@ beforeEach(() => {
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
       if (path === "/api/me/tokens" && req.method === "GET") {
-        return Response.json({ apiTokensEnabled: enabled, tokens });
+        lists += 1;
+        return Response.json({
+          apiTokensEnabled: enabled,
+          apiTokenWritesEnabled: writes,
+          tokens,
+        });
       }
       if (path === "/api/me/tokens" && req.method === "POST") {
         const body = (await req.json()) as Record<string, unknown>;
@@ -206,6 +215,228 @@ describe("a read and write token (D-01, D-02)", () => {
     expect(posts[0]?.mode).toBe("write");
     expect(posts[0]?.currentPassword).toBe(PASSWORD);
     expect(within(panel).getByText(SECRET)).toBeTruthy();
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+});
+
+describe("the Access choice and the password (D-01, D-02, D-16)", () => {
+  const PASSWORD = "correct horse battery";
+
+  // writeToken picks Read and write and types the password, leaving the name to the caller.
+  function pickWrite(d: HTMLElement, password = PASSWORD) {
+    fireEvent.click(radio(d, "Read and write"));
+    if (password !== "") fireEvent.change(passwordInput(d), { target: { value: password } });
+  }
+
+  const consoleSpies = () =>
+    (["log", "error", "warn", "info", "debug"] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => {}),
+    );
+  const consoleSaw = (spies: ReturnType<typeof consoleSpies>, text: string) =>
+    spies.some((spy) => spy.mock.calls.some((call) => JSON.stringify(call).includes(text)));
+
+  it("asks for the password on Read and write with the helper, and does not move focus (UC-41-11)", async () => {
+    const { d } = await openCreate();
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
+    radio(d, "Read-only").focus();
+    fireEvent.keyDown(radio(d, "Read-only"), { key: "ArrowDown" });
+    fireEvent.click(radio(d, "Read and write"));
+
+    const field = passwordInput(d);
+    expect(field.autocomplete).toBe("current-password");
+    expect(
+      within(d).getByText("Enter your password again to create a token that can make changes."),
+    ).toBeTruthy();
+    expect(document.activeElement).not.toBe(field);
+    expect(d.contains(document.activeElement)).toBe(true);
+    expect(within(d).getByRole("button", { name: "Show password" })).toBeTruthy();
+  });
+
+  it("keeps the two descriptions whole inside their cards (UC-41-12)", async () => {
+    const { d } = await openCreate();
+    for (const name of ["Read-only", "Read and write"]) {
+      const description = d.querySelector(`#${radio(d, name).getAttribute("aria-describedby")}`);
+      expect(description?.textContent?.length).toBeGreaterThan(40);
+      expect(description?.className).not.toMatch(/truncate|line-clamp|text-ellipsis/);
+      expect(description?.parentElement?.className).toMatch(/\bmin-w-0\b/);
+    }
+  });
+
+  it("refuses Read and write without a password and sends nothing (UC-41-08)", async () => {
+    const { d } = await openCreate();
+    pickWrite(d, "");
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    expect(await within(d).findByText("Enter your current password.")).toBeTruthy();
+    expect(passwordInput(d).getAttribute("aria-invalid")).toBe("true");
+    expect(posts).toHaveLength(0);
+  });
+
+  it("drops the password when Read-only is chosen again and sends a read body (UC-41-11)", async () => {
+    const { d } = await openCreate();
+    pickWrite(d);
+    fireEvent.click(radio(d, "Read-only"));
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+    await createToken(d);
+    expect(posts[0]?.mode).toBe("read");
+    expect("currentPassword" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("sends a read token as mode read with no password key (D-01)", async () => {
+    const { d } = await openCreate();
+    await createToken(d);
+    expect(posts[0]?.mode).toBe("read");
+    expect("currentPassword" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("disables the fieldset and ignores a second submit while a write token is created (UC-41-09)", async () => {
+    let finish: (r: Response) => void = () => {};
+    create = () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    const { d, onOpenChange } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    await within(d).findByText("Creating…");
+    expect(d.querySelector("fieldset")?.disabled).toBe(true);
+    expect(passwordInput(d).matches(":disabled")).toBe(true);
+    expect(within(d).getByRole("button", { name: "Discard draft" }).matches(":disabled")).toBe(
+      true,
+    );
+    fireEvent.keyDown(d, { key: "Escape" });
+    fireEvent.submit(d.querySelector("form") as HTMLFormElement);
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    finish(created({ name: "Homepage" }));
+    await screen.findByRole("dialog", { name: "Token created" });
+    expect(posts).toHaveLength(1);
+  });
+
+  it("puts a wrong password on the field, clears it and focuses it (UC-41-10)", async () => {
+    create = () =>
+      Response.json(
+        {
+          status: 422,
+          title: "Unprocessable Entity",
+          errors: [{ location: "body.currentPassword", message: "current_password_incorrect" }],
+        },
+        { status: 422 },
+      );
+    const spies = consoleSpies();
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect(await within(d).findByText("Your current password is incorrect.")).toBeTruthy();
+    expect(passwordInput(d).value).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(passwordInput(d)));
+    expect(nameInput(d).value).toBe("Homepage");
+    expect(radio(d, "Read and write").getAttribute("aria-checked")).toBe("true");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+    expect(consoleSaw(spies, PASSWORD)).toBe(false);
+  });
+
+  it("shows too many attempts above the form, keeps the values and clears the password (UC-41-10)", async () => {
+    create = () => problem(429, "rate_limited", "Too many attempts. Wait a minute and try again.");
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    const alert = await within(d).findByRole("alert");
+    expect(alert.textContent).toBe("Too many attempts. Wait a minute and try again.");
+    expect(passwordInput(d).value).toBe("");
+    expect(nameInput(d).value).toBe("Homepage");
+    expect(within(d).getByRole("combobox", { name: "Expires" }).textContent).toContain("90 days");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+
+  it("on api_writes_disabled shows the alert, refetches the list and resets to Read-only (UC-41-10)", async () => {
+    create = () => {
+      writes = false;
+      return problem(409, "api_writes_disabled");
+    };
+    const { d } = await openCreate();
+    const before = lists;
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect((await within(d).findByRole("alert")).textContent).toBe(
+      "Write tokens are turned off, so a token that can write can't be created. Create a read-only token instead.",
+    );
+    await waitFor(() => expect(lists).toBeGreaterThan(before));
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+    await waitFor(() => expect(radio(d, "Read and write").disabled).toBe(true));
+    expect(
+      within(d).getByText(
+        "Write tokens are turned off by an admin, so this isn't available. Create a read-only token, or ask an admin to turn write tokens on.",
+      ),
+    ).toBeTruthy();
+    expect(nameInput(d).value).toBe("Homepage");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+
+  it("disables the write card with the replacement text when the list says writes are off (D-16)", async () => {
+    writes = false;
+    const { d } = await openCreate();
+    expect(radio(d, "Read and write").disabled).toBe(true);
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
+    expect(
+      within(d).getByText(
+        "Write tokens are turned off by an admin, so this isn't available. Create a read-only token, or ask an admin to turn write tokens on.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(radio(d, "Read and write"));
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+    await createToken(d);
+    expect(posts[0]?.mode).toBe("read");
+  });
+
+  it("keeps the password out of every store and the console, after a 422 and after success", async () => {
+    const spies = consoleSpies();
+    const { d } = await openCreate();
+    pickWrite(d);
+    const panel = await createToken(d);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+    expect(everythingHeld()).not.toContain(PASSWORD);
+    expect(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .every((m) => m.state.status === "idle" && m.state.variables === undefined),
+    ).toBe(true);
+    expect(document.body.textContent).not.toContain(PASSWORD);
+    expect(consoleSaw(spies, PASSWORD)).toBe(false);
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+  });
+
+  it("holds no password after a refused attempt, in the mutation cache either", async () => {
+    create = () => problem(500, "internal");
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    await within(d).findByRole("alert");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+
+  it("forgets the password when the form unmounts", async () => {
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    const list = await screen.findByRole("dialog", { name: "API tokens" });
+    fireEvent.click(within(list).getByRole("button", { name: "Create token" }));
+    const again = await screen.findByRole("dialog", { name: "Create an API token" });
+    expect(radio(again, "Read-only").getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(radio(again, "Read and write"));
+    expect(passwordInput(again).value).toBe("");
     expect(everythingHeld()).not.toContain(PASSWORD);
   });
 });
