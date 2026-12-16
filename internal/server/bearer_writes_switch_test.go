@@ -168,7 +168,7 @@ func TestBearerWritesSwitch(t *testing.T) {
 			}
 		}
 		conflict(post("/api/me/tokens", `{"name":"new-write","mode":"write","currentPassword":"`+switchPassword+`"}`), "a write create")
-		conflict(post("/api/me/tokens/"+writeID+"/rotate", `{"currentPassword":"`+switchPassword+`"}`), "a write rotation")
+		conflict(post("/api/me/tokens/"+writeID+"/rotate", `{"expiresAt":null,"currentPassword":"`+switchPassword+`"}`), "a write rotation")
 		if n := s.tokenCount(); n != rowsBefore {
 			t.Fatalf("api_tokens holds %d rows, was %d: a refused create left a row", n, rowsBefore)
 		}
@@ -186,7 +186,7 @@ func TestBearerWritesSwitch(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("read create with writes off = %d, body %s; want 201", rec.Code, rec.Body)
 		}
-		rec = post("/api/me/tokens/"+readID+"/rotate", `{}`)
+		rec = post("/api/me/tokens/"+readID+"/rotate", `{"expiresAt":null}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("read rotate with writes off = %d, body %s; want 200", rec.Code, rec.Body)
 		}

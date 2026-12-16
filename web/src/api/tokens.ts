@@ -83,7 +83,12 @@ export async function createMyToken(body: CreateTokenInput): Promise<CreateToken
   }
 }
 
-export type RotateTokenInput = components["schemas"]["RotateMyTokenBody"];
+// expiresAt is always sent: null is "never expires", and the server refuses a body that leaves it out,
+// so a rotation can never drop an expiry by accident. The generated type calls it optional only
+// because the server checks it in the handler, not in the schema.
+export type RotateTokenInput = Omit<components["schemas"]["RotateMyTokenBody"], "expiresAt"> & {
+  expiresAt: string | null;
+};
 
 export type RotateTokenResult =
   // The new secret is in this one response only; the caller keeps it in component state and

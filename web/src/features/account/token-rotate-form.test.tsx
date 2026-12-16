@@ -125,6 +125,22 @@ describe("rotate a read token (the tracer)", () => {
   });
 });
 
+describe("the expiry is always sent", () => {
+  it("sends an explicit null for Never, never leaves the field out", async () => {
+    const h = renderForm();
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Expires" }), { key: "Enter" });
+    const options = await screen.findAllByRole("option");
+    fireEvent.click(options.find((o) => o.textContent === "Never") as HTMLElement);
+    fireEvent.click(submitButton());
+    await waitFor(() => expect(h.onRotated).toHaveBeenCalledTimes(1));
+
+    expect(posts).toHaveLength(1);
+    const body = posts[0]?.body ?? {};
+    expect("expiresAt" in body).toBe(true);
+    expect(body.expiresAt).toBeNull();
+  });
+});
+
 const radio = (name: string | RegExp) => screen.getByRole("radio", { name }) as HTMLButtonElement;
 
 // everythingHeld is every place the SPA could keep a value, as text.

@@ -127,7 +127,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		old := created(t, f, cookie, csrf, string(body))
 		start := f.clk.now()
 
-		rec := f.rotateToken(t, cookie, csrf, old.Token.ID, `{"currentPassword":"never read for a read token"}`)
+		rec := f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"never read for a read token"}`)
 		got := rotated(t, rec)
 		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 			t.Errorf("Cache-Control = %q, want no-store", cc)
@@ -163,7 +163,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		f := newAuthFixture(t, config.Config{})
 		cookie, csrf := f.signIn(t, "admin", false)
 		old := created(t, f, cookie, csrf, `{"name":"stop"}`)
-		rec := f.rotateToken(t, cookie, csrf, old.Token.ID, `{"stopPrevious":true}`)
+		rec := f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"stopPrevious":true}`)
 		got := rotated(t, rec)
 		if got.PreviousUntil != nil || strings.Contains(rec.Body.String(), `"previousUntil"`) {
 			t.Errorf("a stop-now rotation carries previousUntil: %s", rec.Body)
@@ -210,7 +210,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		old := created(t, f, cookie, csrf, writeBody("ci", goodPassword))
 
 		// A wrong password, and an empty one, are the same 422; the row is not touched.
-		for _, body := range []string{`{"currentPassword":"not the password"}`, `{"stopPrevious":true}`, `{"currentPassword":""}`} {
+		for _, body := range []string{`{"expiresAt":null,"currentPassword":"not the password"}`, `{"expiresAt":null,"stopPrevious":true}`, `{"expiresAt":null,"currentPassword":""}`} {
 			wrongPassword(t, f.rotateToken(t, cookie, csrf, old.Token.ID, body))
 		}
 		if row := listed(t, f, cookie, old.Token.ID); row.Hint != old.Token.Hint || row.PreviousUntil != nil {
@@ -229,7 +229,7 @@ func TestTokenRotateAPI(t *testing.T) {
 			}
 		}
 
-		got := rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"currentPassword":"`+goodPassword+`"}`))
+		got := rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
 		if got.Token.Mode != "write" || got.Token.Hint == old.Token.Hint || got.PreviousUntil == nil {
 			t.Errorf("rotated = %+v, want a write token with a new hint and a previousUntil", got)
 		}
@@ -250,7 +250,7 @@ func TestTokenRotateAPI(t *testing.T) {
 				t.Fatalf("change %d = %d, want 422: %s", i+1, rec.Code, rec.Body)
 			}
 		}
-		rec := f.rotateToken(t, cookie, csrf, old.Token.ID, `{"currentPassword":"`+goodPassword+`"}`)
+		rec := f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`)
 		refusal(t, rec, http.StatusTooManyRequests, "rate_limited")
 		rows := f.audits(t, "token.rotated")
 		if len(rows) != 1 || rows[0].Result != "denied" || rows[0].Reason != "rate_limited" || rows[0].TargetID != "id-admin" {
@@ -261,7 +261,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		}
 		// The budget refills with the clock, never with a sleep.
 		f.clk.t = f.clk.t.Add(time.Minute)
-		rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"currentPassword":"`+goodPassword+`"}`))
+		rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
 	})
 
 	t.Run("writes off", func(t *testing.T) {
@@ -274,14 +274,14 @@ func TestTokenRotateAPI(t *testing.T) {
 		f.inst.ApplyAPITokenWrites(false)
 
 		// The stored mode decides, whatever the body says: no password look, no audit row.
-		refusal(t, f.rotateToken(t, cookie, csrf, w.Token.ID, `{"currentPassword":"not the password"}`), http.StatusConflict, "api_writes_disabled")
+		refusal(t, f.rotateToken(t, cookie, csrf, w.Token.ID, `{"expiresAt":null,"currentPassword":"not the password"}`), http.StatusConflict, "api_writes_disabled")
 		if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
 			t.Errorf("audit rows = %+v, want none", rows)
 		}
-		rotated(t, f.rotateToken(t, cookie, csrf, r.Token.ID, `{}`))
+		rotated(t, f.rotateToken(t, cookie, csrf, r.Token.ID, `{"expiresAt":null}`))
 		// The refused write rotation spent nothing: the budget's one attempt is still there.
 		f.inst.ApplyAPITokenWrites(true)
-		rotated(t, f.rotateToken(t, cookie, csrf, w.Token.ID, `{"currentPassword":"`+goodPassword+`"}`))
+		rotated(t, f.rotateToken(t, cookie, csrf, w.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
 	})
 
 	t.Run("tokens off", func(t *testing.T) {
@@ -292,7 +292,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		r := created(t, f, cookie, csrf, `{"name":"r"}`)
 		f.inst.ApplyAPITokens(false)
 		for _, id := range []string{w.Token.ID, r.Token.ID, "no-such-token"} {
-			refusal(t, f.rotateToken(t, cookie, csrf, id, `{"currentPassword":"`+goodPassword+`"}`), http.StatusConflict, "api_tokens_disabled")
+			refusal(t, f.rotateToken(t, cookie, csrf, id, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`), http.StatusConflict, "api_tokens_disabled")
 		}
 		if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
 			t.Errorf("audit rows = %+v, want none", rows)
@@ -311,7 +311,7 @@ func TestTokenRotateAPI(t *testing.T) {
 			t.Fatalf("revoke: %d %s", rec.Code, rec.Body)
 		}
 		for name, id := range map[string]string{"unknown": "no-such-token", "revoked": revoked.Token.ID, "another user's": theirs.Token.ID} {
-			rec := f.rotateToken(t, cookie, csrf, id, `{"currentPassword":"`+goodPassword+`"}`)
+			rec := f.rotateToken(t, cookie, csrf, id, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`)
 			if rec.Code != http.StatusNotFound || problemType(t, rec) != "token_not_found" {
 				t.Errorf("%s token: %d %s, want 404 token_not_found", name, rec.Code, rec.Body)
 			}
@@ -335,7 +335,7 @@ func TestTokenRotateAPI(t *testing.T) {
 			f.clk.t = f.clk.t.Add(2 * time.Hour)
 			cookie, csrf = f.signIn(t, "admin", false)
 			created(t, f, cookie, csrf, `{"name":"same"}`)
-			refusal(t, f.rotateToken(t, cookie, csrf, lapsed.Token.ID, `{}`), http.StatusConflict, "token_name_taken")
+			refusal(t, f.rotateToken(t, cookie, csrf, lapsed.Token.ID, `{"expiresAt":null}`), http.StatusConflict, "token_name_taken")
 			if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
 				t.Errorf("audit rows = %+v, want none", rows)
 			}
@@ -354,7 +354,7 @@ func TestTokenRotateAPI(t *testing.T) {
 			for i := range 50 {
 				created(t, f, cookie, csrf, fmt.Sprintf(`{"name":"t%d"}`, i))
 			}
-			refusal(t, f.rotateToken(t, cookie, csrf, lapsed.Token.ID, `{}`), http.StatusConflict, "token_limit")
+			refusal(t, f.rotateToken(t, cookie, csrf, lapsed.Token.ID, `{"expiresAt":null}`), http.StatusConflict, "token_limit")
 			if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
 				t.Errorf("audit rows = %+v, want none", rows)
 			}
@@ -375,6 +375,52 @@ func TestTokenRotateAPI(t *testing.T) {
 		}
 		if f.meWithToken(t, old.Secret) != http.StatusOK || listed(t, f, cookie, old.Token.ID).Hint != old.Token.Hint {
 			t.Error("a refused expiry changed the token")
+		}
+	})
+
+	t.Run("expiresAt is required", func(t *testing.T) {
+		t.Parallel()
+		// A body that leaves expiresAt out is a script's mistake, not a request for a token that never
+		// expires: it is a 422 field problem on body.expiresAt and changes nothing (IN-01). null is the
+		// explicit "never".
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		exp := f.clk.now().Add(90 * 24 * time.Hour)
+		old := created(t, f, cookie, csrf, fmt.Sprintf(`{"name":"expiring","expiresAt":%q}`, exp.Format(time.RFC3339)))
+		for _, body := range []string{`{}`, `{"stopPrevious":true}`, `{"currentPassword":"` + goodPassword + `"}`} {
+			rec := f.rotateToken(t, cookie, csrf, old.Token.ID, body)
+			if rec.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("rotate %s = %d %s, want 422", body, rec.Code, rec.Body)
+			}
+			var p struct {
+				Type   string `json:"type"`
+				Errors []struct {
+					Location string `json:"location"`
+					Message  string `json:"message"`
+					Value    any    `json:"value"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Type != "validation_failed" || len(p.Errors) != 1 || p.Errors[0].Location != "body.expiresAt" ||
+				p.Errors[0].Message != "expires_at_required" || p.Errors[0].Value != nil {
+				t.Fatalf("rotate %s: problem = %+v, want one expires_at_required on body.expiresAt and no value: %s", body, p, rec.Body)
+			}
+			if strings.Contains(rec.Body.String(), goodPassword) {
+				t.Fatalf("the refusal echoes the password: %s", rec.Body)
+			}
+		}
+		if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
+			t.Errorf("audit rows = %+v, want none", rows)
+		}
+		if row := listed(t, f, cookie, old.Token.ID); row.Hint != old.Token.Hint || row.ExpiresAt == nil || f.meWithToken(t, old.Secret) != http.StatusOK {
+			t.Errorf("a refused rotation changed the token: %+v", row)
+		}
+		// An explicit null is accepted and means never.
+		got := rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null}`))
+		if got.Token.ExpiresAt != nil {
+			t.Errorf("expiresAt after an explicit null = %v, want none", got.Token.ExpiresAt)
 		}
 	})
 
@@ -401,7 +447,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		cookie, csrf := f.signIn(t, "admin", false)
 		for name, body := range map[string]string{"read": `{"name":"r"}`, "write": writeBody("w", goodPassword)} {
 			tok := created(t, f, cookie, csrf, body)
-			got := f.call(t, authReq{method: http.MethodPost, path: "/api/me/tokens/" + tok.Token.ID + "/rotate", body: `{"stopPrevious":true}`,
+			got := f.call(t, authReq{method: http.MethodPost, path: "/api/me/tokens/" + tok.Token.ID + "/rotate", body: `{"expiresAt":null,"stopPrevious":true}`,
 				headers: map[string]string{"Authorization": "Bearer " + tok.Secret}})
 			if got.Code != http.StatusForbidden || problemType(t, got) != "session_required" {
 				t.Errorf("a %s token rotating itself = %d %s, want 403 session_required", name, got.Code, got.Body)
@@ -414,7 +460,7 @@ func TestTokenRotateAPI(t *testing.T) {
 			t.Errorf("audit rows = %+v, want none", rows)
 		}
 		// No session at all: 401.
-		if rec := f.call(t, authReq{method: http.MethodPost, path: "/api/me/tokens/x/rotate", body: `{}`}); rec.Code != http.StatusUnauthorized {
+		if rec := f.call(t, authReq{method: http.MethodPost, path: "/api/me/tokens/x/rotate", body: `{"expiresAt":null}`}); rec.Code != http.StatusUnauthorized {
 			t.Errorf("no credential = %d, want 401", rec.Code)
 		}
 	})
@@ -429,7 +475,7 @@ func TestTokenRotateAPI(t *testing.T) {
 
 		long := strings.Repeat("x", 1025)
 		for _, id := range []string{old.Token.ID, w.Token.ID} {
-			rec := f.rotateToken(t, cookie, csrf, id, `{"currentPassword":"`+long+`"}`)
+			rec := f.rotateToken(t, cookie, csrf, id, `{"expiresAt":null,"currentPassword":"`+long+`"}`)
 			if rec.Code != http.StatusUnprocessableEntity || strings.Contains(rec.Body.String(), long[:64]) {
 				t.Errorf("a 1025-character password = %d, want a 422 without the value: %s", rec.Code, rec.Body)
 			}
@@ -437,7 +483,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		const guess = "Zq9-never-log-this-guess"
 		var bodies []string
 		for range 4 {
-			bodies = append(bodies, f.rotateToken(t, cookie, csrf, w.Token.ID, `{"currentPassword":"`+guess+`"}`).Body.String())
+			bodies = append(bodies, f.rotateToken(t, cookie, csrf, w.Token.ID, `{"expiresAt":null,"currentPassword":"`+guess+`"}`).Body.String())
 		}
 		for i, b := range bodies {
 			if strings.Contains(b, guess) {
@@ -472,7 +518,7 @@ func TestTokenRotateAPI(t *testing.T) {
 		cookie, csrf := f.signIn(t, "admin", false)
 		old := created(t, f, cookie, csrf, `{"name":"ro"}`)
 		start := f.clk.now()
-		got := rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{}`))
+		got := rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null}`))
 
 		row := listed(t, f, cookie, old.Token.ID)
 		want := start.Add(time.Hour).Format(time.RFC3339Nano)

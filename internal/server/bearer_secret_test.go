@@ -161,7 +161,7 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 	want(s.call(bearerCall{Path: path, Token: secret3}), http.StatusOK, "the write token")
 
 	rec4 := s.call(bearerCall{Method: http.MethodPost, Path: "/api/me/tokens/" + id3 + "/rotate", Cookie: cookie, CSRF: csrf,
-		Body: fmt.Sprintf(`{"currentPassword":%q}`, switchPassword)})
+		Body: fmt.Sprintf(`{"expiresAt":null,"currentPassword":%q}`, switchPassword)})
 	var rotated struct {
 		Secret string `json:"secret"`
 	}
