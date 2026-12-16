@@ -19,6 +19,7 @@ import { formatClock } from "@/lib/format";
 import { z } from "@/lib/zod-config";
 import { PasswordField } from "./password-field";
 import { expiresAtOf, expiryRefine, expiryShape, TokenExpiryField } from "./token-expiry-field";
+import { environmentsText } from "./token-scope-text";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
 const TOUCH_HEIGHT = "h-11 md:h-8";
@@ -81,13 +82,6 @@ interface TokenRotateFormProps {
   // the dialog reads it again.
   onRefetch: () => void;
   onPendingChange: (pending: boolean) => void;
-}
-
-// environmentsText is the token's environments as the list shows them: All, or the chosen names.
-function environmentsText(token: TokenInfo, t: ReturnType<typeof useT>): string {
-  if (token.envScope !== "listed") return t("tokens.environmentsAll");
-  const names = (token.envs ?? []).map((env) => env.name);
-  return names.length === 0 ? t("tokens.envs.noneLeft") : names.join(", ");
 }
 
 // TokenRotateForm is the rotate view (D-10 to D-12): the token's name, access and environments as
@@ -250,6 +244,7 @@ export function TokenRotateForm({
       ) : null}
       <fieldset disabled={pending} className="contents">
         <FieldGroup className="gap-4">
+          <p className="text-sm text-muted-foreground">{t("tokens.rotate.body")}</p>
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
             <dt className="text-xs font-semibold text-muted-foreground">
               {t("tokens.rotate.summaryName")}
