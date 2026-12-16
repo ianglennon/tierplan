@@ -26,16 +26,18 @@ func TestTokenInQuery(t *testing.T) {
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete}
 
 	refused := map[string]string{
-		"token":             "token=" + tokenQueryValue,
-		"access_token":      "access_token=" + tokenQueryValue,
-		"later parameter":   "x=1&t=" + tokenQueryValue,
-		"percent-encoded":   "t=" + enc,
-		"tps":               "t=" + tps,
-		"after a separator": "q=a-" + tokenQueryValue,
-		"glued to a letter": "q=x" + tokenQueryValue,
-		"glued to a word":   "q=abc123" + tokenQueryValue,
-		"bad escape":        "bad=%zz&t=" + tokenQueryValue,
-		"encoded separator": "q=a%2D" + tokenQueryValue,
+		"token":                         "token=" + tokenQueryValue,
+		"access_token":                  "access_token=" + tokenQueryValue,
+		"later parameter":               "x=1&t=" + tokenQueryValue,
+		"percent-encoded":               "t=" + enc,
+		"tps":                           "t=" + tps,
+		"after a separator":             "q=a-" + tokenQueryValue,
+		"glued to a letter":             "q=x" + tokenQueryValue,
+		"glued to a word":               "q=abc123" + tokenQueryValue,
+		"bad escape":                    "bad=%zz&t=" + tokenQueryValue,
+		"encoded beside a bad escape":   "bad=%zz&t=" + enc,
+		"encoded key beside bad escape": "bad=%zz&" + enc + "=1",
+		"encoded separator":             "q=a%2D" + tokenQueryValue,
 	}
 	for name, query := range refused {
 		for _, p := range paths {
