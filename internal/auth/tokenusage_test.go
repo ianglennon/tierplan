@@ -198,13 +198,17 @@ func TestTokenUsage(t *testing.T) {
 		if got := f.u.Windows(); got != auth.MaxUsageKeys {
 			t.Fatalf("windows = %d, want the cap %d", got, auth.MaxUsageKeys)
 		}
-		// Still answering when full; an hour later the old windows are dropped to make room.
+		// Full: a new pair evicts the oldest window and is due once; the map stays at its cap.
 		if !f.u.Touch("tok", "192.0.2.1", at.Add(time.Minute)) {
-			t.Fatal("a use while full is not reported due")
+			t.Fatal("a new pair while full is not reported due")
+		}
+		if f.u.Touch("tok", "192.0.2.1", at.Add(2*time.Minute)) {
+			t.Fatal("the same pair again inside the hour is due: the cap bypassed the throttle")
 		}
 		if got := f.u.Windows(); got != auth.MaxUsageKeys {
 			t.Fatalf("windows grew to %d", got)
 		}
+		// An hour on, every old window is dropped to make room.
 		if !f.u.Touch("tok", "192.0.2.2", at.Add(2*time.Hour)) {
 			t.Fatal("a use after the sweep is not due")
 		}

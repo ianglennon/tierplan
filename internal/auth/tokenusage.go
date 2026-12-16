@@ -83,8 +83,11 @@ func canonicalIP(raw string) string {
 //
 // A row is due when the token and address (an IPv6 /64 as one) have no window yet or
 // the window is an hour old; a due answer starts a new window. When the windows map is
-// full, entries older than an hour are dropped first, and when it is still full the use
-// is reported due without storing a window, so the bound holds.
+// full, entries older than an hour are dropped first, and when it is still full the
+// oldest window is evicted to make room, so the map stays at its cap and the new pair
+// still gets a window. A pair whose window was evicted can be reported due again inside
+// its hour, but only after maxUsageKeys other pairs have used tokens since: the audit
+// never goes unthrottled, and a new token and address pair is never left unaudited.
 func (u *TokenUsage) Touch(tokenID, ip string, at time.Time) (usedDue bool) {
 	if at.IsZero() {
 		at = u.now()
@@ -105,13 +108,18 @@ func (u *TokenUsage) Touch(tokenID, ip string, at time.Time) (usedDue bool) {
 		return true
 	}
 	if len(u.windows) >= maxUsageKeys {
+		oldestKey, oldest := "", time.Time{}
 		for k, start := range u.windows {
 			if at.Sub(start) >= usageWindow {
 				delete(u.windows, k)
+				continue
+			}
+			if oldestKey == "" || start.Before(oldest) {
+				oldestKey, oldest = k, start
 			}
 		}
 		if len(u.windows) >= maxUsageKeys {
-			return true
+			delete(u.windows, oldestKey)
 		}
 	}
 	u.windows[key] = at
