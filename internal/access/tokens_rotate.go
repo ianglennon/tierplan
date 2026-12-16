@@ -51,14 +51,9 @@ type RotateTokenInput struct {
 func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, tokenID string, in RotateTokenInput, opts ...Option) (TokenInfo, string, error) {
 	o := optionsOf(opts)
 	now := s.now()
-	var expires sql.NullInt64
-	expiresText := tokenNeverExpires
-	if in.ExpiresAt != nil {
-		if !in.ExpiresAt.After(now) || in.ExpiresAt.After(now.AddDate(MaxTokenYears, 0, 0)) {
-			return TokenInfo{}, "", ErrTokenExpiry
-		}
-		expires = sql.NullInt64{Int64: in.ExpiresAt.UnixNano(), Valid: true}
-		expiresText = in.ExpiresAt.UTC().Format(tokenTimeLayout)
+	expires, expiresText, err := tokenExpiry(in.ExpiresAt, now)
+	if err != nil {
+		return TokenInfo{}, "", err
 	}
 	secret, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
 	if err != nil {

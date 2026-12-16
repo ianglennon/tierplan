@@ -142,27 +142,14 @@ type TokenInfo struct {
 // concurrent creates cannot break either limit (D-16) and a refusal leaves no row.
 func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID string, in CreateTokenInput, opts ...Option) (TokenInfo, string, error) {
 	o := optionsOf(opts)
-	name := strings.TrimSpace(in.Name)
-	if n := utf8.RuneCountInString(name); n < 1 || n > MaxTokenName {
-		return TokenInfo{}, "", ErrTokenName
-	}
-	mode, err := tokenModeOf(in.Mode)
-	if err != nil {
-		return TokenInfo{}, "", err
-	}
-	envScope, envIDs, err := tokenEnvsOf(in.EnvScope, in.EnvIDs)
+	name, mode, envScope, envIDs, err := checkCreateInput(in)
 	if err != nil {
 		return TokenInfo{}, "", err
 	}
 	now := s.now()
-	var expires sql.NullInt64
-	expiresText := tokenNeverExpires
-	if in.ExpiresAt != nil {
-		if !in.ExpiresAt.After(now) || in.ExpiresAt.After(now.AddDate(MaxTokenYears, 0, 0)) {
-			return TokenInfo{}, "", ErrTokenExpiry
-		}
-		expires = sql.NullInt64{Int64: in.ExpiresAt.UnixNano(), Valid: true}
-		expiresText = in.ExpiresAt.UTC().Format(tokenTimeLayout)
+	expires, expiresText, err := tokenExpiry(in.ExpiresAt, now)
+	if err != nil {
+		return TokenInfo{}, "", err
 	}
 	secret, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
 	if err != nil {
@@ -249,6 +236,56 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 		info.ExpiresAt = &t
 	}
 	return info, secret, nil
+}
+
+// checkCreateInput runs the checks of a create that need neither the store nor the owner, in the
+// order a create reports them, and returns the stored forms: the trimmed name, the mode, the
+// environment scope and the trimmed, de-duplicated environment IDs.
+func checkCreateInput(in CreateTokenInput) (name, mode, envScope string, envIDs []string, err error) {
+	name = strings.TrimSpace(in.Name)
+	if n := utf8.RuneCountInString(name); n < 1 || n > MaxTokenName {
+		return "", "", "", nil, ErrTokenName
+	}
+	if mode, err = tokenModeOf(in.Mode); err != nil {
+		return "", "", "", nil, err
+	}
+	if envScope, envIDs, err = tokenEnvsOf(in.EnvScope, in.EnvIDs); err != nil {
+		return "", "", "", nil, err
+	}
+	return name, mode, envScope, envIDs, nil
+}
+
+// tokenExpiry checks an expiry against now (in the future, within MaxTokenYears) and returns the
+// stored value and the text the audit row carries. Nil means never.
+func tokenExpiry(at *time.Time, now time.Time) (sql.NullInt64, string, error) {
+	if at == nil {
+		return sql.NullInt64{}, tokenNeverExpires, nil
+	}
+	if !at.After(now) || at.After(now.AddDate(MaxTokenYears, 0, 0)) {
+		return sql.NullInt64{}, "", ErrTokenExpiry
+	}
+	return sql.NullInt64{Int64: at.UnixNano(), Valid: true}, at.UTC().Format(tokenTimeLayout), nil
+}
+
+// ValidateCreateToken runs the checks of CreateToken that depend on the input alone: the name, the
+// mode, the environment scope and list and the expiry. It reads nothing and writes nothing, and
+// reports the same errors CreateToken would, so a caller can refuse a request that cannot succeed
+// before it spends anything on it, such as a password attempt (IN-04). It does not look at the owner's
+// tokens or environments: a name that is taken, the limit and an unknown environment are still found
+// by CreateToken.
+func (s *Service) ValidateCreateToken(in CreateTokenInput) error {
+	if _, _, _, _, err := checkCreateInput(in); err != nil {
+		return err
+	}
+	_, _, err := tokenExpiry(in.ExpiresAt, s.now())
+	return err
+}
+
+// ValidateRotateToken is ValidateCreateToken for a rotation: the new expiry, which is all a rotation
+// takes from its input.
+func (s *Service) ValidateRotateToken(in RotateTokenInput) error {
+	_, _, err := tokenExpiry(in.ExpiresAt, s.now())
+	return err
 }
 
 // tokenModeOf is the stored mode for a requested one: empty means read (D-01).

@@ -265,6 +265,30 @@ func TestTokenRotateAPI(t *testing.T) {
 		rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
 	})
 
+	// A rotation that cannot succeed is refused before the password is looked at, so it spends none of
+	// the attempts the password change shares (IN-04).
+	t.Run("a validation failure spends no password attempt", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		old := created(t, f, cookie, csrf, writeBody("ci", goodPassword))
+		withLimiter(f, 2)
+		now := f.clk.now()
+		for _, at := range []string{now.Add(-time.Hour).Format(time.RFC3339), now.AddDate(100, 1, 0).Format(time.RFC3339)} {
+			for range 2 {
+				refusal(t, f.rotateToken(t, cookie, csrf, old.Token.ID, fmt.Sprintf(`{"expiresAt":%q,"currentPassword":%q}`, at, goodPassword)),
+					http.StatusUnprocessableEntity, "invalid_token_expiry")
+			}
+		}
+		if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
+			t.Errorf("audit rows = %+v, want none: a refused request writes no password attempt", rows)
+		}
+		// The budget is whole: two correct attempts go through and only the third is limited.
+		rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
+		rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
+		refusal(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`), http.StatusTooManyRequests, "rate_limited")
+	})
+
 	t.Run("writes off", func(t *testing.T) {
 		t.Parallel()
 		f := newAuthFixture(t, config.Config{})

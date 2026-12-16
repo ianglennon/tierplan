@@ -315,7 +315,8 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		Description: "Makes a token and answers it with its secret. The mode is read (the default) or write; a write token needs " +
 			"currentPassword and the write switch on (409 api_writes_disabled otherwise). The token reaches every environment the " +
 			"caller can read, including ones added later (envScope all, the default), or only the environments in envIds (envScope listed, " +
-			"1 to 100 IDs of environments the caller can see now). It never reaches more than its owner does. " +
+			"1 to 100 IDs of environments the caller can see now). It never reaches more than its owner does. A write token's name, expiry and environment fields are checked " +
+			"before the password, so a request that is refused for them spends no password attempt. " +
 			"The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. " +
 			"A name that is empty or over 64 characters or an expiry that is not in the future: 422. A listed token with no envIds: " +
 			"422 envs_required on body.envIds; an all token with envIds: 422 envs_not_allowed; an ID that is unknown or that the caller " +
@@ -335,20 +336,25 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			// Refused here, not by the schema, so the response never carries the value.
 			return nil, validationProblem("body.currentPassword", "too_long")
 		}
+		input := access.CreateTokenInput{
+			Name: in.Body.Name, ExpiresAt: in.Body.ExpiresAt, Mode: in.Body.Mode,
+			EnvScope: in.Body.EnvScope, EnvIDs: envIDsRead(in.Body.EnvIDs),
+		}
 		if in.Body.Mode == access.TokenModeWrite {
 			if !d.Instance.APITokenWritesEnabled() {
 				return nil, httpx.Problem(http.StatusConflict, rbac.TokenWritesDisabled,
 					"Write tokens are turned off, so a token that can write can't be created.")
 			}
+			// What does not depend on the password is checked first, so a request that is going to fail
+			// anyway does not spend one of the attempts the password change shares (IN-04).
+			if err := d.Access.ValidateCreateToken(input); err != nil {
+				return nil, tokenError(d, "create token", err)
+			}
 			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenCreated, in.UserAgent); err != nil {
 				return nil, err
 			}
 		}
-		info, secret, err := d.Access.CreateToken(ctx, p.AuditActor(), p.ID,
-			access.CreateTokenInput{
-				Name: in.Body.Name, ExpiresAt: in.Body.ExpiresAt, Mode: in.Body.Mode,
-				EnvScope: in.Body.EnvScope, EnvIDs: envIDsRead(in.Body.EnvIDs),
-			},
+		info, secret, err := d.Access.CreateToken(ctx, p.AuditActor(), p.ID, input,
 			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent))
 		if err != nil {
 			return nil, tokenError(d, "create token", err)
@@ -368,7 +374,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			"attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. " +
 			"While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. " +
 			"A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the " +
-			"future: 422 invalid_token_expiry. Audited as token.rotated. Session only: a token is refused with session_required.",
+			"future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Audited as token.rotated. Session only: a token is refused with session_required.",
 		Tags: []string{"account"},
 	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *RotateMyTokenInput) (*RotatedMyTokenOutput, error) {
 		p, err := self(ctx)
@@ -386,6 +392,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			// Refused here, not by the schema, so the response never carries the body (IN-01).
 			return nil, validationProblem("body.expiresAt", codeExpiresAtRequired)
 		}
+		input := access.RotateTokenInput{ExpiresAt: in.Body.ExpiresAt.At, StopPrevious: in.Body.StopPrevious}
 		// The stored mode decides the steps, never the request (research Pitfall 10).
 		mode, err := d.Access.TokenMode(ctx, p.ID, in.ID)
 		if err != nil {
@@ -396,12 +403,17 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 				return nil, httpx.Problem(http.StatusConflict, rbac.TokenWritesDisabled,
 					"Write tokens are turned off, so a token that can write can't be rotated now.")
 			}
+			// The expiry is checked before the password, so a request that is going to fail anyway does not
+			// spend one of the attempts the password change shares (IN-04). The token was found above, for
+			// its owner only, so this tells a caller nothing new.
+			if err := d.Access.ValidateRotateToken(input); err != nil {
+				return nil, tokenError(d, "rotate token", err)
+			}
 			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent); err != nil {
 				return nil, err
 			}
 		}
-		info, secret, err := d.Access.RotateToken(ctx, p.AuditActor(), p.ID, in.ID,
-			access.RotateTokenInput{ExpiresAt: in.Body.ExpiresAt.At, StopPrevious: in.Body.StopPrevious},
+		info, secret, err := d.Access.RotateToken(ctx, p.AuditActor(), p.ID, in.ID, input,
 			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent))
 		if err != nil {
 			return nil, tokenError(d, "rotate token", err)

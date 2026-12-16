@@ -979,3 +979,42 @@ func TestDeleteUserRevokesTokens(t *testing.T) {
 		}
 	})
 }
+
+// ValidateCreateToken and ValidateRotateToken report what CreateToken and RotateToken would report for the
+// input alone, and touch nothing (IN-04).
+func TestValidateTokenInput(t *testing.T) {
+	f := newOwnedFixture(t)
+	past := testNow.Add(-time.Hour)
+	far := testNow.AddDate(access.MaxTokenYears, 0, 1)
+	ok := testNow.AddDate(access.MaxTokenYears, 0, 0)
+	for name, tc := range map[string]struct {
+		in   access.CreateTokenInput
+		want error
+	}{
+		"a plain input":                   {access.CreateTokenInput{Name: "ci"}, nil},
+		"the far edge":                    {access.CreateTokenInput{Name: "ci", ExpiresAt: &ok}, nil},
+		"empty name":                      {access.CreateTokenInput{Name: "  "}, access.ErrTokenName},
+		"bad mode":                        {access.CreateTokenInput{Name: "ci", Mode: "admin"}, access.ErrTokenMode},
+		"bad scope":                       {access.CreateTokenInput{Name: "ci", EnvScope: "some"}, access.ErrTokenEnvScope},
+		"listed, no envs":                 {access.CreateTokenInput{Name: "ci", EnvScope: "listed"}, access.ErrTokenEnvsRequired},
+		"all, with envs":                  {access.CreateTokenInput{Name: "ci", EnvIDs: []string{"e"}}, access.ErrTokenEnvsUnexpected},
+		"expiry in past":                  {access.CreateTokenInput{Name: "ci", ExpiresAt: &past}, access.ErrTokenExpiry},
+		"expiry too far":                  {access.CreateTokenInput{Name: "ci", ExpiresAt: &far}, access.ErrTokenExpiry},
+		"unknown env is not its business": {access.CreateTokenInput{Name: "ci", EnvScope: "listed", EnvIDs: []string{"no-such-env"}}, nil},
+	} {
+		if err := f.svc.ValidateCreateToken(tc.in); !errors.Is(err, tc.want) && (tc.want != nil || err != nil) {
+			t.Errorf("%s: ValidateCreateToken = %v, want %v", name, err, tc.want)
+		}
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM api_tokens`); n != 0 {
+		t.Fatalf("api_tokens rows = %d, want 0: validating writes nothing", n)
+	}
+	if err := f.svc.ValidateRotateToken(access.RotateTokenInput{}); err != nil {
+		t.Errorf("ValidateRotateToken(never) = %v, want nil", err)
+	}
+	for name, at := range map[string]*time.Time{"past": &past, "too far": &far} {
+		if err := f.svc.ValidateRotateToken(access.RotateTokenInput{ExpiresAt: at}); !errors.Is(err, access.ErrTokenExpiry) {
+			t.Errorf("ValidateRotateToken(%s) = %v, want ErrTokenExpiry", name, err)
+		}
+	}
+}

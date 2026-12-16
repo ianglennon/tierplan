@@ -279,6 +279,48 @@ func TestTokenPasswordReentry(t *testing.T) {
 		}
 	})
 
+	// A request that cannot succeed is refused before the password is looked at, so it spends none of the
+	// attempts the password change shares (IN-04). The correct password is sent every time: if it were
+	// checked first, the budget of two would be gone by the third request.
+	t.Run("a validation failure spends no password attempt", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		withLimiter(f, 2)
+		cookie, csrf := f.signIn(t, "admin", false)
+		now := f.clk.now()
+		bad := map[string]struct{ body, typ string }{
+			"empty name":     {`{"name":"   ","mode":"write","currentPassword":"` + goodPassword + `"}`, "invalid_token_name"},
+			"name too long":  {`{"name":"` + strings.Repeat("n", 65) + `","mode":"write","currentPassword":"` + goodPassword + `"}`, "invalid_token_name"},
+			"expiry in past": {`{"name":"ci","mode":"write","expiresAt":"` + now.Add(-time.Hour).Format(time.RFC3339) + `","currentPassword":"` + goodPassword + `"}`, "invalid_token_expiry"},
+			"expiry too far": {`{"name":"ci","mode":"write","expiresAt":"` + now.AddDate(100, 1, 0).Format(time.RFC3339) + `","currentPassword":"` + goodPassword + `"}`, "invalid_token_expiry"},
+			"listed no envs": {`{"name":"ci","mode":"write","envScope":"listed","currentPassword":"` + goodPassword + `"}`, "validation_failed"},
+			"all with envs":  {`{"name":"ci","mode":"write","envScope":"all","envIds":["x"],"currentPassword":"` + goodPassword + `"}`, "validation_failed"},
+		}
+		for range 2 {
+			for name, tc := range bad {
+				rec := f.createToken(t, cookie, csrf, tc.body)
+				if rec.Code != http.StatusUnprocessableEntity || problemType(t, rec) != tc.typ {
+					t.Fatalf("%s = %d %s, want 422 %s and no 429", name, rec.Code, rec.Body, tc.typ)
+				}
+			}
+		}
+		for _, action := range []string{"token.created"} {
+			if rows := f.audits(t, action); len(rows) != 0 {
+				t.Errorf("%s audit rows = %+v, want none: a refused request writes no password attempt", action, rows)
+			}
+		}
+		// The budget is whole: two correct attempts still go through, and only a third is limited.
+		if rec := f.createToken(t, cookie, csrf, writeBody("one", goodPassword)); rec.Code != http.StatusCreated {
+			t.Fatalf("first valid write create = %d, want 201 (budget untouched): %s", rec.Code, rec.Body)
+		}
+		if rec := f.createToken(t, cookie, csrf, writeBody("two", goodPassword)); rec.Code != http.StatusCreated {
+			t.Fatalf("second valid write create = %d, want 201 (budget untouched): %s", rec.Code, rec.Body)
+		}
+		if rec := f.createToken(t, cookie, csrf, writeBody("three", goodPassword)); rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("third valid write create = %d, want 429: %s", rec.Code, rec.Body)
+		}
+	})
+
 	t.Run("tokens off", func(t *testing.T) {
 		t.Parallel()
 		f := newAuthFixture(t, config.Config{})
