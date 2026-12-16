@@ -145,6 +145,7 @@
       "token": {
         "created": "Created API token",
         "revoked": "Revoked API token",
+        "rotated": "Rotated API token",
         "expired": "API token expired",
         "used": "API token used"
       },

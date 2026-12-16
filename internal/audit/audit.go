@@ -461,7 +461,8 @@ const (
 	TargetTypeAPIToken = "api_token"
 
 	// A personal API token was created. The entry carries credential_id (the token's ID again), owner_id, name, mode,
-	// env_scope and expires_at.
+	// env_scope and expires_at, plus env_count and env_ids when the scope is listed (env_ids is sorted, comma-joined and
+	// may be cut at 512 bytes, env_count is always whole; Phase 41, D-05).
 	ActionTokenCreated = "token.created"
 	// A personal API token was revoked, by its owner or because the owner was deleted. The entry carries credential_id,
 	// owner_id, name and reason (owner or owner_deleted).
@@ -470,8 +471,15 @@ const (
 	// actor system:api-tokens. The entry carries credential_id, owner_id and expires_at.
 	ActionTokenExpired = "token.expired"
 	// A personal API token authenticated a request: one row per token per client address per hour, by the owner. The
-	// entry carries credential_id and via, always "bearer".
+	// entry carries credential_id and via, always "bearer", plus previous ("true") when the previous secret of a
+	// rotation was used (Phase 41, D-14).
 	ActionTokenUsed = "token.used"
+	// A personal API token was rotated by its owner: the secret was replaced, name, mode, environments and expiry kept.
+	// The entry carries credential_id, owner_id, name, mode, env_scope, env_count and env_ids (listed scope only; env_ids
+	// is sorted, comma-joined and may be cut at 512 bytes, env_count is always whole), expires_at and previous_until
+	// (when the previous secret stops, RFC 3339, or now). No key holds the new or previous secret, a hash or a hint of
+	// either (Phase 41, D-13).
+	ActionTokenRotated = "token.rotated"
 )
 
 // The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key

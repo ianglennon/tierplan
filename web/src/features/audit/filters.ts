@@ -72,6 +72,7 @@ export const KNOWN_ACTIONS: readonly string[] = [
   "user.sessions_revoked",
   "token.created",
   "token.revoked",
+  "token.rotated",
   "token.expired",
   "token.used",
   "team.created",
