@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 
 import type { TokenInfo } from "@/api/tokens";
 import { RelativeTime } from "@/components/relative-time";
@@ -31,17 +31,38 @@ const COLUMNS = [
   "actions",
 ] as const;
 
+// useIsTruncated reports whether the element's content is cut off by its own width, so a cell is
+// a tab stop only when its tooltip has something the page does not already show (UI-SPEC: the
+// name cell is focusable "when truncated"). It measures on mount and again whenever the element
+// is resized, and returns the ref callback to put on the element.
+function useIsTruncated<T extends HTMLElement>(): [(node: T | null) => void, boolean] {
+  const [node, setNode] = useState<T | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  useLayoutEffect(() => {
+    if (!node) return;
+    const measure = () => setTruncated(node.scrollWidth > node.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [node]);
+  return [setNode, truncated];
+}
+
 // NameCell is the name cut to the column, with the whole name in a tooltip that
 // opens on keyboard focus, and the hint under it. The hint is plain text: it
 // identifies a token, it is not the secret, and it is never a control.
 function NameCell({ token }: { token: TokenInfo }) {
+  const [ref, truncated] = useIsTruncated<HTMLSpanElement>();
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <Tooltip>
         <TooltipTrigger asChild>
           <span
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip must open on keyboard focus (UI-SPEC D-66)
-            tabIndex={0}
+            ref={ref}
+            // Only a clipped name is a tab stop: the tooltip must open on keyboard focus (UI-SPEC D-66).
+            tabIndex={truncated ? 0 : undefined}
             className="block max-w-56 truncate rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             {token.name}
@@ -56,16 +77,18 @@ function NameCell({ token }: { token: TokenInfo }) {
 
 function ExpiresCell({ token }: { token: TokenInfo }) {
   const t = useT();
+  const [ref, truncated] = useIsTruncated<HTMLTimeElement>();
   if (!token.expiresAt) return <span>{t("tokens.never")}</span>;
   return (
     <div className="flex items-center gap-2">
       <Tooltip>
         <TooltipTrigger asChild>
           <time
+            ref={ref}
             dateTime={token.expiresAt}
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip must open on keyboard focus (UI-SPEC D-66)
-            tabIndex={0}
-            className="rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            // Only a clipped date is a tab stop; otherwise the absolute time is a hover tooltip.
+            tabIndex={truncated ? 0 : undefined}
+            className="block rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
             {new Date(token.expiresAt).toLocaleDateString()}
           </time>
