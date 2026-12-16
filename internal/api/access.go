@@ -51,6 +51,10 @@ type AccessDeps struct {
 	Sessions *auth.Sessions
 	// Limiter throttles the public invite routes per client address.
 	Limiter *auth.IPLimiter
+	// PasswordLimiter throttles password re-entry on the token routes per user. It is the
+	// same instance as AccountDeps.Limiter, so POST /api/me/password and the token routes
+	// share one guess budget (D-02). Nil means none.
+	PasswordLimiter *auth.IPLimiter
 	// AnonAudit records the refusals an anonymous caller can repeat without
 	// limit; it is normally an auth.AuditThrottle. Nil means the access
 	// service's own writer.

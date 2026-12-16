@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
@@ -39,7 +40,7 @@ type TokenBody struct {
 	ID         string     `json:"id" doc:"The token's ID, to revoke it by"`
 	Name       string     `json:"name" doc:"The name the owner gave the token"`
 	Hint       string     `json:"hint" doc:"The token's prefix and last four characters, to recognise it by"`
-	Mode       string     `json:"mode" doc:"What the token may do: read"`
+	Mode       string     `json:"mode" doc:"What the token may do: read or write"`
 	EnvScope   string     `json:"envScope" doc:"Which environments the token reaches: all"`
 	CreatedAt  time.Time  `json:"createdAt" doc:"When the token was created"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty" doc:"When the token stops working; absent when it never expires"`
@@ -64,6 +65,9 @@ type TokensOutput struct {
 type CreateTokenBody struct {
 	Name      string     `json:"name" maxLength:"256" doc:"A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty" nullable:"true" doc:"RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years"`
+	Mode      string     `json:"mode,omitempty" enum:"read,write" doc:"read (the default) or write. A write token needs currentPassword"`
+	// CurrentPassword has no maxLength tag: the schema's refusal would echo the value, so the handler checks the length instead.
+	CurrentPassword string `json:"currentPassword,omitempty" doc:"Your current password, needed only for mode write; at most 1024 characters"`
 }
 
 // CreateTokenInput is the create request.
@@ -113,6 +117,8 @@ func tokenError(d AccessDeps, op string, err error) error {
 			fmt.Sprintf("You have %d tokens. Revoke one you no longer use, then try again.", limit.Live))
 	case errors.Is(err, access.ErrTokenName):
 		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenName, "A token name is 1 to 64 characters.")
+	case errors.Is(err, access.ErrTokenMode):
+		return validationProblem("body.mode", "invalid_mode")
 	case errors.Is(err, access.ErrTokenExpiry):
 		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenExpiry, "The expiry must be in the future and no more than 100 years away.")
 	case errors.Is(err, access.ErrNotFound):
@@ -181,8 +187,21 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		if !d.Instance.APITokensEnabled() {
 			return nil, httpx.Problem(http.StatusConflict, problemTokensDisabled, "API tokens are turned off, so a new token can't be created.")
 		}
+		if len(in.Body.CurrentPassword) > maxTokenPassword {
+			// Refused here, not by the schema, so the response never carries the value.
+			return nil, validationProblem("body.currentPassword", "too_long")
+		}
+		if in.Body.Mode == "write" {
+			if !d.Instance.APITokenWritesEnabled() {
+				return nil, httpx.Problem(http.StatusConflict, rbac.TokenWritesDisabled,
+					"Write tokens are turned off, so a token that can write can't be created.")
+			}
+			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenCreated, in.UserAgent); err != nil {
+				return nil, err
+			}
+		}
 		info, secret, err := d.Access.CreateToken(ctx, p.AuditActor(), p.ID,
-			access.CreateTokenInput{Name: in.Body.Name, ExpiresAt: in.Body.ExpiresAt},
+			access.CreateTokenInput{Name: in.Body.Name, ExpiresAt: in.Body.ExpiresAt, Mode: in.Body.Mode},
 			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent))
 		if err != nil {
 			return nil, tokenError(d, "create token", err)
