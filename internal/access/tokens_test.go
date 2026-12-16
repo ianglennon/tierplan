@@ -17,6 +17,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/access"
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
 // Personal API tokens: create, list, revoke and revoke-on-delete (Phase 40, plan
@@ -61,7 +62,7 @@ func TestCreateToken(t *testing.T) {
 		if err := json.Unmarshal([]byte(f.auditDetails(t, "token.created")), &d); err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{"credential_id": info.ID, "owner_id": "alice", "name": "build-bot", "mode": "read", "env_scope": "all", "expires_at": "never"}
+		want := map[string]string{"credential_id": info.ID, "owner_id": "alice", "name": "build-bot", "mode": "read", "env_scope": "all", "env_count": "0", "expires_at": "never"}
 		if len(d) != len(want) {
 			t.Fatalf("details = %v, want exactly %v", d, want)
 		}
@@ -299,6 +300,38 @@ func TestCreateToken(t *testing.T) {
 		}
 		if n := f.count(t, `SELECT COUNT(*) FROM api_tokens`); n != 0 {
 			t.Fatalf("rows = %d, want 0", n)
+		}
+	})
+}
+
+// A token's mode and environment scope, and the environments a listed token names
+// (Phase 41 plan 41-06, TOK-01, TSCP-04, D-01, D-05, D-08).
+func TestCreateTokenScope(t *testing.T) {
+	t.Run("listed write round-trips through the bearer", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addEnv(t, "env-a", "Alpha")
+		f.assign(t, "alice", "operator", "env-a")
+
+		info, secret, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{
+			Name: "deployer", Mode: "write", EnvScope: "listed", EnvIDs: []string{"env-a"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode != "write" || info.EnvScope != "listed" {
+			t.Fatalf("info = %+v, want a write token with a listed scope", info)
+		}
+		req := httptest.NewRequest("GET", "/api/fleet/summary", nil)
+		p, err := auth.NewBearer(f.st, auth.BearerOptions{Now: f.clk.now, Enabled: func() bool { return true }}).Authenticate(req, secret)
+		if err != nil {
+			t.Fatalf("the minted secret was refused: %v", err)
+		}
+		if p.ID != "alice" || p.Token == nil || p.Token.ID != info.ID {
+			t.Fatalf("principal = %+v, want alice acting through token %s", p, info.ID)
+		}
+		if p.Token.Mode != rbac.TokenModeWrite || p.Token.EnvScope != rbac.TokenEnvsListed || !slices.Equal(p.Token.Envs, []string{"env-a"}) {
+			t.Fatalf("scope = %+v, want write, listed, [env-a]", *p.Token)
 		}
 	})
 }
