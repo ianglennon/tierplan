@@ -901,8 +901,29 @@ func tokenSample(routes []tokenRoute) (map[string]bool, int) {
 // environments A and B. The run time is measured and logged, and changes nothing
 // that is judged.
 func TestEveryRouteRefusesEveryArchetypeTokenScopeThatLacksItsClass(t *testing.T) {
+	runTokenMatrix(t, newEnforcement(t))
+}
+
+// TestEveryRouteWithWritesOff runs the same matrix on a server built with
+// TIERPLAN_API_TOKEN_WRITES=off (D-15, D-03). The principals, the sample and the
+// assertions are the same; only the expectation's writes flag differs, so every
+// route answers every write-mode principal as a read-mode principal would, except
+// that the refusal is api_writes_disabled where only the write scope would have
+// passed. A difference in a session-principal row is a bug, never an expectation
+// to update.
+func TestEveryRouteWithWritesOff(t *testing.T) {
+	e := newEnforcementEnv(t, map[string]string{config.EnvAPITokenWrites: "off"})
+	if e.writesOn {
+		t.Fatal("the harness built with writes off reports writes on")
+	}
+	runTokenMatrix(t, e)
+}
+
+// runTokenMatrix judges every token principal on the routes of e's server and
+// logs the run time, which changes nothing that is judged.
+func runTokenMatrix(t *testing.T, e *enforcement) {
+	t.Helper()
 	start := time.Now()
-	e := newEnforcement(t)
 
 	principals := tokenPrincipals()
 	if len(principals) != 48 {
