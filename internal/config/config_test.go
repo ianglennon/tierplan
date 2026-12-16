@@ -1192,3 +1192,40 @@ func TestAPITokensEnv(t *testing.T) {
 		t.Errorf("Names() does not list %s", config.EnvAPITokens)
 	}
 }
+
+func TestAPITokenWritesEnv(t *testing.T) {
+	for _, raw := range []string{"", "on", "ON", "true", "off", "False"} {
+		env := envMap{}
+		if raw != "" {
+			env["TIERPLAN_API_TOKEN_WRITES"] = raw
+		}
+		c, err := load(t, nil, env, files{})
+		if err != nil {
+			t.Fatalf("TIERPLAN_API_TOKEN_WRITES=%q: %v", raw, err)
+		}
+		switch raw {
+		case "":
+			if c.APITokenWrites != nil {
+				t.Errorf("empty or unset gave %v, want nil", *c.APITokenWrites)
+			}
+		case "on", "ON", "true":
+			if c.APITokenWrites == nil || !*c.APITokenWrites {
+				t.Errorf("TIERPLAN_API_TOKEN_WRITES=%q gave %v, want true", raw, c.APITokenWrites)
+			}
+		default:
+			if c.APITokenWrites == nil || *c.APITokenWrites {
+				t.Errorf("TIERPLAN_API_TOKEN_WRITES=%q gave %v, want false", raw, c.APITokenWrites)
+			}
+		}
+		if c.APITokens != nil {
+			t.Errorf("TIERPLAN_API_TOKEN_WRITES=%q moved APITokens to %v; the switches are separate", raw, *c.APITokens)
+		}
+	}
+	_, err := load(t, nil, envMap{"TIERPLAN_API_TOKEN_WRITES": "maybe"}, files{})
+	if err == nil || !strings.Contains(err.Error(), "TIERPLAN_API_TOKEN_WRITES") {
+		t.Errorf("TIERPLAN_API_TOKEN_WRITES=maybe error = %v, want one naming the variable", err)
+	}
+	if !strings.Contains(strings.Join(config.Names(), " "), config.EnvAPITokenWrites) {
+		t.Errorf("Names() does not list %s", config.EnvAPITokenWrites)
+	}
+}
