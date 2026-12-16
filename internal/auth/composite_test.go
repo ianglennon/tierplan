@@ -126,6 +126,9 @@ func TestCompositeOneCredential(t *testing.T) {
 		{"bearer and a cookie", request(true, "Bearer "+tok)},
 		{"scheme in lower case", request(true, "bearer "+tok)},
 		{"scheme in upper case", request(true, "BEARER "+tok)},
+		{"two spaces before the credential", request(true, "Bearer  "+tok)},
+		{"a run of spaces before the credential", request(true, "Bearer      "+tok)},
+		{"a tab before the credential", request(true, "Bearer\t"+tok)},
 		{"a foreign header beside one TierPlan bearer", request(true, "Basic dTpw", "Bearer "+tok)},
 	}
 	for _, tc := range bearerWins {
@@ -196,7 +199,7 @@ func TestCompositeOneCredential(t *testing.T) {
 		{"an empty bearer", request(true, "Bearer ")},
 		{"a bare scheme", request(true, "Bearer")},
 		{"a marker in the wrong case", request(true, "Bearer TPU_abc")},
-		{"two spaces before the credential", request(true, "Bearer  "+tok)},
+		{"only spaces after the scheme", request(true, "Bearer    ")},
 		{"a token under another scheme", request(true, "Token "+tok)},
 	}
 	for _, tc := range fallsThrough {

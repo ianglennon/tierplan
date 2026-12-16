@@ -57,10 +57,17 @@ func (c *Composite) Authenticate(r *http.Request) (*rbac.Principal, error) {
 }
 
 // tierPlanBearer returns the credential of an Authorization value that is a
-// TierPlan bearer.
+// TierPlan bearer. The scheme is matched without regard to case and is followed by
+// one or more spaces or tabs (RFC 7235), so `Bearer  tpu_...` is a bearer and is
+// never mistaken for no bearer and sent to the cookie. An empty credential has no
+// marker and is not a bearer (AM-05).
 func tierPlanBearer(v string) (string, bool) {
-	scheme, cred, ok := strings.Cut(v, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") || !HasTokenMarker(cred) {
+	i := strings.IndexAny(v, " \t")
+	if i < 0 {
+		return "", false
+	}
+	cred := strings.TrimLeft(v[i:], " \t")
+	if !strings.EqualFold(v[:i], "Bearer") || !HasTokenMarker(cred) {
 		return "", false
 	}
 	return cred, true
