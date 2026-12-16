@@ -371,6 +371,18 @@ describe("expiry (UC-11)", () => {
     expect(posts).toHaveLength(0);
   });
 
+  it("links the custom-date error to its input (IN-01)", async () => {
+    const { d } = await openCreate();
+    await chooseExpiry(d, "Custom date");
+    const date = (await within(d).findByLabelText("Expiry date")) as HTMLInputElement;
+    expect(date.getAttribute("aria-describedby")).toBeNull();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    const message = await within(d).findByText("Pick a date that hasn't passed.");
+    expect(message.id).toBe("token-create-date-error");
+    expect(date.getAttribute("aria-describedby")).toBe("token-create-date-error");
+  });
+
   it("caps the custom date and refuses one beyond the cap, without a RangeError", async () => {
     const { d } = await openCreate();
     await chooseExpiry(d, "Custom date");

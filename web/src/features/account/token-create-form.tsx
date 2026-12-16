@@ -294,9 +294,12 @@ export function TokenCreateForm({
                   dateRef.current = node;
                 }}
                 aria-invalid={Boolean(errorOf("date"))}
+                aria-describedby={errorOf("date") ? "token-create-date-error" : undefined}
                 className="max-md:h-11"
               />
-              {errorOf("date") ? <FieldError>{errorOf("date")}</FieldError> : null}
+              {errorOf("date") ? (
+                <FieldError id="token-create-date-error">{errorOf("date")}</FieldError>
+              ) : null}
             </Field>
           ) : null}
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
