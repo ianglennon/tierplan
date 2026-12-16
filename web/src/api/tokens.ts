@@ -116,3 +116,44 @@ export async function updateApiTokenSettings(
     return { kind: "unreachable" };
   }
 }
+
+export type APITokenWriteSettings = components["schemas"]["APITokenWriteSettingsBody"];
+
+// The ["settings", "api-token-writes"] query: the instance switch that lets read-write API
+// tokens write, what it is worth now, the choice kept in the database and the variable that
+// locks it. A route pair of its own, apart from the API tokens switch.
+export const apiTokenWritesSettingsQuery = queryOptions({
+  queryKey: ["settings", "api-token-writes"],
+  queryFn: async () => {
+    const { data } = await api.GET("/api/settings/api-token-writes");
+    if (!data) throw new Error("GET /api/settings/api-token-writes failed");
+    return data;
+  },
+});
+
+export type UpdateApiTokenWritesSettingsResult =
+  | { kind: "ok"; settings: APITokenWriteSettings }
+  // TIERPLAN_API_TOKEN_WRITES fixes the switch: every write is refused, the fixed value too.
+  | { kind: "locked" }
+  | { kind: "error" }
+  // The request itself failed: no answer reached us.
+  | { kind: "unreachable" };
+
+// updateApiTokenWritesSettings turns write tokens on or off for the instance.
+export async function updateApiTokenWritesSettings(
+  enabled: boolean,
+): Promise<UpdateApiTokenWritesSettingsResult> {
+  try {
+    const { data, error, response } = await api.PUT("/api/settings/api-token-writes", {
+      body: { enabled },
+    });
+    if (data) return { kind: "ok", settings: data };
+    const problem = readProblem(error, response);
+    if (problem.status === 409 && problem.type === "api_token_writes_locked") {
+      return { kind: "locked" };
+    }
+    return { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}

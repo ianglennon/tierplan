@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
-import type { APITokenSettings } from "@/api/tokens";
+import type { APITokenSettings, APITokenWriteSettings } from "@/api/tokens";
 import { ApiTokensCard } from "@/features/settings/api-tokens-card";
 import "@/i18n";
 import { makeMe } from "@/test-me";
@@ -24,18 +24,27 @@ interface Sent {
 }
 let sent: Sent[];
 let held: APITokenSettings;
+let heldWrites: APITokenWriteSettings;
 let me: ReturnType<typeof makeMe>;
 let getAnswer: () => Response | Promise<Response>;
 let putAnswer: (body: { enabled: boolean }) => Response | Promise<Response>;
+let getWritesAnswer: () => Response | Promise<Response>;
+let putWritesAnswer: (body: { enabled: boolean }) => Response | Promise<Response>;
 
 beforeEach(() => {
   sent = [];
   held = { enabled: false, storedEnabled: false, locked: false };
+  heldWrites = { enabled: true, storedEnabled: true, locked: false };
   me = makeMe({ instanceAdmin: true });
   getAnswer = () => Response.json(held);
   putAnswer = (body) => {
     held = { ...held, enabled: body.enabled, storedEnabled: body.enabled };
     return Response.json(held);
+  };
+  getWritesAnswer = () => Response.json(heldWrites);
+  putWritesAnswer = (body) => {
+    heldWrites = { ...heldWrites, enabled: body.enabled, storedEnabled: body.enabled };
+    return Response.json(heldWrites);
   };
   toastSuccess.mockClear();
   setCsrfToken(null);
@@ -55,6 +64,11 @@ beforeEach(() => {
       if (url.pathname === "/api/me") return Response.json(me);
       if (url.pathname === "/api/settings/api-tokens") {
         return req.method === "PUT" ? putAnswer(body as { enabled: boolean }) : getAnswer();
+      }
+      if (url.pathname === "/api/settings/api-token-writes") {
+        return req.method === "PUT"
+          ? putWritesAnswer(body as { enabled: boolean })
+          : getWritesAnswer();
       }
       return Response.json({}, { status: 404 });
     }),
@@ -80,13 +94,25 @@ const puts = () => sent.filter((s) => s.method === "PUT");
 
 async function loaded() {
   // The loading card has its own disabled switch: wait for the setting itself.
-  await screen.findByText(/^On by default\./);
+  await screen.findByText(/^On by default\. When off, every token is refused/);
   await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeTruthy());
   await act(async () => {});
   return screen.getByRole("switch", { name: "Allow API tokens" });
 }
 
 const save = () => screen.getByRole("button", { name: "Save API token setting" });
+
+// The write tokens section: its switch and Save button, once its own setting has loaded.
+async function writesLoaded() {
+  await screen.findByText(/^On by default\. When off, tokens that can write/);
+  await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeTruthy());
+  await act(async () => {});
+  return screen.getByRole("switch", { name: "Allow write tokens" });
+}
+
+const saveWrites = () => screen.getByRole("button", { name: "Save write token setting" });
+const writePuts = () => puts().filter((s) => s.path === "/api/settings/api-token-writes");
+const tokenPuts = () => puts().filter((s) => s.path === "/api/settings/api-tokens");
 
 describe("ApiTokensCard", () => {
   it("turns tokens on and saves", async () => {
@@ -112,6 +138,9 @@ describe("ApiTokensCard", () => {
   it("shows a disabled switch, its label and a status text while loading (UC-22)", async () => {
     getAnswer = () => new Promise<Response>(() => {});
     renderCard();
+    // The write section has its own query: wait until it has answered, so the one status text
+    // and the two skeleton lines are the API tokens section's.
+    await screen.findByText(/^On by default\. When off, tokens that can write/);
     const toggle = await screen.findByRole("switch", { name: "Allow API tokens" });
     expect((toggle as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole("status").textContent).toBe("Loading this setting");
@@ -324,13 +353,46 @@ describe("ApiTokensCard", () => {
     expect(document.body.textContent).not.toContain("TIERPLAN_API_TOKENS");
   });
 
-  it("keeps the touch sizes under 768px and has one switch (UC-26, UC-27)", async () => {
+  it("keeps the touch sizes under 768px and has two switches (UC-26, UC-27)", async () => {
     renderCard();
     const toggle = await loaded();
+    const writes = await writesLoaded();
     expect(save().className).toContain("max-md:w-full");
     expect(toggle.parentElement?.className).toContain("max-md:min-h-11");
-    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    expect(saveWrites().className).toContain("max-md:w-full");
+    expect(writes.parentElement?.className).toContain("max-md:min-h-11");
+    expect(saveWrites().className).toContain("h-11");
+    expect(screen.getAllByRole("switch")).toHaveLength(2);
     expect(screen.queryByRole("list")).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("turns write tokens off after the confirmation (D-14)", async () => {
+    renderCard();
+    const toggle = await writesLoaded();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(screen.getByText("Saving turns write tokens off.")).toBeTruthy();
+    fireEvent.click(saveWrites());
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Turn off write tokens?" });
+    expect(dialog.textContent).toContain("Tokens that can write act as read-only at once.");
+    expect(writePuts()).toHaveLength(0);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Keep write tokens on" }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Turn off write tokens" }));
+    await waitFor(() => expect(writePuts()).toHaveLength(1));
+    expect(writePuts()[0]?.body).toEqual({ enabled: false });
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Write tokens turned off."));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Allow write tokens" }).getAttribute("aria-checked"),
+      ).toBe("false"),
+    );
+    expect(tokenPuts()).toHaveLength(0);
   });
 });

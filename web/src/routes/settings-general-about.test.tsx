@@ -152,6 +152,9 @@ beforeEach(() => {
       // And the API tokens card (plan 40-14): unanswered, its own Try again button joins the form's.
       if (path === "/api/settings/api-tokens")
         return Response.json({ enabled: true, storedEnabled: true, locked: false });
+      // Its write tokens section (plan 41-12) reads its own setting for the same reason.
+      if (path === "/api/settings/api-token-writes")
+        return Response.json({ enabled: true, storedEnabled: true, locked: false });
       if (path === "/api/version") {
         return Response.json({
           commit: SHA,
