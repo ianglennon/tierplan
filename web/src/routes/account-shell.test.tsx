@@ -101,12 +101,13 @@ describe("account and warnings in the app shell", () => {
     const labels = within(menu)
       .getAllByRole("menuitem")
       .map((i) => i.textContent);
-    expect(labels).toEqual(["Profile", "Sessions", "Change password", "Log out"]);
+    expect(labels).toEqual(["Profile", "Sessions", "API tokens", "Change password", "Log out"]);
     const text = menu.textContent ?? "";
     expect(text.indexOf("Instance admin")).toBeGreaterThanOrEqual(0);
     expect(text.indexOf("Instance admin")).toBeLessThan(text.indexOf("Profile"));
     expect(text.indexOf("Profile")).toBeLessThan(text.indexOf("Sessions"));
-    expect(text.indexOf("Sessions")).toBeLessThan(text.indexOf("Change password"));
+    expect(text.indexOf("Sessions")).toBeLessThan(text.indexOf("API tokens"));
+    expect(text.indexOf("API tokens")).toBeLessThan(text.indexOf("Change password"));
     expect(text.indexOf("Change password")).toBeLessThan(text.indexOf("Theme"));
 
     // Profile opens outside the menu content too, and focus comes back to the trigger.
