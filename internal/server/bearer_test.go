@@ -99,6 +99,16 @@ func newBearerServer(t *testing.T, env map[string]string, log *slog.Logger) *bea
 // reach the table. A nil expiresAt means the token never expires.
 func (s *bearerServer) mint(a servertest.Archetype, name string, expiresAt *time.Time) (raw, id string) {
 	s.t.Helper()
+	return s.mintScoped(a, name, "read", "all", nil, expiresAt)
+}
+
+// mintScoped stores a personal token of the given mode ("read" or "write") and
+// environment scope ("all" or "listed") for the archetype's user and returns the
+// raw value and the token's ID. A listed token gets one api_token_envs row per
+// envIDs entry; a listed token with no envIDs holds nothing. The Phase 41 server
+// tests mint through it by name.
+func (s *bearerServer) mintScoped(a servertest.Archetype, name, mode, envScope string, envIDs []string, expiresAt *time.Time) (raw, id string) {
+	s.t.Helper()
 	raw, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
 	if err != nil {
 		s.t.Fatal(err)
@@ -115,8 +125,8 @@ func (s *bearerServer) mint(a servertest.Archetype, name string, expiresAt *time
 		Name:      name,
 		Hash:      auth.HashToken(raw),
 		Hint:      auth.TokenHint(raw),
-		Mode:      "read",
-		EnvScope:  "all",
+		Mode:      mode,
+		EnvScope:  envScope,
 		CreatedAt: s.clk.now().UnixNano(),
 		CreatedBy: owner,
 		ExpiresAt: exp,
@@ -124,7 +134,40 @@ func (s *bearerServer) mint(a servertest.Archetype, name string, expiresAt *time
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	for _, envID := range envIDs {
+		if err := s.srv.Store().Q.InsertAPITokenEnv(context.Background(), sqlc.InsertAPITokenEnvParams{TokenID: id, EnvID: envID}); err != nil {
+			s.t.Fatal(err)
+		}
+	}
 	return raw, id
+}
+
+// rotateRow rotates the token id the way the rotate service does (D-09), without the
+// service: a new secret becomes the current one and the old hash and hint move to
+// prev_hash and prev_hint, working until prevUntil. A nil prevUntil is the stop-now
+// shape: no previous secret is kept. It returns the new raw secret. A second call
+// replaces the previous secret again, so only the current and the one before it work.
+func (s *bearerServer) rotateRow(id string, prevUntil *time.Time) (raw string) {
+	s.t.Helper()
+	raw, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var until sql.NullInt64
+	if prevUntil != nil {
+		until = sql.NullInt64{Int64: prevUntil.UTC().UnixNano(), Valid: true}
+	}
+	// A nil prevUntil clears prev_hash and prev_hint too: nothing is left to work.
+	_, err = s.srv.Store().Write.ExecContext(context.Background(), `UPDATE api_tokens
+SET prev_hash = CASE WHEN ?1 IS NULL THEN NULL ELSE hash END,
+    prev_hint = CASE WHEN ?1 IS NULL THEN NULL ELSE hint END,
+    prev_expires_at = ?1,
+    hash = ?2, hint = ?3
+WHERE id = ?4`, until, auth.HashToken(raw), auth.TokenHint(raw), id)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return raw
 }
 
 // bearerCall is one request of the bearer tests. Token is sent as

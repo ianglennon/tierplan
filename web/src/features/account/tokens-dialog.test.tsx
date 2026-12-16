@@ -3,6 +3,7 @@
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
@@ -28,16 +29,25 @@ function token(over: Record<string, unknown> = {}) {
 
 let tokens: Array<Record<string, unknown>>;
 let enabled: boolean;
+let writesEnabled: boolean;
+// The overlap length the list reports, in seconds.
+let overlapSeconds: number;
 let listStatus: number;
 // When set, the list answers only once this resolves.
 let listGate: Promise<void> | null;
 let revoke: (id: string) => Response | Promise<Response>;
+// What a rotate is answered with.
+let rotate: (id: string) => Response | Promise<Response>;
+// An obviously fake 53-character secret.
+const SECRET = `tpu_${"FAKETOKEN".repeat(6).slice(0, 49)}`;
 let calls: string[];
 let csrfSeen: Array<string | null>;
 
 beforeEach(() => {
   tokens = [token()];
   enabled = true;
+  writesEnabled = true;
+  overlapSeconds = 3600;
   listStatus = 200;
   listGate = null;
   calls = [];
@@ -46,6 +56,12 @@ beforeEach(() => {
     tokens = tokens.filter((t) => t.id !== id);
     return new Response(null, { status: 204 });
   };
+  rotate = (id) =>
+    Response.json({
+      token: tokens.find((t) => t.id === id) ?? token({ id }),
+      secret: SECRET,
+      previousUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    });
   setCsrfToken("csrf-1");
   vi.stubGlobal(
     "fetch",
@@ -56,9 +72,16 @@ beforeEach(() => {
       if (path === "/api/me/tokens" && req.method === "GET") {
         if (listGate) await listGate;
         return listStatus === 200
-          ? Response.json({ apiTokensEnabled: enabled, tokens })
+          ? Response.json({
+              apiTokensEnabled: enabled,
+              apiTokenWritesEnabled: writesEnabled,
+              rotationOverlapSeconds: overlapSeconds,
+              tokens,
+            })
           : Response.json({ title: "boom" }, { status: listStatus });
       }
+      const rotating = /^\/api\/me\/tokens\/([^/]+)\/rotate$/.exec(path);
+      if (rotating?.[1] && req.method === "POST") return rotate(rotating[1]);
       const one = /^\/api\/me\/tokens\/([^/]+)$/.exec(path);
       if (one?.[1] && req.method === "DELETE") return revoke(one[1]);
       return Response.json({}, { status: 404 });
@@ -129,7 +152,7 @@ describe("the token list states", () => {
     expect(await within(d).findByText("No API tokens")).toBeTruthy();
     expect(
       within(d).getByText(
-        "Create a token to let a script or a dashboard such as Homepage read from TierPlan.",
+        "Create a token to let a script or a dashboard such as Homepage connect to TierPlan.",
       ),
     ).toBeTruthy();
     expect(within(d).queryByRole("table")).toBeNull();
@@ -287,6 +310,101 @@ describe("the switch-off notice and the account note", () => {
   });
 });
 
+const WRITES_OFF_TITLE = "Write tokens are turned off";
+const WRITES_OFF_BODY =
+  "An admin turned them off for this server. Tokens that can write act as read-only for now. They work fully again when write tokens are turned back on.";
+const WRITES_OFF_MARKER = "Acts as read-only while write tokens are off";
+
+describe("the writes-off notice and the dialog cap (UC-41-34)", () => {
+  it("shows the writes-off notice and the marker on a write token while API tokens are on and writes are off", async () => {
+    writesEnabled = false;
+    tokens = [token({ mode: "write", name: "Deployer" })];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText(WRITES_OFF_TITLE)).toBeTruthy();
+    expect(within(d).getByText(WRITES_OFF_BODY)).toBeTruthy();
+    expect(within(d).getByText(WRITES_OFF_MARKER)).toBeTruthy();
+    expect(within(d).queryByText("API tokens are turned off")).toBeNull();
+    // The notice comes before the table.
+    const notice = within(d).getByText(WRITES_OFF_TITLE);
+    const table = within(d).getByRole("table");
+    expect(notice.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(createButton(d).disabled).toBe(false);
+  });
+
+  it("shows no writes-off notice or marker while writes are on", async () => {
+    tokens = [token({ mode: "write", name: "Deployer" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Deployer");
+    expect(within(d).getByText("Read and write")).toBeTruthy();
+    expect(within(d).queryByText(WRITES_OFF_TITLE)).toBeNull();
+    expect(within(d).queryByText(WRITES_OFF_MARKER)).toBeNull();
+  });
+
+  it("shows only the API tokens notice when both switches are off, and no marker", async () => {
+    enabled = false;
+    writesEnabled = false;
+    tokens = [token({ mode: "write", name: "Deployer" })];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("API tokens are turned off")).toBeTruthy();
+    expect(within(d).getByText("Deployer")).toBeTruthy();
+    expect(within(d).queryByText(WRITES_OFF_TITLE)).toBeNull();
+    expect(within(d).queryByText(WRITES_OFF_BODY)).toBeNull();
+    expect(within(d).queryByText(WRITES_OFF_MARKER)).toBeNull();
+  });
+
+  it("shows no writes-off notice while the list is still loading", async () => {
+    writesEnabled = false;
+    let release = () => {};
+    listGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderDialog();
+    const d = await dialog();
+    expect(within(d).queryByText(WRITES_OFF_TITLE)).toBeNull();
+    release();
+    expect(await within(d).findByText(WRITES_OFF_TITLE)).toBeTruthy();
+  });
+
+  it("shows the narrowed environments and the overlap line the list carries", async () => {
+    tokens = [
+      token({
+        mode: "write",
+        envScope: "listed",
+        envs: [
+          { id: "e1", name: "Production", reachable: true },
+          { id: "e2", name: "Gone", reachable: false },
+        ],
+        previousUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      }),
+    ];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("Production")).toBeTruthy();
+    expect(within(d).getByText("No access now")).toBeTruthy();
+    expect(within(d).getByText(/^Old secret works until /)).toBeTruthy();
+  });
+
+  it("caps the dialog's height and scrolls inside it", async () => {
+    renderDialog();
+    const d = await dialog();
+    expect(d.className).toContain("max-h-[90svh]");
+    expect(d.className).toContain("overflow-y-auto");
+  });
+
+  it("describes tokens with the Phase 41 copy", async () => {
+    renderDialog();
+    const d = await dialog();
+    expect(
+      within(d).getByText(
+        "A token lets a script or dashboard use TierPlan as you. It can do only what you can do. You can limit it to reading, or to chosen environments.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
 describe("revoking a token (TOK-04)", () => {
   async function openConfirm() {
     renderDialog();
@@ -400,6 +518,313 @@ describe("revoking a token (TOK-04)", () => {
     fireEvent.click(within(d).getByRole("button", { name: `Revoke, ${name}` }));
     const confirm = await screen.findByRole("alertdialog");
     const title = within(confirm).getByText(`Revoke ${name}?`);
-    expect(title.className).toContain("break-words");
+    expect(title.className).toContain("wrap-anywhere");
+  });
+});
+
+describe("rotating a token from its row (TOK-05)", () => {
+  // The tracer: Rotate on a row opens the rotate view, the rotation shows the new secret once,
+  // and Done goes back to the list with focus on that row's Rotate.
+  it("rotates a token from its row", async () => {
+    tokens = [token({ name: "ci" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate, ci" }));
+    expect(await within(d).findByText("Rotate ci")).toBeTruthy();
+    expect(within(d).queryByRole("table")).toBeNull();
+
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    expect(await within(d).findByText("Token rotated")).toBeTruthy();
+    expect(within(d).getByText(SECRET)).toBeTruthy();
+    expect(calls).toContain(`POST /api/me/tokens/${"t".repeat(32)}/rotate`);
+
+    fireEvent.click(within(d).getByRole("button", { name: "Done" }));
+    const button = await within(d).findByRole("button", { name: "Rotate, ci" });
+    expect(within(d).queryByText(SECRET)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  // The rotate form reads the overlap from the list, not from a constant of its own (IN-03): with a
+  // 30 minute overlap a token that expires in 45 minutes does not end the old secret at its expiry.
+  it("gives the rotate form the overlap the list reports", async () => {
+    overlapSeconds = 1800;
+    tokens = [token({ name: "ci", expiresAt: new Date(Date.now() + 45 * 60_000).toISOString() })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate, ci" }));
+    expect(await within(d).findByText("Rotate ci")).toBeTruthy();
+    expect(within(d).queryByText(/Keep the old secret working until/)).toBeNull();
+  });
+
+  it("lets a long name with no break point wrap in the rotate title (UC-41-26)", async () => {
+    const name = "n".repeat(64);
+    tokens = [token({ name })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findAllByText(name);
+    fireEvent.click(within(d).getByRole("button", { name: `Rotate, ${name}` }));
+    const title = await within(d).findByText(`Rotate ${name}`);
+    expect(title.className).toContain("wrap-anywhere");
+  });
+
+  const rotateBtn = (d: HTMLElement, name: string) =>
+    within(d).getByRole("button", { name: `Rotate, ${name}` }) as HTMLButtonElement;
+  const revokeBtn = (d: HTMLElement, name: string) =>
+    within(d).getByRole("button", { name: `Revoke, ${name}` }) as HTMLButtonElement;
+  const problem = (status: number, type: string) =>
+    Response.json({ status, type, title: type, detail: "" }, { status });
+
+  // A rotation that answers only when the test lets it.
+  function holdRotate() {
+    let finish: (r: Response) => void = () => {};
+    rotate = () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    return (r: Response) => finish(r);
+  }
+
+  async function openRotate(name = "ci") {
+    tokens = [token({ name })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText(name);
+    fireEvent.click(rotateBtn(d, name));
+    await within(d).findByRole("button", { name: "Rotate token" });
+    return d;
+  }
+
+  it("shows the rotate title and description once, and no table, in the rotate view", async () => {
+    const d = await openRotate();
+    expect(within(d).getByText("Rotate ci")).toBeTruthy();
+    expect(
+      within(d).getAllByText(
+        "Rotating makes a new secret. The name, access and environments stay the same.",
+      ),
+    ).toHaveLength(1);
+    expect(within(d).queryByRole("button", { name: "Create token" })).toBeNull();
+  });
+
+  it("shows the rotated title and description, and the old secret row, once the rotation is done", async () => {
+    const d = await openRotate();
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    expect(await within(d).findByText("Token rotated")).toBeTruthy();
+    expect(
+      within(d).getByText("Copy the new secret now. This is the only time TierPlan shows it."),
+    ).toBeTruthy();
+    expect(within(d).getByText("Old secret")).toBeTruthy();
+    expect(within(d).getByText(/^Works until /)).toBeTruthy();
+  });
+
+  it("disables every Rotate while API tokens are off and leaves Revoke enabled (D-16)", async () => {
+    enabled = false;
+    tokens = [token({ name: "ci" }), token({ id: "u".repeat(32), name: "dash", mode: "write" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    expect(rotateBtn(d, "ci").disabled).toBe(true);
+    expect(rotateBtn(d, "dash").disabled).toBe(true);
+    expect(revokeBtn(d, "ci").disabled).toBe(false);
+    expect(revokeBtn(d, "dash").disabled).toBe(false);
+  });
+
+  it("disables a write token's Rotate while writes are off, with its marker, and keeps a read token's enabled (D-16)", async () => {
+    writesEnabled = false;
+    tokens = [token({ name: "ci" }), token({ id: "u".repeat(32), name: "dash", mode: "write" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("dash");
+    const dash = rotateBtn(d, "dash");
+    expect(dash.disabled).toBe(true);
+    expect(document.getElementById(dash.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      WRITES_OFF_MARKER,
+    );
+    expect(rotateBtn(d, "ci").disabled).toBe(false);
+    expect(revokeBtn(d, "dash").disabled).toBe(false);
+  });
+
+  it("keeps Rotate enabled for an expired token (D-10)", async () => {
+    tokens = [token({ name: "old", expired: true, expiresAt: "2026-01-01T00:00:00Z" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("old");
+    expect(rotateBtn(d, "old").disabled).toBe(false);
+  });
+
+  it("disables Rotate and Revoke on every row while a revoke is open (one request at a time)", async () => {
+    tokens = [token({ name: "ci" }), token({ id: "u".repeat(32), name: "dash" })];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(revokeBtn(d, "ci"));
+    await screen.findByRole("alertdialog");
+    const hidden = (name: string) =>
+      within(d).getByRole("button", { name, hidden: true }) as HTMLButtonElement;
+    for (const name of ["Rotate, ci", "Rotate, dash", "Revoke, ci", "Revoke, dash"]) {
+      expect(hidden(name).disabled).toBe(true);
+    }
+  });
+
+  it("offers no Rotate or Revoke while the list loads (UC-41-02)", async () => {
+    let release = () => {};
+    listGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderDialog();
+    const d = await dialog();
+    expect(within(d).queryByRole("button", { name: /^Rotate/ })).toBeNull();
+    expect(within(d).queryByRole("button", { name: /^Revoke/ })).toBeNull();
+    release();
+    await within(d).findByText("Homepage");
+    expect(rotateBtn(d, "Homepage").disabled).toBe(false);
+  });
+
+  it("offers no Rotate when the list failed to load (UC-41-03)", async () => {
+    listStatus = 500;
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("Couldn't load your tokens.")).toBeTruthy();
+    expect(within(d).queryByRole("button", { name: /^Rotate/ })).toBeNull();
+  });
+
+  it("keeps Esc, an outside click and Discard draft inert while a rotation is pending (UC-41-23)", async () => {
+    const answer = holdRotate();
+    const onOpenChange = vi.fn();
+    tokens = [token({ name: "ci" })];
+    renderDialog(onOpenChange);
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(rotateBtn(d, "ci"));
+    fireEvent.click(await within(d).findByRole("button", { name: "Rotate token" }));
+    await within(d).findByRole("button", { name: /Rotating/ });
+
+    fireEvent.keyDown(d, { key: "Escape" });
+    fireEvent.pointerDown(document.body);
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Rotate ci" })).toBeTruthy();
+    expect(within(d).getByRole("button", { name: /Rotating/ })).toBeTruthy();
+
+    answer(Response.json({ token: token({ name: "ci" }), secret: SECRET }));
+    expect(await within(d).findByText("Token rotated")).toBeTruthy();
+  });
+
+  it("keeps Esc and an outside click inert on the rotated panel (T-41-59)", async () => {
+    const onOpenChange = vi.fn();
+    tokens = [token({ name: "ci" })];
+    renderDialog(onOpenChange);
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(rotateBtn(d, "ci"));
+    fireEvent.click(await within(d).findByRole("button", { name: "Rotate token" }));
+    await within(d).findByText("Token rotated");
+    fireEvent.keyDown(d, { key: "Escape" });
+    fireEvent.pointerDown(document.body);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(within(d).getByText(SECRET)).toBeTruthy();
+  });
+
+  it("closes from the rotated panel to the list with no secret, and a reopen shows none (T-41-59)", async () => {
+    tokens = [token({ name: "ci" })];
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <button type="button" onClick={() => setOpen(true)}>
+              Open tokens
+            </button>
+            <TokensDialog open={open} onOpenChange={setOpen} />
+          </TooltipProvider>
+        </QueryClientProvider>
+      );
+    }
+    render(<Harness />);
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(rotateBtn(d, "ci"));
+    fireEvent.click(await within(d).findByRole("button", { name: "Rotate token" }));
+    await within(d).findByText(SECRET);
+    fireEvent.click(within(d).getByRole("button", { name: "Done" }));
+    await within(d).findByRole("button", { name: "Close" });
+    expect(screen.queryByText(SECRET)).toBeNull();
+
+    fireEvent.click(within(d).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Open tokens" }));
+    const again = await dialog();
+    await within(again).findByText("ci");
+    expect(screen.queryByText(SECRET)).toBeNull();
+    expect(screen.queryByText("Token rotated")).toBeNull();
+    expect(screen.queryByText("Rotate ci")).toBeNull();
+  });
+
+  it("discards the draft back to the list with focus on that row's Rotate, and a reopened view has the defaults", async () => {
+    const d = await openRotate();
+    fireEvent.click(within(d).getByRole("radio", { name: /Stop the old secret now/ }));
+    expect(
+      within(d)
+        .getByRole("radio", { name: /Stop the old secret now/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    const button = await within(d).findByRole("button", { name: "Rotate, ci" });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+
+    fireEvent.click(button);
+    await within(d).findByRole("button", { name: "Rotate token" });
+    expect(
+      within(d)
+        .getByRole("radio", { name: /Keep the old secret working for 1 hour/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it.each([
+    ["404", () => problem(404, "not_found"), "That token is gone. It may have been revoked."],
+    [
+      "409 api_writes_disabled",
+      () => problem(409, "api_writes_disabled"),
+      "Write tokens are turned off, so a token that can write can't be rotated now.",
+    ],
+    [
+      "409 api_tokens_disabled",
+      () => problem(409, "api_tokens_disabled"),
+      "API tokens are turned off, so a token can't be rotated now.",
+    ],
+    [
+      "409 name taken",
+      () => problem(409, "token_name_taken"),
+      "Another token already has this name. Revoke one of them, then try again.",
+    ],
+  ])("reads the list again when a rotation answers %s (UC-41-24)", async (_label, answer, text) => {
+    const d = await openRotate();
+    rotate = answer;
+    const before = calls.filter((c) => c === "GET /api/me/tokens").length;
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    expect(await within(d).findByText(text)).toBeTruthy();
+    await waitFor(() =>
+      expect(calls.filter((c) => c === "GET /api/me/tokens").length).toBeGreaterThan(before),
+    );
+  });
+
+  it("after a 404 the row is gone once discarded, and focus goes to Create token (UC-41-24)", async () => {
+    const d = await openRotate();
+    rotate = () => {
+      tokens = [];
+      return problem(404, "not_found");
+    };
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    await within(d).findByText("That token is gone. It may have been revoked.");
+
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    expect(await within(d).findByText("No API tokens")).toBeTruthy();
+    expect(within(d).queryByRole("button", { name: /^Rotate/ })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(createButton(d)));
   });
 });

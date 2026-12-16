@@ -14,7 +14,7 @@ import (
 // This file holds the expected token class of every route (D-12, D-14), written
 // from the decisions (D-06, D-07, D-08 and the AK1 record CP-1 to CP-11) and not
 // from rbac's classification code: nothing here calls Registry.TokenRouteClass,
-// rbac.TokenVerdict or reads a permission's TokenClass, so a bug in that code
+// the rbac verdict function or reads a permission's TokenClass, so a bug in that code
 // cannot hide itself by agreeing with its own test. When a test built on these
 // expectations fails, decide which side is wrong; never copy the code's answer
 // into the hand lists below without a review.
@@ -58,7 +58,7 @@ func ExpectedPermissionClass(p rbac.Permission) rbac.RouteClass {
 func e(path string) string { return "/api/env/{envId}" + path }
 
 // handRouteClasses is the hand list, keyed "METHOD path": every SelfService
-// route (46, which have no permission to inherit a class from: D-07, D-08, CP-6
+// route (47, which have no permission to inherit a class from: D-07, D-08, CP-6
 // and the D-06 analogy for audit) and every Perm route an annotation makes
 // stricter (D-07, D-08, CP-2, CP-5 and the shells.manage routes).
 var handRouteClasses = map[string]rbac.RouteClass{
@@ -94,7 +94,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET /api/registries/{credentialId}":      rbac.RouteClassNever,
 	"GET /api/registries/tags":                rbac.RouteClassNever,       // D-07: outbound lookup with stored credentials
 	"POST /api/registries/tags/details":       rbac.RouteClassNever,       // CP-5, CP-6
-	"POST /api/auth/logout":                   rbac.RouteClassSessionOnly, // SelfService, SessionOnly (15): D-08
+	"POST /api/auth/logout":                   rbac.RouteClassSessionOnly, // SelfService, SessionOnly (16): D-08
 	"POST /api/me/password":                   rbac.RouteClassSessionOnly,
 	"GET /api/me/profile":                     rbac.RouteClassSessionOnly,
 	"PATCH /api/me/profile":                   rbac.RouteClassSessionOnly,
@@ -106,6 +106,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET /api/me/tokens":                      rbac.RouteClassSessionOnly,
 	"POST /api/me/tokens":                     rbac.RouteClassSessionOnly,
 	"DELETE /api/me/tokens/{id}":              rbac.RouteClassSessionOnly,
+	"POST /api/me/tokens/{id}/rotate":         rbac.RouteClassSessionOnly,
 	"GET /api/me/shell-preferences":           rbac.RouteClassSessionOnly,
 	"GET /api/environments/stream":            rbac.RouteClassSessionOnly, // CP-6: long-lived stream
 	"GET /api/pulls/{jobId}/stream":           rbac.RouteClassSessionOnly, // CP-6: long-lived stream
@@ -172,8 +173,26 @@ func ExpectedRouteClass(rec httpx.RouteRecord) (rbac.RouteClass, bool) {
 
 // ExpectedTokenVerdict is the problem code D-03 refuses a token of mode with on
 // a route of class called with method, or "" when the token gets through to the
-// Checker. No route is ReadSafe in Phase 39 (D-04), so there is no ReadSafe input.
-func ExpectedTokenVerdict(class rbac.RouteClass, method string, mode rbac.TokenMode) string {
+// Checker. No route is ReadSafe (D-04), so there is no ReadSafe input.
+//
+// writesOn is whether write tokens are switched on (D-15). With writes off a
+// stored write scope acts as a read scope, so where the write scope would pass
+// and a read scope is refused token_read_only the answer is api_writes_disabled
+// instead; every other expectation is unchanged, and session_required and
+// token_not_permitted are never relabelled. It is written from the rules, never
+// from the rbac verdict function or the Checker, so the code under test cannot vouch for
+// itself.
+func ExpectedTokenVerdict(class rbac.RouteClass, method string, mode rbac.TokenMode, writesOn bool) string {
+	verdict := expectedModeVerdict(class, method, mode)
+	if mode == rbac.TokenModeWrite && !writesOn && verdict == "" &&
+		expectedModeVerdict(class, method, rbac.TokenModeRead) == rbac.TokenReadOnly {
+		return rbac.TokenWritesDisabled
+	}
+	return verdict
+}
+
+// expectedModeVerdict is the D-03 verdict with write tokens on.
+func expectedModeVerdict(class rbac.RouteClass, method string, mode rbac.TokenMode) string {
 	if mode != rbac.TokenModeRead && mode != rbac.TokenModeWrite {
 		return rbac.TokenNotPermitted
 	}

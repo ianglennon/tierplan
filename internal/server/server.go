@@ -900,8 +900,19 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 
 	sessions := auth.NewSessions(st, vlt, cfg.SessionIdleTimeout, cfg.SessionRememberLifetime, nil)
-	checker := rbac.NewChecker(st)
+	checker := rbac.NewChecker(st, rbac.WithTokenWrites(inst.APITokenWritesEnabled))
 	accessSvc := access.New(st, aud, checker, cfg.InviteTTL)
+	// One clock for the access service and the bearer: a rotation's prev_expires_at and the bearer's
+	// comparison against it must read the same time, or a test could not end an overlap (research Pitfall 4).
+	if bo.tokenClock != nil {
+		accessSvc.Now = bo.tokenClock
+	}
+
+	// Five password attempts per user at once, then one every 12 seconds (T-01-60): ample for a
+	// person, slow for a guesser. POST /api/me/password and the token routes that re-ask for the
+	// password (a write create, a rotate) hold this same instance, so a guess spends one budget
+	// whichever route it goes through (phase 41 D-02).
+	pwLimiter := auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil)
 
 	// Sign-in: 10 attempts at once, then one every 2 seconds, per client address.
 	// This is protection against stuffing across usernames; the per-account lock
@@ -1527,18 +1538,18 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			VulnDBStates:  vdb.mirror.Store.List,
 			ScanningInUse: vdbOpts.ScanningInUse,
 			ListenPort:    listenPort(cfg.Listen),
-			// Five password-change attempts per user at once, then one every 12
-			// seconds (T-01-60): ample for a person, slow for a guesser.
-			Limiter: auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
+			// The password budget shared with the token routes (see pwLimiter).
+			Limiter: pwLimiter,
 			Log:     log,
 		},
 		Access: api.AccessDeps{
 			Access: accessSvc, Store: st, Checker: checker, Instance: inst, Sessions: sessions,
 			// Opening or using a link: 5 attempts at once, then one every 12 seconds,
 			// per client address, like the setup token (T-03-40).
-			Limiter:   auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
-			AnonAudit: anonAudit,
-			Log:       log,
+			Limiter:         auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
+			PasswordLimiter: pwLimiter,
+			AnonAudit:       anonAudit,
+			Log:             log,
 		},
 		LocalHost:        api.LocalHostDeps{DockerHost: cfg.DockerHost, Log: log, Envs: envSvc},
 		Environments:     api.EnvironmentsDeps{Envs: envSvc, Agents: agentSvc, Instance: inst, TLSPin: tlsPin, TLSTrust: agentTrust, Checker: checker, Updater: updater, Changed: vulnScanSvc.changed, Log: log},

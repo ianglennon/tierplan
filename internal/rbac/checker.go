@@ -48,6 +48,9 @@ type Decision struct {
 type Checker struct {
 	s   *store.Store
 	reg Registry
+	// tokenWrites reports whether write tokens are on. It is called on every
+	// decision, never cached. Nil means they are on (phase 41 D-15).
+	tokenWrites func() bool
 }
 
 // CheckerOption configures a Checker.
@@ -56,6 +59,15 @@ type CheckerOption func(*Checker)
 // WithRegistry makes the Checker decide against reg instead of the default
 // registry. Tests use it to pin the matrix without editing the real one.
 func WithRegistry(reg Registry) CheckerOption { return func(c *Checker) { c.reg = reg } }
+
+// WithTokenWrites makes the Checker read, on every decision, whether write tokens
+// are on (phase 41 D-15). While on() reports false a token's stored write scope
+// acts as a read scope, in Access and so in Check, EnvAccess and
+// EffectivePermissions, and in TokenVerdict, which refuses it with
+// TokenWritesDisabled wherever only a write scope would have passed. The stored
+// scope is never changed. A nil on, and a Checker built without this option,
+// mean write tokens are on.
+func WithTokenWrites(on func() bool) CheckerOption { return func(c *Checker) { c.tokenWrites = on } }
 
 // NewChecker returns a Checker over s.
 func NewChecker(s *store.Store, opts ...CheckerOption) *Checker {
@@ -147,6 +159,9 @@ func (c *Checker) assignments(ctx context.Context, q *sqlc.Queries, userID strin
 // by the token's scope (phase 39 D-05, Access.narrowForToken): the owner is
 // re-read on every call, never cached on the principal or the scope. A token on
 // any other kind of principal holds nothing.
+//
+// The scope it narrows by is the effective one (phase 41 D-15): while write
+// tokens are off, a stored write scope narrows as a read scope.
 func (c *Checker) Access(ctx context.Context, p *Principal) (Access, error) {
 	switch {
 	case p == nil:
@@ -158,13 +173,29 @@ func (c *Checker) Access(ctx context.Context, p *Principal) (Access, error) {
 		if err != nil || p.Token == nil {
 			return a, err
 		}
-		return a.narrowForToken(p.Token), nil
+		eff, _ := c.effectiveScope(p.Token)
+		return a.narrowForToken(eff), nil
 	case p.Type == PrincipalSystem && p.OnBehalfOf != "":
 		if _, listed := SystemPrincipals[p.ID]; listed {
 			return c.AccessQ(ctx, c.s.RQ, p.OnBehalfOf)
 		}
 	}
 	return Access{}, nil
+}
+
+// effectiveScope is the scope enforcement judges a token by (phase 41 D-15), the
+// one place a token's mode is turned into the mode it acts with. It is s itself
+// unless s is a write scope and write tokens are off, when it is a copy in read
+// mode (downgraded is then true): the stored scope is never modified (D-16), and
+// the flag is read on every call.
+func (c *Checker) effectiveScope(s *TokenScope) (eff *TokenScope, downgraded bool) {
+	if s == nil || s.Mode != TokenModeWrite || c.tokenWrites == nil || c.tokenWrites() {
+		return s, false
+	}
+	cp := *s
+	cp.Mode = TokenModeRead
+	cp.Envs = slices.Clone(s.Envs)
+	return &cp, true
 }
 
 // AccessQ is the Access of the user with this ID, read through q. q may be bound

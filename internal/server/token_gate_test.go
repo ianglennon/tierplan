@@ -152,11 +152,11 @@ func (s *tokenServer) denials() denial {
 	return e.denials()
 }
 
-// isTokenRefusal reports whether a problem type is one of the three the token
+// isTokenRefusal reports whether a problem type is one of the four the token
 // gate answers with. The wave-4 token tests share it.
 func isTokenRefusal(problemType string) bool {
 	switch problemType {
-	case rbac.TokenSessionRequired, rbac.TokenReadOnly, rbac.TokenNotPermitted:
+	case rbac.TokenSessionRequired, rbac.TokenReadOnly, rbac.TokenNotPermitted, rbac.TokenWritesDisabled:
 		return true
 	}
 	return false

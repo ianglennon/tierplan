@@ -32,7 +32,12 @@ function token(over: Record<string, unknown> = {}) {
 
 let tokens: Array<Record<string, unknown>>;
 let enabled: boolean;
+let writes: boolean;
+let lists: number;
 let posts: Array<Record<string, unknown>>;
+// What the environments list answers: the environments the owner can see now.
+let environments: Array<{ id: string; name: string }>;
+let envStatus: number;
 // How the next create is answered.
 let create: (body: Record<string, unknown>) => Response | Promise<Response>;
 
@@ -55,7 +60,15 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   tokens = [token()];
   enabled = true;
+  writes = true;
+  lists = 0;
   posts = [];
+  environments = [
+    { id: "env-a", name: "Alpha" },
+    { id: "env-b", name: "Bravo" },
+    { id: "env-c", name: "Charlie" },
+  ];
+  envStatus = 200;
   create = created;
   setCsrfToken("csrf-1");
   vi.stubGlobal(
@@ -63,12 +76,21 @@ beforeEach(() => {
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
       if (path === "/api/me/tokens" && req.method === "GET") {
-        return Response.json({ apiTokensEnabled: enabled, tokens });
+        lists += 1;
+        return Response.json({
+          apiTokensEnabled: enabled,
+          apiTokenWritesEnabled: writes,
+          tokens,
+        });
       }
       if (path === "/api/me/tokens" && req.method === "POST") {
         const body = (await req.json()) as Record<string, unknown>;
         posts.push(body);
         return create(body);
+      }
+      if (path === "/api/environments" && req.method === "GET") {
+        if (envStatus !== 200) return Response.json({}, { status: envStatus });
+        return Response.json({ items: environments });
       }
       return Response.json({}, { status: 404 });
     }),
@@ -114,12 +136,23 @@ const nameInput = (d: HTMLElement) => within(d).getByLabelText("Name") as HTMLIn
 const submitButton = (d: HTMLElement) =>
   within(d).getByRole("button", { name: /^(Create token|Creating…)$/ }) as HTMLButtonElement;
 
+const radio = (d: HTMLElement, name: string) =>
+  within(d).getByRole("radio", { name }) as HTMLButtonElement;
+const passwordInput = (d: HTMLElement) =>
+  within(d).getByLabelText("Current password") as HTMLInputElement;
+
 function type(d: HTMLElement, name: string) {
   fireEvent.change(nameInput(d), { target: { value: name } });
 }
 
 async function chooseExpiry(d: HTMLElement, option: string) {
   fireEvent.keyDown(within(d).getByRole("combobox", { name: "Expires" }), { key: "Enter" });
+  const options = await screen.findAllByRole("option");
+  fireEvent.click(options.find((o) => o.textContent === option) as HTMLElement);
+}
+
+async function chooseEnvScope(d: HTMLElement, option: string) {
+  fireEvent.keyDown(within(d).getByRole("combobox", { name: "Environments" }), { key: "Enter" });
   const options = await screen.findAllByRole("option");
   fireEvent.click(options.find((o) => o.textContent === option) as HTMLElement);
 }
@@ -158,8 +191,10 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
         "Give it a name you'll recognise, such as the script or dashboard that will use it.",
       ),
     ).toBeTruthy();
-    expect(within(d).getByText("Read-only")).toBeTruthy();
-    expect(within(d).getByText("All environments")).toBeTruthy();
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
+    expect(within(d).getByRole("combobox", { name: "Environments" }).textContent).toContain(
+      "All environments",
+    );
 
     const panel = await createToken(d);
 
@@ -182,6 +217,443 @@ describe("create a token, see it once, Done (the tracer, D-17)", () => {
         within(list).getByRole("button", { name: "Create token" }),
       ),
     );
+  });
+});
+
+describe("a token for chosen environments (D-05, the tracer)", () => {
+  it("creates a token for one chosen environment and shows it once", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    const alpha = (await within(d).findByRole("checkbox", { name: "Alpha" })) as HTMLButtonElement;
+    fireEvent.click(alpha);
+    const panel = await createToken(d);
+
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.envScope).toBe("listed");
+    expect(posts[0]?.envIds).toEqual(["env-a"]);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+  });
+});
+
+describe("the environments rules of the form (D-05, UC-41-08 to UC-41-16)", () => {
+  const checklist = (d: HTMLElement) =>
+    within(d).getByRole("group", { name: "Environments this token can use" });
+  const scope = (d: HTMLElement) => within(d).getByRole("combobox", { name: "Environments" });
+  const envError =
+    "One of those environments is no longer available. Check your choices and try again.";
+
+  it("says what All environments means and how Chosen differs, and keeps the checklist hidden for All", async () => {
+    const { d } = await openCreate();
+    expect(
+      within(d).getByText(
+        "It can use every environment you can see, including environments added later.",
+      ),
+    ).toBeTruthy();
+    expect(within(d).queryByRole("group", { name: "Environments this token can use" })).toBeNull();
+
+    await chooseEnvScope(d, "Chosen environments");
+    expect(
+      within(d).getByText(
+        "It can use only the environments you tick. Environments added later aren't included.",
+      ),
+    ).toBeTruthy();
+    expect(checklist(d)).toBeTruthy();
+  });
+
+  it("moves focus to the first checkbox when Chosen environments is picked", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    const first = await within(d).findByRole("checkbox", { name: "Alpha" });
+    await waitFor(() => expect(document.activeElement).toBe(first));
+  });
+
+  it("sends envScope all and no envIds key for All environments", async () => {
+    const { d } = await openCreate();
+    await createToken(d);
+    expect(posts[0]?.envScope).toBe("all");
+    expect("envIds" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("keeps the ticks when All is chosen again, sends no envIds, and shows them again for Chosen (UC-41-11)", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    fireEvent.click(await within(d).findByRole("checkbox", { name: "Bravo" }));
+    await chooseEnvScope(d, "All environments");
+    expect(within(d).queryByRole("group", { name: "Environments this token can use" })).toBeNull();
+
+    await chooseEnvScope(d, "Chosen environments");
+    const bravo = await within(d).findByRole("checkbox", { name: "Bravo" });
+    expect(bravo.getAttribute("aria-checked")).toBe("true");
+    expect(within(d).getByText("1 selected")).toBeTruthy();
+
+    await chooseEnvScope(d, "All environments");
+    await createToken(d);
+    expect(posts[0]?.envScope).toBe("all");
+    expect("envIds" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("sends the ticked IDs, in the order they were ticked, with envScope listed", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    fireEvent.click(await within(d).findByRole("checkbox", { name: "Charlie" }));
+    fireEvent.click(within(d).getByRole("checkbox", { name: "Alpha" }));
+    await createToken(d);
+    expect(posts[0]?.envScope).toBe("listed");
+    expect(posts[0]?.envIds).toEqual(["env-c", "env-a"]);
+  });
+
+  it("refuses Chosen with nothing ticked, sends nothing and focuses the first checkbox (UC-41-08)", async () => {
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    const first = await within(d).findByRole("checkbox", { name: "Alpha" });
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect(await within(d).findByText("Pick at least one environment.")).toBeTruthy();
+    expect(posts).toHaveLength(0);
+    await waitFor(() => expect(document.activeElement).toBe(first));
+
+    fireEvent.click(first);
+    await waitFor(() => expect(within(d).queryByText("Pick at least one environment.")).toBeNull());
+  });
+
+  it("disables Chosen environments with its reason when the owner sees none, and stays on All (UC-41-14)", async () => {
+    environments = [];
+    const { d } = await openCreate();
+    expect(
+      await within(d).findByText(
+        "You can't see any environments yet, so there's nothing to choose.",
+      ),
+    ).toBeTruthy();
+    fireEvent.keyDown(scope(d), { key: "Enter" });
+    const options = await screen.findAllByRole("option");
+    const chosen = options.find((o) => o.textContent === "Chosen environments") as HTMLElement;
+    expect(chosen.getAttribute("aria-disabled")).toBe("true");
+    // A click on a disabled item chooses nothing; Esc closes the list.
+    fireEvent.click(chosen);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(scope(d).textContent).toContain("All environments");
+    expect(within(d).queryByRole("group", { name: "Environments this token can use" })).toBeNull();
+  });
+
+  it("lets Create work for All environments while the list loads (UC-41-15)", async () => {
+    // The list never answers.
+    const real = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((req: Request) =>
+        new URL(req.url).pathname === "/api/environments"
+          ? new Promise<Response>(() => {})
+          : real(req),
+      ),
+    );
+    const { d } = await openCreate();
+    const panel = await createToken(d);
+    expect(posts[0]?.envScope).toBe("all");
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+  });
+
+  it("blocks Chosen when the list failed to load, and still lets All through (UC-41-16)", async () => {
+    queryClient.setQueryDefaults(["environments"], { retry: false });
+    try {
+      envStatus = 500;
+      const { d } = await openCreate();
+      await chooseEnvScope(d, "Chosen environments");
+      const alert = await within(d).findByText("Couldn't load your environments.");
+      expect(within(checklist(d)).getByText("Couldn't load your environments.")).toBe(alert);
+      type(d, "Homepage");
+      fireEvent.click(submitButton(d));
+
+      expect(await within(d).findByText("Pick at least one environment.")).toBeTruthy();
+      expect(posts).toHaveLength(0);
+
+      await chooseEnvScope(d, "All environments");
+      await createToken(d);
+      expect(posts[0]?.envScope).toBe("all");
+    } finally {
+      queryClient.setQueryDefaults(["environments"], { retry: 1 });
+    }
+  });
+
+  it("puts env_not_found on the checklist, reads the list again, drops the missing tick and focuses the checklist (UC-41-10)", async () => {
+    create = () => {
+      // Alpha is deleted between the render and the create.
+      environments = environments.filter((env) => env.id !== "env-a");
+      return Response.json(
+        {
+          status: 422,
+          title: "Unprocessable Entity",
+          errors: [{ location: "body.envIds", message: "env_not_found" }],
+        },
+        { status: 422 },
+      );
+    };
+    const { d } = await openCreate();
+    await chooseEnvScope(d, "Chosen environments");
+    fireEvent.click(await within(d).findByRole("checkbox", { name: "Alpha" }));
+    fireEvent.click(within(d).getByRole("checkbox", { name: "Bravo" }));
+    expect(within(d).getByText("2 selected")).toBeTruthy();
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect(await within(d).findByText(envError)).toBeTruthy();
+    await waitFor(() => expect(within(d).queryByRole("checkbox", { name: "Alpha" })).toBeNull());
+    expect(within(d).getByText("1 selected")).toBeTruthy();
+    expect(within(d).getByRole("checkbox", { name: "Bravo" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(checklist(d).contains(document.activeElement)).toBe(true);
+    expect(within(d).getByText(envError)).toBeTruthy();
+    expect(nameInput(d).value).toBe("Homepage");
+
+    // The next try sends what is left.
+    create = created;
+    fireEvent.click(submitButton(d));
+    await screen.findByRole("dialog", { name: "Token created" });
+    expect(posts.at(-1)?.envIds).toEqual(["env-b"]);
+  });
+});
+
+describe("a read and write token (D-01, D-02)", () => {
+  const PASSWORD = "correct horse battery";
+
+  it("creates a read-write token with the password, shows it once and keeps the password nowhere", async () => {
+    const { d } = await openCreate();
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+
+    fireEvent.click(radio(d, "Read and write"));
+    expect(radio(d, "Read and write").getAttribute("aria-checked")).toBe("true");
+    fireEvent.change(passwordInput(d), { target: { value: PASSWORD } });
+    const panel = await createToken(d);
+
+    expect(posts).toHaveLength(1);
+    expect(posts[0]?.mode).toBe("write");
+    expect(posts[0]?.currentPassword).toBe(PASSWORD);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+});
+
+describe("the Access choice and the password (D-01, D-02, D-16)", () => {
+  const PASSWORD = "correct horse battery";
+
+  // writeToken picks Read and write and types the password, leaving the name to the caller.
+  function pickWrite(d: HTMLElement, password = PASSWORD) {
+    fireEvent.click(radio(d, "Read and write"));
+    if (password !== "") fireEvent.change(passwordInput(d), { target: { value: password } });
+  }
+
+  const consoleSpies = () =>
+    (["log", "error", "warn", "info", "debug"] as const).map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => {}),
+    );
+  const consoleSaw = (spies: ReturnType<typeof consoleSpies>, text: string) =>
+    spies.some((spy) => spy.mock.calls.some((call) => JSON.stringify(call).includes(text)));
+
+  it("asks for the password on Read and write with the helper, and does not move focus (UC-41-11)", async () => {
+    const { d } = await openCreate();
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
+    radio(d, "Read-only").focus();
+    fireEvent.keyDown(radio(d, "Read-only"), { key: "ArrowDown" });
+    fireEvent.click(radio(d, "Read and write"));
+
+    const field = passwordInput(d);
+    expect(field.autocomplete).toBe("current-password");
+    expect(
+      within(d).getByText("Enter your password again to create a token that can make changes."),
+    ).toBeTruthy();
+    expect(document.activeElement).not.toBe(field);
+    expect(d.contains(document.activeElement)).toBe(true);
+    expect(within(d).getByRole("button", { name: "Show password" })).toBeTruthy();
+  });
+
+  it("keeps the two descriptions whole inside their cards (UC-41-12)", async () => {
+    const { d } = await openCreate();
+    for (const name of ["Read-only", "Read and write"]) {
+      const description = d.querySelector(`#${radio(d, name).getAttribute("aria-describedby")}`);
+      expect(description?.textContent?.length).toBeGreaterThan(40);
+      expect(description?.className).not.toMatch(/truncate|line-clamp|text-ellipsis/);
+      expect(description?.parentElement?.className).toMatch(/\bmin-w-0\b/);
+    }
+  });
+
+  it("refuses Read and write without a password and sends nothing (UC-41-08)", async () => {
+    const { d } = await openCreate();
+    pickWrite(d, "");
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    expect(await within(d).findByText("Enter your current password.")).toBeTruthy();
+    expect(passwordInput(d).getAttribute("aria-invalid")).toBe("true");
+    expect(posts).toHaveLength(0);
+  });
+
+  it("drops the password when Read-only is chosen again and sends a read body (UC-41-11)", async () => {
+    const { d } = await openCreate();
+    pickWrite(d);
+    fireEvent.click(radio(d, "Read-only"));
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+    await createToken(d);
+    expect(posts[0]?.mode).toBe("read");
+    expect("currentPassword" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("sends a read token as mode read with no password key (D-01)", async () => {
+    const { d } = await openCreate();
+    await createToken(d);
+    expect(posts[0]?.mode).toBe("read");
+    expect("currentPassword" in (posts[0] ?? {})).toBe(false);
+  });
+
+  it("disables the fieldset and ignores a second submit while a write token is created (UC-41-09)", async () => {
+    let finish: (r: Response) => void = () => {};
+    create = () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    const { d, onOpenChange } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    await within(d).findByText("Creating…");
+    expect(d.querySelector("fieldset")?.disabled).toBe(true);
+    expect(passwordInput(d).matches(":disabled")).toBe(true);
+    expect(within(d).getByRole("button", { name: "Discard draft" }).matches(":disabled")).toBe(
+      true,
+    );
+    fireEvent.keyDown(d, { key: "Escape" });
+    fireEvent.submit(d.querySelector("form") as HTMLFormElement);
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    finish(created({ name: "Homepage" }));
+    await screen.findByRole("dialog", { name: "Token created" });
+    expect(posts).toHaveLength(1);
+  });
+
+  it("puts a wrong password on the field, clears it and focuses it (UC-41-10)", async () => {
+    create = () =>
+      Response.json(
+        {
+          status: 422,
+          title: "Unprocessable Entity",
+          errors: [{ location: "body.currentPassword", message: "current_password_incorrect" }],
+        },
+        { status: 422 },
+      );
+    const spies = consoleSpies();
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect(await within(d).findByText("Your current password is incorrect.")).toBeTruthy();
+    expect(passwordInput(d).value).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(passwordInput(d)));
+    expect(nameInput(d).value).toBe("Homepage");
+    expect(radio(d, "Read and write").getAttribute("aria-checked")).toBe("true");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+    expect(consoleSaw(spies, PASSWORD)).toBe(false);
+  });
+
+  it("shows too many attempts above the form, keeps the values and clears the password (UC-41-10)", async () => {
+    create = () => problem(429, "rate_limited", "Too many attempts. Wait a minute and try again.");
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    const alert = await within(d).findByRole("alert");
+    expect(alert.textContent).toBe("Too many attempts. Wait a minute and try again.");
+    expect(passwordInput(d).value).toBe("");
+    expect(nameInput(d).value).toBe("Homepage");
+    expect(within(d).getByRole("combobox", { name: "Expires" }).textContent).toContain("90 days");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+
+  it("on api_writes_disabled shows the alert, refetches the list and resets to Read-only (UC-41-10)", async () => {
+    create = () => {
+      writes = false;
+      return problem(409, "api_writes_disabled");
+    };
+    const { d } = await openCreate();
+    const before = lists;
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+
+    expect((await within(d).findByRole("alert")).textContent).toBe(
+      "Write tokens are turned off, so a token that can write can't be created. Create a read-only token instead.",
+    );
+    await waitFor(() => expect(lists).toBeGreaterThan(before));
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+    await waitFor(() => expect(radio(d, "Read and write").disabled).toBe(true));
+    expect(
+      within(d).getByText(
+        "Write tokens are turned off by an admin, so this isn't available. Create a read-only token, or ask an admin to turn write tokens on.",
+      ),
+    ).toBeTruthy();
+    expect(nameInput(d).value).toBe("Homepage");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+
+  it("disables the write card with the replacement text when the list says writes are off (D-16)", async () => {
+    writes = false;
+    const { d } = await openCreate();
+    expect(radio(d, "Read and write").disabled).toBe(true);
+    expect(radio(d, "Read-only").getAttribute("aria-checked")).toBe("true");
+    expect(
+      within(d).getByText(
+        "Write tokens are turned off by an admin, so this isn't available. Create a read-only token, or ask an admin to turn write tokens on.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(radio(d, "Read and write"));
+    expect(within(d).queryByLabelText("Current password")).toBeNull();
+    await createToken(d);
+    expect(posts[0]?.mode).toBe("read");
+  });
+
+  it("keeps the password out of every store and the console, after a 422 and after success", async () => {
+    const spies = consoleSpies();
+    const { d } = await openCreate();
+    pickWrite(d);
+    const panel = await createToken(d);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+    expect(everythingHeld()).not.toContain(PASSWORD);
+    expect(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .every((m) => m.state.status === "idle" && m.state.variables === undefined),
+    ).toBe(true);
+    expect(document.body.textContent).not.toContain(PASSWORD);
+    expect(consoleSaw(spies, PASSWORD)).toBe(false);
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+  });
+
+  it("holds no password after a refused attempt, in the mutation cache either", async () => {
+    create = () => problem(500, "internal");
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(submitButton(d));
+    await within(d).findByRole("alert");
+    expect(everythingHeld()).not.toContain(PASSWORD);
+  });
+
+  it("forgets the password when the form unmounts", async () => {
+    const { d } = await openCreate();
+    pickWrite(d);
+    type(d, "Homepage");
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    const list = await screen.findByRole("dialog", { name: "API tokens" });
+    fireEvent.click(within(list).getByRole("button", { name: "Create token" }));
+    const again = await screen.findByRole("dialog", { name: "Create an API token" });
+    expect(radio(again, "Read-only").getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(radio(again, "Read and write"));
+    expect(passwordInput(again).value).toBe("");
+    expect(everythingHeld()).not.toContain(PASSWORD);
   });
 });
 
@@ -228,7 +700,7 @@ describe("validation (UC-08, UC-13)", () => {
 });
 
 describe("while creating (UC-09)", () => {
-  it("disables the fieldset, ignores Esc, Cancel and a second submit", async () => {
+  it("disables the fieldset, ignores Esc, Discard draft and a second submit", async () => {
     let finish: (r: Response) => void = () => {};
     create = () =>
       new Promise<Response>((resolve) => {
@@ -240,7 +712,9 @@ describe("while creating (UC-09)", () => {
 
     await within(d).findByText("Creating…");
     expect(d.querySelector("fieldset")?.disabled).toBe(true);
-    expect(within(d).getByRole("button", { name: "Cancel" }).matches(":disabled")).toBe(true);
+    expect(within(d).getByRole("button", { name: "Discard draft" }).matches(":disabled")).toBe(
+      true,
+    );
     fireEvent.keyDown(d, { key: "Escape" });
     fireEvent.submit(d.querySelector("form") as HTMLFormElement);
     expect(onOpenChange).not.toHaveBeenCalled();
@@ -319,10 +793,10 @@ describe("errors (UC-10, UC-30)", () => {
     await waitFor(() => expect(list.contains(document.activeElement)).toBe(true));
   });
 
-  it("Cancel returns to the list and discards the draft", async () => {
+  it("Discard draft returns to the list and discards the draft", async () => {
     const { d } = await openCreate();
     type(d, "Draft");
-    fireEvent.click(within(d).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
     const list = await screen.findByRole("dialog", { name: "API tokens" });
     await waitFor(() =>
       expect(document.activeElement).toBe(

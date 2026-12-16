@@ -28,6 +28,33 @@
         ],
         "type": "object"
       },
+      "APITokenWriteSettingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Whether read-write API tokens may write now: TIERPLAN_API_TOKEN_WRITES when it is set, otherwise the stored choice. While false read-write tokens act as read-only and their writes are refused with 403 api_writes_disabled",
+            "type": "boolean"
+          },
+          "lockVar": {
+            "description": "The environment variable that fixes the switch; left out when it is not locked",
+            "type": "string"
+          },
+          "locked": {
+            "description": "True while the TIERPLAN_API_TOKEN_WRITES environment variable fixes the switch",
+            "type": "boolean"
+          },
+          "storedEnabled": {
+            "description": "The choice kept in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing and which comes back when the variable is removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "storedEnabled",
+          "locked"
+        ],
+        "type": "object"
+      },
       "AcceptIngressCertTermsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3102,6 +3129,29 @@
       "CreateTokenBody": {
         "additionalProperties": false,
         "properties": {
+          "currentPassword": {
+            "description": "Your current password, needed only for mode write; at most 1024 characters",
+            "type": "string"
+          },
+          "envIds": {
+            "description": "The environments of a listed token: 1 to 100 IDs of environments you can see now. Each ID is at most 64 characters; a longer one is env_not_found",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "envScope": {
+            "description": "all (the default): every environment you can see, including ones added later; listed: only envIds",
+            "enum": [
+              "all",
+              "listed"
+            ],
+            "type": "string"
+          },
           "expiresAt": {
             "description": "RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years",
             "format": "date-time",
@@ -3109,6 +3159,14 @@
               "string",
               "null"
             ]
+          },
+          "mode": {
+            "description": "read (the default) or write. A write token needs currentPassword",
+            "enum": [
+              "read",
+              "write"
+            ],
+            "type": "string"
           },
           "name": {
             "description": "A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens",
@@ -18692,6 +18750,28 @@
         ],
         "type": "object"
       },
+      "RotateMyTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "currentPassword": {
+            "description": "Your current password, needed only for a read-write token; at most 1024 characters",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "The token's new expiry as RFC 3339, or null for a token that never expires. It must be in the future and within 100 years, and it replaces the old expiry. Leave it out to keep the token's current expiry; a token whose expiry has already passed must be given a new one (422 invalid_token_expiry)",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stopPrevious": {
+            "description": "true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "RotatePreviewBody": {
         "additionalProperties": false,
         "properties": {
@@ -18899,6 +18979,29 @@
           "uid",
           "gid",
           "mode"
+        ],
+        "type": "object"
+      },
+      "RotatedMyTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "previousUntil": {
+            "description": "When the old secret stops working; absent when it stopped at once",
+            "format": "date-time",
+            "type": "string"
+          },
+          "secret": {
+            "description": "The token's new secret. It is shown this once and cannot be read again",
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/TokenBody",
+            "description": "The token, with its new hint"
+          }
+        },
+        "required": [
+          "token",
+          "secret"
         ],
         "type": "object"
       },
@@ -27857,8 +27960,18 @@
             "type": "string"
           },
           "envScope": {
-            "description": "Which environments the token reaches: all",
+            "description": "Which environments the token reaches: all or listed",
             "type": "string"
+          },
+          "envs": {
+            "description": "The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment",
+            "items": {
+              "$ref": "#/components/schemas/TokenEnvBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "expired": {
             "description": "True when the token's expiry has passed",
@@ -27887,11 +28000,16 @@
             "type": "string"
           },
           "mode": {
-            "description": "What the token may do: read",
+            "description": "What the token may do: read or write",
             "type": "string"
           },
           "name": {
             "description": "The name the owner gave the token",
+            "type": "string"
+          },
+          "previousUntil": {
+            "description": "When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once",
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -27903,6 +28021,29 @@
           "envScope",
           "createdAt",
           "expired"
+        ],
+        "type": "object"
+      },
+      "TokenEnvBody": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The environment's ID",
+            "type": "string"
+          },
+          "name": {
+            "description": "The environment's name, as the server holds it, even when you can no longer see the environment",
+            "type": "string"
+          },
+          "reachable": {
+            "description": "Whether you can reach the environment now. A token never reaches more than its owner, so an unreachable environment stays listed but the token gets nothing from it until the role returns",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "reachable"
         ],
         "type": "object"
       },
@@ -27939,9 +28080,18 @@
       "TokensBody": {
         "additionalProperties": false,
         "properties": {
+          "apiTokenWritesEnabled": {
+            "description": "Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected",
+            "type": "boolean"
+          },
           "apiTokensEnabled": {
             "description": "Whether API tokens are on for this instance. While off, no token authenticates and none can be created",
             "type": "boolean"
+          },
+          "rotationOverlapSeconds": {
+            "description": "How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none",
+            "format": "int64",
+            "type": "integer"
           },
           "tokens": {
             "description": "The caller's unrevoked tokens, newest first. Expired ones stay listed",
@@ -27956,7 +28106,9 @@
         },
         "required": [
           "tokens",
-          "apiTokensEnabled"
+          "apiTokensEnabled",
+          "apiTokenWritesEnabled",
+          "rotationOverlapSeconds"
         ],
         "type": "object"
       },
@@ -28153,6 +28305,19 @@
         "properties": {
           "enabled": {
             "description": "True to let API tokens work, false to refuse every token",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "UpdateAPITokenWriteSettingsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "True to let read-write API tokens write, false to make them act as read-only",
             "type": "boolean"
           }
         },
@@ -53458,7 +53623,7 @@
     },
     "/api/me/tokens": {
       "get": {
-        "description": "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, when each was last used and whether it has expired, and whether API tokens are on for this instance. The secret is never listed. Session only: a token is refused with session_required.",
+        "description": "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.",
         "operationId": "listMyTokens",
         "responses": {
           "200": {
@@ -53495,7 +53660,7 @@
         ]
       },
       "post": {
-        "description": "Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.",
+        "description": "Makes a token and answers it with its secret. The mode is read (the default) or write; a write token needs currentPassword and the write switch on (409 api_writes_disabled otherwise). The token reaches every environment the caller can read, including ones added later (envScope all, the default), or only the environments in envIds (envScope listed, 1 to 100 IDs of environments the caller can see now). It never reaches more than its owner does. A write token's name, expiry and environment fields are checked before the password, so a request that is refused for them spends no password attempt. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A listed token with no envIds: 422 envs_required on body.envIds; an all token with envIds: 422 envs_not_allowed; an ID that is unknown or that the caller cannot see: the one 422 env_not_found, which never says which, and nothing is created. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.",
         "operationId": "createMyToken",
         "requestBody": {
           "content": {
@@ -53536,7 +53701,7 @@
             "description": "Error"
           }
         },
-        "summary": "Create a read-only API token",
+        "summary": "Create an API token",
         "tags": [
           "account"
         ]
@@ -53575,6 +53740,68 @@
           }
         },
         "summary": "Revoke one of the caller's API tokens",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/me/tokens/{id}/rotate": {
+      "post": {
+        "description": "Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Leaving expiresAt out keeps the current expiry, unless it has already passed (422 invalid_token_expiry). Audited as token.rotated. Session only: a token is refused with session_required.",
+        "operationId": "rotateMyToken",
+        "parameters": [
+          {
+            "description": "The token's ID, as the token list gives it",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The token's ID, as the token list gives it",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateMyTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedMyTokenBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate the secret of one of the caller's API tokens",
         "tags": [
           "account"
         ]
@@ -54569,6 +54796,92 @@
           }
         },
         "summary": "Change the instance name, the public URL or the agent URL",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/api-token-writes": {
+      "get": {
+        "description": "enabled is whether read-write API tokens may write now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read; no API token holds it.",
+        "operationId": "getAPITokenWriteSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenWriteSettingsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the write tokens switch",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "description": "While off, read-write API tokens act as read-only: their writes are refused with 403 api_writes_disabled on the next request and open token streams that need a write scope end at their next recheck. Tokens are kept and write again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_writes_from and api_writes_to (on or off). While TIERPLAN_API_TOKEN_WRITES fixes the switch every write is refused with 409 api_token_writes_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.",
+        "operationId": "updateAPITokenWriteSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAPITokenWriteSettingsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenWriteSettingsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Turn write tokens on or off",
         "tags": [
           "settings"
         ]

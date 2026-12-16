@@ -167,6 +167,10 @@ const (
 	TokenReadOnly = "token_read_only"
 	// TokenNotPermitted refuses a token on a route no token may use.
 	TokenNotPermitted = "token_not_permitted"
+	// TokenWritesDisabled refuses a stored read-write token, which acts as
+	// read-only while an admin has turned write tokens off, on a route only a
+	// write scope would pass (phase 41 D-15).
+	TokenWritesDisabled = "api_writes_disabled" //nolint:gosec // G101: a problem type, not a credential
 )
 
 // TokenRouteClass is the effective token class of a route with requirement need,
@@ -257,7 +261,14 @@ func TokenVerdict(class RouteClass, readSafe bool, method string, scope *TokenSc
 // requirement need called with method. It is empty for a nil principal and for a
 // principal with no token. A token on anything but a user principal, and a route
 // whose class cannot be worked out, are refused token_not_permitted (fail
-// closed). It reads no store: the class and the scope are static.
+// closed). It reads no store: the class and the scope are static, and the writes
+// flag is read through the injected func.
+//
+// The scope it judges is the effective one (phase 41 D-15, effectiveScope). When
+// the stored write scope would have passed and the downgraded read scope does
+// not, the refusal is TokenWritesDisabled instead of TokenReadOnly, so automation
+// can tell "this token is read-only" from "write tokens are off".
+// session_required and token_not_permitted are never relabelled.
 func (c *Checker) TokenVerdict(p *Principal, need Requirement, method string) string {
 	if p == nil || p.Token == nil {
 		return ""
@@ -269,5 +280,11 @@ func (c *Checker) TokenVerdict(p *Principal, need Requirement, method string) st
 	if err != nil {
 		return TokenNotPermitted
 	}
-	return TokenVerdict(class, need.Token == RouteTokenReadSafe, method, p.Token)
+	readSafe := need.Token == RouteTokenReadSafe
+	eff, downgraded := c.effectiveScope(p.Token)
+	code := TokenVerdict(class, readSafe, method, eff)
+	if downgraded && code == TokenReadOnly && TokenVerdict(class, readSafe, method, p.Token) == "" {
+		return TokenWritesDisabled
+	}
+	return code
 }

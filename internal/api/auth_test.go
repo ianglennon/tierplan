@@ -430,7 +430,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	t.Helper()
 	log := slog.New(slog.NewJSONHandler(f.logs, nil))
 	login := auth.NewLogin(f.st, f.sess, f.aud, 5, 30*time.Minute, f.limiter, log, f.clk.now)
-	checker := rbac.NewChecker(f.st)
+	checker := rbac.NewChecker(f.st, rbac.WithTokenWrites(f.inst.APITokenWritesEnabled))
 	// The composite, like the server: a bearer token or else the session cookie (Phase 40, D-02).
 	composite := auth.NewCompositeAuthenticator(
 		auth.NewBearer(f.st, auth.BearerOptions{Now: f.clk.now, Enabled: f.inst.APITokensEnabled}),
@@ -482,7 +482,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	}
 	api.RegisterAccess(r, api.AccessDeps{
 		Access: f.access, Store: f.st, Checker: checker, Instance: f.inst, Sessions: f.sess,
-		Limiter: inviteLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
+		Limiter: inviteLimiter, PasswordLimiter: f.pwLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
 	})
 	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Log: log})
 	if f.vulndb != nil {

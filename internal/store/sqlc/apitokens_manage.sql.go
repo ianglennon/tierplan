@@ -55,23 +55,64 @@ func (q *Queries) GetOwnerAPIToken(ctx context.Context, arg GetOwnerAPITokenPara
 	return i, err
 }
 
+const listOwnerAPITokenEnvs = `-- name: ListOwnerAPITokenEnvs :many
+SELECT e.token_id, e.env_id, environments.name
+FROM api_token_envs e
+JOIN environments ON environments.id = e.env_id
+JOIN api_tokens t ON t.id = e.token_id
+WHERE t.owner_id = ? AND t.revoked_at IS NULL
+ORDER BY e.token_id, environments.name, e.env_id
+`
+
+type ListOwnerAPITokenEnvsRow struct {
+	TokenID string
+	EnvID   string
+	Name    string
+}
+
+// The environments of the owner's unrevoked listed tokens, with the name from the server (the owner
+// may no longer see the environment). A deleted environment's row is gone through the foreign key.
+func (q *Queries) ListOwnerAPITokenEnvs(ctx context.Context, ownerID string) ([]ListOwnerAPITokenEnvsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnerAPITokenEnvs, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnerAPITokenEnvsRow
+	for rows.Next() {
+		var i ListOwnerAPITokenEnvsRow
+		if err := rows.Scan(&i.TokenID, &i.EnvID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnerAPITokens = `-- name: ListOwnerAPITokens :many
-SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip
+SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip, prev_expires_at
 FROM api_tokens
 WHERE owner_id = ? AND revoked_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
 
 type ListOwnerAPITokensRow struct {
-	ID         string
-	Name       string
-	Hint       string
-	Mode       string
-	EnvScope   string
-	CreatedAt  int64
-	ExpiresAt  sql.NullInt64
-	LastUsedAt sql.NullInt64
-	LastUsedIp string
+	ID            string
+	Name          string
+	Hint          string
+	Mode          string
+	EnvScope      string
+	CreatedAt     int64
+	ExpiresAt     sql.NullInt64
+	LastUsedAt    sql.NullInt64
+	LastUsedIp    string
+	PrevExpiresAt sql.NullInt64
 }
 
 // The owner's unrevoked tokens, newest first; expired ones stay listed (TOK-03).
@@ -94,6 +135,7 @@ func (q *Queries) ListOwnerAPITokens(ctx context.Context, ownerID string) ([]Lis
 			&i.ExpiresAt,
 			&i.LastUsedAt,
 			&i.LastUsedIp,
+			&i.PrevExpiresAt,
 		); err != nil {
 			return nil, err
 		}

@@ -5719,13 +5719,13 @@ export interface paths {
         };
         /**
          * List the signed-in user's API tokens
-         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, when each was last used and whether it has expired, and whether API tokens are on for this instance. The secret is never listed. Session only: a token is refused with session_required.
+         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
          */
         get: operations["listMyTokens"];
         put?: never;
         /**
-         * Create a read-only API token
-         * @description Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.
+         * Create an API token
+         * @description Makes a token and answers it with its secret. The mode is read (the default) or write; a write token needs currentPassword and the write switch on (409 api_writes_disabled otherwise). The token reaches every environment the caller can read, including ones added later (envScope all, the default), or only the environments in envIds (envScope listed, 1 to 100 IDs of environments the caller can see now). It never reaches more than its owner does. A write token's name, expiry and environment fields are checked before the password, so a request that is refused for them spends no password attempt. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A listed token with no envIds: 422 envs_required on body.envIds; an all token with envIds: 422 envs_not_allowed; an ID that is unknown or that the caller cannot see: the one 422 env_not_found, which never says which, and nothing is created. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.
          */
         post: operations["createMyToken"];
         delete?: never;
@@ -5749,6 +5749,26 @@ export interface paths {
          * @description The token stops working at once. An unknown, already revoked or another user's token answers 404 token_not_found. Works while API tokens are off. Audited as token.revoked. Session only: a token is refused with session_required.
          */
         delete: operations["revokeMyToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/tokens/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the secret of one of the caller's API tokens
+         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Leaving expiresAt out keeps the current expiry, unless it has already passed (422 invalid_token_expiry). Audited as token.rotated. Session only: a token is refused with session_required.
+         */
+        post: operations["rotateMyToken"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6048,6 +6068,30 @@ export interface paths {
          * @description Only the fields sent are changed. Invalid fields answer 422 with a stable code per field (instance_name_required, instance_name_too_long, invalid_public_url, invalid_agent_url). An agent URL whose host the ingress serves (the self route's or a stack's) answers 422 agent_url_is_ingress_host, and a public URL whose host the ingress serves answers 422 public_url_is_ingress_host unless the same save or the stored settings keep an agent URL the ingress does not serve; both change nothing. A public URL with a base path while TierPlan's own route is on answers 422 public_url_path_with_self_route: the route serves TierPlan at the root of its hostname, so switch it off first. An http public URL answers 422 invalid_public_url and an http agent URL answers 422 invalid_agent_url, each with the reason in the problem detail: TierPlan serves HTTPS only and agents connect only over wss://. An https agent URL, an https public URL and clearing the agent URL are accepted. A different public URL while TIERPLAN_PUBLIC_URL is set answers 409 public_url_locked, and a different agent URL while TIERPLAN_AGENT_URL is set answers 409 agent_url_locked; both change nothing. An empty agentUrl clears it. A change takes effect at once: the Origin check and the session cookie's name and Path use the new public URL from the next request; the cookie is always Secure. When the address agents dial changes, every agent connected over a TLS-verified session is sent the new address and the server's pins over its tunnel and dials that address from its next connection; an agent takes only a wss:// address this way. From then on the server accepts agent handshakes only for the new host and port, with no fallback period: an agent that was offline or on plain ws:// at the time is refused auth_rejected until it is reinstalled with the new address or the change is reverted. Each change is audited as settings.updated with the old and new value of every changed field.
          */
         patch: operations["updateSettings"];
+        trace?: never;
+    };
+    "/api/settings/api-token-writes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the write tokens switch
+         * @description enabled is whether read-write API tokens may write now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read; no API token holds it.
+         */
+        get: operations["getAPITokenWriteSettings"];
+        /**
+         * Turn write tokens on or off
+         * @description While off, read-write API tokens act as read-only: their writes are refused with 403 api_writes_disabled on the next request and open token streams that need a write scope end at their next recheck. Tokens are kept and write again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_writes_from and api_writes_to (on or off). While TIERPLAN_API_TOKEN_WRITES fixes the switch every write is refused with 409 api_token_writes_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateAPITokenWriteSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/settings/api-tokens": {
@@ -7040,6 +7084,16 @@ export interface components {
             /** @description True while the TIERPLAN_API_TOKENS environment variable fixes the switch */
             locked: boolean;
             /** @description The choice kept in the database, which TIERPLAN_API_TOKENS overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
+        };
+        APITokenWriteSettingsBody: {
+            /** @description Whether read-write API tokens may write now: TIERPLAN_API_TOKEN_WRITES when it is set, otherwise the stored choice. While false read-write tokens act as read-only and their writes are refused with 403 api_writes_disabled */
+            enabled: boolean;
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_API_TOKEN_WRITES environment variable fixes the switch */
+            locked: boolean;
+            /** @description The choice kept in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing and which comes back when the variable is removed */
             storedEnabled: boolean;
         };
         AcceptIngressCertTermsInputBody: {
@@ -8263,11 +8317,25 @@ export interface components {
             name: string;
         };
         CreateTokenBody: {
+            /** @description Your current password, needed only for mode write; at most 1024 characters */
+            currentPassword?: string;
+            /** @description The environments of a listed token: 1 to 100 IDs of environments you can see now. Each ID is at most 64 characters; a longer one is env_not_found */
+            envIds?: string[] | null;
+            /**
+             * @description all (the default): every environment you can see, including ones added later; listed: only envIds
+             * @enum {string}
+             */
+            envScope?: "all" | "listed";
             /**
              * Format: date-time
              * @description RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years
              */
             expiresAt?: string | null;
+            /**
+             * @description read (the default) or write. A write token needs currentPassword
+             * @enum {string}
+             */
+            mode?: "read" | "write";
             /** @description A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens */
             name: string;
         };
@@ -14627,6 +14695,17 @@ export interface components {
              */
             updated: number;
         };
+        RotateMyTokenBody: {
+            /** @description Your current password, needed only for a read-write token; at most 1024 characters */
+            currentPassword?: string;
+            /**
+             * Format: date-time
+             * @description The token's new expiry as RFC 3339, or null for a token that never expires. It must be in the future and within 100 years, and it replaces the old expiry. Leave it out to keep the token's current expiry; a token whose expiry has already passed must be given a new one (422 invalid_token_expiry)
+             */
+            expiresAt?: string | null;
+            /** @description true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first */
+            stopPrevious?: boolean;
+        };
         RotatePreviewBody: {
             /** @description The ID of the object to replace */
             id: string;
@@ -14715,6 +14794,17 @@ export interface components {
             stack: string;
             /** @description The owner of the file; kept */
             uid: string;
+        };
+        RotatedMyTokenBody: {
+            /**
+             * Format: date-time
+             * @description When the old secret stops working; absent when it stopped at once
+             */
+            previousUntil?: string;
+            /** @description The token's new secret. It is shown this once and cannot be read again */
+            secret: string;
+            /** @description The token, with its new hint */
+            token: components["schemas"]["TokenBody"];
         };
         RouteAppliedBody: {
             /**
@@ -18405,8 +18495,10 @@ export interface components {
              * @description When the token was created
              */
             createdAt: string;
-            /** @description Which environments the token reaches: all */
+            /** @description Which environments the token reaches: all or listed */
             envScope: string;
+            /** @description The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment */
+            envs?: components["schemas"]["TokenEnvBody"][] | null;
             /** @description True when the token's expiry has passed */
             expired: boolean;
             /**
@@ -18425,10 +18517,23 @@ export interface components {
             lastUsedAt?: string;
             /** @description The address of that request; absent when the token was never used */
             lastUsedIp?: string;
-            /** @description What the token may do: read */
+            /** @description What the token may do: read or write */
             mode: string;
             /** @description The name the owner gave the token */
             name: string;
+            /**
+             * Format: date-time
+             * @description When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once
+             */
+            previousUntil?: string;
+        };
+        TokenEnvBody: {
+            /** @description The environment's ID */
+            id: string;
+            /** @description The environment's name, as the server holds it, even when you can no longer see the environment */
+            name: string;
+            /** @description Whether you can reach the environment now. A token never reaches more than its owner, so an unreachable environment stays listed but the token gets nothing from it until the role returns */
+            reachable: boolean;
         };
         TokenStatusBody: {
             /**
@@ -18447,8 +18552,15 @@ export interface components {
             generation: number;
         };
         TokensBody: {
+            /** @description Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected */
+            apiTokenWritesEnabled: boolean;
             /** @description Whether API tokens are on for this instance. While off, no token authenticates and none can be created */
             apiTokensEnabled: boolean;
+            /**
+             * Format: int64
+             * @description How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none
+             */
+            rotationOverlapSeconds: number;
             /** @description The caller's unrevoked tokens, newest first. Expired ones stay listed */
             tokens: components["schemas"]["TokenBody"][] | null;
         };
@@ -18528,6 +18640,10 @@ export interface components {
         };
         UpdateAPITokenSettingsInputBody: {
             /** @description True to let API tokens work, false to refuse every token */
+            enabled: boolean;
+        };
+        UpdateAPITokenWriteSettingsInputBody: {
+            /** @description True to let read-write API tokens write, false to make them act as read-only */
             enabled: boolean;
         };
         UpdateAgentsBody: {
@@ -32842,6 +32958,43 @@ export interface operations {
             };
         };
     };
+    rotateMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateMyTokenBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotatedMyTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listEligibleOwners: {
         parameters: {
             query?: never;
@@ -33439,6 +33592,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getAPITokenWriteSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenWriteSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateAPITokenWriteSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAPITokenWriteSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenWriteSettingsBody"];
                 };
             };
             /** @description Error */

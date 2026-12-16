@@ -63,7 +63,7 @@
     },
     "apiTokens": {
       "title": "API tokens",
-      "description": "Let people create tokens so scripts and dashboards can read from the TierPlan API.",
+      "description": "Let people create tokens so scripts and dashboards can use the TierPlan API. You can also stop tokens from making changes.",
       "switch": "Allow API tokens",
       "helper": "On by default. When off, every token is refused, including tokens that already exist, and open streams that use them end. Tokens are kept and work again when you turn this back on. People can still revoke their tokens.",
       "draftOn": "Saving turns API tokens on.",
@@ -79,6 +79,25 @@
         "body": "Every token stops working at once and open streams that use them end. Tokens aren't deleted. They work again when you turn this back on.",
         "cancel": "Cancel",
         "confirm": "Turn off API tokens"
+      },
+      "writes": {
+        "switch": "Allow write tokens",
+        "helper": "On by default. When off, tokens that can write act as read-only. A write they try is refused with the error api_writes_disabled, and open streams that need write access end. Tokens aren't deleted. They work fully again when you turn this back on.",
+        "noEffect": "API tokens are turned off, so this has no effect for now.",
+        "draftOn": "Saving turns write tokens on.",
+        "draftOff": "Saving turns write tokens off.",
+        "save": "Save write token setting",
+        "saving": "Saving…",
+        "onDone": "Write tokens turned on.",
+        "offDone": "Write tokens turned off.",
+        "loading": "Loading this setting",
+        "loadFailed": "Couldn't load this setting.",
+        "confirm": {
+          "title": "Turn off write tokens?",
+          "body": "Tokens that can write act as read-only at once. Writes they try are refused, and open streams that need write access end. Tokens aren't deleted. Writes work again when you turn this back on.",
+          "cancel": "Keep write tokens on",
+          "confirm": "Turn off write tokens"
+        }
       }
     },
     "environments": {

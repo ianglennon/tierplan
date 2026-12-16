@@ -10,10 +10,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/config"
 )
 
@@ -34,11 +39,23 @@ type tokenResp struct {
 	LastUsedAt *string `json:"lastUsedAt"`
 	LastUsedIP *string `json:"lastUsedIp"`
 	Expired    bool    `json:"expired"`
+	// Envs is nil when the key is absent and non-nil, possibly empty, when it is present.
+	Envs          []tokenEnvResp `json:"envs"`
+	PreviousUntil *string        `json:"previousUntil"`
+}
+
+type tokenEnvResp struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Reachable bool   `json:"reachable"`
 }
 
 type tokenListResp struct {
-	Tokens           []tokenResp `json:"tokens"`
-	APITokensEnabled bool        `json:"apiTokensEnabled"`
+	Tokens                []tokenResp `json:"tokens"`
+	APITokensEnabled      bool        `json:"apiTokensEnabled"`
+	APITokenWritesEnabled bool        `json:"apiTokenWritesEnabled"`
+	// RotationOverlapSeconds is a pointer so an absent key is told from zero.
+	RotationOverlapSeconds *int `json:"rotationOverlapSeconds"`
 }
 
 type tokenCreatedResp struct {
@@ -366,6 +383,220 @@ func TestTokensAPI(t *testing.T) {
 		}
 		if secretShape.MatchString(string(spec)) {
 			t.Error("the OpenAPI document carries a tpu_ example")
+		}
+	})
+
+	// newEnv makes an environment row and returns its ID. Its name is "env <id>", so
+	// the order of names is the order of IDs.
+	newEnv := func(t *testing.T, f *authFixture) string {
+		t.Helper()
+		id := uuid.Must(uuid.NewV7()).String()
+		f.addEnvironmentRow(t, id)
+		return id
+	}
+	rowCounts := func(t *testing.T, f *authFixture) (tokens, envs int) {
+		t.Helper()
+		if err := f.st.Read.QueryRow(`SELECT COUNT(*) FROM api_tokens`).Scan(&tokens); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.st.Read.QueryRow(`SELECT COUNT(*) FROM api_token_envs`).Scan(&envs); err != nil {
+			t.Fatal(err)
+		}
+		return tokens, envs
+	}
+	listedBody := func(name string, ids ...string) string {
+		b, err := json.Marshal(map[string]any{"name": name, "envScope": "listed", "envIds": ids})
+		if err != nil {
+			panic(err)
+		}
+		return string(b)
+	}
+
+	t.Run("listed create", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		envA := newEnv(t, f)
+
+		rec := f.createToken(t, cookie, csrf, listedBody("homepage", envA, envA))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body)
+		}
+		var created tokenCreatedResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		want := []tokenEnvResp{{ID: envA, Name: "env " + envA, Reachable: true}}
+		if created.Token.EnvScope != "listed" || !slices.Equal(created.Token.Envs, want) {
+			t.Errorf("token = %+v, want envScope listed with envs %+v", created.Token, want)
+		}
+		if tokens, envs := rowCounts(t, f); tokens != 1 || envs != 1 {
+			t.Errorf("%d token rows and %d env rows, want 1 and 1", tokens, envs)
+		}
+
+		all := f.createToken(t, cookie, csrf, `{"name":"everything","envScope":"all"}`)
+		if all.Code != http.StatusCreated {
+			t.Fatalf("create all: %d %s", all.Code, all.Body)
+		}
+		if strings.Contains(all.Body.String(), `"envs"`) {
+			t.Errorf("an all-environments token carries envs: %s", all.Body)
+		}
+	})
+
+	t.Run("env field problems", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		envA := newEnv(t, f)
+		unseen := newEnv(t, f)
+		f.addUser(t, "alice", false)
+		f.addEnvRole(t, "alice", envA, "viewer")
+		aliceCookie, aliceCSRF := f.signIn(t, "alice", false)
+
+		problem := func(t *testing.T, rec *httptest.ResponseRecorder, location, message string) {
+			t.Helper()
+			if rec.Code != http.StatusUnprocessableEntity || problemType(t, rec) != "validation_failed" {
+				t.Fatalf("%d %s, want 422 validation_failed", rec.Code, rec.Body)
+			}
+			var body struct {
+				Errors []struct {
+					Location string `json:"location"`
+					Message  string `json:"message"`
+					Value    any    `json:"value"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Errors) != 1 || body.Errors[0].Location != location || body.Errors[0].Message != message || body.Errors[0].Value != nil {
+				t.Fatalf("errors = %+v, want one %s %s with no value", body.Errors, location, message)
+			}
+		}
+		problem(t, f.createToken(t, cookie, csrf, listedBody("a")), "body.envIds", "envs_required")
+		problem(t, f.createToken(t, cookie, csrf, `{"name":"b","envIds":["`+envA+`"]}`), "body.envIds", "envs_not_allowed")
+		problem(t, f.createToken(t, cookie, csrf, `{"name":"c","envScope":"all","envIds":["`+envA+`"]}`), "body.envIds", "envs_not_allowed")
+
+		unknown := f.createToken(t, aliceCookie, aliceCSRF, listedBody("d", uuid.Must(uuid.NewV7()).String()))
+		notSeen := f.createToken(t, aliceCookie, aliceCSRF, listedBody("d", unseen))
+		problem(t, unknown, "body.envIds", "env_not_found")
+		problem(t, notSeen, "body.envIds", "env_not_found")
+		if unknown.Body.String() != notSeen.Body.String() {
+			t.Errorf("an unknown ID answers %s, an unseen one %s; want the same bytes", unknown.Body, notSeen.Body)
+		}
+		if strings.Contains(notSeen.Body.String(), unseen) {
+			t.Errorf("the refusal names the ID: %s", notSeen.Body)
+		}
+		// One bad ID among good ones refuses the whole create.
+		problem(t, f.createToken(t, aliceCookie, aliceCSRF, listedBody("e", envA, unseen)), "body.envIds", "env_not_found")
+		// An ID too long for any environment is not found, and the answer does not echo it.
+		long := f.createToken(t, aliceCookie, aliceCSRF, listedBody("f", strings.Repeat("x", 80)))
+		problem(t, long, "body.envIds", "env_not_found")
+		if strings.Contains(long.Body.String(), "xxxx") {
+			t.Errorf("the refusal echoes the long ID: %s", long.Body)
+		}
+		if rec := f.createToken(t, cookie, csrf, `{"name":"g","envScope":"some"}`); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("an unknown envScope: %d %s, want 422", rec.Code, rec.Body)
+		}
+		if tokens, envs := rowCounts(t, f); tokens != 0 || envs != 0 {
+			t.Errorf("%d token rows and %d env rows after the refusals, want none", tokens, envs)
+		}
+		if n := len(f.audits(t, "token.created")); n != 0 {
+			t.Errorf("%d token.created rows after the refusals, want 0", n)
+		}
+	})
+
+	t.Run("too many IDs", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		ids := make([]string, 101)
+		for i := range ids {
+			ids[i] = uuid.Must(uuid.NewV7()).String()
+		}
+		if rec := f.createToken(t, cookie, csrf, listedBody("many", ids...)); rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("101 IDs: %d %s, want 422", rec.Code, rec.Body)
+		}
+		if tokens, _ := rowCounts(t, f); tokens != 0 {
+			t.Errorf("%d token rows after the refusal, want 0", tokens)
+		}
+	})
+
+	t.Run("empty name with environments", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		envA := newEnv(t, f)
+		for _, name := range []string{"   ", ""} {
+			rec := f.createToken(t, cookie, csrf, listedBody(name, envA))
+			if rec.Code != http.StatusUnprocessableEntity || problemType(t, rec) != "invalid_token_name" {
+				t.Errorf("name %q: %d %s, want 422 invalid_token_name", name, rec.Code, rec.Body)
+			}
+		}
+		if tokens, envs := rowCounts(t, f); tokens != 0 || envs != 0 {
+			t.Errorf("%d token rows and %d env rows after the refusals, want none", tokens, envs)
+		}
+	})
+
+	t.Run("list body", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		first, second := newEnv(t, f), newEnv(t, f)
+		// Created in the other order, listed by name.
+		rec := f.createToken(t, cookie, csrf, listedBody("narrow", second, first))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body)
+		}
+		var narrow tokenCreatedResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &narrow); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.createToken(t, cookie, csrf, `{"name":"wide"}`); rec.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body)
+		}
+
+		list, lrec := f.listTokens(t, cookie)
+		if cc := lrec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("list Cache-Control = %q, want no-store", cc)
+		}
+		byName := map[string]tokenResp{}
+		for _, row := range list.Tokens {
+			byName[row.Name] = row
+		}
+		wantEnvs := []tokenEnvResp{{ID: first, Name: "env " + first, Reachable: true}, {ID: second, Name: "env " + second, Reachable: true}}
+		if got := byName["narrow"]; got.Mode != "read" || got.EnvScope != "listed" || !slices.Equal(got.Envs, wantEnvs) || got.PreviousUntil != nil {
+			t.Errorf("narrow row = %+v, want read, listed, envs %+v and no previousUntil", got, wantEnvs)
+		}
+		if got := byName["wide"]; got.EnvScope != "all" || got.Envs != nil {
+			t.Errorf("wide row = %+v, want all with no envs", got)
+		}
+		if strings.Contains(lrec.Body.String(), `"previousUntil"`) {
+			t.Errorf("a token that was never rotated carries previousUntil: %s", lrec.Body)
+		}
+		if !list.APITokenWritesEnabled || list.APITokenWritesEnabled != f.inst.APITokenWritesEnabled() {
+			t.Errorf("apiTokenWritesEnabled = %v, the instance says %v", list.APITokenWritesEnabled, f.inst.APITokenWritesEnabled())
+		}
+
+		// A service rotation leaves a previous secret: the row carries when it ends.
+		_, _, err := f.access.RotateToken(t.Context(), audit.Actor{Type: audit.ActorUser, ID: "id-admin", Name: "admin"}, "id-admin", narrow.Token.ID, access.RotateTokenInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, _ = f.listTokens(t, cookie)
+		want := f.clk.now().Add(access.TokenRotationOverlap).Format(time.RFC3339Nano)
+		for _, row := range list.Tokens {
+			switch {
+			case row.Name == "narrow" && (row.PreviousUntil == nil || *row.PreviousUntil != want):
+				t.Errorf("narrow previousUntil = %v, want %s", row.PreviousUntil, want)
+			case row.Name == "wide" && row.PreviousUntil != nil:
+				t.Errorf("wide previousUntil = %v, want none", *row.PreviousUntil)
+			}
+		}
+
+		f.inst.ApplyAPITokenWrites(false)
+		list, _ = f.listTokens(t, cookie)
+		if list.APITokenWritesEnabled || !list.APITokensEnabled {
+			t.Errorf("after the writes switch went off: %+v, want apiTokenWritesEnabled false and apiTokensEnabled true", list)
 		}
 	})
 }

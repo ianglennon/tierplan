@@ -7,7 +7,9 @@
 version: "2"
 
 run:
-  timeout: 5m
+  # Loading packages on a runner with a cold Go cache took over five minutes
+  # (PR #83); each module gets fifteen, and the job is thirty.
+  timeout: 15m
   # Lint the real-engine tests (internal/dockerx/integration_test.go) too: they
   # are only compiled with this tag, so without it depguard and errcheck never
   # see them (plan 15). The swarm suite (plan 23) is tagged the same way.

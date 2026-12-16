@@ -141,6 +141,8 @@ func New(opts Options) *Router {
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
 	cfg.CreateHooks = nil
+	// No refusal echoes a password, a whole body or a list (T-41-30, T-41-41, T-41-52).
+	cfg.Transformers = append(cfg.Transformers, redactErrorValues)
 	r.api = humachi.New(r.mux, cfg)
 	return r
 }
