@@ -9,6 +9,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
@@ -32,15 +35,17 @@ const (
 	MaxTokenYears = 100
 )
 
-// The mode and scope every token of this phase carries. Write and
-// environment-narrowed tokens are Phase 41's.
+// The modes and environment scopes a token may carry (Phase 41 D-01, D-05), and the
+// reasons a token is revoked.
 const (
-	tokenModeRead     = "read"
-	tokenEnvScopeAll  = "all"
-	tokenNeverExpires = "never"
-	tokenRevokeManual = "owner"
-	tokenRevokeOwner  = "owner_deleted"
-	tokenTimeLayout   = "2006-01-02T15:04:05Z07:00"
+	tokenModeRead       = "read"
+	tokenModeWrite      = "write"
+	tokenEnvScopeAll    = "all"
+	tokenEnvScopeListed = "listed"
+	tokenNeverExpires   = "never"
+	tokenRevokeManual   = "owner"
+	tokenRevokeOwner    = "owner_deleted"
+	tokenTimeLayout     = "2006-01-02T15:04:05Z07:00"
 )
 
 var (
@@ -56,6 +61,17 @@ var (
 	// ErrTokenLimit is the owner already holding 50 live tokens; the error
 	// returned is a TokenLimitError that carries the count.
 	ErrTokenLimit = errors.New("access: the owner holds the most live tokens allowed")
+	// ErrTokenMode is a token mode that is neither read nor write (D-01).
+	ErrTokenMode = errors.New("access: a token's mode is read or write")
+	// ErrTokenEnvScope is an environment scope that is neither all nor listed (D-05).
+	ErrTokenEnvScope = errors.New("access: a token's environment scope is all or listed")
+	// ErrTokenEnvsRequired is a listed token that names no environment (D-05).
+	ErrTokenEnvsRequired = errors.New("access: a listed token names at least one environment")
+	// ErrTokenEnvsUnexpected is an all-environments token that names environments (D-05).
+	ErrTokenEnvsUnexpected = errors.New("access: an all-environments token names no environments")
+	// ErrTokenEnvNotFound is a listed environment that does not exist or that the
+	// owner does not reach. The two look alike, so a create is no existence oracle (D-05).
+	ErrTokenEnvNotFound = errors.New("access: no such environment")
 )
 
 // TokenLimitError is the refusal of a create past the cap. It matches
@@ -78,6 +94,24 @@ type CreateTokenInput struct {
 	Name string
 	// ExpiresAt is when the token ends; nil means never.
 	ExpiresAt *time.Time
+	// Mode is "read" or "write". Empty means read; anything else is ErrTokenMode (D-01).
+	Mode string
+	// EnvScope is "all" or "listed". Empty means all; anything else is ErrTokenEnvScope (D-05).
+	EnvScope string
+	// EnvIDs are the environments of a listed token. A listed token needs at least
+	// one and an all token takes none; repeated IDs count once. Every ID must name an
+	// environment the owner reaches now (D-05).
+	EnvIDs []string
+}
+
+// TokenEnv is one environment of a listed token as the owner sees it.
+type TokenEnv struct {
+	ID string
+	// Name comes from the server: the owner may no longer see the environment.
+	Name string
+	// Reachable is whether the owner reaches the environment now. A token never
+	// reaches more than its owner does, so an unreachable one is listed but inert (D-08).
+	Reachable bool
 }
 
 // TokenInfo is one token as the owner sees it. The secret is never part of it.
@@ -88,18 +122,30 @@ type TokenInfo struct {
 	LastUsedIP                     string
 	// Expired is true when ExpiresAt is at or before the moment of the read.
 	Expired bool
+	// Envs are the environments of a listed token, ordered by name. It is nil for
+	// an all-environments token and non-nil, possibly empty, for a listed one.
+	Envs []TokenEnv
 }
 
-// CreateToken mints a read-only, all-environments personal token for ownerID and
-// returns its description and the secret. The secret is shown this once: only its
-// hash and hint are stored, and it is in no log or error (D-01, TOK-02). The name
-// and cap checks run in the single-writer transaction, so concurrent creates
-// cannot break either limit (D-16).
+// CreateToken mints a personal token for ownerID and returns its description and
+// the secret. The token is read-only and all-environments unless the input asks for
+// write mode or a listed scope (D-01, D-05). The secret is shown this once: only its
+// hash and hint are stored, and it is in no log or error (TOK-02). The name, cap and
+// environment checks and every insert run in the single-writer transaction, so
+// concurrent creates cannot break either limit (D-16) and a refusal leaves no row.
 func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID string, in CreateTokenInput, opts ...Option) (TokenInfo, string, error) {
 	o := optionsOf(opts)
 	name := strings.TrimSpace(in.Name)
 	if n := utf8.RuneCountInString(name); n < 1 || n > MaxTokenName {
 		return TokenInfo{}, "", ErrTokenName
+	}
+	mode, err := tokenModeOf(in.Mode)
+	if err != nil {
+		return TokenInfo{}, "", err
+	}
+	envScope, envIDs, err := tokenEnvsOf(in.EnvScope, in.EnvIDs)
+	if err != nil {
+		return TokenInfo{}, "", err
 	}
 	now := s.now()
 	var expires sql.NullInt64
@@ -150,19 +196,32 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 	if live >= MaxLiveTokens {
 		return TokenInfo{}, "", &TokenLimitError{Live: int(live)}
 	}
+	envs, err := s.listedEnvsTx(ctx, q, ownerID, envIDs)
+	if err != nil {
+		return TokenInfo{}, "", err
+	}
 	if err := q.InsertAPIToken(ctx, sqlc.InsertAPITokenParams{
 		ID: id.String(), OwnerID: ownerID, Name: name, Hash: auth.HashToken(secret), Hint: hint,
-		Mode: tokenModeRead, EnvScope: tokenEnvScopeAll, CreatedAt: now.UnixNano(), CreatedBy: actor.ID, ExpiresAt: expires,
+		Mode: mode, EnvScope: envScope, CreatedAt: now.UnixNano(), CreatedBy: actor.ID, ExpiresAt: expires,
 	}); err != nil {
 		return TokenInfo{}, "", fmt.Errorf("access: store token: %w", err)
 	}
+	for _, e := range envs {
+		if err := q.InsertAPITokenEnv(ctx, sqlc.InsertAPITokenEnvParams{TokenID: id.String(), EnvID: e.ID}); err != nil {
+			return TokenInfo{}, "", fmt.Errorf("access: store token environment: %w", err)
+		}
+	}
+	details := map[string]string{
+		"credential_id": id.String(), "owner_id": ownerID, "name": name, "mode": mode,
+		"env_scope": envScope, "env_count": strconv.Itoa(len(envs)), "expires_at": expiresText,
+	}
+	if envScope == tokenEnvScopeListed {
+		// The writer may cut a long list; env_count stays whole (research Pitfall 8).
+		details["env_ids"] = strings.Join(envIDs, ",")
+	}
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: audit.ActionTokenCreated, TargetType: audit.TargetTypeAPIToken, TargetID: id.String(),
-		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
-		Details: map[string]string{
-			"credential_id": id.String(), "owner_id": ownerID, "name": name, "mode": tokenModeRead,
-			"env_scope": tokenEnvScopeAll, "expires_at": expiresText,
-		},
+		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent, Details: details,
 	}); err != nil {
 		return TokenInfo{}, "", fmt.Errorf("access: audit token created: %w", err)
 	}
@@ -170,14 +229,89 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 		return TokenInfo{}, "", fmt.Errorf("access: commit: %w", err)
 	}
 	info := TokenInfo{
-		ID: id.String(), Name: name, Hint: hint, Mode: tokenModeRead, EnvScope: tokenEnvScopeAll,
-		CreatedAt: now,
+		ID: id.String(), Name: name, Hint: hint, Mode: mode, EnvScope: envScope,
+		CreatedAt: now, Envs: envs,
 	}
 	if in.ExpiresAt != nil {
 		t := in.ExpiresAt.UTC()
 		info.ExpiresAt = &t
 	}
 	return info, secret, nil
+}
+
+// tokenModeOf is the stored mode for a requested one: empty means read (D-01).
+func tokenModeOf(mode string) (string, error) {
+	switch mode {
+	case "", tokenModeRead:
+		return tokenModeRead, nil
+	case tokenModeWrite:
+		return tokenModeWrite, nil
+	}
+	return "", ErrTokenMode
+}
+
+// tokenEnvsOf validates the requested environment scope and list and returns the
+// stored scope and the IDs, trimmed, de-duplicated and sorted. An empty ID is kept:
+// it is not an environment, so the lookup refuses it as not found (D-05).
+func tokenEnvsOf(scope string, ids []string) (string, []string, error) {
+	switch scope {
+	case "", tokenEnvScopeAll:
+		if len(ids) > 0 {
+			return "", nil, ErrTokenEnvsUnexpected
+		}
+		return tokenEnvScopeAll, nil, nil
+	case tokenEnvScopeListed:
+		if len(ids) == 0 {
+			return "", nil, ErrTokenEnvsRequired
+		}
+		out := make([]string, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, strings.TrimSpace(id))
+		}
+		slices.Sort(out)
+		return tokenEnvScopeListed, slices.Compact(out), nil
+	}
+	return "", nil, ErrTokenEnvScope
+}
+
+// listedEnvsTx resolves the environments of a listed token inside the create
+// transaction: each must exist and be reached by the owner now. An unknown ID and an
+// unseen one both give ErrTokenEnvNotFound. It returns them ordered by name, then ID.
+// No IDs (an all token) is a nil result.
+func (s *Service) listedEnvsTx(ctx context.Context, q *sqlc.Queries, ownerID string, ids []string) ([]TokenEnv, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	owned, err := s.Checker.AccessQ(ctx, q, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("access: read owner access: %w", err)
+	}
+	out := make([]TokenEnv, 0, len(ids))
+	for _, id := range ids {
+		env, err := q.GetEnvironment(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrTokenEnvNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("access: read environment: %w", err)
+		}
+		if owned.For(id).Role == rbac.RoleNone {
+			return nil, ErrTokenEnvNotFound
+		}
+		out = append(out, TokenEnv{ID: id, Name: env.Name, Reachable: true})
+	}
+	sortTokenEnvs(out)
+	return out, nil
+}
+
+// sortTokenEnvs orders environments by name, then ID.
+func sortTokenEnvs(envs []TokenEnv) {
+	slices.SortFunc(envs, func(a, b TokenEnv) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 }
 
 // ListTokens lists the owner's unrevoked tokens, newest first and by ID descending
