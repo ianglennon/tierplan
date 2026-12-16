@@ -46,8 +46,6 @@ const (
 	codeEnvsRequired = "envs_required"
 	// codeEnvsNotAllowed is an all-environments token that names environments.
 	codeEnvsNotAllowed = "envs_not_allowed"
-	// codeExpiresAtRequired is a rotate body that leaves expiresAt out (null is the explicit never).
-	codeExpiresAtRequired = "expires_at_required"
 	// maxTokenEnvIDLen is the longest environment ID a create reads; a longer one names nothing.
 	maxTokenEnvIDLen = 64
 )
@@ -133,12 +131,8 @@ type RevokeTokenInput struct {
 }
 
 // ExpiryChoice is the expiresAt of a rotate body: a moment, or an explicit null for never. Unlike a
-// *time.Time it remembers whether the key was in the body at all, so a body that leaves it out is told
-// apart from one that says null (IN-01).
-//
-// The requirement is enforced by the handler, not by the schema. A schema "required" refusal reports
-// the whole body as the offending value, and this body can hold the owner's password, which no
-// refusal may echo (the same reason currentPassword has no maxLength tag).
+// *time.Time it remembers whether the key was in the body at all, so a body that leaves it out (keep
+// the current expiry) is told apart from one that says null (never expires) (IN-01).
 type ExpiryChoice struct {
 	// Present is true when the key was in the body, null or not.
 	Present bool
@@ -177,7 +171,7 @@ func (ExpiryChoice) Schema(_ huma.Registry) *huma.Schema {
 // RotateMyTokenBody is what the owner chooses when rotating a token. The name, mode and environments
 // never change.
 type RotateMyTokenBody struct {
-	ExpiresAt    ExpiryChoice `json:"expiresAt" required:"false" doc:"Required: the token's new expiry as RFC 3339, or an explicit null for a token that never expires. Leaving it out is a 422 on body.expiresAt (expires_at_required), so a rotation never drops an expiry by accident. It must be in the future and within 100 years, and it replaces the old expiry"`
+	ExpiresAt    ExpiryChoice `json:"expiresAt" required:"false" doc:"The token's new expiry as RFC 3339, or null for a token that never expires. It must be in the future and within 100 years, and it replaces the old expiry. Leave it out to keep the token's current expiry; a token whose expiry has already passed must be given a new one (422 invalid_token_expiry)"`
 	StopPrevious bool         `json:"stopPrevious,omitempty" doc:"true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first"`
 	// CurrentPassword has no maxLength tag: the schema's refusal would echo the value, so the handler checks the length instead.
 	CurrentPassword string `json:"currentPassword,omitempty" doc:"Your current password, needed only for a read-write token; at most 1024 characters"`
@@ -374,7 +368,8 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			"attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. " +
 			"While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. " +
 			"A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the " +
-			"future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Audited as token.rotated. Session only: a token is refused with session_required.",
+			"future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Leaving expiresAt out keeps the current expiry, " +
+			"unless it has already passed (422 invalid_token_expiry). Audited as token.rotated. Session only: a token is refused with session_required.",
 		Tags: []string{"account"},
 	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *RotateMyTokenInput) (*RotatedMyTokenOutput, error) {
 		p, err := self(ctx)
@@ -388,11 +383,10 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			// Refused here, not by the schema, so the response never carries the value.
 			return nil, validationProblem("body.currentPassword", "too_long")
 		}
-		if !in.Body.ExpiresAt.Present {
-			// Refused here, not by the schema, so the response never carries the body (IN-01).
-			return nil, validationProblem("body.expiresAt", codeExpiresAtRequired)
+		// A body that leaves expiresAt out keeps the current expiry; null is the explicit never (IN-01).
+		input := access.RotateTokenInput{
+			ExpiresAt: in.Body.ExpiresAt.At, KeepExpiry: !in.Body.ExpiresAt.Present, StopPrevious: in.Body.StopPrevious,
 		}
-		input := access.RotateTokenInput{ExpiresAt: in.Body.ExpiresAt.At, StopPrevious: in.Body.StopPrevious}
 		// The stored mode decides the steps, never the request (research Pitfall 10).
 		mode, err := d.Access.TokenMode(ctx, p.ID, in.ID)
 		if err != nil {

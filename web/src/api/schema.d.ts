@@ -5765,7 +5765,7 @@ export interface paths {
         put?: never;
         /**
          * Rotate the secret of one of the caller's API tokens
-         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry and is required (null for never; leaving it out is a 422). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Audited as token.rotated. Session only: a token is refused with session_required.
+         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry and is required (null for never; leaving it out is a 422). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Leaving expiresAt out keeps the current expiry, unless it has already passed (422 invalid_token_expiry). Audited as token.rotated. Session only: a token is refused with session_required.
          */
         post: operations["rotateMyToken"];
         delete?: never;
@@ -14700,7 +14700,7 @@ export interface components {
             currentPassword?: string;
             /**
              * Format: date-time
-             * @description Required: the token's new expiry as RFC 3339, or an explicit null for a token that never expires. Leaving it out is a 422 on body.expiresAt (expires_at_required), so a rotation never drops an expiry by accident. It must be in the future and within 100 years, and it replaces the old expiry
+             * @description The token's new expiry as RFC 3339, or null for a token that never expires. It must be in the future and within 100 years, and it replaces the old expiry. Leave it out to keep the token's current expiry; a token whose expiry has already passed must be given a new one (422 invalid_token_expiry)
              */
             expiresAt?: string | null;
             /** @description true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first */

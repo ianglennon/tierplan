@@ -83,9 +83,9 @@ export async function createMyToken(body: CreateTokenInput): Promise<CreateToken
   }
 }
 
-// expiresAt is always sent: null is "never expires", and the server refuses a body that leaves it out,
-// so a rotation can never drop an expiry by accident. The generated type calls it optional only
-// because the server checks it in the handler, not in the schema.
+// The rotate form always states an expiry: a date, or null for "never expires". The API also accepts
+// a body that leaves expiresAt out and keeps the token's current expiry, but the form never relies on
+// that, so this type requires the field the generated one leaves optional.
 export type RotateTokenInput = Omit<components["schemas"]["RotateMyTokenBody"], "expiresAt"> & {
   expiresAt: string | null;
 };

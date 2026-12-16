@@ -389,6 +389,32 @@ func TestRotateToken(t *testing.T) {
 		}
 	})
 
+	t.Run("keep expiry", func(t *testing.T) {
+		f := setup(t)
+		exp := testNow.Add(90 * 24 * time.Hour).UTC()
+		info, _ := create(t, f, access.CreateTokenInput{Name: "ci", ExpiresAt: &exp})
+		got, _ := rotate(t, f, info.ID, access.RotateTokenInput{KeepExpiry: true, ExpiresAt: at(time.Hour)})
+		if got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) {
+			t.Fatalf("ExpiresAt = %v, want the kept %v (KeepExpiry ignores ExpiresAt)", got.ExpiresAt, exp)
+		}
+		never, _ := create(t, f, access.CreateTokenInput{Name: "never"})
+		if got, _ := rotate(t, f, never.ID, access.RotateTokenInput{KeepExpiry: true}); got.ExpiresAt != nil {
+			t.Fatalf("a never-expiring token kept ExpiresAt = %v, want nil", got.ExpiresAt)
+		}
+		if err := f.svc.ValidateRotateToken(access.RotateTokenInput{KeepExpiry: true}); err != nil {
+			t.Fatalf("ValidateRotateToken(KeepExpiry) = %v, want nil", err)
+		}
+		short, _ := create(t, f, access.CreateTokenInput{Name: "short", ExpiresAt: at(time.Hour)})
+		f.clk.t = testNow.Add(2 * time.Hour)
+		hashBefore, _, _, _ := prevOf(t, f, short.ID)
+		if _, secret, err := f.svc.RotateToken(f.ctx, testAdmin, "alice", short.ID, access.RotateTokenInput{KeepExpiry: true}); !errors.Is(err, access.ErrTokenExpiry) || secret != "" {
+			t.Fatalf("keeping a passed expiry: err = %v, secret %q; want ErrTokenExpiry", err, secret)
+		}
+		if h, _, _, _ := prevOf(t, f, short.ID); !bytes.Equal(h, hashBefore) {
+			t.Fatal("a refused rotation changed the token")
+		}
+	})
+
 	t.Run("audit", func(t *testing.T) {
 		f := setup(t)
 		info, oldSecret := create(t, f, access.CreateTokenInput{Name: "deployer", Mode: "write", EnvScope: "listed", EnvIDs: []string{"env-b", "env-a"}})

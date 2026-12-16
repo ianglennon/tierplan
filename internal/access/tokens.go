@@ -284,6 +284,10 @@ func (s *Service) ValidateCreateToken(in CreateTokenInput) error {
 // ValidateRotateToken is ValidateCreateToken for a rotation: the new expiry, which is all a rotation
 // takes from its input.
 func (s *Service) ValidateRotateToken(in RotateTokenInput) error {
+	if in.KeepExpiry {
+		// The current expiry is checked against the stored row by RotateToken.
+		return nil
+	}
 	_, _, err := tokenExpiry(in.ExpiresAt, s.now())
 	return err
 }

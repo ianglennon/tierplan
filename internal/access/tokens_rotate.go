@@ -30,8 +30,13 @@ const tokenNow = "now"
 // environments are not inputs: a rotation never changes them (D-10).
 type RotateTokenInput struct {
 	// ExpiresAt is the token's new expiry, checked as a create checks it (in the future,
-	// within MaxTokenYears). Nil means never. It replaces the old expiry.
+	// within MaxTokenYears). Nil means never. It replaces the old expiry. It is ignored when
+	// KeepExpiry is set.
 	ExpiresAt *time.Time
+	// KeepExpiry keeps the token's current expiry instead of setting ExpiresAt: the caller did
+	// not choose one. A token whose current expiry has already passed cannot keep it, so
+	// rotating it that way is ErrTokenExpiry; a token that never expires keeps never.
+	KeepExpiry bool
 	// StopPrevious ends the previous secret at once: no overlap is kept (D-10).
 	StopPrevious bool
 }
@@ -51,9 +56,15 @@ type RotateTokenInput struct {
 func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, tokenID string, in RotateTokenInput, opts ...Option) (TokenInfo, string, error) {
 	o := optionsOf(opts)
 	now := s.now()
-	expires, expiresText, err := tokenExpiry(in.ExpiresAt, now)
-	if err != nil {
-		return TokenInfo{}, "", err
+	var (
+		expires     sql.NullInt64
+		expiresText string
+		err         error
+	)
+	if !in.KeepExpiry {
+		if expires, expiresText, err = tokenExpiry(in.ExpiresAt, now); err != nil {
+			return TokenInfo{}, "", err
+		}
 	}
 	secret, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
 	if err != nil {
@@ -84,6 +95,16 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 	}
 
 	expired := row.ExpiresAt.Valid && now.UnixNano() >= row.ExpiresAt.Int64
+	if in.KeepExpiry {
+		// Keeping an expiry that has passed would revive the token already expired.
+		if expired {
+			return TokenInfo{}, "", ErrTokenExpiry
+		}
+		expires, expiresText = row.ExpiresAt, tokenNeverExpires
+		if expires.Valid {
+			expiresText = time.Unix(0, expires.Int64).UTC().Format(tokenTimeLayout)
+		}
+	}
 	if expired {
 		liveAt := sql.NullInt64{Int64: now.UnixNano(), Valid: true}
 		taken, err := q.LiveOwnerAPITokenNameTakenExcept(ctx, sqlc.LiveOwnerAPITokenNameTakenExceptParams{
@@ -152,7 +173,12 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 		return TokenInfo{}, "", fmt.Errorf("access: commit: %w", err)
 	}
 
-	return s.rotatedInfo(ctx, ownerID, row, hint, in.ExpiresAt, arg.PrevExpiresAt), secret, nil
+	var expiresAt *time.Time
+	if expires.Valid {
+		t := time.Unix(0, expires.Int64).UTC()
+		expiresAt = &t
+	}
+	return s.rotatedInfo(ctx, ownerID, row, hint, expiresAt, arg.PrevExpiresAt), secret, nil
 }
 
 // rotatedInfo describes a token just rotated the way ListTokens does, read after the commit. The

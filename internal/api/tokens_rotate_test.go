@@ -403,49 +403,57 @@ func TestTokenRotateAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("expiresAt is required", func(t *testing.T) {
+	t.Run("omitted expiresAt keeps the current expiry", func(t *testing.T) {
 		t.Parallel()
-		// A body that leaves expiresAt out is a script's mistake, not a request for a token that never
-		// expires: it is a 422 field problem on body.expiresAt and changes nothing (IN-01). null is the
-		// explicit "never".
+		// A body that leaves expiresAt out keeps the token's expiry: a forgotten field never drops one
+		// (IN-01). null is the explicit "never". A token whose expiry has passed must be given a new one.
 		f := newAuthFixture(t, config.Config{})
 		cookie, csrf := f.signIn(t, "admin", false)
-		exp := f.clk.now().Add(90 * 24 * time.Hour)
+		exp := f.clk.now().Add(90 * 24 * time.Hour).UTC()
 		old := created(t, f, cookie, csrf, fmt.Sprintf(`{"name":"expiring","expiresAt":%q}`, exp.Format(time.RFC3339)))
-		for _, body := range []string{`{}`, `{"stopPrevious":true}`, `{"currentPassword":"` + goodPassword + `"}`} {
-			rec := f.rotateToken(t, cookie, csrf, old.Token.ID, body)
-			if rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("rotate %s = %d %s, want 422", body, rec.Code, rec.Body)
+		for _, body := range []string{`{}`, `{"stopPrevious":true}`} {
+			got := rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, body))
+			if got.Token.ExpiresAt == nil || *got.Token.ExpiresAt != exp.Format(time.RFC3339Nano) {
+				t.Fatalf("rotate %s: expiresAt = %v, want the kept %s", body, got.Token.ExpiresAt, exp)
 			}
-			var p struct {
-				Type   string `json:"type"`
-				Errors []struct {
-					Location string `json:"location"`
-					Message  string `json:"message"`
-					Value    any    `json:"value"`
-				} `json:"errors"`
-			}
-			if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
-				t.Fatal(err)
-			}
-			if p.Type != "validation_failed" || len(p.Errors) != 1 || p.Errors[0].Location != "body.expiresAt" ||
-				p.Errors[0].Message != "expires_at_required" || p.Errors[0].Value != nil {
-				t.Fatalf("rotate %s: problem = %+v, want one expires_at_required on body.expiresAt and no value: %s", body, p, rec.Body)
-			}
-			if strings.Contains(rec.Body.String(), goodPassword) {
-				t.Fatalf("the refusal echoes the password: %s", rec.Body)
+			if row := listed(t, f, cookie, old.Token.ID); row.ExpiresAt == nil || *row.ExpiresAt != exp.Format(time.RFC3339Nano) {
+				t.Fatalf("rotate %s: listed expiresAt = %v, want %s", body, row.ExpiresAt, exp)
 			}
 		}
-		if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
-			t.Errorf("audit rows = %+v, want none", rows)
+		var kept int
+		if err := f.st.Read.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action = 'token.rotated' AND details LIKE ?`,
+			"%"+exp.Format("2006-01-02T15:04:05")+"%").Scan(&kept); err != nil {
+			t.Fatal(err)
 		}
-		if row := listed(t, f, cookie, old.Token.ID); row.Hint != old.Token.Hint || row.ExpiresAt == nil || f.meWithToken(t, old.Secret) != http.StatusOK {
-			t.Errorf("a refused rotation changed the token: %+v", row)
+		if kept != 2 {
+			t.Errorf("token.rotated rows recording the kept expiry = %d, want 2", kept)
 		}
+
+		// A never-expiring token keeps never.
+		never := created(t, f, cookie, csrf, `{"name":"never"}`)
+		if got := rotated(t, f.rotateToken(t, cookie, csrf, never.Token.ID, `{}`)); got.Token.ExpiresAt != nil {
+			t.Errorf("a never-expiring token kept expiresAt = %v, want none", got.Token.ExpiresAt)
+		}
+
 		// An explicit null is accepted and means never.
 		got := rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null}`))
 		if got.Token.ExpiresAt != nil {
 			t.Errorf("expiresAt after an explicit null = %v, want none", got.Token.ExpiresAt)
+		}
+
+		// An expired token cannot keep its expiry: 422, nothing changes.
+		short := created(t, f, cookie, csrf, fmt.Sprintf(`{"name":"short","expiresAt":%q}`, f.clk.now().Add(time.Hour).Format(time.RFC3339)))
+		f.clk.t = f.clk.t.Add(2 * time.Hour)
+		before := f.audits(t, "token.rotated")
+		rec := f.rotateToken(t, cookie, csrf, short.Token.ID, `{}`)
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "invalid_token_expiry") {
+			t.Fatalf("rotate an expired token keeping its expiry = %d %s, want 422 invalid_token_expiry", rec.Code, rec.Body)
+		}
+		if row := listed(t, f, cookie, short.Token.ID); row.Hint != short.Token.Hint {
+			t.Error("a refused rotation changed the token")
+		}
+		if after := f.audits(t, "token.rotated"); len(after) != len(before) {
+			t.Errorf("audit rows %d -> %d, want no change", len(before), len(after))
 		}
 	})
 
