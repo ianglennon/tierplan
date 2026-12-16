@@ -50,6 +50,11 @@ func TestTokenInQuery(t *testing.T) {
 				if got := problemType(t, rec); got != "token_in_query" {
 					t.Errorf("%s %s?%s: problem type = %q, want token_in_query", m, p, name, got)
 				}
+				for _, h := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy"} {
+					if rec.Header().Get(h) == "" {
+						t.Errorf("%s %s?%s: the 400 carries no %s header", m, p, name, h)
+					}
+				}
 				if body := rec.Body.String(); strings.Contains(body, "AbCdEfGh") {
 					t.Errorf("%s %s?%s: the 400 body echoes the value", m, p, name)
 				}
