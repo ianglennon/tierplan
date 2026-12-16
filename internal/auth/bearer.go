@@ -353,8 +353,10 @@ func (b *Bearer) secretWorks(s tokenState, h []byte) bool {
 // deleted, the scope is still one this build honours and the secret p was opened with
 // still works (D-10, WR-01). A stream opened with a secret that has since been retired,
 // by the end of the overlap, by "stop the old secret now" or by a later rotation, ends at
-// its next recheck, so a leaked secret does not outlive the owner's answer to it. A stream
-// opened with the current secret is unaffected by a rotation. Like the session Recheck it
+// its next recheck, so a leaked secret does not outlive the owner's answer to it. A
+// rotation moves the secret a stream was opened with to the previous slot, so such a
+// stream keeps running through the overlap and ends at the first recheck after it; a
+// stream opened with the new secret is unaffected. Like the session Recheck it
 // never writes, so an open stream cannot keep a token alive.
 func (b *Bearer) Recheck(ctx context.Context, p *rbac.Principal) (bool, error) {
 	if p == nil || p.Token == nil || !b.on() {
