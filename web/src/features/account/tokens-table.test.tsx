@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TokenInfo } from "@/api/tokens";
@@ -58,6 +58,38 @@ function renderTable(
     </TooltipProvider>,
   );
 }
+
+// A table with the Rotate and Revoke actions, as the dialog renders it.
+function renderActions(
+  tokens: TokenInfo[] | undefined,
+  props: {
+    apiTokensEnabled?: boolean;
+    writesEnabled?: boolean;
+    busy?: boolean;
+    loading?: boolean;
+    onRotate?: (token: TokenInfo) => void;
+  } = {},
+) {
+  return render(
+    <TooltipProvider>
+      <TokensTable
+        {...(tokens ? { tokens } : {})}
+        onRotate={props.onRotate ?? (() => {})}
+        renderAction={(t) => (
+          <button type="button" aria-label={`Revoke, ${t.name}`}>
+            Revoke
+          </button>
+        )}
+        {...props}
+      />
+    </TooltipProvider>,
+  );
+}
+
+const rotateButton = (name: string) =>
+  screen.getByRole("button", { name: `Rotate, ${name}` }) as HTMLButtonElement;
+const revokeButton = (name: string) =>
+  screen.getByRole("button", { name: `Revoke, ${name}` }) as HTMLButtonElement;
 
 const env = (name: string, reachable = true) => ({ id: `env-${name}`, name, reachable });
 const MARKER = "Acts as read-only while write tokens are off";
@@ -243,5 +275,78 @@ describe("TokensTable focus stops (WR-06)", () => {
     ]);
     expect(screen.getByText("A very long token name").getAttribute("tabindex")).toBe("0");
     expect(screen.getByText("Short").getAttribute("tabindex")).toBeNull();
+  });
+});
+
+describe("TokensTable Rotate and Revoke actions (D-16, D-17)", () => {
+  it("puts Rotate before Revoke in a right-aligned group under a w-40 header", () => {
+    const onRotate = vi.fn();
+    renderActions([token({ name: "ci" })], { onRotate });
+    const row = screen.getAllByRole("row")[1] as HTMLElement;
+    const buttons = within(row).getAllByRole("button");
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Rotate, ci", "Revoke, ci"]);
+    expect(buttons[0]?.textContent).toBe("Rotate");
+    expect(buttons[0]?.className).toContain("max-md:h-11");
+    expect(buttons[0]?.parentElement?.className).toContain("gap-2");
+    expect(buttons[0]?.parentElement?.className).toContain("justify-end");
+    expect(screen.getByRole("columnheader", { name: "Actions" }).className).toContain("w-40");
+
+    fireEvent.click(rotateButton("ci"));
+    expect(onRotate).toHaveBeenCalledWith(expect.objectContaining({ name: "ci" }));
+  });
+
+  it("disables every Rotate while API tokens are off and leaves Revoke enabled", () => {
+    renderActions(
+      [
+        token({ id: "a".repeat(32), name: "Reader" }),
+        token({ id: "b".repeat(32), name: "Writer", mode: "write" }),
+      ],
+      { apiTokensEnabled: false, writesEnabled: false },
+    );
+    expect(rotateButton("Reader").disabled).toBe(true);
+    expect(rotateButton("Writer").disabled).toBe(true);
+    expect(revokeButton("Reader").disabled).toBe(false);
+    expect(revokeButton("Writer").disabled).toBe(false);
+    // The marker is not shown while API tokens are off, so there is nothing to point at.
+    expect(rotateButton("Writer").getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("disables a write token's Rotate while writes are off, pointing at its marker, and leaves a read token's enabled", () => {
+    renderActions(
+      [
+        token({ id: "a".repeat(32), name: "Reader" }),
+        token({ id: "b".repeat(32), name: "Writer", mode: "write" }),
+      ],
+      { writesEnabled: false },
+    );
+    const writer = rotateButton("Writer");
+    expect(writer.disabled).toBe(true);
+    const marker = document.getElementById(writer.getAttribute("aria-describedby") ?? "");
+    expect(marker?.textContent).toBe(MARKER);
+    expect(rotateButton("Reader").disabled).toBe(false);
+    expect(rotateButton("Reader").getAttribute("aria-describedby")).toBeNull();
+    expect(revokeButton("Writer").disabled).toBe(false);
+  });
+
+  it("keeps Rotate enabled for a write token while writes are on", () => {
+    renderActions([token({ name: "Writer", mode: "write" })]);
+    expect(rotateButton("Writer").disabled).toBe(false);
+    expect(rotateButton("Writer").getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("keeps Rotate enabled for an expired token (D-10)", () => {
+    renderActions([token({ name: "Lapsed", expired: true, expiresAt: "2026-01-01T00:00:00Z" })]);
+    expect(rotateButton("Lapsed").disabled).toBe(false);
+  });
+
+  it("disables Rotate while another request runs, and leaves Revoke to its own rule", () => {
+    renderActions([token({ name: "ci" })], { busy: true });
+    expect(rotateButton("ci").disabled).toBe(true);
+  });
+
+  it("shows no Rotate or Revoke on the skeleton rows while the tokens load (UC-41-02)", () => {
+    renderActions(undefined, { loading: true });
+    expect(screen.queryByRole("button", { name: /^Rotate/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Revoke/ })).toBeNull();
   });
 });
