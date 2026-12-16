@@ -3,8 +3,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, EyeOff } from "lucide-react";
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { api, setCsrfToken } from "@/api/client";
 import { readProblem } from "@/api/problem";
@@ -18,19 +17,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+import { FieldDescription, FieldGroup } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { PASSWORD_KEYS, passwordSchema } from "@/features/setup/schemas";
 import { type Me, meQueryOptions } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
 import { z } from "@/lib/zod-config";
+import { PasswordField } from "./password-field";
 
 // Validation here is UX only: the server checks the current password and the
 // whole policy again. Messages are i18n keys, never literals (D-65). The new
@@ -63,68 +57,6 @@ const SERVER_CODES: Record<string, { field: FieldName; messageKey: string }> = {
   password_too_short: { field: "next", messageKey: PASSWORD_KEYS.short },
   password_common: { field: "next", messageKey: PASSWORD_KEYS.common },
 };
-
-interface PasswordFieldProps {
-  id: string;
-  name: FieldName;
-  label: string;
-  helper?: string;
-  error?: string;
-  autoComplete: "current-password" | "new-password";
-  showLabel: string;
-  hideLabel: string;
-  inputProps: object;
-}
-
-// PasswordField is a labelled password input with its own show/hide toggle. The
-// control gets aria-invalid and an aria-describedby naming the helper and,
-// while there is one, the error (UI-SPEC "Forms").
-function PasswordField({
-  id,
-  name,
-  label,
-  helper,
-  error,
-  autoComplete,
-  showLabel,
-  hideLabel,
-  inputProps,
-}: PasswordFieldProps) {
-  const [shown, setShown] = useState(false);
-  const helperId = `${id}-helper`;
-  const errorId = `${id}-error`;
-  const describedBy = [helper ? helperId : null, error ? errorId : null].filter(Boolean).join(" ");
-  let toggleIcon: ReactNode = <Eye aria-hidden="true" />;
-  if (shown) toggleIcon = <EyeOff aria-hidden="true" />;
-  return (
-    <Field data-invalid={error ? true : undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <InputGroup className="h-11 md:h-8">
-        <InputGroupInput
-          id={id}
-          name={name}
-          {...inputProps}
-          type={shown ? "text" : "password"}
-          autoComplete={autoComplete}
-          aria-invalid={Boolean(error)}
-          aria-describedby={describedBy || undefined}
-          className="h-full"
-        />
-        <InputGroupAddon align="inline-end">
-          <InputGroupButton
-            size="icon-xs"
-            aria-label={shown ? hideLabel : showLabel}
-            onClick={() => setShown((v) => !v)}
-          >
-            {toggleIcon}
-          </InputGroupButton>
-        </InputGroupAddon>
-      </InputGroup>
-      {helper ? <FieldDescription id={helperId}>{helper}</FieldDescription> : null}
-      {error ? <FieldError id={errorId}>{error}</FieldError> : null}
-    </Field>
-  );
-}
 
 interface FormProps {
   onDone: () => void;
