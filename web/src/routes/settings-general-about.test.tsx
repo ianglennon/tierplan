@@ -431,6 +431,14 @@ describe("General tab", () => {
     expect(patches()).toHaveLength(0);
   });
 
+  it("shows the API tokens card with both switches, each read from its own route (plan 41-12)", async () => {
+    await openGeneral();
+    expect(await screen.findByRole("switch", { name: "Allow API tokens" })).toBeTruthy();
+    expect(await screen.findByRole("switch", { name: "Allow write tokens" })).toBeTruthy();
+    expect(calls.some((c) => c.path === "/api/settings/api-tokens")).toBe(true);
+    expect(calls.some((c) => c.path === "/api/settings/api-token-writes")).toBe(true);
+  });
+
   it("offers a retry when the settings cannot be loaded", async () => {
     const real = globalThis.fetch;
     let fail = true;

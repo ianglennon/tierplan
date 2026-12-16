@@ -395,4 +395,229 @@ describe("ApiTokensCard", () => {
     );
     expect(tokenPuts()).toHaveLength(0);
   });
+
+  it("turns write tokens on with no dialog and toasts (D-14)", async () => {
+    heldWrites = { enabled: false, storedEnabled: false, locked: false };
+    renderCard();
+    const toggle = await writesLoaded();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(screen.getByText("Saving turns write tokens on.")).toBeTruthy();
+    fireEvent.click(saveWrites());
+    await waitFor(() => expect(writePuts()).toHaveLength(1));
+    expect(writePuts()[0]?.body).toEqual({ enabled: true });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Write tokens turned on."));
+    expect(tokenPuts()).toHaveLength(0);
+  });
+
+  it("keeps Keep write tokens on as a way back: nothing is sent and the switch returns (D-14)", async () => {
+    renderCard();
+    const toggle = await writesLoaded();
+    fireEvent.click(toggle);
+    fireEvent.click(saveWrites());
+    fireEvent.click(await screen.findByRole("button", { name: "Keep write tokens on" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(writePuts()).toHaveLength(0);
+    expect(
+      screen.getByRole("switch", { name: "Allow write tokens" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(saveWrites().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("names each section as a group by its switch label (D-14)", async () => {
+    renderCard();
+    await loaded();
+    await writesLoaded();
+    expect(screen.getByRole("group", { name: "Allow API tokens" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Allow write tokens" })).toBeTruthy();
+  });
+
+  it("shows its own disabled switch and status while the tokens section is already usable (UC-41-30)", async () => {
+    getWritesAnswer = () => new Promise<Response>(() => {});
+    renderCard();
+    const toggle = await loaded();
+    expect((toggle as HTMLButtonElement).disabled).toBe(false);
+    const writes = screen.getByRole("switch", { name: "Allow write tokens" });
+    expect((writes as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("status").textContent).toBe("Loading this setting");
+    expect(screen.queryByRole("button", { name: "Save write token setting" })).toBeNull();
+    // Saving the tokens switch is not held back by the writes query.
+    fireEvent.click(toggle);
+    expect(save().getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("holds the tokens section back from nothing when the writes query fails, and Try again reads it again (UC-41-31)", async () => {
+    getWritesAnswer = () => Response.json({}, { status: 500 });
+    renderCard();
+    const toggle = await loaded();
+    expect(await screen.findByText("Couldn't load this setting.")).toBeTruthy();
+    expect((toggle as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
+    expect(screen.queryByRole("switch", { name: "Allow write tokens" })).toBeNull();
+    const before = sent.filter((s) => s.path === "/api/settings/api-token-writes").length;
+    getWritesAnswer = () => Response.json(heldWrites);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("switch", { name: "Allow write tokens" })).toBeTruthy();
+    expect(sent.filter((s) => s.path === "/api/settings/api-token-writes").length).toBe(before + 1);
+    expect(screen.queryByText("Couldn't load this setting.")).toBeNull();
+  });
+
+  it("keeps the draft and shows an alert above Save when the write save fails (UC-41-31)", async () => {
+    heldWrites = { enabled: false, storedEnabled: false, locked: false };
+    putWritesAnswer = () => Response.json({}, { status: 500 });
+    renderCard();
+    const toggle = await writesLoaded();
+    fireEvent.click(toggle);
+    fireEvent.click(saveWrites());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Something went wrong. Try again.");
+    expect(
+      alert.compareDocumentPosition(saveWrites()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("switch", { name: "Allow write tokens" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(saveWrites().getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("tells an unreachable server apart from a refusal on the write save (UC-41-31)", async () => {
+    heldWrites = { enabled: false, storedEnabled: false, locked: false };
+    renderCard();
+    const toggle = await writesLoaded();
+    putWritesAnswer = () => {
+      throw new TypeError("network down");
+    };
+    fireEvent.click(toggle);
+    fireEvent.click(saveWrites());
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Can't reach TierPlan. Check your connection and try again.",
+    );
+  });
+
+  it("drops the draft and redraws locked, with no error, on 409 api_token_writes_locked (UC-41-31)", async () => {
+    putWritesAnswer = () => {
+      heldWrites = {
+        enabled: true,
+        storedEnabled: true,
+        locked: true,
+        lockVar: "TIERPLAN_API_TOKEN_WRITES",
+      };
+      return new Response(
+        JSON.stringify({ status: 409, type: "api_token_writes_locked", title: "Conflict" }),
+        { status: 409, headers: { "Content-Type": "application/problem+json" } },
+      );
+    };
+    renderCard();
+    const toggle = await writesLoaded();
+    fireEvent.click(toggle);
+    fireEvent.click(saveWrites());
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off write tokens" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Set by the/).textContent).toContain("TIERPLAN_API_TOKEN_WRITES"),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(toastSuccess).not.toHaveBeenCalled();
+    const locked = screen.getByRole("switch", { name: "Allow write tokens" });
+    expect((locked as HTMLButtonElement).disabled).toBe(true);
+    expect(locked.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Save write token setting" })).toBeNull();
+  });
+
+  it("shows the write lock from the API's variable and sends no write (lock)", async () => {
+    heldWrites = {
+      enabled: false,
+      storedEnabled: true,
+      locked: true,
+      lockVar: "TIERPLAN_API_TOKEN_WRITES",
+    };
+    renderCard();
+    const toggle = await writesLoaded();
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/Set by the/).textContent).toBe(
+      "Set by the TIERPLAN_API_TOKEN_WRITES environment variable.",
+    );
+    expect(screen.getByText(/Stored value:/).textContent).toBe(
+      "Stored value: on, used if TIERPLAN_API_TOKEN_WRITES is removed.",
+    );
+    expect(screen.queryByRole("button", { name: "Save write token setting" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(writePuts()).toHaveLength(0);
+    // The API tokens section is not locked by it.
+    expect(
+      (screen.getByRole("switch", { name: "Allow API tokens" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it("writes the write lock's variable name from the response, not from the component (prohibition)", async () => {
+    heldWrites = {
+      enabled: true,
+      storedEnabled: false,
+      locked: true,
+      lockVar: "TIERPLAN_OTHER_WRITES",
+    };
+    renderCard();
+    await writesLoaded();
+    expect(screen.getByText(/Set by the/).textContent).toBe(
+      "Set by the TIERPLAN_OTHER_WRITES environment variable.",
+    );
+    expect(screen.getByText(/Stored value:/).textContent).toBe(
+      "Stored value: off, used if TIERPLAN_OTHER_WRITES is removed.",
+    );
+    expect(document.body.textContent).not.toContain("TIERPLAN_API_TOKEN_WRITES");
+  });
+
+  it("says write tokens have no effect while API tokens are off, from the saved value (D-14)", async () => {
+    // held starts with API tokens off.
+    renderCard();
+    const toggle = await writesLoaded();
+    const note = screen.getByText("API tokens are turned off, so this has no effect for now.");
+    expect(toggle.getAttribute("aria-describedby")).toContain(note.id);
+    // Still operable: an admin may prepare it.
+    expect((toggle as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("does not show the no-effect note while API tokens are on, or from an unsaved draft (D-14)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    renderCard();
+    const tokens = await loaded();
+    await writesLoaded();
+    expect(screen.queryByText(/has no effect for now/)).toBeNull();
+    // Switching the API tokens draft off does not change what the saved value says.
+    fireEvent.click(tokens);
+    expect(screen.queryByText(/has no effect for now/)).toBeNull();
+  });
+
+  it("shows the read-only note once and makes both switches read-only (UC-25)", async () => {
+    me = makeMe({ permissions: { global: ["settings.read"], environments: {} } });
+    renderCard();
+    const tokens = await loaded();
+    const writes = await writesLoaded();
+    await waitFor(() =>
+      expect(screen.getAllByText("You can view these settings but not change them.")).toHaveLength(
+        1,
+      ),
+    );
+    expect((tokens as HTMLButtonElement).disabled).toBe(true);
+    expect((writes as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save write token setting" })).toBeNull();
+    fireEvent.click(writes);
+    expect(writePuts()).toHaveLength(0);
+  });
+
+  it("leaves the API tokens section alone when a write token save goes through (D-14)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    renderCard();
+    const tokens = await loaded();
+    const writes = await writesLoaded();
+    fireEvent.click(writes);
+    fireEvent.click(saveWrites());
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off write tokens" }));
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Write tokens turned off."));
+    expect(tokens.getAttribute("aria-checked")).toBe("true");
+    expect(save().getAttribute("aria-disabled")).toBe("true");
+    expect(tokenPuts()).toHaveLength(0);
+  });
 });
