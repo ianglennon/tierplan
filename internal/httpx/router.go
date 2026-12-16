@@ -123,11 +123,14 @@ func New(opts Options) *Router {
 
 	r.mux.Use(middleware.RequestID)
 	r.mux.Use(clientIP(opts.TrustedProxies, opts.LiveTrustedProxies))
+	// Security headers come before the token-in-query refusal, so its 400 carries them too
+	// (Referrer-Policy matters most on the response to a URL that leaked a token).
+	r.mux.Use(securityHeaders(opts.HSTS))
+	r.mux.Use(rejectTokenInQuery)
 	if opts.Proxy != nil {
 		r.mux.Use(opts.Proxy.Observe)
 	}
 	r.mux.Use(middleware.Recoverer)
-	r.mux.Use(securityHeaders(opts.HSTS))
 	r.mux.NotFound(r.notFound)
 	r.mux.MethodNotAllowed(r.methodNotAllowed)
 

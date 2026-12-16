@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/privdrop"
+	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/server"
 )
 
@@ -161,7 +162,7 @@ func runServe(cmd *cobra.Command, selfID string) error {
 	if err != nil {
 		return err
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel, ReplaceAttr: redact.ReplaceTokenAttr}))
 	slog.SetDefault(log)
 
 	ctx := cmd.Context()

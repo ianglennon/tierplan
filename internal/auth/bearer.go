@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package auth
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/store"
+)
+
+// Refusal reasons of the bearer path. They are what the audit log records (D-06);
+// the client sees one fixed answer whatever the reason.
+const (
+	ReasonInvalidFormat       = "invalid_format"
+	ReasonUnknownToken        = "unknown_token"
+	ReasonTokenRevoked        = "token_revoked"
+	ReasonTokenExpired        = "token_expired"
+	ReasonOwnerDisabled       = "owner_disabled"
+	ReasonUnsupportedScope    = "unsupported_scope"
+	ReasonAmbiguousCredential = "ambiguous_credential"
+	ReasonRateLimited         = "rate_limited"
+	// ReasonTokensDisabled is the refusal while the server-wide switch is off (D-11).
+	ReasonTokensDisabled = "api_tokens_disabled" //nolint:gosec // G101: a refusal reason, not a credential
+)
+
+// invalidTokenType and invalidTokenDetail are what every refused bearer is
+// answered with, so a refusal never says why (D-06).
+const (
+	invalidTokenType   = "invalid_token"
+	invalidTokenDetail = "The API token is not valid."
+)
+
+// BearerOptions are the optional parts of a Bearer. Every field may be left zero:
+// later plans add a rate limiter, a usage recorder, an enable switch, an audit
+// writer and a logger, each nil-safe, so a Bearer built with no options works.
+type BearerOptions struct {
+	// Now is the clock tokens expire by. A nil Now means time.Now.
+	Now func() time.Time
+	// Limiter bounds the failed attempts of one client address (D-12). A nil
+	// Limiter means no limit.
+	Limiter *IPLimiter
+	// Usage records each accepted token's last use in memory (D-13). A nil Usage
+	// records nothing.
+	Usage *TokenUsage
+	// Enabled reports the server-wide API token switch (D-11), read on every request
+	// and every recheck. A nil Enabled means on.
+	Enabled func() bool
+	// Audit receives the token.used row of a token's first use from an address in
+	// an hour (D-14). A nil Audit records nothing.
+	Audit AuditRecorder
+	// Log reports an audit write that failed. A nil Log means slog.Default.
+	Log *slog.Logger
+}
+
+// Bearer authenticates a personal API token (Phase 40). It reads the token and its
+// owner in one read-pool query per request, caches nothing and never writes, so a
+// revocation or a disabled owner takes effect on the next request (D-07).
+type Bearer struct {
+	st      *store.Store
+	now     func() time.Time
+	limiter *IPLimiter
+	usage   *TokenUsage
+	enabled func() bool
+	audit   AuditRecorder
+	log     *slog.Logger
+
+	// expiredMu guards expired, the tokens whose expiry was already audited. It is
+	// in memory only, so a restart may write one more row for the same token (AM-03).
+	expiredMu sync.Mutex
+	expired   map[string]struct{}
+}
+
+// NewBearer builds a Bearer over st.
+func NewBearer(st *store.Store, o BearerOptions) *Bearer {
+	b := &Bearer{st: st, now: o.Now, limiter: o.Limiter, usage: o.Usage, enabled: o.Enabled, audit: o.Audit, log: o.Log, expired: map[string]struct{}{}}
+	if b.now == nil {
+		b.now = time.Now
+	}
+	if b.log == nil {
+		b.log = slog.Default()
+	}
+	return b
+}
+
+// invalidToken builds the one refusal of the bearer path: 401 invalid_token, a
+// fixed detail and a WWW-Authenticate challenge, with the real cause in Reason for
+// the audit. tokenID is the row that matched, "" when none did.
+func invalidToken(reason, tokenID string) *httpx.AuthRefusal {
+	details := map[string]string{"via": "bearer"}
+	if tokenID != "" {
+		details["credential_id"] = tokenID
+	}
+	challenge := http.Header{}
+	challenge.Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	return &httpx.AuthRefusal{
+		Status:  http.StatusUnauthorized,
+		Type:    invalidTokenType,
+		Reason:  reason,
+		Detail:  invalidTokenDetail,
+		Header:  challenge,
+		Details: details,
+	}
+}
+
+// Authenticate resolves raw, the credential of a request's Authorization header,
+// to the token's owner narrowed by the token's scope. A credential that cannot be
+// accepted is a *httpx.AuthRefusal; any other error is a failed lookup.
+//
+// The principal is the owner (Type user, ID the owner's user ID) with a Token
+// scope and no SessionIDHash, so the Checker applies the owner's current access
+// narrowed by the scope (D-07).
+func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, error) {
+	// The switch is the first check: while it is off nothing is looked up and no
+	// rate-limit budget is peeked or spent (D-11).
+	if !b.on() {
+		return nil, tokensDisabled()
+	}
+	ip := httpx.ClientIP(r.Context())
+	if b.limiter != nil {
+		if limited, wait := b.limiter.Exhausted(ip); limited {
+			return nil, rateLimited(wait)
+		}
+	}
+	p, err := b.authenticate(r, raw)
+	if err == nil && p != nil && p.Token != nil && b.usage != nil {
+		// Success only: a refusal never touches usage. This is a map update, not a write (D-13).
+		// A use that opens a new window for this token and address is the one that is audited (D-14).
+		if b.usage.Touch(p.Token.ID, ip, b.now()) {
+			b.recordUsed(r, p, ip)
+		}
+	}
+	if b.limiter != nil {
+		var ref *httpx.AuthRefusal
+		if errors.As(err, &ref) && countsAsFailure(ref.Reason) {
+			b.limiter.Allow(ip)
+		}
+	}
+	return p, err
+}
+
+// recordUsed writes the token.used row of a use that opened a window. It is best
+// effort: a failed write is logged, with no token value, and the request goes on
+// (research A6).
+func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string) {
+	if b.audit == nil {
+		return
+	}
+	err := b.audit.Record(r.Context(), audit.Entry{
+		Actor:      p.AuditActor(),
+		Action:     audit.ActionTokenUsed,
+		TargetType: audit.TargetTypeAPIToken,
+		TargetID:   p.Token.ID,
+		Result:     audit.ResultSuccess,
+		IP:         ip,
+		UserAgent:  r.UserAgent(),
+		Details:    map[string]string{"credential_id": p.Token.ID, "via": "bearer"},
+	})
+	if err != nil {
+		b.log.Error("could not audit a token use", "error", err, "credential_id", p.Token.ID)
+	}
+}
+
+// recordExpired writes the token.expired row of a token's first refused use after its
+// expiry, once per token per process (AM-03). The token is marked first, so concurrent
+// refusals write one row; a failed write is logged and not retried.
+func (b *Bearer) recordExpired(r *http.Request, tokenID, ownerID string, expiresAtNano int64) {
+	if b.audit == nil {
+		return
+	}
+	b.expiredMu.Lock()
+	_, done := b.expired[tokenID]
+	b.expired[tokenID] = struct{}{}
+	b.expiredMu.Unlock()
+	if done {
+		return
+	}
+	err := b.audit.Record(r.Context(), audit.Entry{
+		Actor:      audit.SystemAPITokens,
+		Action:     audit.ActionTokenExpired,
+		TargetType: audit.TargetTypeAPIToken,
+		TargetID:   tokenID,
+		Result:     audit.ResultDenied,
+		IP:         httpx.ClientIP(r.Context()),
+		UserAgent:  r.UserAgent(),
+		Details: map[string]string{
+			"credential_id": tokenID,
+			"owner_id":      ownerID,
+			"expires_at":    time.Unix(0, expiresAtNano).UTC().Format(time.RFC3339),
+		},
+	})
+	if err != nil {
+		b.log.Error("could not audit a token expiry", "error", err, "credential_id", tokenID)
+	}
+}
+
+// on reports whether the server-wide switch lets tokens work.
+func (b *Bearer) on() bool { return b.enabled == nil || b.enabled() }
+
+// tokensDisabled is the refusal while the switch is off: 403 api_tokens_disabled.
+// Unlike the 401 of a bad token it says why, because it is the same for every
+// token and so tells a caller nothing about any one of them.
+func tokensDisabled() *httpx.AuthRefusal {
+	return &httpx.AuthRefusal{
+		Status:  http.StatusForbidden,
+		Type:    ReasonTokensDisabled,
+		Reason:  ReasonTokensDisabled,
+		Detail:  "API tokens are turned off on this server.",
+		Details: map[string]string{"via": "bearer"},
+	}
+}
+
+// countsAsFailure reports whether a refusal with this reason spends the address's
+// failure budget. A disabled owner does not: the token was right, the account is
+// the cause (research A5).
+func countsAsFailure(reason string) bool {
+	switch reason {
+	case ReasonInvalidFormat, ReasonUnknownToken, ReasonTokenRevoked, ReasonTokenExpired, ReasonUnsupportedScope:
+		return true
+	}
+	return false
+}
+
+// rateLimited is the refusal of an address that has used up its failed attempts:
+// 429 with Retry-After in whole seconds, rounded up, at least 1.
+func rateLimited(wait time.Duration) *httpx.AuthRefusal {
+	secs := int64((wait + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	h := http.Header{}
+	h.Set("Retry-After", strconv.FormatInt(secs, 10))
+	return &httpx.AuthRefusal{
+		Status:  http.StatusTooManyRequests,
+		Type:    "rate_limited",
+		Reason:  ReasonRateLimited,
+		Detail:  "Too many failed token attempts from this address. Try again later.",
+		Header:  h,
+		Details: map[string]string{"via": "bearer"},
+	}
+}
+
+func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, error) {
+	if err := CheckToken(raw); err != nil {
+		return nil, invalidToken(ReasonInvalidFormat, "")
+	}
+	hash := HashToken(raw)
+	row, err := b.st.RQ.GetAPITokenForAuth(r.Context(), hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, invalidToken(ReasonUnknownToken, "")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("auth: look up api token: %w", err)
+	}
+	if subtle.ConstantTimeCompare(row.Hash, hash) != 1 {
+		return nil, invalidToken(ReasonUnknownToken, "")
+	}
+	if reason := b.refusal(tokenState(row)); reason != "" {
+		if reason == ReasonTokenExpired {
+			b.recordExpired(r, row.ID, row.OwnerID, row.ExpiresAt.Int64)
+		}
+		return nil, invalidToken(reason, row.ID)
+	}
+	return &rbac.Principal{
+		Type: rbac.PrincipalUser,
+		ID:   row.OwnerID,
+		Name: row.Username,
+		Token: &rbac.TokenScope{
+			ID:       row.ID,
+			Mode:     rbac.TokenModeRead,
+			EnvScope: rbac.TokenEnvsAll,
+		},
+	}, nil
+}
+
+// Recheck reports whether the token behind p is still valid: the row exists, it is
+// not revoked or expired, it belongs to p's user, the owner is neither disabled nor
+// deleted and the scope is still one this build honours (D-10). Like the session
+// Recheck it never writes, so an open stream cannot keep a token alive.
+func (b *Bearer) Recheck(ctx context.Context, p *rbac.Principal) (bool, error) {
+	if p == nil || p.Token == nil || !b.on() {
+		return false, nil
+	}
+	row, err := b.st.RQ.GetAPITokenForRecheck(ctx, p.Token.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("auth: recheck api token: %w", err)
+	}
+	if row.OwnerID != p.ID {
+		return false, nil
+	}
+	return b.refusal(tokenState(row)) == "", nil
+}
+
+// tokenState is the part of a token row and its owner that decides whether the
+// token may be used. Both lookups return it in the same columns.
+type tokenState struct {
+	ID        string
+	OwnerID   string
+	Hash      []byte
+	Mode      string
+	EnvScope  string
+	ExpiresAt sql.NullInt64
+	RevokedAt sql.NullInt64
+	Username  string
+	Disabled  int64
+	DeletedAt sql.NullInt64
+}
+
+// refusal is the reason a token in state s is not accepted now, "" when it is. A
+// token that expires at exactly now is expired (TOK-03). A mode or environment
+// scope this build does not honour is refused until Phase 41 widens it, so a
+// token can never act with more than it was understood to have.
+func (b *Bearer) refusal(s tokenState) string {
+	now := b.now().UTC().UnixNano()
+	switch {
+	case s.RevokedAt.Valid:
+		return ReasonTokenRevoked
+	case s.ExpiresAt.Valid && now >= s.ExpiresAt.Int64:
+		return ReasonTokenExpired
+	case s.Disabled != 0 || s.DeletedAt.Valid:
+		return ReasonOwnerDisabled
+	case s.Mode != "read" || s.EnvScope != "all":
+		return ReasonUnsupportedScope
+	}
+	return ""
+}

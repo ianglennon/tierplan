@@ -153,6 +153,30 @@ func TestIPLimiterCapRefusesNewKeysWhenFullAndSweepsIdleOnes(t *testing.T) {
 	}
 }
 
+// TestIPLimiterExhaustedFailsClosedWhenFull: an address the full table cannot hold is reported
+// exhausted, not free, and a swept table lets it through again (IN-02).
+func TestIPLimiterExhaustedFailsClosedWhenFull(t *testing.T) {
+	c := newClock()
+	l := auth.NewIPLimiter(6*time.Second, 10, 10*time.Minute, c.now)
+	l.SetMaxEntries(2)
+	l.Allow("203.0.113.1")
+	l.Allow("203.0.113.2")
+
+	if ex, wait := l.Exhausted("203.0.113.3"); !ex || wait != 6*time.Second {
+		t.Fatalf("new address, full table: exhausted %v wait %v, want true 6s", ex, wait)
+	}
+	if ex, _ := l.Exhausted("203.0.113.1"); ex {
+		t.Fatal("an address the table holds, with budget left, is exhausted")
+	}
+	if got := l.Len(); got != 2 {
+		t.Fatalf("a peek changed the table to %d entries, want 2", got)
+	}
+	c.advance(11 * time.Minute)
+	if ex, wait := l.Exhausted("203.0.113.3"); ex || wait != 0 {
+		t.Fatalf("after the idle entries aged out: exhausted %v wait %v, want false 0", ex, wait)
+	}
+}
+
 func TestAddrKeyNormalisesLikeTheLimiter(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"an IPv6 address becomes its /64 prefix", "2001:db8:1:2::ffff", "2001:db8:1:2::/64"},
@@ -168,5 +192,70 @@ func TestAddrKeyNormalisesLikeTheLimiter(t *testing.T) {
 				t.Errorf("AddrKey(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestIPLimiterExhausted: the peek tells when an address has no attempt left and
+// for how long, and never spends an attempt or adds an entry (D-12).
+func TestIPLimiterExhausted(t *testing.T) {
+	c := newClock()
+	l := auth.NewIPLimiter(6*time.Second, 10, 10*time.Minute, c.now)
+
+	if ex, wait := l.Exhausted("203.0.113.9"); ex || wait != 0 {
+		t.Fatalf("an unseen address: exhausted %v wait %v, want false 0", ex, wait)
+	}
+	if got := l.Len(); got != 0 {
+		t.Fatalf("a peek added %d entries, want none", got)
+	}
+
+	for i := 1; i <= 9; i++ {
+		l.Allow("203.0.113.9")
+	}
+	if ex, _ := l.Exhausted("203.0.113.9"); ex {
+		t.Fatal("exhausted with one attempt left")
+	}
+	// A peek never spends: the tenth call is still allowed, however often we looked.
+	for range 20 {
+		l.Exhausted("203.0.113.9")
+	}
+	if !l.Allow("203.0.113.9") {
+		t.Fatal("the tenth call was refused after peeks")
+	}
+	ex, wait := l.Exhausted("203.0.113.9")
+	if !ex || wait != 6*time.Second {
+		t.Fatalf("after the burst: exhausted %v wait %v, want true 6s", ex, wait)
+	}
+	if l.Allow("203.0.113.9") {
+		t.Fatal("an eleventh call was allowed")
+	}
+
+	c.advance(2500 * time.Millisecond)
+	ex, wait = l.Exhausted("203.0.113.9")
+	if !ex || wait != 3500*time.Millisecond {
+		t.Fatalf("after 2.5 s: exhausted %v wait %v, want true 3.5s", ex, wait)
+	}
+	c.advance(3500 * time.Millisecond)
+	if ex, wait := l.Exhausted("203.0.113.9"); ex || wait != 0 {
+		t.Fatalf("after one interval: exhausted %v wait %v, want false 0", ex, wait)
+	}
+	if !l.Allow("203.0.113.9") {
+		t.Fatal("not allowed after one interval")
+	}
+	if l.Allow("203.0.113.9") {
+		t.Fatal("allowed twice after one interval")
+	}
+
+	// Two addresses of one IPv6 /64 are one key.
+	for range 10 {
+		l.Allow("2001:db8:1:2::1")
+	}
+	if ex, _ := l.Exhausted("2001:db8:1:2::ffff"); !ex {
+		t.Fatal("a second address of the same /64 is not exhausted")
+	}
+	if ex, _ := l.Exhausted("2001:db8:1:3::1"); ex {
+		t.Fatal("an address of another /64 is exhausted")
+	}
+	if got := l.Len(); got != 2 {
+		t.Fatalf("Len = %d, want 2 (one IPv4, one /64)", got)
 	}
 }

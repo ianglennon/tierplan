@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { TriangleAlert } from "lucide-react";
+import { useEffect, useRef } from "react";
+
+import type { TokenInfo } from "@/api/tokens";
+import { CopyableCode } from "@/components/copyable-code";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { DialogFooter } from "@/components/ui/dialog";
+import { useT } from "@/i18n/use-t";
+
+interface TokenCreatedPanelProps {
+  token: TokenInfo;
+  // The whole token, shown once. It lives in the dialog's component state until
+  // Done and is never stored anywhere else.
+  secret: string;
+  onDone: () => void;
+}
+
+// TokenCreatedPanel shows the new token once. The secret is whole and unmasked
+// so it can be read and selected; there is no way to see it again.
+export function TokenCreatedPanel({ token, secret, onDone }: TokenCreatedPanelProps) {
+  const t = useT();
+  const body = useRef<HTMLDivElement>(null);
+
+  // Focus goes to the Copy button, the first control in the block.
+  useEffect(() => {
+    body.current?.querySelector("button")?.focus();
+  }, []);
+
+  // min-w-0: DialogContent is a grid, and without it the 53-character token
+  // sets the column's minimum, widening the dialog past a 320px screen (UC-16).
+  // The token scrolls inside its own block instead.
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <Alert variant="warning">
+        <TriangleAlert aria-hidden="true" />
+        <AlertTitle>{t("tokens.created.warningTitle")}</AlertTitle>
+        <AlertDescription>{t("tokens.created.warningBody")}</AlertDescription>
+      </Alert>
+      <div ref={body}>
+        <CopyableCode code={secret} label={t("tokens.created.copyLabel")} />
+      </div>
+      <p className="text-sm text-muted-foreground">{t("tokens.created.usage")}</p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        <dt className="text-xs font-semibold text-muted-foreground">{t("tokens.created.name")}</dt>
+        <dd className="min-w-0 break-words">{token.name}</dd>
+        <dt className="text-xs font-semibold text-muted-foreground">
+          {t("tokens.created.expires")}
+        </dt>
+        <dd>
+          {token.expiresAt ? new Date(token.expiresAt).toLocaleDateString() : t("tokens.never")}
+        </dd>
+      </dl>
+      <DialogFooter>
+        <Button type="button" className="h-11 md:h-8" onClick={onDone}>
+          {t("tokens.created.done")}
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}

@@ -80,6 +80,7 @@ func RegisterAccess(r *httpx.Router, d AccessDeps) {
 	registerEnvAccess(r, d)
 	registerInvite(r, d)
 	registerSessions(r, d)
+	registerTokens(r, d)
 	registerProfile(r, d)
 }
 

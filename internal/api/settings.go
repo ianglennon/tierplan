@@ -155,6 +155,7 @@ func RegisterSettings(r *httpx.Router, d SettingsDeps) {
 	}
 	RegisterShellSettings(r, d)
 	RegisterStackHistorySettings(r, d)
+	RegisterAPITokenSettings(r, d)
 	internal := func(what string, err error) error {
 		d.Log.Error("settings request failed", "step", what, "error", err)
 		return huma.Error500InternalServerError("internal error")

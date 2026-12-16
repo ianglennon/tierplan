@@ -1,6 +1,33 @@
 {
   "components": {
     "schemas": {
+      "APITokenSettingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "Whether API tokens work now: TIERPLAN_API_TOKENS when it is set, otherwise the stored choice. While false every token is refused with 403 api_tokens_disabled",
+            "type": "boolean"
+          },
+          "lockVar": {
+            "description": "The environment variable that fixes the switch; left out when it is not locked",
+            "type": "string"
+          },
+          "locked": {
+            "description": "True while the TIERPLAN_API_TOKENS environment variable fixes the switch",
+            "type": "boolean"
+          },
+          "storedEnabled": {
+            "description": "The choice kept in the database, which TIERPLAN_API_TOKENS overrides without changing and which comes back when the variable is removed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "storedEnabled",
+          "locked"
+        ],
+        "type": "object"
+      },
       "AcceptIngressCertTermsInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -3072,6 +3099,28 @@
         ],
         "type": "object"
       },
+      "CreateTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateUserBody": {
         "additionalProperties": false,
         "properties": {
@@ -3111,6 +3160,24 @@
         },
         "required": [
           "username"
+        ],
+        "type": "object"
+      },
+      "CreatedTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "secret": {
+            "description": "The token's secret. It is shown this once and cannot be read again",
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/TokenBody",
+            "description": "The new token"
+          }
+        },
+        "required": [
+          "token",
+          "secret"
         ],
         "type": "object"
       },
@@ -27781,6 +27848,64 @@
         ],
         "type": "object"
       },
+      "TokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "description": "When the token was created",
+            "format": "date-time",
+            "type": "string"
+          },
+          "envScope": {
+            "description": "Which environments the token reaches: all",
+            "type": "string"
+          },
+          "expired": {
+            "description": "True when the token's expiry has passed",
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "description": "When the token stops working; absent when it never expires",
+            "format": "date-time",
+            "type": "string"
+          },
+          "hint": {
+            "description": "The token's prefix and last four characters, to recognise it by",
+            "type": "string"
+          },
+          "id": {
+            "description": "The token's ID, to revoke it by",
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "description": "When the token last authenticated a request; absent when it never has",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastUsedIp": {
+            "description": "The address of that request; absent when the token was never used",
+            "type": "string"
+          },
+          "mode": {
+            "description": "What the token may do: read",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name the owner gave the token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hint",
+          "mode",
+          "envScope",
+          "createdAt",
+          "expired"
+        ],
+        "type": "object"
+      },
       "TokenStatusBody": {
         "additionalProperties": false,
         "properties": {
@@ -27808,6 +27933,30 @@
           "createdAt",
           "createdBy",
           "disabled"
+        ],
+        "type": "object"
+      },
+      "TokensBody": {
+        "additionalProperties": false,
+        "properties": {
+          "apiTokensEnabled": {
+            "description": "Whether API tokens are on for this instance. While off, no token authenticates and none can be created",
+            "type": "boolean"
+          },
+          "tokens": {
+            "description": "The caller's unrevoked tokens, newest first. Expired ones stay listed",
+            "items": {
+              "$ref": "#/components/schemas/TokenBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "tokens",
+          "apiTokensEnabled"
         ],
         "type": "object"
       },
@@ -27996,6 +28145,19 @@
           "adoptable",
           "reason",
           "fingerprint"
+        ],
+        "type": "object"
+      },
+      "UpdateAPITokenSettingsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "True to let API tokens work, false to refuse every token",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
         ],
         "type": "object"
       },
@@ -53294,6 +53456,130 @@
         ]
       }
     },
+    "/api/me/tokens": {
+      "get": {
+        "description": "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, when each was last used and whether it has expired, and whether API tokens are on for this instance. The secret is never listed. Session only: a token is refused with session_required.",
+        "operationId": "listMyTokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokensBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the signed-in user's API tokens",
+        "tags": [
+          "account"
+        ]
+      },
+      "post": {
+        "description": "Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.",
+        "operationId": "createMyToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedTokenBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a read-only API token",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/me/tokens/{id}": {
+      "delete": {
+        "description": "The token stops working at once. An unknown, already revoked or another user's token answers 404 token_not_found. Works while API tokens are off. Audited as token.revoked. Session only: a token is refused with session_required.",
+        "operationId": "revokeMyToken",
+        "parameters": [
+          {
+            "description": "The token's ID, as the token list gives it",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The token's ID, as the token list gives it",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke one of the caller's API tokens",
+        "tags": [
+          "account"
+        ]
+      }
+    },
     "/api/owned/{kind}/{resourceId}/eligible-owners": {
       "get": {
         "description": "The active users, other than its owner, who hold what the automation needs on its environment right now: Admin when it needs that, otherwise the permission of its kind. Sorted by username. The transfer checks again, so this is a convenience. An unknown automation answers 404 automation_not_found.",
@@ -54283,6 +54569,92 @@
           }
         },
         "summary": "Change the instance name, the public URL or the agent URL",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/api-tokens": {
+      "get": {
+        "description": "enabled is whether API tokens work now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKENS overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read.",
+        "operationId": "getAPITokenSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenSettingsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the API token switch",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "description": "While off, every API token is refused with 403 api_tokens_disabled on its next request and open token streams end at their next recheck. Tokens are kept and work again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_access_from and api_access_to (on or off). While TIERPLAN_API_TOKENS fixes the switch every write is refused with 409 api_tokens_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.",
+        "operationId": "updateAPITokenSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAPITokenSettingsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APITokenSettingsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Turn API tokens on or off",
         "tags": [
           "settings"
         ]

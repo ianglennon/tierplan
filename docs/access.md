@@ -162,6 +162,8 @@ the user's page or `docker exec tierplan tierplan user unlock <username>`.
   are removed. The username is kept as a reserved tombstone and can never be used again, so the
   audit log still reads "alice (deleted)" and nobody can pose as a former user. The dialog asks
   you to type the username.
+- A disabled user's [API tokens](#api-tokens) are refused until the user is enabled, and a
+  deleted user's tokens are revoked.
 
 ## Sessions
 
@@ -171,6 +173,70 @@ user's sessions on the user page and end them all with **End all sessions**. Eve
 audited.
 
 Changing a password, resetting one, disabling a user and restoring a backup also end sessions.
+
+## API tokens
+
+An API token lets a script or a dashboard such as Homepage read from TierPlan without a sign-in.
+It is **read-only** and covers **all environments**, and it acts as you and never as more than
+you: it sees what you can see now, so if your access shrinks or grows, so does the token's. It
+cannot create, change or delete anything, and some pages are never open to a token (the audit
+log, container logs and shells, and everything that handles secrets). The list of what a token
+can reach is in [token-routes.md](token-routes.md).
+
+**Create one** from the user menu: **API tokens**, then **Create token**. Give it a name you will
+recognise (up to 64 characters, and each of your live tokens needs its own name) and pick when it
+expires: 30, 90 or 365 days, a date of your choosing, or never. TierPlan shows the token **once**,
+when you create it, and keeps only a hash, so copy it then. If you lose it, revoke it and create
+another. You can have at most 50 live tokens; an expired token no longer counts toward that
+limit and no longer holds its name.
+
+**Use it** by sending it in an `Authorization: Bearer` header:
+
+```sh
+curl -H "Authorization: Bearer $TIERPLAN_TOKEN" https://tierplan.example.com/api/fleet/summary
+```
+
+A token is accepted only in that header. A request that carries a token in the URL, in any query
+parameter, is refused with `400 token_in_query`, because URLs end up in proxy and server logs.
+A request is answered on one credential: one with two tokens is refused, and a token that is
+refused is never rescued by a session cookie sent beside it. A request that is refused for any reason about the token
+itself (it is wrong, unknown, revoked, expired, or its owner is disabled) gets the same `401
+invalid_token` answer, so a caller learns nothing about which it was. The reason is in the audit
+log.
+
+**List and revoke** your tokens in the same dialog. It shows each token's name, expiry, when it
+was last used and from which address, never the token itself. **Revoke** stops a token at once;
+an event stream that is open with it ends within about 15 seconds. Revoking cannot be undone.
+
+**If your account is disabled**, your tokens are refused with the same `401` while it stays
+disabled, and they work again when an admin enables you. To stop a token for good, revoke it.
+**Deleting a user revokes every token they own.**
+
+**Turning tokens off for everyone.** An admin with permission to change settings can switch
+**Allow API tokens** off in Settings > General. While it is off every token is refused with
+`403 api_tokens_disabled`, including tokens that already exist, and open streams that use them
+end. Nothing is deleted: tokens work again when the switch goes back on, and people can still
+list and revoke their tokens (they cannot create one). The variable `TIERPLAN_API_TOKENS=on` or
+`off` sets the switch from the environment and locks it in Settings; every attempt to change it
+answers `409 api_tokens_locked`. The stored value is kept and used again if you remove the
+variable, and any value other than `on`, `off`, `true` or `false` stops TierPlan at startup.
+
+**Failed attempts are limited.** Each address may make ten failed token attempts, then one more
+every 6 seconds; the next one answers `429 rate_limited` with a `Retry-After` header, before any
+lookup. This is separate from the sign-in limit and does not affect signing in. Successful
+requests are not limited. Behind a reverse proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every
+client appears to come from the proxy's address and shares one failure budget, so a few bad
+attempts from anyone can make the proxy's address answer `429 rate_limited` for every token.
+
+**What the audit log records.** `token.created` and `token.revoked` (with the reason `owner` when
+the owner revoked it and `owner_deleted` when deleting a user revoked it), `token.expired` (the
+first refused use after a token's expiry, once per token for each run of the server, so a restart
+can write it again), and `token.used`: one row per token, address and hour, so a busy script does
+not fill the log. All four rows have the target type `api_token` and the token's public ID as the
+target, so filtering the log by that ID gives the history of one token; the details carry the same
+ID as `credential_id`, and the owner's ID as `owner_id` on created, revoked and expired. Every
+refused use of a token is recorded with the reason and the token's identity. No row holds a
+token or any part of one.
 
 ## Automations and ownership
 

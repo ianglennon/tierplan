@@ -85,6 +85,41 @@ func TestEveryPhase3ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
 	}
 }
 
+// phase40DetailKeys maps every Phase 40 action to the detail keys the plans that
+// record it must use, for the same reason as phase3DetailKeys. None of them may
+// carry the token secret or its hash: the presented value is never a detail (D-14).
+var phase40DetailKeys = map[string][]string{
+	audit.ActionTokenCreated: {"credential_id", "owner_id", "name", "mode", "env_scope", "expires_at"},
+	audit.ActionTokenRevoked: {"credential_id", "owner_id", "name", "reason"},
+	audit.ActionTokenExpired: {"credential_id", "owner_id", "expires_at"},
+	audit.ActionTokenUsed:    {"credential_id", "via"},
+}
+
+func TestEveryPhase40ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
+	if got := len(phase40DetailKeys); got != 4 {
+		t.Fatalf("the table covers %d actions, want the 4 of the Phase 40 vocabulary", got)
+	}
+	f := newFixture(t)
+	for action, keys := range phase40DetailKeys {
+		details := make(map[string]string, len(keys))
+		for _, k := range keys {
+			details[k] = "x"
+		}
+		e := ent(action)
+		e.Details = details
+		if err := f.w.Record(context.Background(), e); err != nil {
+			if errors.Is(err, audit.ErrSecretField) {
+				t.Errorf("%s: a documented detail key trips the secret-word filter: %v", action, err)
+			} else {
+				t.Errorf("%s: Record: %v", action, err)
+			}
+		}
+	}
+	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase40DetailKeys) {
+		t.Fatalf("verify = %+v", got)
+	}
+}
+
 // phase4DetailKeys maps every Phase 4 action to the detail keys the plans that
 // record it must use, for the same reason as phase3DetailKeys. The union of keys
 // is shared by the container actions: container, node and code always; bulk, stage,

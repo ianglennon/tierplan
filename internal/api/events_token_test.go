@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+// An open stream does not outlive the token that opened it (plan 40-16, TOK-04, TSCP-01, D-08 to
+// D-11, AM-06). The fixture authenticates through the composite, so a bearer stream is rechecked
+// by Bearer.Recheck on every heartbeat, exactly as the server does.
+
+// openSSEBearer is openSSE for a request that carries a personal token instead of a session cookie.
+func openSSEBearer(t *testing.T, f *authFixture, path, secret, lastEventID string) *sseConn {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+	req.Header.Set("User-Agent", authUA)
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.RemoteAddr = authIP + ":40000"
+	if lastEventID != "" {
+		req.Header.Set("Last-Event-ID", lastEventID)
+	}
+	c := &sseConn{
+		t: t, cancel: cancel, done: make(chan struct{}), header: http.Header{},
+		started: make(chan struct{}), frames: make(chan frame, 1024), body: make(chan string),
+	}
+	go func() {
+		defer close(c.done)
+		f.h.ServeHTTP(c, req)
+	}()
+	go c.parse()
+	t.Cleanup(func() { c.close() })
+	select {
+	case <-c.started:
+	case <-c.done:
+		// a refusal that wrote nothing
+	case <-testsupport.Context(t).Done():
+		t.Fatal("the stream route never answered")
+	}
+	return c
+}
+
+// tokenActor is the audit actor of a user the fixture added.
+func tokenActor(name string) audit.Actor {
+	return audit.Actor{Type: audit.ActorUser, ID: "id-" + name, Name: name}
+}
+
+// mintToken makes a token for the named user through the access service and returns its ID and secret.
+func mintToken(t *testing.T, f *authFixture, owner string, expires *time.Time) (id, secret string) {
+	t.Helper()
+	info, secret, err := f.access.CreateToken(context.Background(), tokenActor(owner), "id-"+owner, access.CreateTokenInput{Name: "stream", ExpiresAt: expires})
+	if err != nil {
+		t.Fatalf("create token for %s: %v", owner, err)
+	}
+	return info.ID, secret
+}
+
+// openTokenStream opens the environment event stream with secret and requires it to be a live 200.
+func openTokenStream(t *testing.T, f *eventsFix, secret string) *sseConn {
+	t.Helper()
+	c := openSSEBearer(t, f.authFixture, f.streamPath(), secret, "")
+	if c.status0() != http.StatusOK {
+		t.Fatalf("the token's event stream = %d, want 200", c.status0())
+	}
+	return c
+}
+
+func TestEventStreamEndsForAToken(t *testing.T) {
+	t.Parallel()
+	const beat = 20 * time.Millisecond
+
+	t.Run("revoked", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		id, secret := mintToken(t, f.authFixture, "admin", nil)
+		c := openTokenStream(t, f, secret)
+		if err := f.access.RevokeToken(context.Background(), tokenActor("admin"), "id-admin", id); err != nil {
+			t.Fatal(err)
+		}
+		c.endsWithinBeats(t, 1, "the token was revoked")
+
+		// A reconnect with the same token is refused as any unknown token is.
+		rec := f.call(t, authReq{method: http.MethodGet, path: f.streamPath(), headers: map[string]string{"Authorization": "Bearer " + secret}})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("reconnect with a revoked token = %d, want 401: %s", rec.Code, rec.Body)
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		expires := f.clk.now().Add(time.Hour)
+		_, secret := mintToken(t, f.authFixture, "admin", &expires)
+		c := openTokenStream(t, f, secret)
+		// Age the row rather than the shared fake clock, which the stream's goroutine reads (a write
+		// from here would be a data race): the token expired an hour ago, as far as every read can tell.
+		if _, err := f.st.Write.Exec(`UPDATE api_tokens SET expires_at = expires_at - ?`, int64(2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		c.endsWithinBeats(t, 1, "the token expired")
+	})
+
+	t.Run("owner disabled", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		f.addUser(t, "second", true)
+		_, secret := mintToken(t, f.authFixture, "second", nil)
+		c := openTokenStream(t, f, secret)
+		if _, err := f.st.Write.Exec(`UPDATE users SET disabled = 1 WHERE id = 'id-second'`); err != nil {
+			t.Fatal(err)
+		}
+		c.endsWithinBeats(t, 1, "the owner was disabled")
+	})
+
+	t.Run("owner deleted", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		f.addUser(t, "second", true)
+		_, secret := mintToken(t, f.authFixture, "second", nil)
+		c := openTokenStream(t, f, secret)
+		if err := f.access.DeleteUser(context.Background(), tokenActor("admin"), "id-second"); err != nil {
+			t.Fatal(err)
+		}
+		c.endsWithinBeats(t, 1, "the owner was deleted")
+	})
+
+	t.Run("owner loses the environment", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		f.addUser(t, "viewer", false)
+		f.addEnvRole(t, "viewer", f.env.ID, "viewer")
+		_, secret := mintToken(t, f.authFixture, "viewer", nil)
+		c := openTokenStream(t, f, secret)
+		if _, err := f.st.Write.Exec(`DELETE FROM role_assignments WHERE principal_id = 'id-viewer'`); err != nil {
+			t.Fatal(err)
+		}
+		c.endsWithinBeats(t, 1, "the owner's grant on the environment was removed")
+
+		// The token row is untouched: only what the owner may read changed.
+		var revoked *int64
+		if err := f.st.Read.QueryRow(`SELECT revoked_at FROM api_tokens WHERE owner_id = 'id-viewer'`).Scan(&revoked); err != nil {
+			t.Fatal(err)
+		}
+		if revoked != nil {
+			t.Fatal("losing the environment revoked the token; it only narrows it")
+		}
+	})
+
+	t.Run("switch off", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		_, secret := mintToken(t, f.authFixture, "admin", nil)
+		c := openTokenStream(t, f, secret)
+		f.inst.ApplyAPITokens(false)
+		c.endsWithinBeats(t, 1, "the API token switch was turned off")
+
+		rec := f.call(t, authReq{method: http.MethodGet, path: f.streamPath(), headers: map[string]string{"Authorization": "Bearer " + secret}})
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "api_tokens_disabled") {
+			t.Fatalf("reconnect with the switch off = %d %s, want 403 api_tokens_disabled", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("nothing changes", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		_, secret := mintToken(t, f.authFixture, "admin", nil)
+		c := openTokenStream(t, f, secret)
+		beats := 0
+		ctx := testsupport.Context(t)
+		for beats < 3 {
+			select {
+			case fr, ok := <-c.frames:
+				if !ok {
+					t.Fatalf("the stream ended after %d heartbeats although nothing changed", beats)
+				}
+				if fr.comment == "heartbeat" {
+					beats++
+				}
+			case <-ctx.Done():
+				t.Fatalf("only %d heartbeats arrived", beats)
+			}
+		}
+		select {
+		case <-c.done:
+			t.Fatal("the token's stream ended while nothing changed")
+		default:
+		}
+	})
+
+	t.Run("log stream refused", func(t *testing.T) {
+		// AM-06: a token cannot hold a log stream. Logs are never for tokens (Phase 39 D-07), so the
+		// gate answers before any handler and no stream opens, whatever the container.
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		_, secret := mintToken(t, f.authFixture, "admin", nil)
+		path := "/api/env/" + f.env.ID + "/containers/any-container/logs/stream"
+		c := openSSEBearer(t, f.authFixture, path, secret, "")
+		if got := c.status0(); got != http.StatusForbidden {
+			t.Fatalf("a token on a log stream = %d, want 403", got)
+		}
+		if body := c.bodyString(); !strings.Contains(body, "token_not_permitted") {
+			t.Fatalf("a token on a log stream was answered %q, want token_not_permitted", body)
+		}
+		select {
+		case <-c.done:
+		case <-testsupport.Context(t).Done():
+			t.Fatal("the refused log stream is still open")
+		}
+	})
+}

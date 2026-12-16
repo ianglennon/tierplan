@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setCsrfToken } from "@/api/client";
+import { queryClient } from "@/api/query-client";
+import type { APITokenSettings } from "@/api/tokens";
+import { ApiTokensCard } from "@/features/settings/api-tokens-card";
+import "@/i18n";
+import { makeMe } from "@/test-me";
+
+// The "API tokens" card on Settings > General (plan 40-14, D-11, D-17, AM-01).
+
+const toastSuccess = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/toast", () => ({ toastSuccess, toastError: vi.fn() }));
+
+interface Sent {
+  method: string;
+  path: string;
+  body?: unknown;
+}
+let sent: Sent[];
+let held: APITokenSettings;
+let me: ReturnType<typeof makeMe>;
+let getAnswer: () => Response | Promise<Response>;
+let putAnswer: (body: { enabled: boolean }) => Response | Promise<Response>;
+
+beforeEach(() => {
+  sent = [];
+  held = { enabled: false, storedEnabled: false, locked: false };
+  me = makeMe({ instanceAdmin: true });
+  getAnswer = () => Response.json(held);
+  putAnswer = (body) => {
+    held = { ...held, enabled: body.enabled, storedEnabled: body.enabled };
+    return Response.json(held);
+  };
+  toastSuccess.mockClear();
+  setCsrfToken(null);
+  queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (req: Request) => {
+      const url = new URL(req.url);
+      const body =
+        req.method === "PUT"
+          ? await req
+              .clone()
+              .json()
+              .catch(() => undefined)
+          : undefined;
+      sent.push({ method: req.method, path: url.pathname, body });
+      if (url.pathname === "/api/me") return Response.json(me);
+      if (url.pathname === "/api/settings/api-tokens") {
+        return req.method === "PUT" ? putAnswer(body as { enabled: boolean }) : getAnswer();
+      }
+      return Response.json({}, { status: 404 });
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  queryClient.clear();
+});
+
+function renderCard() {
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ApiTokensCard />
+    </QueryClientProvider>,
+  );
+}
+
+const puts = () => sent.filter((s) => s.method === "PUT");
+
+async function loaded() {
+  // The loading card has its own disabled switch: wait for the setting itself.
+  await screen.findByText(/^On by default\./);
+  await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeTruthy());
+  await act(async () => {});
+  return screen.getByRole("switch", { name: "Allow API tokens" });
+}
+
+const save = () => screen.getByRole("button", { name: "Save API token setting" });
+
+describe("ApiTokensCard", () => {
+  it("turns tokens on and saves", async () => {
+    renderCard();
+    const toggle = await loaded();
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(document.getElementById("api-tokens")).not.toBeNull();
+
+    fireEvent.click(toggle);
+    expect(screen.getByText("Saving turns API tokens on.")).toBeTruthy();
+    fireEvent.click(save());
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ enabled: true });
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("API tokens turned on."));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+  });
+
+  it("shows a disabled switch, its label and a status text while loading (UC-22)", async () => {
+    getAnswer = () => new Promise<Response>(() => {});
+    renderCard();
+    const toggle = await screen.findByRole("switch", { name: "Allow API tokens" });
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("status").textContent).toBe("Loading this setting");
+    expect(document.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Save API token setting" })).toBeNull();
+  });
+
+  it("shows a load failure with Try again, which reads it again (UC-23)", async () => {
+    getAnswer = () => Response.json({}, { status: 500 });
+    renderCard();
+    expect(await screen.findByText("Couldn't load this setting.")).toBeTruthy();
+    getAnswer = () => Response.json(held);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("switch", { name: "Allow API tokens" })).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this setting.")).toBeNull();
+  });
+
+  it("keeps the draft and shows an alert when the save fails (UC-23)", async () => {
+    putAnswer = () => Response.json({}, { status: 500 });
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Something went wrong. Try again.",
+    );
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(save().getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("tells an unreachable server apart from a refusal (UC-23)", async () => {
+    renderCard();
+    const toggle = await loaded();
+    putAnswer = () => {
+      throw new TypeError("network down");
+    };
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Can't reach TierPlan. Check your connection and try again.",
+    );
+  });
+
+  it("drops the draft and redraws locked, with no error, on 409 api_tokens_locked (UC-23, AM-01)", async () => {
+    putAnswer = () => {
+      held = { enabled: false, storedEnabled: false, locked: true, lockVar: "TIERPLAN_API_TOKENS" };
+      return new Response(
+        JSON.stringify({ status: 409, type: "api_tokens_locked", title: "Conflict" }),
+        { status: 409, headers: { "Content-Type": "application/problem+json" } },
+      );
+    };
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(screen.getByText(/Set by the/).textContent).toContain("TIERPLAN_API_TOKENS"),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(toastSuccess).not.toHaveBeenCalled();
+    const locked = screen.getByRole("switch", { name: "Allow API tokens" });
+    expect((locked as HTMLButtonElement).disabled).toBe(true);
+    expect(locked.getAttribute("aria-checked")).toBe("false");
+    expect(screen.queryByRole("button", { name: "Save API token setting" })).toBeNull();
+  });
+
+  it("keeps Save aria-disabled until the draft differs and sends nothing before (UC-24)", async () => {
+    renderCard();
+    const toggle = await loaded();
+    expect(save().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(save());
+    expect(puts()).toHaveLength(0);
+    fireEvent.click(toggle);
+    expect(save().getAttribute("aria-disabled")).toBe("false");
+    fireEvent.click(toggle);
+    expect(save().getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText(/Saving turns API tokens/)).toBeNull();
+  });
+
+  it("asks before turning tokens off, with Cancel focused (UC-24, T-40-37)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    renderCard();
+    const toggle = await loaded();
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(screen.getByText("Saving turns API tokens off.")).toBeTruthy();
+    fireEvent.click(save());
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Turn off API tokens?" });
+    expect(dialog.textContent).toContain("Every token stops working at once");
+    expect(puts()).toHaveLength(0);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" })),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(puts()).toHaveLength(0);
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(save().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("turns tokens off after the confirmation (UC-24)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off API tokens" }));
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]?.body).toEqual({ enabled: false });
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("API tokens turned off."));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+      ).toBe("false"),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("keeps the switch Off while the turn-off save is pending (WR-05)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    let release: (r: Response) => void = () => {};
+    putAnswer = () => new Promise<Response>((resolve) => (release = resolve));
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off API tokens" }));
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("false");
+
+    held = { enabled: false, storedEnabled: false, locked: false };
+    await act(async () => release(Response.json(held)));
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("API tokens turned off."));
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("keeps the switch Off, with the error and Save enabled, when the turn-off save fails (WR-05)", async () => {
+    held = { enabled: true, storedEnabled: true, locked: false };
+    putAnswer = () => Response.json({}, { status: 500 });
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    fireEvent.click(save());
+    fireEvent.click(await screen.findByRole("button", { name: "Turn off API tokens" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Something went wrong. Try again.",
+    );
+    expect(
+      screen.getByRole("switch", { name: "Allow API tokens" }).getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(save().getAttribute("aria-disabled")).toBe("false");
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("is read-only without settings.write (UC-25)", async () => {
+    me = makeMe({ permissions: { global: ["settings.read"], environments: {} } });
+    renderCard();
+    const toggle = await loaded();
+    await waitFor(() =>
+      expect(screen.getByText("You can view these settings but not change them.")).toBeTruthy(),
+    );
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save API token setting" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(puts()).toHaveLength(0);
+  });
+
+  it("shows the lock from the API's variable and sends no write (UC-25, AM-01)", async () => {
+    held = { enabled: true, storedEnabled: false, locked: true, lockVar: "TIERPLAN_API_TOKENS" };
+    renderCard();
+    const toggle = await loaded();
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText(/Set by the/).textContent).toBe(
+      "Set by the TIERPLAN_API_TOKENS environment variable.",
+    );
+    expect(screen.getByText(/Stored value:/).textContent).toBe(
+      "Stored value: off, used if TIERPLAN_API_TOKENS is removed.",
+    );
+    expect(screen.queryByRole("button", { name: "Save API token setting" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(puts()).toHaveLength(0);
+    expect(sent.filter((s) => s.path === "/api/settings/api-tokens")).toHaveLength(1);
+  });
+
+  it("writes the variable name from the response, not from the component (prohibition)", async () => {
+    held = { enabled: false, storedEnabled: true, locked: true, lockVar: "TIERPLAN_OTHER_SWITCH" };
+    renderCard();
+    await loaded();
+    expect(screen.getByText(/Set by the/).textContent).toBe(
+      "Set by the TIERPLAN_OTHER_SWITCH environment variable.",
+    );
+    expect(screen.getByText(/Stored value:/).textContent).toBe(
+      "Stored value: on, used if TIERPLAN_OTHER_SWITCH is removed.",
+    );
+    expect(document.body.textContent).not.toContain("TIERPLAN_API_TOKENS");
+  });
+
+  it("keeps the touch sizes under 768px and has one switch (UC-26, UC-27)", async () => {
+    renderCard();
+    const toggle = await loaded();
+    expect(save().className).toContain("max-md:w-full");
+    expect(toggle.parentElement?.className).toContain("max-md:min-h-11");
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+});

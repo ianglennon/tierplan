@@ -183,6 +183,14 @@ func (g csrfGuard) Check(r *http.Request, p *rbac.Principal) error {
 	if p == nil {
 		return nil
 	}
+	// A bearer principal carries no cookie and no session, so there is no ambient
+	// credential for a cross-site request to ride on (D-04). The test keys on the
+	// principal the authenticator produced, never on an Authorization header: a
+	// session principal still needs its own session's CSRF token below, whatever
+	// headers it also sends (research A7).
+	if p.Token != nil && len(p.SessionIDHash) == 0 {
+		return nil
+	}
 	if len(p.SessionIDHash) == 0 {
 		return ErrCSRF
 	}

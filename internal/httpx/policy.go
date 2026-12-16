@@ -594,6 +594,14 @@ func (r *Router) authorize(w http.ResponseWriter, req *http.Request, need rbac.R
 	ctx := req.Context()
 
 	p, err := r.opts.Authenticator.Authenticate(req)
+	// A credential that was presented and refused is answered here, on every route
+	// (Public ones too) and before the Origin and CSRF checks, so no cookie, route
+	// shortcut or foreign Origin changes the answer (D-02, D-06, research A1).
+	var refusal *AuthRefusal
+	if errors.As(err, &refusal) {
+		r.refuse(w, req, refusal, envID)
+		return nil, nil, false
+	}
 	if err != nil {
 		r.opts.Logger.Error("authentication failed", "error", err)
 		if !need.Public {
@@ -750,33 +758,73 @@ func truncateEnvID(id string) string {
 // failed write turns the response into a 500: a refusal nobody can see is not
 // allowed to look like a normal one.
 func (r *Router) deny(w http.ResponseWriter, req *http.Request, p *rbac.Principal, status int, ptype, reason, envID, detail string) {
-	if r.opts.Auditor != nil {
-		actor := audit.Actor{Type: audit.ActorAnonymous}
-		if p != nil {
-			actor = p.AuditActor()
-		}
-		pattern := req.URL.Path
-		if rc := chi.RouteContext(req.Context()); rc != nil && rc.RoutePattern() != "" {
-			pattern = rc.RoutePattern()
-		}
-		err := r.opts.Auditor.Record(req.Context(), audit.Entry{
-			Actor:      actor,
-			Action:     audit.ActionPermissionDenied,
-			Result:     audit.ResultDenied,
-			Reason:     reason,
-			TargetType: "route",
-			TargetID:   req.Method + " " + pattern,
-			EnvID:      truncateEnvID(envID),
-			IP:         ClientIP(req.Context()),
-			UserAgent:  req.UserAgent(),
-		})
-		if err != nil {
-			r.opts.Logger.Error("could not audit a denial; refusing with 500", "error", err, "reason", reason)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
+	if err := r.auditDenial(req, p, reason, envID, tokenAuditDetails(p)); err != nil {
+		r.opts.Logger.Error("could not audit a denial; refusing with 500", "error", err, "reason", reason)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
 	}
 	writeProblemType(w, status, ptype, detail)
+}
+
+// tokenAuditDetails are the audit details of a refusal of a token principal: that it came by
+// bearer and which credential it was, so the refusal is attributable to the token and
+// not only to its owner (D-14). They are nil for any other principal. The entry is
+// built once, so the refusal coalescer keeps them.
+func tokenAuditDetails(p *rbac.Principal) map[string]string {
+	if p == nil || p.Token == nil {
+		return nil
+	}
+	d := map[string]string{"via": "bearer"}
+	if p.Token.ID != "" {
+		d["credential_id"] = p.Token.ID
+	}
+	return d
+}
+
+// refuse answers a credential the Authenticator refused: the refusal's headers,
+// status, type and detail, which are the same for every cause, and an anonymous
+// permission.denied row carrying the real reason (D-06). A failed audit write
+// answers 500, like deny.
+func (r *Router) refuse(w http.ResponseWriter, req *http.Request, ref *AuthRefusal, envID string) {
+	if err := r.auditDenial(req, nil, ref.Reason, envID, ref.Details); err != nil {
+		r.opts.Logger.Error("could not audit a refused credential; refusing with 500", "error", err, "reason", ref.Reason)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	for k, vs := range ref.Header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	writeProblemType(w, ref.Status, ref.Type, ref.Detail)
+}
+
+// auditDenial records a permission.denied row for p (anonymous when nil). Without
+// an Auditor (the openapi subcommand, which serves nothing) it records nothing.
+func (r *Router) auditDenial(req *http.Request, p *rbac.Principal, reason, envID string, details map[string]string) error {
+	if r.opts.Auditor == nil {
+		return nil
+	}
+	actor := audit.Actor{Type: audit.ActorAnonymous}
+	if p != nil {
+		actor = p.AuditActor()
+	}
+	pattern := req.URL.Path
+	if rc := chi.RouteContext(req.Context()); rc != nil && rc.RoutePattern() != "" {
+		pattern = rc.RoutePattern()
+	}
+	return r.opts.Auditor.Record(req.Context(), audit.Entry{
+		Actor:      actor,
+		Action:     audit.ActionPermissionDenied,
+		Result:     audit.ResultDenied,
+		Reason:     reason,
+		TargetType: "route",
+		TargetID:   req.Method + " " + pattern,
+		EnvID:      truncateEnvID(envID),
+		IP:         ClientIP(req.Context()),
+		UserAgent:  req.UserAgent(),
+		Details:    details,
+	})
 }
 
 func truncate(s string, n int) string {

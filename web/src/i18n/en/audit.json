@@ -142,6 +142,12 @@
       "session": {
         "revoked": "Revoked session"
       },
+      "token": {
+        "created": "Created API token",
+        "revoked": "Revoked API token",
+        "expired": "API token expired",
+        "used": "API token used"
+      },
       "team": {
         "created": "Created team",
         "renamed": "Renamed team",

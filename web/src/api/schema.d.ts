@@ -5710,6 +5710,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the signed-in user's API tokens
+         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, when each was last used and whether it has expired, and whether API tokens are on for this instance. The secret is never listed. Session only: a token is refused with session_required.
+         */
+        get: operations["listMyTokens"];
+        put?: never;
+        /**
+         * Create a read-only API token
+         * @description Makes a read-only token that reaches every environment the caller can read, and answers it with its secret. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.
+         */
+        post: operations["createMyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of the caller's API tokens
+         * @description The token stops working at once. An unknown, already revoked or another user's token answers 404 token_not_found. Works while API tokens are off. Audited as token.revoked. Session only: a token is refused with session_required.
+         */
+        delete: operations["revokeMyToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/owned/{kind}/{resourceId}/eligible-owners": {
         parameters: {
             query?: never;
@@ -6004,6 +6048,30 @@ export interface paths {
          * @description Only the fields sent are changed. Invalid fields answer 422 with a stable code per field (instance_name_required, instance_name_too_long, invalid_public_url, invalid_agent_url). An agent URL whose host the ingress serves (the self route's or a stack's) answers 422 agent_url_is_ingress_host, and a public URL whose host the ingress serves answers 422 public_url_is_ingress_host unless the same save or the stored settings keep an agent URL the ingress does not serve; both change nothing. A public URL with a base path while TierPlan's own route is on answers 422 public_url_path_with_self_route: the route serves TierPlan at the root of its hostname, so switch it off first. An http public URL answers 422 invalid_public_url and an http agent URL answers 422 invalid_agent_url, each with the reason in the problem detail: TierPlan serves HTTPS only and agents connect only over wss://. An https agent URL, an https public URL and clearing the agent URL are accepted. A different public URL while TIERPLAN_PUBLIC_URL is set answers 409 public_url_locked, and a different agent URL while TIERPLAN_AGENT_URL is set answers 409 agent_url_locked; both change nothing. An empty agentUrl clears it. A change takes effect at once: the Origin check and the session cookie's name and Path use the new public URL from the next request; the cookie is always Secure. When the address agents dial changes, every agent connected over a TLS-verified session is sent the new address and the server's pins over its tunnel and dials that address from its next connection; an agent takes only a wss:// address this way. From then on the server accepts agent handshakes only for the new host and port, with no fallback period: an agent that was offline or on plain ws:// at the time is refused auth_rejected until it is reinstalled with the new address or the change is reverted. Each change is audited as settings.updated with the old and new value of every changed field.
          */
         patch: operations["updateSettings"];
+        trace?: never;
+    };
+    "/api/settings/api-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the API token switch
+         * @description enabled is whether API tokens work now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKENS overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read.
+         */
+        get: operations["getAPITokenSettings"];
+        /**
+         * Turn API tokens on or off
+         * @description While off, every API token is refused with 403 api_tokens_disabled on its next request and open token streams end at their next recheck. Tokens are kept and work again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_access_from and api_access_to (on or off). While TIERPLAN_API_TOKENS fixes the switch every write is refused with 409 api_tokens_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateAPITokenSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/settings/janitor": {
@@ -6964,6 +7032,16 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        APITokenSettingsBody: {
+            /** @description Whether API tokens work now: TIERPLAN_API_TOKENS when it is set, otherwise the stored choice. While false every token is refused with 403 api_tokens_disabled */
+            enabled: boolean;
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_API_TOKENS environment variable fixes the switch */
+            locked: boolean;
+            /** @description The choice kept in the database, which TIERPLAN_API_TOKENS overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
+        };
         AcceptIngressCertTermsInputBody: {
             /** @description Must be true: the Admin agrees to the terms of service of the directories, on behalf of this install */
             agreeTos: boolean;
@@ -8184,6 +8262,15 @@ export interface components {
             /** @description 1 to 64 characters; not case-sensitive for uniqueness */
             name: string;
         };
+        CreateTokenBody: {
+            /**
+             * Format: date-time
+             * @description RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years
+             */
+            expiresAt?: string | null;
+            /** @description A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens */
+            name: string;
+        };
         CreateUserBody: {
             /** @description The one-time invite link; it cannot be shown again */
             link: components["schemas"]["LinkBody"];
@@ -8197,6 +8284,12 @@ export interface components {
             email?: string;
             /** @description 3 to 32 characters from a-z, 0-9, dot, dash and underscore; stored lower-case */
             username: string;
+        };
+        CreatedTokenBody: {
+            /** @description The token's secret. It is shown this once and cannot be read again */
+            secret: string;
+            /** @description The new token */
+            token: components["schemas"]["TokenBody"];
         };
         CredentialAlertBody: {
             /**
@@ -18306,6 +18399,37 @@ export interface components {
              */
             state: "passed" | "failed" | "not_checked";
         };
+        TokenBody: {
+            /**
+             * Format: date-time
+             * @description When the token was created
+             */
+            createdAt: string;
+            /** @description Which environments the token reaches: all */
+            envScope: string;
+            /** @description True when the token's expiry has passed */
+            expired: boolean;
+            /**
+             * Format: date-time
+             * @description When the token stops working; absent when it never expires
+             */
+            expiresAt?: string;
+            /** @description The token's prefix and last four characters, to recognise it by */
+            hint: string;
+            /** @description The token's ID, to revoke it by */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the token last authenticated a request; absent when it never has
+             */
+            lastUsedAt?: string;
+            /** @description The address of that request; absent when the token was never used */
+            lastUsedIp?: string;
+            /** @description What the token may do: read */
+            mode: string;
+            /** @description The name the owner gave the token */
+            name: string;
+        };
         TokenStatusBody: {
             /**
              * Format: date-time
@@ -18321,6 +18445,12 @@ export interface components {
              * @description Which token this is for the environment, from 1
              */
             generation: number;
+        };
+        TokensBody: {
+            /** @description Whether API tokens are on for this instance. While off, no token authenticates and none can be created */
+            apiTokensEnabled: boolean;
+            /** @description The caller's unrevoked tokens, newest first. Expired ones stay listed */
+            tokens: components["schemas"]["TokenBody"][] | null;
         };
         TransferOwnedInputBody: {
             /** @description The ID of the user who takes it over */
@@ -18395,6 +18525,10 @@ export interface components {
             target: "swarm" | "standalone";
             /** @description Left out when update checks are not available or no service is judged: the states of the stack's services rolled up, as on the stack lists */
             update?: components["schemas"]["StackUpdateBody"];
+        };
+        UpdateAPITokenSettingsInputBody: {
+            /** @description True to let API tokens work, false to refuse every token */
+            enabled: boolean;
         };
         UpdateAgentsBody: {
             /**
@@ -32614,6 +32748,100 @@ export interface operations {
             };
         };
     };
+    listMyTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listEligibleOwners: {
         parameters: {
             query?: never;
@@ -33211,6 +33439,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getAPITokenSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateAPITokenSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAPITokenSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenSettingsBody"];
                 };
             };
             /** @description Error */

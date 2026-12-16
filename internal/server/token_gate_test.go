@@ -92,8 +92,8 @@ func (s *tokenServer) tokenRequestOn(sess tokenSession, scope *rbac.TokenScope, 
 
 // hashlessTokenRequest is tokenRequest with servertest.TokenHashlessHeader, so the
 // token's principal has no SessionIDHash: the shape Phase 40's bearer principal
-// has. Only a GET suits it, because the CSRF guard refuses a mutating request
-// with an empty hash until Phase 40 exempts bearer principals.
+// has. The CSRF guard exempts a token principal without a session hash (D-04), so
+// a mutating hashless request is judged by the token gate.
 func (s *tokenServer) hashlessTokenRequest(a servertest.Archetype, scope *rbac.TokenScope, path string) *httptest.ResponseRecorder {
 	s.t.Helper()
 	return s.send(s.session(a), scope, true, http.MethodGet, path)

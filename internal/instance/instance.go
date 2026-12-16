@@ -43,6 +43,10 @@ const (
 	// SettingStackRevisionsKept is how many revisions of each stack TierPlan keeps (D-01): the
 	// newest N, plus the deployed one and any still deploying.
 	SettingStackRevisionsKept = "stack_revisions_kept"
+
+	// SettingAPITokensEnabled is the server-wide API token switch (D-11): "off" turns tokens off,
+	// anything else, or no row, reads as on.
+	SettingAPITokensEnabled = "api_tokens_enabled" //nolint:gosec // G101: a setting key, not a credential
 )
 
 // The browser-shell limits: the defaults, and the ranges a stored or submitted value
@@ -83,6 +87,13 @@ type Instance struct {
 	shellCap  atomic.Int64
 
 	revisionsKept atomic.Int64
+
+	// The API token switch (D-11). The flags hold "off" so that a zero Instance reads the default,
+	// on. apiTokensOff is the effective value requests read; apiTokensStoredOff is what the settings
+	// table holds, which differs from it only while TIERPLAN_API_TOKENS locks the switch.
+	apiTokensOff       atomic.Bool
+	apiTokensStoredOff atomic.Bool
+	apiTokensLocked    bool
 }
 
 // Load reads the stored settings. When TIERPLAN_PUBLIC_URL is set it wins over
@@ -91,7 +102,10 @@ type Instance struct {
 // TIERPLAN_AGENT_URL locks the agent URL the same way. Load records the two
 // locks, then fills every value through Reload, so a later Reload keeps them.
 func Load(ctx context.Context, s *store.Store, cfg config.Config) (*Instance, error) {
-	i := &Instance{locked: cfg.PublicURL != "", agentLocked: cfg.AgentURL != ""}
+	i := &Instance{locked: cfg.PublicURL != "", agentLocked: cfg.AgentURL != "", apiTokensLocked: cfg.APITokens != nil}
+	if cfg.APITokens != nil {
+		i.apiTokensOff.Store(!*cfg.APITokens)
+	}
 	if i.locked {
 		url := cfg.PublicURL
 		i.url.Store(&url)
@@ -110,14 +124,15 @@ func Load(ctx context.Context, s *store.Store, cfg config.Config) (*Instance, er
 // cache, so a change another process made (the CLI, a restore) reaches a running
 // server without a restart (D-05). It returns the keys that changed, in the fixed
 // order instance_name, public_url, agent_url, shell_idle_minutes,
-// shell_max_per_user, stack_revisions_kept.
+// shell_max_per_user, stack_revisions_kept, api_tokens_enabled.
 //
 // A value fixed by TIERPLAN_PUBLIC_URL or TIERPLAN_AGENT_URL is neither read nor
 // replaced: the locks were recorded by Load and last the life of the process. Every
 // value is read before any is applied, so a failed read applies nothing. A cache
 // that is still empty counts as different, so Reload fills a fresh Instance. The
 // stored shell limits and revision count are read as Load always has: a value that
-// is missing or out of range reads as its default.
+// is missing or out of range reads as its default. A value fixed by TIERPLAN_API_TOKENS is never
+// replaced either (D-11): Reload still refreshes what the store holds, which APITokensStored reports.
 func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string, err error) {
 	name, err := read(ctx, s, SettingName)
 	if err != nil {
@@ -146,6 +161,11 @@ func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string
 	if err != nil {
 		return nil, err
 	}
+	tokens, err := read(ctx, s, SettingAPITokensEnabled)
+	if err != nil {
+		return nil, err
+	}
+	tokensOff := strings.TrimSpace(tokens) == "off"
 
 	if differs(&i.name, name) {
 		i.name.Store(&name)
@@ -170,6 +190,11 @@ func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string
 	if i.revisionsKept.Load() != int64(kept) {
 		i.revisionsKept.Store(int64(kept))
 		changed = append(changed, SettingStackRevisionsKept)
+	}
+	i.apiTokensStoredOff.Store(tokensOff)
+	if !i.apiTokensLocked && i.apiTokensOff.Load() != tokensOff {
+		i.apiTokensOff.Store(tokensOff)
+		changed = append(changed, SettingAPITokensEnabled)
 	}
 	return changed, nil
 }
@@ -420,5 +445,42 @@ func (i *Instance) SetStackRevisionsKeptTx(ctx context.Context, tx *sql.Tx, q *s
 func (i *Instance) ApplyStackRevisionsKept(n int) {
 	if n >= MinStackRevisionsKept && n <= MaxStackRevisionsKept {
 		i.revisionsKept.Store(int64(n))
+	}
+}
+
+// APITokensEnabled is whether API tokens are on for the whole server (D-11): the value requests
+// read, from memory. It is on unless TIERPLAN_API_TOKENS or the stored setting says off.
+func (i *Instance) APITokensEnabled() bool { return !i.apiTokensOff.Load() }
+
+// APITokensStored is what the settings table holds for the switch. It differs from
+// APITokensEnabled only while APITokensLocked, and is what shows again once the variable is removed.
+func (i *Instance) APITokensStored() bool { return !i.apiTokensStoredOff.Load() }
+
+// APITokensLocked reports whether TIERPLAN_API_TOKENS fixes the switch for the life of the process.
+func (i *Instance) APITokensLocked() bool { return i.apiTokensLocked }
+
+// SetAPITokensTx stores the switch inside the caller's write transaction. Like
+// SetStackRevisionsKeptTx it leaves the cache alone: the caller holds its settings lock across the
+// transaction and calls ApplyAPITokens right after the commit. It never changes or deletes a token.
+func (i *Instance) SetAPITokensTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, on bool) error {
+	value := "off"
+	if on {
+		value = "on"
+	}
+	err := q.WithTx(tx).UpsertSetting(ctx, sqlc.UpsertSettingParams{
+		Key: SettingAPITokensEnabled, Value: value, UpdatedAt: time.Now().UTC().UnixNano(),
+	})
+	if err != nil {
+		return fmt.Errorf("store %s: %w", SettingAPITokensEnabled, err)
+	}
+	return nil
+}
+
+// ApplyAPITokens updates the cache after the transaction that stored the switch has committed.
+// While TIERPLAN_API_TOKENS locks the switch only the stored value moves; the effective one stays.
+func (i *Instance) ApplyAPITokens(on bool) {
+	i.apiTokensStoredOff.Store(!on)
+	if !i.apiTokensLocked {
+		i.apiTokensOff.Store(!on)
 	}
 }

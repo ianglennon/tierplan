@@ -37,7 +37,7 @@ var (
 // replaces, in this order: every control character and terminal escape sequence is removed, so one
 // cannot split a secret to get past the masks; every one of secrets of at least four characters,
 // the longest first; the user-info of a URL (//user:password@host); the credential of an
-// Authorization header or a Bearer or Basic token; and the value of each name=value or name: value
+// Authorization header or a Bearer or Basic token; every token shape (tpu_ or tps_ and sixteen or more base62 characters, wherever it sits); and the value of each name=value or name: value
 // pair whose name looks like a secret (password, token, key and the other words secretName knows),
 // so "password=hunter2" becomes "password=<hidden>" and "PORT=8080" is left alone. Last, bytes that
 // are not UTF-8 are dropped and the line is cut at jobs.MaxDetailRunes characters. The second result
@@ -54,6 +54,7 @@ func MaskLogLine(line string, secrets []string) (string, bool) {
 	out = maskUserInfo(out)
 	out = authorization.ReplaceAllString(out, "${1}${2}"+Placeholder)
 	out = bearer.ReplaceAllString(out, "${1}${2}"+Placeholder)
+	out = MaskTokens(out)
 	out = quotedColon.ReplaceAllStringFunc(out, func(m string) string {
 		sub := quotedColon.FindStringSubmatch(m)
 		if !secretName(sub[1]) {
