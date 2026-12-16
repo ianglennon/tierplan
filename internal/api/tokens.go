@@ -34,6 +34,20 @@ const (
 	problemTokenExpiry = "invalid_token_expiry"
 )
 
+// Field problem codes of the environment fields of a create. None names the ID or says
+// whether the environment exists.
+const (
+	// codeEnvNotFound is an ID that names no environment the caller can see: unknown and
+	// unseen look alike, so the create is no existence oracle (D-05).
+	codeEnvNotFound = "env_not_found"
+	// codeEnvsRequired is a listed token that names no environment.
+	codeEnvsRequired = "envs_required"
+	// codeEnvsNotAllowed is an all-environments token that names environments.
+	codeEnvsNotAllowed = "envs_not_allowed"
+	// maxTokenEnvIDLen is the longest environment ID a create reads; a longer one names nothing.
+	maxTokenEnvIDLen = 64
+)
+
 // TokenBody is one personal API token as its owner sees it. The secret and its hash
 // never appear: only the create response carries the secret, once.
 type TokenBody struct {
@@ -68,6 +82,9 @@ type CreateTokenBody struct {
 	Mode      string     `json:"mode,omitempty" enum:"read,write" doc:"read (the default) or write. A write token needs currentPassword"`
 	// CurrentPassword has no maxLength tag: the schema's refusal would echo the value, so the handler checks the length instead.
 	CurrentPassword string `json:"currentPassword,omitempty" doc:"Your current password, needed only for mode write; at most 1024 characters"`
+	EnvScope        string `json:"envScope,omitempty" enum:"all,listed" doc:"all (the default): every environment you can see, including ones added later; listed: only envIds"`
+	// EnvIDs has no per-item maxLength tag: the schema's refusal would echo the value, so the handler treats a long ID as unknown.
+	EnvIDs []string `json:"envIds,omitempty" maxItems:"100" doc:"The environments of a listed token: 1 to 100 IDs of environments you can see now. Each ID is at most 64 characters; a longer one is env_not_found"`
 }
 
 // CreateTokenInput is the create request.
@@ -96,6 +113,18 @@ type RevokeTokenInput struct {
 	ID        string `path:"id" maxLength:"64" doc:"The token's ID, as the token list gives it"`
 }
 
+// envIDsRead passes the IDs on, with an over-long one made empty: an empty ID names no
+// environment, so the create refuses it as env_not_found and the answer never carries it.
+func envIDsRead(ids []string) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		if len(id) <= maxTokenEnvIDLen {
+			out[i] = id
+		}
+	}
+	return out
+}
+
 func tokenBody(t access.TokenInfo) TokenBody {
 	return TokenBody{
 		ID: t.ID, Name: t.Name, Hint: t.Hint, Mode: t.Mode, EnvScope: t.EnvScope,
@@ -121,6 +150,14 @@ func tokenError(d AccessDeps, op string, err error) error {
 		return validationProblem("body.mode", "invalid_mode")
 	case errors.Is(err, access.ErrTokenExpiry):
 		return httpx.Problem(http.StatusUnprocessableEntity, problemTokenExpiry, "The expiry must be in the future and no more than 100 years away.")
+	case errors.Is(err, access.ErrTokenEnvScope):
+		return validationProblem("body.envScope", "invalid_env_scope")
+	case errors.Is(err, access.ErrTokenEnvsRequired):
+		return validationProblem("body.envIds", codeEnvsRequired)
+	case errors.Is(err, access.ErrTokenEnvsUnexpected):
+		return validationProblem("body.envIds", codeEnvsNotAllowed)
+	case errors.Is(err, access.ErrTokenEnvNotFound):
+		return validationProblem("body.envIds", codeEnvNotFound)
 	case errors.Is(err, access.ErrNotFound):
 		return httpx.Problem(http.StatusNotFound, problemUserNotFound, "That user doesn't exist.")
 	}
@@ -201,7 +238,10 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			}
 		}
 		info, secret, err := d.Access.CreateToken(ctx, p.AuditActor(), p.ID,
-			access.CreateTokenInput{Name: in.Body.Name, ExpiresAt: in.Body.ExpiresAt, Mode: in.Body.Mode},
+			access.CreateTokenInput{
+				Name: in.Body.Name, ExpiresAt: in.Body.ExpiresAt, Mode: in.Body.Mode,
+				EnvScope: in.Body.EnvScope, EnvIDs: envIDsRead(in.Body.EnvIDs),
+			},
 			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent))
 		if err != nil {
 			return nil, tokenError(d, "create token", err)
