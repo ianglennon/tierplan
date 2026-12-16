@@ -32,6 +32,9 @@ const (
 	ReasonUnsupportedScope    = "unsupported_scope"
 	ReasonAmbiguousCredential = "ambiguous_credential"
 	ReasonRateLimited         = "rate_limited"
+	// ReasonTokenRotated is the refusal of the previous secret of a rotated token, presented at or after
+	// the end of its overlap (D-13). The client sees the same 401 as for any bad token.
+	ReasonTokenRotated = "rotated"
 	// ReasonTokensDisabled is the refusal while the server-wide switch is off (D-11).
 	ReasonTokensDisabled = "api_tokens_disabled" //nolint:gosec // G101: a refusal reason, not a credential
 )
@@ -122,6 +125,10 @@ func invalidToken(reason, tokenID string) *httpx.AuthRefusal {
 // The principal is the owner (Type user, ID the owner's user ID) with a Token
 // scope and no SessionIDHash, so the Checker applies the owner's current access
 // narrowed by the scope (D-07).
+//
+// A rotated token has two secrets for its overlap, the current one and the previous
+// one (D-09). Which of them matched never changes the scope or the principal; it only
+// decides whether the previous-secret refusal applies and how the use is audited.
 func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, error) {
 	// The switch is the first check: while it is off nothing is looked up and no
 	// rate-limit budget is peeked or spent (D-11).
@@ -134,12 +141,18 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 			return nil, rateLimited(wait)
 		}
 	}
-	p, err := b.authenticate(r, raw)
+	p, viaPrevious, err := b.authenticate(r, raw)
 	if err == nil && p != nil && p.Token != nil && b.usage != nil {
 		// Success only: a refusal never touches usage. This is a map update, not a write (D-13).
 		// A use that opens a new window for this token and address is the one that is audited (D-14).
-		if b.usage.Touch(p.Token.ID, ip, b.now()) {
-			b.recordUsed(r, p, ip)
+		// A use of the previous secret has a window of its own, so a recent use of the current secret
+		// never hides it, and both feed the one last_used_at (research Pitfall 9).
+		touch := b.usage.Touch
+		if viaPrevious {
+			touch = b.usage.TouchPrevious
+		}
+		if touch(p.Token.ID, ip, b.now()) {
+			b.recordUsed(r, p, ip, viaPrevious)
 		}
 	}
 	if b.limiter != nil {
@@ -151,12 +164,17 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 	return p, err
 }
 
-// recordUsed writes the token.used row of a use that opened a window. It is best
+// recordUsed writes the token.used row of a use that opened a window; a use of the
+// previous secret of a rotated token carries previous=true (D-13). It is best
 // effort: a failed write is logged, with no token value, and the request goes on
 // (research A6).
-func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string) {
+func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string, viaPrevious bool) {
 	if b.audit == nil {
 		return
+	}
+	details := map[string]string{"credential_id": p.Token.ID, "via": "bearer"}
+	if viaPrevious {
+		details["previous"] = "true"
 	}
 	err := b.audit.Record(r.Context(), audit.Entry{
 		Actor:      p.AuditActor(),
@@ -166,7 +184,7 @@ func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string) {
 		Result:     audit.ResultSuccess,
 		IP:         ip,
 		UserAgent:  r.UserAgent(),
-		Details:    map[string]string{"credential_id": p.Token.ID, "via": "bearer"},
+		Details:    details,
 	})
 	if err != nil {
 		b.log.Error("could not audit a token use", "error", err, "credential_id", p.Token.ID)
@@ -227,7 +245,7 @@ func tokensDisabled() *httpx.AuthRefusal {
 // the cause (research A5).
 func countsAsFailure(reason string) bool {
 	switch reason {
-	case ReasonInvalidFormat, ReasonUnknownToken, ReasonTokenRevoked, ReasonTokenExpired, ReasonUnsupportedScope:
+	case ReasonInvalidFormat, ReasonUnknownToken, ReasonTokenRevoked, ReasonTokenExpired, ReasonUnsupportedScope, ReasonTokenRotated:
 		return true
 	}
 	return false
@@ -252,27 +270,39 @@ func rateLimited(wait time.Duration) *httpx.AuthRefusal {
 	}
 }
 
-func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, error) {
+// authenticate resolves raw to a principal and reports whether the previous secret of a
+// rotated token matched. The flag stays here and in Authenticate: it never travels on
+// rbac.TokenScope or the principal (research Pitfall 9).
+func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, bool, error) {
 	if err := CheckToken(raw); err != nil {
-		return nil, invalidToken(ReasonInvalidFormat, "")
+		return nil, false, invalidToken(ReasonInvalidFormat, "")
 	}
 	hash := HashToken(raw)
 	row, err := b.st.RQ.GetAPITokenForAuth(r.Context(), hash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, invalidToken(ReasonUnknownToken, "")
+		return nil, false, invalidToken(ReasonUnknownToken, "")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("auth: look up api token: %w", err)
+		return nil, false, fmt.Errorf("auth: look up api token: %w", err)
 	}
-	if subtle.ConstantTimeCompare(row.Hash, hash) != 1 {
-		return nil, invalidToken(ReasonUnknownToken, "")
+	// Both columns are always compared, so which one matched (or that neither did) is not told by timing (D-09).
+	cur := subtle.ConstantTimeCompare(row.Hash, hash)
+	prev := subtle.ConstantTimeCompare(row.PrevHash, hash)
+	if cur != 1 && prev != 1 {
+		return nil, false, invalidToken(ReasonUnknownToken, "")
 	}
+	viaPrevious := prev == 1
 	state := tokenState(row)
+	// The token's own state applies to both secrets, in the Phase 40 order, before the overlap is looked at.
 	if reason := b.refusal(state); reason != "" {
 		if reason == ReasonTokenExpired {
 			b.recordExpired(r, row.ID, row.OwnerID, row.ExpiresAt.Int64)
 		}
-		return nil, invalidToken(reason, row.ID)
+		return nil, false, invalidToken(reason, row.ID)
+	}
+	// The previous secret works while now is strictly before prev_expires_at: the window is half-open (D-09).
+	if viaPrevious && (!state.PrevExpiresAt.Valid || b.now().UTC().UnixNano() >= state.PrevExpiresAt.Int64) {
+		return nil, false, invalidToken(ReasonTokenRotated, row.ID)
 	}
 	// A listed token's environments are read in this request, so a deleted environment
 	// drops out at once (D-05). A failed read is a lookup error, never an All scope.
@@ -280,20 +310,20 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, err
 	if state.EnvScope == envScopeListed {
 		envs, err = b.st.RQ.ListAPITokenEnvIDs(r.Context(), row.ID)
 		if err != nil {
-			return nil, fmt.Errorf("auth: read api token environments: %w", err)
+			return nil, false, fmt.Errorf("auth: read api token environments: %w", err)
 		}
 	}
 	scope, ok := scopeOf(state, envs)
 	if !ok {
 		// refusal already turned this row away; kept so a future change cannot build a scope from it.
-		return nil, invalidToken(ReasonUnsupportedScope, row.ID)
+		return nil, false, invalidToken(ReasonUnsupportedScope, row.ID)
 	}
 	return &rbac.Principal{
 		Type:  rbac.PrincipalUser,
 		ID:    row.OwnerID,
 		Name:  row.Username,
 		Token: scope,
-	}, nil
+	}, viaPrevious, nil
 }
 
 // Recheck reports whether the token behind p is still valid: the row exists, it is
@@ -327,9 +357,13 @@ type tokenState struct {
 	EnvScope  string
 	ExpiresAt sql.NullInt64
 	RevokedAt sql.NullInt64
-	Username  string
-	Disabled  int64
-	DeletedAt sql.NullInt64
+	// PrevHash and PrevExpiresAt are the previous secret of a rotated token and the instant its overlap
+	// ends (D-09). The recheck does not read them: it is by token ID, so either secret's stream survives.
+	PrevHash      []byte
+	PrevExpiresAt sql.NullInt64
+	Username      string
+	Disabled      int64
+	DeletedAt     sql.NullInt64
 }
 
 // The stored strings of a token's mode and environment scope (migration 00054).

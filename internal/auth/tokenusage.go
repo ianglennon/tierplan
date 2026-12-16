@@ -89,11 +89,24 @@ func canonicalIP(raw string) string {
 // its hour, but only after maxUsageKeys other pairs have used tokens since: the audit
 // never goes unthrottled, and a new token and address pair is never left unaudited.
 func (u *TokenUsage) Touch(tokenID, ip string, at time.Time) (usedDue bool) {
+	return u.touch(tokenID, "", ip, at)
+}
+
+// TouchPrevious is Touch for a use of the previous secret of a rotated token (D-13). Its
+// audit window is keyed apart from the current secret's, so a recent use of the current
+// secret from the same address never swallows the first use of the old one, while both
+// feed the one pending last_used_at and last_used_ip of the token (research Pitfall 9).
+func (u *TokenUsage) TouchPrevious(tokenID, ip string, at time.Time) (usedDue bool) {
+	return u.touch(tokenID, "prev\x00", ip, at)
+}
+
+// touch is Touch with a window-key discriminator: "" for the current secret, "prev\x00" for the previous one.
+func (u *TokenUsage) touch(tokenID, kind, ip string, at time.Time) (usedDue bool) {
 	if at.IsZero() {
 		at = u.now()
 	}
 	ip = canonicalIP(ip)
-	key := tokenID + "\x00" + AddrKey(ip)
+	key := tokenID + "\x00" + kind + AddrKey(ip)
 
 	u.mu.Lock()
 	defer u.mu.Unlock()

@@ -14,28 +14,32 @@ const getAPITokenForAuth = `-- name: GetAPITokenForAuth :one
 /* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
-SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at,
+SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at, t.prev_hash, t.prev_expires_at,
        u.username, u.disabled, u.deleted_at
 FROM api_tokens t
 JOIN users u ON u.id = t.owner_id
-WHERE t.hash = ?
+WHERE t.hash = ?1 OR t.prev_hash = ?1
 `
 
 type GetAPITokenForAuthRow struct {
-	ID        string
-	OwnerID   string
-	Hash      []byte
-	Mode      string
-	EnvScope  string
-	ExpiresAt sql.NullInt64
-	RevokedAt sql.NullInt64
-	Username  string
-	Disabled  int64
-	DeletedAt sql.NullInt64
+	ID            string
+	OwnerID       string
+	Hash          []byte
+	Mode          string
+	EnvScope      string
+	ExpiresAt     sql.NullInt64
+	RevokedAt     sql.NullInt64
+	PrevHash      []byte
+	PrevExpiresAt sql.NullInt64
+	Username      string
+	Disabled      int64
+	DeletedAt     sql.NullInt64
 }
 
-// One read per bearer request (D-07): the token by the hash of the presented value, with the owner's
-// standing, so no second query is needed to refuse a disabled or deleted owner.
+// One read per bearer request (D-07): the token by the hash of the presented value, which may be its current
+// secret or the previous secret of a rotation (D-09, both hashes are unique, so at most one row), with the
+// owner's standing, so no second query is needed to refuse a disabled or deleted owner. The caller compares
+// the presented hash against both columns in constant time to learn which one matched.
 func (q *Queries) GetAPITokenForAuth(ctx context.Context, hash []byte) (GetAPITokenForAuthRow, error) {
 	row := q.db.QueryRowContext(ctx, getAPITokenForAuth, hash)
 	var i GetAPITokenForAuthRow
@@ -47,6 +51,8 @@ func (q *Queries) GetAPITokenForAuth(ctx context.Context, hash []byte) (GetAPITo
 		&i.EnvScope,
 		&i.ExpiresAt,
 		&i.RevokedAt,
+		&i.PrevHash,
+		&i.PrevExpiresAt,
 		&i.Username,
 		&i.Disabled,
 		&i.DeletedAt,
@@ -55,7 +61,7 @@ func (q *Queries) GetAPITokenForAuth(ctx context.Context, hash []byte) (GetAPITo
 }
 
 const getAPITokenForRecheck = `-- name: GetAPITokenForRecheck :one
-SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at,
+SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at, t.prev_hash, t.prev_expires_at,
        u.username, u.disabled, u.deleted_at
 FROM api_tokens t
 JOIN users u ON u.id = t.owner_id
@@ -63,19 +69,22 @@ WHERE t.id = ?
 `
 
 type GetAPITokenForRecheckRow struct {
-	ID        string
-	OwnerID   string
-	Hash      []byte
-	Mode      string
-	EnvScope  string
-	ExpiresAt sql.NullInt64
-	RevokedAt sql.NullInt64
-	Username  string
-	Disabled  int64
-	DeletedAt sql.NullInt64
+	ID            string
+	OwnerID       string
+	Hash          []byte
+	Mode          string
+	EnvScope      string
+	ExpiresAt     sql.NullInt64
+	RevokedAt     sql.NullInt64
+	PrevHash      []byte
+	PrevExpiresAt sql.NullInt64
+	Username      string
+	Disabled      int64
+	DeletedAt     sql.NullInt64
 }
 
-// The same columns by the token's ID, for the write-free recheck of an open stream (D-10).
+// The same columns by the token's ID, for the write-free recheck of an open stream (D-10). The recheck is by
+// ID, so a stream opened with either secret survives a rotation and its overlap (D-09).
 func (q *Queries) GetAPITokenForRecheck(ctx context.Context, id string) (GetAPITokenForRecheckRow, error) {
 	row := q.db.QueryRowContext(ctx, getAPITokenForRecheck, id)
 	var i GetAPITokenForRecheckRow
@@ -87,6 +96,8 @@ func (q *Queries) GetAPITokenForRecheck(ctx context.Context, id string) (GetAPIT
 		&i.EnvScope,
 		&i.ExpiresAt,
 		&i.RevokedAt,
+		&i.PrevHash,
+		&i.PrevExpiresAt,
 		&i.Username,
 		&i.Disabled,
 		&i.DeletedAt,
