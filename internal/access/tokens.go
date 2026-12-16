@@ -235,6 +235,11 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 		ID: id.String(), Name: name, Hint: hint, Mode: mode, EnvScope: envScope,
 		CreatedAt: now, Envs: envs,
 	}
+	// The token is made and the secret is shown once, so a failed read here keeps the
+	// environments checked in the transaction instead of failing the create.
+	if got, err := s.tokenEnvsOne(ctx, s.Store.RQ, ownerID, info.ID, envScope); err == nil {
+		info.Envs = got
+	}
 	if in.ExpiresAt != nil {
 		t := in.ExpiresAt.UTC()
 		info.ExpiresAt = &t
@@ -326,58 +331,87 @@ func (s *Service) ListTokens(ctx context.Context, ownerID string) ([]TokenInfo, 
 	if err != nil {
 		return nil, fmt.Errorf("access: list tokens: %w", err)
 	}
-	envs, err := s.tokenEnvsByToken(ctx, ownerID, rows)
-	if err != nil {
-		return nil, err
+	var envs map[string][]TokenEnv
+	if slices.ContainsFunc(rows, func(t sqlc.ListOwnerAPITokensRow) bool { return t.EnvScope == tokenEnvScopeListed }) {
+		if envs, err = s.tokenEnvsByToken(ctx, s.Store.RQ, ownerID, ""); err != nil {
+			return nil, err
+		}
 	}
 	now := s.now()
 	out := make([]TokenInfo, 0, len(rows))
 	for _, r := range rows {
-		t := TokenInfo{
-			ID: r.ID, Name: r.Name, Hint: r.Hint, Mode: r.Mode, EnvScope: r.EnvScope,
-			CreatedAt: time.Unix(0, r.CreatedAt).UTC(), LastUsedIP: r.LastUsedIp,
-		}
-		if r.EnvScope == tokenEnvScopeListed {
-			t.Envs = envs[r.ID]
-			if t.Envs == nil {
-				t.Envs = []TokenEnv{}
-			}
-		}
-		if r.ExpiresAt.Valid {
-			e := time.Unix(0, r.ExpiresAt.Int64).UTC()
-			t.ExpiresAt = &e
-			t.Expired = !e.After(now)
-		}
-		if r.LastUsedAt.Valid {
-			u := time.Unix(0, r.LastUsedAt.Int64).UTC()
-			t.LastUsedAt = &u
-		}
-		out = append(out, t)
+		out = append(out, tokenInfoOfRow(r, envs, now))
 	}
 	return out, nil
 }
 
-// tokenEnvsByToken reads the environments of the owner's listed tokens once and the
-// owner's access once, and groups the environments by token. The names come from the
-// server; Reachable is the owner's role on the environment now, not at create time. It
-// reads nothing when no token is listed.
-func (s *Service) tokenEnvsByToken(ctx context.Context, ownerID string, tokens []sqlc.ListOwnerAPITokensRow) (map[string][]TokenEnv, error) {
-	if !slices.ContainsFunc(tokens, func(t sqlc.ListOwnerAPITokensRow) bool { return t.EnvScope == tokenEnvScopeListed }) {
-		return nil, nil
+// tokenInfoOfRow is how every result describes a token: the list row, with the environments of
+// a listed token (non-nil, possibly empty) and the end of a stored previous secret.
+func tokenInfoOfRow(r sqlc.ListOwnerAPITokensRow, envs map[string][]TokenEnv, now time.Time) TokenInfo {
+	t := TokenInfo{
+		ID: r.ID, Name: r.Name, Hint: r.Hint, Mode: r.Mode, EnvScope: r.EnvScope,
+		CreatedAt: time.Unix(0, r.CreatedAt).UTC(), LastUsedIP: r.LastUsedIp,
 	}
-	rows, err := s.Store.RQ.ListOwnerAPITokenEnvs(ctx, ownerID)
+	if r.EnvScope == tokenEnvScopeListed {
+		t.Envs = envs[r.ID]
+		if t.Envs == nil {
+			t.Envs = []TokenEnv{}
+		}
+	}
+	if r.ExpiresAt.Valid {
+		e := time.Unix(0, r.ExpiresAt.Int64).UTC()
+		t.ExpiresAt = &e
+		t.Expired = !e.After(now)
+	}
+	if r.LastUsedAt.Valid {
+		u := time.Unix(0, r.LastUsedAt.Int64).UTC()
+		t.LastUsedAt = &u
+	}
+	if r.PrevExpiresAt.Valid {
+		p := time.Unix(0, r.PrevExpiresAt.Int64).UTC()
+		t.PreviousUntil = &p
+	}
+	return t
+}
+
+// tokenEnvsByToken reads the environments of the owner's listed tokens once, or of one token
+// when tokenID is set, and the owner's access once, through q, and groups the environments by
+// token. The names come from the server; Reachable is the owner's role on the environment now,
+// not at create time (D-08).
+func (s *Service) tokenEnvsByToken(ctx context.Context, q *sqlc.Queries, ownerID, tokenID string) (map[string][]TokenEnv, error) {
+	rows, err := q.ListOwnerAPITokenEnvs(ctx, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("access: list token environments: %w", err)
 	}
-	owned, err := s.Checker.AccessQ(ctx, s.Store.RQ, ownerID)
+	owned, err := s.Checker.AccessQ(ctx, q, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("access: read owner access: %w", err)
 	}
 	out := make(map[string][]TokenEnv)
 	for _, r := range rows {
+		if tokenID != "" && r.TokenID != tokenID {
+			continue
+		}
 		out[r.TokenID] = append(out[r.TokenID], TokenEnv{ID: r.EnvID, Name: r.Name, Reachable: owned.For(r.EnvID).Role != rbac.RoleNone})
 	}
 	return out, nil
+}
+
+// tokenEnvsOne is the environments of one token the way ListTokens fills them: nil for an
+// all-environments token, non-nil and possibly empty for a listed one. It reads nothing for an
+// all token.
+func (s *Service) tokenEnvsOne(ctx context.Context, q *sqlc.Queries, ownerID, tokenID, envScope string) ([]TokenEnv, error) {
+	if envScope != tokenEnvScopeListed {
+		return nil, nil
+	}
+	m, err := s.tokenEnvsByToken(ctx, q, ownerID, tokenID)
+	if err != nil {
+		return nil, err
+	}
+	if got := m[tokenID]; got != nil {
+		return got, nil
+	}
+	return []TokenEnv{}, nil
 }
 
 // RevokeToken revokes one of the owner's unrevoked tokens. A token that is

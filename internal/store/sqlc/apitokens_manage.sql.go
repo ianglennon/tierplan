@@ -96,22 +96,23 @@ func (q *Queries) ListOwnerAPITokenEnvs(ctx context.Context, ownerID string) ([]
 }
 
 const listOwnerAPITokens = `-- name: ListOwnerAPITokens :many
-SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip
+SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip, prev_expires_at
 FROM api_tokens
 WHERE owner_id = ? AND revoked_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
 
 type ListOwnerAPITokensRow struct {
-	ID         string
-	Name       string
-	Hint       string
-	Mode       string
-	EnvScope   string
-	CreatedAt  int64
-	ExpiresAt  sql.NullInt64
-	LastUsedAt sql.NullInt64
-	LastUsedIp string
+	ID            string
+	Name          string
+	Hint          string
+	Mode          string
+	EnvScope      string
+	CreatedAt     int64
+	ExpiresAt     sql.NullInt64
+	LastUsedAt    sql.NullInt64
+	LastUsedIp    string
+	PrevExpiresAt sql.NullInt64
 }
 
 // The owner's unrevoked tokens, newest first; expired ones stay listed (TOK-03).
@@ -134,6 +135,7 @@ func (q *Queries) ListOwnerAPITokens(ctx context.Context, ownerID string) ([]Lis
 			&i.ExpiresAt,
 			&i.LastUsedAt,
 			&i.LastUsedIp,
+			&i.PrevExpiresAt,
 		); err != nil {
 			return nil, err
 		}

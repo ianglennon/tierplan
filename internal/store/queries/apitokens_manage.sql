@@ -17,7 +17,7 @@ SELECT EXISTS (
 
 -- name: ListOwnerAPITokens :many
 -- The owner's unrevoked tokens, newest first; expired ones stay listed (TOK-03).
-SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip
+SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip, prev_expires_at
 FROM api_tokens
 WHERE owner_id = ? AND revoked_at IS NULL
 ORDER BY created_at DESC, id DESC;

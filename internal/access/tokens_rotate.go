@@ -157,12 +157,31 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 		return TokenInfo{}, "", fmt.Errorf("access: commit: %w", err)
 	}
 
+	return s.rotatedInfo(ctx, ownerID, row, hint, in.ExpiresAt, arg.PrevExpiresAt), secret, nil
+}
+
+// rotatedInfo describes a token just rotated the way ListTokens does, read after the commit. The
+// secret is shown once, so a failed read falls back to what the transaction knew instead of
+// failing a rotation that happened.
+func (s *Service) rotatedInfo(ctx context.Context, ownerID string, row sqlc.GetOwnerAPITokenForRotateRow, hint string, expiresAt *time.Time, prevUntil sql.NullInt64) TokenInfo {
+	if rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, ownerID); err == nil {
+		if i := slices.IndexFunc(rows, func(r sqlc.ListOwnerAPITokensRow) bool { return r.ID == row.ID }); i >= 0 {
+			envs, err := s.tokenEnvsOne(ctx, s.Store.RQ, ownerID, row.ID, row.EnvScope)
+			if err == nil {
+				return tokenInfoOfRow(rows[i], map[string][]TokenEnv{row.ID: envs}, s.now())
+			}
+		}
+	}
 	info := TokenInfo{ID: row.ID, Name: row.Name, Hint: hint, Mode: row.Mode, EnvScope: row.EnvScope}
-	if in.ExpiresAt != nil {
-		t := in.ExpiresAt.UTC()
+	if expiresAt != nil {
+		t := expiresAt.UTC()
 		info.ExpiresAt = &t
 	}
-	return info, secret, nil
+	if prevUntil.Valid {
+		p := time.Unix(0, prevUntil.Int64).UTC()
+		info.PreviousUntil = &p
+	}
+	return info
 }
 
 // TokenMode returns the stored mode of one of the owner's unrevoked tokens, "read" or
