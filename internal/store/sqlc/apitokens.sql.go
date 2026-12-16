@@ -83,8 +83,9 @@ type GetAPITokenForRecheckRow struct {
 	DeletedAt     sql.NullInt64
 }
 
-// The same columns by the token's ID, for the write-free recheck of an open stream (D-10). The recheck is by
-// ID, so a stream opened with either secret survives a rotation and its overlap (D-09).
+// The same columns by the token's ID, for the write-free recheck of an open stream (D-10). The recheck finds
+// the row by ID and compares the hash the stream was opened with against hash and prev_hash, so a stream
+// opened with a retired secret ends (WR-01).
 func (q *Queries) GetAPITokenForRecheck(ctx context.Context, id string) (GetAPITokenForRecheckRow, error) {
 	row := q.db.QueryRowContext(ctx, getAPITokenForRecheck, id)
 	var i GetAPITokenForRecheckRow

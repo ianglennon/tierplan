@@ -13,8 +13,9 @@ JOIN users u ON u.id = t.owner_id
 WHERE t.hash = sqlc.arg(hash) OR t.prev_hash = sqlc.arg(hash);
 
 -- name: GetAPITokenForRecheck :one
--- The same columns by the token's ID, for the write-free recheck of an open stream (D-10). The recheck is by
--- ID, so a stream opened with either secret survives a rotation and its overlap (D-09).
+-- The same columns by the token's ID, for the write-free recheck of an open stream (D-10). The recheck finds
+-- the row by ID and compares the hash the stream was opened with against hash and prev_hash, so a stream
+-- opened with a retired secret ends (WR-01).
 SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at, t.prev_hash, t.prev_expires_at,
        u.username, u.disabled, u.deleted_at
 FROM api_tokens t

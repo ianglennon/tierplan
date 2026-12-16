@@ -291,45 +291,98 @@ func TestBearerRotation(t *testing.T) {
 		}
 	})
 
-	t.Run("stream survives rotation", func(t *testing.T) {
-		// A stream is rechecked by token ID and never by secret (D-09). The recheck is driven on the
-		// principals of two streams, one opened with each secret, against the server's own store.
-		s := newBearerServer(t, nil, nil)
-		b := auth.NewBearer(s.srv.Store(), auth.BearerOptions{Now: s.clk.now})
-		open := func(raw string) *rbac.Principal {
+	t.Run("stream rechecked by secret", func(t *testing.T) {
+		// A stream is rechecked by token ID and by the secret it was opened with (WR-01). The recheck is
+		// driven on the principals of streams opened with each secret, against the server's own store and
+		// the injected clock. No sleeps: time moves only when the test moves it.
+		newStreams := func(t *testing.T) (*bearerServer, func(raw string) *rbac.Principal, func(p *rbac.Principal, want bool, when string)) {
 			t.Helper()
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
-			p, err := b.Authenticate(r, raw)
-			if err != nil || p == nil || p.Token == nil {
-				t.Fatalf("open a stream: %+v, %v", p, err)
+			s := newBearerServer(t, nil, nil)
+			b := auth.NewBearer(s.srv.Store(), auth.BearerOptions{Now: s.clk.now})
+			open := func(raw string) *rbac.Principal {
+				t.Helper()
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+				p, err := b.Authenticate(r, raw)
+				if err != nil || p == nil || p.Token == nil {
+					t.Fatalf("open a stream: %+v, %v", p, err)
+				}
+				return p
 			}
-			return p
-		}
-		live := func(p *rbac.Principal, want bool, when string) {
-			t.Helper()
-			got, err := b.Recheck(t.Context(), p)
-			if err != nil || got != want {
-				t.Fatalf("recheck %s = %v, %v; want %v", when, got, err, want)
+			live := func(p *rbac.Principal, want bool, when string) {
+				t.Helper()
+				got, err := b.Recheck(t.Context(), p)
+				if err != nil || got != want {
+					t.Fatalf("recheck %s = %v, %v; want %v", when, got, err, want)
+				}
 			}
+			return s, open, live
 		}
-		old, id := s.mint(servertest.ArchetypeViewerA, "rotate-stream", nil)
-		openedBefore := open(old)
-		until := s.clk.now().Add(time.Hour)
-		fresh := s.rotateRow(id, &until)
-		openedOnOld := open(old)
-		openedOnNew := open(fresh)
-		for name, p := range map[string]*rbac.Principal{"before": openedBefore, "old": openedOnOld, "new": openedOnNew} {
-			live(p, true, name+" after the rotation")
-		}
-		s.clk.advance(time.Hour)
-		for name, p := range map[string]*rbac.Principal{"before": openedBefore, "old": openedOnOld, "new": openedOnNew} {
-			live(p, true, name+" after the overlap")
-		}
-		if _, err := s.srv.Store().Write.Exec(`UPDATE api_tokens SET revoked_at = ? WHERE id = ?`, s.clk.now().UnixNano(), id); err != nil {
-			t.Fatal(err)
-		}
-		for name, p := range map[string]*rbac.Principal{"before": openedBefore, "old": openedOnOld, "new": openedOnNew} {
-			live(p, false, name+" after the revoke")
-		}
+
+		t.Run("overlap ends", func(t *testing.T) {
+			s, open, live := newStreams(t)
+			old, id := s.mint(servertest.ArchetypeViewerA, "rotate-stream", nil)
+			openedBefore := open(old)
+			until := s.clk.now().Add(time.Hour)
+			fresh := s.rotateRow(id, &until)
+			openedOnOld := open(old)
+			openedOnNew := open(fresh)
+			streams := map[string]*rbac.Principal{"opened before the rotation": openedBefore, "opened on the old secret": openedOnOld}
+			for name, p := range streams {
+				live(p, true, name+" during the overlap")
+			}
+			live(openedOnNew, true, "new secret during the overlap")
+			s.clk.advance(time.Hour - time.Nanosecond)
+			for name, p := range streams {
+				live(p, true, name+" one nanosecond before the overlap ends")
+			}
+			s.clk.advance(time.Nanosecond)
+			for name, p := range streams {
+				live(p, false, name+" at the first recheck after the overlap")
+			}
+			live(openedOnNew, true, "new secret after the overlap")
+			if _, err := s.srv.Store().Write.Exec(`UPDATE api_tokens SET revoked_at = ? WHERE id = ?`, s.clk.now().UnixNano(), id); err != nil {
+				t.Fatal(err)
+			}
+			live(openedOnNew, false, "new secret after the revoke")
+		})
+
+		t.Run("stop now", func(t *testing.T) {
+			s, open, live := newStreams(t)
+			old, id := s.mint(servertest.ArchetypeViewerA, "rotate-stream-stop", nil)
+			openedOnOld := open(old)
+			live(openedOnOld, true, "before the rotation")
+			fresh := s.rotateRow(id, nil)
+			openedOnNew := open(fresh)
+			live(openedOnOld, false, "old secret at the first recheck after a stop-now rotation")
+			live(openedOnNew, true, "new secret after a stop-now rotation")
+		})
+
+		t.Run("later rotation", func(t *testing.T) {
+			s, open, live := newStreams(t)
+			a, id := s.mint(servertest.ArchetypeViewerA, "rotate-stream-twice", nil)
+			until := s.clk.now().Add(time.Hour)
+			b := s.rotateRow(id, &until)
+			openedOnA, openedOnB := open(a), open(b)
+			live(openedOnA, true, "first secret during the first overlap")
+			c := s.rotateRow(id, &until)
+			openedOnC := open(c)
+			// Only the current and the one before it ever work (D-09): the first secret is gone at once.
+			live(openedOnA, false, "first secret after the second rotation")
+			live(openedOnB, true, "second secret, now the previous one, inside its overlap")
+			live(openedOnC, true, "third secret")
+			s.clk.advance(time.Hour)
+			live(openedOnB, false, "second secret after its overlap")
+			live(openedOnC, true, "third secret after the overlap")
+		})
+
+		t.Run("a principal with no secret is refused", func(t *testing.T) {
+			s, open, live := newStreams(t)
+			raw, _ := s.mint(servertest.ArchetypeViewerA, "rotate-stream-nosecret", nil)
+			p := open(raw)
+			bare := *p
+			bare.TokenSecretHash = nil
+			live(p, true, "with the secret's hash")
+			live(&bare, false, "with no secret's hash (fail closed)")
+		})
 	})
 }

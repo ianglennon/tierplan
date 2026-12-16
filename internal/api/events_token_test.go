@@ -266,9 +266,11 @@ func TestEventStreamStaysOpenWhenWritesGoOff(t *testing.T) {
 	c.awaitHeartbeats(t, 2, "after the writes came back")
 }
 
-// An open stream outlives a rotation of its token and the end of the overlap (plan 41-17, D-09): the
-// recheck is by token ID, never by secret. A revoke ends it, whichever secret opened it.
-func TestEventStreamSurvivesRotation(t *testing.T) {
+// An open stream is rechecked by token and by the secret that opened it (plan 41-17, D-09, WR-01). A
+// rotation does not end a stream, and neither does the overlap while it runs. A stream opened with the
+// old secret ends at its first recheck after the overlap; a stream opened with the new secret keeps
+// running until the token is revoked.
+func TestEventStreamAfterRotation(t *testing.T) {
 	t.Parallel()
 	const beat = 20 * time.Millisecond
 	f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
@@ -281,7 +283,7 @@ func TestEventStreamSurvivesRotation(t *testing.T) {
 		t.Fatalf("rotate: %v", err)
 	}
 	onNew := openTokenStream(t, f, newSecret)
-	onOld.awaitHeartbeats(t, 3, "after the rotation")
+	onOld.awaitHeartbeats(t, 3, "during the overlap")
 	onNew.awaitHeartbeats(t, 1, "of a stream opened with the new secret")
 
 	// The overlap ends. The shared fake clock is read by the streams' goroutines, so the row ages
@@ -294,12 +296,30 @@ func TestEventStreamSurvivesRotation(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("the old secret after its overlap = %d %s, want 401", rec.Code, rec.Body)
 	}
-	onOld.awaitHeartbeats(t, 3, "after the overlap ended")
-	onNew.awaitHeartbeats(t, 1, "after the overlap ended")
+	onOld.endsWithinBeats(t, 1, "the old secret's overlap ended")
+	onNew.awaitHeartbeats(t, 3, "after the overlap ended")
 
 	if err := f.access.RevokeToken(context.Background(), tokenActor("admin"), "id-admin", id); err != nil {
 		t.Fatal(err)
 	}
-	onOld.endsWithinBeats(t, 1, "the rotated token was revoked")
 	onNew.endsWithinBeats(t, 1, "the rotated token was revoked")
+}
+
+// "Stop the old secret now" ends a stream opened with the old secret at its next recheck, not only the
+// next request (WR-01, D-11): a leaked secret does not keep a stream alive. The new secret's stream runs on.
+func TestEventStreamEndsWhenTheOldSecretIsStopped(t *testing.T) {
+	t.Parallel()
+	const beat = 20 * time.Millisecond
+	f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+	id, oldSecret := mintToken(t, f.authFixture, "admin", nil)
+	onOld := openTokenStream(t, f, oldSecret)
+	onOld.awaitHeartbeats(t, 1, "before the rotation")
+
+	_, newSecret, err := f.access.RotateToken(context.Background(), tokenActor("admin"), "id-admin", id, access.RotateTokenInput{StopPrevious: true})
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	onNew := openTokenStream(t, f, newSecret)
+	onOld.endsWithinBeats(t, 1, "the old secret was stopped")
+	onNew.awaitHeartbeats(t, 3, "after the old secret was stopped")
 }

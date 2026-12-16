@@ -238,7 +238,8 @@ that comes sooner; a token that has already expired gets no overlap. Choose **St
 now** if the old secret leaked, and it stops at once. While the overlap runs the list shows **Old
 secret works until** and the time. A token keeps only one old secret, so rotating twice ends the
 oldest at once. Use of the old secret is recorded in the audit log, and after the hour it is
-refused like any wrong token.
+refused like any wrong token. An event stream that was opened with the old secret ends within about
+15 seconds of the old secret stopping; a stream opened with the new secret carries on.
 
 **If your account is disabled**, your tokens are refused with the same `401` while it stays
 disabled, and they work again when an admin enables you. To stop a token for good, revoke it.

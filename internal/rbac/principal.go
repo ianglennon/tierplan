@@ -32,6 +32,11 @@ type Principal struct {
 	// PrincipalUser and ID the owner's user ID: the owner's live access, narrowed
 	// by the scope, decides what it may do.
 	Token *TokenScope
+	// TokenSecretHash is the hash of the token secret the request presented, set by the bearer
+	// authenticator and read only by it, at the recheck of an open stream (phase 41 WR-01). It is
+	// opaque to rbac: the Checker, the scope and the route gate never look at it, so what a token may
+	// do stays the same whichever secret opened the request. It is nil for sessions and system principals.
+	TokenSecretHash []byte
 }
 
 // IsToken reports whether the principal is acting through an API token. A nil

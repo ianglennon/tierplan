@@ -272,7 +272,8 @@ func rateLimited(wait time.Duration) *httpx.AuthRefusal {
 
 // authenticate resolves raw to a principal and reports whether the previous secret of a
 // rotated token matched. The flag stays here and in Authenticate: it never travels on
-// rbac.TokenScope or the principal (research Pitfall 9).
+// rbac.TokenScope (research Pitfall 9). The principal carries only the hash of the secret
+// presented, as an opaque value that Recheck alone reads (WR-01).
 func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, bool, error) {
 	if err := CheckToken(raw); err != nil {
 		return nil, false, invalidToken(ReasonInvalidFormat, "")
@@ -301,7 +302,7 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, boo
 		return nil, false, invalidToken(reason, row.ID)
 	}
 	// The previous secret works while now is strictly before prev_expires_at: the window is half-open (D-09).
-	if viaPrevious && (!state.PrevExpiresAt.Valid || b.now().UTC().UnixNano() >= state.PrevExpiresAt.Int64) {
+	if viaPrevious && !b.previousWorks(state) {
 		return nil, false, invalidToken(ReasonTokenRotated, row.ID)
 	}
 	// A listed token's environments are read in this request, so a deleted environment
@@ -323,13 +324,37 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, boo
 		ID:    row.OwnerID,
 		Name:  row.Username,
 		Token: scope,
+		// The hash of the secret that opened the request, for the recheck of a stream (WR-01).
+		TokenSecretHash: hash,
 	}, viaPrevious, nil
+}
+
+// previousWorks reports whether the previous secret of the token in state s is still inside its overlap.
+// The window is half-open: it works while now is strictly before prev_expires_at (D-09).
+func (b *Bearer) previousWorks(s tokenState) bool {
+	return len(s.PrevHash) > 0 && s.PrevExpiresAt.Valid && b.now().UTC().UnixNano() < s.PrevExpiresAt.Int64
+}
+
+// secretWorks reports whether the secret whose hash is h still works for the token in state s: it is
+// the current secret, or it is the previous secret and its overlap has not ended. Both columns are
+// always compared, in constant time. An empty h matches nothing.
+func (b *Bearer) secretWorks(s tokenState, h []byte) bool {
+	if len(h) == 0 {
+		return false
+	}
+	cur := subtle.ConstantTimeCompare(s.Hash, h)
+	prev := subtle.ConstantTimeCompare(s.PrevHash, h)
+	return cur == 1 || (prev == 1 && b.previousWorks(s))
 }
 
 // Recheck reports whether the token behind p is still valid: the row exists, it is
 // not revoked or expired, it belongs to p's user, the owner is neither disabled nor
-// deleted and the scope is still one this build honours (D-10). Like the session
-// Recheck it never writes, so an open stream cannot keep a token alive.
+// deleted, the scope is still one this build honours and the secret p was opened with
+// still works (D-10, WR-01). A stream opened with a secret that has since been retired,
+// by the end of the overlap, by "stop the old secret now" or by a later rotation, ends at
+// its next recheck, so a leaked secret does not outlive the owner's answer to it. A stream
+// opened with the current secret is unaffected by a rotation. Like the session Recheck it
+// never writes, so an open stream cannot keep a token alive.
 func (b *Bearer) Recheck(ctx context.Context, p *rbac.Principal) (bool, error) {
 	if p == nil || p.Token == nil || !b.on() {
 		return false, nil
@@ -344,7 +369,11 @@ func (b *Bearer) Recheck(ctx context.Context, p *rbac.Principal) (bool, error) {
 	if row.OwnerID != p.ID {
 		return false, nil
 	}
-	return b.refusal(tokenState(row)) == "", nil
+	state := tokenState(row)
+	if b.refusal(state) != "" {
+		return false, nil
+	}
+	return b.secretWorks(state, p.TokenSecretHash), nil
 }
 
 // tokenState is the part of a token row and its owner that decides whether the
@@ -358,7 +387,7 @@ type tokenState struct {
 	ExpiresAt sql.NullInt64
 	RevokedAt sql.NullInt64
 	// PrevHash and PrevExpiresAt are the previous secret of a rotated token and the instant its overlap
-	// ends (D-09). The recheck does not read them: it is by token ID, so either secret's stream survives.
+	// ends (D-09). The recheck compares the hash a stream was opened with against both (WR-01).
 	PrevHash      []byte
 	PrevExpiresAt sql.NullInt64
 	Username      string
