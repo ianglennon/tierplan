@@ -18552,7 +18552,7 @@ export interface components {
             generation: number;
         };
         TokensBody: {
-            /** @description Whether write tokens are on for this instance. While off, a write token authenticates nowhere and none can be created; read tokens are not affected */
+            /** @description Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected */
             apiTokenWritesEnabled: boolean;
             /** @description Whether API tokens are on for this instance. While off, no token authenticates and none can be created */
             apiTokensEnabled: boolean;

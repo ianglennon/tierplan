@@ -78,8 +78,8 @@ type TokenEnvBody struct {
 type TokensBody struct {
 	Tokens           []TokenBody `json:"tokens" doc:"The caller's unrevoked tokens, newest first. Expired ones stay listed"`
 	APITokensEnabled bool        `json:"apiTokensEnabled" doc:"Whether API tokens are on for this instance. While off, no token authenticates and none can be created"`
-	// APITokenWritesEnabled is the dialog-level switch: while off, no write token authenticates and none can be created.
-	APITokenWritesEnabled bool `json:"apiTokenWritesEnabled" doc:"Whether write tokens are on for this instance. While off, a write token authenticates nowhere and none can be created; read tokens are not affected"`
+	// APITokenWritesEnabled is the dialog-level switch: while off, a write token still authenticates but acts as read-only.
+	APITokenWritesEnabled bool `json:"apiTokenWritesEnabled" doc:"Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected"`
 }
 
 // TokensOutput wraps TokensBody for huma.
