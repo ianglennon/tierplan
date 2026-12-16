@@ -120,6 +120,47 @@ func TestEveryPhase40ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) 
 	}
 }
 
+// phase41DetailKeys maps every Phase 41 action to the detail keys the plans that
+// record it must use, for the same reason as phase3DetailKeys. The rotation row is
+// the new action; token.created and token.used gain keys. None of them may carry
+// the token secret, its hash or its hint (Phase 40 D-14): previous_until is a time
+// and previous is a flag.
+var phase41DetailKeys = map[string][]string{
+	audit.ActionTokenRotated: {"credential_id", "owner_id", "name", "mode", "env_scope", "env_count", "env_ids", "expires_at", "previous_until"},
+	audit.ActionTokenCreated: {"env_count", "env_ids"},
+	audit.ActionTokenUsed:    {"previous"},
+}
+
+func TestEveryPhase41ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
+	if got := len(phase41DetailKeys); got != 3 {
+		t.Fatalf("the table covers %d actions, want the 3 of the Phase 41 vocabulary", got)
+	}
+	f := newFixture(t)
+	record := func(action string, keys []string) {
+		details := make(map[string]string, len(keys))
+		for _, k := range keys {
+			details[k] = "x"
+		}
+		e := ent(action)
+		e.Details = details
+		if err := f.w.Record(context.Background(), e); err != nil {
+			if errors.Is(err, audit.ErrSecretField) {
+				t.Errorf("%s: a documented detail key trips the secret-word filter: %v", action, err)
+			} else {
+				t.Errorf("%s: Record: %v", action, err)
+			}
+		}
+	}
+	for action, keys := range phase41DetailKeys {
+		record(action, keys)
+	}
+	// The instance write-tokens switch records its old and new value on settings.updated (D-05).
+	record(audit.ActionSettingsUpdated, []string{"api_writes_from", "api_writes_to"})
+	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase41DetailKeys)+1 {
+		t.Fatalf("verify = %+v", got)
+	}
+}
+
 // phase4DetailKeys maps every Phase 4 action to the detail keys the plans that
 // record it must use, for the same reason as phase3DetailKeys. The union of keys
 // is shared by the container actions: container, node and code always; bulk, stage,
