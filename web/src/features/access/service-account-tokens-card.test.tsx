@@ -202,9 +202,12 @@ describe("ServiceAccountTokensCard: create", () => {
         .map((q) => q.state.data),
     );
     expect(cached).not.toContain(SECRET);
-    expect(queryClient.getMutationCache().getAll().map((m) => m.state.data)).not.toContainEqual(
-      expect.objectContaining({ secret: SECRET }),
-    );
+    expect(
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state.data),
+    ).not.toContainEqual(expect.objectContaining({ secret: SECRET }));
     expect(JSON.stringify({ ...localStorage })).not.toContain(SECRET);
     expect(JSON.stringify({ ...sessionStorage })).not.toContain(SECRET);
     expect(window.location.href).not.toContain(SECRET);
@@ -306,5 +309,307 @@ describe("ServiceAccountTokensCard: rotate, revoke and focus", () => {
     await waitFor(() => expect(lists).toBeGreaterThan(before));
     expect(await screen.findByText("No API tokens")).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(createButton()));
+  });
+});
+
+const radio = (d: HTMLElement, name: string) =>
+  within(d).getByRole("radio", { name }) as HTMLButtonElement;
+const passwordInput = (d: HTMLElement) =>
+  within(d).getByLabelText("Your current password") as HTMLInputElement;
+
+describe("ServiceAccountTokensCard: a disabled account", () => {
+  beforeEach(() => {
+    tokens = [token({ name: "ci" }), token({ id: "u".repeat(32), name: "dash" })];
+  });
+
+  it("keeps the list, shows the notice, leaves Create token unavailable but focusable and Rotate disabled", async () => {
+    renderCard("disabled");
+    await screen.findByText("ci");
+    expect(screen.getByText("ci-deploy is disabled")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Its tokens are refused until you enable it. You can't create or rotate tokens now. You can still revoke them.",
+      ),
+    ).toBeTruthy();
+
+    // Create token: aria-disabled, in the tab order, with the reason; a click opens nothing.
+    await waitFor(() => expect(createButton().getAttribute("aria-disabled")).toBe("true"));
+    expect(createButton().hasAttribute("disabled")).toBe(false);
+    expect(screen.getAllByText("Enable ci-deploy first.").length).toBeGreaterThan(0);
+    fireEvent.click(createButton());
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Every Rotate is disabled and points at the notice; Revoke stays enabled.
+    const noticeEl = screen.getByText("ci-deploy is disabled").parentElement;
+    for (const name of ["ci", "dash"]) {
+      expect(rotateBtn(name).disabled).toBe(true);
+      expect(rotateBtn(name).getAttribute("aria-describedby")).toBe(noticeEl?.id);
+      expect(revokeBtn(name).disabled).toBe(false);
+    }
+  });
+
+  it("still revokes", async () => {
+    renderCard("disabled");
+    await screen.findByText("ci");
+    fireEvent.click(revokeBtn("ci"));
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+    await waitFor(() => expect(deletes).toEqual([`${TOKENS}/${"t".repeat(32)}`]));
+  });
+
+  it("shows no disabled notice for an active account and leaves Rotate enabled", async () => {
+    renderCard("active");
+    await screen.findByText("ci");
+    expect(screen.queryByText("ci-deploy is disabled")).toBeNull();
+    expect(rotateBtn("ci").disabled).toBe(false);
+    expect(rotateBtn("ci").hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("answers accountDisabled from a create with its copy and asks the page to read the account again", async () => {
+    create = () => problem(409, "service_account_disabled");
+    const onAccountDisabled = renderCard("active");
+    const d = await openCreate("ci");
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "pipeline" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    expect(
+      await within(d).findByText(
+        "ci-deploy is disabled, so a token can't be created or rotated now. Enable it first.",
+      ),
+    ).toBeTruthy();
+    expect(onAccountDisabled).toHaveBeenCalled();
+  });
+
+  it("answers accountDisabled from a rotation the same way", async () => {
+    rotate = () => problem(409, "service_account_disabled");
+    const onAccountDisabled = renderCard("active");
+    await screen.findByText("ci");
+    fireEvent.click(rotateBtn("ci"));
+    const d = await screen.findByRole("dialog", { name: "Rotate ci" });
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    expect(await within(d).findByText(/ci-deploy is disabled, so a token can't be/)).toBeTruthy();
+    expect(onAccountDisabled).toHaveBeenCalled();
+  });
+
+  it("answers accountGone from a create with its copy", async () => {
+    create = () => problem(404, "service_account_not_found");
+    const d = await (async () => {
+      renderCard("active");
+      return openCreate("ci");
+    })();
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "pipeline" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    expect(await within(d).findByText("ci-deploy no longer exists.")).toBeTruthy();
+  });
+});
+
+describe("ServiceAccountTokensCard: the list states", () => {
+  it("shows the skeleton rows with Create token and Rotate unavailable while loading", async () => {
+    let release: (r: Response) => void = () => {};
+    const real = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (req: Request) => {
+        if (new URL(req.url).pathname === TOKENS && req.method === "GET") {
+          return new Promise<Response>((resolve) => {
+            release = resolve;
+          });
+        }
+        return real(req);
+      }),
+    );
+    renderCard();
+    expect(await screen.findByRole("status", { name: "" })).toBeTruthy();
+    expect(screen.getByText("Loading tokens")).toBeTruthy();
+    expect(createButton().hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Rotate/ })).toBeNull();
+    release(Response.json({ apiTokensEnabled: true, apiTokenWritesEnabled: true, tokens: [] }));
+    expect(await screen.findByText("No API tokens")).toBeTruthy();
+  });
+
+  it("shows No API tokens with its next step, and the no-access note above it when the account has no access", async () => {
+    tokens = [];
+    access = { environments: [], grants: [] };
+    renderCard();
+    const empty = await screen.findByText("No API tokens");
+    expect(
+      screen.getByText("Create a token so a script or pipeline can act as ci-deploy."),
+    ).toBeTruthy();
+    const note = await screen.findByText(
+      "ci-deploy has no access yet, so a token would reach nothing. Give it a role under Access, or add it to a team.",
+    );
+    expect(note.compareDocumentPosition(empty) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // It does not block Create token.
+    await waitFor(() => expect(createButton().hasAttribute("disabled")).toBe(false));
+  });
+
+  it("shows no no-access note when the account can see an environment", async () => {
+    renderCard();
+    await listed();
+    await waitFor(() => expect(accountReads).toBeGreaterThan(0));
+    expect(screen.queryByText(/has no access yet/)).toBeNull();
+  });
+
+  it("shows the load-failure alert in the card with Retry, and Retry reads again", async () => {
+    listStatus = 500;
+    renderCard();
+    expect(
+      await screen.findByText("Couldn't load your tokens.", {}, { timeout: 4000 }),
+    ).toBeTruthy();
+    expect(createButton().hasAttribute("disabled")).toBe(true);
+    listStatus = 200;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Existing")).toBeTruthy();
+  });
+
+  it("shows the account-gone sentence when the list answers 404 service_account_not_found", async () => {
+    listStatus = 404;
+    renderCard();
+    expect(await screen.findByText("ci-deploy no longer exists.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(createButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("shows the Phase 40 cap message when the 51st token is refused, with 50 rows listed", async () => {
+    tokens = Array.from({ length: 50 }, (_, i) =>
+      token({ id: String(i).padStart(32, "0"), name: `tok-${i}` }),
+    );
+    create = () => problem(409, "token_limit", "You have 50 tokens. Revoke one.");
+    renderCard();
+    const d = await openCreate("tok-0");
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "one-more" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    expect(
+      await within(d).findByText(
+        "You have 50 tokens. Revoke one you no longer use, then try again.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows a read-and-write token as Read and write with its environment names", async () => {
+    tokens = [
+      token({
+        name: "deployer",
+        mode: "write",
+        envScope: "listed",
+        envs: [{ id: "env-a", name: "Alpha", reachable: true }],
+      }),
+    ];
+    renderCard();
+    await screen.findByText("deployer");
+    expect(screen.getByText("Read and write")).toBeTruthy();
+    expect(screen.getByText("Alpha")).toBeTruthy();
+  });
+});
+
+describe("ServiceAccountTokensCard: the switches", () => {
+  it("disables Create token and Rotate and shows the Phase 41 notice while API tokens are off", async () => {
+    enabled = false;
+    tokens = [token({ name: "ci" })];
+    renderCard();
+    expect(await screen.findByText("API tokens are turned off")).toBeTruthy();
+    await screen.findByText("ci");
+    expect(createButton().hasAttribute("disabled")).toBe(true);
+    expect(rotateBtn("ci").disabled).toBe(true);
+    expect(revokeBtn("ci").disabled).toBe(false);
+  });
+
+  it("marks a read-and-write row and disables its Rotate while writes are off, and keeps a read row's", async () => {
+    writes = false;
+    tokens = [token({ name: "w", mode: "write" }), token({ id: "r".repeat(32), name: "r" })];
+    renderCard();
+    await screen.findByText("w");
+    expect(rotateBtn("w").disabled).toBe(true);
+    expect(rotateBtn("w").getAttribute("aria-describedby")).toContain("writes-off");
+    expect(rotateBtn("r").disabled).toBe(false);
+  });
+});
+
+describe("ServiceAccountTokensCard: the environments and the admin's password", () => {
+  it("lists the environments the service account can see, not the admin's", async () => {
+    renderCard();
+    const d = await openCreate();
+    expect(
+      within(d).getByText(
+        "It can use every environment ci-deploy can see, including environments added later.",
+      ),
+    ).toBeTruthy();
+    fireEvent.keyDown(within(d).getByRole("combobox", { name: "Environments" }), { key: "Enter" });
+    const options = await screen.findAllByRole("option");
+    fireEvent.click(options.find((o) => o.textContent === "Chosen environments") as HTMLElement);
+    expect(await within(d).findByRole("checkbox", { name: "Alpha" })).toBeTruthy();
+    expect(within(d).getByRole("checkbox", { name: "Bravo" })).toBeTruthy();
+    expect(within(d).queryByRole("checkbox", { name: "Charlie" })).toBeNull();
+  });
+
+  it("says a service account with no environments has nothing to choose", async () => {
+    access = { environments: [], grants: [] };
+    renderCard();
+    const d = await openCreate();
+    await waitFor(() =>
+      expect(
+        within(d).getByText(
+          "ci-deploy can't see any environments yet. Give it a role under Access first.",
+        ),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("asks for the admin's own password on Read and write, sends it as currentPassword and clears it", async () => {
+    renderCard();
+    const d = await openCreate();
+    expect(
+      within(d).getByText(
+        "It can view and change what ci-deploy can, such as deploying a stack or scaling a service. Managing users and settings stays in the browser. You'll enter your own password to create it.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(radio(d, "Read and write"));
+    expect(
+      within(d).getByText(
+        "Enter your own password again to create a token that can make changes. The service account has no password.",
+      ),
+    ).toBeTruthy();
+    fireEvent.change(passwordInput(d), { target: { value: "hunter2-hunter2" } });
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "deployer" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    await screen.findByRole("dialog", { name: "Token created" });
+    expect(posts[0]?.body.currentPassword).toBe("hunter2-hunter2");
+    expect(posts[0]?.body.mode).toBe("write");
+    // The password is in no cache and no storage afterwards.
+    const held = JSON.stringify([
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((q) => q.state.data),
+      { ...localStorage },
+      { ...sessionStorage },
+    ]);
+    expect(held).not.toContain("hunter2-hunter2");
+    expect(screen.queryByDisplayValue("hunter2-hunter2")).toBeNull();
+  });
+
+  it("clears the password and shows the error on a 422 current_password_incorrect", async () => {
+    create = () =>
+      problem(422, "validation", "", [
+        { location: "body.currentPassword", message: "current_password_incorrect" },
+      ]);
+    renderCard();
+    const d = await openCreate();
+    fireEvent.click(radio(d, "Read and write"));
+    fireEvent.change(passwordInput(d), { target: { value: "wrong-password" } });
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "deployer" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    expect(await within(d).findByText("Your current password is incorrect.")).toBeTruthy();
+    expect(passwordInput(d).value).toBe("");
+  });
+
+  it("clears the password on a 429", async () => {
+    create = () => problem(429, "rate_limited", "Too many attempts.");
+    renderCard();
+    const d = await openCreate();
+    fireEvent.click(radio(d, "Read and write"));
+    fireEvent.change(passwordInput(d), { target: { value: "wrong-password" } });
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "deployer" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    await waitFor(() => expect(passwordInput(d).value).toBe(""));
   });
 });
