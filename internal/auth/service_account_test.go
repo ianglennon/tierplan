@@ -5,11 +5,16 @@ package auth_test
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
 // Service accounts never sign in (D-09, AM-06, SVC-01): a service row has an
@@ -136,4 +141,97 @@ func TestSessionOfAServiceAccountIsDropped(t *testing.T) {
 	if _, ok := f.sessionRow(t, hash); ok {
 		t.Fatal("the service account's session row survived Authenticate")
 	}
+}
+
+// addToken stores a token owned by ownerID with a fresh secret of the given
+// prefix and returns the raw value. expiresAt is zero for no expiry.
+func (f *loginFixture) addToken(t *testing.T, id, ownerID, prefix string, expiresAt time.Time) string {
+	t.Helper()
+	raw, err := auth.NewToken(prefix, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sqlc.InsertAPITokenParams{
+		ID: id, OwnerID: ownerID, Name: id, Hash: auth.HashToken(raw), Hint: auth.TokenHint(raw),
+		Mode: "read", EnvScope: "all", CreatedAt: f.clk.now().UnixNano(), CreatedBy: ownerID,
+	}
+	if !expiresAt.IsZero() {
+		p.ExpiresAt.Valid, p.ExpiresAt.Int64 = true, expiresAt.UnixNano()
+	}
+	if err := f.st.Q.InsertAPIToken(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func (f *loginFixture) bearer() *auth.Bearer {
+	log := slog.New(slog.DiscardHandler)
+	return auth.NewBearer(f.st, auth.BearerOptions{
+		Now: f.clk.now, Usage: auth.NewTokenUsage(f.st, log, f.clk.now), Audit: f.aud, Log: log,
+	})
+}
+
+// tokenAudit decodes the details of the one audit row of action.
+func (f *loginFixture) tokenAudit(t *testing.T, action string) map[string]string {
+	t.Helper()
+	rows := f.audits(t, action)
+	if len(rows) != 1 {
+		t.Fatalf("%s rows = %d, want 1", action, len(rows))
+	}
+	d := map[string]string{}
+	if err := json.Unmarshal([]byte(rows[0].Details), &d); err != nil {
+		t.Fatalf("%s details %q: %v", action, rows[0].Details, err)
+	}
+	return d
+}
+
+func TestServiceAccountTokenUseCarriesOwnerKind(t *testing.T) {
+	t.Run("a tps_ token of a service account authenticates and its use names the kind", func(t *testing.T) {
+		f := newLoginFixture(t)
+		svcID := f.addServiceAccount(t, "ci-bot", false)
+		raw := f.addToken(t, "tok-svc", svcID, auth.PrefixService, time.Time{})
+		p, err := f.bearer().Authenticate(request(false, "Bearer "+raw), raw)
+		if err != nil || p == nil || p.Token == nil {
+			t.Fatalf("Authenticate = %+v, %v; want the token principal", p, err)
+		}
+		if p.Type != rbac.PrincipalUser || p.ID != svcID || p.Name != "ci-bot" || p.Token.ID != "tok-svc" {
+			t.Fatalf("principal = %+v, want type user, ID %s", p, svcID)
+		}
+		if d := f.tokenAudit(t, audit.ActionTokenUsed); d["owner_kind"] != "service" || d["credential_id"] != "tok-svc" {
+			t.Fatalf("token.used details = %v, want owner_kind=service", d)
+		}
+	})
+
+	t.Run("an expired tps_ token is refused and its token.expired names the kind", func(t *testing.T) {
+		f := newLoginFixture(t)
+		svcID := f.addServiceAccount(t, "ci-bot", false)
+		raw := f.addToken(t, "tok-old", svcID, auth.PrefixService, f.clk.now().Add(-time.Hour))
+		p, err := f.bearer().Authenticate(request(false, "Bearer "+raw), raw)
+		if err == nil || p != nil {
+			t.Fatalf("Authenticate = %+v, %v; want a refusal", p, err)
+		}
+		if d := f.tokenAudit(t, audit.ActionTokenExpired); d["owner_kind"] != "service" || d["credential_id"] != "tok-old" {
+			t.Fatalf("token.expired details = %v, want owner_kind=service", d)
+		}
+	})
+
+	t.Run("a human's tpu_ token carries no owner_kind key", func(t *testing.T) {
+		f := newLoginFixture(t)
+		humanID := f.addUser(t, "admin")
+		raw := f.addToken(t, "tok-human", humanID, auth.PrefixPersonal, time.Time{})
+		if p, err := f.bearer().Authenticate(request(false, "Bearer "+raw), raw); err != nil || p == nil {
+			t.Fatalf("Authenticate = %+v, %v", p, err)
+		}
+		d := f.tokenAudit(t, audit.ActionTokenUsed)
+		if _, has := d["owner_kind"]; has {
+			t.Fatalf("token.used details = %v, want no owner_kind key", d)
+		}
+		expired := f.addToken(t, "tok-human-old", humanID, auth.PrefixPersonal, f.clk.now().Add(-time.Hour))
+		if p, err := f.bearer().Authenticate(request(false, "Bearer "+expired), expired); err == nil || p != nil {
+			t.Fatalf("expired Authenticate = %+v, %v", p, err)
+		}
+		if _, has := f.tokenAudit(t, audit.ActionTokenExpired)["owner_kind"]; has {
+			t.Fatal("a human's token.expired has an owner_kind key")
+		}
+	})
 }

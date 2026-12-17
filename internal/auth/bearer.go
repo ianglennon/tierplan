@@ -141,7 +141,7 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 			return nil, rateLimited(wait)
 		}
 	}
-	p, viaPrevious, err := b.authenticate(r, raw)
+	p, viaPrevious, ownerKind, err := b.authenticate(r, raw)
 	if err == nil && p != nil && p.Token != nil && b.usage != nil {
 		// Success only: a refusal never touches usage. This is a map update, not a write (D-13).
 		// A use that opens a new window for this token and address is the one that is audited (D-14).
@@ -152,7 +152,7 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 			touch = b.usage.TouchPrevious
 		}
 		if touch(p.Token.ID, ip, b.now()) {
-			b.recordUsed(r, p, ip, viaPrevious)
+			b.recordUsed(r, p, ip, viaPrevious, ownerKind)
 		}
 	}
 	if b.limiter != nil {
@@ -167,14 +167,18 @@ func (b *Bearer) Authenticate(r *http.Request, raw string) (*rbac.Principal, err
 // recordUsed writes the token.used row of a use that opened a window; a use of the
 // previous secret of a rotated token carries previous=true (D-13). It is best
 // effort: a failed write is logged, with no token value, and the request goes on
-// (research A6).
-func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string, viaPrevious bool) {
+// (research A6). The row names the owner kind only for a service account, so an
+// admin can tell automation traffic from a person's (D-22).
+func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string, viaPrevious bool, ownerKind string) {
 	if b.audit == nil {
 		return
 	}
 	details := map[string]string{"credential_id": p.Token.ID, "via": "bearer"}
 	if viaPrevious {
 		details["previous"] = "true"
+	}
+	if ownerKind == kindService {
+		details["owner_kind"] = "service"
 	}
 	err := b.audit.Record(r.Context(), audit.Entry{
 		Actor:      p.AuditActor(),
@@ -194,7 +198,7 @@ func (b *Bearer) recordUsed(r *http.Request, p *rbac.Principal, ip string, viaPr
 // recordExpired writes the token.expired row of a token's first refused use after its
 // expiry, once per token per process (AM-03). The token is marked first, so concurrent
 // refusals write one row; a failed write is logged and not retried.
-func (b *Bearer) recordExpired(r *http.Request, tokenID, ownerID string, expiresAtNano int64) {
+func (b *Bearer) recordExpired(r *http.Request, tokenID, ownerID, ownerKind string, expiresAtNano int64) {
 	if b.audit == nil {
 		return
 	}
@@ -205,6 +209,14 @@ func (b *Bearer) recordExpired(r *http.Request, tokenID, ownerID string, expires
 	if done {
 		return
 	}
+	details := map[string]string{
+		"credential_id": tokenID,
+		"owner_id":      ownerID,
+		"expires_at":    time.Unix(0, expiresAtNano).UTC().Format(time.RFC3339),
+	}
+	if ownerKind == kindService { // D-22: a human's row has no owner_kind key
+		details["owner_kind"] = "service"
+	}
 	err := b.audit.Record(r.Context(), audit.Entry{
 		Actor:      audit.SystemAPITokens,
 		Action:     audit.ActionTokenExpired,
@@ -213,11 +225,7 @@ func (b *Bearer) recordExpired(r *http.Request, tokenID, ownerID string, expires
 		Result:     audit.ResultDenied,
 		IP:         httpx.ClientIP(r.Context()),
 		UserAgent:  r.UserAgent(),
-		Details: map[string]string{
-			"credential_id": tokenID,
-			"owner_id":      ownerID,
-			"expires_at":    time.Unix(0, expiresAtNano).UTC().Format(time.RFC3339),
-		},
+		Details:    details,
 	})
 	if err != nil {
 		b.log.Error("could not audit a token expiry", "error", err, "credential_id", tokenID)
@@ -274,49 +282,49 @@ func rateLimited(wait time.Duration) *httpx.AuthRefusal {
 // rotated token matched. The flag stays here and in Authenticate: it never travels on
 // rbac.TokenScope (research Pitfall 9). The principal carries only the hash of the secret
 // presented, as an opaque value that Recheck alone reads (WR-01).
-func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, bool, error) {
+func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, bool, string, error) {
 	if err := CheckToken(raw); err != nil {
-		return nil, false, invalidToken(ReasonInvalidFormat, "")
+		return nil, false, "", invalidToken(ReasonInvalidFormat, "")
 	}
 	hash := HashToken(raw)
 	row, err := b.st.RQ.GetAPITokenForAuth(r.Context(), hash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, invalidToken(ReasonUnknownToken, "")
+		return nil, false, "", invalidToken(ReasonUnknownToken, "")
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("auth: look up api token: %w", err)
+		return nil, false, "", fmt.Errorf("auth: look up api token: %w", err)
 	}
 	// Both columns are always compared, so which one matched (or that neither did) is not told by timing (D-09).
 	cur := subtle.ConstantTimeCompare(row.Hash, hash)
 	prev := subtle.ConstantTimeCompare(row.PrevHash, hash)
 	if cur != 1 && prev != 1 {
-		return nil, false, invalidToken(ReasonUnknownToken, "")
+		return nil, false, "", invalidToken(ReasonUnknownToken, "")
 	}
 	viaPrevious := prev == 1
 	state := tokenState(row)
 	// The token's own state applies to both secrets, in the Phase 40 order, before the overlap is looked at.
 	if reason := b.stateRefusal(state); reason != "" {
 		if reason == ReasonTokenExpired {
-			b.recordExpired(r, row.ID, row.OwnerID, row.ExpiresAt.Int64)
+			b.recordExpired(r, row.ID, row.OwnerID, row.Kind, row.ExpiresAt.Int64)
 		}
-		return nil, false, invalidToken(reason, row.ID)
+		return nil, false, "", invalidToken(reason, row.ID)
 	}
 	// The scope is built once, here. A mode or environment scope this build does not know is refused (fail
 	// closed), and a scope is never wider than the row (scopeOf).
 	scope, ok := scopeOf(state, nil)
 	if !ok {
-		return nil, false, invalidToken(ReasonUnsupportedScope, row.ID)
+		return nil, false, "", invalidToken(ReasonUnsupportedScope, row.ID)
 	}
 	// The previous secret works while now is strictly before prev_expires_at: the window is half-open (D-09).
 	if viaPrevious && !b.previousWorks(state) {
-		return nil, false, invalidToken(ReasonTokenRotated, row.ID)
+		return nil, false, "", invalidToken(ReasonTokenRotated, row.ID)
 	}
 	// A listed token's environments are read in this request, so a deleted environment
 	// drops out at once (D-05). A failed read is a lookup error, never an All scope.
 	if state.EnvScope == envScopeListed {
 		envs, envErr := b.st.RQ.ListAPITokenEnvIDs(r.Context(), row.ID)
 		if envErr != nil {
-			return nil, false, fmt.Errorf("auth: read api token environments: %w", envErr)
+			return nil, false, "", fmt.Errorf("auth: read api token environments: %w", envErr)
 		}
 		scope.Envs = append([]string{}, envs...)
 	}
@@ -327,7 +335,7 @@ func (b *Bearer) authenticate(r *http.Request, raw string) (*rbac.Principal, boo
 		Token: scope,
 		// The hash of the secret that opened the request, for the recheck of a stream (WR-01).
 		TokenSecretHash: hash,
-	}, viaPrevious, nil
+	}, viaPrevious, row.Kind, nil
 }
 
 // previousWorks reports whether the previous secret of the token in state s is still inside its overlap.
@@ -396,6 +404,9 @@ type tokenState struct {
 	Username      string
 	Disabled      int64
 	DeletedAt     sql.NullInt64
+	// Kind is the owner's users.kind. It is last because both query row types convert to
+	// tokenState and the fields must equal the select list in order.
+	Kind string
 }
 
 // The stored strings of a token's mode and environment scope (migration 00054).

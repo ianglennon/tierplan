@@ -19,10 +19,11 @@ import (
 // and the server tell a mistyped or truncated token from an unknown one without a
 // database read; it is not a secret and adds no strength.
 const (
-	// PrefixPersonal marks a personal API token, the only kind this phase mints.
+	// PrefixPersonal marks a personal API token, one a person owns.
 	PrefixPersonal = "tpu_"
-	// PrefixService marks a service-account token. It is reserved for Phase 42: it
-	// is parsed as a TierPlan marker here and never minted.
+	// PrefixService marks a token whose owner is a service account. The token
+	// service picks the prefix from the owner's kind; authentication does not read
+	// it, because the owner's kind is immutable and decides what the row is.
 	PrefixService = "tps_"
 	// TokenLength is the length of every token, prefix and checksum included.
 	TokenLength = 53

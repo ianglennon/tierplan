@@ -15,7 +15,7 @@ const getAPITokenForAuth = `-- name: GetAPITokenForAuth :one
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at, t.prev_hash, t.prev_expires_at,
-       u.username, u.disabled, u.deleted_at
+       u.username, u.disabled, u.deleted_at, u.kind
 FROM api_tokens t
 JOIN users u ON u.id = t.owner_id
 WHERE t.hash = ?1 OR t.prev_hash = ?1
@@ -34,6 +34,7 @@ type GetAPITokenForAuthRow struct {
 	Username      string
 	Disabled      int64
 	DeletedAt     sql.NullInt64
+	Kind          string
 }
 
 // One read per bearer request (D-07): the token by the hash of the presented value, which may be its current
@@ -56,13 +57,14 @@ func (q *Queries) GetAPITokenForAuth(ctx context.Context, hash []byte) (GetAPITo
 		&i.Username,
 		&i.Disabled,
 		&i.DeletedAt,
+		&i.Kind,
 	)
 	return i, err
 }
 
 const getAPITokenForRecheck = `-- name: GetAPITokenForRecheck :one
 SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at, t.prev_hash, t.prev_expires_at,
-       u.username, u.disabled, u.deleted_at
+       u.username, u.disabled, u.deleted_at, u.kind
 FROM api_tokens t
 JOIN users u ON u.id = t.owner_id
 WHERE t.id = ?
@@ -81,6 +83,7 @@ type GetAPITokenForRecheckRow struct {
 	Username      string
 	Disabled      int64
 	DeletedAt     sql.NullInt64
+	Kind          string
 }
 
 // The same columns by the token's ID, for the write-free recheck of an open stream (D-10). The recheck finds
@@ -102,6 +105,7 @@ func (q *Queries) GetAPITokenForRecheck(ctx context.Context, id string) (GetAPIT
 		&i.Username,
 		&i.Disabled,
 		&i.DeletedAt,
+		&i.Kind,
 	)
 	return i, err
 }
