@@ -234,6 +234,7 @@ type RouterDeps struct {
 	Volumes       api.VolumesDeps
 	Images        api.ImagesDeps
 	Pulls         api.PullsDeps
+	Jobs          api.JobsDeps // the unified job status route, Phase 43
 	Stacks        api.StacksDeps
 	Registries    api.RegistriesDeps
 	Git           api.GitDeps
@@ -337,6 +338,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterVolumes(r, d.Volumes)
 	api.RegisterImages(r, d.Images)
 	api.RegisterPulls(r, d.Pulls)
+	api.RegisterJobs(r, d.Jobs)
 	api.RegisterStacks(r, d.Stacks)
 	api.RegisterRegistries(r, d.Registries)
 	api.RegisterIngress(r, d.Ingress)
@@ -1569,6 +1571,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
+		Jobs:             api.JobsDeps{Hub: jobHub, Checker: checker, Log: log},
 		Stacks:           stacksDeps,
 		Ingress:          api.IngressDeps{Store: ingressStore, DNSProviders: acmeDNS.Providers, Audit: aud, Checker: checker, CertSweep: certMgr.SweepNow, Log: log},
 		IngressCerts:     api.IngressCertDeps{Manager: certMgr, Store: certStore, Domains: ingressStore, Audit: aud, Checker: checker, Log: log},
