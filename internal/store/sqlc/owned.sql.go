@@ -156,7 +156,7 @@ func (q *Queries) InsertOwnedResource(ctx context.Context, arg InsertOwnedResour
 
 const listActiveUsersForEligibility = `-- name: ListActiveUsersForEligibility :many
 SELECT id, username, display_name FROM users
-WHERE deleted_at IS NULL AND disabled = 0
+WHERE deleted_at IS NULL AND disabled = 0 AND kind = 'user'
 ORDER BY username
 `
 
@@ -167,7 +167,8 @@ type ListActiveUsersForEligibilityRow struct {
 }
 
 // The users an automation could be handed to before their rights are looked at:
-// not deleted and not disabled (D-14).
+// not deleted and not disabled (D-14), and a person: a service account never
+// owns an automation (Phase 42 D-12).
 func (q *Queries) ListActiveUsersForEligibility(ctx context.Context) ([]ListActiveUsersForEligibilityRow, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveUsersForEligibility)
 	if err != nil {

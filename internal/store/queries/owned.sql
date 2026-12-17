@@ -50,9 +50,10 @@ WHERE o.kind = ? AND o.resource_id = ?;
 
 -- name: ListActiveUsersForEligibility :many
 -- The users an automation could be handed to before their rights are looked at:
--- not deleted and not disabled (D-14).
+-- not deleted and not disabled (D-14), and a person: a service account never
+-- owns an automation (Phase 42 D-12).
 SELECT id, username, display_name FROM users
-WHERE deleted_at IS NULL AND disabled = 0
+WHERE deleted_at IS NULL AND disabled = 0 AND kind = 'user'
 ORDER BY username;
 
 -- name: TransferOwned :exec
