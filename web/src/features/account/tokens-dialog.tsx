@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Braces, TriangleAlert } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
-import { myTokensQuery, revokeMyToken, type TokenInfo } from "@/api/tokens";
+import type { TokenInfo } from "@/api/tokens";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -37,6 +37,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { TokenCreateForm } from "@/features/account/token-create-form";
 import { TokenCreatedPanel } from "@/features/account/token-created-panel";
 import { TokenRotateForm } from "@/features/account/token-rotate-form";
+import { selfTokenSource, type TokenSource } from "@/features/account/token-source";
 import { TokensTable } from "@/features/account/tokens-table";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
@@ -72,12 +73,20 @@ interface RevokeTokenDialogProps {
   onDone: () => void;
   // Where focus goes once the row is gone.
   restoreFocus: () => void;
+  // Whose tokens these are; the signed-in user's own by default.
+  source?: TokenSource;
 }
 
 // RevokeTokenDialog is "Revoke {name}?". Nothing happens until the button is
 // pressed, it cannot be dismissed while the request is in flight, and a failure
 // stays inside it. A token that is already gone counts as revoked.
-function RevokeTokenDialog({ token, onClose, onDone, restoreFocus }: RevokeTokenDialogProps) {
+export function RevokeTokenDialog({
+  token,
+  onClose,
+  onDone,
+  restoreFocus,
+  source = selfTokenSource,
+}: RevokeTokenDialogProps) {
   const t = useT();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,7 +98,7 @@ function RevokeTokenDialog({ token, onClose, onDone, restoreFocus }: RevokeToken
     setPending(true);
     setError(null);
     try {
-      const result = await revokeMyToken(token.id);
+      const result = await source.revoke(token.id);
       if (result.kind === "ok") {
         toastSuccess(t("tokens.revoke.done"));
         onDone();
@@ -160,16 +169,23 @@ interface TokensDialogProps {
   // Where focus goes when the dialog closes: the control that opened it. The
   // menu item that did is gone by then, so Radix cannot find its own way back.
   returnFocusRef?: RefObject<HTMLElement | null>;
+  // Whose tokens the dialog lists and changes; the signed-in user's own by default.
+  source?: TokenSource;
 }
 
 // TokensDialog is "API tokens" from the user menu (D-17): the signed-in user's
 // own read-only tokens with Revoke for each, and the notices that say why one may
 // not work. It reads the switch from the list response, so it needs no settings
 // permission to know API tokens are off.
-export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialogProps) {
+export function TokensDialog({
+  open,
+  onOpenChange,
+  returnFocusRef,
+  source = selfTokenSource,
+}: TokensDialogProps) {
   const t = useT();
   const queryClient = useQueryClient();
-  const query = useQuery({ ...myTokensQuery, enabled: open });
+  const query = useQuery({ ...source.listQuery, enabled: open });
   const [view, setView] = useState<View>("list");
   const [created, setCreated] = useState<Created | null>(null);
   const [creating, setCreating] = useState(false);
@@ -195,7 +211,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   // secret is on screen: it cannot be shown again.
   const locked = creating || rotatePending || view === "created";
 
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: myTokensQuery.queryKey });
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: source.listQuery.queryKey });
 
   // Closing the dialog drops the draft and the secret.
   useEffect(() => {
@@ -244,8 +260,8 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
   }
 
   const rotated = created?.kind === "rotated";
-  let title = t("tokens.title");
-  let description = t("tokens.body");
+  let title = source.copy?.title ?? t("tokens.title");
+  let description = source.copy?.description ?? t("tokens.body");
   if (view === "create") {
     title = t("tokens.create.title");
     description = t("tokens.create.body");
@@ -418,7 +434,12 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
                 />
               </>
             )}
-            <p className="text-xs text-muted-foreground">{t("tokens.accountNote")}</p>
+            {source.copy?.ownerNote ? (
+              <p className="text-xs text-muted-foreground">{source.copy.ownerNote}</p>
+            ) : null}
+            <p className="text-xs text-muted-foreground">
+              {source.copy?.accountNote ?? t("tokens.accountNote")}
+            </p>
           </>
         ) : null}
         {view === "list" ? (
@@ -440,6 +461,7 @@ export function TokensDialog({ open, onOpenChange, returnFocusRef }: TokensDialo
           </DialogFooter>
         ) : null}
         <RevokeTokenDialog
+          source={source}
           token={revoking}
           onClose={() => setRevoking(null)}
           onDone={() => {
