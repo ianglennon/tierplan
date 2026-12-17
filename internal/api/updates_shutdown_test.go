@@ -81,7 +81,7 @@ func TestStackUpdateCutOffByShutdownLeavesItsRunForRecovery(t *testing.T) {
 	s.move(t, "web", 'b')
 	s.f.fake.SetTaskState("shop_web", "preparing", "")
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "shop", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID
