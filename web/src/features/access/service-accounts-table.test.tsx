@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ServiceAccountsTable } from "@/features/access/service-accounts-table";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
@@ -37,6 +38,17 @@ function row(over: Record<string, unknown> = {}) {
 
 let items: Record<string, unknown>[] | null;
 let answer: () => Response | Promise<Response>;
+// The writes the table made, and what the server answers one with.
+let sent: { path: string; method: string }[];
+let mutate: (path: string, method: string) => Response | Promise<Response>;
+
+function detail(over: Record<string, unknown> = {}) {
+  return { ...row(), version: 1, updatedAt: "2026-12-17T10:00:00Z", ...over };
+}
+
+function problem(status: number, type: string) {
+  return Response.json({ status, type, title: type, detail: type }, { status });
+}
 
 const defaultQueryOptions = queryClient.getDefaultOptions();
 
@@ -44,6 +56,9 @@ beforeEach(() => {
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
   items = [row()];
   answer = () => Response.json({ items });
+  sent = [];
+  mutate = (_path, method) =>
+    method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(detail());
   setCsrfToken(null);
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -65,6 +80,10 @@ beforeEach(() => {
         });
       }
       if (path === "/api/service-accounts" && req.method === "GET") return answer();
+      if (path.startsWith("/api/service-accounts/") && req.method !== "GET") {
+        sent.push({ path, method: req.method });
+        return mutate(path, req.method);
+      }
       if (path === "/api/users" || path === "/api/teams") return Response.json([]);
       return Response.json({}, { status: 404 });
     }),
@@ -87,6 +106,7 @@ function renderTable() {
     component: () => (
       <TooltipProvider>
         <ServiceAccountsTable />
+        <Toaster />
       </TooltipProvider>
     ),
   });
@@ -267,6 +287,236 @@ describe("ServiceAccountsTable", () => {
     const link = await screen.findByRole("link", { name });
     expect((link.firstElementChild as HTMLElement).className).toContain("truncate");
     expect(screen.getByText(description).className).toContain("truncate");
+  });
+});
+
+const openMenu = (name: string) =>
+  fireEvent.keyDown(screen.getByRole("button", { name: `Actions for ${name}` }), {
+    key: "Enter",
+  });
+
+function mixed() {
+  items = [
+    row({ liveTokens: 3 }),
+    row({ id: "sa2", name: "backup", status: "disabled", liveTokens: 0 }),
+  ];
+}
+
+describe("the row menu", () => {
+  it("reads Open, Disable, Delete service account… for an active row", async () => {
+    renderTable();
+    await screen.findByRole("link", { name: "ci-deploy" });
+    openMenu("ci-deploy");
+    await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "Open",
+      "Disable",
+      "Delete service account…",
+    ]);
+    expect(screen.getByRole("menuitem", { name: "Open" }).getAttribute("href")).toBe(
+      "/settings/access/service-accounts/sa1",
+    );
+  });
+
+  it("reads Open, Enable, Delete service account… for a disabled row, with no password or admin items", async () => {
+    mixed();
+    renderTable();
+    await screen.findByRole("link", { name: "backup" });
+    openMenu("backup");
+    await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").map((m) => m.textContent)).toEqual([
+      "Open",
+      "Enable",
+      "Delete service account…",
+    ]);
+    for (const absent of [/reset/i, /regenerate/i, /unlock/i, /instance admin/i]) {
+      expect(screen.queryByRole("menuitem", { name: absent })).toBeNull();
+    }
+  });
+
+  it("enables at once, without a dialog, says so and reads the list again", async () => {
+    mixed();
+    renderTable();
+    await screen.findByRole("link", { name: "backup" });
+    openMenu("backup");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Enable" }));
+    expect(await screen.findByText("backup is enabled.")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(sent).toEqual([{ path: "/api/service-accounts/sa2/enable", method: "POST" }]);
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["service-accounts"])?.isInvalidated).not.toBe(true),
+    );
+  });
+
+  it("says so in an error toast when enabling fails", async () => {
+    mixed();
+    mutate = () => problem(500, "about:blank");
+    renderTable();
+    await screen.findByRole("link", { name: "backup" });
+    openMenu("backup");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Enable" }));
+    expect(await screen.findByText(/Couldn't enable backup/)).toBeTruthy();
+  });
+});
+
+describe("the disable confirmation", () => {
+  async function openDisable(name = "ci-deploy") {
+    renderTable();
+    await screen.findByRole("link", { name });
+    openMenu(name);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Disable" }));
+    return screen.findByRole("alertdialog", { name: `Disable ${name}?` });
+  }
+
+  it("asks first, with focus on Keep active and the live-token count, then disables, toasts and refreshes", async () => {
+    const dialog = await openDisable();
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Keep active" }),
+    );
+    expect(within(dialog).getByText("3 live tokens stop working.")).toBeTruthy();
+    expect(sent).toHaveLength(0);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disable service account" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(sent).toEqual([{ path: "/api/service-accounts/sa1/disable", method: "POST" }]);
+    expect(await screen.findByText("ci-deploy is disabled.")).toBeTruthy();
+  });
+
+  it("leaves the token line out at zero, and says one token in the singular", async () => {
+    items = [row({ liveTokens: 0 })];
+    let dialog = await openDisable();
+    expect(within(dialog).queryByText(/live token/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep active" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    cleanup();
+
+    items = [row({ liveTokens: 1 })];
+    dialog = await openDisable();
+    expect(within(dialog).getByText("1 live token stops working.")).toBeTruthy();
+  });
+
+  it("cannot be dismissed while pending, shows Spinner and Disabling…, and sends one request", async () => {
+    let release: (r: Response) => void = () => undefined;
+    mutate = () => new Promise<Response>((resolve) => (release = resolve));
+    const dialog = await openDisable();
+    const confirm = within(dialog).getByRole("button", { name: "Disable service account" });
+    fireEvent.click(confirm);
+    const pending = await within(dialog).findByRole("button", { name: "Disabling…" });
+    expect(pending.querySelector("svg")).toBeTruthy();
+    fireEvent.click(pending);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Keep active" }).matches(":disabled")).toBe(
+      true,
+    );
+    expect(sent).toHaveLength(1);
+    release(Response.json(detail({ status: "disabled" })));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("keeps a 404 inside the dialog and reads the list again", async () => {
+    mutate = () => problem(404, "not_found");
+    const dialog = await openDisable();
+    items = [];
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disable service account" }));
+    expect(await within(dialog).findByText("ci-deploy no longer exists.")).toBeTruthy();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    // The list was read again.
+    expect(await screen.findByText("No service accounts")).toBeTruthy();
+  });
+
+  it("keeps another failure inside the dialog", async () => {
+    mutate = () => problem(500, "about:blank");
+    const dialog = await openDisable();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disable service account" }));
+    expect(await within(dialog).findByText(/Couldn't disable ci-deploy/)).toBeTruthy();
+    expect(within(dialog).getByRole("alert")).toBeTruthy();
+  });
+
+  it("wraps a 32-character name in the title and body", async () => {
+    const name = "n".repeat(32);
+    items = [row({ name })];
+    const dialog = await openDisable(name);
+    expect(within(dialog).getByText(`Disable ${name}?`).className).toContain("break-words");
+    expect(
+      within(dialog).getByText(/tokens stop working on their next request/).className,
+    ).toContain("break-words");
+  });
+});
+
+describe("the delete confirmation", () => {
+  async function openDelete(name = "ci-deploy") {
+    renderTable();
+    await screen.findByRole("link", { name });
+    openMenu(name);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete service account…" }));
+    return screen.findByRole("alertdialog", { name: `Delete ${name}?` });
+  }
+
+  it("asks first, says tokens are revoked for good, asks for nothing to type, then deletes, toasts and refreshes", async () => {
+    const dialog = await openDelete();
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole("button", { name: "Keep service account" }),
+    );
+    expect(within(dialog).getByText(/This can't be undone/)).toBeTruthy();
+    expect(within(dialog).getByText("3 live tokens are revoked.")).toBeTruthy();
+    // No ownership step and no type-to-confirm.
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).queryByRole("combobox")).toBeNull();
+    expect(sent).toHaveLength(0);
+
+    items = [];
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete service account" }));
+    expect(await screen.findByText("ci-deploy was deleted.")).toBeTruthy();
+    expect(sent).toEqual([{ path: "/api/service-accounts/sa1", method: "DELETE" }]);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(await screen.findByText("No service accounts")).toBeTruthy();
+  });
+
+  it("leaves the token line out at zero", async () => {
+    items = [row({ liveTokens: 0 })];
+    const dialog = await openDelete();
+    expect(within(dialog).queryByText(/live token/)).toBeNull();
+  });
+
+  it("cannot be dismissed while pending and shows Spinner and Deleting…", async () => {
+    let release: (r: Response) => void = () => undefined;
+    mutate = () => new Promise<Response>((resolve) => (release = resolve));
+    const dialog = await openDelete();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete service account" }));
+    const pending = await within(dialog).findByRole("button", { name: "Deleting…" });
+    expect(pending.querySelector("svg")).toBeTruthy();
+    fireEvent.click(pending);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(sent).toHaveLength(1);
+    release(new Response(null, { status: 204 }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("keeps a 404 inside the dialog and reads the list again", async () => {
+    mutate = () => problem(404, "not_found");
+    const dialog = await openDelete();
+    items = [];
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete service account" }));
+    expect(await within(dialog).findByText("ci-deploy no longer exists.")).toBeTruthy();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    expect(await screen.findByText("No service accounts")).toBeTruthy();
+  });
+
+  it("keeps another failure inside the dialog", async () => {
+    mutate = () => problem(500, "about:blank");
+    const dialog = await openDelete();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete service account" }));
+    expect(await within(dialog).findByText(/Couldn't delete ci-deploy/)).toBeTruthy();
+  });
+
+  it("wraps a 32-character name in the title and body", async () => {
+    const name = "n".repeat(32);
+    items = [row({ name })];
+    const dialog = await openDelete(name);
+    expect(within(dialog).getByText(`Delete ${name}?`).className).toContain("break-words");
+    expect(within(dialog).getByText(/This can't be undone/).className).toContain("break-words");
   });
 });
 
