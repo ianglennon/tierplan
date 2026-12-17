@@ -230,6 +230,10 @@ type authFixture struct {
 	stackStop, stackStart func(context.Context, *dockerx.Client, *types.Project) error
 	// stackDown replaces the Compose SDK's down in the removal of a standalone stack (plan 07-27).
 	stackDown func(context.Context, *dockerx.Client, string) error
+	// jobWaits holds the waits of GET /api/jobs/{jobId}?wait=true; the build makes it when a test leaves it nil.
+	// jobWaitRecheck is how often an open wait re-checks its credential, zero for the default.
+	jobWaits       *api.JobWaits
+	jobWaitRecheck time.Duration
 	// pullsHeartbeat, pullsMaxStreams and pullsMaxLifetime tune the pull stream, and
 	// pullsNodeTimeout the longest one node may pull; zero is the default.
 	jobHub           *jobs.Hub
@@ -845,7 +849,10 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		jobHub = jobs.New(jobs.Options{})
 		t.Cleanup(jobHub.Close)
 	}
-	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Checker: checker, Log: log})
+	if f.jobWaits == nil {
+		f.jobWaits = api.NewJobWaits(0)
+	}
+	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled})
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}

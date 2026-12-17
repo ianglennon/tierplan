@@ -7,7 +7,9 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -36,7 +38,11 @@ const jobRouteDescription = "The status of one job: its state and each item's pr
 	"The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. " +
 	"A token sees a job only in an environment it can still reach, its owner's jobs included. " +
 	"Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. " +
-	"Open to sessions and to read and write tokens."
+	"Open to sessions and to read and write tokens. " +
+	"With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. " +
+	"A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. " +
+	"A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, " +
+	"and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out."
 
 // JobsDeps are the dependencies of the unified job status route.
 type JobsDeps struct {
@@ -45,11 +51,19 @@ type JobsDeps struct {
 	// Checker decides who sees the job's environment. Nil leaves only a session's own jobs readable.
 	Checker *rbac.Checker
 	Log     *slog.Logger
+	// Waits holds the open waits of ?wait=true: their slots and the stop signal. Nil makes RegisterJobs use NewJobWaits(0).
+	Waits *JobWaits
+	// RecheckEvery is how often an open wait re-checks its credential and its visibility; 0 means 5 seconds.
+	RecheckEvery time.Duration
+	// TokensEnabled reports whether API tokens are turned on, so a wait ended by the off switch answers 403. Nil means on.
+	TokensEnabled func() bool
 }
 
 // JobPathInput is the path of the unified job route.
 type JobPathInput struct {
-	JobID string `path:"jobId" minLength:"1" maxLength:"64" doc:"The job's ID, as the start route answered it"`
+	JobID   string `path:"jobId" minLength:"1" maxLength:"64" doc:"The job's ID, as the start route answered it"`
+	Wait    bool   `query:"wait" doc:"Wait for the job to end, for at most timeout seconds"`
+	Timeout int    `query:"timeout" minimum:"1" maximum:"50" default:"30" doc:"How long to wait, in seconds, with wait=true; ignored without it"`
 }
 
 // JobItemBody is one item of a job as the unified route shows it. It is a whitelist (D-10): it has no field for an
@@ -83,9 +97,13 @@ type JobBody struct {
 	Items      []JobItemBody `json:"items" doc:"The job's items, in order"`
 }
 
-// JobOutput wraps JobBody for huma.
+// JobOutput wraps JobBody for huma. Status is 200, or 202 when a wait timed out or the server is stopping; Location and
+// RetryAfter are sent with a 202 only.
 type JobOutput struct {
+	Status       int
 	CacheControl string `header:"Cache-Control"`
+	Location     string `header:"Location" doc:"The job's status URL. Sent with a 202 only"`
+	RetryAfter   string `header:"Retry-After" doc:"Seconds to wait before the next poll. Sent with a 202 only"`
 	Body         JobBody
 }
 
@@ -209,6 +227,12 @@ func RegisterJobs(r *httpx.Router, d JobsDeps) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
+	if d.Waits == nil {
+		d.Waits = NewJobWaits(0)
+	}
+	if d.RecheckEvery <= 0 {
+		d.RecheckEvery = defaultJobWaitRecheck
+	}
 	httpx.Register(r, huma.Operation{
 		OperationID: "getJob", Method: http.MethodGet, Path: "/api/jobs/{jobId}",
 		Summary: "A job's status", Description: jobRouteDescription, Tags: []string{"jobs"},
@@ -217,6 +241,22 @@ func RegisterJobs(r *httpx.Router, d JobsDeps) {
 			ctx.SetHeader("Cache-Control", "no-store")
 			next(ctx)
 		}},
+		// Two success answers make huma leave out the default error answer it adds for one, so it is stated here.
+		Responses: map[string]*huma.Response{
+			"202": {
+				Description: "The wait timed out or the server is stopping: the job as it stands",
+				Headers:     jobAcceptedHeaders(),
+				Content: map[string]*huma.MediaType{"application/json": {
+					Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[JobBody](), true, "JobBody"),
+				}},
+			},
+			"default": {
+				Description: "Error",
+				Content: map[string]*huma.MediaType{"application/problem+json": {
+					Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "ErrorModel"),
+				}},
+			},
+		},
 	}, rbac.SelfServiceRead,
 		func(ctx context.Context, in *JobPathInput) (*JobOutput, error) {
 			p := httpx.PrincipalFrom(ctx)
@@ -234,9 +274,24 @@ func RegisterJobs(r *httpx.Router, d JobsDeps) {
 			if !visible {
 				return nil, jobNotFound()
 			}
-			if rule, _ := jobRuleFor(job.Kind); !owner && rule.scrub != nil {
-				job = rule.scrub(job)
+			if in.Wait {
+				return waitForJob(ctx, r, d, p, job, time.Duration(in.Timeout)*time.Second)
 			}
-			return &JobOutput{CacheControl: "no-store", Body: jobBody(job)}, nil
+			return jobAnswer(job, owner, http.StatusOK), nil
 		})
+}
+
+// jobAnswer is the output for a job the caller may read: the job as the starter or anyone else sees it, with the status.
+func jobAnswer(job jobs.Job, owner bool, status int) *JobOutput {
+	if rule, _ := jobRuleFor(job.Kind); !owner && rule.scrub != nil {
+		job = rule.scrub(job)
+	}
+	return &JobOutput{Status: status, CacheControl: "no-store", Body: jobBody(job)}
+}
+
+// jobAcceptedHeaders are the headers of the 202 of the wait: the status link, a Retry-After and the no-store.
+func jobAcceptedHeaders() map[string]*huma.Param {
+	h := httpx.JobLinkHeaders()
+	h["Cache-Control"] = &huma.Param{Schema: &huma.Schema{Type: huma.TypeString, Description: "Always no-store"}}
+	return h
 }
