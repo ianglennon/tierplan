@@ -18,6 +18,8 @@ function row(over: Partial<ImpactRow> = {}): ImpactRow {
     environmentName: "Production",
     before: "operator",
     after: "viewer",
+    service: false,
+    liveTokens: 0,
     ...over,
   };
 }
