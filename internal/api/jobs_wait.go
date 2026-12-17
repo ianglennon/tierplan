@@ -29,6 +29,9 @@ var (
 	errWaitStopping   = errors.New("api: the server is stopping")
 	errWaitCredential = errors.New("api: the credential of the wait is no longer valid")
 	errWaitHidden     = errors.New("api: the job is no longer visible to the caller")
+	// errWaitUnavailable is a recheck whose lookup failed: the job may well still be there, so the wait answers 503, not the
+	// 404 that says it is gone (review WR-01).
+	errWaitUnavailable = errors.New("api: the job's visibility could not be checked")
 )
 
 // JobWaits is what the waits of GET /api/jobs/{jobId}?wait=true share: a limiter of their own, so a wait never takes the slot of
@@ -91,22 +94,40 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 	tctx, tcancel := context.WithTimeoutCause(wctx, timeout, errWaitTimeout)
 	defer tcancel()
 
-	// One goroutine ends the wait for a reason other than the job: the server stopping and each failed recheck. The deferred
-	// join below makes sure it is gone before the handler returns.
-	done := make(chan struct{})
+	// Two goroutines end the wait for a reason other than the job: one watches the server stopping, the other rechecks the
+	// credential and the caller's sight of the job on each tick. The stop is watched on its own so an in-flight recheck never
+	// delays it. The deferred join below makes sure both are gone before the handler returns.
+	recheck := d.recheck
+	if recheck == nil {
+		recheck = recheckWait
+	}
+	var watchers sync.WaitGroup
+	watchers.Add(2)
 	go func() {
-		defer close(done)
+		defer watchers.Done()
+		select {
+		case <-w.stopping:
+			cancel(errWaitStopping)
+		case <-tctx.Done():
+		}
+	}()
+	go func() {
+		defer watchers.Done()
 		tick := time.NewTicker(d.RecheckEvery)
 		defer tick.Stop()
 		for {
 			select {
-			case <-w.stopping:
-				cancel(errWaitStopping)
-				return
 			case <-tctx.Done():
 				return
 			case <-tick.C:
-				if cause := recheckWait(ctx, d, p, job.ID); cause != nil {
+				// The recheck runs on the wait's own context, so it ends with the wait and never holds the answer or the slot
+				// past the timeout (review WR-02). A recheck cut short because the wait ended is not a verdict: the wait's
+				// cause is already set, and nothing is added to it.
+				cause := recheck(tctx, d, p, job.ID)
+				if tctx.Err() != nil {
+					return
+				}
+				if cause != nil {
 					cancel(cause)
 					return
 				}
@@ -115,21 +136,25 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 	}()
 	defer func() {
 		tcancel()
-		<-done
+		watchers.Wait()
 	}()
 
 	final, err := d.Hub.Wait(tctx, job.ID)
 	switch {
 	case err == nil:
 		// The job ended. The caller may have lost sight of it since the last tick (Pitfall 6).
-		if visible, own := jobVisible(ctx, d, p, final); visible {
+		visible, own, verr := jobVisible(ctx, d, p, final)
+		if verr != nil {
+			return nil, jobsUnavailable(d, verr)
+		}
+		if visible {
 			return jobAnswer(final, own, http.StatusOK), nil
 		}
 		return nil, jobNotFound()
 	case errors.Is(err, jobs.ErrNotFound):
 		return nil, jobNotFound()
 	case errors.Is(err, jobs.ErrHubClosed):
-		return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now.")
+		return nil, jobsUnavailable(d, nil)
 	case ctx.Err() != nil:
 		// The client left: nothing is written, and the job runs on.
 		return nil, ctx.Err()
@@ -141,8 +166,10 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 		return nil, credentialEnded(d, p)
 	case errWaitHidden:
 		return nil, jobNotFound()
+	case errWaitUnavailable:
+		return nil, jobsUnavailable(d, nil)
 	}
-	return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now.")
+	return nil, jobsUnavailable(d, nil)
 }
 
 // recheckWait is one tick: it returns why the wait must end, or nil. The credential is checked as a stream's heartbeat checks
@@ -155,7 +182,14 @@ func recheckWait(ctx context.Context, d JobsDeps, p *rbac.Principal, id string) 
 	if !ok {
 		return errWaitHidden
 	}
-	if visible, _ := jobVisible(ctx, d, p, cur); !visible {
+	visible, _, err := jobVisible(ctx, d, p, cur)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.Log.Warn("a job wait could not re-check the job's visibility", "job", id, "error", err)
+		}
+		return errWaitUnavailable
+	}
+	if !visible {
 		return errWaitHidden
 	}
 	return nil
@@ -169,7 +203,10 @@ func waitAsItStands(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Pr
 	if !ok {
 		return nil, jobNotFound()
 	}
-	visible, owner := jobVisible(ctx, d, p, cur)
+	visible, owner, err := jobVisible(ctx, d, p, cur)
+	if err != nil {
+		return nil, jobsUnavailable(d, err)
+	}
 	if !visible {
 		return nil, jobNotFound()
 	}

@@ -68,7 +68,7 @@ func TestJobVisibilityFollowsEnvironmentAccess(t *testing.T) {
 	check := func(t *testing.T, job jobs.Job, want map[string][2]bool, callers map[string]*rbac.Principal) {
 		t.Helper()
 		for name, p := range callers {
-			vis, own := jobVisible(ctx, d, p, job)
+			vis, own, _ := jobVisible(ctx, d, p, job)
 			w, ok := want[name]
 			if !ok {
 				t.Fatalf("no expectation for %s", name)
@@ -164,7 +164,7 @@ func TestJobVisibilityShowsWhatAKindRouteHides(t *testing.T) {
 	viewer := pullPrincipal("viewer", nil)
 
 	pull := jobs.Job{ID: "job-pull", Kind: pullJobKind, Owner: "user:owner", EnvID: "env-b"}
-	if vis, _ := jobVisible(ctx, d, viewer, pull); !vis {
+	if vis, _, _ := jobVisible(ctx, d, viewer, pull); !vis {
 		t.Error("the unified route hides another user's pull from a Viewer of its environment, want it shown (D-31)")
 	}
 	if (PullsDeps{Checker: d.Checker}).pullVisible(ctx, viewer, pull) {
@@ -172,7 +172,7 @@ func TestJobVisibilityShowsWhatAKindRouteHides(t *testing.T) {
 	}
 
 	svc := jobs.Job{ID: "job-svc", Kind: serviceJobKind, Owner: "user:owner", EnvID: "env-b"}
-	if vis, _ := jobVisible(ctx, d, viewer, svc); !vis {
+	if vis, _, _ := jobVisible(ctx, d, viewer, svc); !vis {
 		t.Error("the unified route hides another user's service change from a Viewer of its environment, want it shown (D-31)")
 	}
 	if serviceJobVisible(ctx, ServicesDeps{Checker: d.Checker}, viewer, "env-b", svc) {

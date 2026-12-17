@@ -22,7 +22,7 @@ func TestJobRouteDescription(t *testing.T) {
 	if item == nil || item.Get == nil {
 		t.Fatal("GET /api/jobs/{jobId} is not in the OpenAPI document")
 	}
-	for _, want := range []string{"10 minutes", "200 newest jobs", "lost when TierPlan restarts", "job_not_found", "not visible to you", "environments.read", "50 seconds", "answers 202", "does not stop the job"} {
+	for _, want := range []string{"10 minutes", "200 newest jobs", "lost when TierPlan restarts", "job_not_found", "jobs_unavailable", "not visible to you", "environments.read", "50 seconds", "answers 202", "does not stop the job"} {
 		if !strings.Contains(item.Get.Description, want) {
 			t.Errorf("the description lacks %q: %s", want, item.Get.Description)
 		}

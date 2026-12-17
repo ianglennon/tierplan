@@ -35,6 +35,7 @@ const jobRestoreKind = "stack.restore"
 const jobRouteDescription = "The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. " +
 	"Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. " +
 	"It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. " +
+	"A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. " +
 	"The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. " +
 	"A token sees a job only in an environment it can still reach, its owner's jobs included. " +
 	"Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. " +
@@ -55,6 +56,8 @@ type JobsDeps struct {
 	Waits *JobWaits
 	// RecheckEvery is how often an open wait re-checks its credential and its visibility; 0 means 5 seconds.
 	RecheckEvery time.Duration
+	// recheck replaces recheckWait in a test, so a recheck that blocks can be driven; nil is recheckWait.
+	recheck func(ctx context.Context, d JobsDeps, p *rbac.Principal, id string) error
 	// TokensEnabled reports whether API tokens are turned on, so a wait ended by the off switch answers 403. Nil means on.
 	TokensEnabled func() bool
 }
@@ -170,28 +173,47 @@ func scrubServiceResults(j jobs.Job) jobs.Job {
 // is D-08 with D-31 as its last step: a kind that is not served, or a job with no environment, is never visible; a token must
 // still reach the job's environment after narrowing, its owner's jobs included; the owner sees the job; anyone else needs
 // environments.read on the job's environment. A session is not narrowed (D-23).
-func jobVisible(ctx context.Context, d JobsDeps, p *rbac.Principal, job jobs.Job) (visible, owner bool) {
+//
+// A lookup that fails is an error, not a denial: the caller gets 503 jobs_unavailable, never the 404 that tells a script its
+// job is gone (review WR-01). D-08's one 404 covers the denials only.
+func jobVisible(ctx context.Context, d JobsDeps, p *rbac.Principal, job jobs.Job) (visible, owner bool, err error) {
 	rule, ok := jobRuleFor(job.Kind)
 	if !ok || rule.notServed || job.EnvID == "" {
-		return false, false
+		return false, false, nil
 	}
 	if p.Token != nil {
 		if d.Checker == nil {
-			return false, false
+			return false, false, nil
 		}
 		ea, err := d.Checker.EnvAccess(ctx, p, job.EnvID)
-		if err != nil || ea.Role == rbac.RoleNone {
-			return false, false
+		if err != nil {
+			return false, false, err
+		}
+		if ea.Role == rbac.RoleNone {
+			return false, false, nil
 		}
 	}
 	if job.Owner == stackJobOwner(p) {
-		return true, true
+		return true, true, nil
 	}
 	if d.Checker == nil {
-		return false, false
+		return false, false, nil
 	}
 	dec := d.Checker.Check(ctx, p, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment}, job.EnvID)
-	return dec.Err == nil && dec.Allowed, false
+	if dec.Err != nil {
+		return false, false, dec.Err
+	}
+	return dec.Allowed, false, nil
+}
+
+// jobsUnavailable is the answer when the job hub is missing or a visibility lookup failed: 503 jobs_unavailable with a
+// Retry-After, so a script tries again instead of taking its job for gone. A lookup error is logged here.
+func jobsUnavailable(d JobsDeps, err error) error {
+	if err != nil {
+		d.Log.Warn("a job's visibility could not be checked", "error", err)
+	}
+	return huma.ErrorWithHeaders(httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now."),
+		http.Header{"Retry-After": {httpx.JobRetryAfter}})
 }
 
 // jobNotFound is the one answer for every job the caller may not read, so the body cannot tell the reasons apart (D-08, D-17).
@@ -264,13 +286,16 @@ func RegisterJobs(r *httpx.Router, d JobsDeps) {
 				return nil, huma.Error500InternalServerError("internal error")
 			}
 			if d.Hub == nil {
-				return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now.")
+				return nil, jobsUnavailable(d, nil)
 			}
 			job, ok := d.Hub.Get(in.JobID)
 			if !ok {
 				return nil, jobNotFound()
 			}
-			visible, owner := jobVisible(ctx, d, p, job)
+			visible, owner, err := jobVisible(ctx, d, p, job)
+			if err != nil {
+				return nil, jobsUnavailable(d, err)
+			}
 			if !visible {
 				return nil, jobNotFound()
 			}
