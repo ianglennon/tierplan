@@ -27,6 +27,10 @@ var (
 	ErrInvalidCredentials = errors.New("auth: invalid username or password")
 	// ErrUserNotFound is returned by Unlock for a name that is not a user.
 	ErrUserNotFound = errors.New("auth: no such user")
+
+	// ErrServiceAccount is returned by Unlock for a service account. It has no
+	// password to fail and is never locked, so an unlock means nothing (D-11).
+	ErrServiceAccount = errors.New("auth: that is a service account")
 )
 
 // Reasons recorded with auth.login_failed. They live only in the audit log:
@@ -375,7 +379,8 @@ func (l *Login) Logout(ctx context.Context, p *rbac.Principal, ip, userAgent str
 
 // Unlock clears an account's lock and failure count, for the operator who ran
 // `tierplan user unlock` (D-29). It is audited as system:cli. A name that is not
-// a user is ErrUserNotFound and writes nothing.
+// a user, or that belongs to a deleted account, is ErrUserNotFound; a service
+// account is ErrServiceAccount (D-11). Neither writes anything.
 func Unlock(ctx context.Context, s *store.Store, w *audit.Writer, username string) error {
 	name, err := NormalizeUsername(username)
 	if err != nil {
@@ -387,6 +392,12 @@ func Unlock(ctx context.Context, s *store.Store, w *audit.Writer, username strin
 	}
 	if err != nil {
 		return fmt.Errorf("auth: look up user: %w", err)
+	}
+	if u.DeletedAt.Valid {
+		return ErrUserNotFound
+	}
+	if u.Kind == kindService {
+		return ErrServiceAccount
 	}
 	tx, err := s.Write.BeginTx(ctx, nil)
 	if err != nil {

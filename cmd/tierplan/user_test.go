@@ -271,3 +271,25 @@ func TestUserResetPasswordRefusesAServiceAccount(t *testing.T) {
 		t.Fatalf("audit entries = %d, %v, want none: a refusal writes nothing", entries, err)
 	}
 }
+
+func TestUserUnlockRefusesAServiceAccount(t *testing.T) {
+	dir, st := seedDataDir(t, 0)
+	activeAdmin(t, st)
+	n := time.Now().UnixNano()
+	if _, err := st.Write.Exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at, password_changed_at, kind, description)
+		VALUES ('u-bot', 'deploy-bot', '', ?, ?, ?, 'service', 'nightly deploys')`, n, n, n); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, err := runCLI(t, dir, "user", "unlock", "Deploy-Bot")
+	if err == nil {
+		t.Fatalf("unlock for a service account = %q, %q, nil; want a non-zero exit", out, errOut)
+	}
+	if out != "" || !strings.Contains(errOut, "service account") || !strings.Contains(errOut, "never locked") {
+		t.Fatalf("stdout %q, stderr %q: want nothing printed and a message saying it is a service account", out, errOut)
+	}
+	var entries int
+	if err := st.Read.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&entries); err != nil || entries != 0 {
+		t.Fatalf("audit entries = %d, %v, want none: a refusal writes nothing", entries, err)
+	}
+}

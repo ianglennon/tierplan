@@ -60,7 +60,7 @@ var errNoSuchUser = errors.New("no such user")
 // errUserDisabled is a reset for a user who cannot sign in.
 var errUserDisabled = errors.New("user is disabled")
 
-// errServiceAccount is a reset for a service account, which has no password to reset.
+// errServiceAccount is a reset or an unlock for a service account, which has no password and is never locked.
 var errServiceAccount = errors.New("that is a service account")
 
 // hostTools is what a command that changes the instance from the host needs: the
@@ -130,6 +130,9 @@ func runUserUnlock(cmd *cobra.Command, name string) error {
 	case errors.Is(err, auth.ErrUserNotFound):
 		fmt.Fprintf(cmd.ErrOrStderr(), "no user named %s\n", name)
 		return errNoSuchUser
+	case errors.Is(err, auth.ErrServiceAccount):
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s is a service account and is never locked: it holds tokens, which an instance admin manages in TierPlan\n", name)
+		return errServiceAccount
 	case err != nil:
 		return tools.fail(err)
 	}
