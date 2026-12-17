@@ -120,11 +120,14 @@ func TestBearerSecretNeverLeaks(t *testing.T) {
 
 	// Second token: used, then expired.
 	// The create route judges "in the future" by the real clock and the bearer by the injected one,
-	// so the expiry is an hour from the real now and the injected clock then moves two days.
-	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	// so the expiry is an hour from the real now and the injected clock then moves to an hour past it. The
+	// injected clock starts on a fixed date, so a fixed step would stop reaching the expiry as the real
+	// date moves on.
+	expAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	exp := expAt.Format(time.RFC3339)
 	id2, secret2 := create("leak-two", exp)
 	want(s.call(bearerCall{Path: path, Token: secret2}), http.StatusOK, "the second token")
-	s.clk.advance(48 * time.Hour)
+	s.clk.advance(expAt.Add(time.Hour).Sub(s.clk.now()))
 	want(s.call(bearerCall{Path: path, Token: secret2}), http.StatusUnauthorized, "an expired token")
 
 	// Third token: a read-write one, created with the owner's password after a wrong one, then rotated with
