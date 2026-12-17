@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -71,6 +73,11 @@ func liveAccountTx(ctx context.Context, q *sqlc.Queries, id, kind string) (sqlc.
 	return u, nil
 }
 
+// isUsernameConflict says whether err is the UNIQUE index on users.username refusing an insert.
+func isUsernameConflict(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: users.username")
+}
+
 // CreateServiceAccountInput is what an instance admin types to add a service account.
 type CreateServiceAccountInput struct {
 	Name, Description string
@@ -83,9 +90,19 @@ type CreateServiceAccountInput struct {
 // password and, unlike a new user, no link: nothing can be set up on it but tokens. Its name shares the
 // username namespace with people (D-03).
 func (s *Service) CreateServiceAccount(ctx context.Context, actor audit.Actor, in CreateServiceAccountInput) (sqlc.User, error) {
-	name, err := auth.NormalizeUsername(in.Name)
+	// Both fields are checked, and the errors joined, so a form can show every problem at once.
+	var invalid []error
+	// NormalizeUsername refuses padding, so surrounding space is trimmed first: " Deploy-Bot " is "deploy-bot".
+	name, err := auth.NormalizeUsername(strings.TrimSpace(in.Name))
 	if err != nil {
-		return sqlc.User{}, ErrInvalidUsername
+		invalid = append(invalid, ErrInvalidUsername)
+	}
+	description := strings.TrimSpace(in.Description)
+	if utf8.RuneCountInString(description) > maxDescriptionChars {
+		invalid = append(invalid, ErrDescriptionTooLong)
+	}
+	if len(invalid) > 0 {
+		return sqlc.User{}, errors.Join(invalid...)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -110,9 +127,14 @@ func (s *Service) CreateServiceAccount(ctx context.Context, actor audit.Actor, i
 
 	now := s.now().UnixNano()
 	if err := q.InsertServiceAccount(ctx, sqlc.InsertServiceAccountParams{
-		ID: id.String(), Username: name, Description: in.Description, CreatedBy: actor.ID,
+		ID: id.String(), Username: name, Description: description, CreatedBy: actor.ID,
 		CreatedAt: now, UpdatedAt: now, PasswordChangedAt: now,
 	}); err != nil {
+		// The single writer makes the lookup above race-free in practice; the UNIQUE index is the backstop, and
+		// a name taken between the two is the same answer as a name found taken.
+		if isUsernameConflict(err) {
+			return sqlc.User{}, ErrUsernameTaken
+		}
 		return sqlc.User{}, fmt.Errorf("access: insert service account: %w", err)
 	}
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
