@@ -445,7 +445,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 		seen := watchGate(gate, f, e.ID, engineWrites(f))
 
 		rec := f.runUpdate(t, e, "web", map[string]string{"web": updDigest('b')})
-		if rec.code != http.StatusOK {
+		if rec.code != http.StatusAccepted {
 			t.Fatalf("update: %d %s", rec.code, rec.body)
 		}
 		if job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID); job.State != jobs.JobDone {
@@ -466,7 +466,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 		seen := watchGate(gate, f, e.ID, engineWrites(f))
 
 		rec := f.req(t, http.MethodPost, "/api/env/"+e.ID+"/updates/run", containerRunBody("app", map[string]string{"app": updDigest('b')}))
-		if rec.code != http.StatusOK {
+		if rec.code != http.StatusAccepted {
 			t.Fatalf("update: %d %s", rec.code, rec.body)
 		}
 		if job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID); job.State != jobs.JobDone {

@@ -57,7 +57,7 @@ func TestUpdateOverrideReachesGate(t *testing.T) {
 	o := newUpdateOverrideFix(t, true)
 
 	rec := o.override.do(http.MethodPost, "updates/run", serviceUpdateJSON(`"vulnOverride":`+overrideJSON("CVE not reachable here", overrideKey)))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update with an override: %d %s", rec.Code, rec.Body)
 	}
 	job := o.f.awaitUpdate(t, answerOf[updateRunAnswer](t, rec).JobID)
@@ -86,7 +86,7 @@ func TestUpdateWithoutOverrideHasNone(t *testing.T) {
 	o := newUpdateOverrideFix(t, true)
 
 	rec := o.operator.do(http.MethodPost, "updates/run", serviceUpdateJSON(""))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	o.f.awaitUpdate(t, answerOf[updateRunAnswer](t, rec).JobID)
@@ -156,7 +156,7 @@ func TestContainerUpdateOverrideReachesGate(t *testing.T) {
 
 	body := `{"kind":"container","name":"app","expect":{"app":"` + updDigest('b') + `"},"vulnOverride":` + overrideJSON("CVE not reachable here", overrideKey) + `}`
 	rec := c.do(http.MethodPost, "updates/run", body)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update with an override: %d %s", rec.Code, rec.Body)
 	}
 	if job := f.awaitUpdate(t, answerOf[updateRunAnswer](t, rec).JobID); job.State != jobs.JobDone {
@@ -193,7 +193,7 @@ func TestStackUpdateOverrideReachesGate(t *testing.T) {
 
 			body := `{"kind":"` + tc.kind + `","name":"` + tc.workload + `","vulnOverride":` + overrideJSON("CVE not reachable here", overrideKey) + `}`
 			rec := c.do(http.MethodPost, "updates/run", body)
-			if rec.Code != http.StatusOK {
+			if rec.Code != http.StatusAccepted {
 				t.Fatalf("update with an override: %d %s", rec.Code, rec.Body)
 			}
 			if job := s.f.awaitDeploy(t, answerOf[stackRunAnswer](t, rec).JobID); job.State != "done" {
@@ -274,7 +274,7 @@ func TestUpdateJobEchoesRequest(t *testing.T) {
 				extra += "," + tc.extra
 			}
 			rec := o.override.do(http.MethodPost, "updates/run", serviceUpdateJSON(extra))
-			if rec.Code != http.StatusOK {
+			if rec.Code != http.StatusAccepted {
 				t.Fatalf("update: %d %s", rec.Code, rec.Body)
 			}
 			jobID := answerOf[updateRunAnswer](t, rec).JobID
@@ -321,7 +321,7 @@ func TestStackUpdateJobEchoesUpdateRequest(t *testing.T) {
 	c := s.f.overrideCaller(t, s.e, "overrider-1")
 
 	rec := c.do(http.MethodPost, "updates/run", `{"kind":"stack","name":"shop","vulnOverride":`+overrideJSON("CVE not reachable here", overrideKey)+`}`)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID
