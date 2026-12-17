@@ -46,7 +46,7 @@ const (
 const (
 	InvalidTokenType     = "invalid_token"
 	InvalidTokenDetail   = "The API token is not valid."
-	TokensDisabledDetail = "API tokens are turned off on this server."
+	TokensDisabledDetail = "API tokens are turned off on this server." //nolint:gosec // G101: the words of a refusal, not a credential
 )
 
 // BearerOptions are the optional parts of a Bearer. Every field may be left zero:

@@ -65,7 +65,10 @@ func TestJobKindTableCoversEveryStartedKind(t *testing.T) {
 				continue
 			}
 			for _, spec := range gd.Specs {
-				vs := spec.(*ast.ValueSpec)
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
 				for j, name := range vs.Names {
 					if j >= len(vs.Values) {
 						continue

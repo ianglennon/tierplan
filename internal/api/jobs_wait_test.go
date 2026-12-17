@@ -54,6 +54,7 @@ func sendWait(t *testing.T, f *envFix, r authReq) <-chan *httptest.ResponseRecor
 // waitHeld blocks until n waits are open.
 func waitHeld(t *testing.T, f *envFix, n int) {
 	t.Helper()
+	// testsupport: external, the handler opens each wait on the server's own goroutine and signals nothing
 	testsupport.WaitFor(t, "the waits to be open", func() bool { return f.jobWaits.Held() == n })
 }
 

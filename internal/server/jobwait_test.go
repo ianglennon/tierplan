@@ -83,9 +83,10 @@ func TestServeReleasesAJobWaitOnShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = loginResp.Body.Close()
-	if loginResp.StatusCode != http.StatusOK || len(loginResp.Cookies()) != 1 {
-		t.Fatalf("login = %d", loginResp.StatusCode)
+	defer loginResp.Body.Close()
+	loginStatus, loginCookies := loginResp.StatusCode, loginResp.Cookies()
+	if loginStatus != http.StatusOK || len(loginCookies) != 1 {
+		t.Fatalf("login = %d", loginStatus)
 	}
 
 	type answer struct {
@@ -97,7 +98,7 @@ func TestServeReleasesAJobWaitOnShutdown(t *testing.T) {
 	got := make(chan answer, 1)
 	go func() {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/jobs/"+job.ID+"?wait=true&timeout=50", nil)
-		req.AddCookie(loginResp.Cookies()[0])
+		req.AddCookie(loginCookies[0])
 		resp, err := client.Do(req)
 		if err != nil {
 			got <- answer{err: err}
@@ -107,6 +108,7 @@ func TestServeReleasesAJobWaitOnShutdown(t *testing.T) {
 		b, err := io.ReadAll(resp.Body)
 		got <- answer{status: resp.StatusCode, location: resp.Header.Get("Location"), body: b, err: err}
 	}()
+	// testsupport: external, the handler opens the wait on the server's own goroutine and signals nothing
 	testsupport.WaitFor(t, "the wait to be open", func() bool { return srv.jobWaits.Held() == 1 })
 
 	stop()
