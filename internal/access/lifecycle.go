@@ -148,6 +148,15 @@ func optionsOf(opts []Option) options {
 	return o
 }
 
+// lifecycleEntry picks the audit action and target type of a lifecycle change by the kind of account the call is for
+// (D-22): a service account's disable, enable and delete are service_account.* entries, a person's are user.*.
+func (o options) lifecycleEntry(userAction, serviceAction string) (action, targetType string) {
+	if o.accountKind() == KindService {
+		return serviceAction, audit.TargetTypeServiceAccount
+	}
+	return userAction, "user"
+}
+
 // DisableUser switches a user off: every session of theirs ends at once, their
 // links stop working, sign-in is refused, and the automations they own pause.
 // Their grants and team memberships are kept, so Enable restores everything
@@ -163,7 +172,9 @@ func (s *Service) DisableUser(ctx context.Context, actor audit.Actor, id string,
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
-	u, err := liveUserTx(ctx, q, id)
+	// D-13: the same transaction serves both kinds, and the expected kind keeps a person's route off a service
+	// account and the reverse.
+	u, err := liveAccountTx(ctx, q, id, o.accountKind())
 	if err != nil {
 		return err
 	}
@@ -187,8 +198,9 @@ func (s *Service) DisableUser(ctx context.Context, actor audit.Actor, id string,
 	if err != nil {
 		return err
 	}
+	action, targetType := o.lifecycleEntry(audit.ActionUserDisabled, audit.ActionServiceAccountDisabled)
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
-		Actor: actor, Action: audit.ActionUserDisabled, TargetType: "user", TargetID: id,
+		Actor: actor, Action: action, TargetType: targetType, TargetID: id,
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
 		Details: map[string]string{"username": u.Username, "ended": strconv.FormatInt(ended, 10), "paused": strconv.Itoa(paused)},
 	}); err != nil {
