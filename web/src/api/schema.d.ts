@@ -7596,6 +7596,8 @@ export interface components {
             deleted: boolean;
             /** @description The actor's name as recorded */
             name: string;
+            /** @description True when the name is a service account */
+            service: boolean;
         };
         AuditEntryDTO: {
             /** @description A stable action key such as auth.login */
@@ -7604,6 +7606,8 @@ export interface components {
             actor: string;
             /** @description True when the user behind the entry has since been deleted. The entry itself is unchanged */
             actorDeleted: boolean;
+            /** @description True when the actor is a service account, so a request made with its token shows the badge. Read when the entry is read */
+            actorService: boolean;
             /** @enum {string} */
             actorType: "user" | "system" | "anonymous";
             details: {

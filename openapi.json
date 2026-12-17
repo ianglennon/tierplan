@@ -1332,11 +1332,16 @@
           "name": {
             "description": "The actor's name as recorded",
             "type": "string"
+          },
+          "service": {
+            "description": "True when the name is a service account",
+            "type": "boolean"
           }
         },
         "required": [
           "name",
-          "deleted"
+          "deleted",
+          "service"
         ],
         "type": "object"
       },
@@ -1353,6 +1358,10 @@
           },
           "actorDeleted": {
             "description": "True when the user behind the entry has since been deleted. The entry itself is unchanged",
+            "type": "boolean"
+          },
+          "actorService": {
+            "description": "True when the actor is a service account, so a request made with its token shows the badge. Read when the entry is read",
             "type": "boolean"
           },
           "actorType": {
@@ -1428,7 +1437,8 @@
           "ip",
           "userAgent",
           "details",
-          "actorDeleted"
+          "actorDeleted",
+          "actorService"
         ],
         "type": "object"
       },

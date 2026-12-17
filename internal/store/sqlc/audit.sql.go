@@ -131,7 +131,8 @@ func (q *Queries) LastAuditHMAC(ctx context.Context) ([]byte, error) {
 }
 
 const listAuditActors = `-- name: ListAuditActors :many
-SELECT a.actor_name, CAST(MAX(COALESCE(u.deleted_at IS NOT NULL, 0)) AS INTEGER) AS deleted
+SELECT a.actor_name, CAST(MAX(COALESCE(u.deleted_at IS NOT NULL, 0)) AS INTEGER) AS deleted,
+       CAST(MAX(COALESCE(u.kind = 'service', 0)) AS INTEGER) AS service
 FROM audit_log a
 LEFT JOIN users u ON u.id = a.actor_id
 WHERE CAST(?1 AS INTEGER) = 0
@@ -150,10 +151,11 @@ type ListAuditActorsParams struct {
 type ListAuditActorsRow struct {
 	ActorName string
 	Deleted   int64
+	Service   int64
 }
 
 // The distinct actor names, under the same scope as ListAuditPage, each with
-// whether the user behind it has been deleted.
+// whether the user behind it has been deleted and whether it is a service account.
 func (q *Queries) ListAuditActors(ctx context.Context, arg ListAuditActorsParams) ([]ListAuditActorsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listAuditActors, arg.Scoped, arg.AnyEnv, arg.Envs)
 	if err != nil {
@@ -163,7 +165,7 @@ func (q *Queries) ListAuditActors(ctx context.Context, arg ListAuditActorsParams
 	var items []ListAuditActorsRow
 	for rows.Next() {
 		var i ListAuditActorsRow
-		if err := rows.Scan(&i.ActorName, &i.Deleted); err != nil {
+		if err := rows.Scan(&i.ActorName, &i.Deleted, &i.Service); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -283,7 +285,8 @@ func (q *Queries) ListAuditForVerify(ctx context.Context, arg ListAuditForVerify
 }
 
 const listAuditPage = `-- name: ListAuditPage :many
-SELECT a.seq, a.id, a.ts, a.actor_type, a.actor_id, a.actor_name, a."action", a.target_type, a.target_id, a.env_id, a.result, a.reason, a.ip, a.user_agent, a.details, a.key_id, a.prev_hmac, a.hmac, CAST(COALESCE(u.deleted_at IS NOT NULL, 0) AS INTEGER) AS actor_deleted
+SELECT a.seq, a.id, a.ts, a.actor_type, a.actor_id, a.actor_name, a."action", a.target_type, a.target_id, a.env_id, a.result, a.reason, a.ip, a.user_agent, a.details, a.key_id, a.prev_hmac, a.hmac, CAST(COALESCE(u.deleted_at IS NOT NULL, 0) AS INTEGER) AS actor_deleted,
+       CAST(COALESCE(u.kind = 'service', 0) AS INTEGER) AS actor_service
 FROM audit_log a
 LEFT JOIN users u ON u.id = a.actor_id
 WHERE (CAST(?1 AS TEXT) = '' OR a.actor_name = ?1)
@@ -336,6 +339,7 @@ type ListAuditPageRow struct {
 	PrevHmac     []byte
 	Hmac         []byte
 	ActorDeleted int64
+	ActorService int64
 }
 
 // actions is a JSON array of action keys, not sqlc.slice: sqlc numbers a slice
@@ -352,7 +356,9 @@ type ListAuditPageRow struct {
 // path; empty means every entry, and security is the one value the API allows.
 // It sits inside the scoped query, so a scoped reader sees only their own.
 // actor_deleted is a display-time join to the user tombstone (D-22c): the signed
-// row is never rewritten when a user is deleted.
+// row is never rewritten when a user is deleted. actor_service is read from the
+// same join (users.kind), so a request made with a service account's token shows
+// the account as the actor and the flag with it (Phase 42 D-15, D-22).
 func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([]ListAuditPageRow, error) {
 	rows, err := q.db.QueryContext(ctx, listAuditPage,
 		arg.Actor,
@@ -394,6 +400,7 @@ func (q *Queries) ListAuditPage(ctx context.Context, arg ListAuditPageParams) ([
 			&i.PrevHmac,
 			&i.Hmac,
 			&i.ActorDeleted,
+			&i.ActorService,
 		); err != nil {
 			return nil, err
 		}
