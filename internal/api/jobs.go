@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/ianglennon/tierplan/internal/acme"
+	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/ingresscert"
+	"github.com/ianglennon/tierplan/internal/janitor"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/updates"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
+)
+
+// problemJobNotFound is the one problem code of every job the unified route does not show: unknown,
+// expired, dropped, lost on a restart, not served or not visible to the caller (Phase 43, D-08, D-17).
+const problemJobNotFound = "job_not_found"
+
+// jobRestoreKind is the kind of the restore job that runs on a private hub of its own, never on the shared one
+// (internal/api/updates_stack.go). It has no environment and is named here so the table says it is not served.
+const jobRestoreKind = "stack.restore"
+
+// jobRouteDescription is the OpenAPI description of GET /api/jobs/{jobId} (D-17, D-29, D-31, D-33).
+const jobRouteDescription = "The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. " +
+	"Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. " +
+	"It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. " +
+	"The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. " +
+	"A token sees a job only in an environment it can still reach, its owner's jobs included. " +
+	"Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. " +
+	"Open to sessions and to read and write tokens."
+
+// JobsDeps are the dependencies of the unified job status route.
+type JobsDeps struct {
+	// Hub is the job hub every start route puts its job in. Nil answers 503 jobs_unavailable.
+	Hub *jobs.Hub
+	// Checker decides who sees the job's environment. Nil leaves only a session's own jobs readable.
+	Checker *rbac.Checker
+	Log     *slog.Logger
+}
+
+// JobPathInput is the path of the unified job route.
+type JobPathInput struct {
+	JobID string `path:"jobId" minLength:"1" maxLength:"64" doc:"The job's ID, as the start route answered it"`
+}
+
+// JobItemBody is one item of a job as the unified route shows it. It is a whitelist (D-10): it has no field for an
+// item's sub-parts.
+type JobItemBody struct {
+	ID      string            `json:"id" doc:"The item's ID, stable within the job"`
+	Label   string            `json:"label" doc:"The item's name: a step's words, a service's name or a node's"`
+	Parent  string            `json:"parent" doc:"The ID of the item this one belongs to, empty for a top-level item"`
+	Kind    string            `json:"kind" doc:"What sort of item this is (step, service, task, group ...), empty for none"`
+	State   string            `json:"state" enum:"waiting,running,done,failed,skipped,cancelled" doc:"Where the item is. skipped is an item that was not run because an earlier one failed"`
+	Code    string            `json:"code" doc:"A stable word for how an item failed or was not run, empty otherwise"`
+	Message string            `json:"message" doc:"A sentence for the code"`
+	Detail  string            `json:"detail" doc:"The engine's own words about a failed item, cleaned and clipped, with secret values hidden. Empty when there are none"`
+	Current int64             `json:"current" doc:"How many of total were done, in unit"`
+	Total   int64             `json:"total" doc:"How many there are to do, 0 until known"`
+	Unit    string            `json:"unit" doc:"What current and total count (bytes, services, tasks ...), or empty"`
+	Done    int               `json:"done" doc:"How many parts of the item (the layers of an image) have finished"`
+	Count   int               `json:"count" doc:"How many parts the item has"`
+	Result  map[string]string `json:"result" doc:"What the item produced, as named strings; an empty object when it has produced nothing"`
+}
+
+// JobBody is a job as the unified route shows it. It is a whitelist (D-10): it has no field for the job's Meta, its
+// owner or its output lines, which hold request data and identities that must not cross.
+type JobBody struct {
+	ID         string        `json:"id" doc:"The job's ID"`
+	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert"`
+	EnvID      string        `json:"envId" doc:"The environment the job works on"`
+	State      string        `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished"`
+	CreatedAt  string        `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
+	FinishedAt string        `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
+	Items      []JobItemBody `json:"items" doc:"The job's items, in order"`
+}
+
+// JobOutput wraps JobBody for huma.
+type JobOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         JobBody
+}
+
+// jobRule is what the unified route knows of one kind of job. It holds no permission: per D-31 anyone who can see the job's
+// environment reads every served kind there, and the per-kind routes keep their own, narrower rules (D-06).
+type jobRule struct {
+	// notServed says the route never shows jobs of this kind: they have no environment (D-08 step 1, D-24).
+	notServed bool
+	// scrub removes what only the job's starter may see; nil for none (D-27, D-33).
+	scrub func(jobs.Job) jobs.Job
+}
+
+// jobPrefixRule is a rule for every kind that starts with prefix.
+type jobPrefixRule struct {
+	prefix string
+	rule   jobRule
+}
+
+// jobRules is the table of the kinds the shared hub carries, by exact kind (D-09, D-32). A kind missing from it and from
+// jobPrefixRules is not served: deny by default. TestJobKindTableCoversEveryStartedKind fails when a started kind is in neither.
+var jobRules = map[string]jobRule{
+	pullJobKind:         {},
+	serviceJobKind:      {scrub: scrubServiceResults},
+	updates.JobKind:     {},
+	vulnscan.JobKind:    {},
+	janitor.JobKind:     {},
+	ingresscert.JobKind: {},
+	acme.JobKind:        {notServed: true},
+	jobRestoreKind:      {notServed: true},
+}
+
+// jobPrefixRules holds the families of kinds: every stack job and every ingress job.
+var jobPrefixRules = []jobPrefixRule{
+	{prefix: stackJobKindPrefix},
+	{prefix: ingressJobKindPrefix},
+}
+
+// jobRuleFor is the rule for a kind, and false for a kind the table does not know.
+func jobRuleFor(kind string) (jobRule, bool) {
+	if r, ok := jobRules[kind]; ok {
+		return r, true
+	}
+	for _, pr := range jobPrefixRules {
+		if strings.HasPrefix(kind, pr.prefix) {
+			return pr.rule, true
+		}
+	}
+	return jobRule{}, false
+}
+
+// scrubServiceResults is a copy of the job whose item results lack the keys only the person who started a service change may
+// see: its problem and its result body, which hold Docker's words and the write's warnings (D-27, D-33). serviceId stays.
+func scrubServiceResults(j jobs.Job) jobs.Job {
+	items := make([]jobs.Item, len(j.Items))
+	for i, it := range j.Items {
+		it.Result = withoutKeys(it.Result, serviceResultProblem, serviceResultBody)
+		items[i] = it
+	}
+	j.Items = items
+	return j
+}
+
+// jobVisible reports whether the caller may read the job on the unified route, and whether it does as the job's owner. The order
+// is D-08 with D-31 as its last step: a kind that is not served, or a job with no environment, is never visible; a token must
+// still reach the job's environment after narrowing, its owner's jobs included; the owner sees the job; anyone else needs
+// environments.read on the job's environment. A session is not narrowed (D-23).
+func jobVisible(ctx context.Context, d JobsDeps, p *rbac.Principal, job jobs.Job) (visible, owner bool) {
+	rule, ok := jobRuleFor(job.Kind)
+	if !ok || rule.notServed || job.EnvID == "" {
+		return false, false
+	}
+	if p.Token != nil {
+		if d.Checker == nil {
+			return false, false
+		}
+		ea, err := d.Checker.EnvAccess(ctx, p, job.EnvID)
+		if err != nil || ea.Role == rbac.RoleNone {
+			return false, false
+		}
+	}
+	if job.Owner == stackJobOwner(p) {
+		return true, true
+	}
+	if d.Checker == nil {
+		return false, false
+	}
+	dec := d.Checker.Check(ctx, p, rbac.Requirement{Perm: rbac.PermEnvironmentsRead, Scope: rbac.ScopeEnvironment}, job.EnvID)
+	return dec.Err == nil && dec.Allowed, false
+}
+
+// jobNotFound is the one answer for every job the caller may not read, so the body cannot tell the reasons apart (D-08, D-17).
+// Cache-Control: no-store comes from the route's operation middleware.
+func jobNotFound() error {
+	return httpx.Problem(http.StatusNotFound, problemJobNotFound,
+		"This job is not here: it is unknown, it has expired or been dropped, it was lost when TierPlan restarted, or it is not visible to you.")
+}
+
+// jobBody is the whitelisted body of a job, field by field.
+func jobBody(j jobs.Job) JobBody {
+	b := JobBody{
+		ID: j.ID, Kind: j.Kind, EnvID: j.EnvID, State: j.State,
+		CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt),
+		Items: make([]JobItemBody, 0, len(j.Items)),
+	}
+	for _, it := range j.Items {
+		res := it.Result
+		if res == nil {
+			res = map[string]string{}
+		}
+		b.Items = append(b.Items, JobItemBody{
+			ID: it.ID, Label: it.Label, Parent: it.Parent, Kind: it.Kind, State: it.State, Code: it.Code, Message: it.Message,
+			Detail: it.Detail, Current: it.Current, Total: it.Total, Unit: it.Unit, Done: it.Done, Count: it.Count, Result: res,
+		})
+	}
+	return b
+}
+
+// RegisterJobs registers GET /api/jobs/{jobId}, one read route over the job hub that a script polls to follow any job
+// (Phase 43, JOB-02, JOB-04).
+func RegisterJobs(r *httpx.Router, d JobsDeps) {
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	httpx.Register(r, huma.Operation{
+		OperationID: "getJob", Method: http.MethodGet, Path: "/api/jobs/{jobId}",
+		Summary: "A job's status", Description: jobRouteDescription, Tags: []string{"jobs"},
+		// Every answer of the route is private and never cached, huma's own 422 included (D-11).
+		Middlewares: huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+			ctx.SetHeader("Cache-Control", "no-store")
+			next(ctx)
+		}},
+	}, rbac.SelfServiceRead,
+		func(ctx context.Context, in *JobPathInput) (*JobOutput, error) {
+			p := httpx.PrincipalFrom(ctx)
+			if p == nil {
+				return nil, huma.Error500InternalServerError("internal error")
+			}
+			if d.Hub == nil {
+				return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now.")
+			}
+			job, ok := d.Hub.Get(in.JobID)
+			if !ok {
+				return nil, jobNotFound()
+			}
+			visible, owner := jobVisible(ctx, d, p, job)
+			if !visible {
+				return nil, jobNotFound()
+			}
+			if rule, _ := jobRuleFor(job.Kind); !owner && rule.scrub != nil {
+				job = rule.scrub(job)
+			}
+			return &JobOutput{CacheControl: "no-store", Body: jobBody(job)}, nil
+		})
+}
