@@ -6774,7 +6774,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a user's display name and email
-         * @description Send displayName, email or both, with the updatedAt you read. If the user changed since, nothing is saved and the answer is 409 stale_change. The username can never be changed and is not accepted. An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing.
+         * @description Send displayName, email or both, with the updatedAt you read. If the user changed since, nothing is saved and the answer is 409 stale_change. The username can never be changed and is not accepted. A service account has no profile: 409 service_account. An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing.
          */
         patch: operations["updateUser"];
         trace?: never;
@@ -6910,7 +6910,7 @@ export interface paths {
         put?: never;
         /**
          * Turn instance admin on or off for a user
-         * @description Instance authority belongs to a user, never to a team. Setting what is already set changes nothing. Turning it off for the last active instance admin answers 409 last_instance_admin. Answers the user as they now are.
+         * @description Instance authority belongs to a user, never to a team. Setting what is already set changes nothing. Turning it off for the last active instance admin answers 409 last_instance_admin. A service account can never be an instance admin: 409 service_account_not_admin. Answers the user as they now are.
          */
         post: operations["setInstanceAdmin"];
         delete?: never;
@@ -6930,7 +6930,7 @@ export interface paths {
         put?: never;
         /**
          * Replace a user's invite link
-         * @description For a user who has not yet set a password. The new link replaces the previous one, which stops working at once, and is valid for TIERPLAN_INVITE_TTL. A user who has already set a password answers 409 not_invited; an unknown or deleted user answers 404 user_not_found.
+         * @description For a user who has not yet set a password. The new link replaces the previous one, which stops working at once, and is valid for TIERPLAN_INVITE_TTL. A user who has already set a password answers 409 not_invited; a service account answers 409 service_account; an unknown or deleted user answers 404 user_not_found.
          */
         post: operations["regenerateInvite"];
         delete?: never;
@@ -6970,7 +6970,7 @@ export interface paths {
         put?: never;
         /**
          * Issue a password reset link
-         * @description Ends every session of the user at once, in the same step that makes the link, and answers a one-time link built like an invite's that lets them choose a new password. It is valid for TIERPLAN_INVITE_TTL (72 hours by default) and replaces any link they held. TierPlan sends no email: the admin hands the link over. A disabled user answers 409 user_disabled; an unknown or deleted user answers 404 user_not_found. Audited as user.password_reset_issued with the number of sessions ended.
+         * @description Ends every session of the user at once, in the same step that makes the link, and answers a one-time link built like an invite's that lets them choose a new password. It is valid for TIERPLAN_INVITE_TTL (72 hours by default) and replaces any link they held. TierPlan sends no email: the admin hands the link over. A disabled user answers 409 user_disabled; a service account has no password: 409 service_account; an unknown or deleted user answers 404 user_not_found. Audited as user.password_reset_issued with the number of sessions ended.
          */
         post: operations["resetUserPassword"];
         delete?: never;

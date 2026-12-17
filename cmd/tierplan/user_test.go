@@ -244,3 +244,30 @@ func TestUserResetPasswordNeedsAnArgumentAndNeverGeneratesAKey(t *testing.T) {
 		t.Fatalf("reset-password created a key file: %v", matches)
 	}
 }
+
+// A service account has no password, so a reset for its name is refused with a message that says why, and
+// no link or audit entry is written (Phase 42, D-10).
+func TestUserResetPasswordRefusesAServiceAccount(t *testing.T) {
+	dir, st := seedDataDir(t, 0)
+	activeAdmin(t, st)
+	n := time.Now().UnixNano()
+	if _, err := st.Write.Exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at, password_changed_at, kind, description)
+		VALUES ('u-bot', 'deploy-bot', '', ?, ?, ?, 'service', 'nightly deploys')`, n, n, n); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, err := runCLI(t, dir, "user", "reset-password", "Deploy-Bot")
+	if err == nil {
+		t.Fatalf("reset-password for a service account = %q, %q, nil; want a non-zero exit", out, errOut)
+	}
+	if out != "" || !strings.Contains(errOut, "service account") || !strings.Contains(errOut, "no password") {
+		t.Fatalf("stdout %q, stderr %q: want nothing printed and a message saying it is a service account with no password", out, errOut)
+	}
+	var links, entries int
+	if err := st.Read.QueryRow(`SELECT COUNT(*) FROM user_links WHERE user_id = 'u-bot'`).Scan(&links); err != nil || links != 0 {
+		t.Fatalf("links = %d, %v, want none", links, err)
+	}
+	if err := st.Read.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&entries); err != nil || entries != 0 {
+		t.Fatalf("audit entries = %d, %v, want none: a refusal writes nothing", entries, err)
+	}
+}

@@ -60,6 +60,9 @@ var errNoSuchUser = errors.New("no such user")
 // errUserDisabled is a reset for a user who cannot sign in.
 var errUserDisabled = errors.New("user is disabled")
 
+// errServiceAccount is a reset for a service account, which has no password to reset.
+var errServiceAccount = errors.New("that is a service account")
+
 // hostTools is what a command that changes the instance from the host needs: the
 // store and an audit writer that signs with the server's own key. The `user` and
 // `https` subcommands share it.
@@ -174,6 +177,9 @@ func runUserResetPassword(cmd *cobra.Command, name string) error {
 	case errors.Is(err, access.ErrUserDisabled):
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s is disabled: enable them in TierPlan first\n", name)
 		return errUserDisabled
+	case errors.Is(err, access.ErrServiceAccount):
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s is a service account and has no password to reset: it holds tokens, which an instance admin manages in TierPlan\n", name)
+		return errServiceAccount
 	case err != nil:
 		return tools.fail(err)
 	}
