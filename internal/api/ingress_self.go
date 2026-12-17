@@ -93,11 +93,13 @@ type IngressSelfRoutePreviewOutput struct {
 
 // IngressSelfRouteStartBody is the answer to the switch-on and the switch-off: the job that does it.
 type IngressSelfRouteStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressSelfRouteStartOutput wraps IngressSelfRouteStartBody for huma.
 type IngressSelfRouteStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressSelfRouteStartBody
 }

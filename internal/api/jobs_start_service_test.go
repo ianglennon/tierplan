@@ -6,6 +6,7 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -179,4 +180,78 @@ func TestJobStartServiceCreateDocumentsTheLink(t *testing.T) {
 	if schema.Properties["statusUrl"] == nil {
 		t.Errorf("the 202 body schema has no statusUrl: %v", schema.Properties)
 	}
+}
+
+// linkedIngressStart requires an ingress start answer to be a 202 that carries its status link, then waits
+// for its job so the next step starts from a settled swarm. The ingress jobs run on their own hub in the
+// fixture, so the link is asserted and not followed (the server's one hub is covered by 43-02).
+func linkedIngressStart(t *testing.T, hub *jobs.Hub, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s, want 202", rec.Code, rec.Body)
+	}
+	id := startedJobID(t, rec)
+	assertLinked(t, rec, id)
+	if _, err := hub.Wait(testsupport.Context(t), id); err != nil {
+		t.Fatalf("wait for the job: %v", err)
+	}
+}
+
+// Every ingress start answer carries the status link (D-03): the enable, the disable, the self route's
+// switch-on and switch-off, and the virtual IP's enable, change and disable.
+func TestJobStartIngressLinksTheStatus(t *testing.T) {
+	t.Parallel()
+
+	t.Run("enableIngress", func(t *testing.T) {
+		t.Parallel()
+		f := newDeployFix(t, false)
+		linkedIngressStart(t, f.hub, f.credCall(t, f.adminA, http.MethodPost, "/api/env/"+f.envA+"/ingress/enable", `{}`))
+	})
+
+	t.Run("disableIngress", func(t *testing.T) {
+		t.Parallel()
+		f := newDeployFix(t, false)
+		f.enableThroughTheRoute(t)
+		linkedIngressStart(t, f.hub, f.credCall(t, f.adminA, http.MethodPost, "/api/env/"+f.envA+"/ingress/disable", ``))
+	})
+
+	t.Run("enableIngressSelfRoute", func(t *testing.T) {
+		t.Parallel()
+		f := newSelfRouteFix(t, nil)
+		linkedIngressStart(t, f.hub, f.credCall(t, f.admin, http.MethodPost, f.selfPath(""), selfRouteHostBody))
+	})
+
+	t.Run("disableIngressSelfRoute", func(t *testing.T) {
+		t.Parallel()
+		f := newSelfRouteFix(t, nil)
+		f.claim(t)
+		linkedIngressStart(t, f.hub, f.credCall(t, f.admin, http.MethodDelete, f.selfPath(""), ""))
+	})
+
+	t.Run("enableIngressVIP", func(t *testing.T) {
+		t.Parallel()
+		v := newVIPWriteFix(t, nil)
+		base := "/api/env/" + v.envA + "/ingress/vip"
+		linkedIngressStart(t, v.hub, v.credCall(t, v.adminA, http.MethodPost, base, vipBody(vipWriteAddress)))
+	})
+
+	t.Run("changeIngressVIP", func(t *testing.T) {
+		t.Parallel()
+		v := newVIPWriteFix(t, nil)
+		base := "/api/env/" + v.envA + "/ingress/vip"
+		if job := v.startAndWait(t, http.MethodPost, base, vipBody(vipWriteAddress)); job.State != jobs.JobDone {
+			t.Fatalf("enable job = %+v, want done", job)
+		}
+		linkedIngressStart(t, v.hub, v.credCall(t, v.adminA, http.MethodPut, base, vipBody("10.9.0.60/24")))
+	})
+
+	t.Run("disableIngressVIP", func(t *testing.T) {
+		t.Parallel()
+		v := newVIPWriteFix(t, nil)
+		base := "/api/env/" + v.envA + "/ingress/vip"
+		if job := v.startAndWait(t, http.MethodPost, base, vipBody(vipWriteAddress)); job.State != jobs.JobDone {
+			t.Fatalf("enable job = %+v, want done", job)
+		}
+		linkedIngressStart(t, v.hub, v.credCall(t, v.adminA, http.MethodDelete, base, ""))
+	})
 }
