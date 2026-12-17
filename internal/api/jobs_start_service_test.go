@@ -6,9 +6,13 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -104,4 +108,75 @@ func TestJobCapRetryAfterOnServiceJobs(t *testing.T) {
 	})
 
 	assertRefusedAtCap(t, op.apply("svc-api", body), "too_many_deploys")
+}
+
+// A checked service create answers 202 with its status link; one that is not checked answers 201 with no
+// job and so no link (D-25, T-43-16).
+func TestJobStartServiceCreateLinksTheStatus(t *testing.T) {
+	t.Parallel()
+	t.Run("checked", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		f, e := gatedServiceEnv(t, gate, editableService(nil))
+		admin := f.caller(t, e, "envadmin-1", "admin")
+
+		rec := admin.create(chatBody(t, nil, nil))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("create: %d %s, want 202", rec.Code, rec.Body)
+		}
+		id := startedJobID(t, rec)
+		assertLinked(t, rec, id)
+		if _, err := f.jobHub.Wait(testsupport.Context(t), id); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("not checked", func(t *testing.T) {
+		t.Parallel()
+		gate := stackopstest.NewFakeScanGate()
+		gate.PolicyAnswer = stackops.GatePolicy{Gated: false, Skip: stackops.SkipAgentNeeded}
+		f, e := gatedServiceEnv(t, gate, editableService(nil))
+		admin := f.caller(t, e, "envadmin-1", "admin")
+
+		rec := admin.create(chatBody(t, nil, nil))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create: %d %s, want 201", rec.Code, rec.Body)
+		}
+		assertNoLink(t, rec.Header(), rec.Body.Bytes())
+	})
+}
+
+// createService's hand-added 202 response documents Location and Retry-After beside Cache-Control, and its
+// body schema has statusUrl.
+func TestJobStartServiceCreateDocumentsTheLink(t *testing.T) {
+	t.Parallel()
+	r := httpx.New(httpx.Options{})
+	api.RegisterServices(r, api.ServicesDeps{})
+	doc := r.API().OpenAPI()
+	item := doc.Paths["/api/env/{envId}/services"]
+	if item == nil || item.Post == nil {
+		t.Fatal("POST /api/env/{envId}/services is not in the OpenAPI document")
+	}
+	resp := item.Post.Responses["202"]
+	if resp == nil {
+		t.Fatal("createService has no 202 response")
+	}
+	for _, h := range []string{"Location", "Retry-After", "Cache-Control"} {
+		if resp.Headers[h] == nil {
+			t.Errorf("the 202 response lacks the %s header: %v", h, resp.Headers)
+		}
+	}
+	schema := resp.Content["application/json"].Schema
+	if schema == nil {
+		t.Fatal("the 202 response has no body schema")
+	}
+	if schema.Ref != "" {
+		name := schema.Ref[strings.LastIndex(schema.Ref, "/")+1:]
+		schema = doc.Components.Schemas.Map()[name]
+		if schema == nil {
+			t.Fatalf("the 202 body schema %s is not in the components", name)
+		}
+	}
+	if schema.Properties["statusUrl"] == nil {
+		t.Errorf("the 202 body schema has no statusUrl: %v", schema.Properties)
+	}
 }
