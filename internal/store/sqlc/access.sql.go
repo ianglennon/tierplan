@@ -97,7 +97,7 @@ func (q *Queries) DeleteUserMemberships(ctx context.Context, userID string) (int
 }
 
 const getUserByUsernameAny = `-- name: GetUserByUsernameAny :one
-SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at FROM users WHERE username = ?
+SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at, kind, description, created_by FROM users WHERE username = ?
 `
 
 // Finds a username whether the user is live or a tombstone (deleted_at set). A
@@ -120,6 +120,9 @@ func (q *Queries) GetUserByUsernameAny(ctx context.Context, username string) (Us
 		&i.Email,
 		&i.DeletedAt,
 		&i.LastLoginAt,
+		&i.Kind,
+		&i.Description,
+		&i.CreatedBy,
 	)
 	return i, err
 }

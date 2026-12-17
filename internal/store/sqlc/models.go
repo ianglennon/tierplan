@@ -945,6 +945,9 @@ type User struct {
 	Email             string
 	DeletedAt         sql.NullInt64
 	LastLoginAt       sql.NullInt64
+	Kind              string
+	Description       string
+	CreatedBy         string
 }
 
 type UserLink struct {

@@ -25,7 +25,7 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at FROM users WHERE id = ?
+SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at, kind, description, created_by FROM users WHERE id = ?
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id string) (User, error) {
@@ -46,12 +46,15 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (User, error) {
 		&i.Email,
 		&i.DeletedAt,
 		&i.LastLoginAt,
+		&i.Kind,
+		&i.Description,
+		&i.CreatedBy,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at FROM users WHERE username = ?
+SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at, kind, description, created_by FROM users WHERE username = ?
 `
 
 // Usernames are stored lowercase; callers lower-case before looking up (D-35).
@@ -73,6 +76,9 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.Email,
 		&i.DeletedAt,
 		&i.LastLoginAt,
+		&i.Kind,
+		&i.Description,
+		&i.CreatedBy,
 	)
 	return i, err
 }

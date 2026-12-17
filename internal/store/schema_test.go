@@ -770,8 +770,8 @@ func TestAPITokensArriveOnA00053Database(t *testing.T) {
 	if from != 53 {
 		t.Fatalf("migrated from %d, want 53", from)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 55 {
-		t.Fatalf("SchemaVersion = %d, %v; want 55", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 56 {
+		t.Fatalf("SchemaVersion = %d, %v; want 56", v, err)
 	}
 	for _, name := range []string{"api_tokens", "api_token_envs"} {
 		if !hasTable(t, s, name) {
@@ -915,7 +915,43 @@ func migrateFrom54(t *testing.T, setup func(exec func(q string, args ...any))) (
 	return s, res.From
 }
 
-// A schema-54 database holding a token migrates to 55 and the token still authenticates through the bearer path
+// upTo55 is the embedded migrations as far as 00055, the token rotation columns of Phase 41, the last before the
+// service-account columns (Phase 42).
+func upTo55(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := upTo54(t)
+	data, err := os.ReadFile("migrations/00055_api_token_rotation.sql") //nolint:gosec // a test reads the embedded migration file by its fixed name
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["00055_api_token_rotation.sql"] = &fstest.MapFile{Data: data}
+	return m
+}
+
+// migrateFrom55 opens a store, migrates it to 00055, runs setup on it, and migrates it on to the embedded latest. It
+// returns the store and the version the second migration started from.
+func migrateFrom55(t *testing.T, setup func(exec func(q string, args ...any))) (*store.Store, int64) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0-pre", DataDir: dir, Migrations: upTo55(t)}); err != nil {
+		t.Fatal(err)
+	}
+	setup(func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir})
+	if err != nil {
+		t.Fatalf("migrate from 00055: %v", err)
+	}
+	return s, res.From
+}
+
+// A schema-54 database holding a token migrates to the latest schema and the token still authenticates through the bearer path
 // (Phase 41 D-09, research Pitfall 6).
 func TestAPITokenRotationColumnsArriveOnA00054Database(t *testing.T) {
 	ctx := context.Background()
@@ -931,8 +967,8 @@ func TestAPITokenRotationColumnsArriveOnA00054Database(t *testing.T) {
 	if from != 54 {
 		t.Fatalf("migrated from %d, want 54", from)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 55 {
-		t.Fatalf("SchemaVersion = %d, %v; want 55", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 56 {
+		t.Fatalf("SchemaVersion = %d, %v; want 56", v, err)
 	}
 
 	t.Run("the migrated token still authenticates", func(t *testing.T) {
