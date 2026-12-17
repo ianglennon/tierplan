@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { serviceAccountsQuery } from "@/api/service-accounts";
 import { addTeamMembers, type TeamDetail, teamsQuery } from "@/api/teams";
 import { usersQuery } from "@/api/users";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -19,6 +20,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -26,14 +28,26 @@ import { cn } from "@/lib/utils";
 // 44px targets under 768px (D-64), the dense 32px size from there up.
 const TOUCH_HEIGHT = "h-11 md:h-8";
 
+// One row of the list: a person or a service account, whichever the team can take.
+interface Candidate {
+  id: string;
+  name: string;
+  // The display name of a person, the description of a service account.
+  subtitle: string;
+  service: boolean;
+}
+
 interface AddMembersPopoverProps {
   team: TeamDetail;
 }
 
-// AddMembersPopover is "Add members" (D-25): a list of the users who are not in
-// the team yet, searched in the browser, with a check mark on each one picked and
-// a footer button that adds them all in one request. The list scrolls inside
-// 320px however many users there are. The users are read when it opens.
+// AddMembersPopover is "Add members" (D-25): a list of the users and service
+// accounts who are not in the team yet, sorted together by name and searched in
+// the browser, with a check mark on each one picked and a footer button that
+// adds them all in one request. A service account carries the badge and its
+// description (AM-04, D-15). The list scrolls inside 320px however many there
+// are. Both lists are read when it opens; the service accounts never hold the
+// users back, so a slow or failed read of them leaves the users working.
 export function AddMembersPopover({ team }: AddMembersPopoverProps) {
   const t = useT();
   const queryClient = useQueryClient();
@@ -44,9 +58,23 @@ export function AddMembersPopover({ team }: AddMembersPopoverProps) {
   // A second click can land before the pending state has rendered.
   const inFlight = useRef(false);
   const users = useQuery({ ...usersQuery, enabled: open });
+  const serviceAccounts = useQuery({ ...serviceAccountsQuery, enabled: open });
 
   const members = new Set((team.members ?? []).map((m) => m.userId));
-  const candidates = (users.data ?? []).filter((u) => !members.has(u.id));
+  const serviceIds = new Set((serviceAccounts.data ?? []).map((a) => a.id));
+  const candidates: Candidate[] = [
+    ...(users.data ?? [])
+      .filter((u) => !serviceIds.has(u.id))
+      .map((u) => ({ id: u.id, name: u.username, subtitle: u.displayName ?? "", service: false })),
+    ...(serviceAccounts.data ?? []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      subtitle: a.description,
+      service: true,
+    })),
+  ]
+    .filter((c) => !members.has(c.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   function toggle(id: string) {
     setPicked((now) => (now.includes(id) ? now.filter((p) => p !== id) : [...now, id]));
@@ -84,6 +112,7 @@ export function AddMembersPopover({ team }: AddMembersPopoverProps) {
       // Whatever happened, the screen reads the team and the users again.
       void queryClient.invalidateQueries({ queryKey: teamsQuery.queryKey });
       void queryClient.invalidateQueries({ queryKey: usersQuery.queryKey });
+      void queryClient.invalidateQueries({ queryKey: serviceAccountsQuery.queryKey });
     } finally {
       inFlight.current = false;
       setPending(false);
@@ -115,7 +144,7 @@ export function AddMembersPopover({ team }: AddMembersPopoverProps) {
                 {t("teams.members.add.failed")}
               </p>
             ) : null}
-            {users.data && candidates.length === 0 ? (
+            {users.data && !serviceAccounts.isPending && candidates.length === 0 ? (
               <p className="px-3 py-3 text-sm text-muted-foreground">
                 {t("teams.members.add.none")}
               </p>
@@ -128,8 +157,8 @@ export function AddMembersPopover({ team }: AddMembersPopoverProps) {
               return (
                 <CommandItem
                   key={u.id}
-                  value={u.username}
-                  keywords={u.displayName ? [u.displayName] : undefined}
+                  value={u.name}
+                  keywords={u.subtitle ? [u.subtitle] : undefined}
                   data-checked={checked ? "true" : undefined}
                   aria-checked={checked}
                   onSelect={() => toggle(u.id)}
@@ -144,16 +173,15 @@ export function AddMembersPopover({ team }: AddMembersPopoverProps) {
                   >
                     {checked ? <Check className="size-3" /> : null}
                   </span>
-                  <span className="flex min-w-0 flex-col">
-                    <span className="truncate" title={u.username}>
-                      {u.username}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate" title={u.name}>
+                      {u.name}
                     </span>
-                    {u.displayName ? (
-                      <span className="truncate text-xs text-muted-foreground">
-                        {u.displayName}
-                      </span>
+                    {u.subtitle ? (
+                      <span className="truncate text-xs text-muted-foreground">{u.subtitle}</span>
                     ) : null}
                   </span>
+                  {u.service ? <ServiceAccountBadge /> : null}
                 </CommandItem>
               );
             })}
