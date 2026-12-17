@@ -101,7 +101,7 @@ func TestServiceAccountLifecycle(t *testing.T) {
 
 	// D-13: disabling a service account ends nothing it does not have and leaves its tokens in place.
 	for _, name := range []string{"first", "second"} {
-		if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, "deploy-bot", access.CreateTokenInput{Name: name}); err != nil {
+		if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, "deploy-bot", access.CreateTokenInput{Name: name}, asService); err != nil {
 			t.Fatal(err)
 		}
 	}

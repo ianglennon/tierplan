@@ -151,15 +151,10 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 	if err != nil {
 		return TokenInfo{}, "", err
 	}
-	secret, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
-	if err != nil {
-		return TokenInfo{}, "", fmt.Errorf("access: mint token: %w", err)
-	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return TokenInfo{}, "", fmt.Errorf("access: token id: %w", err)
 	}
-	hint := auth.TokenHint(secret)
 
 	tx, err := s.Store.Write.BeginTx(ctx, nil)
 	if err != nil {
@@ -168,13 +163,17 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
-	owner, err := liveUserTx(ctx, q, ownerID)
+	owner, err := ownerForTokenChange(ctx, q, ownerID, o)
 	if err != nil {
 		return TokenInfo{}, "", err
 	}
-	if owner.Disabled != 0 {
-		return TokenInfo{}, "", ErrNotFound
+	// The prefix follows the owner's stored kind, read in this transaction, so a secret that acts as a
+	// service account is never minted for a human and the reverse (AM-05).
+	secret, err := auth.NewToken(tokenPrefixOf(owner.Kind), rand.Reader)
+	if err != nil {
+		return TokenInfo{}, "", fmt.Errorf("access: mint token: %w", err)
 	}
+	hint := auth.TokenHint(secret)
 	liveAt := sql.NullInt64{Int64: now.UnixNano(), Valid: true}
 	taken, err := q.LiveOwnerAPITokenNameTaken(ctx, sqlc.LiveOwnerAPITokenNameTakenParams{OwnerID: ownerID, Name: name, Now: liveAt})
 	if err != nil {
@@ -213,6 +212,7 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 		// The writer may cut a long list; env_count stays whole (research Pitfall 8).
 		details["env_ids"] = strings.Join(envIDs, ",")
 	}
+	addOwnerKind(details, owner.Kind)
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: audit.ActionTokenCreated, TargetType: audit.TargetTypeAPIToken, TargetID: id.String(),
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent, Details: details,
@@ -236,6 +236,40 @@ func (s *Service) CreateToken(ctx context.Context, actor audit.Actor, ownerID st
 		info.ExpiresAt = &t
 	}
 	return info, secret, nil
+}
+
+// ownerForTokenChange reads the owner of a token about to be minted or replaced, inside the caller's write
+// transaction. The owner must be a live account of the kind the call expects (ErrNotFound otherwise, AM-05).
+// A disabled service account is ErrServiceAccountDisabled (D-14); a disabled human stays ErrNotFound, as
+// in Phase 40, so the response does not say the person exists.
+func ownerForTokenChange(ctx context.Context, q *sqlc.Queries, ownerID string, o options) (sqlc.User, error) {
+	owner, err := liveAccountTx(ctx, q, ownerID, o.accountKind())
+	if err != nil {
+		return sqlc.User{}, err
+	}
+	if owner.Disabled != 0 {
+		if owner.Kind == KindService {
+			return sqlc.User{}, ErrServiceAccountDisabled
+		}
+		return sqlc.User{}, ErrNotFound
+	}
+	return owner, nil
+}
+
+// tokenPrefixOf is the secret prefix of a token owned by an account of this kind (D-19).
+func tokenPrefixOf(kind string) string {
+	if kind == KindService {
+		return auth.PrefixService
+	}
+	return auth.PrefixPersonal
+}
+
+// addOwnerKind marks the audit details of a service account's token. A human's rows carry no owner_kind,
+// so the Phase 40 rows are unchanged (D-22).
+func addOwnerKind(details map[string]string, kind string) {
+	if kind == KindService {
+		details["owner_kind"] = KindService
+	}
 }
 
 // checkCreateInput runs the checks of a create that need neither the store nor the owner, in the
@@ -371,7 +405,12 @@ func sortTokenEnvs(envs []TokenEnv) {
 // among tokens made at the same instant. Expired tokens stay listed, marked
 // Expired; revoked ones are gone (TOK-03). A listed token carries its environments,
 // ordered by name, each with whether the owner reaches it now (D-08).
-func (s *Service) ListTokens(ctx context.Context, ownerID string) ([]TokenInfo, error) {
+func (s *Service) ListTokens(ctx context.Context, ownerID string, opts ...Option) ([]TokenInfo, error) {
+	o := optionsOf(opts)
+	// A disabled account still lists its tokens, so an admin can see and revoke them (D-14).
+	if _, err := liveAccountTx(ctx, s.Store.RQ, ownerID, o.accountKind()); err != nil {
+		return nil, err
+	}
 	rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("access: list tokens: %w", err)
@@ -474,6 +513,10 @@ func (s *Service) RevokeToken(ctx context.Context, actor audit.Actor, ownerID, t
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
+	// Revoking works for a disabled account too (D-14); only the kind is checked (AM-05).
+	if _, err := liveAccountTx(ctx, q, ownerID, o.accountKind()); err != nil {
+		return err
+	}
 	row, err := q.GetOwnerAPIToken(ctx, sqlc.GetOwnerAPITokenParams{ID: tokenID, OwnerID: ownerID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrTokenNotFound
@@ -504,10 +547,13 @@ func (s *Service) revokeTokenTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries
 	if n == 0 {
 		return ErrTokenNotFound
 	}
+	details := map[string]string{"credential_id": tokenID, "owner_id": ownerID, "name": name, "reason": reason}
+	// o carries the kind of owner the call was made for, which the callers have checked against the row.
+	addOwnerKind(details, o.accountKind())
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: audit.ActionTokenRevoked, TargetType: audit.TargetTypeAPIToken, TargetID: tokenID,
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
-		Details: map[string]string{"credential_id": tokenID, "owner_id": ownerID, "name": name, "reason": reason},
+		Details: details,
 	}); err != nil {
 		return fmt.Errorf("access: audit token revoked: %w", err)
 	}
