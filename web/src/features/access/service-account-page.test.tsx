@@ -49,6 +49,8 @@ let sent: Record<string, unknown>;
 // teams and environments lists hold.
 let access: Record<string, unknown>;
 let scrolled: HTMLElement[];
+// The teams on /api/teams.
+let allTeams: Array<Record<string, unknown>>;
 
 const defaultQueryOptions = queryClient.getDefaultOptions();
 
@@ -63,6 +65,10 @@ beforeEach(() => {
   write = () => Response.json(account);
   access = { instanceAdmin: false, environments: [], grants: [] };
   scrolled = [];
+  allTeams = [
+    { id: "t1", name: "ops", memberCount: 0, grantCount: 0 },
+    { id: "t2", name: "dev", memberCount: 0, grantCount: 0 },
+  ];
   Element.prototype.scrollIntoView = function (this: HTMLElement) {
     scrolled.push(this);
   };
@@ -91,6 +97,12 @@ beforeEach(() => {
         return Response.json({ items: [account] });
       }
       if (path === "/api/service-accounts/sa1" && req.method === "GET") return getAccount();
+      if (path === "/api/teams" && req.method === "GET") return Response.json(allTeams);
+      if (path === "/api/teams/t1/members" && req.method === "POST") {
+        sent[`${req.method} ${path}`] = await req.clone().json();
+        account = accountBody({ teams: [{ id: "t1", name: "ops" }], teamCount: 1 });
+        return Response.json({ added: 1 });
+      }
       if (path === "/api/users/sa1/access") return Response.json(access);
       if (path === "/api/environments") {
         const env = { id: "env-a", name: "Alpha", kind: "agent", enabled: true };
@@ -320,6 +332,39 @@ describe("the Access card of a service account", () => {
     renderAt(`${PAGE}#access`);
     const heading = await screen.findByRole("heading", { level: 3, name: "Access" });
     await waitFor(() => expect(scrolled).toContain(heading.closest("section")));
+  });
+});
+
+describe("the Teams card of a service account", () => {
+  it("shows the user page's empty state and lists the teams the account is not in", async () => {
+    renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Teams" });
+    const card = heading.closest("section") as HTMLElement;
+    expect(card.id).toBe("teams");
+    expect(within(card).getByText("ci-deploy isn't in any team.")).toBeTruthy();
+    // After Access.
+    const access = screen.getByRole("heading", { level: 3, name: "Access" }).closest("section");
+    expect(
+      (access as HTMLElement).compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Add to team" }));
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(["ops", "dev"]);
+  });
+
+  it("adds the account to a team by its ID and reads the service-account queries again, not the users'", async () => {
+    renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Teams" });
+    const card = heading.closest("section") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "Add to team" }));
+    fireEvent.click(await screen.findByRole("option", { name: "ops" }));
+    expect(await screen.findByText("ci-deploy added to ops.")).toBeTruthy();
+    expect(sent["POST /api/teams/t1/members"]).toEqual({ userIds: ["sa1"] });
+    // The detail now lists the team as a link.
+    const link = await within(card).findByRole("link", { name: "ops" });
+    expect(link.getAttribute("href")).toBe("/settings/access/teams/t1");
+    expect(seen.filter((x) => x === "GET /api/service-accounts/sa1").length).toBeGreaterThan(1);
+    expect(seen.some((x) => x === "GET /api/users/sa1" || x === "GET /api/users")).toBe(false);
   });
 });
 

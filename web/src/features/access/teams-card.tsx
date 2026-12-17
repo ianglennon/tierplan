@@ -37,12 +37,16 @@ import { toastInfo, toastSuccess } from "@/lib/toast";
 const TOUCH_HEIGHT = "h-11 md:h-8";
 
 interface TeamsCardProps {
-  user: UserDetail;
+  // The fields the card reads: a person, or a service account, which is a member like a person.
+  user: Pick<UserDetail, "id" | "username" | "teams">;
+  // Called after a team is added or a member removed, to read the owner of the teams again. When
+  // absent the card reads the user queries, as the user page needs.
+  onChanged?: () => void;
 }
 
 // TeamsCard is the teams a user is in (D-25): each a link to its page, and Add to
 // team, which lists the teams they are not in. Team names render as text only.
-export function TeamsCard({ user }: TeamsCardProps) {
+export function TeamsCard({ user, onChanged }: TeamsCardProps) {
   const t = useT();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -64,8 +68,12 @@ export function TeamsCard({ user }: TeamsCardProps) {
   }
 
   function refreshAll() {
-    void queryClient.invalidateQueries({ queryKey: userQuery(user.id).queryKey });
-    void queryClient.invalidateQueries({ queryKey: usersQuery.queryKey });
+    if (onChanged) {
+      onChanged();
+    } else {
+      void queryClient.invalidateQueries({ queryKey: userQuery(user.id).queryKey });
+      void queryClient.invalidateQueries({ queryKey: usersQuery.queryKey });
+    }
     void queryClient.invalidateQueries({ queryKey: teamsQuery.queryKey });
   }
 

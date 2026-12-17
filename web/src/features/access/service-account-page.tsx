@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { Fragment, useEffect } from "react";
 
@@ -9,6 +9,7 @@ import {
   type ServiceAccountDetail,
   ServiceAccountNotFoundError,
   serviceAccountQuery,
+  serviceAccountsQuery,
 } from "@/api/service-accounts";
 import { NoPermission } from "@/components/full-page-state";
 import { NotFound } from "@/components/not-found";
@@ -19,6 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { AccessCard } from "@/features/access/access-card";
 import { ServiceAccountBadge } from "@/features/access/service-account-badge";
+import { TeamsCard } from "@/features/access/teams-card";
 import { UserStatusBadge } from "@/features/access/user-status-badge";
 import { SettingsCard } from "@/features/environments/settings-card";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
@@ -148,6 +150,7 @@ interface ServiceAccountPageProps {
 // admin, who holds users.manage; the server answers 403 again.
 export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
   const t = useT();
+  const queryClient = useQueryClient();
   const allowed = usePermission("users.manage");
   const query = useQuery({ ...serviceAccountQuery(id), enabled: allowed });
   const account = query.data;
@@ -184,6 +187,12 @@ export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
   }
   if (!account) return <PageSkeleton />;
 
+  // Team changes read the account and the list again.
+  function teamsChanged() {
+    void queryClient.invalidateQueries({ queryKey: serviceAccountQuery(id).queryKey });
+    void queryClient.invalidateQueries({ queryKey: serviceAccountsQuery.queryKey });
+  }
+
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-col gap-2">
@@ -196,6 +205,10 @@ export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
       </header>
       <DetailsCard account={account} />
       <AccessCard subject={{ type: "user", id: account.id, name: account.name }} />
+      <TeamsCard
+        user={{ id: account.id, username: account.name, teams: account.teams }}
+        onChanged={teamsChanged}
+      />
     </div>
   );
 }
