@@ -21,6 +21,7 @@ import { AccessCard } from "@/features/access/access-card";
 import { ServiceAccountAccountCard } from "@/features/access/service-account-account-card";
 import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { ServiceAccountDetailsCard } from "@/features/access/service-account-details-card";
+import { ServiceAccountTokensCard } from "@/features/access/service-account-tokens-card";
 import { TeamsCard } from "@/features/access/teams-card";
 import { UserStatusBadge } from "@/features/access/user-status-badge";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
@@ -155,6 +156,7 @@ export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
         user={{ id: account.id, username: account.name, teams: account.teams }}
         onChanged={() => changed()}
       />
+      <ServiceAccountTokensCard account={account} onAccountDisabled={() => changed()} />
       <ServiceAccountAccountCard account={account} onChanged={changed} onDeleted={deleted} />
     </div>
   );

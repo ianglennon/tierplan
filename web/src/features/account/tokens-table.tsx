@@ -257,8 +257,12 @@ interface TokensTableProps {
   // Hands the dialog each row's Rotate button (null when the row goes), so it can focus the one for a
   // token by its ID.
   rotateRef?: (id: string, button: HTMLButtonElement | null) => void;
-  // A request is in flight elsewhere (a revoke): Rotate waits, as the row action does.
+  // A request is in flight elsewhere (a revoke), or the owner cannot take a new secret: Rotate waits,
+  // as the row action does.
   busy?: boolean;
+  // The id of an element that says why Rotate waits when busy is set for a reason other than a
+  // request in flight; every Rotate button points at it with aria-describedby.
+  rotateDescribedBy?: string;
   // The row action, such as a Revoke button.
   renderAction: (token: TokenInfo) => ReactNode;
 }
@@ -275,6 +279,7 @@ export function TokensTable({
   onRotate,
   rotateRef,
   busy = false,
+  rotateDescribedBy,
   renderAction,
 }: TokensTableProps) {
   const t = useT();
@@ -366,7 +371,12 @@ export function TokensTable({
                             busy || !apiTokensEnabled || (writesOff && token.mode === "write")
                           }
                           aria-describedby={
-                            writesOff && token.mode === "write" ? writesOffId(token) : undefined
+                            [
+                              writesOff && token.mode === "write" ? writesOffId(token) : undefined,
+                              rotateDescribedBy,
+                            ]
+                              .filter(Boolean)
+                              .join(" ") || undefined
                           }
                           aria-label={t("tokens.rotate.label", { name: token.name })}
                           onClick={() => onRotate(token)}
