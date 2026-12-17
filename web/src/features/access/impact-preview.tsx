@@ -130,10 +130,12 @@ export function ImpactPreview({ load, onReadyChange }: ImpactPreviewProps) {
           {rows.map((r) => (
             <li
               key={`${r.userId}:${r.environmentId}`}
-              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-3 px-3 py-1.5 text-sm odd:bg-muted/40 max-md:min-h-11"
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-1.5 text-sm odd:bg-muted/40 max-md:min-h-11 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
             >
-              <span className="flex min-w-0 flex-col">
-                <span className="flex min-w-0 items-center gap-2">
+              {/* On a narrow screen the name takes the whole first line, the environment and the change share the second. */}
+              <span className="col-span-2 flex min-w-0 flex-col md:col-span-1">
+                {/* The badge wraps under a long name; on one line it would squeeze the name to nothing. */}
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="min-w-0 truncate font-medium" title={r.username}>
                     {r.username}
                   </span>
