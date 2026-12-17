@@ -149,6 +149,9 @@
         "expired": "API token expired",
         "used": "API token used"
       },
+      "service_account": {
+        "created": "Created service account"
+      },
       "team": {
         "created": "Created team",
         "renamed": "Renamed team",

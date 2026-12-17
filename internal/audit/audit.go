@@ -482,6 +482,18 @@ const (
 	ActionTokenRotated = "token.rotated"
 )
 
+// The service account actions (Phase 42, D-22). The target of every row is the service account: TargetType
+// TargetTypeServiceAccount and TargetID its user ID. The actor is the instance admin who made the change, and each entry
+// carries username. A service account's token rows reuse the token.* actions with owner_kind "service" added. No detail
+// key holds a secret word, and no token value, hash or hint is ever a detail.
+const (
+	// TargetTypeServiceAccount is the target type of every service account row.
+	TargetTypeServiceAccount = "service_account"
+
+	// A service account was created by an instance admin. The entry carries username.
+	ActionServiceAccountCreated = "service_account.created"
+)
+
 // The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key
 // containing password, token, secret, key, cookie, session or csrf, so a digest is never recorded under a name like
 // "image_key".
