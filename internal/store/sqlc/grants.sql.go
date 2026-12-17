@@ -223,7 +223,7 @@ func (q *Queries) ListAssignmentExtras(ctx context.Context, assignmentID string)
 
 const listEnvAccessInstanceAdmins = `-- name: ListEnvAccessInstanceAdmins :many
 SELECT id, username, display_name FROM users
-WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL
+WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL AND kind = 'user'
 ORDER BY username
 `
 
@@ -234,6 +234,7 @@ type ListEnvAccessInstanceAdminsRow struct {
 }
 
 // The instance admins who can sign in: each holds Admin on every environment.
+// Humans only (Phase 42 D-08): a service account is never listed as one.
 func (q *Queries) ListEnvAccessInstanceAdmins(ctx context.Context) ([]ListEnvAccessInstanceAdminsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listEnvAccessInstanceAdmins)
 	if err != nil {
@@ -267,10 +268,12 @@ SELECT ra.id AS id,
        CAST(COALESCE(CASE ra.principal_type WHEN 'user' THEN u.username ELSE t.name END, '') AS TEXT) AS subject_name,
        CAST(COALESCE(u.display_name, '') AS TEXT) AS subject_display,
        CAST(CASE WHEN u.id IS NOT NULL AND u.disabled = 0 AND u.deleted_at IS NULL THEN 1 ELSE 0 END AS INTEGER) AS subject_active,
+       CAST(COALESCE(u.kind = 'service', 0) AS INTEGER) AS subject_service,
        CAST(COALESCE(m.id, '') AS TEXT) AS member_id,
        CAST(COALESCE(m.username, '') AS TEXT) AS member_username,
        CAST(COALESCE(m.display_name, '') AS TEXT) AS member_display,
-       CAST(CASE WHEN m.id IS NOT NULL AND m.disabled = 0 THEN 1 ELSE 0 END AS INTEGER) AS member_active
+       CAST(CASE WHEN m.id IS NOT NULL AND m.disabled = 0 THEN 1 ELSE 0 END AS INTEGER) AS member_active,
+       CAST(COALESCE(m.kind = 'service', 0) AS INTEGER) AS member_service
 FROM role_assignments ra
 LEFT JOIN users u ON ra.principal_type = 'user' AND u.id = ra.principal_id
 LEFT JOIN teams t ON ra.principal_type = 'team' AND t.id = ra.principal_id
@@ -290,10 +293,12 @@ type ListEnvAccessRowsRow struct {
 	SubjectName    string
 	SubjectDisplay string
 	SubjectActive  int64
+	SubjectService int64
 	MemberID       string
 	MemberUsername string
 	MemberDisplay  string
 	MemberActive   int64
+	MemberService  int64
 }
 
 // Every assignment that reaches one environment: the ones on it and the ones on
@@ -303,6 +308,8 @@ type ListEnvAccessRowsRow struct {
 // evaluator uses. subject_name and subject_display are the user's username and
 // display name, or the team's name. member_active is 1 for a member who can sign
 // in (not disabled, not deleted); a deleted member is not listed at all.
+// subject_service and member_service are 1 when the user subject or the member is
+// a service account, read from users.kind here so no caller infers it from a name.
 func (q *Queries) ListEnvAccessRows(ctx context.Context, envID sql.NullString) ([]ListEnvAccessRowsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listEnvAccessRows, envID)
 	if err != nil {
@@ -322,10 +329,12 @@ func (q *Queries) ListEnvAccessRows(ctx context.Context, envID sql.NullString) (
 			&i.SubjectName,
 			&i.SubjectDisplay,
 			&i.SubjectActive,
+			&i.SubjectService,
 			&i.MemberID,
 			&i.MemberUsername,
 			&i.MemberDisplay,
 			&i.MemberActive,
+			&i.MemberService,
 		); err != nil {
 			return nil, err
 		}

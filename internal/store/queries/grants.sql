@@ -69,6 +69,8 @@ DELETE FROM owned_resources WHERE env_id = ?;
 -- evaluator uses. subject_name and subject_display are the user's username and
 -- display name, or the team's name. member_active is 1 for a member who can sign
 -- in (not disabled, not deleted); a deleted member is not listed at all.
+-- subject_service and member_service are 1 when the user subject or the member is
+-- a service account, read from users.kind here so no caller infers it from a name.
 SELECT ra.id AS id,
        ra.principal_type AS principal_type,
        ra.principal_id AS principal_id,
@@ -78,10 +80,12 @@ SELECT ra.id AS id,
        CAST(COALESCE(CASE ra.principal_type WHEN 'user' THEN u.username ELSE t.name END, '') AS TEXT) AS subject_name,
        CAST(COALESCE(u.display_name, '') AS TEXT) AS subject_display,
        CAST(CASE WHEN u.id IS NOT NULL AND u.disabled = 0 AND u.deleted_at IS NULL THEN 1 ELSE 0 END AS INTEGER) AS subject_active,
+       CAST(COALESCE(u.kind = 'service', 0) AS INTEGER) AS subject_service,
        CAST(COALESCE(m.id, '') AS TEXT) AS member_id,
        CAST(COALESCE(m.username, '') AS TEXT) AS member_username,
        CAST(COALESCE(m.display_name, '') AS TEXT) AS member_display,
-       CAST(CASE WHEN m.id IS NOT NULL AND m.disabled = 0 THEN 1 ELSE 0 END AS INTEGER) AS member_active
+       CAST(CASE WHEN m.id IS NOT NULL AND m.disabled = 0 THEN 1 ELSE 0 END AS INTEGER) AS member_active,
+       CAST(COALESCE(m.kind = 'service', 0) AS INTEGER) AS member_service
 FROM role_assignments ra
 LEFT JOIN users u ON ra.principal_type = 'user' AND u.id = ra.principal_id
 LEFT JOIN teams t ON ra.principal_type = 'team' AND t.id = ra.principal_id
@@ -92,8 +96,9 @@ ORDER BY ra.created_at, ra.id, m.username;
 
 -- name: ListEnvAccessInstanceAdmins :many
 -- The instance admins who can sign in: each holds Admin on every environment.
+-- Humans only (Phase 42 D-08): a service account is never listed as one.
 SELECT id, username, display_name FROM users
-WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL
+WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL AND kind = 'user'
 ORDER BY username;
 
 -- name: ListAccessCandidates :many

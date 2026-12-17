@@ -36,6 +36,7 @@ type EnvAccessMemberBody struct {
 	Username    string `json:"username" doc:"The user's username"`
 	DisplayName string `json:"displayName,omitempty" doc:"The user's display name, when set"`
 	Role        string `json:"role" enum:"viewer,operator,admin" doc:"The role the team gives them on the environment"`
+	Service     bool   `json:"service" doc:"True for a service account, which cannot sign in"`
 }
 
 // EnvAccessTeamBody is a team that can use the environment.
@@ -60,6 +61,7 @@ type EnvAccessPersonBody struct {
 	Grant         *GrantRef    `json:"grant,omitempty" doc:"The person's own grant on this environment, the one an env Admin may edit or remove; absent for an instance admin and for someone who reaches the environment only through a team or a grant on every environment"`
 	InstanceAdmin bool         `json:"instanceAdmin" doc:"True for an instance admin, who holds every environment with every extra permission"`
 	Self          bool         `json:"self" doc:"True for the signed-in user's own row"`
+	Service       bool         `json:"service" doc:"True for a service account, which cannot sign in"`
 }
 
 // EnvAccessListBody is everyone who can use an environment and why.
@@ -164,7 +166,7 @@ func envAccessBodyOf(teams []access.EnvAccessTeam, people []access.EnvAccessPers
 			tb.Extras = []string{}
 		}
 		for _, m := range t.Members {
-			tb.Members = append(tb.Members, EnvAccessMemberBody{UserID: m.UserID, Username: m.Username, DisplayName: m.DisplayName, Role: m.Role})
+			tb.Members = append(tb.Members, EnvAccessMemberBody{UserID: m.UserID, Username: m.Username, DisplayName: m.DisplayName, Role: m.Role, Service: m.Service})
 		}
 		body.Teams = append(body.Teams, tb)
 	}
@@ -172,7 +174,7 @@ func envAccessBodyOf(teams []access.EnvAccessTeam, people []access.EnvAccessPers
 		pb := EnvAccessPersonBody{
 			UserID: p.UserID, Username: p.Username, DisplayName: p.DisplayName, Role: p.Role, Extras: p.Extras,
 			Sources: sourceBodiesOf(p.Sources), Grant: grantRefOf(p.GrantID, p.GrantRole, p.GrantExtras),
-			InstanceAdmin: p.InstanceAdmin, Self: p.Self,
+			InstanceAdmin: p.InstanceAdmin, Self: p.Self, Service: p.Service,
 		}
 		if pb.Extras == nil {
 			pb.Extras = []string{}

@@ -4132,6 +4132,10 @@
             ],
             "type": "string"
           },
+          "service": {
+            "description": "True for a service account, which cannot sign in",
+            "type": "boolean"
+          },
           "userId": {
             "description": "The user's ID",
             "type": "string"
@@ -4144,7 +4148,8 @@
         "required": [
           "userId",
           "username",
-          "role"
+          "role",
+          "service"
         ],
         "type": "object"
       },
@@ -4186,6 +4191,10 @@
             "description": "True for the signed-in user's own row",
             "type": "boolean"
           },
+          "service": {
+            "description": "True for a service account, which cannot sign in",
+            "type": "boolean"
+          },
           "sources": {
             "description": "Every source, in the order instance, all, team, direct",
             "items": {
@@ -4212,7 +4221,8 @@
           "extras",
           "sources",
           "instanceAdmin",
-          "self"
+          "self",
+          "service"
         ],
         "type": "object"
       },

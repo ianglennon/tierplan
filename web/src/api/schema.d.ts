@@ -8694,6 +8694,8 @@ export interface components {
              * @enum {string}
              */
             role: "viewer" | "operator" | "admin";
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description The user's ID */
             userId: string;
             /** @description The user's username */
@@ -8715,6 +8717,8 @@ export interface components {
             role: "viewer" | "operator" | "admin";
             /** @description True for the signed-in user's own row */
             self: boolean;
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description Every source, in the order instance, all, team, direct */
             sources: components["schemas"]["SourceBody"][] | null;
             /** @description The user's ID */
