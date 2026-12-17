@@ -15,8 +15,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/server/servertest"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/store/storetest"
 )
 
 // The five Phase 42 success criteria on the real server, from the admin's session to the service account's
@@ -214,5 +216,140 @@ func TestServiceAccountLifecycleStopsItsTokens(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no token.revoked row with reason owner_deleted and owner_kind service for %s: %v", tokenID, s.auditRows("token.revoked"))
+	}
+}
+
+// TestServiceAccountTokenStaysInsideTheTokenClasses: a service account in an Admin team acts as Admin through its
+// token on the token-class routes and is still refused on the Never and SessionOnly routes (SVC-02, D-07,
+// success criterion 2, T-42-55).
+func TestServiceAccountTokenStaysInsideTheTokenClasses(t *testing.T) {
+	s := newBearerServer(t, nil, nil)
+	admin := s.saSessionOf(servertest.ArchetypeInstanceAdmin)
+
+	id := s.saCreate(admin, "admin-team-bot")
+	rec := s.as(admin, http.MethodPost, "/api/teams", `{"name":"envA-admins"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create team = %d, want 201; body %s", rec.Code, rec.Body)
+	}
+	var team struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &team); err != nil || team.ID == "" {
+		t.Fatalf("create team: no id in %s (err %v)", rec.Body, err)
+	}
+	if rec := s.as(admin, http.MethodPost, "/api/teams/"+team.ID+"/members", fmt.Sprintf(`{"userIds":[%q]}`, id)); rec.Code != http.StatusOK {
+		t.Fatalf("add the service account to the team = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+	if rec := s.as(admin, http.MethodPut, "/api/teams/"+team.ID+"/grants", fmt.Sprintf(`{"scope":"env","envId":%q,"role":"admin"}`, envA)); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("grant the team Admin on A = %d, want 200 or 201; body %s", rec.Code, rec.Body)
+	}
+	raw := s.saWriteToken(id, "writer")
+
+	// Through its team the account is Admin on A: the token gate lets a Write-class route through.
+	rec = s.call(bearerCall{Method: http.MethodPost, Path: scalePath(envA), Token: raw, Body: scaleBody})
+	if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden || tokenCodes[problemTypeOf(rec.Body.Bytes())] {
+		t.Fatalf("a Write-class route with the Admin-team account's write token = %d %q, want the gate to let it through; body %s",
+			rec.Code, problemTypeOf(rec.Body.Bytes()), rec.Body)
+	}
+	if rec := s.call(bearerCall{Path: saEnvStacks(envA), Token: raw}); rec.Code != http.StatusOK {
+		t.Fatalf("GET stacks on A = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+
+	// No role of any team opens a Never or SessionOnly route to a token.
+	for _, c := range []struct{ path, want string }{
+		{"/api/audit", rbac.TokenNotPermitted},
+		{"/api/me/tokens", rbac.TokenSessionRequired},
+		{"/api/service-accounts", rbac.TokenSessionRequired},
+		{"/api/service-accounts/" + id + "/tokens", rbac.TokenSessionRequired},
+	} {
+		rec := s.call(bearerCall{Path: c.path, Token: raw})
+		if rec.Code != http.StatusForbidden || problemTypeOf(rec.Body.Bytes()) != c.want {
+			t.Fatalf("GET %s with a service account's token = %d %q, want 403 %s; body %s", c.path, rec.Code, problemTypeOf(rec.Body.Bytes()), c.want, rec.Body)
+		}
+	}
+	rec = s.call(bearerCall{Method: http.MethodPost, Path: "/api/service-accounts/" + id + "/tokens", Token: raw, Body: `{"name":"minted-by-itself"}`})
+	if rec.Code != http.StatusForbidden || problemTypeOf(rec.Body.Bytes()) != rbac.TokenSessionRequired {
+		t.Fatalf("a service account minting its own token = %d %q, want 403 %s", rec.Code, problemTypeOf(rec.Body.Bytes()), rbac.TokenSessionRequired)
+	}
+}
+
+// TestServiceAccountGrantsFollowTheUserRules: an environment Admin grants a service account a role where they
+// are Admin and nowhere else, as for a user, and never touches its tokens (SVC-02, D-04, D-05, T-42-57).
+func TestServiceAccountGrantsFollowTheUserRules(t *testing.T) {
+	s := newBearerServer(t, nil, nil)
+	admin := s.saSessionOf(servertest.ArchetypeInstanceAdmin)
+	envAdmin := s.saSessionOf(servertest.ArchetypeEnvAdminA)
+
+	id := s.saCreate(admin, "granted-bot")
+	userID := s.ids[servertest.ArchetypeNoGrant]
+	grantBody := func(subject string) string {
+		return fmt.Sprintf(`{"subjectType":"user","subjectId":%q,"role":"viewer"}`, subject)
+	}
+
+	// On A the environment Admin grants the account a role, as for a user.
+	for _, subject := range []string{userID, id} {
+		rec := s.as(envAdmin, http.MethodPut, "/api/env/"+envA+"/access", grantBody(subject))
+		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+			t.Fatalf("env Admin of A grants %s on A = %d, want 200 or 201; body %s", subject, rec.Code, rec.Body)
+		}
+	}
+	// On B the same Admin is refused, and the account is refused exactly as the user is.
+	user := s.as(envAdmin, http.MethodPut, "/api/env/"+envB+"/access", grantBody(userID))
+	svc := s.as(envAdmin, http.MethodPut, "/api/env/"+envB+"/access", grantBody(id))
+	if user.Code != http.StatusNotFound && user.Code != http.StatusForbidden {
+		t.Fatalf("env Admin of A granting a user on B = %d, want a refusal; body %s", user.Code, user.Body)
+	}
+	if svc.Code != user.Code || problemTypeOf(svc.Body.Bytes()) != problemTypeOf(user.Body.Bytes()) {
+		t.Fatalf("env Admin of A granting the service account on B = %d %q, a user = %d %q; they must match",
+			svc.Code, problemTypeOf(svc.Body.Bytes()), user.Code, problemTypeOf(user.Body.Bytes()))
+	}
+
+	// The grant works: the account's token reads A and not B.
+	secret, _ := s.saToken(admin, id, "ci")
+	if rec := s.call(bearerCall{Path: saEnvStacks(envA), Token: secret}); rec.Code != http.StatusOK {
+		t.Fatalf("the granted account on A = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+	if rec := s.call(bearerCall{Path: saEnvStacks(envB), Token: secret}); rec.Code != http.StatusNotFound {
+		t.Fatalf("the granted account on B = %d, want 404; body %s", rec.Code, rec.Body)
+	}
+
+	// users.manage is global: an environment Admin has no way to its tokens.
+	tokens := "/api/service-accounts/" + id + "/tokens"
+	if rec := s.as(envAdmin, http.MethodGet, tokens, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("env Admin lists the account's tokens = %d, want 403; body %s", rec.Code, rec.Body)
+	}
+	before := s.tokenCount()
+	if rec := s.as(envAdmin, http.MethodPost, tokens, `{"name":"sneaky"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("env Admin creates a token for the account = %d, want 403; body %s", rec.Code, rec.Body)
+	}
+	if n := s.tokenCount(); n != before {
+		t.Fatalf("api_tokens holds %d rows, was %d: an env Admin minted a service account token", n, before)
+	}
+}
+
+// TestServiceAccountNeverCountsAsLastAdmin: a service row that somehow holds instance_admin is no admin, so the
+// only human admin stays the last one (SVC-05, D-08, success criterion 5).
+func TestServiceAccountNeverCountsAsLastAdmin(t *testing.T) {
+	s := newBearerServer(t, nil, nil)
+	admin := s.saSessionOf(servertest.ArchetypeInstanceAdmin)
+	adminID := s.ids[servertest.ArchetypeInstanceAdmin]
+
+	svcID := s.saCreate(admin, "would-be-admin")
+	storetest.ExecUnchecked(t, s.srv.Store(), `UPDATE users SET instance_admin = 1 WHERE id = ?`, svcID)
+
+	for _, c := range []struct{ name, method, path, body string }{
+		{"demote", http.MethodPost, "/api/users/" + adminID + "/instance-admin", `{"enabled":false}`},
+		{"disable", http.MethodPost, "/api/users/" + adminID + "/disable", ""},
+	} {
+		rec := s.as(admin, c.method, c.path, c.body)
+		if rec.Code != http.StatusConflict || problemTypeOf(rec.Body.Bytes()) != "last_instance_admin" {
+			t.Fatalf("%s the only human admin = %d %q, want 409 last_instance_admin; body %s", c.name, rec.Code, problemTypeOf(rec.Body.Bytes()), rec.Body)
+		}
+	}
+
+	rec := s.as(admin, http.MethodPost, "/api/users/"+svcID+"/instance-admin", `{"enabled":true}`)
+	if rec.Code != http.StatusConflict || problemTypeOf(rec.Body.Bytes()) != "service_account_not_admin" {
+		t.Fatalf("make a service account an instance admin = %d %q, want 409 service_account_not_admin; body %s",
+			rec.Code, problemTypeOf(rec.Body.Bytes()), rec.Body)
 	}
 }
