@@ -6,7 +6,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 
-import { rotateMyToken, type TokenInfo } from "@/api/tokens";
+import type { RotateTokenInput, TokenInfo } from "@/api/tokens";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
@@ -20,6 +20,7 @@ import { z } from "@/lib/zod-config";
 import { PasswordField } from "./password-field";
 import { expiresAtOf, expiryRefine, expiryShape, TokenExpiryField } from "./token-expiry-field";
 import { environmentsText } from "./token-scope-text";
+import { selfTokenSource, type TokenSource } from "./token-source";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
 const TOUCH_HEIGHT = "h-11 md:h-8";
@@ -85,6 +86,9 @@ interface TokenRotateFormProps {
   // the dialog reads it again.
   onRefetch: () => void;
   onPendingChange: (pending: boolean) => void;
+  // Where the token is rotated; the signed-in user's own by default. The layout, fields and
+  // validation do not depend on it.
+  source?: TokenSource;
 }
 
 // TokenRotateForm is the rotate view (D-10 to D-12): the token's name, access and environments as
@@ -98,15 +102,16 @@ export function TokenRotateForm({
   onDiscard,
   onRefetch,
   onPendingChange,
+  source = selfTokenSource,
 }: TokenRotateFormProps) {
   const t = useT();
+  const copy = source.copy;
   const [formError, setFormError] = useState<{ key: string; count?: number } | null>(null);
   const inFlight = useRef(false);
   // The answer holds the new secret and the request holds the password. gcTime 0 and a reset
   // after every attempt, so the query cache never keeps either (T-41-57).
   const mutation = useMutation({
-    mutationFn: (input: { body: Parameters<typeof rotateMyToken>[1] }) =>
-      rotateMyToken(token.id, input.body),
+    mutationFn: (input: { body: RotateTokenInput }) => source.rotate(token.id, input.body),
     gcTime: 0,
   });
 
@@ -199,6 +204,15 @@ export function TokenRotateForm({
         case "limit":
           setFormError({ key: "limit", count: result.count });
           return;
+        case "accountDisabled":
+          clearPassword();
+          setFormError({ key: "accountDisabled" });
+          source.onAccountDisabled?.();
+          return;
+        case "accountGone":
+          clearPassword();
+          setFormError({ key: "accountGone" });
+          return;
         case "unreachable":
           setFormError({ key: KEY.unreachable });
           return;
@@ -223,6 +237,10 @@ export function TokenRotateForm({
         formError.count === undefined
           ? t("tokens.create.limitUnknown")
           : t("tokens.create.limit", { count: formError.count });
+    } else if (formError.key === "accountDisabled") {
+      formErrorText = copy?.accountDisabled ?? t(KEY.server);
+    } else if (formError.key === "accountGone") {
+      formErrorText = copy?.accountGone ?? t(KEY.server);
     } else {
       formErrorText = t(formError.key);
     }
@@ -328,8 +346,8 @@ export function TokenRotateForm({
             <PasswordField
               id="token-rotate-password"
               name="currentPassword"
-              label={t("shell.account.changePassword.current.label")}
-              helper={t("tokens.rotate.passwordHelper")}
+              label={copy?.passwordLabel ?? t("shell.account.changePassword.current.label")}
+              helper={copy?.passwordHelpRotate ?? t("tokens.rotate.passwordHelper")}
               error={errorOf("currentPassword")}
               autoComplete="current-password"
               showLabel={t("shell.account.changePassword.show")}

@@ -323,6 +323,7 @@ export function TokensDialog({
         {view === "rotate" && rotateToken ? (
           <TokenRotateForm
             key={rotateToken.id}
+            source={source}
             token={rotateToken}
             writesEnabled={writesEnabled}
             {...(overlapSeconds !== undefined ? { overlapSeconds } : {})}

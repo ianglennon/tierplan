@@ -297,3 +297,78 @@ describe("create through a TokenSource", () => {
     expect(await within(d).findByText("Couldn't load ci-bot's environments.")).toBeTruthy();
   });
 });
+
+// openRotate renders the dialog on a source and opens the rotate view of the one token.
+async function openRotate(source: TokenSource) {
+  renderDialog(source);
+  const list = await screen.findByRole("dialog");
+  await within(list).findByText("Pipeline");
+  fireEvent.click(within(list).getByRole("button", { name: "Rotate, Pipeline" }));
+  return screen.findByRole("dialog", { name: "Rotate Pipeline" });
+}
+
+const submitRotate = (d: HTMLElement) =>
+  fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+
+describe("rotate through a TokenSource", () => {
+  it("calls source.rotate with the token's ID and shows the new secret once", async () => {
+    const d = await openRotate(fakeSource());
+    submitRotate(d);
+
+    const panel = await screen.findByRole("dialog", { name: "Token rotated" });
+    expect(rotates).toHaveLength(1);
+    expect(rotates[0]?.id).toBe("a".repeat(32));
+    expect(rotates[0]?.body.stopPrevious).toBe(false);
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+  });
+
+  it("shows the account-disabled copy and tells the caller once", async () => {
+    const d = await openRotate(
+      fakeSource({
+        rotate: async () => ({ kind: "accountDisabled" }),
+        copy: { accountDisabled: "ci-bot is disabled. Enable it first." },
+      }),
+    );
+    submitRotate(d);
+
+    const alert = await within(d).findByRole("alert");
+    expect(alert.textContent).toContain("ci-bot is disabled. Enable it first.");
+    expect(disabledCalls).toBe(1);
+  });
+
+  it("shows the account-gone copy", async () => {
+    const d = await openRotate(
+      fakeSource({
+        rotate: async () => ({ kind: "accountGone" }),
+        copy: { accountGone: "ci-bot no longer exists." },
+      }),
+    );
+    submitRotate(d);
+
+    const alert = await within(d).findByRole("alert");
+    expect(alert.textContent).toContain("ci-bot no longer exists.");
+    expect(disabledCalls).toBe(0);
+  });
+
+  it("takes the password label and helper from the source's copy for a write token", async () => {
+    tokens = [token({ mode: "write" })];
+    const d = await openRotate(
+      fakeSource({
+        copy: { passwordLabel: "Your admin password", passwordHelpRotate: "Your own password." },
+      }),
+    );
+
+    expect(within(d).getByLabelText("Your admin password")).toBeTruthy();
+    expect(within(d).getByText("Your own password.")).toBeTruthy();
+  });
+
+  it("keeps the Phase 41 password strings when the source gives no copy", async () => {
+    tokens = [token({ mode: "write" })];
+    const d = await openRotate(fakeSource());
+
+    expect(within(d).getByLabelText("Current password")).toBeTruthy();
+    expect(
+      within(d).getByText("Enter your password again. The new secret can make changes."),
+    ).toBeTruthy();
+  });
+});

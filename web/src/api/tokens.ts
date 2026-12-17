@@ -114,6 +114,12 @@ export type RotateTokenResult =
   | { kind: "wrongPassword" }
   // Too many password attempts for now.
   | { kind: "rateLimited" }
+  // A service account's token source only: the account is disabled (409 service_account_disabled).
+  // rotateMyToken never returns this.
+  | { kind: "accountDisabled" }
+  // A service account's token source only: the account is gone (404 service_account_not_found).
+  // rotateMyToken never returns this.
+  | { kind: "accountGone" }
   | { kind: "invalid" }
   | { kind: "error" }
   // The request itself failed: no answer reached us.
