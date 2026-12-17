@@ -8,6 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
+import {
+  createServiceAccount,
+  deleteServiceAccount,
+  disableServiceAccount,
+  enableServiceAccount,
+  updateServiceAccount,
+} from "@/api/service-accounts";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
@@ -35,6 +42,9 @@ let account: Record<string, unknown>;
 // What GET /api/service-accounts/sa1 answers.
 let getAccount: () => Response | Promise<Response>;
 let seen: string[];
+// What the write routes answer, and the JSON each was sent, by "METHOD path".
+let write: (req: Request) => Response | Promise<Response>;
+let sent: Record<string, unknown>;
 
 const defaultQueryOptions = queryClient.getDefaultOptions();
 
@@ -45,7 +55,9 @@ beforeEach(() => {
   account = accountBody();
   getAccount = () => Response.json(account);
   seen = [];
-  setCsrfToken(null);
+  sent = {};
+  write = () => Response.json(account);
+  setCsrfToken("csrf");
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal(
@@ -70,6 +82,13 @@ beforeEach(() => {
         return Response.json({ items: [account] });
       }
       if (path === "/api/service-accounts/sa1" && req.method === "GET") return getAccount();
+      if (path.startsWith("/api/service-accounts") && req.method !== "GET") {
+        sent[`${req.method} ${path}`] = await req
+          .clone()
+          .json()
+          .catch(() => undefined);
+        return write(req);
+      }
       return Response.json({}, { status: 404 });
     }),
   );
@@ -216,5 +235,136 @@ describe("the service account page", () => {
     expect(
       screen.queryByRole("region", { name: /profile|sessions|owned|instance admin/i }),
     ).toBeNull();
+  });
+});
+
+function problem(status: number, type: string, errors: Array<Record<string, unknown>> = []) {
+  return Response.json(
+    { status, type, title: "x", detail: "x", ...(errors.length > 0 ? { errors } : {}) },
+    { status },
+  );
+}
+
+describe("createServiceAccount", () => {
+  it("maps 201 to ok with the account and sends the name and the description", async () => {
+    write = () => Response.json(accountBody({ id: "sa9", name: "new-one" }), { status: 201 });
+    const result = await createServiceAccount({ name: "new-one", description: "For CI" });
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") expect(result.account.id).toBe("sa9");
+    expect(sent["POST /api/service-accounts"]).toEqual({ name: "new-one", description: "For CI" });
+  });
+
+  it("leaves an empty description out of the request", async () => {
+    write = () => Response.json(accountBody(), { status: 201 });
+    await createServiceAccount({ name: "new-one", description: "" });
+    expect(sent["POST /api/service-accounts"]).toEqual({ name: "new-one" });
+  });
+
+  it("maps 409 username_taken and username_reserved", async () => {
+    write = () => problem(409, "username_taken");
+    expect(await createServiceAccount({ name: "x1x", description: "" })).toEqual({ kind: "taken" });
+    write = () => problem(409, "username_reserved");
+    expect(await createServiceAccount({ name: "x1x", description: "" })).toEqual({
+      kind: "reserved",
+    });
+  });
+
+  it("maps 422 on body.name to invalid, on body.description to descriptionTooLong, and both when both", async () => {
+    const nameField = { location: "body.name", message: "invalid_username", value: "SECRET-NAME" };
+    const descField = {
+      location: "body.description",
+      message: "description_too_long",
+      value: "SECRET-DESC",
+    };
+    write = () => problem(422, "validation", [nameField]);
+    expect(await createServiceAccount({ name: "!", description: "" })).toEqual({
+      kind: "invalid",
+      descriptionTooLong: false,
+    });
+    write = () => problem(422, "validation", [descField]);
+    expect(await createServiceAccount({ name: "fine", description: "d" })).toEqual({
+      kind: "descriptionTooLong",
+    });
+    write = () => problem(422, "validation", [nameField, descField]);
+    const both = await createServiceAccount({ name: "!", description: "d" });
+    expect(both).toEqual({ kind: "invalid", descriptionTooLong: true });
+    // A field's value is the submitted input and never travels on.
+    expect(JSON.stringify(both)).not.toContain("SECRET");
+  });
+
+  it("maps 429 to rateLimited, another failure to error and a network failure to unreachable", async () => {
+    write = () => problem(429, "too_many_requests");
+    expect(await createServiceAccount({ name: "x1x", description: "" })).toEqual({
+      kind: "rateLimited",
+    });
+    write = () => problem(500, "internal");
+    expect(await createServiceAccount({ name: "x1x", description: "" })).toEqual({ kind: "error" });
+    write = () => {
+      throw new TypeError("network down");
+    };
+    expect(await createServiceAccount({ name: "x1x", description: "" })).toEqual({
+      kind: "unreachable",
+    });
+  });
+});
+
+describe("updateServiceAccount, disable, enable and delete", () => {
+  it("updateServiceAccount sends only the description and the version, and maps 200 to ok", async () => {
+    write = () => Response.json(accountBody({ description: "New" }));
+    const result = await updateServiceAccount("sa1", {
+      description: "New",
+      updatedAt: "2026-10-07T10:00:00.123456789Z",
+    });
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") expect(result.account.description).toBe("New");
+    expect(sent["PATCH /api/service-accounts/sa1"]).toEqual({
+      description: "New",
+      updatedAt: "2026-10-07T10:00:00.123456789Z",
+    });
+  });
+
+  it("updateServiceAccount maps 409 stale_change to stale and 404 to gone", async () => {
+    const change = { description: "x", updatedAt: "2026-10-07T10:00:00Z" };
+    write = () => problem(409, "stale_change");
+    expect(await updateServiceAccount("sa1", change)).toEqual({ kind: "stale" });
+    write = () => problem(404, "service_account_not_found");
+    expect(await updateServiceAccount("sa1", change)).toEqual({ kind: "gone" });
+    write = () =>
+      problem(422, "validation", [
+        { location: "body.description", message: "description_too_long" },
+      ]);
+    expect(await updateServiceAccount("sa1", change)).toEqual({ kind: "descriptionTooLong" });
+    write = () => problem(500, "internal");
+    expect(await updateServiceAccount("sa1", change)).toEqual({ kind: "error" });
+  });
+
+  it("disableServiceAccount and enableServiceAccount map 200 to ok with the account and 404 to gone", async () => {
+    write = () => Response.json(accountBody({ status: "disabled" }));
+    const disabled = await disableServiceAccount("sa1");
+    expect(disabled.kind).toBe("ok");
+    if (disabled.kind === "ok") expect(disabled.account.status).toBe("disabled");
+    expect(seen).toContain("POST /api/service-accounts/sa1/disable");
+
+    write = () => Response.json(accountBody({ status: "active" }));
+    const enabled = await enableServiceAccount("sa1");
+    expect(enabled.kind).toBe("ok");
+    expect(seen).toContain("POST /api/service-accounts/sa1/enable");
+
+    write = () => problem(404, "service_account_not_found");
+    expect(await disableServiceAccount("sa1")).toEqual({ kind: "gone" });
+    expect(await enableServiceAccount("sa1")).toEqual({ kind: "gone" });
+    write = () => problem(500, "internal");
+    expect(await disableServiceAccount("sa1")).toEqual({ kind: "error" });
+    expect(await enableServiceAccount("sa1")).toEqual({ kind: "error" });
+  });
+
+  it("deleteServiceAccount maps 204 to ok and 404 to gone", async () => {
+    write = () => new Response(null, { status: 204 });
+    expect(await deleteServiceAccount("sa1")).toEqual({ kind: "ok" });
+    expect(seen).toContain("DELETE /api/service-accounts/sa1");
+    write = () => problem(404, "service_account_not_found");
+    expect(await deleteServiceAccount("sa1")).toEqual({ kind: "gone" });
+    write = () => problem(500, "internal");
+    expect(await deleteServiceAccount("sa1")).toEqual({ kind: "error" });
   });
 });
