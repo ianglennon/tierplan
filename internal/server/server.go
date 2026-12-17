@@ -1499,6 +1499,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			ExtraOrigins:       selfRt.ExtraOrigins,
 			Proxy:              proxyObs,
 			PublicOrigin:       inst.PublicOrigin,
+			BasePath:           inst.BasePath,
 			Logger:             log,
 			// Strict-Transport-Security is the policy's decision (D-10): only on a
 			// response to a request that came over TLS, an X-Forwarded-Proto header
