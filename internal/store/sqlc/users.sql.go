@@ -111,12 +111,13 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
 
 const listActiveInstanceAdmins = `-- name: ListActiveInstanceAdmins :many
 SELECT username FROM users
-WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL
+WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL AND kind = 'user'
 ORDER BY username
 `
 
 // The usernames of the instance admins who can still sign in: not disabled and
 // not tombstoned. A signed-in user with no access is told whom to ask (D-08).
+// Only people: a service account is never named, even one forced to admin.
 func (q *Queries) ListActiveInstanceAdmins(ctx context.Context) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveInstanceAdmins)
 	if err != nil {
