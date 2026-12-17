@@ -50,6 +50,7 @@ import { Route as AppEnvEnvIdServicesRouteImport } from './routes/_app/env/$envI
 import { Route as AppEnvEnvIdStacksRouteImport } from './routes/_app/env/$envId/stacks'
 import { Route as AppEnvEnvIdVolumesRouteImport } from './routes/_app/env/$envId/volumes'
 import { Route as AppSettingsAccessIndexRouteImport } from './routes/_app/settings/access/index'
+import { Route as AppSettingsAccessServiceAccountsRouteImport } from './routes/_app/settings/access/service-accounts'
 import { Route as AppSettingsAccessTeamsRouteImport } from './routes/_app/settings/access/teams'
 import { Route as AppSettingsAccessUsersRouteImport } from './routes/_app/settings/access/users'
 import { Route as AppSettingsEnvironmentsEnvIdRouteImport } from './routes/_app/settings/environments_.$envId'
@@ -72,6 +73,7 @@ import { Route as AppEnvEnvIdStacksStackIdRouteImport } from './routes/_app/env/
 import { Route as AppEnvEnvIdUnmanagedStacksNameRouteImport } from './routes/_app/env/$envId/unmanaged-stacks.$name'
 import { Route as AppEnvEnvIdUpdateJobsJobIdRouteImport } from './routes/_app/env/$envId/update-jobs.$jobId'
 import { Route as AppEnvEnvIdVolumesVolumeNameRouteImport } from './routes/_app/env/$envId/volumes_.$volumeName'
+import { Route as AppSettingsAccessServiceAccountsIdRouteImport } from './routes/_app/settings/access/service-accounts_.$id'
 import { Route as AppSettingsAccessTeamsTeamIdRouteImport } from './routes/_app/settings/access/teams_.$teamId'
 import { Route as AppSettingsAccessUsersUserIdRouteImport } from './routes/_app/settings/access/users_.$userId'
 import { Route as AppSettingsEnvironmentsEnvIdIndexRouteImport } from './routes/_app/settings/environments_.$envId.index'
@@ -335,6 +337,12 @@ const AppSettingsAccessIndexRoute = AppSettingsAccessIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppSettingsAccessRoute,
 } as any)
+const AppSettingsAccessServiceAccountsRoute =
+  AppSettingsAccessServiceAccountsRouteImport.update({
+    id: '/service-accounts',
+    path: '/service-accounts',
+    getParentRoute: () => AppSettingsAccessRoute,
+  } as any)
 const AppSettingsAccessTeamsRoute = AppSettingsAccessTeamsRouteImport.update({
   id: '/teams',
   path: '/teams',
@@ -459,6 +467,12 @@ const AppEnvEnvIdVolumesVolumeNameRoute =
     id: '/volumes_/$volumeName',
     path: '/volumes/$volumeName',
     getParentRoute: () => AppEnvEnvIdRoute,
+  } as any)
+const AppSettingsAccessServiceAccountsIdRoute =
+  AppSettingsAccessServiceAccountsIdRouteImport.update({
+    id: '/service-accounts_/$id',
+    path: '/service-accounts/$id',
+    getParentRoute: () => AppSettingsAccessRoute,
   } as any)
 const AppSettingsAccessTeamsTeamIdRoute =
   AppSettingsAccessTeamsTeamIdRouteImport.update({
@@ -842,6 +856,7 @@ export interface FileRoutesByFullPath {
   '/env/$envId/services': typeof AppEnvEnvIdServicesRoute
   '/env/$envId/stacks': typeof AppEnvEnvIdStacksRoute
   '/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
+  '/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/settings/access/teams': typeof AppSettingsAccessTeamsRoute
   '/settings/access/users': typeof AppSettingsAccessUsersRoute
   '/settings/environments/$envId': typeof AppSettingsEnvironmentsEnvIdRouteWithChildren
@@ -865,6 +880,7 @@ export interface FileRoutesByFullPath {
   '/env/$envId/unmanaged-stacks/$name': typeof AppEnvEnvIdUnmanagedStacksNameRouteWithChildren
   '/env/$envId/update-jobs/$jobId': typeof AppEnvEnvIdUpdateJobsJobIdRoute
   '/env/$envId/volumes/$volumeName': typeof AppEnvEnvIdVolumesVolumeNameRouteWithChildren
+  '/settings/access/service-accounts/$id': typeof AppSettingsAccessServiceAccountsIdRoute
   '/settings/access/teams/$teamId': typeof AppSettingsAccessTeamsTeamIdRoute
   '/settings/access/users/$userId': typeof AppSettingsAccessUsersUserIdRoute
   '/settings/environments/$envId/access': typeof AppSettingsEnvironmentsEnvIdAccessRoute
@@ -959,6 +975,7 @@ export interface FileRoutesByTo {
   '/env/$envId/services': typeof AppEnvEnvIdServicesRoute
   '/env/$envId/stacks': typeof AppEnvEnvIdStacksRoute
   '/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
+  '/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/settings/access/teams': typeof AppSettingsAccessTeamsRoute
   '/settings/access/users': typeof AppSettingsAccessUsersRoute
   '/env/$envId': typeof AppEnvEnvIdIndexRoute
@@ -971,6 +988,7 @@ export interface FileRoutesByTo {
   '/env/$envId/ingress/settings': typeof AppEnvEnvIdIngressSettingsRoute
   '/env/$envId/services/new': typeof AppEnvEnvIdServicesNewRoute
   '/env/$envId/update-jobs/$jobId': typeof AppEnvEnvIdUpdateJobsJobIdRoute
+  '/settings/access/service-accounts/$id': typeof AppSettingsAccessServiceAccountsIdRoute
   '/settings/access/teams/$teamId': typeof AppSettingsAccessTeamsTeamIdRoute
   '/settings/access/users/$userId': typeof AppSettingsAccessUsersUserIdRoute
   '/settings/environments/$envId/access': typeof AppSettingsEnvironmentsEnvIdAccessRoute
@@ -1071,6 +1089,7 @@ export interface FileRoutesById {
   '/_app/env/$envId/services': typeof AppEnvEnvIdServicesRoute
   '/_app/env/$envId/stacks': typeof AppEnvEnvIdStacksRoute
   '/_app/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
+  '/_app/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/_app/settings/access/teams': typeof AppSettingsAccessTeamsRoute
   '/_app/settings/access/users': typeof AppSettingsAccessUsersRoute
   '/_app/settings/environments_/$envId': typeof AppSettingsEnvironmentsEnvIdRouteWithChildren
@@ -1094,6 +1113,7 @@ export interface FileRoutesById {
   '/_app/env/$envId/unmanaged-stacks/$name': typeof AppEnvEnvIdUnmanagedStacksNameRouteWithChildren
   '/_app/env/$envId/update-jobs/$jobId': typeof AppEnvEnvIdUpdateJobsJobIdRoute
   '/_app/env/$envId/volumes_/$volumeName': typeof AppEnvEnvIdVolumesVolumeNameRouteWithChildren
+  '/_app/settings/access/service-accounts_/$id': typeof AppSettingsAccessServiceAccountsIdRoute
   '/_app/settings/access/teams_/$teamId': typeof AppSettingsAccessTeamsTeamIdRoute
   '/_app/settings/access/users_/$userId': typeof AppSettingsAccessUsersUserIdRoute
   '/_app/settings/environments_/$envId/access': typeof AppSettingsEnvironmentsEnvIdAccessRoute
@@ -1194,6 +1214,7 @@ export interface FileRouteTypes {
     | '/env/$envId/services'
     | '/env/$envId/stacks'
     | '/env/$envId/volumes'
+    | '/settings/access/service-accounts'
     | '/settings/access/teams'
     | '/settings/access/users'
     | '/settings/environments/$envId'
@@ -1217,6 +1238,7 @@ export interface FileRouteTypes {
     | '/env/$envId/unmanaged-stacks/$name'
     | '/env/$envId/update-jobs/$jobId'
     | '/env/$envId/volumes/$volumeName'
+    | '/settings/access/service-accounts/$id'
     | '/settings/access/teams/$teamId'
     | '/settings/access/users/$userId'
     | '/settings/environments/$envId/access'
@@ -1311,6 +1333,7 @@ export interface FileRouteTypes {
     | '/env/$envId/services'
     | '/env/$envId/stacks'
     | '/env/$envId/volumes'
+    | '/settings/access/service-accounts'
     | '/settings/access/teams'
     | '/settings/access/users'
     | '/env/$envId'
@@ -1323,6 +1346,7 @@ export interface FileRouteTypes {
     | '/env/$envId/ingress/settings'
     | '/env/$envId/services/new'
     | '/env/$envId/update-jobs/$jobId'
+    | '/settings/access/service-accounts/$id'
     | '/settings/access/teams/$teamId'
     | '/settings/access/users/$userId'
     | '/settings/environments/$envId/access'
@@ -1422,6 +1446,7 @@ export interface FileRouteTypes {
     | '/_app/env/$envId/services'
     | '/_app/env/$envId/stacks'
     | '/_app/env/$envId/volumes'
+    | '/_app/settings/access/service-accounts'
     | '/_app/settings/access/teams'
     | '/_app/settings/access/users'
     | '/_app/settings/environments_/$envId'
@@ -1445,6 +1470,7 @@ export interface FileRouteTypes {
     | '/_app/env/$envId/unmanaged-stacks/$name'
     | '/_app/env/$envId/update-jobs/$jobId'
     | '/_app/env/$envId/volumes_/$volumeName'
+    | '/_app/settings/access/service-accounts_/$id'
     | '/_app/settings/access/teams_/$teamId'
     | '/_app/settings/access/users_/$userId'
     | '/_app/settings/environments_/$envId/access'
@@ -1806,6 +1832,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsAccessIndexRouteImport
       parentRoute: typeof AppSettingsAccessRoute
     }
+    '/_app/settings/access/service-accounts': {
+      id: '/_app/settings/access/service-accounts'
+      path: '/service-accounts'
+      fullPath: '/settings/access/service-accounts'
+      preLoaderRoute: typeof AppSettingsAccessServiceAccountsRouteImport
+      parentRoute: typeof AppSettingsAccessRoute
+    }
     '/_app/settings/access/teams': {
       id: '/_app/settings/access/teams'
       path: '/teams'
@@ -1959,6 +1992,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/env/$envId/volumes/$volumeName'
       preLoaderRoute: typeof AppEnvEnvIdVolumesVolumeNameRouteImport
       parentRoute: typeof AppEnvEnvIdRoute
+    }
+    '/_app/settings/access/service-accounts_/$id': {
+      id: '/_app/settings/access/service-accounts_/$id'
+      path: '/service-accounts/$id'
+      fullPath: '/settings/access/service-accounts/$id'
+      preLoaderRoute: typeof AppSettingsAccessServiceAccountsIdRouteImport
+      parentRoute: typeof AppSettingsAccessRoute
     }
     '/_app/settings/access/teams_/$teamId': {
       id: '/_app/settings/access/teams_/$teamId'
@@ -2363,17 +2403,22 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppSettingsAccessRouteChildren {
+  AppSettingsAccessServiceAccountsRoute: typeof AppSettingsAccessServiceAccountsRoute
   AppSettingsAccessTeamsRoute: typeof AppSettingsAccessTeamsRoute
   AppSettingsAccessUsersRoute: typeof AppSettingsAccessUsersRoute
   AppSettingsAccessIndexRoute: typeof AppSettingsAccessIndexRoute
+  AppSettingsAccessServiceAccountsIdRoute: typeof AppSettingsAccessServiceAccountsIdRoute
   AppSettingsAccessTeamsTeamIdRoute: typeof AppSettingsAccessTeamsTeamIdRoute
   AppSettingsAccessUsersUserIdRoute: typeof AppSettingsAccessUsersUserIdRoute
 }
 
 const AppSettingsAccessRouteChildren: AppSettingsAccessRouteChildren = {
+  AppSettingsAccessServiceAccountsRoute: AppSettingsAccessServiceAccountsRoute,
   AppSettingsAccessTeamsRoute: AppSettingsAccessTeamsRoute,
   AppSettingsAccessUsersRoute: AppSettingsAccessUsersRoute,
   AppSettingsAccessIndexRoute: AppSettingsAccessIndexRoute,
+  AppSettingsAccessServiceAccountsIdRoute:
+    AppSettingsAccessServiceAccountsIdRoute,
   AppSettingsAccessTeamsTeamIdRoute: AppSettingsAccessTeamsTeamIdRoute,
   AppSettingsAccessUsersUserIdRoute: AppSettingsAccessUsersUserIdRoute,
 }
