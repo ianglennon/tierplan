@@ -164,4 +164,49 @@ describe("ImpactPreview", () => {
     rerender(<ImpactPreview load={load} />);
     expect(load).toHaveBeenCalledTimes(1);
   });
+
+  it("marks a service account's row with the badge and its live-token count under the name", async () => {
+    render(
+      <ImpactPreview
+        load={async () => ({
+          kind: "ok",
+          rows: [
+            row({ userId: "s1", username: "deploy-bot", service: true, liveTokens: 2 }),
+            row({
+              userId: "s2",
+              username: "ci-bot",
+              environmentId: "e2",
+              service: true,
+              liveTokens: 1,
+            }),
+            row({ userId: "s3", username: "idle-bot", environmentId: "e3", service: true }),
+            row({ userId: "u9", username: "bob", environmentId: "e4", liveTokens: 5 }),
+          ],
+        })}
+      />,
+    );
+    const list = await screen.findByRole("list", { name: "People who lose access" });
+    const item = (name: string) =>
+      within(list)
+        .getAllByRole("listitem")
+        .find((i) => i.textContent?.includes(name)) as HTMLElement;
+    const bot = item("deploy-bot");
+    expect(within(bot).getByText("Service account").className).toContain("shrink-0");
+    expect(within(bot).getByText("2 live tokens").className).toContain("text-muted-foreground");
+    expect(within(item("ci-bot")).getByText("1 live token")).toBeTruthy();
+    expect(within(item("idle-bot")).getByText("No live tokens")).toBeTruthy();
+    // A human row has neither, whatever its count.
+    const bob = item("bob");
+    expect(within(bob).queryByText("Service account")).toBeNull();
+    expect(within(bob).queryByText(/live token/)).toBeNull();
+    // The announcement counts the people, as before.
+    expect(screen.getByText("4 people lose access", { selector: "div" })).toBeTruthy();
+  });
+
+  it("shows no badge when the preview affects no service account", async () => {
+    render(<ImpactPreview load={async () => ({ kind: "ok", rows: [row()] })} />);
+    await screen.findByText("alice");
+    expect(screen.queryByText("Service account")).toBeNull();
+    expect(screen.queryByText(/live token/)).toBeNull();
+  });
 });

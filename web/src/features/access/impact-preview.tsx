@@ -7,6 +7,7 @@ import type { ImpactLoad, ImpactRow } from "@/api/teams";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { useT } from "@/i18n/use-t";
 
 // How many skeleton rows hold the place of the list while it loads.
@@ -35,7 +36,8 @@ function roleLabel(t: (key: string) => string, role: string): string {
 // confirm it. It shows skeleton rows while loading, an inline alert with Retry
 // when the preview fails, "No one loses access." when nothing changes, and
 // otherwise one row per place access falls, inside a list that scrolls at 240px
-// and is never truncated. A visually hidden polite live region announces the
+// and is never truncated. A service account's row also shows the badge and how many
+// live tokens the change stops (D-17). A visually hidden polite live region announces the
 // count once it has loaded. Usernames and environment names render as text only.
 export function ImpactPreview({ load, onReadyChange }: ImpactPreviewProps) {
   const t = useT();
@@ -130,8 +132,20 @@ export function ImpactPreview({ load, onReadyChange }: ImpactPreviewProps) {
               key={`${r.userId}:${r.environmentId}`}
               className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-3 px-3 py-1.5 text-sm odd:bg-muted/40 max-md:min-h-11"
             >
-              <span className="truncate font-medium" title={r.username}>
-                {r.username}
+              <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 truncate font-medium" title={r.username}>
+                    {r.username}
+                  </span>
+                  {r.service ? <ServiceAccountBadge /> : null}
+                </span>
+                {r.service ? (
+                  <span className="text-xs text-muted-foreground">
+                    {r.liveTokens > 0
+                      ? t("teams.impact.liveTokens", { count: r.liveTokens })
+                      : t("teams.impact.noLiveTokens")}
+                  </span>
+                ) : null}
               </span>
               <span className="truncate text-muted-foreground" title={r.environmentName}>
                 {r.environmentName}
