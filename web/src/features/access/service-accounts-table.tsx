@@ -3,9 +3,16 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { type ServiceAccount, serviceAccountsQuery } from "@/api/service-accounts";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { ServiceAccountCreator } from "@/features/access/service-account-creator";
@@ -18,6 +25,9 @@ import { cn } from "@/lib/utils";
 const ROW = "h-9 max-md:h-11";
 const CELL = "px-3 py-0";
 
+// How many skeleton rows keep the layout stable while loading (UI-SPEC).
+const SKELETON_ROWS = 6;
+
 interface Column {
   id: string;
   header: string;
@@ -25,13 +35,28 @@ interface Column {
   cell: (account: ServiceAccount) => ReactNode;
 }
 
-// ServiceAccountsTable is Settings > Access > Service accounts (D-21): a dense
-// table of every service account with its status, teams, live tokens and
-// creator. It renders names and descriptions as text only.
+// matches says whether an account answers the search: a case-insensitive substring of its name or
+// description.
+function matches(account: ServiceAccount, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (q === "") return true;
+  return [account.name, account.description].some((v) => v.toLowerCase().includes(q));
+}
+
+// ServiceAccountsTable is Settings > Access > Service accounts (D-21): a
+// search field and the caption above a dense table of every service account with its status,
+// teams, live tokens and creator. The list is searched in the browser and never paged. It renders
+// names and descriptions as text only. The Create button and the row menu join in plan 42-17.
 export function ServiceAccountsTable() {
   const t = useT();
   const query = useQuery(serviceAccountsQuery);
-  const rows = query.data ?? [];
+  const [search, setSearch] = useState("");
+  const all = query.data ?? [];
+  const failed = query.isError && !query.data;
+  const loading = query.isPending;
+  const empty = !loading && !failed && all.length === 0;
+  const rows = all.filter((a) => matches(a, search));
+  const noMatch = !loading && !failed && !empty && search.trim() !== "" && rows.length === 0;
 
   const columns: Column[] = [
     {
@@ -77,44 +102,132 @@ export function ServiceAccountsTable() {
       header: t("serviceAccounts.list.columns.createdBy"),
       cell: (a) => <ServiceAccountCreator name={a.createdBy} deleted={a.createdByDeleted} />,
     },
+    {
+      id: "actions",
+      header: t("serviceAccounts.list.columns.actions"),
+      className: "w-12 text-right",
+      cell: () => null,
+    },
   ];
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="max-h-[calc(100dvh-18rem)] overflow-x-auto overflow-y-auto rounded-xl ring-1 ring-foreground/10">
-        <table
-          data-slot="table"
-          aria-label={t("serviceAccounts.list.tableLabel")}
-          className="w-full caption-bottom text-sm"
-        >
-          <TableHeader>
-            <TableRow className={cn(ROW, "hover:bg-transparent")}>
-              {columns.map((c) => (
-                <TableHead
-                  key={c.id}
-                  className={cn(
-                    "sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold text-muted-foreground max-md:h-12",
-                    c.className,
-                  )}
-                >
-                  {c.header}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((a) => (
-              <TableRow key={a.id} className={ROW}>
+      {empty ? null : (
+        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+          <div className="flex flex-col gap-1.5 md:w-80">
+            <Label htmlFor="service-accounts-search" className="text-sm text-muted-foreground">
+              {t("serviceAccounts.list.searchLabel")}
+            </Label>
+            <Input
+              id="service-accounts-search"
+              type="search"
+              value={search}
+              placeholder={t("serviceAccounts.list.searchPlaceholder")}
+              autoComplete="off"
+              className="h-11 md:h-8"
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+        </div>
+      )}
+
+      {query.data && !empty ? (
+        <p className="text-sm text-muted-foreground tabular-nums">
+          {t("serviceAccounts.list.caption", { count: all.length })}
+        </p>
+      ) : null}
+
+      {failed ? (
+        <Alert variant="destructive">
+          <AlertTitle>{t("serviceAccounts.list.loadFailed")}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            <span>{t("serviceAccounts.list.loadFailedBody")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:h-11"
+              disabled={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              {query.isFetching ? <Spinner aria-hidden="true" /> : null}
+              {t("serviceAccounts.list.retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {noMatch ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("serviceAccounts.list.noMatch", { query: search.trim() })}
+        </p>
+      ) : null}
+
+      {empty ? (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyTitle>{t("serviceAccounts.list.empty.title")}</EmptyTitle>
+            <EmptyDescription>{t("serviceAccounts.list.empty.body")}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : null}
+
+      {!failed && !noMatch && !empty ? (
+        // The wrapper scrolls sideways on a phone (D-64) and, past the page height, down, so the
+        // sticky header has something to stick to.
+        <div className="max-h-[calc(100dvh-18rem)] overflow-x-auto overflow-y-auto rounded-xl ring-1 ring-foreground/10">
+          {loading ? (
+            <span role="status" className="sr-only">
+              {t("serviceAccounts.list.loading")}
+            </span>
+          ) : null}
+          <table
+            data-slot="table"
+            aria-busy={loading || undefined}
+            aria-label={t("serviceAccounts.list.tableLabel")}
+            className="w-full caption-bottom text-sm"
+          >
+            <TableHeader>
+              <TableRow className={cn(ROW, "hover:bg-transparent")}>
                 {columns.map((c) => (
-                  <TableCell key={c.id} className={cn(CELL, c.className)}>
-                    {c.cell(a)}
-                  </TableCell>
+                  <TableHead
+                    key={c.id}
+                    className={cn(
+                      "sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold text-muted-foreground max-md:h-12",
+                      c.className,
+                    )}
+                  >
+                    {c.header}
+                  </TableHead>
                 ))}
               </TableRow>
-            ))}
-          </TableBody>
-        </table>
-      </div>
+            </TableHeader>
+            <TableBody>
+              {loading
+                ? Array.from({ length: SKELETON_ROWS }, (_, i) => (
+                    // Placeholder rows have no identity of their own.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton rows
+                    <TableRow key={i} className={ROW}>
+                      {columns.map((c) => (
+                        <TableCell key={c.id} className={cn(CELL, c.className)}>
+                          <Skeleton className="h-4 w-24" aria-hidden="true" />
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  ))
+                : rows.map((a) => (
+                    <TableRow key={a.id} className={ROW}>
+                      {columns.map((c) => (
+                        <TableCell key={c.id} className={cn(CELL, c.className)}>
+                          {c.cell(a)}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  ))}
+            </TableBody>
+          </table>
+        </div>
+      ) : null}
     </div>
   );
 }
