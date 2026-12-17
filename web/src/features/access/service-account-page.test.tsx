@@ -303,9 +303,7 @@ describe("the Access card of a service account", () => {
     const card = heading.closest("section") as HTMLElement;
     expect(card.id).toBe("access");
     const details = screen.getByRole("region", { name: "Details" });
-    expect(
-      details.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(details.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(
       await within(card).findByText("ci-deploy has no access to any environment."),
     ).toBeTruthy();
@@ -365,6 +363,196 @@ describe("the Teams card of a service account", () => {
     expect(link.getAttribute("href")).toBe("/settings/access/teams/t1");
     expect(seen.filter((x) => x === "GET /api/service-accounts/sa1").length).toBeGreaterThan(1);
     expect(seen.some((x) => x === "GET /api/users/sa1" || x === "GET /api/users")).toBe(false);
+  });
+});
+
+async function detailsCard() {
+  const details = await screen.findByRole("region", { name: "Details" });
+  const save = within(details).getByRole("button", { name: "Save description" });
+  const field = within(details).getByLabelText("Description") as HTMLTextAreaElement;
+  return { details, save, field };
+}
+
+describe("the description of a service account", () => {
+  it("shows the saved description in a three-row field and keeps Save unavailable until it differs", async () => {
+    renderAt(PAGE);
+    const { save, field } = await detailsCard();
+    expect(field.value).toBe("Nightly deploys from CI");
+    expect(field.rows).toBe(3);
+    expect(field.className).toContain("resize-none");
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+    expect(save.className).toContain("max-md:w-full");
+
+    fireEvent.click(save);
+    expect(seen).not.toContain("PATCH /api/service-accounts/sa1");
+
+    fireEvent.change(field, { target: { value: "Nightly deploys" } });
+    expect(save.getAttribute("aria-disabled")).toBe("false");
+    // Back to the saved value: nothing to save again.
+    fireEvent.change(field, { target: { value: "Nightly deploys from CI" } });
+    expect(save.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("saves the description with the version, toasts, shows the saved value and reads the list again", async () => {
+    renderAt(PAGE);
+    const { save, field } = await detailsCard();
+    write = () => {
+      account = accountBody({ description: "Deploys", updatedAt: "2026-10-08T10:00:00Z" });
+      return Response.json(account);
+    };
+    fireEvent.change(field, { target: { value: "  Deploys  " } });
+    fireEvent.click(save);
+    expect(await screen.findByText("Description saved.")).toBeTruthy();
+    expect(sent["PATCH /api/service-accounts/sa1"]).toEqual({
+      description: "Deploys",
+      updatedAt: "2026-10-07T10:00:00.123456789Z",
+    });
+    await waitFor(() => expect(field.value).toBe("Deploys"));
+    await waitFor(() => expect(save.getAttribute("aria-disabled")).toBe("true"));
+    // The list key is invalidated, and the detail sits under it, so the page reads the account
+    // again too.
+    await waitFor(() =>
+      expect(seen.filter((x) => x === "GET /api/service-accounts/sa1").length).toBeGreaterThan(1),
+    );
+  });
+
+  it("says the account changed on a stale save and reads it again", async () => {
+    renderAt(PAGE);
+    const { save, field } = await detailsCard();
+    write = () => problem(409, "stale_change");
+    const before = seen.filter((x) => x === "GET /api/service-accounts/sa1").length;
+    fireEvent.change(field, { target: { value: "Other" } });
+    fireEvent.click(save);
+    expect(
+      await screen.findByText(
+        "This changed while you were looking at it. Reload the page and try again.",
+      ),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(seen.filter((x) => x === "GET /api/service-accounts/sa1").length).toBeGreaterThan(
+        before,
+      ),
+    );
+    // What was typed stays for the next try.
+    expect(field.value).toBe("Other");
+  });
+
+  it("refuses 201 characters on submit with a field error and sends nothing", async () => {
+    renderAt(PAGE);
+    const { details, save, field } = await detailsCard();
+    fireEvent.change(field, { target: { value: "x".repeat(201) } });
+    fireEvent.click(save);
+    expect(await within(details).findByText("Use 200 characters or fewer.")).toBeTruthy();
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(seen).not.toContain("PATCH /api/service-accounts/sa1");
+    // 200 is fine.
+    fireEvent.change(field, { target: { value: "x".repeat(200) } });
+    fireEvent.click(save);
+    await waitFor(() => expect(seen).toContain("PATCH /api/service-accounts/sa1"));
+  });
+
+  it("shows No description in muted text for an empty description and keeps the field", async () => {
+    account = accountBody({ description: "" });
+    renderAt(PAGE);
+    const { details, field } = await detailsCard();
+    const empty = within(details).getByText("No description");
+    expect(empty.className).toContain("text-muted-foreground");
+    expect(field.value).toBe("");
+    fireEvent.change(field, { target: { value: "Now described" } });
+    expect(field.value).toBe("Now described");
+  });
+
+  it("shows a failed save in the card", async () => {
+    renderAt(PAGE);
+    const { save, field } = await detailsCard();
+    write = () => problem(500, "internal");
+    fireEvent.change(field, { target: { value: "Other" } });
+    fireEvent.click(save);
+    expect(await screen.findByText(/Couldn't save the description/)).toBeTruthy();
+  });
+});
+
+describe("the Account card of a service account", () => {
+  it("is the last card and offers Disable and Delete for an active account, never Enable", async () => {
+    renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Account" });
+    const card = heading.closest("section") as HTMLElement;
+    expect(card.id).toBe("account");
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Disable service account", "Delete service account…"]);
+    const teams = screen.getByRole("heading", { level: 3, name: "Teams" }).closest("section");
+    expect(
+      (teams as HTMLElement).compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("offers Enable and Delete for a disabled account, never Disable", async () => {
+    account = accountBody({ status: "disabled" });
+    renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Account" });
+    const card = heading.closest("section") as HTMLElement;
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Enable service account", "Delete service account…"]);
+  });
+
+  it("enables at once with a toast and the page shows Active", async () => {
+    account = accountBody({ status: "disabled" });
+    renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Account" });
+    const card = heading.closest("section") as HTMLElement;
+    write = () => {
+      account = accountBody({ status: "active" });
+      return Response.json(account);
+    };
+    fireEvent.click(within(card).getByRole("button", { name: "Enable service account" }));
+    expect(await screen.findByText("ci-deploy is enabled.")).toBeTruthy();
+    expect(seen).toContain("POST /api/service-accounts/sa1/enable");
+    expect(
+      await within(card).findByRole("button", { name: "Disable service account" }),
+    ).toBeTruthy();
+  });
+
+  it("disables after the confirmation, naming the live tokens", async () => {
+    account = accountBody({ liveTokens: 2 });
+    renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Account" });
+    const card = heading.closest("section") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "Disable service account" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Disable ci-deploy?" });
+    expect(within(dialog).getByText("2 live tokens stop working.")).toBeTruthy();
+    expect(seen).not.toContain("POST /api/service-accounts/sa1/disable");
+    write = () => {
+      account = accountBody({ status: "disabled" });
+      return Response.json(account);
+    };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Disable service account" }));
+    await waitFor(() => expect(seen).toContain("POST /api/service-accounts/sa1/disable"));
+    expect(
+      await within(card).findByRole("button", { name: "Enable service account" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("deletes after the confirmation, removes the detail query and goes to the list", async () => {
+    const router = renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Account" });
+    const card = heading.closest("section") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "Delete service account…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete ci-deploy?" });
+    write = () => new Response(null, { status: 204 });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete service account" }));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/settings/access/service-accounts"),
+    );
+    expect(seen).toContain("DELETE /api/service-accounts/sa1");
+    expect(queryClient.getQueryData(["service-accounts", "sa1"])).toBeUndefined();
+    expect(await screen.findByText("ci-deploy was deleted.")).toBeTruthy();
   });
 });
 

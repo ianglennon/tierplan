@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useRouterState } from "@tanstack/react-router";
-import { Fragment, useEffect } from "react";
+import { Link, useRouter, useRouterState } from "@tanstack/react-router";
+import { useEffect } from "react";
 
 import {
   type ServiceAccountDetail,
@@ -13,16 +13,16 @@ import {
 } from "@/api/service-accounts";
 import { NoPermission } from "@/components/full-page-state";
 import { NotFound } from "@/components/not-found";
-import { RelativeTime } from "@/components/relative-time";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { AccessCard } from "@/features/access/access-card";
+import { ServiceAccountAccountCard } from "@/features/access/service-account-account-card";
 import { ServiceAccountBadge } from "@/features/access/service-account-badge";
+import { ServiceAccountDetailsCard } from "@/features/access/service-account-details-card";
 import { TeamsCard } from "@/features/access/teams-card";
 import { UserStatusBadge } from "@/features/access/user-status-badge";
-import { SettingsCard } from "@/features/environments/settings-card";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
@@ -76,69 +76,6 @@ function PageSkeleton() {
   );
 }
 
-// The creator as the Created row reads it: the username, then a muted "(deleted)" when that admin
-// is gone.
-function Creator({ account }: { account: ServiceAccountDetail }) {
-  const t = useT();
-  return (
-    <span className="break-all">
-      {account.createdBy}
-      {account.createdByDeleted ? (
-        <span className="text-muted-foreground"> {t("audit.deleted")}</span>
-      ) : null}
-    </span>
-  );
-}
-
-// The "{{when}} by {{username}}" sentence has two parts that are components, so the translated
-// sentence is cut at two markers and the parts are put back in between.
-const WHEN = "%%when%%";
-const WHO = "%%who%%";
-
-function CreatedLine({ account }: { account: ServiceAccountDetail }) {
-  const t = useT();
-  const hasCreator = account.createdBy !== "";
-  const sentence = hasCreator
-    ? t("serviceAccounts.details.created.byCreator", { when: WHEN, username: WHO })
-    : t("serviceAccounts.details.created.whenOnly", { when: WHEN });
-  const parts = sentence.split(/(%%when%%|%%who%%)/);
-  return (
-    <>
-      {parts.map((part, i) => {
-        const key = `${i}:${part}`;
-        if (part === WHEN) return <RelativeTime key={key} value={account.createdAt} />;
-        if (part === WHO) return <Creator key={key} account={account} />;
-        return <Fragment key={key}>{part}</Fragment>;
-      })}
-    </>
-  );
-}
-
-// DetailsCard shows what a service account is: its name (which cannot change), that it cannot
-// sign in, and when and by whom it was created.
-function DetailsCard({ account }: { account: ServiceAccountDetail }) {
-  const t = useT();
-  return (
-    <SettingsCard title={t("serviceAccounts.page.cards.details")} id="details">
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-3 text-sm">
-        <dt className="text-muted-foreground">{t("serviceAccounts.details.name.label")}</dt>
-        <dd className="flex min-w-0 flex-col">
-          <span className="font-medium break-all">{account.name}</span>
-          <span className="text-xs text-muted-foreground">
-            {t("serviceAccounts.details.name.caption")}
-          </span>
-        </dd>
-        <dt className="text-muted-foreground">{t("serviceAccounts.details.signIn.label")}</dt>
-        <dd>{t("serviceAccounts.details.signIn.value")}</dd>
-        <dt className="text-muted-foreground">{t("serviceAccounts.details.created.label")}</dt>
-        <dd className="min-w-0">
-          <CreatedLine account={account} />
-        </dd>
-      </dl>
-    </SettingsCard>
-  );
-}
-
 interface ServiceAccountPageProps {
   id: string;
 }
@@ -151,6 +88,7 @@ interface ServiceAccountPageProps {
 export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
   const t = useT();
   const queryClient = useQueryClient();
+  const router = useRouter();
   const allowed = usePermission("users.manage");
   const query = useQuery({ ...serviceAccountQuery(id), enabled: allowed });
   const account = query.data;
@@ -187,10 +125,18 @@ export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
   }
   if (!account) return <PageSkeleton />;
 
-  // Team changes read the account and the list again.
-  function teamsChanged() {
-    void queryClient.invalidateQueries({ queryKey: serviceAccountQuery(id).queryKey });
+  // A change answers with the account as it now is; showing that at once and reading the list
+  // again keeps the page and the table in step. Without an answer, both are read again.
+  function changed(updated?: ServiceAccountDetail) {
+    if (updated) queryClient.setQueryData(serviceAccountQuery(id).queryKey, updated);
     void queryClient.invalidateQueries({ queryKey: serviceAccountsQuery.queryKey });
+  }
+
+  // The account is gone: forget the page and go back to the list it came from.
+  function deleted() {
+    queryClient.removeQueries({ queryKey: serviceAccountQuery(id).queryKey });
+    void queryClient.invalidateQueries({ queryKey: serviceAccountsQuery.queryKey });
+    void router.navigate({ to: "/settings/access/service-accounts" });
   }
 
   return (
@@ -203,12 +149,13 @@ export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
           <UserStatusBadge status={account.status} />
         </div>
       </header>
-      <DetailsCard account={account} />
+      <ServiceAccountDetailsCard account={account} onChanged={changed} />
       <AccessCard subject={{ type: "user", id: account.id, name: account.name }} />
       <TeamsCard
         user={{ id: account.id, username: account.name, teams: account.teams }}
-        onChanged={teamsChanged}
+        onChanged={() => changed()}
       />
+      <ServiceAccountAccountCard account={account} onChanged={changed} onDeleted={deleted} />
     </div>
   );
 }
