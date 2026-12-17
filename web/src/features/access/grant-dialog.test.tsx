@@ -525,6 +525,29 @@ describe("the dialog on an environment's Access tab", () => {
     });
   });
 
+  it("grants a service account chosen in the Who list, sending its ID as a user", async () => {
+    candidates = () =>
+      Response.json({
+        users: [
+          { id: "u2", username: "ci-bot", displayName: "Ci Bot", service: false },
+          { id: "s1", username: "alice-ci", description: "nightly deploys", service: true },
+        ],
+        teams: [],
+      });
+    render(<EnvHarness />);
+    const dialog = await screen.findByRole("dialog", { name: "Add access" });
+    fireEvent.click(await within(dialog).findByRole("combobox", { name: "Who" }));
+    fireEvent.click(await screen.findByRole("option", { name: /alice-ci/ }));
+    const who = await within(dialog).findByRole("combobox", { name: "Who" });
+    expect(who.textContent).toContain("alice-ci");
+    expect(within(who).getByText("Service account")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add access" }));
+    await screen.findByText("Access saved.");
+    const saved = sent.find((s) => s.method === "PUT");
+    expect(saved?.path).toBe("/api/env/env-a/access");
+    expect(saved?.body).toMatchObject({ subjectType: "user", subjectId: "s1", role: "viewer" });
+  });
+
   it("keeps Add access off until someone is chosen in the Who list", async () => {
     render(<EnvHarness />);
     const dialog = await screen.findByRole("dialog", { name: "Add access" });
