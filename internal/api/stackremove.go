@@ -82,11 +82,13 @@ type RemoveStackInput struct {
 
 // RemoveStackBody is a removal that has begun.
 type RemoveStackBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses. It stays readable after the stack is gone"`
 }
 
 // RemoveStackOutput wraps RemoveStackBody for huma.
 type RemoveStackOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         RemoveStackBody
 }

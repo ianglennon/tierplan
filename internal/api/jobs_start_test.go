@@ -214,3 +214,63 @@ func TestJobStartPullLinksTheStatus(t *testing.T) {
 		t.Errorf("the status link answered %+v, want job %s of kind pull in state done", job, id)
 	}
 }
+
+// A stack's stop, start and removal answer with the link to follow them, and each link answers 200 for the
+// caller with the kind of the job.
+func TestJobStartStackRemoveAndLifecycleLinkTheStatus(t *testing.T) {
+	t.Parallel()
+	f, e := stackEnv(t, nil)
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "lnk")
+	f.deployGood(t, operator, st.ID, composeWebAndApi)
+
+	// follows reads the job through the statusUrl of the answer as its caller and requires its kind.
+	follows := func(c *roleCaller, rec *httptest.ResponseRecorder, id, kind string) {
+		t.Helper()
+		var body struct {
+			StatusURL string `json:"statusUrl"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if j := f.awaitDeploy(t, id); j.State != "done" {
+			t.Fatalf("%s job = %+v, want it done", kind, j)
+		}
+		got := f.call(t, authReq{method: http.MethodGet, path: body.StatusURL, cookie: c.cookie, csrf: c.csrf})
+		if got.Code != http.StatusOK {
+			t.Fatalf("GET %s as the caller: %d %s, want 200", body.StatusURL, got.Code, got.Body)
+		}
+		var job jobAnswerBody
+		if err := json.Unmarshal(got.Body.Bytes(), &job); err != nil {
+			t.Fatalf("decode %s: %v", got.Body, err)
+		}
+		if job.ID != id || job.Kind != kind {
+			t.Errorf("the status link answered %+v, want job %s of kind %s", job, id, kind)
+		}
+	}
+
+	rec := operator.do(http.MethodPost, stopPath(st.ID), "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("stop: %d %s, want 202", rec.Code, rec.Body)
+	}
+	id := startedJobID(t, rec)
+	assertLinked(t, rec, id)
+	follows(operator, rec, id, "stack_stop")
+
+	rec = operator.do(http.MethodPost, startPath(st.ID), "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start: %d %s, want 202", rec.Code, rec.Body)
+	}
+	id = startedJobID(t, rec)
+	assertLinked(t, rec, id)
+	follows(operator, rec, id, "stack_start")
+
+	rec = admin.do(http.MethodPost, removePath(st.ID), removeBody("lnk", false))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("remove: %d %s, want 202", rec.Code, rec.Body)
+	}
+	id = startedJobID(t, rec)
+	assertLinked(t, rec, id)
+	follows(admin, rec, id, "stack_remove")
+}
