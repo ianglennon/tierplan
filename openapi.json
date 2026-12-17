@@ -19911,6 +19911,83 @@
         ],
         "type": "object"
       },
+      "ServiceAccountDetailBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "description": "When the account was created",
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdBy": {
+            "description": "The username of the admin who created the account; empty when that user cannot be found",
+            "type": "string"
+          },
+          "createdByDeleted": {
+            "description": "True when that admin has since been deleted",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "What the account is for; empty when none was set. At most 200 characters",
+            "type": "string"
+          },
+          "id": {
+            "description": "The service account's ID",
+            "type": "string"
+          },
+          "liveTokens": {
+            "description": "How many of its tokens are unrevoked and unexpired now",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "description": "The lower-cased name. It shares the username namespace with people and never changes",
+            "type": "string"
+          },
+          "status": {
+            "description": "Disabled accounts refuse every token and cannot be given a new one",
+            "enum": [
+              "active",
+              "disabled"
+            ],
+            "type": "string"
+          },
+          "teamCount": {
+            "description": "How many teams the account belongs to",
+            "format": "int64",
+            "type": "integer"
+          },
+          "teams": {
+            "description": "The teams the account belongs to, sorted by name",
+            "items": {
+              "$ref": "#/components/schemas/TeamRefBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "description": "The version of the account a description save is based on; send it back unchanged to PATCH",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "updatedAt",
+          "teams",
+          "id",
+          "name",
+          "description",
+          "status",
+          "teamCount",
+          "liveTokens",
+          "createdBy",
+          "createdByDeleted",
+          "createdAt"
+        ],
+        "type": "object"
+      },
       "ServiceAccountListBody": {
         "additionalProperties": false,
         "properties": {
@@ -29433,6 +29510,26 @@
         },
         "required": [
           "schedule"
+        ],
+        "type": "object"
+      },
+      "UpdateServiceAccountInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "What the account is for; at most 200 characters. Send an empty string to clear it",
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "updatedAt": {
+            "description": "The updatedAt of the account this edit is based on. If the account changed since, the answer is 409 stale_change",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "updatedAt"
         ],
         "type": "object"
       },
@@ -54943,6 +55040,253 @@
           }
         },
         "summary": "Create a service account",
+        "tags": [
+          "service-accounts"
+        ]
+      }
+    },
+    "/api/service-accounts/{id}": {
+      "delete": {
+        "description": "Cannot be undone: its live tokens are revoked, and its grants and team memberships are removed, in one step. Its name stays reserved. A service account that is already deleted, and a person's ID, answer 404 service_account_not_found.",
+        "operationId": "deleteServiceAccount",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a service account",
+        "tags": [
+          "service-accounts"
+        ]
+      },
+      "get": {
+        "description": "The account as its page shows it, with the teams it belongs to and the version a description edit is based on. A person's ID, an unknown ID and a deleted account answer 404 service_account_not_found.",
+        "operationId": "getServiceAccount",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDetailBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Read one service account",
+        "tags": [
+          "service-accounts"
+        ]
+      },
+      "patch": {
+        "description": "Send the description with the updatedAt you read. If the account changed since, nothing is saved and the answer is 409 stale_change. The name can never be changed. A description over 200 characters answers 422 on body.description (description_too_long). Saving what is already there changes nothing.",
+        "operationId": "updateServiceAccount",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateServiceAccountInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDetailBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Edit a service account's description",
+        "tags": [
+          "service-accounts"
+        ]
+      }
+    },
+    "/api/service-accounts/{id}/disable": {
+      "post": {
+        "description": "Every token of the account stops working at once and no new one can be made for it. Its grants and team memberships are kept. Answers the account as it now is. Disabling a disabled account changes nothing.",
+        "operationId": "disableServiceAccount",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDetailBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Disable a service account",
+        "tags": [
+          "service-accounts"
+        ]
+      }
+    },
+    "/api/service-accounts/{id}/enable": {
+      "post": {
+        "description": "Lets a disabled account's tokens work again. Answers the account as it now is. Enabling an enabled account changes nothing.",
+        "operationId": "enableServiceAccount",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountDetailBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Enable a service account",
         "tags": [
           "service-accounts"
         ]

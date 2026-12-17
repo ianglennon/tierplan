@@ -71,6 +71,25 @@ type CreateServiceAccountInput struct {
 	}
 }
 
+// ServiceAccountIDInput names one service account in the path, with the caller's origin for the audit entry.
+type ServiceAccountIDInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	ID        string `path:"id" doc:"The service account's ID"`
+}
+
+// UpdateServiceAccountInput is an admin's edit of a service account's description. The name is not a field: it
+// never changes.
+type UpdateServiceAccountInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	ID        string `path:"id" doc:"The service account's ID"`
+	Body      struct {
+		Description string    `json:"description" maxLength:"1024" doc:"What the account is for; at most 200 characters. Send an empty string to clear it"`
+		UpdatedAt   time.Time `json:"updatedAt" format:"date-time" doc:"The updatedAt of the account this edit is based on. If the account changed since, the answer is 409 stale_change"`
+	}
+}
+
 func serviceAccountBodyOf(a access.ServiceAccount) ServiceAccountBody {
 	return ServiceAccountBody{
 		ID: a.ID, Name: a.Name, Description: a.Description, Status: a.Status,
@@ -176,4 +195,117 @@ func registerServiceAccounts(r *httpx.Router, d AccessDeps) {
 		}
 		return &ServiceAccountOutput{CacheControl: "no-store", Body: serviceAccountBodyOf(a.ServiceAccount)}, nil
 	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "getServiceAccount",
+		Method:      http.MethodGet,
+		Path:        "/api/service-accounts/{id}",
+		Summary:     "Read one service account",
+		Description: "The account as its page shows it, with the teams it belongs to and the version a description edit is " +
+			"based on. A person's ID, an unknown ID and a deleted account answer 404 service_account_not_found.",
+		Tags: []string{"service-accounts"},
+	}, manage, func(ctx context.Context, in *ServiceAccountIDInput) (*ServiceAccountDetailOutput, error) {
+		return readServiceAccount(ctx, d, in.ID)
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "updateServiceAccount",
+		Method:      http.MethodPatch,
+		Path:        "/api/service-accounts/{id}",
+		Summary:     "Edit a service account's description",
+		Description: "Send the description with the updatedAt you read. If the account changed since, nothing is saved and " +
+			"the answer is 409 stale_change. The name can never be changed. A description over 200 characters answers 422 " +
+			"on body.description (description_too_long). Saving what is already there changes nothing.",
+		Tags: []string{"service-accounts"},
+	}, manage, func(ctx context.Context, in *UpdateServiceAccountInput) (*ServiceAccountDetailOutput, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		if err := d.Access.UpdateServiceAccountDescription(ctx, p.AuditActor(), in.ID, in.Body.Description, in.Body.UpdatedAt,
+			access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent)); err != nil {
+			return nil, serviceAccountError(d, "update service account", err)
+		}
+		return readServiceAccount(ctx, d, in.ID)
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "disableServiceAccount",
+		Method:      http.MethodPost,
+		Path:        "/api/service-accounts/{id}/disable",
+		Summary:     "Disable a service account",
+		Description: "Every token of the account stops working at once and no new one can be made for it. Its grants and team " +
+			"memberships are kept. Answers the account as it now is. Disabling a disabled account changes nothing.",
+		Tags: []string{"service-accounts"},
+	}, manage, func(ctx context.Context, in *ServiceAccountIDInput) (*ServiceAccountDetailOutput, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		if err := d.Access.DisableUser(ctx, p.AuditActor(), in.ID,
+			access.ForServiceAccount(), access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent)); err != nil {
+			return nil, serviceAccountError(d, "disable service account", err)
+		}
+		return readServiceAccount(ctx, d, in.ID)
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "enableServiceAccount",
+		Method:      http.MethodPost,
+		Path:        "/api/service-accounts/{id}/enable",
+		Summary:     "Enable a service account",
+		Description: "Lets a disabled account's tokens work again. Answers the account as it now is. Enabling an enabled " +
+			"account changes nothing.",
+		Tags: []string{"service-accounts"},
+	}, manage, func(ctx context.Context, in *ServiceAccountIDInput) (*ServiceAccountDetailOutput, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		if err := d.Access.EnableUser(ctx, p.AuditActor(), in.ID,
+			access.ForServiceAccount(), access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent)); err != nil {
+			return nil, serviceAccountError(d, "enable service account", err)
+		}
+		return readServiceAccount(ctx, d, in.ID)
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID:   "deleteServiceAccount",
+		Method:        http.MethodDelete,
+		Path:          "/api/service-accounts/{id}",
+		Summary:       "Delete a service account",
+		DefaultStatus: http.StatusNoContent,
+		Description: "Cannot be undone: its live tokens are revoked, and its grants and team memberships are removed, in one " +
+			"step. Its name stays reserved. A service account that is already deleted, and a person's ID, answer 404 " +
+			"service_account_not_found.",
+		Tags: []string{"service-accounts"},
+	}, manage, func(ctx context.Context, in *ServiceAccountIDInput) (*struct{}, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		if err := d.Access.DeleteUser(ctx, p.AuditActor(), in.ID,
+			access.ForServiceAccount(), access.WithOrigin(httpx.ClientIP(ctx), in.UserAgent)); err != nil {
+			return nil, serviceAccountError(d, "delete service account", err)
+		}
+		return nil, nil
+	})
+}
+
+// readServiceAccount answers a route with the account as it is after the change, so the page can show the new
+// state without a second request.
+func readServiceAccount(ctx context.Context, d AccessDeps, id string) (*ServiceAccountDetailOutput, error) {
+	a, err := d.Access.GetServiceAccount(ctx, id)
+	if err != nil {
+		return nil, serviceAccountError(d, "read service account", err)
+	}
+	b := ServiceAccountDetailBody{
+		ServiceAccountBody: serviceAccountBodyOf(a.ServiceAccount),
+		UpdatedAt:          a.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		Teams:              make([]TeamRefBody, 0, len(a.Teams)),
+	}
+	for _, t := range a.Teams {
+		b.Teams = append(b.Teams, TeamRefBody{ID: t.ID, Name: t.Name})
+	}
+	return &ServiceAccountDetailOutput{CacheControl: "no-store", Body: b}, nil
 }
