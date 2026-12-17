@@ -36,6 +36,7 @@ function memberBody(over: Record<string, unknown> = {}) {
     username: "alice",
     displayName: "",
     instanceAdmin: false,
+    service: false,
     status: "active",
     addedAt: "2026-10-07T10:00:00Z",
     ...over,
@@ -381,6 +382,70 @@ describe("the Members card states", () => {
     await within(list).findByText("person-000");
     expect(list.className).toContain("max-h-80"); // 20rem, 320px
     expect(within(list).getAllByRole("option")).toHaveLength(200);
+  });
+});
+
+describe("a service account in the Members card", () => {
+  // The human is named "ci-bot" and the service account "alice-ci": the badge never comes from a
+  // name (UI-SPEC H).
+  beforeEach(() => {
+    team = teamBody({
+      members: [
+        memberBody({
+          userId: "u9",
+          username: "ci-bot",
+          displayName: "Ci Bot",
+          instanceAdmin: true,
+        }),
+        memberBody({
+          userId: "s1",
+          username: "alice-ci",
+          service: true,
+          description: "nightly deploys",
+        }),
+        memberBody({ userId: "s2", username: "paused-sa", service: true, status: "disabled" }),
+      ],
+    });
+  });
+
+  it("links to the service account's page, shows the badge and the description, and leaves a person unchanged", async () => {
+    renderAt(PAGE);
+    const table = await screen.findByRole("table", { name: "Members of ops" });
+    const sa = within(table).getByRole("link", { name: "alice-ci" });
+    expect(sa.getAttribute("href")).toBe("/settings/access/service-accounts/s1");
+    const saRow = sa.closest("tr") as HTMLElement;
+    expect(within(saRow).getByText("Service account")).toBeTruthy();
+    expect(within(saRow).getByText("nightly deploys")).toBeTruthy();
+    expect(within(saRow).queryByText("Instance admin")).toBeNull();
+    expect(within(saRow).getByText("Active")).toBeTruthy();
+
+    const human = within(table).getByRole("link", { name: "ci-bot" });
+    expect(human.getAttribute("href")).toBe("/settings/access/users/u9");
+    const humanRow = human.closest("tr") as HTMLElement;
+    expect(within(humanRow).queryByText("Service account")).toBeNull();
+    expect(within(humanRow).getByText("Instance admin")).toBeTruthy();
+    expect(within(humanRow).getByText("Ci Bot")).toBeTruthy();
+
+    const paused = within(table).getByRole("link", { name: "paused-sa" }).closest("tr");
+    expect(within(paused as HTMLElement).getByText("Disabled")).toBeTruthy();
+  });
+
+  it("searches a service account by its description", async () => {
+    const many = Array.from({ length: 11 }, (_, i) =>
+      memberBody({ userId: `m${i}`, username: `member-${String(i).padStart(2, "0")}` }),
+    );
+    team = teamBody({
+      members: [
+        ...many,
+        memberBody({ userId: "s1", username: "alice-ci", service: true, description: "nightly" }),
+      ],
+    });
+    renderAt(PAGE);
+    const search = await screen.findByRole("searchbox", { name: "Search members" });
+    fireEvent.change(search, { target: { value: "nightly" } });
+    const table = screen.getByRole("table", { name: "Members of ops" });
+    expect(within(table).getAllByRole("row")).toHaveLength(2);
+    expect(within(table).getByRole("link", { name: "alice-ci" })).toBeTruthy();
   });
 });
 
