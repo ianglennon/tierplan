@@ -4259,7 +4259,7 @@ export interface paths {
         put?: never;
         /**
          * Update a service to its newer image
-         * @description Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job: the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.
+         * @description Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job and answers 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.
          */
         post: operations["runImageUpdate"];
         delete?: never;
@@ -4955,7 +4955,7 @@ export interface paths {
         put?: never;
         /**
          * Update the selected workloads across environments
-         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.
+         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.
          */
         post: operations["runFleetUpdates"];
         delete?: never;
@@ -5501,6 +5501,26 @@ export interface paths {
          * @description The janitor runs that are working or ended in the last 10 minutes, newest first, for the header's Jobs list. A run on an environment where you may read (environments.read) is listed, whoever started it, a scheduled one too; a run on any other environment is left out, as if it did not exist. A job that has left the server's history is not listed, and its stream answers 404 janitor_job_not_found; the run is still read from its environment's history.
          */
         get: operations["listJanitorJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A job's status
+         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
+         */
+        get: operations["getJob"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9504,8 +9524,10 @@ export interface components {
         FleetBulkJob: {
             /** @description The environment's ID */
             envId: string;
-            /** @description The job: follow it at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary */
+            /** @description The job: follow it at its statusUrl, GET /api/jobs/{jobId}, or at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         FleetBulkRefused: {
             /** @description For not_updatable, why in TierPlan's words (agent, job_mode, managed_by_stack, pinned_in_file, compose_unmanaged, task_container, ambiguous_name, workload_gone and the like) */
@@ -11714,6 +11736,8 @@ export interface components {
         IngressDisableStartBody: {
             /** @description The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         IngressDisableVIPBody: {
             /** @description The virtual IP with the prefix length of its segment, for example 192.168.1.250/24 */
@@ -11788,6 +11812,8 @@ export interface components {
         IngressEnableStartBody: {
             /** @description The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         IngressFindingBody: {
             /** @description The stable name of the finding, for example ingress_no_manager */
@@ -12126,6 +12152,8 @@ export interface components {
         IngressSelfRouteStartBody: {
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         IngressSelfSnippetBody: {
             /**
@@ -12411,6 +12439,8 @@ export interface components {
         IngressVIPStartBody: {
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         InstallBody: {
             /** @description The address the agent dials, for example wss://tierplan.example.com/agent/connect. It comes from the agent URL setting, else the public URL, never from the request */
@@ -13104,6 +13134,8 @@ export interface components {
             jobId: string;
             /** @description The ID of this run */
             runId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         JanitorRunSummaryBody: {
             /** @description Who started it: the user's ID, or the name of the system for a scheduled run */
@@ -13203,6 +13235,72 @@ export interface components {
              * @description How many networks the janitor would remove
              */
             networks: number;
+        };
+        JobBody: {
+            /** @description When the job started, RFC 3339 UTC */
+            createdAt: string;
+            /** @description The environment the job works on */
+            envId: string;
+            /** @description When the job ended, RFC 3339 UTC, empty while it runs */
+            finishedAt: string;
+            /** @description The job's ID */
+            id: string;
+            /** @description The job's items, in order */
+            items: components["schemas"]["JobItemBody"][] | null;
+            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert */
+            kind: string;
+            /**
+             * @description running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished
+             * @enum {string}
+             */
+            state: "running" | "done" | "partial" | "failed" | "cancelled";
+        };
+        JobItemBody: {
+            /** @description A stable word for how an item failed or was not run, empty otherwise */
+            code: string;
+            /**
+             * Format: int64
+             * @description How many parts the item has
+             */
+            count: number;
+            /**
+             * Format: int64
+             * @description How many of total were done, in unit
+             */
+            current: number;
+            /** @description The engine's own words about a failed item, cleaned and clipped, with secret values hidden. Empty when there are none */
+            detail: string;
+            /**
+             * Format: int64
+             * @description How many parts of the item (the layers of an image) have finished
+             */
+            done: number;
+            /** @description The item's ID, stable within the job */
+            id: string;
+            /** @description What sort of item this is (step, service, task, group ...), empty for none */
+            kind: string;
+            /** @description The item's name: a step's words, a service's name or a node's */
+            label: string;
+            /** @description A sentence for the code */
+            message: string;
+            /** @description The ID of the item this one belongs to, empty for a top-level item */
+            parent: string;
+            /** @description What the item produced, as named strings; an empty object when it has produced nothing */
+            result: {
+                [key: string]: string;
+            };
+            /**
+             * @description Where the item is. skipped is an item that was not run because an earlier one failed
+             * @enum {string}
+             */
+            state: "waiting" | "running" | "done" | "failed" | "skipped" | "cancelled";
+            /**
+             * Format: int64
+             * @description How many there are to do, 0 until known
+             */
+            total: number;
+            /** @description What current and total count (bytes, services, tasks ...), or empty */
+            unit: string;
         };
         KeepBody: {
             /**
@@ -14414,6 +14512,8 @@ export interface components {
             nodes: components["schemas"]["PullNodeBody"][] | null;
             /** @description The normalised reference being pulled: nginx:1.27 is docker.io/library/nginx:1.27 */
             ref: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         PullStartRequest: {
             /** @description The nodes to pull on, by the nodeId that pull-targets lists. Leave it out to pull on every node. An empty list is 422 nodes_required and an ID that is not a node of this environment is 422 nodes_unknown */
@@ -14582,6 +14682,8 @@ export interface components {
         RemoveStackBody: {
             /** @description The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses. It stays readable after the stack is gone */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         RemoveStackRequest: {
             /** @description The stack's name, typed exactly. Anything else is 422 confirm_mismatch and nothing is removed */
@@ -15397,6 +15499,8 @@ export interface components {
             jobId?: string;
             /** @description True when TierPlan resolved the tag and wrote the digest into the spec */
             pinned: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
             /** @description The steps of the apply in order: the image, each object created, the service */
             steps: components["schemas"]["ServiceApplyStepBody"][] | null;
             /** @description The manager's warnings about the update, scrubbed of masked values; empty when there are none */
@@ -15456,6 +15560,8 @@ export interface components {
             name: string;
             /** @description True when TierPlan resolved the tag and wrote the digest into the spec */
             pinned: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
             /** @description The steps of the create in order: the image, each object created, the service */
             steps: components["schemas"]["ServiceApplyStepBody"][] | null;
             /** @description The manager's warnings about the creation, scrubbed of masked values; empty when there are none */
@@ -16422,6 +16528,8 @@ export interface components {
              * @description The number of the revision the deploy took from the draft
              */
             revision: number;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         StackDeployRequest: {
             /** @description Set when the review answered concurrent and the person has seen what changed and wants to deploy the draft over it. Without it, a draft that started from an older revision than the newest good one is 409 concurrent_unacknowledged and nothing is deployed */
@@ -17322,6 +17430,8 @@ export interface components {
             jobId: string;
             /** @description True for a start that has to create services again (a global or job service a stop removed), which the page follows in the console; a start that only scales opens nothing. Always false for a stop */
             recreates: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         StackListBody: {
             /** @description True when total is more than the rows returned */
@@ -19251,6 +19361,8 @@ export interface components {
             jobId: string;
             /** @description Left out unless set: the stack whose new revision the update deploys. The job is then the stack's deploy job */
             stackId?: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         UpdateRunRequest: {
             /** @description For each service name (the compose service name on a standalone host; the container's name for kind container), the digest the confirm showed. The server compares it with what the registry says now and refuses with 409 update_moved when they differ; it never deploys a digest from the request */
@@ -20928,6 +21040,8 @@ export interface components {
             items: number;
             /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         VulnSchedulePreviewBody: {
             /** @description The next three scans in the server's time zone, with this environment's start offset; empty when the expression is not valid */
@@ -23855,6 +23969,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24471,6 +24587,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24844,6 +24962,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25188,6 +25308,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25221,6 +25343,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25394,6 +25518,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25431,6 +25557,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25464,6 +25592,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25966,6 +26096,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -27545,6 +27677,8 @@ export interface operations {
             201: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -27555,6 +27689,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -27738,6 +27874,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -28454,6 +28592,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29265,6 +29405,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29526,6 +29668,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29631,6 +29775,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29666,6 +29812,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -30250,10 +30398,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
-            200: {
+            /** @description Accepted */
+            202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -30991,6 +31141,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -31715,10 +31867,21 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Nothing was started: every workload is named in skipped */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetBulkRunBody"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -32778,6 +32941,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JanitorJobListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getJob: {
+        parameters: {
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The job's ID, as the start route answered it */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description The wait timed out or the server is stopping: the job as it stands */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
                 };
             };
             /** @description Error */
