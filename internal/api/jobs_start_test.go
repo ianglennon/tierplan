@@ -4,10 +4,14 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The status link every start route answers with (Phase 43, JOB-01, D-03): Location, Retry-After and
@@ -84,4 +88,90 @@ func TestJobStartStackDeployLinksTheStatus(t *testing.T) {
 	if job.ID != id {
 		t.Errorf("the status link answered job %q, want %q", job.ID, id)
 	}
+}
+
+// A roll back answers with the same link, and the link answers 200 for the caller.
+func TestJobStartStackRollbackLinksTheStatus(t *testing.T) {
+	t.Parallel()
+	f, e := stackEnv(t, nil)
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	operator := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "lk")
+	f.deployGood(t, operator, st.ID, composeWeb127)
+	f.deployGood(t, operator, st.ID, composeWeb128)
+
+	rec := operator.do(http.MethodPost, rollbackPath(st.ID), "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("roll back: %d %s, want 202", rec.Code, rec.Body)
+	}
+	id := startedJobID(t, rec)
+	assertLinked(t, rec, id)
+
+	var body struct {
+		StatusURL string `json:"statusUrl"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	got := f.call(t, authReq{method: http.MethodGet, path: body.StatusURL, cookie: operator.cookie, csrf: operator.csrf})
+	if got.Code != http.StatusOK {
+		t.Fatalf("GET %s as the caller: %d %s, want 200", body.StatusURL, got.Code, got.Body)
+	}
+	var job jobAnswerBody
+	if err := json.Unmarshal(got.Body.Bytes(), &job); err != nil {
+		t.Fatalf("decode %s: %v", got.Body, err)
+	}
+	if job.ID != id || job.Kind != "stack_deploy" {
+		t.Errorf("the status link answered %+v, want the roll back job %s of kind stack_deploy", job, id)
+	}
+	if j := f.awaitDeploy(t, id); j.State != "done" {
+		t.Fatalf("roll back job = %+v, want it done", j)
+	}
+}
+
+// At the owner's cap a stack job is refused 429 too_many_deploys with Retry-After, and no link; once the
+// running jobs end, the same deploy is taken (D-26).
+func TestJobCapRetryAfterOnStackJobs(t *testing.T) {
+	t.Parallel()
+	f, e := stackEnv(t, nil)
+	stackID, version := deployableStack(t, f, e)
+	f.addEnvUser(t, "operator-1", e.ID, "operator")
+	_, write := mintModeToken(t, f.authFixture, "operator-1", "write")
+	draft := `{"draftVersion":` + itoaT(version) + `}`
+
+	// Five jobs of the caller's owner string, each waiting on its context.
+	owner := "user:id-operator-1"
+	var running []string
+	for range 5 {
+		job, err := f.jobHub.Start(jobs.Spec{Kind: "pull", EnvID: e.ID, Owner: owner}, func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() })
+		if err != nil {
+			t.Fatalf("starting a job to fill the cap: %v", err)
+		}
+		running = append(running, job.ID)
+	}
+
+	rec := f.bearerDo(t, write, http.MethodPost, deployPath(e, stackID), draft)
+	if rec.Code != http.StatusTooManyRequests || problemType(t, rec) != "too_many_deploys" {
+		t.Fatalf("deploy at the cap: %d %s, want 429 too_many_deploys", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "2" {
+		t.Errorf("Retry-After = %q, want 2", got)
+	}
+	if _, ok := rec.Header()["Location"]; ok {
+		t.Errorf("Location = %q, want none on a refused start", rec.Header().Get("Location"))
+	}
+
+	for _, id := range running {
+		if err := f.jobHub.Cancel(id); err != nil {
+			t.Fatalf("cancel %s: %v", id, err)
+		}
+		if _, err := f.jobHub.Wait(testsupport.Context(t), id); err != nil {
+			t.Fatalf("wait %s: %v", id, err)
+		}
+	}
+	rec = f.bearerDo(t, write, http.MethodPost, deployPath(e, stackID), draft)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("deploy after the five ended: %d %s, want 202", rec.Code, rec.Body)
+	}
+	assertLinked(t, rec, startedJobID(t, rec))
 }
