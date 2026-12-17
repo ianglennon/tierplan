@@ -1623,6 +1623,10 @@
       "CandidateUserBody": {
         "additionalProperties": false,
         "properties": {
+          "description": {
+            "description": "The service account's description, when it is one",
+            "type": "string"
+          },
           "displayName": {
             "description": "The user's display name, when set",
             "type": "string"
@@ -1631,6 +1635,10 @@
             "description": "The user's ID",
             "type": "string"
           },
+          "service": {
+            "description": "True for a service account, which cannot sign in",
+            "type": "boolean"
+          },
           "username": {
             "description": "The user's username",
             "type": "string"
@@ -1638,7 +1646,8 @@
         },
         "required": [
           "id",
-          "username"
+          "username",
+          "service"
         ],
         "type": "object"
       },

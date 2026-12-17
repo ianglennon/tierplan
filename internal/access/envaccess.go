@@ -259,7 +259,12 @@ func compareNames(a, aID, b, bID string) int {
 // CandidateUser is a user an environment's Access tab can give access to. It
 // carries no email: an env Admin is offered a list to assign from (D-12), not a
 // directory.
-type CandidateUser struct{ ID, Username, DisplayName string }
+type CandidateUser struct {
+	ID, Username, DisplayName string
+	// Service is true for a service account; Description is its purpose text, empty for a person.
+	Service     bool
+	Description string
+}
 
 // CandidateTeam is a team an environment's Access tab can give access to.
 type CandidateTeam struct{ ID, Name string }
@@ -282,7 +287,7 @@ func (s *Service) AccessCandidates(ctx context.Context, envID string) ([]Candida
 	for _, r := range rows {
 		switch r.Kind {
 		case SubjectUser:
-			users = append(users, CandidateUser{ID: r.ID, Username: r.Name, DisplayName: r.DisplayName})
+			users = append(users, CandidateUser{ID: r.ID, Username: r.Name, DisplayName: r.DisplayName, Service: r.IsService != 0, Description: r.Description})
 		case SubjectTeam:
 			teams = append(teams, CandidateTeam{ID: r.ID, Name: r.Name})
 		}

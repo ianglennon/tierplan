@@ -81,6 +81,8 @@ type CandidateUserBody struct {
 	ID          string `json:"id" doc:"The user's ID"`
 	Username    string `json:"username" doc:"The user's username"`
 	DisplayName string `json:"displayName,omitempty" doc:"The user's display name, when set"`
+	Service     bool   `json:"service" doc:"True for a service account, which cannot sign in"`
+	Description string `json:"description,omitempty" doc:"The service account's description, when it is one"`
 }
 
 // CandidateTeamBody is a team that can be given access.
@@ -255,7 +257,7 @@ func registerEnvAccess(r *httpx.Router, d AccessDeps) {
 		}
 		body := EnvAccessCandidatesBody{Users: make([]CandidateUserBody, 0, len(users)), Teams: make([]CandidateTeamBody, 0, len(teams))}
 		for _, u := range users {
-			body.Users = append(body.Users, CandidateUserBody{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName})
+			body.Users = append(body.Users, CandidateUserBody{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName, Service: u.Service, Description: u.Description})
 		}
 		for _, t := range teams {
 			body.Teams = append(body.Teams, CandidateTeamBody{ID: t.ID, Name: t.Name})

@@ -7717,10 +7717,14 @@ export interface components {
             name: string;
         };
         CandidateUserBody: {
+            /** @description The service account's description, when it is one */
+            description?: string;
             /** @description The user's display name, when set */
             displayName?: string;
             /** @description The user's ID */
             id: string;
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description The user's username */
             username: string;
         };

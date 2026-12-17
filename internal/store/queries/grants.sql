@@ -105,14 +105,19 @@ ORDER BY username;
 -- The users and teams an environment's Access tab can give access to: the users
 -- who can sign in and are not instance admins (who hold every environment
 -- already), and every team, each without a direct assignment on the environment.
--- kind is user or team; display_name is empty for a team.
-SELECT CAST('user' AS TEXT) AS kind, u.id AS id, u.username AS name, u.display_name AS display_name
+-- kind is user or team; display_name is empty for a team. is_service is 1 for a
+-- service account (an enabled one is offered like a person, Phase 42 D-05) and
+-- description is its purpose text; both are 0 and empty for a team. The column is
+-- not called kind: that name is taken by user or team.
+SELECT CAST('user' AS TEXT) AS kind, u.id AS id, u.username AS name, u.display_name AS display_name,
+       CAST(u.kind = 'service' AS INTEGER) AS is_service, CAST(u.description AS TEXT) AS description
 FROM users u
 WHERE u.deleted_at IS NULL AND u.disabled = 0 AND u.instance_admin = 0
   AND NOT EXISTS (SELECT 1 FROM role_assignments ra
                   WHERE ra.principal_type = 'user' AND ra.principal_id = u.id AND ra.env_id = sqlc.arg(env_id))
 UNION ALL
-SELECT CAST('team' AS TEXT) AS kind, t.id AS id, t.name AS name, CAST('' AS TEXT) AS display_name
+SELECT CAST('team' AS TEXT) AS kind, t.id AS id, t.name AS name, CAST('' AS TEXT) AS display_name,
+       CAST(0 AS INTEGER) AS is_service, CAST('' AS TEXT) AS description
 FROM teams t
 WHERE NOT EXISTS (SELECT 1 FROM role_assignments ra
                   WHERE ra.principal_type = 'team' AND ra.principal_id = t.id AND ra.env_id = sqlc.arg(env_id))

@@ -92,3 +92,59 @@ func TestEnvAccessInstanceAdminRowsAreHumansOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestCandidatesOfferServiceAccounts(t *testing.T) {
+	t.Parallel()
+	f := newEnvFix(t, richEngine())
+	a, _ := f.twoEnvironments(t)
+	f.addEnvUser(t, "carol", a.ID, "admin")
+	f.addServiceAccount(t, "alice-ci", "nightly deploys")
+	f.addUser(t, "ci-bot", false)
+	f.addServiceAccount(t, "off", "")
+	f.addServiceAccount(t, "gone", "")
+	f.addServiceAccount(t, "held", "")
+	f.addEnvRole(t, "held", a.ID, "viewer")
+	if _, err := f.st.Write.Exec(`UPDATE users SET disabled = 1 WHERE id = 'id-off'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Write.Exec(`UPDATE users SET deleted_at = 1 WHERE id = 'id-gone'`); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := f.asUser(t, "carol", http.MethodGet, "/api/env/"+a.ID+"/access/candidates", "")
+	if rec.code != http.StatusOK {
+		t.Fatalf("GET candidates as an env Admin: %d %s, want 200", rec.code, rec.body)
+	}
+	var got struct {
+		Users []struct {
+			Username    string  `json:"username"`
+			Service     bool    `json:"service"`
+			Description *string `json:"description"`
+		} `json:"users"`
+	}
+	decodeInto(t, rec, &got)
+	seen := map[string]bool{}
+	for _, u := range got.Users {
+		seen[u.Username] = true
+		switch u.Username {
+		case "alice-ci":
+			if !u.Service || u.Description == nil || *u.Description != "nightly deploys" {
+				t.Errorf("alice-ci = %+v, want service with its description", u)
+			}
+		case "ci-bot":
+			if u.Service || u.Description != nil {
+				t.Errorf("ci-bot = %+v, want a human with no description", u)
+			}
+		}
+	}
+	for _, name := range []string{"alice-ci", "ci-bot"} {
+		if !seen[name] {
+			t.Errorf("%s is not offered: %+v", name, got.Users)
+		}
+	}
+	for _, name := range []string{"off", "gone", "held"} {
+		if seen[name] {
+			t.Errorf("%s is offered, want it left out: %+v", name, got.Users)
+		}
+	}
+}
