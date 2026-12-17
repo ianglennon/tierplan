@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { CreateServiceAccountDialog } from "@/features/access/create-service-account-dialog";
 import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { ServiceAccountCreator } from "@/features/access/service-account-creator";
 import { UserStatusBadge } from "@/features/access/user-status-badge";
@@ -46,11 +47,12 @@ function matches(account: ServiceAccount, query: string): boolean {
 // ServiceAccountsTable is Settings > Access > Service accounts (D-21): a
 // search field and the caption above a dense table of every service account with its status,
 // teams, live tokens and creator. The list is searched in the browser and never paged. It renders
-// names and descriptions as text only. The Create button and the row menu join in plan 42-17.
+// names and descriptions as text only. The Create button opens the create dialog.
 export function ServiceAccountsTable() {
   const t = useT();
   const query = useQuery(serviceAccountsQuery);
   const [search, setSearch] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
   const all = query.data ?? [];
   const failed = query.isError && !query.data;
   const loading = query.isPending;
@@ -112,8 +114,13 @@ export function ServiceAccountsTable() {
 
   return (
     <div className="flex flex-col gap-4">
-      {empty ? null : (
-        <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+      <div
+        className={cn(
+          "flex flex-col gap-3 md:flex-row md:items-end",
+          empty ? "md:justify-end" : "md:justify-between",
+        )}
+      >
+        {empty ? null : (
           <div className="flex flex-col gap-1.5 md:w-80">
             <Label htmlFor="service-accounts-search" className="text-sm text-muted-foreground">
               {t("serviceAccounts.list.searchLabel")}
@@ -128,8 +135,16 @@ export function ServiceAccountsTable() {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-        </div>
-      )}
+        )}
+        {/* While there are no accounts this is the one primary action. */}
+        <Button
+          type="button"
+          className="h-11 w-full md:h-8 md:w-auto"
+          onClick={() => setCreateOpen(true)}
+        >
+          {t("serviceAccounts.list.create")}
+        </Button>
+      </div>
 
       {query.data && !empty ? (
         <p className="text-sm text-muted-foreground tabular-nums">
@@ -228,6 +243,8 @@ export function ServiceAccountsTable() {
           </table>
         </div>
       ) : null}
+
+      <CreateServiceAccountDialog open={createOpen} onOpenChange={setCreateOpen} />
     </div>
   );
 }

@@ -203,6 +203,23 @@ describe("ServiceAccountsTable", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
+  it("keeps the Create button in the empty state as its one action, and opens the dialog from it", async () => {
+    items = [];
+    renderTable();
+    await screen.findByText("No service accounts");
+    expect(screen.getAllByRole("button", { name: "Create service account" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Create service account" }));
+    expect(await screen.findByRole("dialog", { name: "Create service account" })).toBeTruthy();
+  });
+
+  it("puts the Create button in the toolbar, full width on a phone", async () => {
+    renderTable();
+    await screen.findByRole("link", { name: "ci-deploy" });
+    const button = screen.getByRole("button", { name: "Create service account" });
+    expect(button.className).toContain("w-full");
+    expect(button.className).toContain("md:w-auto");
+  });
+
   it("treats a null list as empty", async () => {
     items = null;
     answer = () => Response.json({ items: null });
