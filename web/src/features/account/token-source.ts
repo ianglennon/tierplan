@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import type { QueryKey, UseQueryOptions } from "@tanstack/react-query";
+import type { UseQueryOptions } from "@tanstack/react-query";
 
 import { environmentsQuery } from "@/api/environments";
 import {
@@ -54,12 +54,14 @@ export interface TokenSummaryRow {
 // supplies another one. The views' layout, controls, validation and focus order do not depend on it.
 export interface TokenSource {
   // The token list and its key. Created, rotated and revoked tokens invalidate this key.
-  listQuery: UseQueryOptions<TokenList, Error, TokenList, QueryKey>;
+  listQuery: UseQueryOptions<TokenList, Error, TokenList, string[]>;
   create: (body: CreateTokenInput) => Promise<CreateTokenResult>;
   rotate: (id: string, body: RotateTokenInput) => Promise<RotateTokenResult>;
   revoke: (id: string) => Promise<RevokeTokenResult>;
-  // The environments the token's owner can see now.
-  environmentsQuery: UseQueryOptions<TokenEnvironments, Error, TokenEnvironments, QueryKey>;
+  // The environments the token's owner can see now. The fetched shape is free (any) because a source
+  // may read them from another route; select maps whatever comes back onto TokenEnvironments.
+  // biome-ignore lint/suspicious/noExplicitAny: the fetched shape differs per source, select unifies it
+  environmentsQuery: UseQueryOptions<any, Error, TokenEnvironments, string[]>;
   copy?: TokenCopy;
   // Rows the show-once panel puts before the token's own rows.
   summaryRows?: ReadonlyArray<TokenSummaryRow>;
@@ -72,5 +74,5 @@ export const selfTokenSource: TokenSource = {
   create: createMyToken,
   rotate: rotateMyToken,
   revoke: revokeMyToken,
-  environmentsQuery,
+  environmentsQuery: { ...environmentsQuery, select: (data): TokenEnvironments => data },
 };

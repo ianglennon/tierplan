@@ -154,3 +154,146 @@ describe("a TokenSource drives the tokens dialog (tracer)", () => {
     expect(within(d).getByText("Disabling ci-bot stops them.")).toBeTruthy();
   });
 });
+
+const nameInput = (d: HTMLElement) => within(d).getByLabelText("Name") as HTMLInputElement;
+
+// openCreate renders the dialog on a source and opens the create view.
+async function openCreate(source: TokenSource) {
+  renderDialog(source);
+  const list = await screen.findByRole("dialog");
+  await within(list).findByText("Pipeline");
+  const button = within(list).getByRole("button", { name: "Create token" }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  return screen.findByRole("dialog", { name: "Create an API token" });
+}
+
+function submitCreate(d: HTMLElement, name = "Deploys") {
+  fireEvent.change(nameInput(d), { target: { value: name } });
+  fireEvent.click(within(d).getByRole("button", { name: /^(Create token|Creating…)$/ }));
+}
+
+async function chooseEnvScope(d: HTMLElement, option: string) {
+  fireEvent.keyDown(within(d).getByRole("combobox", { name: "Environments" }), { key: "Enter" });
+  const options = await screen.findAllByRole("option");
+  fireEvent.click(options.find((o) => o.textContent === option) as HTMLElement);
+}
+
+describe("create through a TokenSource", () => {
+  it("calls source.create and shows the show-once panel with the source's summary rows", async () => {
+    const d = await openCreate(
+      fakeSource({ summaryRows: [{ label: "Service account", value: "ci-bot" }] }),
+    );
+    submitCreate(d);
+
+    const panel = await screen.findByRole("dialog", { name: "Token created" });
+    expect(creates).toHaveLength(1);
+    expect(creates[0]?.name).toBe("Deploys");
+    expect(within(panel).getByText("Service account")).toBeTruthy();
+    expect(within(panel).getByText("ci-bot")).toBeTruthy();
+    // The secret is on screen once, and the source's list was asked to refresh.
+    expect(within(panel).getByText(SECRET)).toBeTruthy();
+  });
+
+  it("renders no extra rows for the default source", async () => {
+    const d = await openCreate(fakeSource());
+    submitCreate(d);
+
+    const panel = await screen.findByRole("dialog", { name: "Token created" });
+    expect(within(panel).queryByText("Service account")).toBeNull();
+    expect(within(panel).getByText("Name")).toBeTruthy();
+  });
+
+  it("takes the option descriptions and the environment helper from the source's copy", async () => {
+    const d = await openCreate(
+      fakeSource({
+        copy: {
+          readDescription: "Read-only copy.",
+          writeDescription: "Write copy.",
+          envAll: "Every environment ci-bot can see.",
+          passwordLabel: "Your admin password",
+          passwordHelpCreate: "Enter your own password.",
+        },
+      }),
+    );
+
+    expect(within(d).getByText("Read-only copy.")).toBeTruthy();
+    expect(within(d).getByText("Write copy.")).toBeTruthy();
+    expect(within(d).getByText("Every environment ci-bot can see.")).toBeTruthy();
+
+    fireEvent.click(within(d).getByRole("radio", { name: /Read and write/ }));
+    expect(await within(d).findByLabelText("Your admin password")).toBeTruthy();
+    expect(within(d).getByText("Enter your own password.")).toBeTruthy();
+  });
+
+  it("keeps the Phase 40/41 strings when the source gives no copy", async () => {
+    const d = await openCreate(fakeSource());
+
+    expect(within(d).getByText(/It can view what you can view/)).toBeTruthy();
+    expect(
+      within(d).getByText(
+        "It can use every environment you can see, including environments added later.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows the account-disabled copy and tells the caller once", async () => {
+    const d = await openCreate(
+      fakeSource({
+        create: async () => ({ kind: "accountDisabled" }),
+        copy: { accountDisabled: "ci-bot is disabled. Enable it first." },
+      }),
+    );
+    submitCreate(d);
+
+    const alert = await within(d).findByRole("alert");
+    expect(alert.textContent).toContain("ci-bot is disabled. Enable it first.");
+    expect(disabledCalls).toBe(1);
+  });
+
+  it("shows the account-gone copy and does not call the disabled callback", async () => {
+    const d = await openCreate(
+      fakeSource({
+        create: async () => ({ kind: "accountGone" }),
+        copy: { accountGone: "ci-bot no longer exists." },
+      }),
+    );
+    submitCreate(d);
+
+    const alert = await within(d).findByRole("alert");
+    expect(alert.textContent).toContain("ci-bot no longer exists.");
+    expect(disabledCalls).toBe(0);
+  });
+
+  it("lists the environments from source.environmentsQuery in the checklist", async () => {
+    const d = await openCreate(fakeSource());
+    await chooseEnvScope(d, "Chosen environments");
+
+    expect(await within(d).findByRole("checkbox", { name: "Production" })).toBeTruthy();
+    expect(within(d).getByRole("checkbox", { name: "Staging" })).toBeTruthy();
+
+    fireEvent.click(within(d).getByRole("checkbox", { name: "Staging" }));
+    submitCreate(d);
+    await screen.findByRole("dialog", { name: "Token created" });
+    expect(creates[0]?.envScope).toBe("listed");
+    expect(creates[0]?.envIds).toEqual(["e2"]);
+  });
+
+  it("takes the checklist load-failure text from the source's copy", async () => {
+    const d = await openCreate(
+      fakeSource({
+        environmentsQuery: {
+          queryKey: ["environments", "failing"],
+          queryFn: async () => {
+            throw new Error("nope");
+          },
+          retry: false,
+        },
+        copy: { envLoadFailed: "Couldn't load ci-bot's environments." },
+      }),
+    );
+    await chooseEnvScope(d, "Chosen environments");
+
+    expect(await within(d).findByText("Couldn't load ci-bot's environments.")).toBeTruthy();
+  });
+});

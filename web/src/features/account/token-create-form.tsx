@@ -6,8 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Controller, type FieldErrors, useForm, useWatch } from "react-hook-form";
 
-import { environmentsQuery } from "@/api/environments";
-import { createMyToken, myTokensQuery, type TokenInfo } from "@/api/tokens";
+import type { TokenInfo } from "@/api/tokens";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
@@ -28,6 +27,7 @@ import { z } from "@/lib/zod-config";
 import { PasswordField } from "./password-field";
 import { TokenEnvPicker } from "./token-env-picker";
 import { expiresAtOf, expiryRefine, expiryShape, TokenExpiryField } from "./token-expiry-field";
+import { selfTokenSource, type TokenSource } from "./token-source";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
 const TOUCH_HEIGHT = "h-11 md:h-8";
@@ -96,6 +96,9 @@ interface TokenCreateFormProps {
   // False while the server says write tokens are off: the write card is disabled and the choice
   // is Read-only (D-16).
   writesEnabled: boolean;
+  // Where the token is made and which environments it can be limited to; the signed-in user's own
+  // by default. The layout, fields and validation do not depend on it.
+  source?: TokenSource;
 }
 
 // TokenCreateForm is the create view (D-16): a name, the access (read-only, or read and write
@@ -106,14 +109,16 @@ export function TokenCreateForm({
   onDisabled,
   onPendingChange,
   writesEnabled,
+  source = selfTokenSource,
 }: TokenCreateFormProps) {
   const t = useT();
+  const copy = source.copy;
   const queryClient = useQueryClient();
   const [formError, setFormError] = useState<{ key: string; count?: number } | null>(null);
   const inFlight = useRef(false);
   // The create answer holds the secret and the request holds the password. gcTime 0 and a reset
   // after every attempt, so the query cache never keeps either (T-40-34, T-41-46).
-  const mutation = useMutation({ mutationFn: createMyToken, gcTime: 0 });
+  const mutation = useMutation({ mutationFn: source.create, gcTime: 0 });
 
   const form = useForm<Values>({
     resolver: zodResolver(schema),
@@ -148,7 +153,7 @@ export function TokenCreateForm({
   const envGroupRef = useRef<HTMLDivElement>(null);
   // The environments the owner can see now: the picker reads the same query. With none, there is
   // nothing to choose and the form stays on All environments.
-  const environments = useQuery(environmentsQuery);
+  const environments = useQuery(source.environmentsQuery);
   const noEnvironments = environments.isSuccess && (environments.data.items ?? []).length === 0;
   useEffect(() => {
     if (noEnvironments) form.setValue("envScope", "all");
@@ -237,12 +242,12 @@ export function TokenCreateForm({
           chooseMode("read");
           setFormError({ key: KEY.writesDisabled });
           // The list says the same once it is read again, and the dialog's switch with it.
-          void queryClient.invalidateQueries({ queryKey: myTokensQuery.queryKey });
+          void queryClient.invalidateQueries({ queryKey: source.listQuery.queryKey });
           return;
         case "envNotFound":
           form.setError("envIds", { type: "server", message: KEY.envNotFound });
           // Read again: the ticks for environments that are gone drop when the answer lands.
-          void queryClient.invalidateQueries({ queryKey: environmentsQuery.queryKey });
+          void queryClient.invalidateQueries({ queryKey: source.environmentsQuery.queryKey });
           envGroupRef.current?.focus();
           return;
         case "nameTaken":
@@ -254,6 +259,13 @@ export function TokenCreateForm({
           return;
         case "disabled":
           onDisabled();
+          return;
+        case "accountDisabled":
+          setFormError({ key: "accountDisabled" });
+          source.onAccountDisabled?.();
+          return;
+        case "accountGone":
+          setFormError({ key: "accountGone" });
           return;
         case "unreachable":
           setFormError({ key: KEY.unreachable });
@@ -279,6 +291,10 @@ export function TokenCreateForm({
         formError.count === undefined
           ? t("tokens.create.limitUnknown")
           : t("tokens.create.limit", { count: formError.count });
+    } else if (formError.key === "accountDisabled") {
+      formErrorText = copy?.accountDisabled ?? t(KEY.server);
+    } else if (formError.key === "accountGone") {
+      formErrorText = copy?.accountGone ?? t(KEY.server);
     } else {
       formErrorText = t(formError.key);
     }
@@ -337,9 +353,11 @@ export function TokenCreateForm({
                     const itemId = `token-create-mode-${mode}`;
                     const blocked = mode === "write" && writesOff;
                     const labelKey = mode === "write" ? "modeWrite" : "modeRead";
-                    const descriptionKey = blocked
-                      ? "tokens.create.modeWrite.disabledDescription"
-                      : `tokens.create.${labelKey}.description`;
+                    const override =
+                      mode === "write" ? copy?.writeDescription : copy?.readDescription;
+                    const descriptionText = blocked
+                      ? t("tokens.create.modeWrite.disabledDescription")
+                      : (override ?? t(`tokens.create.${labelKey}.description`));
                     return (
                       <Label
                         key={mode}
@@ -362,7 +380,7 @@ export function TokenCreateForm({
                             id={`${itemId}-desc`}
                             className="text-xs leading-snug text-muted-foreground"
                           >
-                            {t(descriptionKey)}
+                            {descriptionText}
                           </span>
                         </span>
                       </Label>
@@ -410,12 +428,10 @@ export function TokenCreateForm({
             />
             <FieldDescription id="token-create-env-scope-helper">
               {noEnvironments
-                ? t("tokens.create.environments.helperNone")
-                : t(
-                    envScope === "listed"
-                      ? "tokens.create.environments.helperChosen"
-                      : "tokens.create.environments.helperAll",
-                  )}
+                ? (copy?.envNoneVisible ?? t("tokens.create.environments.helperNone"))
+                : envScope === "listed"
+                  ? t("tokens.create.environments.helperChosen")
+                  : (copy?.envAll ?? t("tokens.create.environments.helperAll"))}
             </FieldDescription>
             {envScope === "listed" ? (
               <TokenEnvPicker
@@ -429,6 +445,7 @@ export function TokenCreateForm({
                 disabled={pending}
                 firstRef={firstEnvRef}
                 groupRef={envGroupRef}
+                source={source}
               />
             ) : null}
           </Field>
@@ -443,8 +460,8 @@ export function TokenCreateForm({
             <PasswordField
               id="token-create-password"
               name="currentPassword"
-              label={t("shell.account.changePassword.current.label")}
-              helper={t("tokens.create.passwordHelper")}
+              label={copy?.passwordLabel ?? t("shell.account.changePassword.current.label")}
+              helper={copy?.passwordHelpCreate ?? t("tokens.create.passwordHelper")}
               error={errorOf("currentPassword")}
               autoComplete="current-password"
               showLabel={t("shell.account.changePassword.show")}

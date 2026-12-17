@@ -304,6 +304,7 @@ export function TokensDialog({
         </DialogHeader>
         {view === "create" ? (
           <TokenCreateForm
+            source={source}
             writesEnabled={writesEnabled}
             onPendingChange={setCreating}
             onCancel={() => backToList()}
@@ -346,6 +347,7 @@ export function TokensDialog({
         ) : null}
         {view === "created" && created ? (
           <TokenCreatedPanel
+            source={source}
             token={created.token}
             secret={created.secret}
             kind={created.kind}
