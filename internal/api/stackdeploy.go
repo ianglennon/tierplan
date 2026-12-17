@@ -111,12 +111,14 @@ const noPreviousVersion = "There's no earlier deployed version to roll back to."
 
 // StackDeployBody is a deploy that has started.
 type StackDeployBody struct {
+	httpx.JobLink
 	JobID    string `json:"jobId" doc:"The deploy job: read it at GET .../deploys/{jobId}"`
 	Revision int64  `json:"revision" doc:"The number of the revision the deploy took from the draft"`
 }
 
 // StackDeployOutput wraps StackDeployBody for huma.
 type StackDeployOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         StackDeployBody
 }
@@ -1250,7 +1252,7 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 	})
 	if errors.Is(err, jobs.ErrTooMany) {
 		failRevision()
-		return nil, httpx.Problem(http.StatusTooManyRequests, problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+		return nil, httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
 	}
 	if err != nil {
 		failRevision()
