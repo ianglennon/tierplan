@@ -80,6 +80,10 @@ func NewChecker(s *store.Store, opts ...CheckerOption) *Checker {
 
 func deny(reason string) Decision { return Decision{Reason: reason} }
 
+// kindService is users.kind for a service account. It is spelled out here because rbac cannot import access, where
+// access.KindService is the same value.
+const kindService = "service"
+
 // userFlags is what decides whether a user may act at all.
 type userFlags struct{ active, instanceAdmin bool }
 
@@ -99,7 +103,10 @@ func (c *Checker) flagsQ(ctx context.Context, q *sqlc.Queries, userID string) (u
 		return userFlags{}, fmt.Errorf("rbac: read access flags: %w", err)
 	}
 	active := f.Disabled == 0 && !f.DeletedAt.Valid
-	return userFlags{active: active, instanceAdmin: active && f.InstanceAdmin != 0}, nil
+	// D-06 and D-08, defence in depth: a service account is never an instance admin. The 00056 CHECK already refuses
+	// instance_admin = 1 on a service row; this keeps the rule true even if a row were forced past it, so such an
+	// account holds only what its teams and grants give it (D-07).
+	return userFlags{active: active, instanceAdmin: active && f.InstanceAdmin != 0 && f.Kind != kindService}, nil
 }
 
 // adminExtras lists every Extra permission of the registry, sorted: what an

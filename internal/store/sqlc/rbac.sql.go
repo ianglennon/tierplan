@@ -11,21 +11,28 @@ import (
 )
 
 const getUserAccessFlags = `-- name: GetUserAccessFlags :one
-SELECT instance_admin, disabled, deleted_at FROM users WHERE id = ?
+SELECT instance_admin, disabled, deleted_at, kind FROM users WHERE id = ?
 `
 
 type GetUserAccessFlagsRow struct {
 	InstanceAdmin int64
 	Disabled      int64
 	DeletedAt     sql.NullInt64
+	Kind          string
 }
 
 // What decides whether a user may act at all, and as whom: the instance flag,
-// the disabled switch and the tombstone.
+// the disabled switch and the tombstone, plus the kind so a caller can tell a
+// service account from a person (Phase 42 D-06).
 func (q *Queries) GetUserAccessFlags(ctx context.Context, id string) (GetUserAccessFlagsRow, error) {
 	row := q.db.QueryRowContext(ctx, getUserAccessFlags, id)
 	var i GetUserAccessFlagsRow
-	err := row.Scan(&i.InstanceAdmin, &i.Disabled, &i.DeletedAt)
+	err := row.Scan(
+		&i.InstanceAdmin,
+		&i.Disabled,
+		&i.DeletedAt,
+		&i.Kind,
+	)
 	return i, err
 }
 
