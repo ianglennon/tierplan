@@ -41,7 +41,16 @@ const (
 	// with their invite link (AUTH-04). Like the others it never reaches the
 	// caller: the answer is the generic one.
 	reasonInvitePending = "invite_pending"
+	// reasonServiceAccount is a sign-in as a service account (D-09, AM-06). A
+	// service account has no password and no session, so no password signs it in.
+	// The answer is the generic one, the cost is one dummy verification and it
+	// never counts toward a lock, so a guesser learns nothing about the name.
+	reasonServiceAccount = "service_account"
 )
+
+// kindService is the stored users.kind of a service account. The auth package
+// cannot import access, so the string is held here (D-09).
+const kindService = "service"
 
 // What a refused sign-in records as its target when no stored username can be
 // named. The submitted name is never stored or logged unless it is the stored
@@ -158,6 +167,11 @@ func (l *Login) Login(ctx context.Context, in LoginInput) (LoginResult, error) {
 	case nameErr != nil:
 		l.dummy(in.Password)
 		return LoginResult{}, l.refuse(ctx, in, targetUnknownUser, reasonUnknownUser, "", nameChars)
+	case u.Kind == kindService:
+		// Right after the unknown-name case on purpose: a disabled service account
+		// is still recorded as service_account, never as disabled or invite_pending.
+		l.dummy(in.Password)
+		return LoginResult{}, l.refuse(ctx, in, u.Username, reasonServiceAccount, u.ID, "")
 	case u.Disabled != 0:
 		l.dummy(in.Password)
 		return LoginResult{}, l.refuse(ctx, in, u.Username, reasonDisabled, u.ID, "")
