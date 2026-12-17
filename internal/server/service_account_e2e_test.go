@@ -144,3 +144,75 @@ func TestServiceAccountEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceAccountLifecycleStopsItsTokens: disable stops the token at once, enable brings it back with its row
+// unchanged, delete revokes every token (SVC-04, D-13, D-14, success criterion 4).
+func TestServiceAccountLifecycleStopsItsTokens(t *testing.T) {
+	s := newBearerServer(t, nil, nil)
+	admin := s.saSessionOf(servertest.ArchetypeInstanceAdmin)
+
+	id := s.saCreate(admin, "lifecycle-bot")
+	s.saGrant(admin, id, envA, "viewer")
+	secret, tokenID := s.saToken(admin, id, "ci")
+	path := saEnvStacks(envA)
+
+	if rec := s.call(bearerCall{Path: path, Token: secret}); rec.Code != http.StatusOK {
+		t.Fatalf("before: status = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+
+	if rec := s.as(admin, http.MethodPost, "/api/service-accounts/"+id+"/disable", ""); rec.Code != http.StatusOK {
+		t.Fatalf("disable = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+	rec := s.call(bearerCall{Path: path, Token: secret})
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Header().Get("WWW-Authenticate"), "invalid_token") {
+		t.Fatalf("disabled: status = %d, challenge %q, want 401 invalid_token; body %s", rec.Code, rec.Header().Get("WWW-Authenticate"), rec.Body)
+	}
+	if row := s.refusalRow(); row.reason != auth.ReasonOwnerDisabled {
+		t.Fatalf("the refusal was audited with reason %q, want %q", row.reason, auth.ReasonOwnerDisabled)
+	}
+
+	// A token for a disabled account is not minted.
+	rec = s.as(admin, http.MethodPost, "/api/service-accounts/"+id+"/tokens", `{"name":"second"}`)
+	if rec.Code != http.StatusConflict || problemTypeOf(rec.Body.Bytes()) != "service_account_disabled" {
+		t.Fatalf("create token for a disabled account = %d %q, want 409 service_account_disabled; body %s",
+			rec.Code, problemTypeOf(rec.Body.Bytes()), rec.Body)
+	}
+
+	if rec := s.as(admin, http.MethodPost, "/api/service-accounts/"+id+"/enable", ""); rec.Code != http.StatusOK {
+		t.Fatalf("enable = %d, want 200; body %s", rec.Code, rec.Body)
+	}
+	if rec := s.call(bearerCall{Path: path, Token: secret}); rec.Code != http.StatusOK {
+		t.Fatalf("enabled again: status = %d, want 200 with the same token; body %s", rec.Code, rec.Body)
+	}
+	var revoked *int64
+	if err := s.srv.Store().Read.QueryRow(`SELECT revoked_at FROM api_tokens WHERE id = ?`, tokenID).Scan(&revoked); err != nil {
+		t.Fatal(err)
+	}
+	if revoked != nil {
+		t.Fatal("disabling the account revoked its token; only deleting it does (D-13)")
+	}
+
+	if rec := s.as(admin, http.MethodDelete, "/api/service-accounts/"+id, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d, want 204; body %s", rec.Code, rec.Body)
+	}
+	if rec := s.call(bearerCall{Path: path, Token: secret}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted: status = %d, want 401; body %s", rec.Code, rec.Body)
+	}
+	var live int
+	if err := s.srv.Store().Read.QueryRow(`SELECT count(*) FROM api_tokens WHERE owner_id = ? AND revoked_at IS NULL`, id).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live != 0 {
+		t.Fatalf("%d tokens of the deleted account are still unrevoked (D-14)", live)
+	}
+	var found bool
+	for _, r := range s.auditRows("token.revoked") {
+		if r.details["credential_id"] == tokenID && (r.reason == "owner_deleted" || r.details["reason"] == "owner_deleted") &&
+			r.details["owner_kind"] == "service" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no token.revoked row with reason owner_deleted and owner_kind service for %s: %v", tokenID, s.auditRows("token.revoked"))
+	}
+}
