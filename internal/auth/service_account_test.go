@@ -4,10 +4,12 @@
 package auth_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
 // Service accounts never sign in (D-09, AM-06, SVC-01): a service row has an
@@ -85,5 +87,53 @@ func TestLoginRefusesAServiceAccount(t *testing.T) {
 	}
 	if f.sessionCount(t) != 0 {
 		t.Fatal("a session exists after a refused service sign-in")
+	}
+}
+
+// addSessionRow writes a session row by raw SQL, the "stray row" case: nothing
+// in the product creates one for a service account.
+func (f *loginFixture) addSessionRow(t *testing.T, raw, userID string) []byte {
+	t.Helper()
+	h := hashOf(raw)
+	n := f.clk.now().UnixNano()
+	if _, err := f.st.Write.Exec(`INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, remember, ip, user_agent)
+		VALUES (?, ?, ?, ?, 0, ?, ?)`, h, userID, n, n, loginIP, loginUA); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestSessionOfAServiceAccountIsDropped(t *testing.T) {
+	f := newLoginFixture(t)
+	f.addUser(t, "admin")
+	svcID := f.addServiceAccount(t, "ci-bot", false)
+	name := auth.CookieName(auth.CookieScope{})
+
+	// A human's session still works, for both Authenticate and Recheck (no regression).
+	human := f.mustLogin(t, "admin", false)
+	p, err := f.authenticator().Authenticate(cookieRequest(name, human.RawSessionID))
+	if err != nil || p == nil || p.ID != "id-admin" {
+		t.Fatalf("human session: %v, %v", p, err)
+	}
+	if ok, err := f.rechecker().Recheck(context.Background(), p); err != nil || !ok {
+		t.Fatalf("human Recheck = %v, %v; want true", ok, err)
+	}
+
+	// A stray session row of a service account is not trusted: Recheck says no
+	// before it is dropped, and Authenticate drops it.
+	hash := f.addSessionRow(t, "service-session-raw-id", svcID)
+	stray := &rbac.Principal{Type: rbac.PrincipalUser, ID: svcID, Name: "ci-bot", SessionIDHash: hash}
+	if ok, err := f.rechecker().Recheck(context.Background(), stray); err != nil || ok {
+		t.Fatalf("service Recheck = %v, %v; want false with no error", ok, err)
+	}
+	if _, ok := f.sessionRow(t, hash); !ok {
+		t.Fatal("Recheck deleted the row; it must never write")
+	}
+	p, err = f.authenticator().Authenticate(cookieRequest(name, "service-session-raw-id"))
+	if err != nil || p != nil {
+		t.Fatalf("service session: %v, %v; want anonymous", p, err)
+	}
+	if _, ok := f.sessionRow(t, hash); ok {
+		t.Fatal("the service account's session row survived Authenticate")
 	}
 }
