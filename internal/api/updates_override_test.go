@@ -300,7 +300,7 @@ func TestBulkJobHasNoRequest(t *testing.T) {
 	f, e := bulkSwarm(t, heads, nil, plainService("web", 'a'))
 
 	rec := f.bulkRun(t, bulkItem(e.ID, "service", "web", map[string]string{"web": updDigest('b')}))
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	jobID := decode[bulkAnswer](t, rec).jobOf(t, e.ID)

@@ -484,7 +484,7 @@ func TestGateEnumerationPaths(t *testing.T) {
 		seen := watchGate(gate, f, e.ID, engineWrites(f))
 
 		rec := f.bulkRun(t, bulkItem(e.ID, "service", "web", map[string]string{"web": updDigest('b')}))
-		if rec.code != http.StatusOK {
+		if rec.code != http.StatusAccepted {
 			t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 		}
 		ans := decode[bulkAnswer](t, rec)
