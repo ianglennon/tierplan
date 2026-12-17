@@ -135,6 +135,9 @@
       "retry": "Retry",
       "list": "People who lose access",
       "audit": "Recorded as one entry in the audit log, with this list attached.",
+      "liveTokens_one": "{{count}} live token",
+      "liveTokens_other": "{{count}} live tokens",
+      "noLiveTokens": "No live tokens",
       "change": "{{before}} → {{after}}",
       "role": {
         "viewer": "Viewer",
