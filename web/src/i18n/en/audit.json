@@ -150,7 +150,11 @@
         "used": "API token used"
       },
       "service_account": {
-        "created": "Created service account"
+        "created": "Created service account",
+        "updated": "Updated service account",
+        "disabled": "Disabled service account",
+        "enabled": "Enabled service account",
+        "deleted": "Deleted service account"
       },
       "team": {
         "created": "Created team",

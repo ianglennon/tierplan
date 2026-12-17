@@ -492,6 +492,17 @@ const (
 
 	// A service account was created by an instance admin. The entry carries username.
 	ActionServiceAccountCreated = "service_account.created"
+	// A service account was changed by an instance admin. The entry carries username and fields, the comma-joined names
+	// of what changed.
+	ActionServiceAccountUpdated = "service_account.updated"
+	// A service account was disabled. The entry carries username, ended (how many of its tokens were revoked) and paused
+	// (how many of its automations were paused).
+	ActionServiceAccountDisabled = "service_account.disabled"
+	// A disabled service account was enabled again. The entry carries username.
+	ActionServiceAccountEnabled = "service_account.enabled"
+	// A service account was deleted. The entry carries username, ended (tokens revoked), paused (automations paused) and
+	// reassigned (stacks and other owned things handed to the admin who deleted it).
+	ActionServiceAccountDeleted = "service_account.deleted"
 )
 
 // The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key

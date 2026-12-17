@@ -653,6 +653,36 @@ describe("the Phase 3 actions", () => {
   });
 });
 
+// The labels of UI-SPEC "Audit log changes" for the service account actions (Phase 42, D-22). Written out here, not
+// read back from audit.json, so a label that drifts fails.
+const PHASE42_LABELS: Record<string, string> = {
+  "service_account.created": "Created service account",
+  "service_account.updated": "Updated service account",
+  "service_account.disabled": "Disabled service account",
+  "service_account.enabled": "Enabled service account",
+  "service_account.deleted": "Deleted service account",
+};
+
+describe("the Phase 42 service account actions", () => {
+  it("lists every one in the Action filter", () => {
+    for (const key of Object.keys(PHASE42_LABELS)) expect(KNOWN_ACTIONS, key).toContain(key);
+  });
+
+  it("gives every one the label of the UI-SPEC, looked up by its own key", () => {
+    const labels = audit.audit.actions as Record<string, Record<string, string>>;
+    for (const [key, label] of Object.entries(PHASE42_LABELS)) {
+      const [area, name] = key.split(".") as [string, string];
+      expect(labels[area]?.[name], key).toBe(label);
+      expect(actionLabel(key, echo)).toBe(`t:audit.actions.${key}`);
+    }
+  });
+
+  it("accepts service_account.deleted as an Action filter value", () => {
+    const search = auditSearchSchema.parse({ action: ["service_account.deleted"] });
+    expect(listParams(search, NOW).getAll("action")).toContain("service_account.deleted");
+  });
+});
+
 describe("ENV_SCOPED_ACTIONS", () => {
   it("holds exactly the actions that can carry an environment, all of them known", () => {
     for (const key of ENV_SCOPED_ACTIONS) expect(KNOWN_ACTIONS, key).toContain(key);
