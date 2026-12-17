@@ -6046,6 +6046,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/service-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List service accounts
+         * @description Every live service account sorted by name, never a person. A service account cannot sign in and has no password: it holds tokens. Each row says whether it is active or disabled, how many teams it is in and how many tokens are live. Instance admins only, and never with a token.
+         */
+        get: operations["listServiceAccounts"];
+        put?: never;
+        /**
+         * Create a service account
+         * @description A service account is a name for automation: it has no password, no sign-in and no link, only tokens that are minted for it afterwards. Its name shares the username namespace with people. An invalid name answers 422 on body.name (invalid_username), a description over 200 characters 422 on body.description (description_too_long), a name in use 409 username_taken and the name of a deleted user 409 username_reserved.
+         */
+        post: operations["createServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -8319,6 +8343,12 @@ export interface components {
             suffix: string;
             /** @description The DNS provider API token, at most 4096 bytes. It is tested first, then stored sealed; it is never returned. 422 ingress_token_missing when left out, ingress_token_too_long when over the bound */
             token?: string;
+        };
+        CreateServiceAccountInputBody: {
+            /** @description Optional; at most 200 characters */
+            description?: string;
+            /** @description 3 to 32 characters from a-z, 0-9, dot, dash and underscore; stored lower-case. It shares the username namespace with people */
+            name: string;
         };
         CreateTeamInputBody: {
             /** @description 1 to 64 characters; not case-sensitive for uniqueness */
@@ -15148,6 +15178,42 @@ export interface components {
             stack: string;
             /** @description The owner of the file */
             uid: string;
+        };
+        ServiceAccountBody: {
+            /**
+             * Format: date-time
+             * @description When the account was created
+             */
+            createdAt: string;
+            /** @description The username of the admin who created the account; empty when that user cannot be found */
+            createdBy: string;
+            /** @description True when that admin has since been deleted */
+            createdByDeleted: boolean;
+            /** @description What the account is for; empty when none was set. At most 200 characters */
+            description: string;
+            /** @description The service account's ID */
+            id: string;
+            /**
+             * Format: int64
+             * @description How many of its tokens are unrevoked and unexpired now
+             */
+            liveTokens: number;
+            /** @description The lower-cased name. It shares the username namespace with people and never changes */
+            name: string;
+            /**
+             * @description Disabled accounts refuse every token and cannot be given a new one
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+            /**
+             * Format: int64
+             * @description How many teams the account belongs to
+             */
+            teamCount: number;
+        };
+        ServiceAccountListBody: {
+            /** @description Every live service account sorted by name; empty when there are none */
+            items: components["schemas"]["ServiceAccountBody"][] | null;
         };
         ServiceApplyBody: {
             /** @description Empty after a successful apply. A failed apply answers a problem whose errors carry the same lists */
@@ -33551,6 +33617,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listServiceAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateServiceAccountInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountBody"];
                 };
             };
             /** @description Error */

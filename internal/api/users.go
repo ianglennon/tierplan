@@ -21,6 +21,8 @@ import (
 const (
 	codeInvalidEmail       = "invalid_email"
 	codeDisplayNameTooLong = "display_name_too_long"
+	// codeDescriptionTooLong is a service account description over 200 characters (D-22).
+	codeDescriptionTooLong = "description_too_long"
 )
 
 // TeamRefBody names a team a user belongs to.

@@ -33,6 +33,15 @@ const (
 	problemOwnerNotEligible = "owner_not_eligible"
 	// problemAutomationNotFound is an automation that is not recorded.
 	problemAutomationNotFound = "automation_not_found"
+	// problemServiceAccount is a person-only action aimed at a service account: it has no password, profile
+	// or invite (Phase 42, D-01).
+	problemServiceAccount = "service_account"
+	// problemServiceAccountNotAdmin is an attempt to make a service account an instance admin (D-08).
+	problemServiceAccountNotAdmin = "service_account_not_admin"
+	// problemServiceAccountNotFound is an ID that is no live service account: a person's, unknown or deleted.
+	problemServiceAccountNotFound = "service_account_not_found"
+	// problemServiceAccountDisabled is a token change on a disabled service account (D-12).
+	problemServiceAccountDisabled = "service_account_disabled"
 )
 
 // invalidLinkDetail is the one message every unusable link carries: expired,
@@ -78,6 +87,7 @@ func RegisterAccess(r *httpx.Router, d AccessDeps) {
 		d.Log = slog.Default()
 	}
 	registerUsers(r, d)
+	registerServiceAccounts(r, d)
 	registerTeams(r, d)
 	registerGrants(r, d)
 	registerOwned(r, d)
