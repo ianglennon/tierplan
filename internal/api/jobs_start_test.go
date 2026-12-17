@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -174,4 +175,42 @@ func TestJobCapRetryAfterOnStackJobs(t *testing.T) {
 		t.Fatalf("deploy after the five ended: %d %s, want 202", rec.Code, rec.Body)
 	}
 	assertLinked(t, rec, startedJobID(t, rec))
+}
+
+// A write token's image pull answers with the link to follow it, and the owner's read token follows
+// the link to a finished pull (tracer, JOB-01 success criterion 1).
+func TestJobStartPullLinksTheStatus(t *testing.T) {
+	t.Parallel()
+	f, e := dashEnv(t, dockertest.FakeConfig{Hostname: "node-1"})
+	f.addEnvUser(t, "operator-1", e.ID, "operator")
+	_, write := mintModeToken(t, f.authFixture, "operator-1", "write")
+	_, read := mintModeToken(t, f.authFixture, "operator-1", "read")
+	awaitOnline(t, f.mon, e.ID)
+
+	rec := f.bearerDo(t, write, http.MethodPost, "/api/env/"+e.ID+"/images/pull", `{"ref":"busybox:1.36"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("pull with a write token: %d %s, want 202", rec.Code, rec.Body)
+	}
+	id := startedJobID(t, rec)
+	assertLinked(t, rec, id)
+
+	awaitPullJob(t, f.jobHub, id, "the pull to finish", jobs.Job.Finished)
+
+	var body struct {
+		StatusURL string `json:"statusUrl"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	got := f.bearerDo(t, read, http.MethodGet, body.StatusURL, "")
+	if got.Code != http.StatusOK {
+		t.Fatalf("GET %s with the owner's read token: %d %s, want 200", body.StatusURL, got.Code, got.Body)
+	}
+	var job jobAnswerBody
+	if err := json.Unmarshal(got.Body.Bytes(), &job); err != nil {
+		t.Fatalf("decode %s: %v", got.Body, err)
+	}
+	if job.ID != id || job.Kind != "pull" || job.State != "done" {
+		t.Errorf("the status link answered %+v, want job %s of kind pull in state done", job, id)
+	}
 }
