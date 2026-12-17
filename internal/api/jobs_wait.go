@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
@@ -22,8 +25,10 @@ const defaultJobWaitRecheck = 5 * time.Second
 
 // The reasons a wait ends before its job does. They are the causes of the wait's context, so one place decides the answer.
 var (
-	errWaitTimeout  = errors.New("api: the wait ran out of time")
-	errWaitStopping = errors.New("api: the server is stopping")
+	errWaitTimeout    = errors.New("api: the wait ran out of time")
+	errWaitStopping   = errors.New("api: the server is stopping")
+	errWaitCredential = errors.New("api: the credential of the wait is no longer valid")
+	errWaitHidden     = errors.New("api: the job is no longer visible to the caller")
 )
 
 // JobWaits is what the waits of GET /api/jobs/{jobId}?wait=true share: a limiter of their own, so a wait never takes the slot of
@@ -86,15 +91,26 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 	tctx, tcancel := context.WithTimeoutCause(wctx, timeout, errWaitTimeout)
 	defer tcancel()
 
-	// One goroutine ends the wait for a reason other than the job: the server stopping. The deferred
+	// One goroutine ends the wait for a reason other than the job: the server stopping and each failed recheck. The deferred
 	// join below makes sure it is gone before the handler returns.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		select {
-		case <-w.stopping:
-			cancel(errWaitStopping)
-		case <-tctx.Done():
+		tick := time.NewTicker(d.RecheckEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-w.stopping:
+				cancel(errWaitStopping)
+				return
+			case <-tctx.Done():
+				return
+			case <-tick.C:
+				if cause := recheckWait(ctx, d, p, job.ID); cause != nil {
+					cancel(cause)
+					return
+				}
+			}
 		}
 	}()
 	defer func() {
@@ -121,8 +137,28 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 	switch context.Cause(tctx) {
 	case errWaitTimeout, errWaitStopping:
 		return waitAsItStands(ctx, r, d, p, job.ID)
+	case errWaitCredential:
+		return nil, credentialEnded(d, p)
+	case errWaitHidden:
+		return nil, jobNotFound()
 	}
 	return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now.")
+}
+
+// recheckWait is one tick: it returns why the wait must end, or nil. The credential is checked as a stream's heartbeat checks
+// it, then the caller's sight of the job.
+func recheckWait(ctx context.Context, d JobsDeps, p *rbac.Principal, id string) error {
+	if !httpx.StillAuthorized(ctx) {
+		return errWaitCredential
+	}
+	cur, ok := d.Hub.Get(id)
+	if !ok {
+		return errWaitHidden
+	}
+	if visible, _ := jobVisible(ctx, d, p, cur); !visible {
+		return errWaitHidden
+	}
+	return nil
 }
 
 // waitAsItStands answers a wait that timed out or was released by the server stopping: the job as it is now, with 202 while it
@@ -144,4 +180,17 @@ func waitAsItStands(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Pr
 	out.Location = r.JobStatusURL(cur.ID)
 	out.RetryAfter = httpx.JobRetryAfter
 	return out, nil
+}
+
+// credentialEnded is the answer for a wait whose credential stopped being valid: 403 api_tokens_disabled for a token while the
+// switch is off, 401 invalid_token with the bearer's challenge for any other token, and 401 for a session.
+func credentialEnded(d JobsDeps, p *rbac.Principal) error {
+	if p.Token == nil {
+		return httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+	}
+	if d.TokensEnabled != nil && !d.TokensEnabled() {
+		return httpx.Problem(http.StatusForbidden, auth.ReasonTokensDisabled, auth.TokensDisabledDetail)
+	}
+	return huma.ErrorWithHeaders(httpx.Problem(http.StatusUnauthorized, auth.InvalidTokenType, auth.InvalidTokenDetail),
+		http.Header{"WWW-Authenticate": {`Bearer error="invalid_token"`}})
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -291,4 +292,120 @@ func TestJobWaitNeverCarriesMeta(t *testing.T) {
 	waitHeld(t, f, 1)
 	finish()
 	check("the end of the job", testsupport.Await(t, "the wait's answer", ch), http.StatusOK)
+}
+
+// bearerReq is a request with a personal token and nothing else.
+func bearerReq(secret, path string) authReq {
+	return authReq{method: http.MethodGet, path: path, headers: map[string]string{"Authorization": "Bearer " + secret}}
+}
+
+// A wait never outlives its credential or its sight of the job: within one recheck it ends with the answer the credential's own
+// refusal gives, and never hands over the job (D-15, D-28, Pitfalls 1 and 6, T-43-22, T-43-23).
+func TestJobWaitRecheck(t *testing.T) {
+	t.Parallel()
+	const tick = 20 * time.Millisecond
+	// open starts a wait that the test acts on once it is held. The job belongs to owner and runs until the test ends.
+	open := func(t *testing.T, owner string) (*envFix, envBody, string) {
+		t.Helper()
+		f, e := stackEnvTuned(t, func(f *envFix) { f.jobWaitRecheck = tick })
+		f.addEnvUser(t, "operator-1", e.ID, "operator")
+		id, _ := startRunningJob(t, f, e, owner, nil)
+		return f, e, id
+	}
+	// ended checks the answer of a wait that a credential or a loss of sight ended: the status, no job and no-store.
+	ended := func(t *testing.T, rec *httptest.ResponseRecorder, status int, ptype string) {
+		t.Helper()
+		if rec.Code != status || (ptype != "" && problemType(t, rec) != ptype) {
+			t.Fatalf("the wait answered %d %s, want %d %s", rec.Code, rec.Body, status, ptype)
+		}
+		if cc := rec.Header().Values("Cache-Control"); len(cc) != 1 || cc[0] != "no-store" {
+			t.Errorf("Cache-Control = %v, want one no-store", cc)
+		}
+		if strings.Contains(rec.Body.String(), `"items"`) {
+			t.Errorf("the answer holds the job: %s", rec.Body)
+		}
+	}
+
+	t.Run("revoked", func(t *testing.T) {
+		t.Parallel()
+		f, _, id := open(t, "user:id-operator-1")
+		tokenID, secret := mintToken(t, f.authFixture, "operator-1", nil)
+		ch := sendWait(t, f, bearerReq(secret, "/api/jobs/"+id+"?wait=true&timeout=50"))
+		waitHeld(t, f, 1)
+		if err := f.access.RevokeToken(context.Background(), tokenActor("operator-1"), "id-operator-1", tokenID); err != nil {
+			t.Fatal(err)
+		}
+		rec := testsupport.Await(t, "the wait of a revoked token", ch)
+		ended(t, rec, http.StatusUnauthorized, "invalid_token")
+		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
+			t.Errorf("WWW-Authenticate = %q, want the bearer challenge", got)
+		}
+	})
+
+	t.Run("expired", func(t *testing.T) {
+		t.Parallel()
+		f, _, id := open(t, "user:id-operator-1")
+		expires := f.clk.now().Add(time.Hour)
+		_, secret := mintToken(t, f.authFixture, "operator-1", &expires)
+		ch := sendWait(t, f, bearerReq(secret, "/api/jobs/"+id+"?wait=true&timeout=50"))
+		waitHeld(t, f, 1)
+		// Age the row rather than the shared fake clock, which the wait's goroutine reads: the token expired an hour ago.
+		if _, err := f.st.Write.Exec(`UPDATE api_tokens SET expires_at = expires_at - ?`, int64(2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		rec := testsupport.Await(t, "the wait of an expired token", ch)
+		ended(t, rec, http.StatusUnauthorized, "invalid_token")
+		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
+			t.Errorf("WWW-Authenticate = %q, want the bearer challenge", got)
+		}
+	})
+
+	t.Run("tokens off", func(t *testing.T) {
+		t.Parallel()
+		f, _, id := open(t, "user:id-operator-1")
+		_, secret := mintToken(t, f.authFixture, "operator-1", nil)
+		ch := sendWait(t, f, bearerReq(secret, "/api/jobs/"+id+"?wait=true&timeout=50"))
+		waitHeld(t, f, 1)
+		f.inst.ApplyAPITokens(false)
+		ended(t, testsupport.Await(t, "the wait with the token switch off", ch), http.StatusForbidden, "api_tokens_disabled")
+	})
+
+	t.Run("session signed out", func(t *testing.T) {
+		t.Parallel()
+		f, _, id := open(t, "user:id-admin")
+		cookie, csrf := f.signIn(t, "admin", false)
+		ch := sendWait(t, f, authReq{method: http.MethodGet, path: "/api/jobs/" + id + "?wait=true&timeout=50", cookie: cookie, csrf: csrf})
+		waitHeld(t, f, 1)
+		if rec := f.call(t, authReq{method: http.MethodPost, path: "/api/auth/logout", cookie: cookie, csrf: csrf}); rec.Code >= 300 {
+			t.Fatalf("logout: %d %s", rec.Code, rec.Body)
+		}
+		ended(t, testsupport.Await(t, "the wait of a signed out session", ch), http.StatusUnauthorized, "")
+	})
+
+	t.Run("writes off", func(t *testing.T) {
+		t.Parallel()
+		f, _, id := open(t, "user:id-operator-1")
+		_, secret := mintModeToken(t, f.authFixture, "operator-1", "write")
+		ch := sendWait(t, f, bearerReq(secret, "/api/jobs/"+id+"?wait=true&timeout=1"))
+		waitHeld(t, f, 1)
+		f.inst.ApplyAPITokenWrites(false)
+		// The route is class Read: the wait is not ended by the switch and runs out its own second, many ticks later.
+		rec := testsupport.Await(t, "the wait with the write switch off", ch)
+		if rec.Code != http.StatusAccepted || answerJob(t, rec).State != "running" {
+			t.Fatalf("the wait with writes off answered %d %s, want 202 running at its own timeout", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("role removed", func(t *testing.T) {
+		t.Parallel()
+		f, e, id := open(t, "user:id-admin")
+		f.addEnvUser(t, "viewer-1", e.ID, "viewer")
+		_, secret := mintModeToken(t, f.authFixture, "viewer-1", "read")
+		ch := sendWait(t, f, bearerReq(secret, "/api/jobs/"+id+"?wait=true&timeout=50"))
+		waitHeld(t, f, 1)
+		if _, err := f.st.Write.Exec(`DELETE FROM role_assignments WHERE principal_id = 'id-viewer-1'`); err != nil {
+			t.Fatal(err)
+		}
+		ended(t, testsupport.Await(t, "the wait of a user who lost the role", ch), http.StatusNotFound, "job_not_found")
+	})
 }

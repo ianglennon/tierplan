@@ -39,11 +39,14 @@ const (
 	ReasonTokensDisabled = "api_tokens_disabled" //nolint:gosec // G101: a refusal reason, not a credential
 )
 
-// invalidTokenType and invalidTokenDetail are what every refused bearer is
-// answered with, so a refusal never says why (D-06).
+// InvalidTokenType and InvalidTokenDetail are what every refused bearer is
+// answered with, so a refusal never says why (D-06). A wait on a job that ends
+// because its token was revoked repeats them. TokensDisabledDetail is the words of
+// the refusal while the server-wide switch is off.
 const (
-	invalidTokenType   = "invalid_token"
-	invalidTokenDetail = "The API token is not valid."
+	InvalidTokenType     = "invalid_token"
+	InvalidTokenDetail   = "The API token is not valid."
+	TokensDisabledDetail = "API tokens are turned off on this server."
 )
 
 // BearerOptions are the optional parts of a Bearer. Every field may be left zero:
@@ -110,9 +113,9 @@ func invalidToken(reason, tokenID string) *httpx.AuthRefusal {
 	challenge.Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 	return &httpx.AuthRefusal{
 		Status:  http.StatusUnauthorized,
-		Type:    invalidTokenType,
+		Type:    InvalidTokenType,
 		Reason:  reason,
-		Detail:  invalidTokenDetail,
+		Detail:  InvalidTokenDetail,
 		Header:  challenge,
 		Details: details,
 	}
@@ -243,7 +246,7 @@ func tokensDisabled() *httpx.AuthRefusal {
 		Status:  http.StatusForbidden,
 		Type:    ReasonTokensDisabled,
 		Reason:  ReasonTokensDisabled,
-		Detail:  "API tokens are turned off on this server.",
+		Detail:  TokensDisabledDetail,
 		Details: map[string]string{"via": "bearer"},
 	}
 }

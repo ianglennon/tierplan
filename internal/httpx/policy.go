@@ -854,6 +854,10 @@ func (r *Router) policy(need rbac.Requirement) func(huma.Context, func(huma.Cont
 		if env != nil {
 			ctx = huma.WithValue(ctx, envKey{}, env)
 		}
+		// So a long-lived huma handler, a wait on a job, can re-validate what authorised it, as one behind Guarded can (D-28).
+		// Only a handler that calls StillAuthorized reads it; for every other route the closure is never called.
+		op := ctx.Operation()
+		ctx = huma.WithValue(ctx, recheckKey{}, r.recheck(op.Method+" "+op.Path, req.Method, p, need, envID))
 		next(ctx)
 	}
 }
