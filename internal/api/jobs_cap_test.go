@@ -54,4 +54,48 @@ func TestJobCapRetryAfter(t *testing.T) {
 		rec := f.bearerDo(t, write, http.MethodPost, "/api/env/"+e.ID+"/images/pull", `{"ref":"busybox:1.36"}`)
 		assertRefusedAtCap(t, rec, "too_many_pulls")
 	})
+
+	t.Run("scans", func(t *testing.T) {
+		t.Parallel()
+		f := newScanJobsFix(t)
+		f.starter.mu.Lock()
+		f.starter.err = jobs.ErrTooMany
+		f.starter.mu.Unlock()
+		c := f.cookies["operator"]
+
+		rec := f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + f.envA + "/vulns/scan", cookie: c[0], csrf: c[1], body: `{"all":true}`})
+		assertRefusedAtCap(t, rec, "too_many_scans")
+	})
+
+	t.Run("janitor runs", func(t *testing.T) {
+		t.Parallel()
+		s := janitorSwarm(t, onWorker(exitedSlot(5)), nil)
+		_, preview := s.previewJanitor(t)
+		s.addUser(t, "ada", false)
+		s.addEnvRole(t, "ada", s.env.ID, "admin")
+		cookie, csrf := s.signIn(t, "ada", false)
+		fillOwnersCap(t, s.jobHub, s.env.ID, "user:id-ada")
+
+		rec := s.call(t, authReq{method: http.MethodPost, path: "/api/env/" + s.env.ID + "/janitor/runs", body: tick(preview.Items[0]), cookie: cookie, csrf: csrf})
+		assertRefusedAtCap(t, rec, "too_many_jobs")
+	})
+
+	t.Run("scan interval untouched", func(t *testing.T) {
+		t.Parallel()
+		f := newScanJobsFix(t)
+		c := f.cookies["operator"]
+		start := func() *httptest.ResponseRecorder {
+			return f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + f.envA + "/vulns/scan", cookie: c[0], csrf: c[1], body: `{"all":true}`})
+		}
+		if rec := start(); rec.Code != http.StatusAccepted {
+			t.Fatalf("first scan: %d %s, want 202", rec.Code, rec.Body)
+		}
+		rec := start()
+		if rec.Code != http.StatusTooManyRequests || problemType(t, rec) != "too_many_requests" {
+			t.Fatalf("second scan inside 10 seconds: %d %s, want 429 too_many_requests", rec.Code, rec.Body)
+		}
+		if _, ok := rec.Header()["Retry-After"]; ok {
+			t.Errorf("Retry-After = %q, want none on the scan interval answer (D-26 leaves it alone)", rec.Header().Get("Retry-After"))
+		}
+	})
 }

@@ -274,3 +274,54 @@ func TestJobStartStackRemoveAndLifecycleLinkTheStatus(t *testing.T) {
 	assertLinked(t, rec, id)
 	follows(admin, rec, id, "stack_remove")
 }
+
+// A started vulnerability scan answers with the link to follow it.
+func TestJobStartVulnScanLinksTheStatus(t *testing.T) {
+	t.Parallel()
+	f := newScanJobsFix(t)
+	c := f.cookies["operator"]
+
+	rec := f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + f.envA + "/vulns/scan", cookie: c[0], csrf: c[1], body: `{"all":true}`})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("start a scan: %d %s, want 202", rec.Code, rec.Body)
+	}
+	assertLinked(t, rec, startedJobID(t, rec))
+}
+
+// A janitor run started by an Env Admin answers with the link to follow it, keeps its runId, and the link
+// answers 200 with the kind janitor_run.
+func TestJobStartJanitorRunLinksTheStatus(t *testing.T) {
+	t.Parallel()
+	s := janitorSwarm(t, onWorker(exitedSlot(5)), nil)
+	_, preview := s.previewJanitor(t)
+	s.addUser(t, "ada", false)
+	s.addEnvRole(t, "ada", s.env.ID, "admin")
+	cookie, csrf := s.signIn(t, "ada", false)
+
+	rec := s.call(t, authReq{method: http.MethodPost, path: "/api/env/" + s.env.ID + "/janitor/runs", body: tick(preview.Items[0]), cookie: cookie, csrf: csrf})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("Clean now: %d %s, want 202", rec.Code, rec.Body)
+	}
+	id := startedJobID(t, rec)
+	assertLinked(t, rec, id)
+	var body struct {
+		RunID     string `json:"runId"`
+		StatusURL string `json:"statusUrl"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.RunID == "" {
+		t.Fatalf("answer = %s (%v), want a runId beside the link", rec.Body, err)
+	}
+	s.awaitRun(t, id)
+
+	got := s.call(t, authReq{method: http.MethodGet, path: body.StatusURL, cookie: cookie, csrf: csrf})
+	if got.Code != http.StatusOK {
+		t.Fatalf("GET %s as the starter: %d %s, want 200", body.StatusURL, got.Code, got.Body)
+	}
+	var job jobAnswerBody
+	if err := json.Unmarshal(got.Body.Bytes(), &job); err != nil {
+		t.Fatalf("decode %s: %v", got.Body, err)
+	}
+	if job.ID != id || job.Kind != "janitor_run" {
+		t.Errorf("the status link answered %+v, want job %s of kind janitor_run", job, id)
+	}
+}
