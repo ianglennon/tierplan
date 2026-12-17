@@ -209,6 +209,8 @@ type Option func(*options)
 type options struct {
 	ip, userAgent string
 	reassign      []Reassignment
+	// kind is the account kind a call expects, set by ForServiceAccount. Empty means user.
+	kind string
 }
 
 // WithOrigin records where the request came from in the audit entry: the

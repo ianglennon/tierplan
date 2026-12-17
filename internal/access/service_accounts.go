@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package access
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
+)
+
+// The two kinds of account a users row can be (Phase 42, D-01). A service account is a users row of kind
+// 'service': it has a name and tokens, never a password, and it cannot sign in.
+const (
+	KindUser    = "user"
+	KindService = "service"
+)
+
+// Errors of the service accounts. Like the others they are stable so the API can map each to a status and a
+// problem type.
+var (
+	// ErrServiceAccount is a user operation aimed at a service account that does not apply to one, such as a
+	// reset link or a password (D-01; 409 service_account).
+	ErrServiceAccount = errors.New("access: that is a service account")
+	// ErrServiceAccountNotAdmin is an attempt to make a service account an instance admin (D-08; 409
+	// service_account_not_admin).
+	ErrServiceAccountNotAdmin = errors.New("access: a service account cannot be an instance admin")
+	// ErrServiceAccountDisabled is a token change on a disabled service account (D-12; 409
+	// service_account_disabled).
+	ErrServiceAccountDisabled = errors.New("access: that service account is disabled")
+	// ErrDescriptionTooLong is a service account description over 200 characters (D-22; 422
+	// description_too_long).
+	ErrDescriptionTooLong = errors.New("access: the description is longer than 200 characters")
+)
+
+// maxDescriptionChars is the longest a service account description may be, in characters.
+const maxDescriptionChars = 200
+
+// ForServiceAccount says the call is about a service account: liveAccountTx then answers ErrNotFound for a
+// human's ID, and a human's call for a service account's ID is refused the same way.
+func ForServiceAccount() Option {
+	return func(o *options) { o.kind = KindService }
+}
+
+// accountKind is the kind of account the call expects: a user unless ForServiceAccount said otherwise.
+func (o options) accountKind() string {
+	if o.kind == "" {
+		return KindUser
+	}
+	return o.kind
+}
+
+// liveAccountTx reads a live account of the given kind inside the caller's transaction. An account that does
+// not exist, is a tombstone or is of the other kind is ErrNotFound, so a route for people cannot reach a
+// service account and the reverse.
+func liveAccountTx(ctx context.Context, q *sqlc.Queries, id, kind string) (sqlc.User, error) {
+	u, err := liveUserTx(ctx, q, id)
+	if err != nil {
+		return sqlc.User{}, err
+	}
+	if u.Kind != kind {
+		return sqlc.User{}, ErrNotFound
+	}
+	return u, nil
+}
+
+// CreateServiceAccountInput is what an instance admin types to add a service account.
+type CreateServiceAccountInput struct {
+	Name, Description string
+	// IP and UserAgent are the admin's, recorded in the audit entry.
+	IP, UserAgent string
+}
+
+// CreateServiceAccount adds a service account in one transaction with its audit entry (D-01, D-10, AM-02).
+// actor is the admin; the caller has already checked that they are an instance admin. The account has no
+// password and, unlike a new user, no link: nothing can be set up on it but tokens. Its name shares the
+// username namespace with people (D-03).
+func (s *Service) CreateServiceAccount(ctx context.Context, actor audit.Actor, in CreateServiceAccountInput) (sqlc.User, error) {
+	name, err := auth.NormalizeUsername(in.Name)
+	if err != nil {
+		return sqlc.User{}, ErrInvalidUsername
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return sqlc.User{}, fmt.Errorf("access: generate service account id: %w", err)
+	}
+
+	tx, err := s.Store.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return sqlc.User{}, fmt.Errorf("access: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	q := s.Store.Q.WithTx(tx)
+
+	switch existing, err := q.GetUserByUsernameAny(ctx, name); {
+	case err == nil && existing.DeletedAt.Valid:
+		return sqlc.User{}, ErrUsernameReserved
+	case err == nil:
+		return sqlc.User{}, ErrUsernameTaken
+	case !errors.Is(err, sql.ErrNoRows):
+		return sqlc.User{}, fmt.Errorf("access: look up username: %w", err)
+	}
+
+	now := s.now().UnixNano()
+	if err := q.InsertServiceAccount(ctx, sqlc.InsertServiceAccountParams{
+		ID: id.String(), Username: name, Description: in.Description, CreatedBy: actor.ID,
+		CreatedAt: now, UpdatedAt: now, PasswordChangedAt: now,
+	}); err != nil {
+		return sqlc.User{}, fmt.Errorf("access: insert service account: %w", err)
+	}
+	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
+		Actor: actor, Action: audit.ActionServiceAccountCreated, TargetType: audit.TargetTypeServiceAccount, TargetID: id.String(),
+		Result: audit.ResultSuccess, IP: in.IP, UserAgent: in.UserAgent,
+		Details: map[string]string{"username": name},
+	}); err != nil {
+		return sqlc.User{}, fmt.Errorf("access: audit service account created: %w", err)
+	}
+	u, err := q.GetUserByID(ctx, id.String())
+	if err != nil {
+		return sqlc.User{}, fmt.Errorf("access: read service account: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return sqlc.User{}, fmt.Errorf("access: commit: %w", err)
+	}
+	return u, nil
+}
