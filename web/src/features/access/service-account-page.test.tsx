@@ -45,6 +45,10 @@ let seen: string[];
 // What the write routes answer, and the JSON each was sent, by "METHOD path".
 let write: (req: Request) => Response | Promise<Response>;
 let sent: Record<string, unknown>;
+// What GET /api/users/sa1/access answers (grants are keyed on the account's ID), and what the
+// teams and environments lists hold.
+let access: Record<string, unknown>;
+let scrolled: HTMLElement[];
 
 const defaultQueryOptions = queryClient.getDefaultOptions();
 
@@ -57,6 +61,11 @@ beforeEach(() => {
   seen = [];
   sent = {};
   write = () => Response.json(account);
+  access = { instanceAdmin: false, environments: [], grants: [] };
+  scrolled = [];
+  Element.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this);
+  };
   setCsrfToken("csrf");
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -82,6 +91,43 @@ beforeEach(() => {
         return Response.json({ items: [account] });
       }
       if (path === "/api/service-accounts/sa1" && req.method === "GET") return getAccount();
+      if (path === "/api/users/sa1/access") return Response.json(access);
+      if (path === "/api/environments") {
+        const env = { id: "env-a", name: "Alpha", kind: "agent", enabled: true };
+        return Response.json({ items: [{ ...env, status: { state: "online" } }], total: 1 });
+      }
+      if (path === "/api/users/sa1/grants" && req.method === "PUT") {
+        const body = (await req.clone().json()) as Record<string, unknown>;
+        sent[`${req.method} ${path}`] = body;
+        access = {
+          instanceAdmin: false,
+          environments: [
+            {
+              envId: "env-a",
+              envName: "Alpha",
+              role: body.role,
+              extras: [],
+              sources: [{ kind: "direct" }],
+              inherited: false,
+            },
+          ],
+          grants: [],
+        };
+        return Response.json(
+          {
+            id: "g1",
+            subjectType: "user",
+            subjectId: "sa1",
+            scope: "env",
+            envId: "env-a",
+            envName: "Alpha",
+            role: body.role,
+            extras: [],
+            createdAt: "2026-10-08T10:00:00Z",
+          },
+          { status: 201 },
+        );
+      }
       if (path.startsWith("/api/service-accounts") && req.method !== "GET") {
         sent[`${req.method} ${path}`] = await req
           .clone()
@@ -235,6 +281,45 @@ describe("the service account page", () => {
     expect(
       screen.queryByRole("region", { name: /profile|sessions|owned|instance admin/i }),
     ).toBeNull();
+  });
+});
+
+describe("the Access card of a service account", () => {
+  it("shows the Access card after Details and grants Operator on an environment against the account's ID", async () => {
+    renderAt(PAGE);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Access" });
+    const card = heading.closest("section") as HTMLElement;
+    expect(card.id).toBe("access");
+    const details = screen.getByRole("region", { name: "Details" });
+    expect(
+      details.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      await within(card).findByText("ci-deploy has no access to any environment."),
+    ).toBeTruthy();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Add access" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add access" });
+    const trigger = await within(dialog).findByRole("combobox", { name: "Environment" });
+    await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("option", { name: "Alpha" }), { key: "Enter" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Operator" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add access" }));
+
+    expect(await screen.findByText("Access saved.")).toBeTruthy();
+    expect(sent["PUT /api/users/sa1/grants"]).toEqual({
+      scope: "env",
+      envId: "env-a",
+      role: "operator",
+      extras: [],
+    });
+  });
+
+  it("scrolls the Access card into view when the page is opened with the hash access", async () => {
+    renderAt(`${PAGE}#access`);
+    const heading = await screen.findByRole("heading", { level: 3, name: "Access" });
+    await waitFor(() => expect(scrolled).toContain(heading.closest("section")));
   });
 });
 

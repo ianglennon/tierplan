@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { Fragment } from "react";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { Fragment, useEffect } from "react";
 
 import {
   type ServiceAccountDetail,
@@ -17,6 +17,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { AccessCard } from "@/features/access/access-card";
 import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { UserStatusBadge } from "@/features/access/user-status-badge";
 import { SettingsCard } from "@/features/environments/settings-card";
@@ -151,6 +152,12 @@ export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
   const query = useQuery({ ...serviceAccountQuery(id), enabled: allowed });
   const account = query.data;
   useDocumentTitle(account?.name);
+  // A link to a card lands on it once the page has loaded; the card does not exist while the
+  // skeleton shows.
+  const hash = useRouterState({ select: (s) => s.location.hash });
+  useEffect(() => {
+    if (account && hash) document.getElementById(hash)?.scrollIntoView();
+  }, [account, hash]);
 
   if (!allowed) return <NoPermission />;
   if (query.error instanceof ServiceAccountNotFoundError) return <NotFound />;
@@ -188,6 +195,7 @@ export function ServiceAccountPage({ id }: ServiceAccountPageProps) {
         </div>
       </header>
       <DetailsCard account={account} />
+      <AccessCard subject={{ type: "user", id: account.id, name: account.name }} />
     </div>
   );
 }
