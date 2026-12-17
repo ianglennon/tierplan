@@ -4,13 +4,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { type Ref, type RefObject, useEffect, useId, useMemo, useRef } from "react";
 
-import { environmentsQuery } from "@/api/environments";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FieldError } from "@/components/ui/field";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/i18n/use-t";
+import { selfTokenSource, type TokenSource } from "./token-source";
 
 interface TokenEnvPickerProps {
   // The ticked environment IDs.
@@ -27,6 +27,8 @@ interface TokenEnvPickerProps {
   firstRef?: Ref<HTMLButtonElement>;
   // The box itself, focusable, for when there is no checkbox to focus.
   groupRef?: RefObject<HTMLDivElement | null>;
+  // Where the environments come from; the signed-in user's own by default.
+  source?: TokenSource;
 }
 
 // TokenEnvPicker is the checklist of the environments a token can be limited to. Its only source
@@ -40,10 +42,11 @@ export function TokenEnvPicker({
   disabled,
   firstRef,
   groupRef,
+  source = selfTokenSource,
 }: TokenEnvPickerProps) {
   const t = useT();
   const id = useId();
-  const query = useQuery(environmentsQuery);
+  const query = useQuery(source.environmentsQuery);
   const items = query.data?.items;
   const listed = useMemo(() => (items ?? []).map((env) => env.id), [items]);
 
@@ -78,7 +81,7 @@ export function TokenEnvPicker({
     body = (
       <Alert variant="destructive">
         <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-          <span>{t("tokens.create.checklist.loadFailed")}</span>
+          <span>{source.copy?.envLoadFailed ?? t("tokens.create.checklist.loadFailed")}</span>
           <Button
             type="button"
             variant="outline"

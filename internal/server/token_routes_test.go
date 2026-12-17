@@ -283,6 +283,26 @@ func TestTokenSessionOnlyUnderMeAndAuth(t *testing.T) {
 	}
 }
 
+// TestTokenSessionOnlyServiceAccountRoutes pins D-18 and AM-03: every route under /api/service-accounts is
+// SessionOnly, so a token never manages a service account and a route added there later cannot default to
+// another class.
+func TestTokenSessionOnlyServiceAccountRoutes(t *testing.T) {
+	reg := rbac.DefaultRegistry()
+	n := 0
+	for _, rec := range server.NewRouter(server.RouterDeps{}).Routes() {
+		if rec.Exempt || (rec.Path != "/api/service-accounts" && !strings.HasPrefix(rec.Path, "/api/service-accounts/")) {
+			continue
+		}
+		n++
+		if got, err := reg.TokenRouteClass(rec.Req); err != nil || got != rbac.RouteClassSessionOnly {
+			t.Errorf("%s: class %s (err %v), want %s (D-18)", routeKey(rec), got, err, rbac.RouteClassSessionOnly)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no route under /api/service-accounts: the walk found nothing")
+	}
+}
+
 // reviewedReadClassWrites are the routes whose class is Read and whose method is
 // not GET or HEAD (research table C, less POST .../images/tags/details and PUT
 // .../vulns/scan/policy, which are Never): a read scope is refused on them by the

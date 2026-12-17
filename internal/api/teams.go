@@ -42,6 +42,8 @@ type TeamMemberBody struct {
 	InstanceAdmin bool   `json:"instanceAdmin" doc:"True for an instance admin. Membership never grants this"`
 	Status        string `json:"status" enum:"active,disabled,locked,invite_pending,invite_expired,deleted" doc:"The user's status, judged like the users table"`
 	AddedAt       string `json:"addedAt" format:"date-time" doc:"When the user joined the team"`
+	Service       bool   `json:"service" doc:"True for a service account, an account for automation that has no password and no sign-in"`
+	Description   string `json:"description,omitempty" doc:"A service account's description; empty for a person"`
 }
 
 // TeamDetailBody is a team with its members.
@@ -58,6 +60,8 @@ type ImpactRowBody struct {
 	EnvironmentName string `json:"environmentName" doc:"The environment's name, or All environments for *"`
 	Before          string `json:"before" enum:"viewer,operator,admin" doc:"The role the user holds there now"`
 	After           string `json:"after" enum:"none,viewer,operator,admin" doc:"The role the user would hold there once the change is applied; none when the access ends"`
+	Service         bool   `json:"service" doc:"True when the principal is a service account"`
+	LiveTokens      int    `json:"liveTokens" doc:"Live tokens of a service account; 0 for a person"`
 }
 
 // ImpactBody is the list of access a change takes away.
@@ -167,6 +171,7 @@ func teamDetailOf(d access.TeamDetail) TeamDetailBody {
 		b.Members = append(b.Members, TeamMemberBody{
 			UserID: m.UserID, Username: m.Username, DisplayName: m.DisplayName, InstanceAdmin: m.InstanceAdmin,
 			Status: m.Status, AddedAt: m.AddedAt.UTC().Format(time.RFC3339),
+			Service: m.Service, Description: m.Description,
 		})
 	}
 	return b
@@ -177,7 +182,7 @@ func impactBodyOf(rows []access.ImpactRow) ImpactBody {
 	for _, r := range rows {
 		b.Impact = append(b.Impact, ImpactRowBody{
 			UserID: r.UserID, Username: r.Username, EnvironmentID: r.EnvID, EnvironmentName: r.EnvName,
-			Before: r.Before.String(), After: r.After.String(),
+			Before: r.Before.String(), After: r.After.String(), Service: r.Service, LiveTokens: r.LiveTokens,
 		})
 	}
 	return b

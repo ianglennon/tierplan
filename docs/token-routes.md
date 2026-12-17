@@ -6,7 +6,7 @@
 
 This page lists every route the server registers and what an API token scope meets on it. A route's permission gives its class, as listed in [permissions.md](permissions.md); a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. The page is generated from the router by `make gen`; do not edit it by hand.
 
-451 routes by effective class: read 125, write 71, never 213, session-only 24, public 11, exempt 7.
+462 routes by effective class: read 125, write 71, never 213, session-only 35, public 11, exempt 7.
 
 | Method | Path | Requirement | Permission class | Annotation | Effective class | ReadSafe | Read scope | Write scope | Reason |
 |---|---|---|---|---|---|---|---|---|---|
@@ -387,6 +387,17 @@ This page lists every route the server registers and what an API token scope mee
 | GET | /api/registries/{credentialId} | self-service | - | never | never |  | token_not_permitted | token_not_permitted | registry configuration and stored-credential lookups are not for tokens (CP-6) |
 | PATCH | /api/registries/{credentialId} | perm registries.instance (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | GET | /api/search | self-service | - | read | read |  | allow | allow |  |
+| GET | /api/service-accounts | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| POST | /api/service-accounts | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| DELETE | /api/service-accounts/{id} | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| GET | /api/service-accounts/{id} | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| PATCH | /api/service-accounts/{id} | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| POST | /api/service-accounts/{id}/disable | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| POST | /api/service-accounts/{id}/enable | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| GET | /api/service-accounts/{id}/tokens | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| POST | /api/service-accounts/{id}/tokens | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| DELETE | /api/service-accounts/{id}/tokens/{tokenId} | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
+| POST | /api/service-accounts/{id}/tokens/{tokenId}/rotate | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | service accounts are managed by a signed-in instance admin (D-04, D-18) |
 | GET | /api/settings | perm settings.read (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | PATCH | /api/settings | perm settings.write (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | GET | /api/settings/api-token-writes | perm settings.read (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |

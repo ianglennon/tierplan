@@ -26,8 +26,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?);
 -- name: GetUserLinkByHash :one
 -- A link that has not expired, with the state of the user it belongs to. The
 -- caller refuses a disabled or deleted user with the same answer as an unknown
--- link.
-SELECT l.user_id, l.kind, l.expires_at, u.username, u.disabled, u.deleted_at
+-- link. user_kind is the user's kind, so a link that somehow names a service
+-- account is refused too (Phase 42 D-10).
+SELECT l.user_id, l.kind, l.expires_at, u.username, u.disabled, u.deleted_at, u.kind AS user_kind
 FROM user_links l
 JOIN users u ON u.id = l.user_id
 WHERE l.token_hash = ? AND l.expires_at > ?;
@@ -40,13 +41,14 @@ DELETE FROM user_links WHERE token_hash = ? AND expires_at > ? RETURNING user_id
 -- name: ListUsersForAdmin :many
 -- Every user who is not deleted, for the admin's users table, with the expiry of
 -- the invite link they hold (NULL when none) and how many teams they belong to.
--- The status is worked out in Go so the precedence lives in one place.
+-- The status is worked out in Go so the precedence lives in one place. People
+-- only: a service account has its own list (Phase 42 D-16).
 SELECT u.id, u.username, u.display_name, u.email, u.instance_admin, u.disabled,
        u.locked_until, u.password_hash, u.last_login_at, l.expires_at AS link_expires_at,
        (SELECT COUNT(*) FROM team_members m WHERE m.user_id = u.id) AS team_count
 FROM users u
 LEFT JOIN user_links l ON l.user_id = u.id
-WHERE u.deleted_at IS NULL
+WHERE u.deleted_at IS NULL AND u.kind = 'user'
 ORDER BY u.username;
 
 -- name: GetUserDetail :one
@@ -55,7 +57,7 @@ ORDER BY u.username;
 -- too; the caller answers not found for it.
 SELECT u.id, u.username, u.display_name, u.email, u.instance_admin, u.disabled,
        u.locked_until, u.password_hash, u.last_login_at, u.created_at, u.updated_at,
-       u.deleted_at, l.expires_at AS link_expires_at,
+       u.deleted_at, u.kind, l.expires_at AS link_expires_at,
        (SELECT COUNT(*) FROM team_members m WHERE m.user_id = u.id) AS team_count
 FROM users u
 LEFT JOIN user_links l ON l.user_id = u.id
@@ -67,8 +69,10 @@ UPDATE users SET disabled = ?, updated_at = ? WHERE id = ?;
 -- name: CountActiveInstanceAdmins :one
 -- How many instance admins can still sign in. Counted after a change inside the
 -- same write transaction, it is what keeps an installation from locking itself
--- out (D-02).
-SELECT COUNT(*) FROM users WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL;
+-- out (D-02). Only people count: a service account is never an instance admin,
+-- and a row forced to be one must not make the last human admin look
+-- replaceable (Phase 42 D-08).
+SELECT COUNT(*) FROM users WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL AND kind = 'user';
 
 -- name: DeleteAllUserSessions :execrows
 -- Ends every session of a user and says how many there were.

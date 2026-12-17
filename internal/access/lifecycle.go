@@ -52,8 +52,12 @@ func (s *Service) GetUser(ctx context.Context, id string) (UserDetail, error) {
 	if r.DeletedAt.Valid {
 		return UserDetail{}, ErrNotFound
 	}
+	// D-11: a service account has its own page; the person's page does not know it.
+	if r.Kind != KindUser {
+		return UserDetail{}, ErrNotFound
+	}
 	now := s.now()
-	u := sqlc.User{PasswordHash: r.PasswordHash, Disabled: r.Disabled, LockedUntil: r.LockedUntil}
+	u := sqlc.User{PasswordHash: r.PasswordHash, Disabled: r.Disabled, LockedUntil: r.LockedUntil, Kind: r.Kind}
 	last := false
 	if r.InstanceAdmin != 0 && r.Disabled == 0 {
 		n, err := s.Store.RQ.CountActiveInstanceAdmins(ctx)
@@ -107,9 +111,10 @@ func liveUserTx(ctx context.Context, q *sqlc.Queries, id string) (sqlc.User, err
 	return u, nil
 }
 
-// isActiveAdmin says whether a user is an instance admin who can sign in.
+// isActiveAdmin says whether a user is an instance admin who can sign in. A service account is never one, even
+// if its row says otherwise (D-08): only a person's removal can leave TierPlan without an admin.
 func isActiveAdmin(u sqlc.User) bool {
-	return u.InstanceAdmin != 0 && u.Disabled == 0 && !u.DeletedAt.Valid
+	return u.Kind == KindUser && u.InstanceAdmin != 0 && u.Disabled == 0 && !u.DeletedAt.Valid
 }
 
 // guardLastAdminTx refuses a change that took the last active instance admin
@@ -148,6 +153,15 @@ func optionsOf(opts []Option) options {
 	return o
 }
 
+// lifecycleEntry picks the audit action and target type of a lifecycle change by the kind of account the call is for
+// (D-22): a service account's disable, enable and delete are service_account.* entries, a person's are user.*.
+func (o options) lifecycleEntry(userAction, serviceAction string) (action, targetType string) {
+	if o.accountKind() == KindService {
+		return serviceAction, audit.TargetTypeServiceAccount
+	}
+	return userAction, "user"
+}
+
 // DisableUser switches a user off: every session of theirs ends at once, their
 // links stop working, sign-in is refused, and the automations they own pause.
 // Their grants and team memberships are kept, so Enable restores everything
@@ -163,7 +177,9 @@ func (s *Service) DisableUser(ctx context.Context, actor audit.Actor, id string,
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
-	u, err := liveUserTx(ctx, q, id)
+	// D-13: the same transaction serves both kinds, and the expected kind keeps a person's route off a service
+	// account and the reverse.
+	u, err := liveAccountTx(ctx, q, id, o.accountKind())
 	if err != nil {
 		return err
 	}
@@ -187,8 +203,9 @@ func (s *Service) DisableUser(ctx context.Context, actor audit.Actor, id string,
 	if err != nil {
 		return err
 	}
+	action, targetType := o.lifecycleEntry(audit.ActionUserDisabled, audit.ActionServiceAccountDisabled)
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
-		Actor: actor, Action: audit.ActionUserDisabled, TargetType: "user", TargetID: id,
+		Actor: actor, Action: action, TargetType: targetType, TargetID: id,
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
 		Details: map[string]string{"username": u.Username, "ended": strconv.FormatInt(ended, 10), "paused": strconv.Itoa(paused)},
 	}); err != nil {
@@ -213,7 +230,8 @@ func (s *Service) EnableUser(ctx context.Context, actor audit.Actor, id string, 
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
-	u, err := liveUserTx(ctx, q, id)
+	// D-13: both kinds share this transaction, and the expected kind keeps each route off the other's accounts.
+	u, err := liveAccountTx(ctx, q, id, o.accountKind())
 	if err != nil {
 		return err
 	}
@@ -226,8 +244,9 @@ func (s *Service) EnableUser(ctx context.Context, actor audit.Actor, id string, 
 	if _, err := s.RecheckOwnedTx(ctx, tx, q, []string{id}, actor); err != nil {
 		return err
 	}
+	action, targetType := o.lifecycleEntry(audit.ActionUserEnabled, audit.ActionServiceAccountEnabled)
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
-		Actor: actor, Action: audit.ActionUserEnabled, TargetType: "user", TargetID: id,
+		Actor: actor, Action: action, TargetType: targetType, TargetID: id,
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
 		Details: map[string]string{"username": u.Username},
 	}); err != nil {
@@ -277,7 +296,8 @@ func (s *Service) DeleteUser(ctx context.Context, actor audit.Actor, id string, 
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
-	u, err := liveUserTx(ctx, q, id)
+	// D-13: both kinds share this transaction, and the expected kind keeps each route off the other's accounts.
+	u, err := liveAccountTx(ctx, q, id, o.accountKind())
 	if err != nil {
 		return err
 	}
@@ -328,8 +348,9 @@ func (s *Service) DeleteUser(ctx context.Context, actor audit.Actor, id string, 
 	if err != nil {
 		return err
 	}
+	action, targetType := o.lifecycleEntry(audit.ActionUserDeleted, audit.ActionServiceAccountDeleted)
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
-		Actor: actor, Action: audit.ActionUserDeleted, TargetType: "user", TargetID: id,
+		Actor: actor, Action: action, TargetType: targetType, TargetID: id,
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
 		Details: map[string]string{
 			"username": u.Username, "ended": strconv.FormatInt(ended, 10),
@@ -361,6 +382,11 @@ func (s *Service) SetInstanceAdmin(ctx context.Context, actor audit.Actor, id st
 	u, err := liveUserTx(ctx, q, id)
 	if err != nil {
 		return err
+	}
+	// D-06: instance authority is for people. The CHECK on users is the backstop; this answers first and writes
+	// nothing.
+	if u.Kind != KindUser {
+		return ErrServiceAccountNotAdmin
 	}
 	if (u.InstanceAdmin != 0) == enabled {
 		return nil
@@ -408,7 +434,8 @@ func (s *Service) UnlockUser(ctx context.Context, actor audit.Actor, id string, 
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
-	u, err := liveUserTx(ctx, q, id)
+	// D-11: a service account never signs in, so it is never locked and the person's route does not know it.
+	u, err := liveAccountTx(ctx, q, id, KindUser)
 	if err != nil {
 		return err
 	}
@@ -469,6 +496,10 @@ func (s *Service) UpdateProfile(ctx context.Context, actor audit.Actor, id strin
 	u, err := liveUserTx(ctx, q, id)
 	if err != nil {
 		return err
+	}
+	// D-11: a service account has a name and a description, not a profile; the description has its own route.
+	if u.Kind != KindUser {
+		return ErrServiceAccount
 	}
 	if !time.Unix(0, u.UpdatedAt).UTC().Equal(in.UpdatedAt) {
 		return ErrStaleChange

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 
 import type { TokenInfo } from "@/api/tokens";
 import { CopyableCode } from "@/components/copyable-code";
@@ -12,6 +12,7 @@ import { DialogFooter } from "@/components/ui/dialog";
 import { useT } from "@/i18n/use-t";
 import { formatClock } from "@/lib/format";
 import { environmentsText } from "./token-scope-text";
+import { selfTokenSource, type TokenSource } from "./token-source";
 
 interface TokenCreatedPanelProps {
   token: TokenInfo;
@@ -23,6 +24,8 @@ interface TokenCreatedPanelProps {
   // For a rotation: when the old secret stops working. Absent when it stopped at once.
   previousUntil?: string;
   onDone: () => void;
+  // Whose token this is; its summary rows come first in the list. The signed-in user's own by default.
+  source?: TokenSource;
 }
 
 // TokenCreatedPanel shows the new token, or the new secret of a rotated one, once. The secret is
@@ -33,6 +36,7 @@ export function TokenCreatedPanel({
   kind = "created",
   previousUntil,
   onDone,
+  source = selfTokenSource,
 }: TokenCreatedPanelProps) {
   const t = useT();
   const body = useRef<HTMLDivElement>(null);
@@ -60,6 +64,12 @@ export function TokenCreatedPanel({
       </div>
       <p className="text-sm text-muted-foreground">{t("tokens.created.usage")}</p>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        {(source.summaryRows ?? []).map((row) => (
+          <Fragment key={row.label}>
+            <dt className="text-xs font-semibold text-muted-foreground">{row.label}</dt>
+            <dd className="min-w-0 break-words">{row.value}</dd>
+          </Fragment>
+        ))}
         <dt className="text-xs font-semibold text-muted-foreground">{t("tokens.created.name")}</dt>
         <dd className="min-w-0 break-words">{token.name}</dd>
         <dt className="text-xs font-semibold text-muted-foreground">

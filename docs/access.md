@@ -164,6 +164,8 @@ the user's page or `docker exec tierplan tierplan user unlock <username>`.
   you to type the username.
 - A disabled user's [API tokens](#api-tokens) are refused until the user is enabled, and a
   deleted user's tokens are revoked.
+- A [service account](#service-accounts) is disabled, enabled and deleted the same way, from its own
+  page in **Settings, Access, Service accounts**.
 
 ## Sessions
 
@@ -176,7 +178,9 @@ Changing a password, resetting one, disabling a user and restoring a backup also
 
 ## API tokens
 
-An API token lets a script or a dashboard such as Homepage call TierPlan without a sign-in. A
+An API token lets a script or a dashboard such as Homepage call TierPlan without a sign-in. The
+tokens described here are personal: they start with `tpu_` and act as you. A script that should
+not depend on one person's account uses a [service account](#service-accounts) instead. A
 token is either **read-only** or **read and write**, and it covers either **all environments** or
 only the ones you choose. It acts as you and never as more than you: it can do what you can do
 now, so if your access shrinks or grows, so does the token's. A read-only token cannot create,
@@ -292,6 +296,90 @@ created, rotated, revoked and expired. Every refused use of a token is recorded 
 and the token's identity; a refusal of the old secret after its hour has the reason `rotated`.
 Changes to the writes switch are recorded as settings changes. No row holds a token or any part
 of one.
+
+## Service accounts
+
+A **service account** is an identity for a script, not a person. Use one for a CI pipeline or a
+deploy script, so its API tokens do not depend on one person's account. When that person leaves
+or is disabled, the tokens carry on, and the audit log shows what the script did under the
+service account's own name.
+
+Only an instance admin creates, edits, disables, enables and deletes service accounts, and only an
+instance admin creates, lists, rotates and revokes their tokens. All of it is on the browser side:
+the service-account routes are open to a signed-in instance admin only, never to an API token
+(they are listed as session-only in [token-routes.md](token-routes.md)).
+
+**Create one** in **Settings, Access, Service accounts**: choose **Create service account**, then
+give it a name and, if you like, a description. The name follows the rules for usernames (3 to 32
+characters, not case-sensitive, cannot be changed afterwards), and users and service accounts
+share one set of names. The description can be up to 200 characters and is the only thing you can
+edit later, on the service account's page with **Save description**.
+
+**What it can never do.** A service account cannot sign in. It has no password, and TierPlan makes
+no invite link and no reset link for it. It has no profile and no sessions, and the personal
+pages under your user menu do not exist for it. It is never an instance admin: there is no control
+for that, and the server refuses it. It does not count towards "at least one active instance
+admin", so it can never be the account that keeps the last admin in place. And it owns no
+automations: a Git sync or a webhook cannot be handed to it.
+
+**Give it access** the way you give it to a user. On an environment's **Access** tab, an
+environment Admin can give a service account the Admin, Operator or Viewer role and the extras on
+that environment only, and **All environments** access is for an instance admin, as for any user.
+The **Who** list there has its own group, **Service accounts**. An instance admin adds it to
+teams from its **Teams** card, or from a team's page. It can hold the Admin role on an
+environment. Its tokens still reach only the routes open to tokens (see
+[API tokens](#api-tokens)), so Admin there does not give a token user management, secrets or
+shells. The page's **Access** card shows where its access comes from, as it does for a user.
+
+A service account with no access at all has tokens that reach nothing, and its page says so.
+
+**Create its tokens** on its page, in the **API tokens** card: **Create token**. A service account's
+token starts with `tps_`, where a personal token starts with `tpu_`. The choices are the same as
+for your own tokens: a name, an expiry (30, 90 or 365 days, a date or never), **Read-only** or
+**Read and write**, and **All environments** or **Chosen environments**. The environments you can
+choose are the ones the service account can see now. A token acts as the service account and never
+as more than it, so what it can do follows the account's access as that changes.
+
+- **A read-and-write token asks for your own password**, the password of the admin making it, not
+  one for the service account. The account has no password. The check and its limit are the same
+  as for your own read-and-write tokens.
+- Each service account can have at most 50 live tokens. The limit is per account, so it does not
+  use up your own 50.
+- The token **belongs to the service account**, not to you. It is shown once when it is created
+  and TierPlan keeps only a hash, so copy it into your CI system's secret store and nowhere else.
+  If you lose it, revoke it and create another.
+- **Rotate** and **Revoke** work as for personal tokens, from the same card: the old secret works
+  for 1 hour after a rotation unless you stop it, and rotating a read-and-write token asks for
+  your password again. The card shows the list of tokens with their access, environments, expiry
+  and last use.
+- The same switches apply. **Allow API tokens** and **Allow write tokens** in Settings > General
+  turn service-account tokens off or to read-only like any others, and the failed-attempt limit
+  is the same. The audit log records token activity as for personal tokens, with the service
+  account as the token's owner.
+
+**Tokens outlive the people who made them.** A service account's tokens are stopped by disabling
+the account or by deleting it, not by anything that happens to the admin who created them. If an
+admin leaves, rotate or revoke the tokens you do not trust, or disable the account.
+
+**Disable, enable and delete.** On the page's **Account** card, or the row menu in the list:
+
+- **Disable service account** stops every token on its next request, and ends open log and event
+  streams within about 15 seconds. Its roles and team memberships are kept. While it is disabled,
+  creating or rotating a token is refused (`409 service_account_disabled`), and the page says so.
+  You can still list and revoke its tokens.
+- **Enable service account** makes the tokens that were not revoked work again. To stop a token for
+  good, revoke it.
+- **Delete service account** cannot be undone. Every token is revoked, and its roles and team
+  memberships are removed. The name stays reserved, so the audit log still reads "name (deleted)".
+  The dialog shows how many live tokens it will revoke.
+
+A **Service account** badge marks it wherever people are listed: the **Who** list when you give
+access, a team's member list and the add-members list, an environment's Access tab, the "who
+loses access" previews (which count the live tokens affected) and the audit log. **Settings, Access,
+Users** lists people only, so a service account is never mixed in with them. Audit entries for
+creating, editing, disabling, enabling and deleting a service account are named
+`service_account.created`, `service_account.updated`, `service_account.disabled`,
+`service_account.enabled` and `service_account.deleted`.
 
 ## Automations and ownership
 

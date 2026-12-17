@@ -16,6 +16,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { useT } from "@/i18n/use-t";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
@@ -26,6 +27,9 @@ export interface Who {
   id: string;
   // The username or the team name.
   name: string;
+  // True for a service account: a user in every other respect (D-05), marked with a badge
+  // from the API flag only, never from the name.
+  service?: boolean;
 }
 
 interface WhoComboboxProps {
@@ -39,25 +43,35 @@ interface WhoComboboxProps {
 const keyOf = (type: SubjectType, id: string) => `${type}:${id}`;
 
 // WhoCombobox is the "Who" field of the GrantDialog on an environment's Access
-// tab (UI-SPEC "Grants"): a searchable list in two groups, Teams then Users,
-// with the placeholder "Find a user or team…". It offers usernames, display
-// names and team names and never an email, and the server leaves out whoever
-// already has a grant here. The search matches the username, the display name
-// and the team name, ignoring case.
+// tab (UI-SPEC "Grants"): a searchable list in three groups, Teams, Users, then
+// Service accounts, with the placeholder "Find a user or team…". It offers
+// usernames, display names and team names and never an email, and the server
+// leaves out whoever already has a grant here. The service accounts are the
+// candidates the API flags with service: true, each with its description under
+// the name and the badge (D-05, D-15). The search matches the username, the
+// display name, the description and the team name, ignoring case.
 export function WhoCombobox({ id, candidates, value, onChange, disabled }: WhoComboboxProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const teams = candidates.teams ?? [];
-  const users = candidates.users ?? [];
+  const all = candidates.users ?? [];
+  const users = all.filter((x) => !x.service);
+  const serviceAccounts = all.filter((x) => x.service);
 
   function choose(key: string) {
     const [type, ...rest] = key.split(":");
     const subjectId = rest.join(":");
     const team = type === "team" ? teams.find((x) => x.id === subjectId) : undefined;
-    const user = type === "user" ? users.find((x) => x.id === subjectId) : undefined;
+    const user = type === "user" ? all.find((x) => x.id === subjectId) : undefined;
     if (team) onChange({ type: "team", id: team.id, name: team.name });
-    else if (user) onChange({ type: "user", id: user.id, name: user.username });
+    else if (user) {
+      onChange(
+        user.service
+          ? { type: "user", id: user.id, name: user.username, service: true }
+          : { type: "user", id: user.id, name: user.username },
+      );
+    }
     setOpen(false);
     setQuery("");
   }
@@ -81,8 +95,11 @@ export function WhoCombobox({ id, candidates, value, onChange, disabled }: WhoCo
           disabled={disabled}
           className={`${TOUCH_HEIGHT} w-full justify-between font-normal`}
         >
-          <span className={value ? "truncate" : "truncate text-muted-foreground"}>
-            {value ? value.name : t("envaccess.dialog.whoPlaceholder")}
+          <span className="flex min-w-0 items-center gap-2">
+            <span className={value ? "truncate" : "truncate text-muted-foreground"}>
+              {value ? value.name : t("envaccess.dialog.whoPlaceholder")}
+            </span>
+            {value?.service ? <ServiceAccountBadge /> : null}
           </span>
           <ChevronsUpDown aria-hidden="true" className="text-muted-foreground" />
         </Button>
@@ -145,6 +162,31 @@ export function WhoCombobox({ id, candidates, value, onChange, disabled }: WhoCo
                         </span>
                       ) : null}
                     </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
+            {serviceAccounts.length > 0 ? (
+              <CommandGroup heading={t("serviceAccounts.pickers.group")}>
+                {serviceAccounts.map((x) => (
+                  <CommandItem
+                    key={x.id}
+                    value={keyOf("user", x.id)}
+                    keywords={x.description ? [x.username, x.description] : [x.username]}
+                    onSelect={choose}
+                    className="max-md:min-h-11"
+                  >
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate" title={x.username}>
+                        {x.username}
+                      </span>
+                      {x.description ? (
+                        <span className="truncate text-xs text-muted-foreground">
+                          {x.description}
+                        </span>
+                      ) : null}
+                    </span>
+                    <ServiceAccountBadge />
                   </CommandItem>
                 ))}
               </CommandGroup>

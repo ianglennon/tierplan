@@ -24,6 +24,7 @@ import {
   type MembershipToRemove,
   RemoveMemberDialog,
 } from "@/features/access/remove-member-dialog";
+import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { UserStatusBadge } from "@/features/access/user-status-badge";
 import { SettingsCard } from "@/features/environments/settings-card";
 import { TruncatedText } from "@/features/resources/resource-table";
@@ -40,34 +41,49 @@ interface MembersCardProps {
   team: TeamDetail;
 }
 
+// MemberName is the first cell of a row. A service account links to its own page, carries the
+// badge in place of the instance-admin badge and shows its description where a person shows a
+// display name (D-15); the badge comes from the API flag only, never from the name.
 function MemberName({ member }: { member: TeamMember }) {
+  const subtitle = member.service ? member.description : member.displayName;
   return (
     <div className="flex min-w-0 flex-col">
       <div className="flex min-w-0 items-center gap-2">
-        <Link
-          to="/settings/access/users/$userId"
-          params={{ userId: member.userId }}
-          className="min-w-0 rounded-sm text-accent-ink hover:underline"
-        >
-          <TruncatedText className="font-semibold">{member.username}</TruncatedText>
-        </Link>
-        {member.instanceAdmin ? <InstanceAdminBadge /> : null}
+        {member.service ? (
+          <Link
+            to="/settings/access/service-accounts/$id"
+            params={{ id: member.userId }}
+            className="min-w-0 rounded-sm text-accent-ink hover:underline"
+          >
+            <TruncatedText className="font-semibold">{member.username}</TruncatedText>
+          </Link>
+        ) : (
+          <Link
+            to="/settings/access/users/$userId"
+            params={{ userId: member.userId }}
+            className="min-w-0 rounded-sm text-accent-ink hover:underline"
+          >
+            <TruncatedText className="font-semibold">{member.username}</TruncatedText>
+          </Link>
+        )}
+        {member.service ? <ServiceAccountBadge /> : null}
+        {!member.service && member.instanceAdmin ? <InstanceAdminBadge /> : null}
       </div>
-      {member.displayName ? (
-        <TruncatedText className="text-xs text-muted-foreground">
-          {member.displayName}
-        </TruncatedText>
+      {subtitle ? (
+        <TruncatedText className="text-xs text-muted-foreground">{subtitle}</TruncatedText>
       ) : null}
     </div>
   );
 }
 
 // matches says whether a member answers the search: a case-insensitive substring
-// of the username or display name.
+// of the username, the display name or a service account's description.
 function matches(member: TeamMember, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (q === "") return true;
-  return [member.username, member.displayName].some((v) => v.toLowerCase().includes(q));
+  return [member.username, member.displayName, member.description ?? ""].some((v) =>
+    v.toLowerCase().includes(q),
+  );
 }
 
 // MembersCard is the people in a team (D-25), with Add members and, on each row,

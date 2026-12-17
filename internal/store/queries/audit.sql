@@ -51,8 +51,11 @@ SELECT * FROM audit_log WHERE seq = ?;
 -- path; empty means every entry, and security is the one value the API allows.
 -- It sits inside the scoped query, so a scoped reader sees only their own.
 -- actor_deleted is a display-time join to the user tombstone (D-22c): the signed
--- row is never rewritten when a user is deleted.
-SELECT a.*, CAST(COALESCE(u.deleted_at IS NOT NULL, 0) AS INTEGER) AS actor_deleted
+-- row is never rewritten when a user is deleted. actor_service is read from the
+-- same join (users.kind), so a request made with a service account's token shows
+-- the account as the actor and the flag with it (Phase 42 D-15, D-22).
+SELECT a.*, CAST(COALESCE(u.deleted_at IS NOT NULL, 0) AS INTEGER) AS actor_deleted,
+       CAST(COALESCE(u.kind = 'service', 0) AS INTEGER) AS actor_service
 FROM audit_log a
 LEFT JOIN users u ON u.id = a.actor_id
 WHERE (CAST(sqlc.arg(actor) AS TEXT) = '' OR a.actor_name = sqlc.arg(actor))
@@ -72,8 +75,9 @@ LIMIT sqlc.arg(lim);
 
 -- name: ListAuditActors :many
 -- The distinct actor names, under the same scope as ListAuditPage, each with
--- whether the user behind it has been deleted.
-SELECT a.actor_name, CAST(MAX(COALESCE(u.deleted_at IS NOT NULL, 0)) AS INTEGER) AS deleted
+-- whether the user behind it has been deleted and whether it is a service account.
+SELECT a.actor_name, CAST(MAX(COALESCE(u.deleted_at IS NOT NULL, 0)) AS INTEGER) AS deleted,
+       CAST(MAX(COALESCE(u.kind = 'service', 0)) AS INTEGER) AS service
 FROM audit_log a
 LEFT JOIN users u ON u.id = a.actor_id
 WHERE CAST(sqlc.arg(scoped) AS INTEGER) = 0

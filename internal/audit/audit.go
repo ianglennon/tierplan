@@ -482,6 +482,32 @@ const (
 	ActionTokenRotated = "token.rotated"
 )
 
+// The service account actions (Phase 42, D-22). The target of every row is the service account: TargetType
+// TargetTypeServiceAccount and TargetID its user ID. The actor is the instance admin who made the change, and each entry
+// carries username. A service account's token rows reuse the token.* actions with owner_kind "service" added. No detail
+// key holds a secret word, and no token value, hash or hint is ever a detail.
+const (
+	// TargetTypeServiceAccount is the target type of every service account row.
+	TargetTypeServiceAccount = "service_account"
+
+	// A service account was created by an instance admin. The entry carries username.
+	ActionServiceAccountCreated = "service_account.created"
+	// A service account was changed by an instance admin. The entry carries username and fields, the comma-joined names
+	// of what changed.
+	ActionServiceAccountUpdated = "service_account.updated"
+	// A service account was disabled. The entry carries username, ended (sessions ended: a service account has none, so
+	// "0") and paused (automations paused: it owns none, so "0"). Disabling revokes no token, so no count of tokens is
+	// recorded (D-13).
+	ActionServiceAccountDisabled = "service_account.disabled"
+	// A disabled service account was enabled again. The entry carries username.
+	ActionServiceAccountEnabled = "service_account.enabled"
+	// A service account was deleted. The entry carries username, ended (sessions ended, "0"), paused (automations
+	// paused, "0") and reassigned (owned things handed to another user, "0": a service account owns none). Its tokens
+	// are revoked in the same transaction, and each one has its own token.revoked entry with reason owner_deleted; the
+	// count is not a detail of this entry.
+	ActionServiceAccountDeleted = "service_account.deleted"
+)
+
 // The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key
 // containing password, token, secret, key, cookie, session or csrf, so a digest is never recorded under a name like
 // "image_key".

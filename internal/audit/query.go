@@ -93,13 +93,18 @@ type Row struct {
 	// (D-22c). It is worked out when the entry is read, from the user's tombstone;
 	// the signed row is never rewritten.
 	ActorDeleted bool `json:"actorDeleted"`
+	// ActorService is true when the actor is a service account (Phase 42 D-15),
+	// read from users.kind when the entry is read. It is display-only: the CSV
+	// export, a format other tools read, has no column for it.
+	ActorService bool `json:"actorService"`
 }
 
 // NamedActor is an actor name the log holds, and whether the user behind it has
-// been deleted.
+// been deleted, and whether it is a service account.
 type NamedActor struct {
 	Name    string `json:"name"`
 	Deleted bool   `json:"deleted"`
+	Service bool   `json:"service"`
 }
 
 // params turns f into query parameters for one page.
@@ -159,7 +164,7 @@ func toRow(r sqlc.ListAuditPageRow) Row {
 		ActorType: r.ActorType, ActorName: r.ActorName,
 		Action: r.Action, TargetType: r.TargetType, TargetID: r.TargetID, EnvID: r.EnvID.String,
 		Result: r.Result, Reason: r.Reason, IP: r.Ip, UserAgent: r.UserAgent, Details: details,
-		ActorDeleted: r.ActorDeleted != 0,
+		ActorDeleted: r.ActorDeleted != 0, ActorService: r.ActorService != 0,
 	}
 }
 
@@ -201,7 +206,7 @@ func Actors(ctx context.Context, s *store.Store, f Filter) ([]NamedActor, error)
 	}
 	actors := make([]NamedActor, len(recs))
 	for i, r := range recs {
-		actors[i] = NamedActor{Name: r.ActorName, Deleted: r.Deleted != 0}
+		actors[i] = NamedActor{Name: r.ActorName, Deleted: r.Deleted != 0, Service: r.Service != 0}
 	}
 	return actors, nil
 }

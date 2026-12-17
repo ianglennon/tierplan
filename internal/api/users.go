@@ -21,6 +21,8 @@ import (
 const (
 	codeInvalidEmail       = "invalid_email"
 	codeDisplayNameTooLong = "display_name_too_long"
+	// codeDescriptionTooLong is a service account description over 200 characters (D-22).
+	codeDescriptionTooLong = "description_too_long"
 )
 
 // TeamRefBody names a team a user belongs to.
@@ -177,6 +179,10 @@ func lifecycleError(d AccessDeps, op string, err error) error {
 	case errors.Is(err, access.ErrStaleChange):
 		return httpx.Problem(http.StatusConflict, problemStaleChange,
 			"This changed while you were looking at it. Reload the page and try again.")
+	case errors.Is(err, access.ErrServiceAccountNotAdmin):
+		return httpx.Problem(http.StatusConflict, problemServiceAccountNotAdmin, "A service account can never be an instance admin.")
+	case errors.Is(err, access.ErrServiceAccount):
+		return httpx.Problem(http.StatusConflict, problemServiceAccount, "That is a service account. It has no password, profile or invite.")
 	}
 	d.Log.Error(op+" failed", "error", err)
 	return huma.Error500InternalServerError("internal error")
@@ -263,7 +269,8 @@ func registerUsers(r *httpx.Router, d AccessDeps) {
 		Summary:     "Replace a user's invite link",
 		Description: "For a user who has not yet set a password. The new link replaces the previous one, which " +
 			"stops working at once, and is valid for TIERPLAN_INVITE_TTL. A user who has already set a password " +
-			"answers 409 not_invited; an unknown or deleted user answers 404 user_not_found.",
+			"answers 409 not_invited; a service account answers 409 service_account; an unknown or deleted user answers " +
+			"404 user_not_found.",
 		Tags: []string{"users"},
 	}, rbac.Requirement{Perm: rbac.PermUsersManage, Scope: rbac.ScopeGlobal}, func(ctx context.Context, in *RegenerateInviteInput) (*RegenerateInviteOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
@@ -274,6 +281,8 @@ func registerUsers(r *httpx.Router, d AccessDeps) {
 		switch {
 		case errors.Is(err, access.ErrNotFound):
 			return nil, httpx.Problem(http.StatusNotFound, problemUserNotFound, "That user doesn't exist.")
+		case errors.Is(err, access.ErrServiceAccount):
+			return nil, lifecycleError(d, "regenerate invite", err)
 		case errors.Is(err, access.ErrNotInvited):
 			return nil, httpx.Problem(http.StatusConflict, problemNotInvited, "That user has already set a password, so there is no invite to replace.")
 		case err != nil:
@@ -359,6 +368,7 @@ func registerUserLifecycle(r *httpx.Router, d AccessDeps) {
 		Summary:     "Edit a user's display name and email",
 		Description: "Send displayName, email or both, with the updatedAt you read. If the user changed since, nothing is " +
 			"saved and the answer is 409 stale_change. The username can never be changed and is not accepted. " +
+			"A service account has no profile: 409 service_account. " +
 			"An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing.",
 		Tags: []string{"users"},
 	}, manage, func(ctx context.Context, in *UpdateUserInput) (*UserDetailOutput, error) {
@@ -456,7 +466,8 @@ func registerUserLifecycle(r *httpx.Router, d AccessDeps) {
 		Path:        "/api/users/{userId}/instance-admin",
 		Summary:     "Turn instance admin on or off for a user",
 		Description: "Instance authority belongs to a user, never to a team. Setting what is already set changes nothing. " +
-			"Turning it off for the last active instance admin answers 409 last_instance_admin. Answers the user as they now are.",
+			"Turning it off for the last active instance admin answers 409 last_instance_admin. A service account can never be " +
+			"an instance admin: 409 service_account_not_admin. Answers the user as they now are.",
 		Tags: []string{"users"},
 	}, manage, func(ctx context.Context, in *SetInstanceAdminInput) (*UserDetailOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
@@ -477,7 +488,8 @@ func registerUserLifecycle(r *httpx.Router, d AccessDeps) {
 		Description: "Ends every session of the user at once, in the same step that makes the link, and answers a one-time " +
 			"link built like an invite's that lets them choose a new password. It is valid for TIERPLAN_INVITE_TTL (72 hours " +
 			"by default) and replaces any link they held. TierPlan sends no email: the admin hands the link over. " +
-			"A disabled user answers 409 user_disabled; an unknown or deleted user answers 404 user_not_found. " +
+			"A disabled user answers 409 user_disabled; a service account has no password: 409 service_account; an unknown " +
+			"or deleted user answers 404 user_not_found. " +
 			"Audited as user.password_reset_issued with the number of sessions ended.",
 		Tags: []string{"users"},
 	}, manage, func(ctx context.Context, in *UserIDInput) (*RegenerateInviteOutput, error) {

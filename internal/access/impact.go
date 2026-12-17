@@ -39,6 +39,11 @@ type ImpactRow struct {
 	// EnvName is the environment's name, or AllEnvironmentsLabel for EnvID "*".
 	EnvName       string
 	Before, After rbac.Role
+	// Service is true when UserID is a service account, and LiveTokens is how many
+	// unrevoked, unexpired API tokens it holds as the preview reads them (D-17); a
+	// person's row has Service false and LiveTokens 0.
+	Service    bool
+	LiveTokens int
 }
 
 // TeamOp is a change to a team that can reduce access and so is previewed
@@ -70,7 +75,10 @@ func (s *Service) impactTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, aff
 	type snapshot struct {
 		username string
 		acc      rbac.Access
+		service  bool
+		live     int
 	}
+	liveAt := sql.NullInt64{Int64: s.now().UnixNano(), Valid: true}
 	before := make(map[string]snapshot, len(affected))
 	for _, id := range affected {
 		u, err := q.GetUserByID(ctx, id)
@@ -81,7 +89,16 @@ func (s *Service) impactTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, aff
 		if err != nil {
 			return nil, err
 		}
-		before[id] = snapshot{username: u.Username, acc: a}
+		snap := snapshot{username: u.Username, acc: a, service: u.Kind == KindService}
+		if snap.service {
+			// Once per account, not per environment row; a read, so the preview still writes nothing.
+			live, err := q.CountLiveOwnerAPITokens(ctx, sqlc.CountLiveOwnerAPITokensParams{OwnerID: id, Now: liveAt})
+			if err != nil {
+				return nil, fmt.Errorf("access: count live tokens for impact: %w", err)
+			}
+			snap.live = int(live)
+		}
+		before[id] = snap
 	}
 	if err := apply(tx, q); err != nil {
 		return nil, err
@@ -96,7 +113,11 @@ func (s *Service) impactTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, aff
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, diffAccess(id, before[id].username, before[id].acc, after, names)...)
+		snap := before[id]
+		for _, r := range diffAccess(id, snap.username, snap.acc, after, names) {
+			r.Service, r.LiveTokens = snap.service, snap.live
+			rows = append(rows, r)
+		}
 	}
 	sortImpact(rows)
 	return rows, nil

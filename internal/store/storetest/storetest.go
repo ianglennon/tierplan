@@ -96,3 +96,34 @@ func New(t testing.TB) *store.Store {
 	}
 	return s
 }
+
+// ExecUnchecked runs one statement with the database's CHECK constraints ignored, then switches them on again. It
+// exists for the tests of Phase 42 D-08 that must force a row the schema refuses (a service account that is an
+// instance admin) to prove the code around it still behaves. It must never be used outside tests.
+//
+// The store's Write handle is one connection, but a PRAGMA is per connection, so the statement runs on a connection
+// pinned with Write.Conn: the pragma is on for the statement and off again before the connection goes back to the
+// pool, also when the statement fails. Any error fails the test.
+func ExecUnchecked(t testing.TB, s *store.Store, query string, args ...any) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := s.Write.Conn(ctx)
+	if err != nil {
+		t.Fatalf("storetest: pin the write connection: %v", err)
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("storetest: release the write connection: %v", err)
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, `PRAGMA ignore_check_constraints = ON`); err != nil {
+		t.Fatalf("storetest: ignore_check_constraints on: %v", err)
+	}
+	_, execErr := conn.ExecContext(ctx, query, args...)
+	if _, err := conn.ExecContext(ctx, `PRAGMA ignore_check_constraints = OFF`); err != nil {
+		t.Fatalf("storetest: ignore_check_constraints off: %v", err)
+	}
+	if execErr != nil {
+		t.Fatalf("storetest: %s: %v", query, execErr)
+	}
+}

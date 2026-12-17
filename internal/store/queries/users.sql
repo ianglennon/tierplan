@@ -41,8 +41,9 @@ UPDATE users SET instance_admin = ?, updated_at = ? WHERE id = ?;
 -- name: ListActiveInstanceAdmins :many
 -- The usernames of the instance admins who can still sign in: not disabled and
 -- not tombstoned. A signed-in user with no access is told whom to ask (D-08).
+-- Only people: a service account is never named, even one forced to admin.
 SELECT username FROM users
-WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL
+WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL AND kind = 'user'
 ORDER BY username;
 
 -- name: SetUserLastLogin :exec

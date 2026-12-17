@@ -66,11 +66,6 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 			return TokenInfo{}, "", err
 		}
 	}
-	secret, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
-	if err != nil {
-		return TokenInfo{}, "", fmt.Errorf("access: mint token: %w", err)
-	}
-	hint := auth.TokenHint(secret)
 
 	tx, err := s.Store.Write.BeginTx(ctx, nil)
 	if err != nil {
@@ -79,6 +74,10 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 	defer func() { _ = tx.Rollback() }() // a no-op once committed
 	q := s.Store.Q.WithTx(tx)
 
+	owner, err := ownerForTokenChange(ctx, q, ownerID, o)
+	if err != nil {
+		return TokenInfo{}, "", err
+	}
 	row, err := q.GetOwnerAPITokenForRotate(ctx, sqlc.GetOwnerAPITokenForRotateParams{ID: tokenID, OwnerID: ownerID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenInfo{}, "", ErrTokenNotFound
@@ -86,13 +85,12 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 	if err != nil {
 		return TokenInfo{}, "", fmt.Errorf("access: read token: %w", err)
 	}
-	owner, err := liveUserTx(ctx, q, ownerID)
+	// The prefix follows the owner's stored kind, read above in this transaction (AM-05).
+	secret, err := auth.NewToken(tokenPrefixOf(owner.Kind), rand.Reader)
 	if err != nil {
-		return TokenInfo{}, "", err
+		return TokenInfo{}, "", fmt.Errorf("access: mint token: %w", err)
 	}
-	if owner.Disabled != 0 {
-		return TokenInfo{}, "", ErrNotFound
-	}
+	hint := auth.TokenHint(secret)
 
 	expired := row.ExpiresAt.Valid && now.UnixNano() >= row.ExpiresAt.Int64
 	if in.KeepExpiry {
@@ -163,6 +161,7 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 		// The writer may cut a long list; env_count stays whole (research Pitfall 8).
 		details["env_ids"] = strings.Join(slices.Sorted(slices.Values(envIDs)), ",")
 	}
+	addOwnerKind(details, owner.Kind)
 	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
 		Actor: actor, Action: audit.ActionTokenRotated, TargetType: audit.TargetTypeAPIToken, TargetID: row.ID,
 		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent, Details: details,

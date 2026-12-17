@@ -108,6 +108,10 @@ func (a *authenticator) Authenticate(r *http.Request) (*rbac.Principal, error) {
 		return nil, fmt.Errorf("auth: look up session user: %w", err)
 	case u.Disabled != 0:
 		return nil, a.drop(ctx, hash)
+	case u.Kind == kindService:
+		// D-09: a service account never holds a session, so one that exists is
+		// refused and removed, not trusted.
+		return nil, a.drop(ctx, hash)
 	}
 
 	if now-row.LastSeenAt >= int64(touchInterval) {
@@ -147,7 +151,8 @@ func (a *authenticator) Recheck(ctx context.Context, p *rbac.Principal) (bool, e
 	if err != nil {
 		return false, fmt.Errorf("auth: recheck session user: %w", err)
 	}
-	return u.Disabled == 0, nil
+	// D-09: a service account never holds a session, so a row naming one is not valid.
+	return u.Disabled == 0 && u.Kind != kindService, nil
 }
 
 // expired applies D-31. A browser-session cookie ends after idle without use. A

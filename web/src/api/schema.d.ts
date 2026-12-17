@@ -6046,6 +6046,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/service-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List service accounts
+         * @description Every live service account sorted by name, never a person. A service account cannot sign in and has no password: it holds tokens. Each row says whether it is active or disabled, how many teams it is in and how many tokens are live. Instance admins only, and never with a token.
+         */
+        get: operations["listServiceAccounts"];
+        put?: never;
+        /**
+         * Create a service account
+         * @description A service account is a name for automation: it has no password, no sign-in and no link, only tokens that are minted for it afterwards. Its name shares the username namespace with people. An invalid name answers 422 on body.name (invalid_username), a description over 200 characters 422 on body.description (description_too_long), a name in use 409 username_taken and the name of a deleted user 409 username_reserved.
+         */
+        post: operations["createServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one service account
+         * @description The account as its page shows it, with the teams it belongs to and the version a description edit is based on. A person's ID, an unknown ID and a deleted account answer 404 service_account_not_found.
+         */
+        get: operations["getServiceAccount"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a service account
+         * @description Cannot be undone: its live tokens are revoked, and its grants and team memberships are removed, in one step. Its name stays reserved. A service account that is already deleted, and a person's ID, answer 404 service_account_not_found.
+         */
+        delete: operations["deleteServiceAccount"];
+        options?: never;
+        head?: never;
+        /**
+         * Edit a service account's description
+         * @description Send the description with the updatedAt you read. If the account changed since, nothing is saved and the answer is 409 stale_change. The name can never be changed. A description over 200 characters answers 422 on body.description (description_too_long). Saving what is already there changes nothing.
+         */
+        patch: operations["updateServiceAccount"];
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable a service account
+         * @description Every token of the account stops working at once and no new one can be made for it. Its grants and team memberships are kept. Answers the account as it now is. Disabling a disabled account changes nothing.
+         */
+        post: operations["disableServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable a service account
+         * @description Lets a disabled account's tokens work again. Answers the account as it now is. Enabling an enabled account changes nothing.
+         */
+        post: operations["enableServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a service account's API tokens
+         * @description The account's unrevoked tokens, newest first, in the shape of the personal list: the last four characters of each as a hint, its mode (read or write) and environment scope, when it was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds. The secret is never listed. Works for a disabled account. A person's ID or an unknown one: 404 service_account_not_found. Instance admins only, and never with a token.
+         */
+        get: operations["listServiceAccountTokens"];
+        put?: never;
+        /**
+         * Create an API token for a service account
+         * @description Makes a token that acts as the service account and reaches only what the account reaches, and answers it with its secret, which starts with tps_. The body is the personal create body. A write token needs the signed-in admin's own currentPassword (the account has none) and the write switch on (409 api_writes_disabled otherwise); a name, expiry or environment field that is refused is refused before the password, so it spends no attempt. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. A name a live token of the account already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created with owner_kind service. Instance admins only, and never with a token.
+         */
+        post: operations["createServiceAccountToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of a service account's API tokens
+         * @description The token stops working at once. Works for a disabled account and while API tokens are off. A person's ID or an unknown one: 404 service_account_not_found. An unknown, already revoked or another owner's token: 404 token_not_found. Audited as token.revoked with owner_kind service. Instance admins only, and never with a token.
+         */
+        delete: operations["revokeServiceAccountToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens/{tokenId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the secret of one of a service account's API tokens
+         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once and starting with tps_, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. Rotating a read-write token needs the signed-in admin's own currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. An unknown, revoked or another owner's token: 404 token_not_found. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password. Audited as token.rotated with owner_kind service. Instance admins only, and never with a token.
+         */
+        post: operations["rotateServiceAccountToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -6682,7 +6838,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a user's display name and email
-         * @description Send displayName, email or both, with the updatedAt you read. If the user changed since, nothing is saved and the answer is 409 stale_change. The username can never be changed and is not accepted. An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing.
+         * @description Send displayName, email or both, with the updatedAt you read. If the user changed since, nothing is saved and the answer is 409 stale_change. The username can never be changed and is not accepted. A service account has no profile: 409 service_account. An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing.
          */
         patch: operations["updateUser"];
         trace?: never;
@@ -6818,7 +6974,7 @@ export interface paths {
         put?: never;
         /**
          * Turn instance admin on or off for a user
-         * @description Instance authority belongs to a user, never to a team. Setting what is already set changes nothing. Turning it off for the last active instance admin answers 409 last_instance_admin. Answers the user as they now are.
+         * @description Instance authority belongs to a user, never to a team. Setting what is already set changes nothing. Turning it off for the last active instance admin answers 409 last_instance_admin. A service account can never be an instance admin: 409 service_account_not_admin. Answers the user as they now are.
          */
         post: operations["setInstanceAdmin"];
         delete?: never;
@@ -6838,7 +6994,7 @@ export interface paths {
         put?: never;
         /**
          * Replace a user's invite link
-         * @description For a user who has not yet set a password. The new link replaces the previous one, which stops working at once, and is valid for TIERPLAN_INVITE_TTL. A user who has already set a password answers 409 not_invited; an unknown or deleted user answers 404 user_not_found.
+         * @description For a user who has not yet set a password. The new link replaces the previous one, which stops working at once, and is valid for TIERPLAN_INVITE_TTL. A user who has already set a password answers 409 not_invited; a service account answers 409 service_account; an unknown or deleted user answers 404 user_not_found.
          */
         post: operations["regenerateInvite"];
         delete?: never;
@@ -6878,7 +7034,7 @@ export interface paths {
         put?: never;
         /**
          * Issue a password reset link
-         * @description Ends every session of the user at once, in the same step that makes the link, and answers a one-time link built like an invite's that lets them choose a new password. It is valid for TIERPLAN_INVITE_TTL (72 hours by default) and replaces any link they held. TierPlan sends no email: the admin hands the link over. A disabled user answers 409 user_disabled; an unknown or deleted user answers 404 user_not_found. Audited as user.password_reset_issued with the number of sessions ended.
+         * @description Ends every session of the user at once, in the same step that makes the link, and answers a one-time link built like an invite's that lets them choose a new password. It is valid for TIERPLAN_INVITE_TTL (72 hours by default) and replaces any link they held. TierPlan sends no email: the admin hands the link over. A disabled user answers 409 user_disabled; a service account has no password: 409 service_account; an unknown or deleted user answers 404 user_not_found. Audited as user.password_reset_issued with the number of sessions ended.
          */
         post: operations["resetUserPassword"];
         delete?: never;
@@ -7596,6 +7752,8 @@ export interface components {
             deleted: boolean;
             /** @description The actor's name as recorded */
             name: string;
+            /** @description True when the name is a service account */
+            service: boolean;
         };
         AuditEntryDTO: {
             /** @description A stable action key such as auth.login */
@@ -7604,6 +7762,8 @@ export interface components {
             actor: string;
             /** @description True when the user behind the entry has since been deleted. The entry itself is unchanged */
             actorDeleted: boolean;
+            /** @description True when the actor is a service account, so a request made with its token shows the badge. Read when the entry is read */
+            actorService: boolean;
             /** @enum {string} */
             actorType: "user" | "system" | "anonymous";
             details: {
@@ -7717,10 +7877,14 @@ export interface components {
             name: string;
         };
         CandidateUserBody: {
+            /** @description The service account's description, when it is one */
+            description?: string;
             /** @description The user's display name, when set */
             displayName?: string;
             /** @description The user's ID */
             id: string;
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description The user's username */
             username: string;
         };
@@ -8312,6 +8476,12 @@ export interface components {
             /** @description The DNS provider API token, at most 4096 bytes. It is tested first, then stored sealed; it is never returned. 422 ingress_token_missing when left out, ingress_token_too_long when over the bound */
             token?: string;
         };
+        CreateServiceAccountInputBody: {
+            /** @description Optional; at most 200 characters */
+            description?: string;
+            /** @description 3 to 32 characters from a-z, 0-9, dot, dash and underscore; stored lower-case. It shares the username namespace with people */
+            name: string;
+        };
         CreateTeamInputBody: {
             /** @description 1 to 64 characters; not case-sensitive for uniqueness */
             name: string;
@@ -8694,6 +8864,8 @@ export interface components {
              * @enum {string}
              */
             role: "viewer" | "operator" | "admin";
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description The user's ID */
             userId: string;
             /** @description The user's username */
@@ -8715,6 +8887,8 @@ export interface components {
             role: "viewer" | "operator" | "admin";
             /** @description True for the signed-in user's own row */
             self: boolean;
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description Every source, in the order instance, all, team, direct */
             sources: components["schemas"]["SourceBody"][] | null;
             /** @description The user's ID */
@@ -11196,6 +11370,13 @@ export interface components {
             environmentId: string;
             /** @description The environment's name, or All environments for * */
             environmentName: string;
+            /**
+             * Format: int64
+             * @description Live tokens of a service account; 0 for a person
+             */
+            liveTokens: number;
+            /** @description True when the principal is a service account */
+            service: boolean;
             /** @description The user who loses access */
             userId: string;
             /** @description The user's username */
@@ -15130,6 +15311,81 @@ export interface components {
             /** @description The owner of the file */
             uid: string;
         };
+        ServiceAccountBody: {
+            /**
+             * Format: date-time
+             * @description When the account was created
+             */
+            createdAt: string;
+            /** @description The username of the admin who created the account; empty when that user cannot be found */
+            createdBy: string;
+            /** @description True when that admin has since been deleted */
+            createdByDeleted: boolean;
+            /** @description What the account is for; empty when none was set. At most 200 characters */
+            description: string;
+            /** @description The service account's ID */
+            id: string;
+            /**
+             * Format: int64
+             * @description How many of its tokens are unrevoked and unexpired now
+             */
+            liveTokens: number;
+            /** @description The lower-cased name. It shares the username namespace with people and never changes */
+            name: string;
+            /**
+             * @description Disabled accounts refuse every token and cannot be given a new one
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+            /**
+             * Format: int64
+             * @description How many teams the account belongs to
+             */
+            teamCount: number;
+        };
+        ServiceAccountDetailBody: {
+            /**
+             * Format: date-time
+             * @description When the account was created
+             */
+            createdAt: string;
+            /** @description The username of the admin who created the account; empty when that user cannot be found */
+            createdBy: string;
+            /** @description True when that admin has since been deleted */
+            createdByDeleted: boolean;
+            /** @description What the account is for; empty when none was set. At most 200 characters */
+            description: string;
+            /** @description The service account's ID */
+            id: string;
+            /**
+             * Format: int64
+             * @description How many of its tokens are unrevoked and unexpired now
+             */
+            liveTokens: number;
+            /** @description The lower-cased name. It shares the username namespace with people and never changes */
+            name: string;
+            /**
+             * @description Disabled accounts refuse every token and cannot be given a new one
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+            /**
+             * Format: int64
+             * @description How many teams the account belongs to
+             */
+            teamCount: number;
+            /** @description The teams the account belongs to, sorted by name */
+            teams: components["schemas"]["TeamRefBody"][] | null;
+            /**
+             * Format: date-time
+             * @description The version of the account a description save is based on; send it back unchanged to PATCH
+             */
+            updatedAt: string;
+        };
+        ServiceAccountListBody: {
+            /** @description Every live service account sorted by name; empty when there are none */
+            items: components["schemas"]["ServiceAccountBody"][] | null;
+        };
         ServiceApplyBody: {
             /** @description Empty after a successful apply. A failed apply answers a problem whose errors carry the same lists */
             cleanup: components["schemas"]["ServiceCleanupBody"];
@@ -18454,10 +18710,14 @@ export interface components {
              * @description When the user joined the team
              */
             addedAt: string;
+            /** @description A service account's description; empty for a person */
+            description?: string;
             /** @description The name shown for the user; empty when none was set */
             displayName: string;
             /** @description True for an instance admin. Membership never grants this */
             instanceAdmin: boolean;
+            /** @description True for a service account, an account for automation that has no password and no sign-in */
+            service: boolean;
             /**
              * @description The user's status, judged like the users table
              * @enum {string}
@@ -19025,6 +19285,15 @@ export interface components {
         UpdateSchedulePreviewRequest: {
             /** @description A five-field cron expression, such as 0 3 * * * */
             schedule: string;
+        };
+        UpdateServiceAccountInputBody: {
+            /** @description What the account is for; at most 200 characters. Send an empty string to clear it */
+            description: string;
+            /**
+             * Format: date-time
+             * @description The updatedAt of the account this edit is based on. If the account changed since, the answer is 409 stale_change
+             */
+            updatedAt: string;
         };
         UpdateSettingsInputBody: {
             /** @description New agent URL, an absolute https URL, or an empty string to clear it so agents dial the public URL. Refused with a 409 while TIERPLAN_AGENT_URL is set. An http agent URL is refused with 422 invalid_agent_url, because TierPlan serves HTTPS only and agents connect only over wss:// */
@@ -33528,6 +33797,377 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listServiceAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateServiceAccountInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateServiceAccountInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    disableServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    enableServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listServiceAccountTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+                /** @description The token's ID, as the token list gives it */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rotateServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+                /** @description The token's ID, as the token list gives it */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateMyTokenBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotatedMyTokenBody"];
                 };
             };
             /** @description Error */

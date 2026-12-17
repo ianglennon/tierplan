@@ -27,6 +27,10 @@ var (
 	ErrInvalidCredentials = errors.New("auth: invalid username or password")
 	// ErrUserNotFound is returned by Unlock for a name that is not a user.
 	ErrUserNotFound = errors.New("auth: no such user")
+
+	// ErrServiceAccount is returned by Unlock for a service account. It has no
+	// password to fail and is never locked, so an unlock means nothing (D-11).
+	ErrServiceAccount = errors.New("auth: that is a service account")
 )
 
 // Reasons recorded with auth.login_failed. They live only in the audit log:
@@ -41,7 +45,16 @@ const (
 	// with their invite link (AUTH-04). Like the others it never reaches the
 	// caller: the answer is the generic one.
 	reasonInvitePending = "invite_pending"
+	// reasonServiceAccount is a sign-in as a service account (D-09, AM-06). A
+	// service account has no password and no session, so no password signs it in.
+	// The answer is the generic one, the cost is one dummy verification and it
+	// never counts toward a lock, so a guesser learns nothing about the name.
+	reasonServiceAccount = "service_account"
 )
+
+// kindService is the stored users.kind of a service account. The auth package
+// cannot import access, so the string is held here (D-09).
+const kindService = "service"
 
 // What a refused sign-in records as its target when no stored username can be
 // named. The submitted name is never stored or logged unless it is the stored
@@ -158,6 +171,11 @@ func (l *Login) Login(ctx context.Context, in LoginInput) (LoginResult, error) {
 	case nameErr != nil:
 		l.dummy(in.Password)
 		return LoginResult{}, l.refuse(ctx, in, targetUnknownUser, reasonUnknownUser, "", nameChars)
+	case u.Kind == kindService:
+		// Right after the unknown-name case on purpose: a disabled service account
+		// is still recorded as service_account, never as disabled or invite_pending.
+		l.dummy(in.Password)
+		return LoginResult{}, l.refuse(ctx, in, u.Username, reasonServiceAccount, u.ID, "")
 	case u.Disabled != 0:
 		l.dummy(in.Password)
 		return LoginResult{}, l.refuse(ctx, in, u.Username, reasonDisabled, u.ID, "")
@@ -361,7 +379,8 @@ func (l *Login) Logout(ctx context.Context, p *rbac.Principal, ip, userAgent str
 
 // Unlock clears an account's lock and failure count, for the operator who ran
 // `tierplan user unlock` (D-29). It is audited as system:cli. A name that is not
-// a user is ErrUserNotFound and writes nothing.
+// a user, or that belongs to a deleted account, is ErrUserNotFound; a service
+// account is ErrServiceAccount (D-11). Neither writes anything.
 func Unlock(ctx context.Context, s *store.Store, w *audit.Writer, username string) error {
 	name, err := NormalizeUsername(username)
 	if err != nil {
@@ -373,6 +392,12 @@ func Unlock(ctx context.Context, s *store.Store, w *audit.Writer, username strin
 	}
 	if err != nil {
 		return fmt.Errorf("auth: look up user: %w", err)
+	}
+	if u.DeletedAt.Valid {
+		return ErrUserNotFound
+	}
+	if u.Kind == kindService {
+		return ErrServiceAccount
 	}
 	tx, err := s.Write.BeginTx(ctx, nil)
 	if err != nil {

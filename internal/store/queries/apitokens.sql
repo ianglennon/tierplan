@@ -7,7 +7,7 @@
 -- owner's standing, so no second query is needed to refuse a disabled or deleted owner. The caller compares
 -- the presented hash against both columns in constant time to learn which one matched.
 SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at, t.prev_hash, t.prev_expires_at,
-       u.username, u.disabled, u.deleted_at
+       u.username, u.disabled, u.deleted_at, u.kind
 FROM api_tokens t
 JOIN users u ON u.id = t.owner_id
 WHERE t.hash = sqlc.arg(hash) OR t.prev_hash = sqlc.arg(hash);
@@ -17,7 +17,7 @@ WHERE t.hash = sqlc.arg(hash) OR t.prev_hash = sqlc.arg(hash);
 -- the row by ID and compares the hash the stream was opened with against hash and prev_hash, so a stream
 -- opened with a retired secret ends (WR-01).
 SELECT t.id, t.owner_id, t.hash, t.mode, t.env_scope, t.expires_at, t.revoked_at, t.prev_hash, t.prev_expires_at,
-       u.username, u.disabled, u.deleted_at
+       u.username, u.disabled, u.deleted_at, u.kind
 FROM api_tokens t
 JOIN users u ON u.id = t.owner_id
 WHERE t.id = ?;

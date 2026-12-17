@@ -39,6 +39,12 @@ export type CreateTokenResult =
   | { kind: "writesDisabled" }
   // One of the chosen environments is not one the caller can see now. The server never says which.
   | { kind: "envNotFound" }
+  // A service account's token source only: the account is disabled (409 service_account_disabled),
+  // so it can make no token. createMyToken never returns this.
+  | { kind: "accountDisabled" }
+  // A service account's token source only: the account is gone (404 service_account_not_found).
+  // createMyToken never returns this.
+  | { kind: "accountGone" }
   | { kind: "invalid" }
   | { kind: "error" }
   // The request itself failed: no answer reached us.
@@ -108,6 +114,12 @@ export type RotateTokenResult =
   | { kind: "wrongPassword" }
   // Too many password attempts for now.
   | { kind: "rateLimited" }
+  // A service account's token source only: the account is disabled (409 service_account_disabled).
+  // rotateMyToken never returns this.
+  | { kind: "accountDisabled" }
+  // A service account's token source only: the account is gone (404 service_account_not_found).
+  // rotateMyToken never returns this.
+  | { kind: "accountGone" }
   | { kind: "invalid" }
   | { kind: "error" }
   // The request itself failed: no answer reached us.
