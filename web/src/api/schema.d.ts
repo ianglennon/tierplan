@@ -11208,6 +11208,13 @@ export interface components {
             environmentId: string;
             /** @description The environment's name, or All environments for * */
             environmentName: string;
+            /**
+             * Format: int64
+             * @description Live tokens of a service account; 0 for a person
+             */
+            liveTokens: number;
+            /** @description True when the principal is a service account */
+            service: boolean;
             /** @description The user who loses access */
             userId: string;
             /** @description The user's username */
@@ -18466,10 +18473,14 @@ export interface components {
              * @description When the user joined the team
              */
             addedAt: string;
+            /** @description A service account's description; empty for a person */
+            description?: string;
             /** @description The name shown for the user; empty when none was set */
             displayName: string;
             /** @description True for an instance admin. Membership never grants this */
             instanceAdmin: boolean;
+            /** @description True for a service account, an account for automation that has no password and no sign-in */
+            service: boolean;
             /**
              * @description The user's status, judged like the users table
              * @enum {string}

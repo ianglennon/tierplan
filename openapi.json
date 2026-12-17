@@ -10266,6 +10266,15 @@
             "description": "The environment's name, or All environments for *",
             "type": "string"
           },
+          "liveTokens": {
+            "description": "Live tokens of a service account; 0 for a person",
+            "format": "int64",
+            "type": "integer"
+          },
+          "service": {
+            "description": "True when the principal is a service account",
+            "type": "boolean"
+          },
           "userId": {
             "description": "The user who loses access",
             "type": "string"
@@ -10281,7 +10290,9 @@
           "environmentId",
           "environmentName",
           "before",
-          "after"
+          "after",
+          "service",
+          "liveTokens"
         ],
         "type": "object"
       },
@@ -27878,12 +27889,20 @@
             "format": "date-time",
             "type": "string"
           },
+          "description": {
+            "description": "A service account's description; empty for a person",
+            "type": "string"
+          },
           "displayName": {
             "description": "The name shown for the user; empty when none was set",
             "type": "string"
           },
           "instanceAdmin": {
             "description": "True for an instance admin. Membership never grants this",
+            "type": "boolean"
+          },
+          "service": {
+            "description": "True for a service account, an account for automation that has no password and no sign-in",
             "type": "boolean"
           },
           "status": {
@@ -27913,7 +27932,8 @@
           "displayName",
           "instanceAdmin",
           "status",
-          "addedAt"
+          "addedAt",
+          "service"
         ],
         "type": "object"
       },
