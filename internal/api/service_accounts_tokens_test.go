@@ -474,6 +474,12 @@ func TestServiceAccountWriteTokenAsksTheAdminsPassword(t *testing.T) {
 		if len(rows) != 3 || rows[0].Result != "failure" || rows[0].Reason != "current_password_incorrect" || rows[0].ActorID != "id-admin" {
 			t.Errorf("audit rows = %+v, want failures current_password_incorrect by the admin", rows)
 		}
+		// Each refused attempt says whose token it was for, and holds nothing secret.
+		for _, d := range f.auditDetailsOf(t, "token.created") {
+			if d != `{"owner_id":"`+id+`","owner_kind":"service"}` {
+				t.Errorf("token.created failure details = %s, want owner_id and owner_kind service only", d)
+			}
+		}
 		// The account's own ID is no password owner: it has none, so the admin's password is the only one that works.
 		if rec := f.createSAToken(t, cookie, csrf, id, writeBody("ci", goodPassword)); rec.Code != http.StatusCreated {
 			t.Errorf("the admin's password = %d %s, want 201", rec.Code, rec.Body)
@@ -606,6 +612,16 @@ func TestServiceAccountWriteTokenAsksTheAdminsPassword(t *testing.T) {
 		if rec := f.rotateSAToken(t, cookie, csrf, id, c.Token.ID, `{"currentPassword":"`+goodPassword+`"}`); rec.Code != http.StatusTooManyRequests || problemType(t, rec) != "rate_limited" {
 			t.Fatalf("rotate over the budget = %d %s, want 429 rate_limited", rec.Code, rec.Body)
 		}
+		// The failures and the limited attempt all name the account, and nothing else.
+		details := f.auditDetailsOf(t, "token.rotated")
+		if len(details) != 3 {
+			t.Fatalf("token.rotated rows = %d, want 3 (two failures and one limited)", len(details))
+		}
+		for _, d := range details {
+			if d != `{"owner_id":"`+id+`","owner_kind":"service"}` {
+				t.Errorf("token.rotated refusal details = %s, want owner_id and owner_kind service only", d)
+			}
+		}
 		f.clk.t = f.clk.t.Add(time.Minute)
 		rec := f.rotateSAToken(t, cookie, csrf, id, c.Token.ID, `{"currentPassword":"`+goodPassword+`"}`)
 		if rec.Code != http.StatusOK {
@@ -630,4 +646,26 @@ func TestServiceAccountWriteTokenAsksTheAdminsPassword(t *testing.T) {
 			t.Errorf("token.rotated rows = %d, want %d: a refused request is no password attempt", got, spent)
 		}
 	})
+}
+
+// auditDetailsOf is the details JSON of every entry of one action, oldest first.
+func (f *authFixture) auditDetailsOf(t *testing.T, action string) []string {
+	t.Helper()
+	rows, err := f.st.Read.Query(`SELECT details FROM audit_log WHERE action = ? ORDER BY seq`, action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

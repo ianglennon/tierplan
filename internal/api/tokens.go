@@ -344,7 +344,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			if err := d.Access.ValidateCreateToken(input); err != nil {
 				return nil, tokenError(d, "create token", err)
 			}
-			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenCreated, in.UserAgent); err != nil {
+			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenCreated, in.UserAgent, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -403,7 +403,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			if err := d.Access.ValidateRotateToken(input); err != nil {
 				return nil, tokenError(d, "rotate token", err)
 			}
-			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent); err != nil {
+			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent, nil); err != nil {
 				return nil, err
 			}
 		}

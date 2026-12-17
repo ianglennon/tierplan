@@ -171,7 +171,7 @@ func registerServiceAccountTokens(r *httpx.Router, d AccessDeps) {
 			if err := d.Access.ValidateCreateToken(input); err != nil {
 				return nil, serviceAccountTokenError(d, "create service account token", err)
 			}
-			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenCreated, in.UserAgent); err != nil {
+			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenCreated, in.UserAgent, serviceOwnerDetails(a.ID)); err != nil {
 				return nil, err
 			}
 		}
@@ -234,7 +234,7 @@ func registerServiceAccountTokens(r *httpx.Router, d AccessDeps) {
 			if err := d.Access.ValidateRotateToken(input); err != nil {
 				return nil, serviceAccountTokenError(d, "rotate service account token", err)
 			}
-			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent); err != nil {
+			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent, serviceOwnerDetails(a.ID)); err != nil {
 				return nil, err
 			}
 		}
@@ -269,4 +269,10 @@ func registerServiceAccountTokens(r *httpx.Router, d AccessDeps) {
 		}
 		return nil, nil
 	})
+}
+
+// serviceOwnerDetails is what a refused password attempt on a service account's token route adds to
+// its audit row: whose token it was for, the way the success rows say it. Neither value is a secret.
+func serviceOwnerDetails(accountID string) map[string]string {
+	return map[string]string{"owner_id": accountID, "owner_kind": access.KindService}
 }

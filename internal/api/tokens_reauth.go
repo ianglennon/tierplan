@@ -26,10 +26,12 @@ const maxTokenPassword = 1024
 //
 // A limited attempt is audited as action denied with reason rate_limited and answered 429;
 // a wrong or empty password is audited as action failure with reason current_password_incorrect
-// and answered 422 on body.currentPassword. Both rows target the owner (RESEARCH A3, A8). The
-// password is never logged, audited or echoed: a problem carries the field and a stable code, no
-// value. A nil return means the password is right.
-func checkTokenPassword(ctx context.Context, d AccessDeps, p *rbac.Principal, password, action, userAgent string) error {
+// and answered 422 on body.currentPassword. Both rows target the signed-in user (RESEARCH A3, A8),
+// whose password it is. details is added to both rows: a service account's token route passes
+// owner_id and owner_kind there, so the log says whose token the attempt was for (a person's own
+// routes pass nil). It holds no secret. The password is never logged, audited or echoed: a problem
+// carries the field and a stable code, no value. A nil return means the password is right.
+func checkTokenPassword(ctx context.Context, d AccessDeps, p *rbac.Principal, password, action, userAgent string, details map[string]string) error {
 	ip := httpx.ClientIP(ctx)
 	record := func(result audit.Result, reason string) error {
 		if err := d.Access.Audit.Record(ctx, audit.Entry{
@@ -41,6 +43,7 @@ func checkTokenPassword(ctx context.Context, d AccessDeps, p *rbac.Principal, pa
 			Reason:     reason,
 			IP:         ip,
 			UserAgent:  userAgent,
+			Details:    details,
 		}); err != nil {
 			d.Log.Error("audit refused token password check", "action", action, "error", err)
 			return huma.Error500InternalServerError("internal error")
