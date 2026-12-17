@@ -297,7 +297,7 @@ export async function rotateServiceAccountToken(
     }
     return { kind: "error" };
   } catch {
-    return { kind: "error" };
+    return { kind: "unreachable" };
   }
 }
 

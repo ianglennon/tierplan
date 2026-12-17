@@ -432,6 +432,20 @@ describe("ServiceAccountTokensCard: a disabled account", () => {
     expect(onAccountDisabled).toHaveBeenCalled();
   });
 
+  it("says it can't reach TierPlan when the connection drops during a rotation", async () => {
+    rotate = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    renderCard("active");
+    await screen.findByText("ci");
+    fireEvent.click(rotateBtn("ci"));
+    const d = await screen.findByRole("dialog", { name: "Rotate ci" });
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    expect(
+      await within(d).findByText("Can't reach TierPlan. Check your connection and try again."),
+    ).toBeTruthy();
+  });
+
   it("answers accountDisabled from a rotation the same way", async () => {
     rotate = () => problem(409, "service_account_disabled");
     const onAccountDisabled = renderCard("active");
