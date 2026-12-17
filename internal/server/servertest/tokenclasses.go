@@ -113,13 +113,17 @@ var handRouteClasses = map[string]rbac.RouteClass{
 
 	// Perm overrides, SessionOnly: service accounts (D-18, AM-03). Managing them is for a signed-in instance
 	// admin, so no token reaches them, read or write.
-	"GET /api/service-accounts":               rbac.RouteClassSessionOnly,
-	"POST /api/service-accounts":              rbac.RouteClassSessionOnly,
-	"GET /api/service-accounts/{id}":          rbac.RouteClassSessionOnly,
-	"PATCH /api/service-accounts/{id}":        rbac.RouteClassSessionOnly,
-	"DELETE /api/service-accounts/{id}":       rbac.RouteClassSessionOnly,
-	"POST /api/service-accounts/{id}/disable": rbac.RouteClassSessionOnly,
-	"POST /api/service-accounts/{id}/enable":  rbac.RouteClassSessionOnly,
+	"GET /api/service-accounts":                               rbac.RouteClassSessionOnly,
+	"POST /api/service-accounts":                              rbac.RouteClassSessionOnly,
+	"GET /api/service-accounts/{id}":                          rbac.RouteClassSessionOnly,
+	"PATCH /api/service-accounts/{id}":                        rbac.RouteClassSessionOnly,
+	"DELETE /api/service-accounts/{id}":                       rbac.RouteClassSessionOnly,
+	"POST /api/service-accounts/{id}/disable":                 rbac.RouteClassSessionOnly,
+	"POST /api/service-accounts/{id}/enable":                  rbac.RouteClassSessionOnly,
+	"GET /api/service-accounts/{id}/tokens":                   rbac.RouteClassSessionOnly,
+	"POST /api/service-accounts/{id}/tokens":                  rbac.RouteClassSessionOnly,
+	"DELETE /api/service-accounts/{id}/tokens/{tokenId}":      rbac.RouteClassSessionOnly,
+	"POST /api/service-accounts/{id}/tokens/{tokenId}/rotate": rbac.RouteClassSessionOnly,
 
 	// Perm overrides, Never (16): logs are unmasked (D-07, CP-5), janitor
 	// evidence carries log lines (CP-5), volume sizes walk every node (D-07),

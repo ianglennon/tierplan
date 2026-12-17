@@ -134,11 +134,19 @@ func serviceAccountError(d AccessDeps, op string, err error) error {
 	return huma.Error500InternalServerError("internal error")
 }
 
+// serviceAccountManage is the requirement every service-account route shares, the token routes included: users.manage
+// at the instance, which only an instance admin holds, and never a token (D-04, D-18, AM-03).
+func serviceAccountManage() rbac.Requirement {
+	return rbac.Requirement{Perm: rbac.PermUsersManage, Scope: rbac.ScopeGlobal}.
+		SessionOnlyForTokens("service accounts are managed by a signed-in instance admin (D-04, D-18)")
+}
+
 // registerServiceAccounts registers the routes that manage service accounts. They need users.manage, which only
 // an instance admin holds (D-04), and a token never reaches them (D-18, AM-03).
 func registerServiceAccounts(r *httpx.Router, d AccessDeps) {
-	manage := rbac.Requirement{Perm: rbac.PermUsersManage, Scope: rbac.ScopeGlobal}.
-		SessionOnlyForTokens("service accounts are managed by a signed-in instance admin (D-04, D-18)")
+	manage := serviceAccountManage()
+
+	registerServiceAccountTokens(r, d)
 
 	httpx.Register(r, huma.Operation{
 		OperationID: "listServiceAccounts",

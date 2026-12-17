@@ -6138,6 +6138,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/service-accounts/{id}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a service account's API tokens
+         * @description The account's unrevoked tokens, newest first, in the shape of the personal list: the last four characters of each as a hint, its mode (read or write) and environment scope, when it was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds. The secret is never listed. Works for a disabled account. A person's ID or an unknown one: 404 service_account_not_found. Instance admins only, and never with a token.
+         */
+        get: operations["listServiceAccountTokens"];
+        put?: never;
+        /**
+         * Create an API token for a service account
+         * @description Makes a token that acts as the service account and reaches only what the account reaches, and answers it with its secret, which starts with tps_. The body is the personal create body. A write token needs the signed-in admin's own currentPassword (the account has none) and the write switch on (409 api_writes_disabled otherwise); a name, expiry or environment field that is refused is refused before the password, so it spends no attempt. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. A name a live token of the account already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created with owner_kind service. Instance admins only, and never with a token.
+         */
+        post: operations["createServiceAccountToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of a service account's API tokens
+         * @description The token stops working at once. Works for a disabled account and while API tokens are off. A person's ID or an unknown one: 404 service_account_not_found. An unknown, already revoked or another owner's token: 404 token_not_found. Audited as token.revoked with owner_kind service. Instance admins only, and never with a token.
+         */
+        delete: operations["revokeServiceAccountToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens/{tokenId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the secret of one of a service account's API tokens
+         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once and starting with tps_, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. Rotating a read-write token needs the signed-in admin's own currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. An unknown, revoked or another owner's token: 404 token_not_found. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password. Audited as token.rotated with owner_kind service. Instance admins only, and never with a token.
+         */
+        post: operations["rotateServiceAccountToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -33963,6 +34027,147 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listServiceAccountTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+                /** @description The token's ID, as the token list gives it */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rotateServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+                /** @description The token's ID, as the token list gives it */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateMyTokenBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotatedMyTokenBody"];
                 };
             };
             /** @description Error */

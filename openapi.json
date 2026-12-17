@@ -55292,6 +55292,240 @@
         ]
       }
     },
+    "/api/service-accounts/{id}/tokens": {
+      "get": {
+        "description": "The account's unrevoked tokens, newest first, in the shape of the personal list: the last four characters of each as a hint, its mode (read or write) and environment scope, when it was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds. The secret is never listed. Works for a disabled account. A person's ID or an unknown one: 404 service_account_not_found. Instance admins only, and never with a token.",
+        "operationId": "listServiceAccountTokens",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokensBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a service account's API tokens",
+        "tags": [
+          "service-accounts"
+        ]
+      },
+      "post": {
+        "description": "Makes a token that acts as the service account and reaches only what the account reaches, and answers it with its secret, which starts with tps_. The body is the personal create body. A write token needs the signed-in admin's own currentPassword (the account has none) and the write switch on (409 api_writes_disabled otherwise); a name, expiry or environment field that is refused is refused before the password, so it spends no attempt. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. A name a live token of the account already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created with owner_kind service. Instance admins only, and never with a token.",
+        "operationId": "createServiceAccountToken",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedTokenBody"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create an API token for a service account",
+        "tags": [
+          "service-accounts"
+        ]
+      }
+    },
+    "/api/service-accounts/{id}/tokens/{tokenId}": {
+      "delete": {
+        "description": "The token stops working at once. Works for a disabled account and while API tokens are off. A person's ID or an unknown one: 404 service_account_not_found. An unknown, already revoked or another owner's token: 404 token_not_found. Audited as token.revoked with owner_kind service. Instance admins only, and never with a token.",
+        "operationId": "revokeServiceAccountToken",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The token's ID, as the token list gives it",
+            "in": "path",
+            "name": "tokenId",
+            "required": true,
+            "schema": {
+              "description": "The token's ID, as the token list gives it",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke one of a service account's API tokens",
+        "tags": [
+          "service-accounts"
+        ]
+      }
+    },
+    "/api/service-accounts/{id}/tokens/{tokenId}/rotate": {
+      "post": {
+        "description": "Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once and starting with tps_, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. Rotating a read-write token needs the signed-in admin's own currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. An unknown, revoked or another owner's token: 404 token_not_found. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password. Audited as token.rotated with owner_kind service. Instance admins only, and never with a token.",
+        "operationId": "rotateServiceAccountToken",
+        "parameters": [
+          {
+            "description": "The service account's ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The service account's ID",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The token's ID, as the token list gives it",
+            "in": "path",
+            "name": "tokenId",
+            "required": true,
+            "schema": {
+              "description": "The token's ID, as the token list gives it",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateMyTokenBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedMyTokenBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate the secret of one of a service account's API tokens",
+        "tags": [
+          "service-accounts"
+        ]
+      }
+    },
     "/api/settings": {
       "get": {
         "description": "publicUrlLocked is true when the TIERPLAN_PUBLIC_URL environment variable fixes the public URL (D-04), agentUrlLocked when TIERPLAN_AGENT_URL fixes the agent URL (D-18). agentEndpoint is the address agents dial: the agent URL, else the public URL, with its path and /agent/connect. enrolledAgents counts the agents that are not revoked and offlineAgents those of them with no connection now (D-19).",
