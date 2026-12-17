@@ -42,6 +42,8 @@ type TeamMemberBody struct {
 	InstanceAdmin bool   `json:"instanceAdmin" doc:"True for an instance admin. Membership never grants this"`
 	Status        string `json:"status" enum:"active,disabled,locked,invite_pending,invite_expired,deleted" doc:"The user's status, judged like the users table"`
 	AddedAt       string `json:"addedAt" format:"date-time" doc:"When the user joined the team"`
+	Service       bool   `json:"service" doc:"True for a service account, an account for automation that has no password and no sign-in"`
+	Description   string `json:"description,omitempty" doc:"A service account's description; empty for a person"`
 }
 
 // TeamDetailBody is a team with its members.
@@ -167,6 +169,7 @@ func teamDetailOf(d access.TeamDetail) TeamDetailBody {
 		b.Members = append(b.Members, TeamMemberBody{
 			UserID: m.UserID, Username: m.Username, DisplayName: m.DisplayName, InstanceAdmin: m.InstanceAdmin,
 			Status: m.Status, AddedAt: m.AddedAt.UTC().Format(time.RFC3339),
+			Service: m.Service, Description: m.Description,
 		})
 	}
 	return b

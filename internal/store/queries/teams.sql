@@ -48,9 +48,11 @@ DELETE FROM role_assignments WHERE principal_type = 'team' AND principal_id = ?;
 -- name: ListTeamMembers :many
 -- The members of a team with what the Members card shows, sorted by username.
 -- The status is worked out in Go (access.Status) from the lock, the password and
--- the invite link, like the users table.
+-- the invite link, like the users table; the kind lets a service account read as
+-- active or disabled, never as an invite (Phase 42, AM-06), and carries its description.
 SELECT u.id, u.username, u.display_name, u.instance_admin, u.disabled, u.deleted_at,
-       u.locked_until, u.password_hash, l.expires_at AS link_expires_at, m.created_at AS added_at
+       u.locked_until, u.password_hash, u.kind, u.description, l.expires_at AS link_expires_at,
+       m.created_at AS added_at
 FROM team_members m
 JOIN users u ON u.id = m.user_id
 LEFT JOIN user_links l ON l.user_id = u.id
