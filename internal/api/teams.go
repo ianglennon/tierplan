@@ -60,6 +60,8 @@ type ImpactRowBody struct {
 	EnvironmentName string `json:"environmentName" doc:"The environment's name, or All environments for *"`
 	Before          string `json:"before" enum:"viewer,operator,admin" doc:"The role the user holds there now"`
 	After           string `json:"after" enum:"none,viewer,operator,admin" doc:"The role the user would hold there once the change is applied; none when the access ends"`
+	Service         bool   `json:"service" doc:"True when the principal is a service account"`
+	LiveTokens      int    `json:"liveTokens" doc:"Live tokens of a service account; 0 for a person"`
 }
 
 // ImpactBody is the list of access a change takes away.
@@ -180,7 +182,7 @@ func impactBodyOf(rows []access.ImpactRow) ImpactBody {
 	for _, r := range rows {
 		b.Impact = append(b.Impact, ImpactRowBody{
 			UserID: r.UserID, Username: r.Username, EnvironmentID: r.EnvID, EnvironmentName: r.EnvName,
-			Before: r.Before.String(), After: r.After.String(),
+			Before: r.Before.String(), After: r.After.String(), Service: r.Service, LiveTokens: r.LiveTokens,
 		})
 	}
 	return b
