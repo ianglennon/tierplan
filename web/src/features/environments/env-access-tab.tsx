@@ -37,6 +37,7 @@ import { ExtraPermissionChips } from "@/features/access/extra-permission-chips";
 import { GrantDialog, type GrantSubject } from "@/features/access/grant-dialog";
 import { RemoveGrantDialog } from "@/features/access/remove-grant-dialog";
 import { RoleBadge } from "@/features/access/role-badge";
+import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { SourceBadges } from "@/features/access/source-badges";
 import { SettingsCard } from "@/features/environments/settings-card";
 import { meQueryOptions, useMe, usePermission } from "@/hooks/use-me";
@@ -278,6 +279,7 @@ function TeamsTable({
                               <span className="max-w-56 truncate" title={m.username}>
                                 {m.username}
                               </span>
+                              {m.service ? <ServiceAccountBadge /> : null}
                               {m.displayName ? (
                                 <span className="max-w-56 truncate text-xs text-muted-foreground">
                                   {m.displayName}
@@ -326,11 +328,14 @@ function PeopleTable({
           {people.map((p) => (
             <TableRow key={p.userId}>
               <TableCell className="align-top">
-                <span className="block max-w-64 truncate" title={p.username}>
-                  {p.username}
-                  {p.self ? (
-                    <span className="text-muted-foreground"> {t("envaccess.tab.you")}</span>
-                  ) : null}
+                <span className="flex max-w-64 min-w-0 items-center gap-2">
+                  <span className="truncate" title={p.username}>
+                    {p.username}
+                    {p.self ? (
+                      <span className="text-muted-foreground"> {t("envaccess.tab.you")}</span>
+                    ) : null}
+                  </span>
+                  {p.service ? <ServiceAccountBadge /> : null}
                 </span>
                 {p.displayName ? (
                   <span className="block max-w-64 truncate text-xs text-muted-foreground">

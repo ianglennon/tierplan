@@ -403,6 +403,53 @@ describe("the order and the markers of the rows", () => {
   });
 });
 
+describe("service accounts on the Access tab", () => {
+  it("marks a service-account person row and team-member row with the badge after the username, and no human row", async () => {
+    list = {
+      teams: [
+        {
+          ...OPS,
+          members: [
+            { userId: "u-dave", username: "dave", role: "operator", service: false },
+            { userId: "u-bot", username: "deploy-bot", role: "operator", service: true },
+          ],
+        },
+      ],
+      people: [
+        person(),
+        person({
+          userId: "u-bot",
+          username: "deploy-bot",
+          role: "operator",
+          self: false,
+          grant: undefined,
+          service: true,
+        }),
+        ADMIN_ROW,
+      ],
+    };
+    renderAt(ACCESS);
+    const c = await tab();
+    const people = await within(c).findByRole("table", { name: "People with access to prod" });
+    const bot = within(people).getByText("deploy-bot").closest("tr") as HTMLElement;
+    expect(within(bot).getByText("Service account")).toBeTruthy();
+    const nameCell = within(bot).getAllByRole("cell")[0] as HTMLElement;
+    expect(nameCell.textContent).toBe("deploy-botService account");
+    const carol = within(people).getByText("carol").closest("tr") as HTMLElement;
+    expect(within(carol).queryByText("Service account")).toBeNull();
+    expect(within(people).getAllByText("Service account")).toHaveLength(1);
+
+    const teams = await within(c).findByRole("table", { name: "Teams with access to prod" });
+    fireEvent.click(within(teams).getByRole("button", { name: "Show members of ops" }));
+    const members = within(teams).getByRole("list", { name: "Members of ops" });
+    const items = within(members).getAllByRole("listitem");
+    const dave = items.find((i) => i.textContent?.includes("dave")) as HTMLElement;
+    const botItem = items.find((i) => i.textContent?.includes("deploy-bot")) as HTMLElement;
+    expect(within(dave).queryByText("Service account")).toBeNull();
+    expect(within(botItem).getByText("Service account")).toBeTruthy();
+  });
+});
+
 describe("the Teams table", () => {
   it("says No teams have access to {name}. when none does, and still lists the People table", async () => {
     renderAt(ACCESS);

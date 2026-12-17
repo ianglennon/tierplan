@@ -174,7 +174,12 @@ function UserFilter({
                   className="w-full justify-start font-normal aria-pressed:bg-muted"
                   onClick={() => choose(actor.name)}
                 >
-                  <ActorName name={actor.name} deleted={actor.deleted} bare />
+                  <ActorName
+                    name={actor.name}
+                    deleted={actor.deleted}
+                    service={actor.service}
+                    bare
+                  />
                 </Button>
               </li>
             ))}
