@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
+import { serviceAccountQuery, serviceAccountsQuery } from "@/api/service-accounts";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ServiceAccountTokensCard } from "@/features/access/service-account-tokens-card";
@@ -40,6 +41,9 @@ let lists: number;
 let posts: Array<{ path: string; body: Record<string, unknown> }>;
 let deletes: string[];
 let accountReads: number;
+// How many times the account's detail row and the list of accounts were read.
+let detailReads: number;
+let listReads: number;
 // What the account can see now, and the grants made to it.
 let access: { environments: Array<{ envId: string; envName: string }>; grants: unknown[] };
 // How the next create and rotate are answered.
@@ -75,6 +79,8 @@ beforeEach(() => {
   posts = [];
   deletes = [];
   accountReads = 0;
+  detailReads = 0;
+  listReads = 0;
   access = {
     environments: [
       { envId: "env-a", envName: "Alpha" },
@@ -115,6 +121,14 @@ beforeEach(() => {
         tokens = tokens.filter((x) => x.id !== tokenId);
         return new Response(null, { status: 204 });
       }
+      if (path === `/api/service-accounts/${ID}` && req.method === "GET") {
+        detailReads += 1;
+        return Response.json({ id: ID, name: NAME, liveTokens: tokens.length });
+      }
+      if (path === "/api/service-accounts" && req.method === "GET") {
+        listReads += 1;
+        return Response.json({ items: [] });
+      }
       if (path === `/api/users/${ID}/access` && req.method === "GET") {
         accountReads += 1;
         return Response.json({ ...access, instanceAdmin: false });
@@ -148,6 +162,23 @@ function renderCard(status: "active" | "disabled" = "active", onAccountDisabled 
     </QueryClientProvider>,
   );
   return onAccountDisabled;
+}
+
+// The page holds the account's detail and list queries; the card must refresh them, not only its
+// own token list. This mounts both and waits for their first read.
+async function observeAccount() {
+  function Observers() {
+    useQuery(serviceAccountQuery(ID));
+    useQuery(serviceAccountsQuery);
+    return null;
+  }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <Observers />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(detailReads).toBe(1));
+  await waitFor(() => expect(listReads).toBe(1));
 }
 
 const createButton = () => screen.getByRole("button", { name: "Create token" });
@@ -293,6 +324,28 @@ describe("ServiceAccountTokensCard: rotate, revoke and focus", () => {
     expect(screen.getByRole("dialog", { name: "Rotate ci" })).toBeTruthy();
     finish(rotated());
     expect(await within(d).findByText("Token rotated")).toBeTruthy();
+  });
+
+  it("reads the account's detail row and the account list again after a revoke, so their live-token count is not stale", async () => {
+    await observeAccount();
+    renderCard();
+    await screen.findByText("ci");
+    fireEvent.click(revokeBtn("ci"));
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+    await waitFor(() => expect(detailReads).toBe(2));
+    await waitFor(() => expect(listReads).toBe(2));
+  });
+
+  it("reads the account's detail row and the account list again after a create", async () => {
+    await observeAccount();
+    renderCard();
+    const d = await openCreate("ci");
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "pipeline" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    await screen.findByRole("dialog", { name: "Token created" });
+    await waitFor(() => expect(detailReads).toBe(2));
+    await waitFor(() => expect(listReads).toBe(2));
   });
 
   it("revokes on the service account's route, reads the list again and focuses Create token", async () => {

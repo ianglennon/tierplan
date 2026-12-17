@@ -186,8 +186,10 @@ export async function deleteServiceAccount(id: string): Promise<DeleteServiceAcc
 
 // The ["service-accounts", id, "tokens"] query: one service account's live API tokens, newest
 // first, in the shape of the personal list (and with the same two instance switches). It sits
-// under the account's own key, so reading the account again reads this too. A 404 means the
-// account is gone or is a person; the card shows its own sentence for that.
+// under the account's own key, so invalidating the account reads this too, but not the other way
+// round: a token change must name the account and the list keys as well, since the live-token
+// count lives on those rows. A 404 means the account is gone or is a person; the card shows its
+// own sentence for that.
 export const serviceAccountTokensQuery = (id: string) =>
   queryOptions({
     queryKey: ["service-accounts", id, "tokens"],

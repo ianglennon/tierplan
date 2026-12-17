@@ -11,6 +11,8 @@ import {
   revokeServiceAccountToken,
   rotateServiceAccountToken,
   ServiceAccountNotFoundError,
+  serviceAccountQuery,
+  serviceAccountsQuery,
   serviceAccountTokensQuery,
 } from "@/api/service-accounts";
 import type { TokenInfo } from "@/api/tokens";
@@ -159,7 +161,14 @@ export function ServiceAccountTokensCard({
     (access.data.environments ?? []).length === 0 &&
     (access.data.grants ?? []).length === 0;
 
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: source.listQuery.queryKey });
+  // A token change moves the live-token count that the account's detail row and the list row
+  // carry, and the Disable and Delete dialogs warn from that row. The token list's key sits under
+  // the account's, so refreshing the account does not reach it from this side: name all three.
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: source.listQuery.queryKey });
+    void queryClient.invalidateQueries({ queryKey: serviceAccountQuery(id).queryKey, exact: true });
+    void queryClient.invalidateQueries({ queryKey: serviceAccountsQuery.queryKey, exact: true });
+  };
 
   // Focus goes where the request says, once the list has been read again, so a row that has gone
   // does not get it.
