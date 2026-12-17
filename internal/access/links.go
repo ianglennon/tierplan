@@ -112,6 +112,11 @@ func (s *Service) LookupLink(ctx context.Context, token string) (LinkInfo, error
 	if row.Disabled != 0 || row.DeletedAt.Valid {
 		return LinkInfo{}, ErrInvalidLink
 	}
+	// D-10: no link works for a service account. The 00056 trigger keeps such a row out; this is the second
+	// guard, and it answers like any link that cannot be used.
+	if row.UserKind != KindUser {
+		return LinkInfo{}, ErrInvalidLink
+	}
 	return LinkInfo{Kind: row.Kind, Username: row.Username}, nil
 }
 
@@ -164,7 +169,8 @@ func (s *Service) AcceptLink(ctx context.Context, token, password, actorIP, user
 	if err != nil {
 		return fmt.Errorf("access: read user: %w", err)
 	}
-	if u.Disabled != 0 || u.DeletedAt.Valid {
+	if u.Disabled != 0 || u.DeletedAt.Valid || u.Kind != KindUser {
+		// D-10: a service account has no password to set, whatever the link says.
 		return ErrInvalidLink
 	}
 	n := now.UnixNano()
@@ -248,6 +254,11 @@ func (s *Service) RegenerateInvite(ctx context.Context, actor audit.Actor, userI
 	if u.DeletedAt.Valid {
 		return "", Link{}, ErrNotFound
 	}
+	// AM-06, D-10: a service account has an empty password hash like an invited person, so the check below used
+	// to let it through. The kind comes first.
+	if u.Kind != KindUser {
+		return "", Link{}, ErrServiceAccount
+	}
 	if u.PasswordHash != "" {
 		return "", Link{}, ErrNotInvited
 	}
@@ -305,6 +316,10 @@ func (s *Service) IssueReset(ctx context.Context, actor audit.Actor, userID stri
 	u, err := liveUserTx(ctx, q, userID)
 	if err != nil {
 		return "", Link{}, err
+	}
+	// D-10: a service account has no password to reset, and its tokens are rotated from its own page.
+	if u.Kind != KindUser {
+		return "", Link{}, ErrServiceAccount
 	}
 	if u.Disabled != 0 {
 		return "", Link{}, ErrUserDisabled

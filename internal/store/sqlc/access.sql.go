@@ -184,7 +184,7 @@ func (q *Queries) GetUserDetail(ctx context.Context, id string) (GetUserDetailRo
 }
 
 const getUserLinkByHash = `-- name: GetUserLinkByHash :one
-SELECT l.user_id, l.kind, l.expires_at, u.username, u.disabled, u.deleted_at
+SELECT l.user_id, l.kind, l.expires_at, u.username, u.disabled, u.deleted_at, u.kind AS user_kind
 FROM user_links l
 JOIN users u ON u.id = l.user_id
 WHERE l.token_hash = ? AND l.expires_at > ?
@@ -202,11 +202,13 @@ type GetUserLinkByHashRow struct {
 	Username  string
 	Disabled  int64
 	DeletedAt sql.NullInt64
+	UserKind  string
 }
 
 // A link that has not expired, with the state of the user it belongs to. The
 // caller refuses a disabled or deleted user with the same answer as an unknown
-// link.
+// link. user_kind is the user's kind, so a link that somehow names a service
+// account is refused too (Phase 42 D-10).
 func (q *Queries) GetUserLinkByHash(ctx context.Context, arg GetUserLinkByHashParams) (GetUserLinkByHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getUserLinkByHash, arg.TokenHash, arg.ExpiresAt)
 	var i GetUserLinkByHashRow
@@ -217,6 +219,7 @@ func (q *Queries) GetUserLinkByHash(ctx context.Context, arg GetUserLinkByHashPa
 		&i.Username,
 		&i.Disabled,
 		&i.DeletedAt,
+		&i.UserKind,
 	)
 	return i, err
 }
