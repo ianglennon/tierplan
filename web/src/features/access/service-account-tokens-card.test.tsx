@@ -452,9 +452,7 @@ describe("ServiceAccountTokensCard: the list states", () => {
   it("shows the load-failure alert in the card with Retry, and Retry reads again", async () => {
     listStatus = 500;
     renderCard();
-    expect(
-      await screen.findByText("Couldn't load your tokens.", {}, { timeout: 4000 }),
-    ).toBeTruthy();
+    expect(await screen.findByText("Couldn't load your tokens.")).toBeTruthy();
     expect(createButton().hasAttribute("disabled")).toBe(true);
     listStatus = 200;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
