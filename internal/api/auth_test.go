@@ -837,11 +837,15 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	api.RegisterAudit(r, api.AuditDeps{Store: f.st, RetentionDays: f.auditRetention, Now: f.clk.now, Checker: checker, Refusals: f.aud, Log: log})
 	api.RegisterBackup(r, api.BackupDeps{Store: f.st, Vault: f.v, Audit: f.aud, Instance: f.inst, DataDir: f.dataInfo.Path, Dir: f.backupDir, Scheduler: f.scheduler, AppVersion: "v9.9.9", Now: f.clk.now, Log: log})
 	api.RegisterRestore(r, f.restoreDeps(log))
-	if f.jobHub == nil {
-		f.jobHub = jobs.New(jobs.Options{})
-		t.Cleanup(f.jobHub.Close)
+	// A fixture that never built the hub (a first build, before the environment service exists) gets a hub
+	// of its own for this route and keeps f.jobHub unset: a hub made here would be cleaned up before the
+	// fake engine is stopped, and the engine would wait for pulls nobody cancels.
+	jobHub := f.jobHub
+	if jobHub == nil {
+		jobHub = jobs.New(jobs.Options{})
+		t.Cleanup(jobHub.Close)
 	}
-	api.RegisterJobs(r, api.JobsDeps{Hub: f.jobHub, Checker: checker, Log: log})
+	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Checker: checker, Log: log})
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}
