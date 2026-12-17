@@ -153,13 +153,13 @@ function renderCard(status: "active" | "disabled" = "active", onAccountDisabled 
 const createButton = () => screen.getByRole("button", { name: "Create token" });
 
 // The create button is enabled once the list has loaded.
-async function listed() {
-  await screen.findByText("Existing");
+async function listed(row = "Existing") {
+  await screen.findByText(row);
   await waitFor(() => expect(createButton().getAttribute("disabled")).toBeNull());
 }
 
-async function openCreate() {
-  await listed();
+async function openCreate(row?: string) {
+  await listed(row);
   fireEvent.click(createButton());
   return screen.findByRole("dialog", { name: `Create a token for ${NAME}` });
 }
@@ -208,5 +208,103 @@ describe("ServiceAccountTokensCard: create", () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain(SECRET);
     expect(JSON.stringify({ ...sessionStorage })).not.toContain(SECRET);
     expect(window.location.href).not.toContain(SECRET);
+  });
+});
+
+const rotateBtn = (name: string) =>
+  screen.getByRole("button", { name: `Rotate, ${name}` }) as HTMLButtonElement;
+const revokeBtn = (name: string) =>
+  screen.getByRole("button", { name: `Revoke, ${name}` }) as HTMLButtonElement;
+
+describe("ServiceAccountTokensCard: rotate, revoke and focus", () => {
+  beforeEach(() => {
+    tokens = [token({ name: "ci" })];
+  });
+
+  it("rotates from the row on the service account's route and returns focus to that row's Rotate", async () => {
+    renderCard();
+    await screen.findByText("ci");
+    fireEvent.click(rotateBtn("ci"));
+    const d = await screen.findByRole("dialog", { name: "Rotate ci" });
+    // One dialog, never a dialog on a dialog.
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    expect(await within(d).findByText("Token rotated")).toBeTruthy();
+    expect(within(d).getByText(SECRET)).toBeTruthy();
+    expect(posts.map((p) => p.path)).toEqual([`${TOKENS}/${"t".repeat(32)}/rotate`]);
+    // The old secret works for an hour, as in Phase 41.
+    expect(within(d).getByText(/^Works until /)).toBeTruthy();
+
+    fireEvent.click(within(d).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(SECRET)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(rotateBtn("ci")));
+  });
+
+  it("discards a rotate draft back to the same Rotate button", async () => {
+    renderCard();
+    await screen.findByText("ci");
+    fireEvent.click(rotateBtn("ci"));
+    const d = await screen.findByRole("dialog", { name: "Rotate ci" });
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(posts).toEqual([]);
+    await waitFor(() => expect(document.activeElement).toBe(rotateBtn("ci")));
+  });
+
+  it("discards a create draft and focuses Create token", async () => {
+    renderCard();
+    const d = await openCreate("ci");
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(createButton()));
+  });
+
+  it("keeps Esc and an outside click inert while the secret shows", async () => {
+    renderCard();
+    const d = await openCreate("ci");
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "pipeline" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    const done = await screen.findByRole("dialog", { name: "Token created" });
+    fireEvent.keyDown(done, { key: "Escape" });
+    fireEvent.pointerDown(document.body);
+    expect(screen.getByRole("dialog", { name: "Token created" })).toBeTruthy();
+    expect(within(done).getByText(SECRET)).toBeTruthy();
+  });
+
+  it("keeps Esc inert while a rotation is in flight", async () => {
+    let finish: (r: Response) => void = () => {};
+    rotate = () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    renderCard();
+    await screen.findByText("ci");
+    fireEvent.click(rotateBtn("ci"));
+    const d = await screen.findByRole("dialog", { name: "Rotate ci" });
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate token" }));
+    await within(d).findByRole("button", { name: /Rotating/ });
+    fireEvent.keyDown(d, { key: "Escape" });
+    fireEvent.click(within(d).getByRole("button", { name: "Discard draft" }));
+    expect(screen.getByRole("dialog", { name: "Rotate ci" })).toBeTruthy();
+    finish(rotated());
+    expect(await within(d).findByText("Token rotated")).toBeTruthy();
+  });
+
+  it("revokes on the service account's route, reads the list again and focuses Create token", async () => {
+    renderCard();
+    await screen.findByText("ci");
+    const before = lists;
+    fireEvent.click(revokeBtn("ci"));
+    const confirm = await screen.findByRole("alertdialog");
+    expect(document.activeElement).toBe(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(deletes).toEqual([]);
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(deletes).toEqual([`${TOKENS}/${"t".repeat(32)}`]);
+    await waitFor(() => expect(lists).toBeGreaterThan(before));
+    expect(await screen.findByText("No API tokens")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(createButton()));
   });
 });
