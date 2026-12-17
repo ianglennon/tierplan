@@ -495,13 +495,16 @@ const (
 	// A service account was changed by an instance admin. The entry carries username and fields, the comma-joined names
 	// of what changed.
 	ActionServiceAccountUpdated = "service_account.updated"
-	// A service account was disabled. The entry carries username, ended (how many of its tokens were revoked) and paused
-	// (how many of its automations were paused).
+	// A service account was disabled. The entry carries username, ended (sessions ended: a service account has none, so
+	// "0") and paused (automations paused: it owns none, so "0"). Disabling revokes no token, so no count of tokens is
+	// recorded (D-13).
 	ActionServiceAccountDisabled = "service_account.disabled"
 	// A disabled service account was enabled again. The entry carries username.
 	ActionServiceAccountEnabled = "service_account.enabled"
-	// A service account was deleted. The entry carries username, ended (tokens revoked), paused (automations paused) and
-	// reassigned (stacks and other owned things handed to the admin who deleted it).
+	// A service account was deleted. The entry carries username, ended (sessions ended, "0"), paused (automations
+	// paused, "0") and reassigned (owned things handed to another user, "0": a service account owns none). Its tokens
+	// are revoked in the same transaction, and each one has its own token.revoked entry with reason owner_deleted; the
+	// count is not a detail of this entry.
 	ActionServiceAccountDeleted = "service_account.deleted"
 )
 
