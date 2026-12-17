@@ -206,7 +206,7 @@ func TestBulkUpdateTwoEnvironments(t *testing.T) {
 		bulkItem(local.ID, "container", "app", map[string]string{"app": updDigest('b')}),
 		bulkItem(swarm.ID, "service", "api", nil),
 	)
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	ans := decode[bulkAnswer](t, rec)
@@ -301,7 +301,7 @@ func TestBulkFailureIsolated(t *testing.T) {
 	rejectNewVersionOf(f, "api", 'b')
 
 	rec := f.bulkRun(t, bulkItem(e.ID, "service", "web", nil), bulkItem(e.ID, "service", "api", nil), bulkItem(e.ID, "service", "db", nil))
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	ans := decode[bulkAnswer](t, rec)
@@ -368,7 +368,7 @@ func TestBulkLockedEnvironmentSkipped(t *testing.T) {
 	}
 
 	rec := f.bulkRun(t, bulkItem(swarm.ID, "service", "web", nil), bulkItem(local.ID, "container", "app", nil), bulkItem(swarm.ID, "service", "api", nil))
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	ans := decode[bulkAnswer](t, rec)
@@ -403,7 +403,7 @@ func TestBulkMovedItemSkipped(t *testing.T) {
 		bulkItem(e.ID, "service", "api", map[string]string{"api": updDigest('b')}),
 		bulkItem(e.ID, "service", "db", map[string]string{"db": updDigest('b')}),
 	)
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	ans := decode[bulkAnswer](t, rec)
@@ -447,7 +447,7 @@ func heldJob(t *testing.T) (f *envFix, e envBody, ans bulkAnswer, release func()
 	t.Cleanup(release)
 	f, e = bulkSwarm(t, newScriptedHeads(threeAnswers('b')), func(c *dockertest.FakeConfig) { c.PullHold = hold }, threeServices()...)
 	rec := f.bulkRun(t, bulkItem(e.ID, "service", "web", nil), bulkItem(e.ID, "service", "api", nil), bulkItem(e.ID, "service", "db", nil))
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	ans = decode[bulkAnswer](t, rec)
@@ -532,7 +532,7 @@ func TestBulkStackItemInJob(t *testing.T) {
 	bulkAs := func(t *testing.T, s *shopFix, items ...map[string]any) bulkAnswer {
 		t.Helper()
 		rec := s.f.call(t, authReq{method: http.MethodPost, path: "/api/fleet/updates/run", body: bulkBody(items...), cookie: s.operator.cookie, csrf: s.operator.csrf})
-		if rec.Code != http.StatusOK {
+		if rec.Code != http.StatusAccepted {
 			t.Fatalf("bulk update: %d %s", rec.Code, rec.Body)
 		}
 		return answerOf[bulkAnswer](t, rec)
@@ -653,7 +653,7 @@ func TestBulkItemWhoseCheckFailsIsSkipped(t *testing.T) {
 	f.clk.t = f.clk.t.Add(time.Minute) // the failed check is newer than the good one that selected it
 
 	rec := f.bulkRun(t, bulkItem(e.ID, "service", "web", nil), bulkItem(e.ID, "service", "api", nil), bulkItem(e.ID, "service", "db", nil))
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	ans := decode[bulkAnswer](t, rec)
@@ -902,7 +902,7 @@ func TestBulkRefusesUnselectable(t *testing.T) {
 	// cache's update fails and is put back, so that version is rolled back; api's version is skipped; db is ignored.
 	rejectNewVersionOf(f, "cache", 'b')
 	rec := f.bulkRun(t, bulkItem(e.ID, "service", "cache", nil))
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("setup update: %d %s", rec.code, rec.body)
 	}
 	if job := f.awaitUpdate(t, decode[bulkAnswer](t, rec).jobOf(t, e.ID)); bulkItemStates(job)["i0"] != "failed" {
@@ -920,7 +920,7 @@ func TestBulkRefusesUnselectable(t *testing.T) {
 		bulkItem(e.ID, "service", "web", nil), bulkItem(e.ID, "service", "api", nil), bulkItem(e.ID, "service", "db", nil),
 		bulkItem(e.ID, "service", "cache", nil), bulkItem(e.ID, "service", "fresh", nil), bulkItem(e.ID, "service", "nobody", nil),
 	)
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.code, rec.body)
 	}
 	ans := decode[bulkAnswer](t, rec)
@@ -996,7 +996,7 @@ func TestBulkViewerStartsNothing(t *testing.T) {
 	}
 
 	rec := f.bulkAsUser(t, "olive", "/api/fleet/updates/run", body)
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("olive's bulk update: %d %s", rec.code, rec.body)
 	}
 	ans := decode[bulkAnswer](t, rec)

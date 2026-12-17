@@ -130,3 +130,92 @@ func TestJobCapRetryAfterOnImageUpdates(t *testing.T) {
 		t.Errorf("Location = %q, want none on a refused start", rec.Header().Get("Location"))
 	}
 }
+
+// The status link on the fleet update route (Phase 43, JOB-01, D-20, D-22): POST /api/fleet/updates/run answers
+// 202 when it started at least one job and 200 when it started none, each job with its own statusUrl and no Location.
+
+// A write token's fleet update answers 202 with a status link for each job and no Location, a skipped workload
+// has no link, and the token follows a job's link to the finished update. The answer is the real FleetBulkRunBody,
+// Jobs beside Skipped, so it also runs through the 43-03 hook's selection of the job slice.
+func TestJobStartFleetUpdatesLinkEveryJob(t *testing.T) {
+	t.Parallel()
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}, "team/fresh": {digest: updDigest('b')}})
+	f, e := bulkSwarm(t, heads, nil, plainService("web", 'a'), plainService("fresh", 'b'))
+	f.addEnvUser(t, "operator-1", e.ID, "operator")
+	_, write := mintModeToken(t, f.authFixture, "operator-1", "write")
+
+	rec := f.bearerDo(t, write, http.MethodPost, "/api/fleet/updates/run", bulkBody(bulkItem(e.ID, "service", "web", nil), bulkItem(e.ID, "service", "fresh", nil)))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("fleet update with a write token: %d %s, want 202", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "2" {
+		t.Errorf("Retry-After = %q, want 2", got)
+	}
+	if got := rec.Header().Get("Location"); got != "" {
+		t.Errorf("Location = %q, want none: several jobs have no single status URL (D-22)", got)
+	}
+	var body struct {
+		Jobs []struct {
+			EnvID     string `json:"envId"`
+			JobID     string `json:"jobId"`
+			StatusURL string `json:"statusUrl"`
+		} `json:"jobs"`
+		Skipped []map[string]any `json:"skipped"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	if len(body.Jobs) == 0 || len(body.Skipped) == 0 {
+		t.Fatalf("answer = %s, want at least one job and one skipped entry", rec.Body)
+	}
+	for _, j := range body.Jobs {
+		if j.StatusURL != "/api/jobs/"+j.JobID {
+			t.Errorf("job %s statusUrl = %q, want /api/jobs/%s", j.JobID, j.StatusURL, j.JobID)
+		}
+	}
+	for _, s := range body.Skipped {
+		if _, has := s["statusUrl"]; has {
+			t.Errorf("skipped entry %v has a statusUrl, want none", s)
+		}
+	}
+
+	f.awaitUpdate(t, body.Jobs[0].JobID)
+	got := f.bearerDo(t, write, http.MethodGet, body.Jobs[0].StatusURL, "")
+	if got.Code != http.StatusOK {
+		t.Fatalf("GET %s with the same token: %d %s, want 200", body.Jobs[0].StatusURL, got.Code, got.Body)
+	}
+	var job jobAnswerBody
+	if err := json.Unmarshal(got.Body.Bytes(), &job); err != nil {
+		t.Fatalf("decode %s: %v", got.Body, err)
+	}
+	if job.ID != body.Jobs[0].JobID || job.State != "done" {
+		t.Errorf("the status link answered %+v, want job %s in state done", job, body.Jobs[0].JobID)
+	}
+}
+
+// A fleet update that starts no job answers 200 with an empty jobs list and no Retry-After.
+func TestJobStartFleetUpdatesWithNothingStartedIs200(t *testing.T) {
+	t.Parallel()
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+	f, e := bulkSwarm(t, heads, nil, plainService("web", 'a'))
+	f.addEnvUser(t, "viewer-1", e.ID, "viewer")
+	_, write := mintModeToken(t, f.authFixture, "viewer-1", "write")
+
+	rec := f.bearerDo(t, write, http.MethodPost, "/api/fleet/updates/run", bulkBody(bulkItem(e.ID, "service", "web", nil)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fleet update by a viewer: %d %s, want 200", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After = %q, want none", got)
+	}
+	var body struct {
+		Jobs    []json.RawMessage `json:"jobs"`
+		Skipped []bulkSkipped     `json:"skipped"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %s: %v", rec.Body, err)
+	}
+	if len(body.Jobs) != 0 || len(body.Skipped) != 1 || body.Skipped[0].Reason != "no_permission" {
+		t.Errorf("answer = %s, want no job and web skipped no_permission", rec.Body)
+	}
+}
