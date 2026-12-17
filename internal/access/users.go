@@ -147,10 +147,17 @@ const (
 // locked, disabled, invite expired, invite pending wins. An invited user is one
 // who has not yet set a password; linkLive says whether they still hold an
 // unexpired link.
+//
+// A service account never signs in, so its empty hash means "no password, ever" and not "invited" (AM-06): it is
+// deleted, disabled or active and nothing else.
 func Status(u sqlc.User, now time.Time, linkLive bool) string {
 	switch {
 	case u.DeletedAt.Valid:
 		return StatusDeleted
+	case u.Kind == KindService && u.Disabled != 0:
+		return StatusDisabled
+	case u.Kind == KindService:
+		return StatusActive
 	case u.LockedUntil.Valid && u.LockedUntil.Int64 > now.UTC().UnixNano():
 		return StatusLocked
 	case u.Disabled != 0:

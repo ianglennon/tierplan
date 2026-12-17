@@ -7,7 +7,62 @@ package sqlc
 
 import (
 	"context"
+	"database/sql"
 )
+
+const getServiceAccountDetail = `-- name: GetServiceAccountDetail :one
+SELECT u.id, u.username, u.description, u.disabled, u.created_at, u.updated_at, u.deleted_at, u.created_by,
+       (SELECT COUNT(*) FROM team_members m WHERE m.user_id = u.id) AS team_count,
+       (SELECT COUNT(*) FROM api_tokens t
+         WHERE t.owner_id = u.id AND t.revoked_at IS NULL
+           AND (t.expires_at IS NULL OR t.expires_at > ?1)) AS live_tokens,
+       c.username AS creator_username, c.deleted_at AS creator_deleted_at
+FROM users u
+LEFT JOIN users c ON c.id = u.created_by
+WHERE u.id = ?2 AND u.kind = 'service'
+`
+
+type GetServiceAccountDetailParams struct {
+	Now sql.NullInt64
+	ID  string
+}
+
+type GetServiceAccountDetailRow struct {
+	ID               string
+	Username         string
+	Description      string
+	Disabled         int64
+	CreatedAt        int64
+	UpdatedAt        int64
+	DeletedAt        sql.NullInt64
+	CreatedBy        string
+	TeamCount        int64
+	LiveTokens       int64
+	CreatorUsername  sql.NullString
+	CreatorDeletedAt sql.NullInt64
+}
+
+// One service account for its page, with the same columns as the list and its version (updated_at). A tombstone is
+// returned too; the caller answers not found for it. A human's ID matches nothing.
+func (q *Queries) GetServiceAccountDetail(ctx context.Context, arg GetServiceAccountDetailParams) (GetServiceAccountDetailRow, error) {
+	row := q.db.QueryRowContext(ctx, getServiceAccountDetail, arg.Now, arg.ID)
+	var i GetServiceAccountDetailRow
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Description,
+		&i.Disabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.CreatedBy,
+		&i.TeamCount,
+		&i.LiveTokens,
+		&i.CreatorUsername,
+		&i.CreatorDeletedAt,
+	)
+	return i, err
+}
 
 const insertServiceAccount = `-- name: InsertServiceAccount :exec
 /* SPDX-License-Identifier: Apache-2.0
@@ -44,4 +99,95 @@ func (q *Queries) InsertServiceAccount(ctx context.Context, arg InsertServiceAcc
 		arg.PasswordChangedAt,
 	)
 	return err
+}
+
+const listServiceAccounts = `-- name: ListServiceAccounts :many
+SELECT u.id, u.username, u.description, u.disabled, u.created_at, u.created_by,
+       (SELECT COUNT(*) FROM team_members m WHERE m.user_id = u.id) AS team_count,
+       (SELECT COUNT(*) FROM api_tokens t
+         WHERE t.owner_id = u.id AND t.revoked_at IS NULL
+           AND (t.expires_at IS NULL OR t.expires_at > ?1)) AS live_tokens,
+       c.username AS creator_username, c.deleted_at AS creator_deleted_at
+FROM users u
+LEFT JOIN users c ON c.id = u.created_by
+WHERE u.kind = 'service' AND u.deleted_at IS NULL
+ORDER BY u.username
+`
+
+type ListServiceAccountsRow struct {
+	ID               string
+	Username         string
+	Description      string
+	Disabled         int64
+	CreatedAt        int64
+	CreatedBy        string
+	TeamCount        int64
+	LiveTokens       int64
+	CreatorUsername  sql.NullString
+	CreatorDeletedAt sql.NullInt64
+}
+
+// Every live service account for the admin's list (D-21), with how many teams it belongs to, how many live tokens
+// it holds (unrevoked and unexpired at sqlc.arg(now), the rule of CountLiveOwnerAPITokens) and who created it. The
+// creator is a LEFT JOIN: created_by has no foreign key, so a creator that is gone reads as NULL. The status is
+// worked out in Go so the precedence lives in one place.
+func (q *Queries) ListServiceAccounts(ctx context.Context, now sql.NullInt64) ([]ListServiceAccountsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listServiceAccounts, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListServiceAccountsRow
+	for rows.Next() {
+		var i ListServiceAccountsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.Description,
+			&i.Disabled,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.TeamCount,
+			&i.LiveTokens,
+			&i.CreatorUsername,
+			&i.CreatorDeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateServiceAccountDescription = `-- name: UpdateServiceAccountDescription :execrows
+UPDATE users SET description = ?, updated_at = ?
+WHERE id = ? AND kind = 'service' AND updated_at = ? AND deleted_at IS NULL
+`
+
+type UpdateServiceAccountDescriptionParams struct {
+	Description string
+	UpdatedAt   int64
+	ID          string
+	UpdatedAt_2 int64
+}
+
+// Saves the description only if the account is still at the version the caller read (updated_at), so two admins
+// never silently overwrite each other. Zero rows means the version moved or the account is gone.
+func (q *Queries) UpdateServiceAccountDescription(ctx context.Context, arg UpdateServiceAccountDescriptionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateServiceAccountDescription,
+		arg.Description,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.UpdatedAt_2,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

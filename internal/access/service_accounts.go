@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -152,4 +153,144 @@ func (s *Service) CreateServiceAccount(ctx context.Context, actor audit.Actor, i
 		return sqlc.User{}, fmt.Errorf("access: commit: %w", err)
 	}
 	return u, nil
+}
+
+// ServiceAccount is a service account as the admin's list shows it (D-21).
+type ServiceAccount struct {
+	ID          string
+	Name        string
+	Description string
+	// Status is active or disabled; a deleted account is not listed.
+	Status    string
+	TeamCount int
+	// LiveTokens counts tokens that are unrevoked and unexpired at the read.
+	LiveTokens int
+	// CreatedBy is the username of the admin who created the account, empty when that row cannot be found.
+	CreatedBy string
+	// CreatorDeleted is true when that admin has since been deleted.
+	CreatorDeleted bool
+	CreatedAt      time.Time
+}
+
+// ServiceAccountDetail is one service account for its page. UpdatedAt is the version a description edit is
+// based on.
+type ServiceAccountDetail struct {
+	ServiceAccount
+	UpdatedAt time.Time
+	Teams     []TeamRef
+}
+
+// newServiceAccount builds the summary of one row of the list or detail query. Only live accounts are read, so the
+// status is active or disabled, worked out by Status so the rule is written once.
+func newServiceAccount(id, name, description string, disabled bool, createdAt int64, createdBy sql.NullString, creatorDeleted bool, teams, live int64) ServiceAccount {
+	u := sqlc.User{Kind: KindService}
+	if disabled {
+		u.Disabled = 1
+	}
+	return ServiceAccount{
+		ID: id, Name: name, Description: description, Status: Status(u, time.Time{}, false),
+		TeamCount: int(teams), LiveTokens: int(live),
+		CreatedBy: createdBy.String, CreatorDeleted: creatorDeleted,
+		CreatedAt: time.Unix(0, createdAt).UTC(),
+	}
+}
+
+// ListServiceAccounts returns every live service account sorted by name, with the live tokens counted at the
+// service's clock (D-21). People never appear. The caller has checked that the user is an instance admin.
+func (s *Service) ListServiceAccounts(ctx context.Context) ([]ServiceAccount, error) {
+	rows, err := s.Store.RQ.ListServiceAccounts(ctx, sql.NullInt64{Int64: s.now().UnixNano(), Valid: true})
+	if err != nil {
+		return nil, fmt.Errorf("access: list service accounts: %w", err)
+	}
+	out := make([]ServiceAccount, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, newServiceAccount(r.ID, r.Username, r.Description, r.Disabled != 0, r.CreatedAt,
+			r.CreatorUsername, r.CreatorDeletedAt.Valid, r.TeamCount, r.LiveTokens))
+	}
+	return out, nil
+}
+
+// GetServiceAccount returns one service account with its version, teams and live tokens. A person's ID, an
+// unknown ID and a deleted account are ErrNotFound.
+func (s *Service) GetServiceAccount(ctx context.Context, id string) (ServiceAccountDetail, error) {
+	r, err := s.Store.RQ.GetServiceAccountDetail(ctx, sqlc.GetServiceAccountDetailParams{
+		Now: sql.NullInt64{Int64: s.now().UnixNano(), Valid: true}, ID: id,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ServiceAccountDetail{}, ErrNotFound
+	}
+	if err != nil {
+		return ServiceAccountDetail{}, fmt.Errorf("access: read service account: %w", err)
+	}
+	if r.DeletedAt.Valid {
+		return ServiceAccountDetail{}, ErrNotFound
+	}
+	teams, err := s.Store.RQ.ListUserTeams(ctx, id)
+	if err != nil {
+		return ServiceAccountDetail{}, fmt.Errorf("access: list service account teams: %w", err)
+	}
+	d := ServiceAccountDetail{
+		ServiceAccount: newServiceAccount(r.ID, r.Username, r.Description, r.Disabled != 0, r.CreatedAt,
+			r.CreatorUsername, r.CreatorDeletedAt.Valid, r.TeamCount, r.LiveTokens),
+		UpdatedAt: time.Unix(0, r.UpdatedAt).UTC(),
+		Teams:     make([]TeamRef, 0, len(teams)),
+	}
+	for _, t := range teams {
+		d.Teams = append(d.Teams, TeamRef{ID: t.ID, Name: t.Name})
+	}
+	return d, nil
+}
+
+// UpdateServiceAccountDescription saves a new description if the account is still at the version the caller
+// read (updatedAt), in one transaction with its audit entry (D-22). A stale version is ErrStaleChange and
+// changes nothing; a person's ID, an unknown ID and a deleted account are ErrNotFound. Saving the description
+// as it already is writes nothing. The caller has checked that the user is an instance admin.
+func (s *Service) UpdateServiceAccountDescription(ctx context.Context, actor audit.Actor, id, description string, updatedAt time.Time, opts ...Option) error {
+	o := optionsOf(opts)
+	description = strings.TrimSpace(description)
+	if utf8.RuneCountInString(description) > maxDescriptionChars {
+		return ErrDescriptionTooLong
+	}
+
+	tx, err := s.Store.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("access: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	q := s.Store.Q.WithTx(tx)
+
+	u, err := liveAccountTx(ctx, q, id, KindService)
+	if err != nil {
+		return err
+	}
+	if !time.Unix(0, u.UpdatedAt).UTC().Equal(updatedAt) {
+		return ErrStaleChange
+	}
+	if description == u.Description {
+		return nil
+	}
+	n, err := q.UpdateServiceAccountDescription(ctx, sqlc.UpdateServiceAccountDescriptionParams{
+		Description: description, UpdatedAt: nextVersion(u.UpdatedAt, s.now()), ID: id, UpdatedAt_2: u.UpdatedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("access: update service account: %w", err)
+	}
+	if n == 0 {
+		// The row was read a moment ago in this same transaction, so only a concurrent writer can explain this.
+		if _, err := liveAccountTx(ctx, q, id, KindService); err != nil {
+			return err
+		}
+		return ErrStaleChange
+	}
+	if err := s.Audit.RecordTx(ctx, tx, audit.Entry{
+		Actor: actor, Action: audit.ActionServiceAccountUpdated, TargetType: audit.TargetTypeServiceAccount, TargetID: id,
+		Result: audit.ResultSuccess, IP: o.ip, UserAgent: o.userAgent,
+		Details: map[string]string{"username": u.Username, "fields": "description"},
+	}); err != nil {
+		return fmt.Errorf("access: audit service account updated: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("access: commit: %w", err)
+	}
+	return nil
 }
