@@ -5794,6 +5794,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/warnings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the signed-in user's API tokens that are about to expire
+         * @description The caller's own live tokens that expire within 14 days, or expired less than 7 days ago, one item per token at the tightest of 14, 7 and 1 days it has reached (threshold 0 once expired), nearest expiry first. An active instance admin also gets the tokens of every service account; nobody gets another person's token. A token whose life was no longer than the threshold never warns at it. Worked out on every read from the tokens as they are, so a revoke or a later expiry removes the item at once, and the same with API tokens or write tokens off. No permission is needed; items is [] when there is nothing to report. Session only: a token is refused with session_required.
+         */
+        get: operations["listMyWarnings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/owned/{kind}/{resourceId}/eligible-owners": {
         parameters: {
             query?: never;
@@ -19038,6 +19058,36 @@ export interface components {
              * @description Which token this is for the environment, from 1
              */
             generation: number;
+        };
+        TokenWarningBody: {
+            /**
+             * Format: date-time
+             * @description When the token stops working, or stopped
+             */
+            expiresAt: string;
+            /** @description The name the owner gave the token */
+            name: string;
+            /** @description The owner's ID */
+            ownerId: string;
+            /**
+             * @description user for a person's own token, service for a service account's
+             * @enum {string}
+             */
+            ownerKind: "user" | "service";
+            /** @description The owner's username */
+            ownerName: string;
+            /**
+             * Format: int64
+             * @description The days left that the token has reached: 14, 7 or 1 days, or 0 when it has expired
+             * @enum {integer}
+             */
+            threshold: 14 | 7 | 1 | 0;
+            /** @description The token's ID */
+            tokenId: string;
+        };
+        TokenWarningsBody: {
+            /** @description The tokens about to expire, nearest expiry first; [] when there are none */
+            items: components["schemas"]["TokenWarningBody"][] | null;
         };
         TokensBody: {
             /** @description Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected */
@@ -33584,6 +33634,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RotatedMyTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listMyWarnings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenWarningsBody"];
                 };
             };
             /** @description Error */

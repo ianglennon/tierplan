@@ -28673,6 +28673,80 @@
         ],
         "type": "object"
       },
+      "TokenWarningBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "When the token stops working, or stopped",
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name the owner gave the token",
+            "type": "string"
+          },
+          "ownerId": {
+            "description": "The owner's ID",
+            "type": "string"
+          },
+          "ownerKind": {
+            "description": "user for a person's own token, service for a service account's",
+            "enum": [
+              "user",
+              "service"
+            ],
+            "type": "string"
+          },
+          "ownerName": {
+            "description": "The owner's username",
+            "type": "string"
+          },
+          "threshold": {
+            "description": "The days left that the token has reached: 14, 7 or 1 days, or 0 when it has expired",
+            "enum": [
+              14,
+              7,
+              1,
+              0
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "tokenId": {
+            "description": "The token's ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokenId",
+          "name",
+          "threshold",
+          "expiresAt",
+          "ownerKind",
+          "ownerId",
+          "ownerName"
+        ],
+        "type": "object"
+      },
+      "TokenWarningsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "The tokens about to expire, nearest expiry first; [] when there are none",
+            "items": {
+              "$ref": "#/components/schemas/TokenWarningBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "TokensBody": {
         "additionalProperties": false,
         "properties": {
@@ -54796,6 +54870,45 @@
           }
         },
         "summary": "Rotate the secret of one of the caller's API tokens",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/me/warnings": {
+      "get": {
+        "description": "The caller's own live tokens that expire within 14 days, or expired less than 7 days ago, one item per token at the tightest of 14, 7 and 1 days it has reached (threshold 0 once expired), nearest expiry first. An active instance admin also gets the tokens of every service account; nobody gets another person's token. A token whose life was no longer than the threshold never warns at it. Worked out on every read from the tokens as they are, so a revoke or a later expiry removes the item at once, and the same with API tokens or write tokens off. No permission is needed; items is [] when there is nothing to report. Session only: a token is refused with session_required.",
+        "operationId": "listMyWarnings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenWarningsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the signed-in user's API tokens that are about to expire",
         "tags": [
           "account"
         ]

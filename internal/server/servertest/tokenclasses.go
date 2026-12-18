@@ -95,7 +95,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET /api/registries/{credentialId}":      rbac.RouteClassNever,
 	"GET /api/registries/tags":                rbac.RouteClassNever,       // D-07: outbound lookup with stored credentials
 	"POST /api/registries/tags/details":       rbac.RouteClassNever,       // CP-5, CP-6
-	"POST /api/auth/logout":                   rbac.RouteClassSessionOnly, // SelfService, SessionOnly (16): D-08
+	"POST /api/auth/logout":                   rbac.RouteClassSessionOnly, // SelfService, SessionOnly (17): D-08
 	"POST /api/me/password":                   rbac.RouteClassSessionOnly,
 	"GET /api/me/profile":                     rbac.RouteClassSessionOnly,
 	"PATCH /api/me/profile":                   rbac.RouteClassSessionOnly,
@@ -108,6 +108,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"POST /api/me/tokens":                     rbac.RouteClassSessionOnly,
 	"DELETE /api/me/tokens/{id}":              rbac.RouteClassSessionOnly,
 	"POST /api/me/tokens/{id}/rotate":         rbac.RouteClassSessionOnly,
+	"GET /api/me/warnings":                    rbac.RouteClassSessionOnly,
 	"GET /api/me/shell-preferences":           rbac.RouteClassSessionOnly,
 	"GET /api/environments/stream":            rbac.RouteClassSessionOnly, // CP-6: long-lived stream
 	"GET /api/pulls/{jobId}/stream":           rbac.RouteClassSessionOnly, // CP-6: long-lived stream
