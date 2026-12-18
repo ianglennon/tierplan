@@ -55,8 +55,8 @@ type ListAPITokenEnvsOfRow struct {
 	Name    string
 }
 
-// The environments of the listed tokens among token_ids, a JSON array of token IDs (not sqlc.slice: see
-// ListAuditPage), with the name from the server.
+// The environments of the listed tokens among token_ids, a JSON array of token IDs read through json_each (the
+// form ListAuditPage uses for its arrays), with the name from the server.
 func (q *Queries) ListAPITokenEnvsOf(ctx context.Context, tokenIds string) ([]ListAPITokenEnvsOfRow, error) {
 	rows, err := q.db.QueryContext(ctx, listAPITokenEnvsOf, tokenIds)
 	if err != nil {
@@ -89,9 +89,34 @@ SELECT t.id, t.name, t.hint, t.mode, t.env_scope, t.created_at, t.expires_at, t.
 FROM api_tokens t
 JOIN users o ON o.id = t.owner_id
 LEFT JOIN users r ON r.id = t.revoked_by
+WHERE (CASE CAST(?1 AS TEXT)
+         WHEN 'all' THEN 1
+         WHEN 'revoked' THEN t.revoked_at IS NOT NULL
+         WHEN 'active' THEN t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?2)
+         WHEN 'expired' THEN t.revoked_at IS NULL AND t.expires_at IS NOT NULL AND t.expires_at <= ?2
+         ELSE t.revoked_at IS NULL
+       END)
+  AND (CAST(?3 AS TEXT) = '' OR o.kind = ?3)
+  AND (CAST(?4 AS TEXT) = ''
+       OR instr(lower(t.name), ?4) > 0
+       OR instr(lower(o.username), ?4) > 0)
+  AND (CAST(?5 AS INTEGER) = 0
+       OR t.created_at < ?6
+       OR (t.created_at = ?6 AND t.id < ?7))
 ORDER BY t.created_at DESC, t.id DESC
-LIMIT ?1
+LIMIT ?8
 `
+
+type ListAdminAPITokensParams struct {
+	Status     string
+	Now        sql.NullInt64
+	Kind       string
+	Q          string
+	HasCursor  int64
+	CurCreated int64
+	CurID      string
+	Lim        int64
+}
 
 type ListAdminAPITokensRow struct {
 	ID            string
@@ -116,8 +141,24 @@ type ListAdminAPITokensRow struct {
 // instant (D-06, D-08). The columns are named, never t.*, so no hash or previous hint can reach the Go type (D-07).
 // The owner's username, kind, disabled flag and whether it is deleted come from users; the revoker's username
 // from a second join on revoked_by (empty when no user matches).
-func (q *Queries) ListAdminAPITokens(ctx context.Context, lim int64) ([]ListAdminAPITokensRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAdminAPITokens, lim)
+// status: empty means every token not revoked; active, expired, revoked and all are the others, all against the
+// one now value. A token is expired once its expiry is at or before now; a revoked one is never active or expired.
+// kind: empty means both kinds of owner. q is the search text, trimmed and lower-cased (ASCII) by the caller, and
+// empty means off; it is found inside the token name or the owner's username by instr, a plain substring test
+// with no wildcard characters. has_cursor, cur_created and cur_id are the position after the last row of the
+// previous page, in the expanded form because the order is created_at then id, both descending. Every value is
+// a bound parameter.
+func (q *Queries) ListAdminAPITokens(ctx context.Context, arg ListAdminAPITokensParams) ([]ListAdminAPITokensRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAdminAPITokens,
+		arg.Status,
+		arg.Now,
+		arg.Kind,
+		arg.Q,
+		arg.HasCursor,
+		arg.CurCreated,
+		arg.CurID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}

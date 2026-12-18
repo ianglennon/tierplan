@@ -14,6 +14,13 @@ WHERE t.id = ? AND t.revoked_at IS NULL;
 -- instant (D-06, D-08). The columns are named, never t.*, so no hash or previous hint can reach the Go type (D-07).
 -- The owner's username, kind, disabled flag and whether it is deleted come from users; the revoker's username
 -- from a second join on revoked_by (empty when no user matches).
+-- status: empty means every token not revoked; active, expired, revoked and all are the others, all against the
+-- one now value. A token is expired once its expiry is at or before now; a revoked one is never active or expired.
+-- kind: empty means both kinds of owner. q is the search text, trimmed and lower-cased (ASCII) by the caller, and
+-- empty means off; it is found inside the token name or the owner's username by instr, a plain substring test
+-- with no wildcard characters. has_cursor, cur_created and cur_id are the position after the last row of the
+-- previous page, in the expanded form because the order is created_at then id, both descending. Every value is
+-- a bound parameter.
 SELECT t.id, t.name, t.hint, t.mode, t.env_scope, t.created_at, t.expires_at, t.last_used_at, t.last_used_ip,
        t.revoked_at, t.owner_id, o.username AS owner_name, o.kind AS owner_kind,
        CAST(o.disabled AS INTEGER) AS owner_disabled,
@@ -22,12 +29,26 @@ SELECT t.id, t.name, t.hint, t.mode, t.env_scope, t.created_at, t.expires_at, t.
 FROM api_tokens t
 JOIN users o ON o.id = t.owner_id
 LEFT JOIN users r ON r.id = t.revoked_by
+WHERE (CASE CAST(sqlc.arg(status) AS TEXT)
+         WHEN 'all' THEN 1
+         WHEN 'revoked' THEN t.revoked_at IS NOT NULL
+         WHEN 'active' THEN t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > sqlc.arg(now))
+         WHEN 'expired' THEN t.revoked_at IS NULL AND t.expires_at IS NOT NULL AND t.expires_at <= sqlc.arg(now)
+         ELSE t.revoked_at IS NULL
+       END)
+  AND (CAST(sqlc.arg(kind) AS TEXT) = '' OR o.kind = sqlc.arg(kind))
+  AND (CAST(sqlc.arg(q) AS TEXT) = ''
+       OR instr(lower(t.name), sqlc.arg(q)) > 0
+       OR instr(lower(o.username), sqlc.arg(q)) > 0)
+  AND (CAST(sqlc.arg(has_cursor) AS INTEGER) = 0
+       OR t.created_at < sqlc.arg(cur_created)
+       OR (t.created_at = sqlc.arg(cur_created) AND t.id < sqlc.arg(cur_id)))
 ORDER BY t.created_at DESC, t.id DESC
 LIMIT sqlc.arg(lim);
 
 -- name: ListAPITokenEnvsOf :many
--- The environments of the listed tokens among token_ids, a JSON array of token IDs (not sqlc.slice: see
--- ListAuditPage), with the name from the server.
+-- The environments of the listed tokens among token_ids, a JSON array of token IDs read through json_each (the
+-- form ListAuditPage uses for its arrays), with the name from the server.
 SELECT e.token_id, e.env_id, environments.name
 FROM api_token_envs e
 JOIN environments ON environments.id = e.env_id

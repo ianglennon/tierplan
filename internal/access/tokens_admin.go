@@ -6,9 +6,12 @@ package access
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -52,15 +55,34 @@ func (s *Service) AdminRevokeToken(ctx context.Context, actor audit.Actor, token
 	return nil
 }
 
-// Statuses of a token in the admin list (D-08). An unset filter means active and expired together.
+// Statuses of a token in the admin list (D-08). As a filter, an unset status means active and expired
+// together and "all" means every token.
 const (
 	AdminTokenActive  = "active"
 	AdminTokenExpired = "expired"
 	AdminTokenRevoked = "revoked"
 )
 
+// ErrTokenCursor is a cursor of the admin token list that the server did not write: not base64url, or not a
+// created time and an ID.
+var ErrTokenCursor = errors.New("access: not a token list cursor")
+
+// maxTokenCursorID is the longest token ID a cursor can carry; a token ID is a UUID.
+const maxTokenCursorID = 64
+
 // AdminTokenFilter narrows and pages the admin token list. Every field is optional.
 type AdminTokenFilter struct {
+	// Status is active, expired, revoked or all; empty is every token not revoked. Anything else is the
+	// empty filter, so a caller checks its input first.
+	Status string
+	// Kind is user or service; empty is both.
+	Kind string
+	// Query is found inside a token name or an owner name. Letters match without regard to case for ASCII
+	// only. The service trims it; it is a plain substring, with no wildcard.
+	Query string
+	// Cursor is the next cursor of the previous page; empty starts at the top. One the service did not
+	// write is ErrTokenCursor.
+	Cursor string
 	// Limit is the page size; below 1 it is 1.
 	Limit int
 }
@@ -97,20 +119,79 @@ type AdminToken struct {
 // next one, empty on the last page. It needs neither a live owner nor the API-token switch.
 func (s *Service) ListAdminTokens(ctx context.Context, f AdminTokenFilter) ([]AdminToken, string, error) {
 	limit := max(f.Limit, 1)
-	rows, err := s.Store.RQ.ListAdminAPITokens(ctx, int64(limit))
+	curCreated, curID, hasCursor, err := decodeTokenCursor(f.Cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	now := s.now()
+	// One more row than the page tells whether another page follows.
+	rows, err := s.Store.RQ.ListAdminAPITokens(ctx, sqlc.ListAdminAPITokensParams{
+		Status: f.Status, Now: sql.NullInt64{Int64: now.UnixNano(), Valid: true}, Kind: f.Kind, Q: asciiLower(strings.TrimSpace(f.Query)),
+		HasCursor: boolInt(hasCursor), CurCreated: curCreated, CurID: curID, Lim: int64(limit) + 1,
+	})
 	if err != nil {
 		return nil, "", fmt.Errorf("access: list admin tokens: %w", err)
+	}
+	next := ""
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		next = encodeTokenCursor(last.CreatedAt, last.ID)
 	}
 	envs, err := s.adminTokenEnvs(ctx, rows)
 	if err != nil {
 		return nil, "", err
 	}
-	now := s.now()
 	out := make([]AdminToken, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, adminTokenOfRow(r, envs, now))
 	}
-	return out, "", nil
+	return out, next, nil
+}
+
+// encodeTokenCursor is the position of a row: its created time in nanoseconds, a colon and its ID, as
+// base64url without padding. It carries no right and no filter.
+func encodeTokenCursor(createdAt int64, id string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(createdAt, 10) + ":" + id))
+}
+
+// decodeTokenCursor reads a cursor of encodeTokenCursor. The empty string is no cursor. Anything else that
+// is not one is ErrTokenCursor.
+func decodeTokenCursor(c string) (createdAt int64, id string, ok bool, err error) {
+	if c == "" {
+		return 0, "", false, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(c)
+	if err != nil {
+		return 0, "", false, ErrTokenCursor
+	}
+	ts, id, found := strings.Cut(string(raw), ":")
+	if !found || id == "" || len(id) > maxTokenCursorID {
+		return 0, "", false, ErrTokenCursor
+	}
+	createdAt, err = strconv.ParseInt(ts, 10, 64)
+	if err != nil || createdAt < 0 {
+		return 0, "", false, ErrTokenCursor
+	}
+	return createdAt, id, true, nil
+}
+
+// asciiLower lower-cases the ASCII letters only, the way SQLite's lower() does, so a search compares like
+// with like.
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, s)
+}
+
+func boolInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // adminTokenEnvs reads the environments of the listed tokens among rows in one query, grouped by token.
