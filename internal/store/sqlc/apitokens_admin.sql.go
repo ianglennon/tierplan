@@ -7,6 +7,7 @@ package sqlc
 
 import (
 	"context"
+	"database/sql"
 )
 
 const getAPITokenForAdminRevoke = `-- name: GetAPITokenForAdminRevoke :one
@@ -38,4 +39,119 @@ func (q *Queries) GetAPITokenForAdminRevoke(ctx context.Context, id string) (Get
 		&i.OwnerKind,
 	)
 	return i, err
+}
+
+const listAPITokenEnvsOf = `-- name: ListAPITokenEnvsOf :many
+SELECT e.token_id, e.env_id, environments.name
+FROM api_token_envs e
+JOIN environments ON environments.id = e.env_id
+WHERE e.token_id IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
+ORDER BY e.token_id, environments.name, e.env_id
+`
+
+type ListAPITokenEnvsOfRow struct {
+	TokenID string
+	EnvID   string
+	Name    string
+}
+
+// The environments of the listed tokens among token_ids, a JSON array of token IDs (not sqlc.slice: see
+// ListAuditPage), with the name from the server.
+func (q *Queries) ListAPITokenEnvsOf(ctx context.Context, tokenIds string) ([]ListAPITokenEnvsOfRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAPITokenEnvsOf, tokenIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAPITokenEnvsOfRow
+	for rows.Next() {
+		var i ListAPITokenEnvsOfRow
+		if err := rows.Scan(&i.TokenID, &i.EnvID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAdminAPITokens = `-- name: ListAdminAPITokens :many
+SELECT t.id, t.name, t.hint, t.mode, t.env_scope, t.created_at, t.expires_at, t.last_used_at, t.last_used_ip,
+       t.revoked_at, t.owner_id, o.username AS owner_name, o.kind AS owner_kind,
+       CAST(o.disabled AS INTEGER) AS owner_disabled,
+       CAST(o.deleted_at IS NOT NULL AS INTEGER) AS owner_deleted,
+       CAST(COALESCE(r.username, '') AS TEXT) AS revoked_by_name
+FROM api_tokens t
+JOIN users o ON o.id = t.owner_id
+LEFT JOIN users r ON r.id = t.revoked_by
+ORDER BY t.created_at DESC, t.id DESC
+LIMIT ?1
+`
+
+type ListAdminAPITokensRow struct {
+	ID            string
+	Name          string
+	Hint          string
+	Mode          string
+	EnvScope      string
+	CreatedAt     int64
+	ExpiresAt     sql.NullInt64
+	LastUsedAt    sql.NullInt64
+	LastUsedIp    string
+	RevokedAt     sql.NullInt64
+	OwnerID       string
+	OwnerName     string
+	OwnerKind     string
+	OwnerDisabled int64
+	OwnerDeleted  int64
+	RevokedByName string
+}
+
+// Every token on the server, whoever owns it, newest first and by ID descending among tokens made at the same
+// instant (D-06, D-08). The columns are named, never t.*, so no hash or previous hint can reach the Go type (D-07).
+// The owner's username, kind, disabled flag and whether it is deleted come from users; the revoker's username
+// from a second join on revoked_by (empty when no user matches).
+func (q *Queries) ListAdminAPITokens(ctx context.Context, lim int64) ([]ListAdminAPITokensRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAdminAPITokens, lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAdminAPITokensRow
+	for rows.Next() {
+		var i ListAdminAPITokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Hint,
+			&i.Mode,
+			&i.EnvScope,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.LastUsedAt,
+			&i.LastUsedIp,
+			&i.RevokedAt,
+			&i.OwnerID,
+			&i.OwnerName,
+			&i.OwnerKind,
+			&i.OwnerDisabled,
+			&i.OwnerDeleted,
+			&i.RevokedByName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

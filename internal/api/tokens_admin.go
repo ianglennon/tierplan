@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -21,6 +22,82 @@ func tokenAdminManage() rbac.Requirement {
 		SessionOnlyForTokens("the tokens of other people are managed by a signed-in instance admin (D-06)")
 }
 
+// tokenPageDefault and tokenPageMax are the page sizes of GET /api/tokens, the same as the audit list (D-08).
+const (
+	tokenPageDefault = 50
+	tokenPageMax     = 100
+)
+
+// AdminTokenOwnerBody is the owner of a token in the admin list.
+type AdminTokenOwnerBody struct {
+	ID       string `json:"id" doc:"The owner's ID"`
+	Name     string `json:"name" doc:"The owner's username, kept when the account was deleted"`
+	Kind     string `json:"kind" doc:"user for a person, service for a service account"`
+	Disabled bool   `json:"disabled" doc:"True while the account is disabled"`
+	Deleted  bool   `json:"deleted" doc:"True when the account was deleted"`
+}
+
+// AdminTokenEnvBody is one environment of a listed token in the admin list.
+type AdminTokenEnvBody struct {
+	ID   string `json:"id" doc:"The environment's ID"`
+	Name string `json:"name" doc:"The environment's name"`
+}
+
+// AdminTokenBody is one token of the server as an instance admin sees it. The secret, its hash and the
+// previous secret's hash and hint never appear.
+type AdminTokenBody struct {
+	ID         string     `json:"id" doc:"The token's ID, to revoke it by"`
+	Name       string     `json:"name" doc:"The name the owner gave the token"`
+	Hint       string     `json:"hint" doc:"The token's prefix and last four characters, to recognise it by"`
+	Mode       string     `json:"mode" doc:"What the token may do: read or write"`
+	EnvScope   string     `json:"envScope" doc:"Which environments the token reaches: all or listed"`
+	CreatedAt  time.Time  `json:"createdAt" doc:"When the token was created"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty" doc:"When the token stops working; absent when it never expires"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty" doc:"When the token last authenticated a request; absent when it never has"`
+	LastUsedIP string     `json:"lastUsedIp,omitempty" doc:"The address of that request; absent when the token was never used"`
+	Status     string     `json:"status" enum:"active,expired,revoked" doc:"active, expired (its expiry has passed) or revoked. A revoked token that is also past its expiry is revoked"`
+	// Envs is present for a listed token only. omitzero, not omitempty, keeps a listed token whose
+	// environments were all deleted showing [] while an all-environments token has no key.
+	Envs      []AdminTokenEnvBody `json:"envs,omitzero" doc:"The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment"`
+	RevokedAt *time.Time          `json:"revokedAt,omitempty" doc:"When the token was revoked, by whoever revoked it; present only for a revoked token"`
+	RevokedBy string              `json:"revokedBy,omitempty" doc:"The username of whoever revoked the token; present only together with revokedAt, absent when that user is no longer known"`
+	Owner     AdminTokenOwnerBody `json:"owner" doc:"Who owns the token"`
+}
+
+// AdminTokensBody is one page of the admin token list.
+type AdminTokensBody struct {
+	Items            []AdminTokenBody `json:"items" doc:"The tokens of this page, newest first"`
+	APITokensEnabled bool             `json:"apiTokensEnabled" doc:"Whether API tokens are on for this instance. The list is readable while they are off"`
+}
+
+// AdminTokensOutput wraps AdminTokensBody for huma.
+type AdminTokensOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         AdminTokensBody
+}
+
+// ListAdminTokensInput is the query of GET /api/tokens.
+type ListAdminTokensInput struct {
+	Limit int `query:"limit" minimum:"1" doc:"Page size; 50 by default, at most 100"`
+}
+
+// adminTokenBodyOf is the wire shape of one token of the admin list.
+func adminTokenBodyOf(t access.AdminToken) AdminTokenBody {
+	b := AdminTokenBody{
+		ID: t.ID, Name: t.Name, Hint: t.Hint, Mode: t.Mode, EnvScope: t.EnvScope, CreatedAt: t.CreatedAt,
+		ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP, Status: t.Status,
+		RevokedAt: t.RevokedAt, RevokedBy: t.RevokedByName,
+		Owner: AdminTokenOwnerBody{ID: t.Owner.ID, Name: t.Owner.Name, Kind: t.Owner.Kind, Disabled: t.Owner.Disabled, Deleted: t.Owner.Deleted},
+	}
+	if t.Envs != nil {
+		b.Envs = make([]AdminTokenEnvBody, 0, len(t.Envs))
+		for _, e := range t.Envs {
+			b.Envs = append(b.Envs, AdminTokenEnvBody{ID: e.ID, Name: e.Name})
+		}
+	}
+	return b
+}
+
 // AdminRevokeTokenInput names one token on the server.
 type AdminRevokeTokenInput struct {
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
@@ -31,6 +108,7 @@ type AdminRevokeTokenInput struct {
 // registerTokenAdmin registers the routes an instance admin uses over every token on the server. They are
 // session-only and need users.manage (D-06).
 func registerTokenAdmin(r *httpx.Router, d AccessDeps) {
+	registerTokenAdminList(r, d)
 	admin := func(ctx context.Context) (*rbac.Principal, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
@@ -60,5 +138,34 @@ func registerTokenAdmin(r *httpx.Router, d AccessDeps) {
 			return nil, tokenError(d, "revoke token", err)
 		}
 		return nil, nil
+	})
+}
+
+// registerTokenAdminList registers the admin token list.
+func registerTokenAdminList(r *httpx.Router, d AccessDeps) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "listTokens",
+		Method:      http.MethodGet,
+		Path:        "/api/tokens",
+		Summary:     "List every API token on the server",
+		Description: "An instance admin lists the tokens of every person and service account, newest first, 50 per page by default " +
+			"and 100 at most. Each token carries its owner and, once revoked, when and by whom. The secret, its hash and the " +
+			"previous secret are never listed. Session only: a token is refused with session_required.",
+		Tags: []string{"users"},
+	}, tokenAdminManage(), func(ctx context.Context, in *ListAdminTokensInput) (*AdminTokensOutput, error) {
+		limit := in.Limit
+		if limit <= 0 {
+			limit = tokenPageDefault
+		}
+		limit = min(limit, tokenPageMax)
+		items, _, err := d.Access.ListAdminTokens(ctx, access.AdminTokenFilter{Limit: limit})
+		if err != nil {
+			return nil, tokenError(d, "list tokens", err)
+		}
+		body := AdminTokensBody{Items: make([]AdminTokenBody, 0, len(items)), APITokensEnabled: d.Instance.APITokensEnabled()}
+		for _, t := range items {
+			body.Items = append(body.Items, adminTokenBodyOf(t))
+		}
+		return &AdminTokensOutput{CacheControl: "no-store", Body: body}, nil
 	})
 }

@@ -6791,6 +6791,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every API token on the server
+         * @description An instance admin lists the tokens of every person and service account, newest first, 50 per page by default and 100 at most. Each token carries its owner and, once revoked, when and by whom. The secret, its hash and the previous secret are never listed. Session only: a token is refused with session_required.
+         */
+        get: operations["listTokens"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tokens/{id}": {
         parameters: {
             query?: never;
@@ -7542,6 +7562,75 @@ export interface components {
             overlays: components["schemas"]["OverlayUsageBody"][] | null;
             /** @description One row per address pool, in the order the swarm or the daemon lists them. Empty when a swarm was never measured */
             pools: components["schemas"]["AddressPoolBody"][] | null;
+        };
+        AdminTokenBody: {
+            /**
+             * Format: date-time
+             * @description When the token was created
+             */
+            createdAt: string;
+            /** @description Which environments the token reaches: all or listed */
+            envScope: string;
+            /** @description The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment */
+            envs?: components["schemas"]["AdminTokenEnvBody"][] | null;
+            /**
+             * Format: date-time
+             * @description When the token stops working; absent when it never expires
+             */
+            expiresAt?: string;
+            /** @description The token's prefix and last four characters, to recognise it by */
+            hint: string;
+            /** @description The token's ID, to revoke it by */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the token last authenticated a request; absent when it never has
+             */
+            lastUsedAt?: string;
+            /** @description The address of that request; absent when the token was never used */
+            lastUsedIp?: string;
+            /** @description What the token may do: read or write */
+            mode: string;
+            /** @description The name the owner gave the token */
+            name: string;
+            /** @description Who owns the token */
+            owner: components["schemas"]["AdminTokenOwnerBody"];
+            /**
+             * Format: date-time
+             * @description When the token was revoked, by whoever revoked it; present only for a revoked token
+             */
+            revokedAt?: string;
+            /** @description The username of whoever revoked the token; present only together with revokedAt, absent when that user is no longer known */
+            revokedBy?: string;
+            /**
+             * @description active, expired (its expiry has passed) or revoked. A revoked token that is also past its expiry is revoked
+             * @enum {string}
+             */
+            status: "active" | "expired" | "revoked";
+        };
+        AdminTokenEnvBody: {
+            /** @description The environment's ID */
+            id: string;
+            /** @description The environment's name */
+            name: string;
+        };
+        AdminTokenOwnerBody: {
+            /** @description True when the account was deleted */
+            deleted: boolean;
+            /** @description True while the account is disabled */
+            disabled: boolean;
+            /** @description The owner's ID */
+            id: string;
+            /** @description user for a person, service for a service account */
+            kind: string;
+            /** @description The owner's username, kept when the account was deleted */
+            name: string;
+        };
+        AdminTokensBody: {
+            /** @description Whether API tokens are on for this instance. The list is readable while they are off */
+            apiTokensEnabled: boolean;
+            /** @description The tokens of this page, newest first */
+            items: components["schemas"]["AdminTokenBody"][] | null;
         };
         AdoptCheckBody: {
             /** @description True when a pasted file has an error, so nothing was compared with what runs: gaps and ownershipOnly are then empty */
@@ -35714,6 +35803,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImpactBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listTokens: {
+        parameters: {
+            query?: {
+                /** @description Page size; 50 by default, at most 100 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminTokensBody"];
                 };
             };
             /** @description Error */

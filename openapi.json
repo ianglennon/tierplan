@@ -707,6 +707,168 @@
         ],
         "type": "object"
       },
+      "AdminTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "description": "When the token was created",
+            "format": "date-time",
+            "type": "string"
+          },
+          "envScope": {
+            "description": "Which environments the token reaches: all or listed",
+            "type": "string"
+          },
+          "envs": {
+            "description": "The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment",
+            "items": {
+              "$ref": "#/components/schemas/AdminTokenEnvBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "description": "When the token stops working; absent when it never expires",
+            "format": "date-time",
+            "type": "string"
+          },
+          "hint": {
+            "description": "The token's prefix and last four characters, to recognise it by",
+            "type": "string"
+          },
+          "id": {
+            "description": "The token's ID, to revoke it by",
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "description": "When the token last authenticated a request; absent when it never has",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastUsedIp": {
+            "description": "The address of that request; absent when the token was never used",
+            "type": "string"
+          },
+          "mode": {
+            "description": "What the token may do: read or write",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name the owner gave the token",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/AdminTokenOwnerBody",
+            "description": "Who owns the token"
+          },
+          "revokedAt": {
+            "description": "When the token was revoked, by whoever revoked it; present only for a revoked token",
+            "format": "date-time",
+            "type": "string"
+          },
+          "revokedBy": {
+            "description": "The username of whoever revoked the token; present only together with revokedAt, absent when that user is no longer known",
+            "type": "string"
+          },
+          "status": {
+            "description": "active, expired (its expiry has passed) or revoked. A revoked token that is also past its expiry is revoked",
+            "enum": [
+              "active",
+              "expired",
+              "revoked"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hint",
+          "mode",
+          "envScope",
+          "createdAt",
+          "status",
+          "owner"
+        ],
+        "type": "object"
+      },
+      "AdminTokenEnvBody": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The environment's ID",
+            "type": "string"
+          },
+          "name": {
+            "description": "The environment's name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AdminTokenOwnerBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "description": "True when the account was deleted",
+            "type": "boolean"
+          },
+          "disabled": {
+            "description": "True while the account is disabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The owner's ID",
+            "type": "string"
+          },
+          "kind": {
+            "description": "user for a person, service for a service account",
+            "type": "string"
+          },
+          "name": {
+            "description": "The owner's username, kept when the account was deleted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "disabled",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "AdminTokensBody": {
+        "additionalProperties": false,
+        "properties": {
+          "apiTokensEnabled": {
+            "description": "Whether API tokens are on for this instance. The list is readable while they are off",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "The tokens of this page, newest first",
+            "items": {
+              "$ref": "#/components/schemas/AdminTokenBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "apiTokensEnabled"
+        ],
+        "type": "object"
+      },
       "AdoptCheckBody": {
         "additionalProperties": false,
         "properties": {
@@ -58078,6 +58240,59 @@
         "summary": "Remove a user from a team",
         "tags": [
           "teams"
+        ]
+      }
+    },
+    "/api/tokens": {
+      "get": {
+        "description": "An instance admin lists the tokens of every person and service account, newest first, 50 per page by default and 100 at most. Each token carries its owner and, once revoked, when and by whom. The secret, its hash and the previous secret are never listed. Session only: a token is refused with session_required.",
+        "operationId": "listTokens",
+        "parameters": [
+          {
+            "description": "Page size; 50 by default, at most 100",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Page size; 50 by default, at most 100",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTokensBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List every API token on the server",
+        "tags": [
+          "users"
         ]
       }
     },
