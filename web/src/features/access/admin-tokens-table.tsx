@@ -412,15 +412,36 @@ export function AdminTokensTable() {
   // The rows on screen belong to the filters before this one, until the new first page is there.
   const stale = query.isPlaceholderData;
 
-  // The search text is the field's own; the URL follows it after a pause in typing. The latest
-  // values sit in a ref, so the effect below runs for a new text and for nothing else: a Clear that
-  // empties the URL must not be undone by the text it has not yet stopped waiting for.
-  const [text, setText] = useState(search.q ?? "");
+  // The search text is the field's own; the URL follows it after a pause in typing, and the field
+  // follows the URL when something else changes it (the bell's link, back and forward).
+  // The latest values sit in a ref, so the push effect runs for a new text and for nothing else: a
+  // Clear that empties the URL must not be undone by the text it has not yet stopped waiting for.
+  // `sent` holds the values the field has put in the URL that the URL has not shown yet. A URL
+  // value found in it is the field's own echo and leaves the text alone, even when the person has
+  // typed on since; any other new value came from outside and replaces the text, and the
+  // values still waiting are dropped with it.
+  const urlText = search.q ?? "";
+  const [text, setText] = useState(urlText);
   const settledText = useDebounced(text.trim(), searchTiming.debounceMs);
-  const latest = useRef({ q: search.q, navigate });
-  latest.current = { q: search.q, navigate };
+  const latest = useRef({ q: urlText, navigate });
+  latest.current = { q: urlText, navigate };
+  const sent = useRef<string[]>([]);
+  const seenUrlText = useRef(urlText);
   useEffect(() => {
-    if (settledText === (latest.current.q ?? "")) return;
+    if (urlText === seenUrlText.current) return;
+    seenUrlText.current = urlText;
+    const echo = sent.current.indexOf(urlText);
+    if (echo >= 0) {
+      sent.current = sent.current.slice(echo + 1);
+      return;
+    }
+    sent.current = [];
+    setText(urlText);
+  }, [urlText]);
+  useEffect(() => {
+    // Compared with what the URL holds, or will hold once the field's navigations have landed.
+    if (settledText === (sent.current.at(-1) ?? latest.current.q)) return;
+    sent.current.push(settledText);
     void latest.current.navigate({
       search: (prev) => ({ ...prev, q: settledText || undefined }),
       replace: true,
@@ -432,6 +453,7 @@ export function AdminTokensTable() {
   }
   function clear() {
     setText("");
+    if ((sent.current.at(-1) ?? latest.current.q) !== "") sent.current.push("");
     void navigate({ search: {}, replace: true });
   }
 

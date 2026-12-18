@@ -241,6 +241,89 @@ describe("the filters", () => {
     expect(document.activeElement).toBe(field);
   });
 
+  it("follows the URL's search when it changes from outside, and on back and forward", async () => {
+    const router = renderTab("/settings/access/tokens?q=ops");
+    await rows();
+    const field = () =>
+      screen.getByRole("searchbox", { name: "Search API tokens" }) as HTMLInputElement;
+    expect(field().value).toBe("ops");
+
+    // The bell's link to the service account tokens carries no q.
+    await act(async () => {
+      await router.navigate({ to: "/settings/access/tokens", search: { kind: "service" } });
+    });
+    await waitFor(() => expect(field().value).toBe(""));
+    expect(urlSearch(router)).toEqual({ kind: "service" });
+    await waitFor(() => expect(requests.at(-1)?.has("q")).toBe(false));
+    expect(screen.getByRole("combobox", { name: /^Owner/ }).textContent).toBe("Service accounts");
+
+    await act(async () => {
+      router.history.back();
+    });
+    await waitFor(() => expect(field().value).toBe("ops"));
+    expect(urlSearch(router)).toEqual({ q: "ops" });
+    await settled(queryClient);
+    expect(urlSearch(router)).toEqual({ q: "ops" });
+  });
+
+  it("does not bring text typed before an outside change back, when its pause ends later", async () => {
+    // A pause that never ends by itself: the text stays pending until the test shortens it.
+    searchTiming.debounceMs = 60_000;
+    const router = renderTab("/settings/access/tokens?q=ops");
+    await rows();
+    const field = () =>
+      screen.getByRole("searchbox", { name: "Search API tokens" }) as HTMLInputElement;
+    fireEvent.change(field(), { target: { value: "abc" } });
+    expect(field().value).toBe("abc");
+
+    await act(async () => {
+      await router.navigate({ to: "/settings/access/tokens", search: { kind: "service" } });
+    });
+    await waitFor(() => expect(field().value).toBe(""));
+
+    // The pause is over now: a text that was waiting must not be pushed.
+    searchTiming.debounceMs = 0;
+    await choose(/^Status/, "Expired");
+    await waitFor(() => expect(urlSearch(router)).toEqual({ kind: "service", status: "expired" }));
+    await settled(queryClient);
+    expect(urlSearch(router)).toEqual({ kind: "service", status: "expired" });
+    expect(field().value).toBe("");
+  });
+
+  it("keeps what is typed while the field's own navigation is still on its way", async () => {
+    const router = renderTab();
+    await rows();
+    const field = () =>
+      screen.getByRole("searchbox", { name: "Search API tokens" }) as HTMLInputElement;
+    // No pause, so each change goes to the URL at once and the first answer arrives after the second.
+    fireEvent.change(field(), { target: { value: "o" } });
+    fireEvent.change(field(), { target: { value: "op" } });
+    expect(field().value).toBe("op");
+    await waitFor(() => expect(urlSearch(router)).toEqual({ q: "op" }));
+    await settled(queryClient);
+    expect(field().value).toBe("op");
+    expect(urlSearch(router)).toEqual({ q: "op" });
+    expect(requests.at(-1)?.get("q")).toBe("op");
+  });
+
+  it("does not let a pause still running undo Clear filters", async () => {
+    searchTiming.debounceMs = 60_000;
+    const router = renderTab("/settings/access/tokens?q=ops&kind=user");
+    await rows();
+    const field = () =>
+      screen.getByRole("searchbox", { name: "Search API tokens" }) as HTMLInputElement;
+    fireEvent.change(field(), { target: { value: "abc" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(urlSearch(router)).toEqual({}));
+    expect(field().value).toBe("");
+    searchTiming.debounceMs = 0;
+    await choose(/^Status/, "Expired");
+    await waitFor(() => expect(urlSearch(router)).toEqual({ status: "expired" }));
+    await settled(queryClient);
+    expect(urlSearch(router)).toEqual({ status: "expired" });
+    expect(field().value).toBe("");
+  });
+
   it("shows Clear filters only when something differs, and leaves an empty URL after it", async () => {
     const router = renderTab();
     await rows();
