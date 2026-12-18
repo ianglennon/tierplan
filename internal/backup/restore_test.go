@@ -161,6 +161,8 @@ type buildOpts struct {
 	// tokenRows writes two api_tokens rows owned by u-b (one live, one revoked) and an api_token_envs
 	// row tying the first to env-b: rows Export would have left out, as a hand-built or damaged file could hold.
 	tokenRows bool
+	// afterRows runs once the rows above are written, to add what the fixture needs of its own (a trigger, say).
+	afterRows func(exec func(q string, args ...any))
 	// migrateTo stops the fixture's migrations at this schema version; 0 runs them all.
 	migrateTo int64
 }
@@ -226,6 +228,9 @@ func buildBackup(t *testing.T, o buildOpts) []byte {
 		exec(`INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by, revoked_at, revoked_by)
 			VALUES ('tok-revoked', 'u-b', 'revoked', x'0202020202020202020202020202020202020202020202020202020202020202', 'hint-2', 'read', 'all', 1, 'u-b', 2, 'u-b')`)
 		exec(`INSERT INTO api_token_envs (token_id, env_id) VALUES ('tok-live', 'env-b')`)
+	}
+	if o.afterRows != nil {
+		o.afterRows(exec)
 	}
 	source, err := vault.New(bytes.Repeat([]byte{3}, 32), "source")
 	if err != nil {
@@ -879,4 +884,49 @@ func TestRestoreDropsTokenRows(t *testing.T) {
 	t.Run("a file from a schema older than the token tables restores with both tables present and empty", func(t *testing.T) {
 		check(t, buildOpts{migrateTo: 53})
 	})
+}
+
+// TestRestoreThatCannotCommitLeavesTheLiveTokensAlone: the two token deletes are part of the transaction
+// that commits the restore. The file carries a trigger that breaks the commit when an api_tokens row is
+// deleted, so the restore fails whole: nothing is staged and the live database, with a token revoked in
+// it, is byte for byte the one before.
+func TestRestoreThatCannotCommitLeavesTheLiveTokensAlone(t *testing.T) {
+	ctx := context.Background()
+	dir, target, _ := liveInstall(t)
+
+	// The live database holds a revoked token, as one revoked after the backup was taken would be.
+	live, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.Write.ExecContext(ctx, `INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by, revoked_at, revoked_by)
+		SELECT 'tok-live-revoked', id, 'revoked', x'0303030303030303030303030303030303030303030303030303030303030303', 'hint-3', 'read', 'all', 1, id, 2, id
+		FROM users LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := hashDatabase(t, dir)
+
+	file := buildBackup(t, buildOpts{tokenRows: true, afterRows: func(exec func(string, ...any)) {
+		exec(`CREATE TABLE tripwire_parent (id INTEGER PRIMARY KEY)`)
+		exec(`CREATE TABLE tripwire_child (parent_id INTEGER REFERENCES tripwire_parent(id) DEFERRABLE INITIALLY DEFERRED)`)
+		exec(`CREATE TRIGGER tripwire AFTER DELETE ON api_tokens
+			BEGIN INSERT INTO tripwire_child (parent_id) VALUES (999); END`)
+	}})
+	staged, err := backup.Stage(ctx, bytes.NewReader(file), []byte(exportPass), dir, schemaOfBinary(t))
+	if err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	if err := staged.Prepare(ctx, target, restoreOptions); err == nil {
+		t.Fatal("Prepare succeeded although the transaction that deletes the tokens cannot commit")
+	}
+	if _, err := os.Stat(staged.Dir); err == nil {
+		t.Error("the staging directory survived a failed Prepare")
+	}
+	assertNoStaging(t, dir)
+	if got := hashDatabase(t, dir); got != before {
+		t.Error("the live database changed")
+	}
 }
