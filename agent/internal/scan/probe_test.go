@@ -87,8 +87,8 @@ func TestProbeReadsDBFromAStoppedVolume(t *testing.T) {
 	eng.mu.Lock()
 	defer eng.mu.Unlock()
 	spec := eng.lastSpec
-	if !strings.HasPrefix(spec.Name, probeNamePrefix) || len(spec.Name) != len(probeNamePrefix)+8 {
-		t.Errorf("probe container name = %q, want %s and 8 hex characters", spec.Name, probeNamePrefix)
+	if !strings.HasPrefix(spec.Name, scanwire.ProbeNamePrefix) || len(spec.Name) != len(scanwire.ProbeNamePrefix)+8 {
+		t.Errorf("probe container name = %q, want %s and 8 hex characters", spec.Name, scanwire.ProbeNamePrefix)
 	}
 	if spec.Config.Labels[scanwire.RoleLabel] != scanwire.RoleScanner || spec.Config.Labels[scanwire.KeepLabel] != "true" {
 		t.Errorf("probe labels = %v, want the scanner's role and keep labels so the sweep finds a leftover", spec.Config.Labels)
@@ -427,6 +427,89 @@ func TestProbeTriesOnceWhenTheEngineAnsweredTheCreate(t *testing.T) {
 	_, asked := clk.waits()
 	if slices.Contains(asked, probeLateCreatePause) {
 		t.Errorf("the agent waited %v between tries, want no wait after an answered create", probeLateCreatePause)
+	}
+}
+
+// seedStaleProbeHost holds the volume file, a stale probe and the two lookalikes
+// the sweep must leave: a labelled name that is not a probe's, and a probe's name
+// without the scanner label.
+func seedStaleProbeHost(t *testing.T, eng *fakeEngine) {
+	t.Helper()
+	body, _, _ := fixtureMetadata(t)
+	eng.putVolumeFile(scanwire.VolumeName, dbFile, body)
+	seedContainer(eng, scanwire.ProbeNamePrefix+"0123abcd", scannerLabels(), false)
+	seedContainer(eng, scanwire.ProbeNamePrefix+"xyz", scannerLabels(), false)
+	seedContainer(eng, scanwire.ProbeNamePrefix+"feedf00d", nil, false)
+}
+
+// lookalikeNames are the containers seedStaleProbeHost seeds that must survive.
+func lookalikeNames() []string {
+	return []string{scanwire.ProbeNamePrefix + "feedf00d", scanwire.ProbeNamePrefix + "xyz"}
+}
+
+func TestRefreshSweepsAStaleProbe(t *testing.T) {
+	s, eng := probeRig(t, nil)
+	seedStaleProbeHost(t, eng)
+
+	facts := refreshed(t, s)
+
+	if facts.DB != wire.ScanDBPresent {
+		t.Errorf("facts DB = %q, want present", facts.DB)
+	}
+	got := eng.containerNames()
+	slices.Sort(got)
+	if want := lookalikeNames(); !slices.Equal(got, want) {
+		t.Errorf("containers left = %v, want only the lookalikes %v", got, want)
+	}
+	if creates, _, _, _, _ := eng.counts(); creates != 1 {
+		t.Errorf("creates=%d, want 1: the new probe was made and removed", creates)
+	}
+}
+
+func TestLightRefreshSweepsAStaleProbe(t *testing.T) {
+	s, eng := probeRig(t, nil)
+	seedStaleProbeHost(t, eng)
+
+	s.refresh(testsupport.Context(t), true)
+
+	got := eng.containerNames()
+	slices.Sort(got)
+	if want := lookalikeNames(); !slices.Equal(got, want) {
+		t.Errorf("containers left = %v, want only the lookalikes %v", got, want)
+	}
+	if creates, _, _, _, _ := eng.counts(); creates != 0 {
+		t.Errorf("creates=%d, want none from a light refresh", creates)
+	}
+}
+
+func TestReadOnlyRefreshLeavesAStaleProbe(t *testing.T) {
+	s, eng := probeRig(t, func(c *Config) { c.ReadOnly = true })
+	seedStaleProbeHost(t, eng)
+
+	refreshed(t, s)
+
+	if !slices.Contains(eng.containerNames(), scanwire.ProbeNamePrefix+"0123abcd") {
+		t.Errorf("containers = %v, want the stale probe left: a read-only agent removes nothing", eng.containerNames())
+	}
+	if len(eng.containerNames()) != 3 {
+		t.Errorf("containers = %v, want the three seeded ones and the agent's own probe gone", eng.containerNames())
+	}
+}
+
+func TestRefreshCarriesOnWhenTheProbeListFails(t *testing.T) {
+	s, eng := probeRig(t, nil)
+	seedStaleProbeHost(t, eng)
+	eng.mu.Lock()
+	eng.errs["ContainerList"] = errInjected
+	eng.mu.Unlock()
+
+	facts := refreshed(t, s)
+
+	if facts.DB != wire.ScanDBPresent {
+		t.Errorf("facts DB = %q, want present: a failed list must not stop the refresh", facts.DB)
+	}
+	if !slices.Contains(eng.containerNames(), scanwire.ProbeNamePrefix+"0123abcd") {
+		t.Errorf("containers = %v, want the stale probe left when the list failed", eng.containerNames())
 	}
 }
 

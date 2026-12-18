@@ -7,20 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
-
-// probeName is the name of a probe container (probe.go): probeNamePrefix and the
-// 8 hex characters of its random suffix.
-var probeName = regexp.MustCompile(`^` + regexp.QuoteMeta(probeNamePrefix) + `[0-9a-f]{8}$`)
 
 // isScannerContainerName says whether a container name is one the agent gives a
 // scanner container: the scanner itself, or a probe a killed agent left behind.
 // A probe that is left blocks the volume's removal, so it is swept too.
 func isScannerContainerName(name string) bool {
-	return name == scanwire.ContainerName || probeName.MatchString(name)
+	return name == scanwire.ContainerName || scanwire.IsProbeName(name)
 }
 
 // Sweep is the startup cleanup (D-04): it removes, in any state, the scanner

@@ -142,8 +142,8 @@ func TestStartupCleanupOnAHostWithScanningOffKeepsTheVolume(t *testing.T) {
 // The sweep's probe-name rule matches every name the probe gives (probe.go).
 func TestSweepKnowsTheProbesNames(t *testing.T) {
 	for _, suffix := range []string{"00000000", "deadbeef", "0123abcd"} {
-		if !isScannerContainerName(probeNamePrefix + suffix) {
-			t.Errorf("probe name %q is not recognised", probeNamePrefix+suffix)
+		if !isScannerContainerName(scanwire.ProbeNamePrefix + suffix) {
+			t.Errorf("probe name %q is not recognised", scanwire.ProbeNamePrefix+suffix)
 		}
 	}
 	for _, n := range []string{"tierplan-scanner-probe-", "tierplan-scanner-probe-DEADBEEF", "tierplan-scanner-probe-0123abcd0", "x-tierplan-scanner"} {
