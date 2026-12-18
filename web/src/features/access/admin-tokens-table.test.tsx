@@ -610,6 +610,36 @@ describe("facts that are missing, and the states of a row", () => {
     );
   });
 
+  it("gives the Owner cell the tall padding when it shows a badge, and the Status cell when it shows a second line under a badge", async () => {
+    items = [
+      token({ id: "t1", name: "plain" }),
+      token({ id: "t2", name: "robot", owner: owner({ id: "s1", name: "ci", kind: "service" }) }),
+      token({ id: "t3", name: "sleepy", owner: owner({ id: "u2", name: "bob", disabled: true }) }),
+      token({ id: "t4", name: "orphan", owner: owner({ name: "gone", deleted: true }) }),
+      token({
+        id: "t5",
+        name: "revoked-one",
+        status: "revoked",
+        revokedAt: "2026-12-17T10:00:00Z",
+      }),
+      token({ id: "t6", name: "stale", status: "expired", expiresAt: "2026-12-01T10:00:00Z" }),
+    ];
+    renderTab("/settings/access/tokens?status=all");
+    const cellOf = async (name: string, nth: number) =>
+      (await rowOf(name)).querySelectorAll("td")[nth - 1] as HTMLElement;
+    const TALL = "py-2";
+    const SHORT = "py-0";
+    // Owner is the second column.
+    expect((await cellOf("plain", 2)).className).toContain(SHORT);
+    expect((await cellOf("robot", 2)).className).toContain(TALL);
+    expect((await cellOf("sleepy", 2)).className).toContain(TALL);
+    expect((await cellOf("orphan", 2)).className).toContain(SHORT);
+    // Status is the third: plain text over a phone's second line stays short; a badge over a line is tall.
+    expect((await cellOf("plain", 3)).className).toContain(SHORT);
+    expect((await cellOf("revoked-one", 3)).className).toContain(TALL);
+    expect((await cellOf("stale", 3)).className).toContain(TALL);
+  });
+
   it("shows markup in a token name and an owner name as text", async () => {
     const name = "<img src=x onerror=alert(1)>";
     const who = "<b>mallory</b>";

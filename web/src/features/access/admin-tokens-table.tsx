@@ -202,8 +202,19 @@ const COLUMNS: readonly Column[] = [
     id: "token",
     cell: (token) => <NameCell token={{ name: token.name, hint: token.hint }} />,
   },
-  { id: "owner", cell: (token) => <Owner owner={token.owner} /> },
-  { id: "status", cell: (token) => <Status token={token} /> },
+  {
+    id: "owner",
+    // A badge sits beside the name and wraps under it on a narrow screen.
+    tall: (token) =>
+      !token.owner.deleted && (token.owner.kind === "service" || token.owner.disabled),
+    cell: (token) => <Owner owner={token.owner} />,
+  },
+  {
+    id: "status",
+    // A badge over its second line: when it was revoked and by whom, or the expiry on a phone.
+    tall: (token) => token.status !== "active",
+    cell: (token) => <Status token={token} />,
+  },
   {
     id: "access",
     from: "md",
