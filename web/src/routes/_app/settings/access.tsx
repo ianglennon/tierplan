@@ -17,6 +17,7 @@ const ACCESS_TABS = [
     to: "/settings/access/service-accounts",
     label: "serviceAccounts.tabLabel",
   },
+  { key: "tokens", to: "/settings/access/tokens", label: "adminTokens.tabLabel" },
 ] as const;
 
 // Settings > Access (D-25, D-60). Instance admins only: users.manage is global.

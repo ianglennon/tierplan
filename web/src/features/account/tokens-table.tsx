@@ -11,7 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n/use-t";
-import { formatAbsolute, formatClock } from "@/lib/format";
+import { formatAbsolute, formatClock, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 // How many skeleton rows keep the layout stable while loading (UI-SPEC).
@@ -81,19 +81,63 @@ function OverlapLine({ until }: { until: string }) {
   );
 }
 
+// RevokedLine is the third line of the Name cell of a token somebody else revoked: who did it and
+// when, in words, with the absolute time in a tooltip that opens on keyboard focus. A revoker the
+// server no longer knows reads "an admin"; a time that cannot be read is left out.
+function RevokedLine({ at, by }: { at: string; by?: string | undefined }) {
+  const t = useT();
+  const now = useNow();
+  const when = formatRelative(at, new Date(now), t);
+  const name = by?.trim() ? by : undefined;
+  let key = "tokens.revokedByUnknownNoTime";
+  if (name && when) key = "tokens.revokedBy";
+  else if (name) key = "tokens.revokedByNoTime";
+  else if (when) key = "tokens.revokedByUnknown";
+  const text = t(key, { name, when });
+  const absolute = formatAbsolute(at);
+  const line = (
+    <span
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip must open on keyboard focus (UI-SPEC D-66)
+      tabIndex={0}
+      className="w-fit rounded-sm text-xs text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      {text}
+    </span>
+  );
+  if (!absolute) return line;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{line}</TooltipTrigger>
+      <TooltipContent>{absolute}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 // hasOverlap says whether the Name cell will show its overlap line, so the cell can take the
 // padding of a cell with three lines.
-function hasOverlap(token: TokenInfo, now: number): boolean {
-  if (!token.previousUntil) return false;
+function hasOverlap(token: Pick<TokenInfo, "previousUntil" | "revokedAt">, now: number): boolean {
+  if (token.revokedAt || !token.previousUntil) return false;
   const end = Date.parse(token.previousUntil);
   return !Number.isNaN(end) && end > now && formatClock(token.previousUntil) !== undefined;
+}
+
+// hasThirdLine says whether the Name cell shows a third line, an overlap or a revoke, so the cell
+// can take the padding of a cell with three lines.
+function hasThirdLine(token: Pick<TokenInfo, "previousUntil" | "revokedAt">, now: number): boolean {
+  return !!token.revokedAt || hasOverlap(token, now);
 }
 
 // NameCell is the name cut to the column, with the whole name in a tooltip that
 // opens on keyboard focus, and the hint under it. The hint is plain text: it
 // identifies a token, it is not the secret, and it is never a control. While a
-// rotation's old secret still works, a third line says until when.
-function NameCell({ token }: { token: TokenInfo }) {
+// rotation's old secret still works, a third line says until when; for a token somebody else
+// revoked, the third line says who and when instead.
+export function NameCell({
+  token,
+}: {
+  token: Pick<TokenInfo, "name" | "hint"> &
+    Partial<Pick<TokenInfo, "previousUntil" | "revokedAt" | "revokedBy">>;
+}) {
   const [ref, truncated] = useIsTruncated<HTMLSpanElement>();
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -111,19 +155,29 @@ function NameCell({ token }: { token: TokenInfo }) {
         <TooltipContent className="max-w-sm break-all">{token.name}</TooltipContent>
       </Tooltip>
       <span className="font-mono text-xs text-muted-foreground">{token.hint}</span>
-      {token.previousUntil ? <OverlapLine until={token.previousUntil} /> : null}
+      {token.revokedAt ? (
+        <RevokedLine at={token.revokedAt} by={token.revokedBy} />
+      ) : token.previousUntil ? (
+        <OverlapLine until={token.previousUntil} />
+      ) : null}
     </div>
   );
 }
 
 // writesOffId is the id of a row's writes-off marker, which the Rotate button points at.
-export function writesOffId(token: TokenInfo): string {
+export function writesOffId(token: Pick<TokenInfo, "id">): string {
   return `token-${token.id}-writes-off`;
 }
 
 // AccessCell is the mode badge as text, never colour alone, and, for a stored read-and-write
 // token that acts as read-only now, the reason under it.
-function AccessCell({ token, writesOff }: { token: TokenInfo; writesOff: boolean }) {
+export function AccessCell({
+  token,
+  writesOff,
+}: {
+  token: Pick<TokenInfo, "id" | "mode">;
+  writesOff: boolean;
+}) {
   const t = useT();
   const write = token.mode === "write";
   return (
@@ -170,7 +224,7 @@ function EnvName({ env }: { env: TokenEnv }) {
 // EnvironmentsCell is "All" for a token that reaches every environment, and for a chosen set one
 // name per line, up to three, then "+N more" with the rest in a tooltip. A set whose environments
 // were all deleted says so and what to do about it.
-function EnvironmentsCell({ token }: { token: TokenInfo }) {
+export function EnvironmentsCell({ token }: { token: Pick<TokenInfo, "envScope" | "envs"> }) {
   const t = useT();
   if (token.envScope !== "listed") return <span>{t("tokens.environmentsAll")}</span>;
   const envs = token.envs ?? [];
@@ -217,7 +271,15 @@ function EnvironmentsCell({ token }: { token: TokenInfo }) {
   );
 }
 
-function ExpiresCell({ token }: { token: TokenInfo }) {
+// A revoked token shows no "Expired" badge, whatever its expiry says; a table with a Status column
+// of its own turns the badge off with showExpiredBadge.
+export function ExpiresCell({
+  token,
+  showExpiredBadge = true,
+}: {
+  token: Pick<TokenInfo, "expiresAt" | "expired"> & Partial<Pick<TokenInfo, "revokedAt">>;
+  showExpiredBadge?: boolean;
+}) {
   const t = useT();
   const [ref, truncated] = useIsTruncated<HTMLTimeElement>();
   if (!token.expiresAt) return <span>{t("tokens.never")}</span>;
@@ -237,7 +299,9 @@ function ExpiresCell({ token }: { token: TokenInfo }) {
         </TooltipTrigger>
         <TooltipContent>{formatAbsolute(token.expiresAt)}</TooltipContent>
       </Tooltip>
-      {token.expired ? <Badge variant="outline">{t("tokens.expired")}</Badge> : null}
+      {token.expired && showExpiredBadge && !token.revokedAt ? (
+        <Badge variant="outline">{t("tokens.expired")}</Badge>
+      ) : null}
     </div>
   );
 }
@@ -324,9 +388,9 @@ export function TokensTable({
             : tokens.map((token) => (
                 <TableRow
                   key={token.id}
-                  className={cn(ROW, token.expired && "text-muted-foreground")}
+                  className={cn(ROW, (token.expired || token.revokedAt) && "text-muted-foreground")}
                 >
-                  <TableCell className={hasOverlap(token, now) ? TALL_CELL : CELL}>
+                  <TableCell className={hasThirdLine(token, now) ? TALL_CELL : CELL}>
                     <NameCell token={token} />
                   </TableCell>
                   <TableCell className={writesOff && token.mode === "write" ? TALL_CELL : CELL}>
@@ -357,7 +421,7 @@ export function TokensTable({
                   </TableCell>
                   <TableCell className={cn(CELL, "text-right")}>
                     <div className="flex justify-end gap-2">
-                      {onRotate ? (
+                      {onRotate && !token.revokedAt ? (
                         <Button
                           ref={(button) => rotateRef?.(token.id, button)}
                           type="button"
@@ -384,7 +448,7 @@ export function TokensTable({
                           {t("tokens.rotate.button")}
                         </Button>
                       ) : null}
-                      {renderAction(token)}
+                      {token.revokedAt ? null : renderAction(token)}
                     </div>
                   </TableCell>
                 </TableRow>

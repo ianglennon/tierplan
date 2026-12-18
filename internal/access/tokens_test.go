@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
@@ -707,7 +708,9 @@ func TestListTokens(t *testing.T) {
 		gone := mk(t, f, "alice", "gone", nil)
 		mk(t, f, "alice", "kept", nil)
 		mk(t, f, "bob", "bobs", nil)
-		if err := f.svc.RevokeToken(f.ctx, testAdmin, "alice", gone.ID); err != nil {
+		// The owner revokes it, as DELETE /api/me/tokens/{id} does: a token somebody else revoked stays listed (D-10).
+		alice := audit.Actor{Type: audit.ActorUser, ID: "alice", Name: "alice"}
+		if err := f.svc.RevokeToken(f.ctx, alice, "alice", gone.ID); err != nil {
 			t.Fatal(err)
 		}
 		got, err := f.svc.ListTokens(f.ctx, "alice")
@@ -717,6 +720,274 @@ func TestListTokens(t *testing.T) {
 		bobs, err := f.svc.ListTokens(f.ctx, "bob")
 		if err != nil || len(bobs) != 1 || bobs[0].Name != "bobs" {
 			t.Fatalf("bob = %+v, %v", bobs, err)
+		}
+	})
+
+	adminActor := audit.Actor{Type: audit.ActorUser, ID: "boss", Name: "boss"}
+	ids := func(list []access.TokenInfo) []string {
+		out := make([]string, len(list))
+		for i, l := range list {
+			out[i] = l.ID
+		}
+		return out
+	}
+	sameIDs := func(t *testing.T, got []access.TokenInfo, want ...string) {
+		t.Helper()
+		if g := ids(got); !slices.Equal(g, want) {
+			t.Fatalf("ids = %v, want %v", g, want)
+		}
+	}
+
+	t.Run("tokens an admin revoked follow the live ones, latest revocation first, with who and when", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addAdmin(t, "boss")
+		old := mk(t, f, "alice", "old", nil)
+		f.clk.t = testNow.Add(time.Minute)
+		first := mk(t, f, "alice", "first", nil)
+		f.clk.t = testNow.Add(2 * time.Minute)
+		live1 := mk(t, f, "alice", "live1", nil)
+		f.clk.t = testNow.Add(3 * time.Minute)
+		live2 := mk(t, f, "alice", "live2", nil)
+		f.clk.t = testNow.Add(10 * time.Minute)
+		if err := f.svc.AdminRevokeToken(f.ctx, adminActor, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.clk.t = testNow.Add(20 * time.Minute)
+		if err := f.svc.AdminRevokeToken(f.ctx, adminActor, old.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.clk.t = testNow.Add(30 * time.Minute)
+		got, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Live newest first, then the latest revocation first: old (20 min) before first (10 min).
+		sameIDs(t, got, live2.ID, live1.ID, old.ID, first.ID)
+		for _, g := range got[:2] {
+			if g.RevokedAt != nil || g.RevokedByName != "" {
+				t.Fatalf("a live token %s carries a revocation: %+v", g.Name, g)
+			}
+		}
+		if g := got[2]; g.RevokedAt == nil || !g.RevokedAt.Equal(testNow.Add(20*time.Minute)) || g.RevokedByName != "boss" {
+			t.Fatalf("old = %+v, want revoked at +20m by boss", g)
+		}
+		if g := got[3]; g.RevokedAt == nil || !g.RevokedAt.Equal(testNow.Add(10*time.Minute)) || g.RevokedByName != "boss" {
+			t.Fatalf("first = %+v, want revoked at +10m by boss", g)
+		}
+		again, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil || !slices.Equal(ids(again), ids(got)) {
+			t.Fatalf("the second read = %v, %v; want the same order", ids(again), err)
+		}
+	})
+
+	t.Run("tokens revoked at one instant come back by ID descending, on every read", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addAdmin(t, "boss")
+		a := mk(t, f, "alice", "a", nil)
+		b := mk(t, f, "alice", "b", nil)
+		f.clk.t = testNow.Add(time.Hour)
+		for _, id := range []string{a.ID, b.ID} {
+			if err := f.svc.AdminRevokeToken(f.ctx, adminActor, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := []string{a.ID, b.ID}
+		slices.Sort(want)
+		slices.Reverse(want)
+		for range 3 {
+			got, err := f.svc.ListTokens(f.ctx, "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sameIDs(t, got, want...)
+		}
+	})
+
+	t.Run("a token its owner revoked is absent, and so is a revoked row with no revoker", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addAdmin(t, "boss")
+		own := mk(t, f, "alice", "own", nil)
+		orphan := mk(t, f, "alice", "orphan", nil)
+		kept := mk(t, f, "alice", "kept", nil)
+		alice := audit.Actor{Type: audit.ActorUser, ID: "alice", Name: "alice"}
+		if err := f.svc.RevokeToken(f.ctx, alice, "alice", own.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.exec(t, `UPDATE api_tokens SET revoked_at = ?, revoked_by = NULL WHERE id = ?`, testNow.UnixNano(), orphan.ID)
+		got, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameIDs(t, got, kept.ID)
+	})
+
+	t.Run("an admin's own token revoked through the admin route leaves their list (AM-02)", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addAdmin(t, "boss")
+		mine := mk(t, f, "boss", "mine", nil)
+		kept := mk(t, f, "boss", "kept", nil)
+		if err := f.svc.AdminRevokeToken(f.ctx, adminActor, mine.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.svc.ListTokens(f.ctx, "boss")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameIDs(t, got, kept.ID)
+	})
+
+	t.Run("a service account's list never shows a revoked token", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addServiceAccount(t, "deploy-bot")
+		f.addAdmin(t, "boss")
+		asService := access.ForServiceAccount()
+		mkSA := func(name string) access.TokenInfo {
+			t.Helper()
+			info, _, err := f.svc.CreateToken(f.ctx, adminActor, "deploy-bot", access.CreateTokenInput{Name: name}, asService)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return info
+		}
+		a := mkSA("a")
+		f.clk.t = testNow.Add(time.Minute)
+		b := mkSA("b")
+		f.clk.t = testNow.Add(2 * time.Minute)
+		live1 := mkSA("live1")
+		f.clk.t = testNow.Add(3 * time.Minute)
+		live2 := mkSA("live2")
+		if err := f.svc.RevokeToken(f.ctx, adminActor, "deploy-bot", a.ID, asService); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.svc.AdminRevokeToken(f.ctx, adminActor, b.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.svc.ListTokens(f.ctx, "deploy-bot", asService)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sameIDs(t, got, live2.ID, live1.ID)
+		for _, g := range got {
+			if g.RevokedAt != nil || g.RevokedByName != "" {
+				t.Fatalf("%s carries a revocation: %+v", g.Name, g)
+			}
+		}
+	})
+
+	t.Run("a listed token an admin revoked still names its environments", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addAdmin(t, "boss")
+		f.addEnv(t, "env-a", "Alpha")
+		f.assign(t, "alice", "operator", "env-a")
+		info, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "scoped", EnvScope: "listed", EnvIDs: []string{"env-a"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.svc.AdminRevokeToken(f.ctx, adminActor, info.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil || len(got) != 1 {
+			t.Fatalf("got = %+v, %v", got, err)
+		}
+		if len(got[0].Envs) != 1 || got[0].Envs[0].ID != "env-a" || got[0].Envs[0].Name != "Alpha" {
+			t.Fatalf("envs = %+v, want Alpha", got[0].Envs)
+		}
+	})
+
+	t.Run("a token revoked by an admin is never expired and has no overlap", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addAdmin(t, "boss")
+		exp := testNow.Add(time.Hour)
+		ends := mk(t, f, "alice", "ends", &exp)
+		rotating := mk(t, f, "alice", "rotating", nil)
+		if _, _, err := f.svc.RotateToken(f.ctx, testAdmin, "alice", rotating.ID, access.RotateTokenInput{KeepExpiry: true}); err != nil {
+			t.Fatal(err)
+		}
+		live, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range live {
+			if g.Name == "rotating" && g.PreviousUntil == nil {
+				t.Fatalf("rotating = %+v, want an overlap before the revoke", g)
+			}
+		}
+		for _, id := range []string{ends.ID, rotating.ID} {
+			if err := f.svc.AdminRevokeToken(f.ctx, adminActor, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.clk.t = exp.Add(time.Hour)
+		got, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got = %+v, %v", got, err)
+		}
+		for _, g := range got {
+			if g.RevokedAt == nil || g.Expired || g.PreviousUntil != nil {
+				t.Fatalf("%s = %+v, want revoked, not expired and with no overlap", g.Name, g)
+			}
+		}
+	})
+
+	t.Run("revoked rows hold no slot and no name", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addAdmin(t, "boss")
+		ci := mk(t, f, "alice", "ci", nil)
+		var revoked []string
+		revoked = append(revoked, ci.ID)
+		for i := range 2 {
+			revoked = append(revoked, mk(t, f, "alice", fmt.Sprintf("r%d", i), nil).ID)
+		}
+		for _, id := range revoked {
+			if err := f.svc.AdminRevokeToken(f.ctx, adminActor, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range access.MaxLiveTokens {
+			mk(t, f, "alice", fmt.Sprintf("t%02d", i), nil)
+		}
+		_, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "one-too-many"})
+		var lim *access.TokenLimitError
+		if !errors.Is(err, access.ErrTokenLimit) || !errors.As(err, &lim) || lim.Live != access.MaxLiveTokens {
+			t.Fatalf("51st = %v, want a TokenLimitError with Live 50", err)
+		}
+		f.exec(t, `DELETE FROM api_tokens WHERE name = 't00'`)
+		if _, _, err := f.svc.CreateToken(f.ctx, testAdmin, "alice", access.CreateTokenInput{Name: "ci"}); err != nil {
+			t.Fatalf("a new token named like the revoked ci: %v, want it accepted", err)
+		}
+	})
+
+	t.Run("a revoker who was deleted still gives a name, and an unknown one gives none", func(t *testing.T) {
+		f := newOwnedFixture(t)
+		f.addUser(t, "alice")
+		f.addAdmin(t, "boss")
+		deleted := mk(t, f, "alice", "deleted", nil)
+		unknown := mk(t, f, "alice", "unknown", nil)
+		if err := f.svc.AdminRevokeToken(f.ctx, adminActor, deleted.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.exec(t, `UPDATE users SET deleted_at = ? WHERE id = 'boss'`, testNow.UnixNano())
+		f.exec(t, `UPDATE api_tokens SET revoked_at = ?, revoked_by = 'nobody' WHERE id = ?`, testNow.UnixNano(), unknown.ID)
+		got, err := f.svc.ListTokens(f.ctx, "alice")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("got = %+v, %v", got, err)
+		}
+		byName := map[string]string{}
+		for _, g := range got {
+			if g.RevokedAt == nil {
+				t.Fatalf("%s has no RevokedAt", g.Name)
+			}
+			byName[g.Name] = g.RevokedByName
+		}
+		if byName["deleted"] != "boss" || byName["unknown"] != "" {
+			t.Fatalf("names = %v, want boss for the deleted revoker and none for the unknown one", byName)
 		}
 	})
 

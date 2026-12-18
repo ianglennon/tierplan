@@ -67,6 +67,8 @@ type TokenBody struct {
 	// environments were all deleted showing [] while an all-environments token has no key.
 	Envs          []TokenEnvBody `json:"envs,omitzero" doc:"The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment"`
 	PreviousUntil *time.Time     `json:"previousUntil,omitempty" doc:"When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once"`
+	RevokedAt     *time.Time     `json:"revokedAt,omitempty" doc:"When somebody other than you revoked the token. Present only in GET /api/me/tokens, for a token an admin revoked; absent for a live token"`
+	RevokedBy     string         `json:"revokedBy,omitempty" doc:"The username of whoever revoked the token. Present only together with revokedAt; absent when that user is no longer known"`
 }
 
 // TokenEnvBody is one environment of a listed token.
@@ -78,7 +80,7 @@ type TokenEnvBody struct {
 
 // TokensBody is the owner's tokens and the instance switch.
 type TokensBody struct {
-	Tokens           []TokenBody `json:"tokens" doc:"The caller's unrevoked tokens, newest first. Expired ones stay listed"`
+	Tokens           []TokenBody `json:"tokens" doc:"The caller's live tokens, newest first, and then, in the personal list, the tokens somebody else revoked, latest revocation first; they stay for 90 days. Expired ones stay listed"`
 	APITokensEnabled bool        `json:"apiTokensEnabled" doc:"Whether API tokens are on for this instance. While off, no token authenticates and none can be created"`
 	// APITokenWritesEnabled is the dialog-level switch: while off, a write token still authenticates but acts as read-only.
 	APITokenWritesEnabled bool `json:"apiTokenWritesEnabled" doc:"Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected"`
@@ -215,6 +217,7 @@ func tokenBody(t access.TokenInfo) TokenBody {
 		ID: t.ID, Name: t.Name, Hint: t.Hint, Mode: t.Mode, EnvScope: t.EnvScope,
 		CreatedAt: t.CreatedAt, ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP,
 		Expired: t.Expired, PreviousUntil: t.PreviousUntil,
+		RevokedAt: t.RevokedAt, RevokedBy: t.RevokedByName,
 	}
 	if t.Envs != nil {
 		b.Envs = make([]TokenEnvBody, 0, len(t.Envs))
@@ -274,7 +277,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 		Method:      http.MethodGet,
 		Path:        "/api/me/tokens",
 		Summary:     "List the signed-in user's API tokens",
-		Description: "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, " +
+		Description: "The caller's live personal tokens, newest first, then the ones somebody other than the caller revoked (revokedAt and revokedBy, the username only; they stay for 90 days), with the last four characters of each as a hint, " +
 			"each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, " +
 			"whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, " +
 			"each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. " +

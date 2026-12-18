@@ -69,12 +69,25 @@ type bearerServer struct {
 // env, with the token clock injected. A nil log discards the server's log.
 func newBearerServer(t *testing.T, env map[string]string, log *slog.Logger) *bearerServer {
 	t.Helper()
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
+	clk := &bearerClock{t: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}
 	vars := map[string]string{"TIERPLAN_DATA_DIR": t.TempDir() + "/data"}
 	for k, v := range env {
 		vars[k] = v
+	}
+	s := buildBearerServer(t, vars, log, clk)
+	s.ids = servertest.SeedArchetypes(t, s.srv.Store(), envA, envB)
+	return s
+}
+
+// buildBearerServer is newBearerServer without the data directory and without the
+// seeding: the real server over the data directory vars name, with the given token
+// clock injected, and no users or environments added. A test that builds a second
+// server over a directory that already holds them (a restore) uses it, and sets ids
+// itself. A nil log discards the server's log.
+func buildBearerServer(t *testing.T, vars map[string]string, log *slog.Logger, clk *bearerClock) *bearerServer {
+	t.Helper()
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
 	}
 	fl := pflag.NewFlagSet("bearer", pflag.ContinueOnError)
 	config.BindFlags(fl)
@@ -82,16 +95,12 @@ func newBearerServer(t *testing.T, env map[string]string, log *slog.Logger) *bea
 	if err != nil {
 		t.Fatal(err)
 	}
-	clk := &bearerClock{t: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)}
 	srv, err := server.Build(context.Background(), cfg, log, server.WithTokenClock(clk.now))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = srv.Close() })
-	return &bearerServer{
-		t: t, srv: srv, h: srv.Handler(), clk: clk,
-		ids: servertest.SeedArchetypes(t, srv.Store(), envA, envB),
-	}
+	return &bearerServer{t: t, srv: srv, h: srv.Handler(), clk: clk}
 }
 
 // mint stores a read-only, all-environments personal token for the archetype's

@@ -40,6 +40,9 @@ and they are not an upgrade tool: see [upgrade.md](upgrade.md) for that.
 
 - sessions, so a restore signs everyone out;
 - invite links, password reset links and **pending agent join tokens**;
+- **API tokens**, personal and service-account. Every token issued before a restore is refused after it, including one
+  that was revoked after the backup was taken. Service accounts come back with their roles and no tokens (see
+  [After a restore: API tokens](#after-a-restore-api-tokens));
 - **cached git mirrors** (the `git` directory of `/data`): they are a cache, and a restored instance fetches each one again
   on its first check;
 - **`stack_git_state`**, the result of the last check of each git stack. It is derived, so every git stack of a restored
@@ -152,6 +155,8 @@ Then **Restore backup** and type the instance's name to confirm. Only instance a
 
 TierPlan saves a snapshot of the current database first as `backups/prerestore-<time>.db` in the
 data directory, and keeps the newest three. The restore then replaces all state and restarts.
+Putting such a snapshot back by hand is not a restore: see
+[If you put back a copy of the data directory instead](#if-you-put-back-a-copy-of-the-data-directory-instead).
 
 **How it restarts** depends on `TIERPLAN_RESTORE_RESTART`:
 
@@ -225,6 +230,30 @@ on that check. Auto-deploy keeps its setting and its owner, so the first check o
 Check the **public URL** (Settings, General): the address a git host calls for a webhook is built on it, so on an
 instance with a different public URL you add the new address at the git host, which **Rotate secret** shows.
 
+## After a restore: API tokens
+
+No API token survives a restore. Service accounts come back with their roles and no tokens. Every script and
+dashboard that used a token now gets `401 invalid_token`, so create a new token for each one: people do it under
+**API tokens** in their user menu, and an instance admin does it on a service account's page. Nothing has to be
+turned back on. A token that was revoked after the backup was taken stays dead, because the restore deletes every
+token.
+
+### If you put back a copy of the data directory instead
+
+Copying the `/data` volume back, restoring a VM snapshot, or putting a `backups/prerestore-<time>.db` back by hand is
+not a restore. TierPlan cannot tell that it happened, and the tokens that were in that copy work again, including any
+you revoked after it was made. If you did one of these, do this before anybody uses a token:
+
+1. Start TierPlan with `TIERPLAN_API_TOKENS=off`. Every token is refused while it is set. See
+   [access.md](access.md#api-tokens) for the switch.
+2. Sign in and open **Settings, Access, API tokens**. Review the list and revoke every token you do not recognise or
+   that should have stayed revoked. Listing and revoking work while tokens are off.
+3. Remove the variable.
+4. Restart TierPlan.
+
+The automatic rollback after a failed restore needs none of this. It puts back the state from moments earlier, so
+the tokens are the ones that existed just before the restore began.
+
 ## Rotating the master key
 
 The master key encrypts stored secrets and keys the audit log's chain. Rotate it if you think it
@@ -273,5 +302,7 @@ records a `key.rotated` entry that the old key vouches for. It prints the key ID
   `tierplan.db` without `tierplan.key` (or the key you supplied through `TIERPLAN_ENCRYPTION_KEY_FILE`) holds the git tokens,
   deploy keys and webhook secrets only as ciphertext that nothing opens. A backup file does not have this problem: it
   restores under any key.
+- A copy of the whole `/data` volume also brings back the API tokens it held, including revoked ones. A backup does not.
+  See [If you put back a copy of the data directory instead](#if-you-put-back-a-copy-of-the-data-directory-instead).
 - Docker state is not in the backup. TierPlan reads containers, images and the rest live from the
   hosts.

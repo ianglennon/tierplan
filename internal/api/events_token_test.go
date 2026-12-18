@@ -96,6 +96,21 @@ func TestEventStreamEndsForAToken(t *testing.T) {
 			t.Fatalf("reconnect with a revoked token = %d, want 401: %s", rec.Code, rec.Body)
 		}
 	})
+	t.Run("revoked by an admin", func(t *testing.T) {
+		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
+		f.addUser(t, "second", true)
+		id, secret := mintToken(t, f.authFixture, "second", nil)
+		c := openTokenStream(t, f, secret)
+		if err := f.access.AdminRevokeToken(context.Background(), tokenActor("admin"), id); err != nil {
+			t.Fatal(err)
+		}
+		c.endsWithinBeats(t, 1, "an admin revoked the token")
+
+		rec := f.call(t, authReq{method: http.MethodGet, path: f.streamPath(), headers: map[string]string{"Authorization": "Bearer " + secret}})
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("reconnect with a token an admin revoked = %d, want 401: %s", rec.Code, rec.Body)
+		}
+	})
 	t.Run("expired", func(t *testing.T) {
 		f := newEventsFix(t, dockertest.FakeConfig{}, beat, 0)
 		expires := f.clk.now().Add(time.Hour)

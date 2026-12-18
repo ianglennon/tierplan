@@ -95,6 +95,8 @@ func RegisterAccess(r *httpx.Router, d AccessDeps) {
 	registerInvite(r, d)
 	registerSessions(r, d)
 	registerTokens(r, d)
+	registerTokenAdmin(r, d)
+	registerMeWarnings(r, d)
 	registerProfile(r, d)
 }
 

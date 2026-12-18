@@ -400,6 +400,18 @@ func (s *Staged) rewrite(ctx context.Context, st *store.Store, export, target *v
 		now.UnixNano()); err != nil {
 		return fmt.Errorf("restart the HSTS ramp after the restore: %w", err)
 	}
+	// API tokens never travel: Export leaves both token tables out, so a restored instance starts with
+	// none and every token issued before the restore answers invalid_token. This is the second lock: a
+	// hand-built or damaged file that holds token rows still restores none. The environment rows go
+	// first, so the delete does not lean on the cascade from api_tokens. Prepare has migrated the copy,
+	// so both tables exist whatever schema the file carried. Written in this transaction, so no
+	// restored database holds a token and an interrupted restore changes nothing.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM api_token_envs"); err != nil {
+		return fmt.Errorf("drop the restored token environments: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM api_tokens"); err != nil {
+		return fmt.Errorf("drop the restored API tokens: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("prepare the staged database: %w", err)
 	}

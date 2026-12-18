@@ -16,6 +16,7 @@ import {
   serviceAccountTokensQuery,
 } from "@/api/service-accounts";
 import type { TokenInfo } from "@/api/tokens";
+import { TOKEN_WARNINGS_KEY } from "@/api/warnings";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -168,6 +169,8 @@ export function ServiceAccountTokensCard({
     void queryClient.invalidateQueries({ queryKey: source.listQuery.queryKey });
     void queryClient.invalidateQueries({ queryKey: serviceAccountQuery(id).queryKey, exact: true });
     void queryClient.invalidateQueries({ queryKey: serviceAccountsQuery.queryKey, exact: true });
+    // The bell lists these tokens for an admin: it reads again, so a fixed one leaves it at once.
+    void queryClient.invalidateQueries({ queryKey: TOKEN_WARNINGS_KEY });
   };
 
   // Focus goes where the request says, once the list has been read again, so a row that has gone

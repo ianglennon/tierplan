@@ -399,6 +399,48 @@
         "lastError": "The last attempt to refresh it failed: {{reason}}.",
         "link": "Open settings"
       }
+    },
+    "tokens": {
+      "titleExpires": "“{{name}}” expires {{when}}",
+      "titleExpired": "“{{name}}” expired {{when}}",
+      "readFailed": "Couldn't check your API tokens. TierPlan will try again in a minute.",
+      "personal": {
+        "soon": "Your API token stops working then. Rotate it first so anything using it keeps working.",
+        "tomorrow": "Your API token stops working then. Rotate it now so anything using it keeps working.",
+        "expired": "Your API token is being refused. Rotate it to get a new secret, or revoke it if you no longer need it.",
+        "open": "Open API tokens"
+      },
+      "service": {
+        "soon": "API token of the service account {{account}}. It stops working then. Rotate it first so scripts and pipelines keep working.",
+        "tomorrow": "API token of the service account {{account}}. It stops working then. Rotate it now so scripts and pipelines keep working.",
+        "expired": "API token of the service account {{account}}. It is being refused. Rotate it to get a new secret, or revoke it if it isn't needed.",
+        "open": "Open service account"
+      },
+      "many": {
+        "d14": {
+          "title_one": "{{count}} service account token expires within 14 days",
+          "title_other": "{{count}} service account tokens expire within 14 days"
+        },
+        "d7": {
+          "title_one": "{{count}} service account token expires within 7 days",
+          "title_other": "{{count}} service account tokens expire within 7 days"
+        },
+        "d1": {
+          "title_one": "{{count}} service account token expires within a day",
+          "title_other": "{{count}} service account tokens expire within a day"
+        },
+        "expired": {
+          "title_one": "{{count}} service account token has expired",
+          "title_other": "{{count}} service account tokens have expired"
+        },
+        "soon_one": "Scripts and pipelines that use it stop working then. Rotate it first.",
+        "soon_other": "Scripts and pipelines that use them stop working then. Rotate them first.",
+        "tomorrow_one": "Scripts and pipelines that use it stop working then. Rotate it now.",
+        "tomorrow_other": "Scripts and pipelines that use them stop working then. Rotate them now.",
+        "gone_one": "Scripts and pipelines that use it are being refused. Rotate it, or revoke it if you don't need it.",
+        "gone_other": "Scripts and pipelines that use them are being refused. Rotate them, or revoke the ones you don't need.",
+        "open": "Review service account tokens"
+      }
     }
   }
 }

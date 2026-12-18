@@ -1,0 +1,88 @@
+{
+  "adminTokens": {
+    "tabLabel": "API tokens",
+    "tabTitle": "API tokens",
+    "tableLabel": "API tokens",
+    "columns": {
+      "token": "Token",
+      "owner": "Owner",
+      "status": "Status",
+      "access": "Access",
+      "environments": "Environments",
+      "created": "Created",
+      "expires": "Expires",
+      "lastUsed": "Last used",
+      "lastIp": "Last IP address",
+      "actions": "Actions"
+    },
+    "status": {
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "searchLabel": "Search API tokens",
+    "searchPlaceholder": "Search by token or owner name",
+    "filters": {
+      "status": {
+        "label": "Status",
+        "default": "Active and expired",
+        "active": "Active",
+        "expired": "Expired",
+        "revoked": "Revoked",
+        "all": "All statuses"
+      },
+      "owner": {
+        "label": "Owner",
+        "all": "All owners",
+        "user": "Users",
+        "service": "Service accounts"
+      },
+      "clear": "Clear filters"
+    },
+    "caption_one": "{{count}} token",
+    "caption_other": "{{count}} tokens",
+    "captionMore_one": "Showing {{count}} token. There are more.",
+    "captionMore_other": "Showing {{count}} tokens. There are more.",
+    "loadMoreFailed": "Couldn't load more tokens.",
+    "loadMoreFailedBody": "Check the connection and try again.",
+    "retry": "Retry",
+    "noMatch": {
+      "title": "No tokens match",
+      "body": "Try another search, or clear the filters."
+    },
+    "statusLine": {
+      "expires": "Expires {{date}}",
+      "expired": "Expired {{date}}",
+      "neverExpires": "Never expires"
+    },
+    "revokedBy": "by {{name}}",
+    "loading": "Loading API tokens",
+    "loadFailed": "Couldn't load API tokens.",
+    "loadFailedBody": "Check the connection and try again.",
+    "empty": {
+      "title": "No API tokens",
+      "body": "Nobody has a live API token on this server. Revoked tokens show under Status, Revoked."
+    },
+    "off": {
+      "body": "Every token is refused until they are turned back on, and open streams that use them end. You can still review and revoke tokens here.",
+      "link": "Open API token settings"
+    },
+    "revoke": {
+      "button": "Revoke",
+      "label": "Revoke {{name}}, owned by {{owner}}",
+      "title": "Revoke {{name}}?",
+      "bodyUser": "This token belongs to {{owner}}. Anything using it stops working at once, and open live streams that use it end within 15 seconds. {{owner}} will see that you revoked it. This can't be undone.",
+      "bodyService": "This token belongs to the service account {{owner}}. Scripts and pipelines using it stop working at once, and open live streams that use it end within 15 seconds. This can't be undone.",
+      "summary": "{{access}}, {{environments}}. Last used {{when}}.",
+      "environmentsAll": "all environments",
+      "environments_one": "{{count}} environment",
+      "environments_other": "{{count}} environments",
+      "never": "never",
+      "cancel": "Keep token",
+      "confirm": "Revoke token",
+      "pending": "Revoking…",
+      "failed": "Couldn't revoke that token. Try again, and check the TierPlan logs if it keeps happening.",
+      "gone": "That token was already revoked."
+    }
+  }
+}

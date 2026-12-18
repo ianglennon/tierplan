@@ -60,9 +60,16 @@ SELECT e.token_id, e.env_id, environments.name
 FROM api_token_envs e
 JOIN environments ON environments.id = e.env_id
 JOIN api_tokens t ON t.id = e.token_id
-WHERE t.owner_id = ? AND t.revoked_at IS NULL
+WHERE t.owner_id = ?1
+  AND (t.revoked_at IS NULL
+       OR (CAST(?2 AS INTEGER) = 1 AND t.revoked_by IS NOT NULL AND t.revoked_by <> t.owner_id))
 ORDER BY e.token_id, environments.name, e.env_id
 `
+
+type ListOwnerAPITokenEnvsParams struct {
+	OwnerID         string
+	RevokedByOthers int64
+}
 
 type ListOwnerAPITokenEnvsRow struct {
 	TokenID string
@@ -70,10 +77,12 @@ type ListOwnerAPITokenEnvsRow struct {
 	Name    string
 }
 
-// The environments of the owner's unrevoked listed tokens, with the name from the server (the owner
-// may no longer see the environment). A deleted environment's row is gone through the foreign key.
-func (q *Queries) ListOwnerAPITokenEnvs(ctx context.Context, ownerID string) ([]ListOwnerAPITokenEnvsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listOwnerAPITokenEnvs, ownerID)
+// The environments of the owner's listed tokens, with the name from the server (the owner may no longer
+// see the environment). A deleted environment's row is gone through the foreign key. The rows are the
+// tokens ListOwnerAPITokens returns for the same revoked_by_others: unrevoked ones, and with 1 the ones
+// somebody other than the owner revoked.
+func (q *Queries) ListOwnerAPITokenEnvs(ctx context.Context, arg ListOwnerAPITokenEnvsParams) ([]ListOwnerAPITokenEnvsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnerAPITokenEnvs, arg.OwnerID, arg.RevokedByOthers)
 	if err != nil {
 		return nil, err
 	}
@@ -96,11 +105,20 @@ func (q *Queries) ListOwnerAPITokenEnvs(ctx context.Context, ownerID string) ([]
 }
 
 const listOwnerAPITokens = `-- name: ListOwnerAPITokens :many
-SELECT id, name, hint, mode, env_scope, created_at, expires_at, last_used_at, last_used_ip, prev_expires_at
-FROM api_tokens
-WHERE owner_id = ? AND revoked_at IS NULL
-ORDER BY created_at DESC, id DESC
+SELECT t.id, t.name, t.hint, t.mode, t.env_scope, t.created_at, t.expires_at, t.last_used_at, t.last_used_ip, t.prev_expires_at,
+       t.revoked_at, CAST(COALESCE(u.username, '') AS TEXT) AS revoked_by_name
+FROM api_tokens t
+LEFT JOIN users u ON u.id = t.revoked_by
+WHERE t.owner_id = ?1
+  AND (t.revoked_at IS NULL
+       OR (CAST(?2 AS INTEGER) = 1 AND t.revoked_by IS NOT NULL AND t.revoked_by <> t.owner_id))
+ORDER BY t.revoked_at IS NOT NULL, COALESCE(t.revoked_at, t.created_at) DESC, t.id DESC
 `
+
+type ListOwnerAPITokensParams struct {
+	OwnerID         string
+	RevokedByOthers int64
+}
 
 type ListOwnerAPITokensRow struct {
 	ID            string
@@ -113,11 +131,17 @@ type ListOwnerAPITokensRow struct {
 	LastUsedAt    sql.NullInt64
 	LastUsedIp    string
 	PrevExpiresAt sql.NullInt64
+	RevokedAt     sql.NullInt64
+	RevokedByName string
 }
 
-// The owner's unrevoked tokens, newest first; expired ones stay listed (TOK-03).
-func (q *Queries) ListOwnerAPITokens(ctx context.Context, ownerID string) ([]ListOwnerAPITokensRow, error) {
-	rows, err := q.db.QueryContext(ctx, listOwnerAPITokens, ownerID)
+// The owner's unrevoked tokens, newest first; expired ones stay listed (TOK-03). With revoked_by_others
+// set to 1 it also returns the tokens somebody other than the owner revoked (D-10, AM-01): a row whose
+// revoked_by is set and differs from owner_id, with the revoker's username (empty when no user matches).
+// Those follow the unrevoked ones, latest revocation first; a token the owner revoked, or a revoked row
+// with no revoked_by, is never returned. With 0 it returns the unrevoked rows only.
+func (q *Queries) ListOwnerAPITokens(ctx context.Context, arg ListOwnerAPITokensParams) ([]ListOwnerAPITokensRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnerAPITokens, arg.OwnerID, arg.RevokedByOthers)
 	if err != nil {
 		return nil, err
 	}
@@ -136,6 +160,8 @@ func (q *Queries) ListOwnerAPITokens(ctx context.Context, ownerID string) ([]Lis
 			&i.LastUsedAt,
 			&i.LastUsedIp,
 			&i.PrevExpiresAt,
+			&i.RevokedAt,
+			&i.RevokedByName,
 		); err != nil {
 			return nil, err
 		}

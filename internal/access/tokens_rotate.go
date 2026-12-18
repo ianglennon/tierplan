@@ -184,7 +184,7 @@ func (s *Service) RotateToken(ctx context.Context, actor audit.Actor, ownerID, t
 // secret is shown once, so a failed read falls back to what the transaction knew instead of
 // failing a rotation that happened.
 func (s *Service) rotatedInfo(ctx context.Context, ownerID string, row sqlc.GetOwnerAPITokenForRotateRow, hint string, expiresAt *time.Time, prevUntil sql.NullInt64) TokenInfo {
-	if rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, ownerID); err == nil {
+	if rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, sqlc.ListOwnerAPITokensParams{OwnerID: ownerID}); err == nil {
 		if i := slices.IndexFunc(rows, func(r sqlc.ListOwnerAPITokensRow) bool { return r.ID == row.ID }); i >= 0 {
 			envs, err := s.tokenEnvsOne(ctx, s.Store.RQ, ownerID, row.ID, row.EnvScope)
 			if err == nil {

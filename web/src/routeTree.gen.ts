@@ -52,6 +52,7 @@ import { Route as AppEnvEnvIdVolumesRouteImport } from './routes/_app/env/$envId
 import { Route as AppSettingsAccessIndexRouteImport } from './routes/_app/settings/access/index'
 import { Route as AppSettingsAccessServiceAccountsRouteImport } from './routes/_app/settings/access/service-accounts'
 import { Route as AppSettingsAccessTeamsRouteImport } from './routes/_app/settings/access/teams'
+import { Route as AppSettingsAccessTokensRouteImport } from './routes/_app/settings/access/tokens'
 import { Route as AppSettingsAccessUsersRouteImport } from './routes/_app/settings/access/users'
 import { Route as AppSettingsEnvironmentsEnvIdRouteImport } from './routes/_app/settings/environments_.$envId'
 import { Route as AppEnvEnvIdAddressSpaceGuideRouteImport } from './routes/_app/env/$envId/address-space_.guide'
@@ -346,6 +347,11 @@ const AppSettingsAccessServiceAccountsRoute =
 const AppSettingsAccessTeamsRoute = AppSettingsAccessTeamsRouteImport.update({
   id: '/teams',
   path: '/teams',
+  getParentRoute: () => AppSettingsAccessRoute,
+} as any)
+const AppSettingsAccessTokensRoute = AppSettingsAccessTokensRouteImport.update({
+  id: '/tokens',
+  path: '/tokens',
   getParentRoute: () => AppSettingsAccessRoute,
 } as any)
 const AppSettingsAccessUsersRoute = AppSettingsAccessUsersRouteImport.update({
@@ -858,6 +864,7 @@ export interface FileRoutesByFullPath {
   '/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
   '/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/settings/access/teams': typeof AppSettingsAccessTeamsRoute
+  '/settings/access/tokens': typeof AppSettingsAccessTokensRoute
   '/settings/access/users': typeof AppSettingsAccessUsersRoute
   '/settings/environments/$envId': typeof AppSettingsEnvironmentsEnvIdRouteWithChildren
   '/env/$envId/': typeof AppEnvEnvIdIndexRoute
@@ -977,6 +984,7 @@ export interface FileRoutesByTo {
   '/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
   '/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/settings/access/teams': typeof AppSettingsAccessTeamsRoute
+  '/settings/access/tokens': typeof AppSettingsAccessTokensRoute
   '/settings/access/users': typeof AppSettingsAccessUsersRoute
   '/env/$envId': typeof AppEnvEnvIdIndexRoute
   '/settings/access': typeof AppSettingsAccessIndexRoute
@@ -1091,6 +1099,7 @@ export interface FileRoutesById {
   '/_app/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
   '/_app/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/_app/settings/access/teams': typeof AppSettingsAccessTeamsRoute
+  '/_app/settings/access/tokens': typeof AppSettingsAccessTokensRoute
   '/_app/settings/access/users': typeof AppSettingsAccessUsersRoute
   '/_app/settings/environments_/$envId': typeof AppSettingsEnvironmentsEnvIdRouteWithChildren
   '/_app/env/$envId/': typeof AppEnvEnvIdIndexRoute
@@ -1216,6 +1225,7 @@ export interface FileRouteTypes {
     | '/env/$envId/volumes'
     | '/settings/access/service-accounts'
     | '/settings/access/teams'
+    | '/settings/access/tokens'
     | '/settings/access/users'
     | '/settings/environments/$envId'
     | '/env/$envId/'
@@ -1335,6 +1345,7 @@ export interface FileRouteTypes {
     | '/env/$envId/volumes'
     | '/settings/access/service-accounts'
     | '/settings/access/teams'
+    | '/settings/access/tokens'
     | '/settings/access/users'
     | '/env/$envId'
     | '/settings/access'
@@ -1448,6 +1459,7 @@ export interface FileRouteTypes {
     | '/_app/env/$envId/volumes'
     | '/_app/settings/access/service-accounts'
     | '/_app/settings/access/teams'
+    | '/_app/settings/access/tokens'
     | '/_app/settings/access/users'
     | '/_app/settings/environments_/$envId'
     | '/_app/env/$envId/'
@@ -1844,6 +1856,13 @@ declare module '@tanstack/react-router' {
       path: '/teams'
       fullPath: '/settings/access/teams'
       preLoaderRoute: typeof AppSettingsAccessTeamsRouteImport
+      parentRoute: typeof AppSettingsAccessRoute
+    }
+    '/_app/settings/access/tokens': {
+      id: '/_app/settings/access/tokens'
+      path: '/tokens'
+      fullPath: '/settings/access/tokens'
+      preLoaderRoute: typeof AppSettingsAccessTokensRouteImport
       parentRoute: typeof AppSettingsAccessRoute
     }
     '/_app/settings/access/users': {
@@ -2405,6 +2424,7 @@ declare module '@tanstack/react-router' {
 interface AppSettingsAccessRouteChildren {
   AppSettingsAccessServiceAccountsRoute: typeof AppSettingsAccessServiceAccountsRoute
   AppSettingsAccessTeamsRoute: typeof AppSettingsAccessTeamsRoute
+  AppSettingsAccessTokensRoute: typeof AppSettingsAccessTokensRoute
   AppSettingsAccessUsersRoute: typeof AppSettingsAccessUsersRoute
   AppSettingsAccessIndexRoute: typeof AppSettingsAccessIndexRoute
   AppSettingsAccessServiceAccountsIdRoute: typeof AppSettingsAccessServiceAccountsIdRoute
@@ -2415,6 +2435,7 @@ interface AppSettingsAccessRouteChildren {
 const AppSettingsAccessRouteChildren: AppSettingsAccessRouteChildren = {
   AppSettingsAccessServiceAccountsRoute: AppSettingsAccessServiceAccountsRoute,
   AppSettingsAccessTeamsRoute: AppSettingsAccessTeamsRoute,
+  AppSettingsAccessTokensRoute: AppSettingsAccessTokensRoute,
   AppSettingsAccessUsersRoute: AppSettingsAccessUsersRoute,
   AppSettingsAccessIndexRoute: AppSettingsAccessIndexRoute,
   AppSettingsAccessServiceAccountsIdRoute:

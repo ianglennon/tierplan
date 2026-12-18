@@ -16,7 +16,7 @@ import { JobsIndicator } from "@/features/jobs/jobs-indicator";
 import { SearchPaletteProvider } from "@/features/search/palette-context";
 import { SearchTrigger } from "@/features/search/search-trigger";
 import { useAccessRefetch } from "@/hooks/use-access-refetch";
-import { useAnyEnvironmentPermission, useMe, usePermission } from "@/hooks/use-me";
+import { useMe, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { requireSession, useSessionExpiry } from "@/lib/require-session";
 import { getSidebarOpen, setSidebarOpen } from "@/lib/sidebar-state";
@@ -26,12 +26,13 @@ import { getSidebarOpen, setSidebarOpen } from "@/lib/sidebar-state";
 function ShellBody() {
   const t = useT();
   const { data: me } = useMe();
-  // Instance warnings are for admins: the server refuses them to anyone else.
+  // Instance warnings are for admins: the server refuses them to anyone else. The
+  // data-not-persisted banner keeps this gate.
   const canSeeWarnings = usePermission("settings.read");
-  // The bell also carries the problems of the environments the caller may read (D-39),
-  // which the server filters to them, so anyone who may read one gets the bell.
-  const readsEnvironments = useAnyEnvironmentPermission("environments.read");
-  const canSeeBell = canSeeWarnings || readsEnvironments;
+  // The bell is for everyone signed in (AM-03): whoever owns an API token needs to hear that
+  // it is about to stop working, with or without a role. Each source inside it keeps its own
+  // permission, and the server filters what each caller may read.
+  const canSeeBell = !!me;
   const { state, isMobile, openMobile } = useSidebar();
   // The mirror image of AppSidebar: the sidebar holds the footer while it is
   // expanded or its drawer is open, so this holds it the rest of the time.

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState } from "react";
 
 import {
@@ -439,6 +440,7 @@ export function ApiTokensCard() {
   const settings = useQuery(apiTokenSettingsQuery);
   const { data: me } = useMe();
   const canWrite = usePermission("settings.write");
+  const canReview = usePermission("users.manage");
 
   return (
     <Card id="api-tokens" className="max-w-xl scroll-mt-4">
@@ -474,6 +476,23 @@ export function ApiTokensCard() {
         )}
         <Separator />
         <WriteTokensSection />
+        {/* The way to the list of every token. It stands apart from the two sections, outside both
+            fieldsets, so it needs none of their data, never joins a draft or a Save, and shows
+            with the card whether the settings load or not. */}
+        {canReview ? (
+          <>
+            <Separator />
+            <div className="flex flex-col gap-1">
+              <p className="text-sm text-muted-foreground">{t("settings.apiTokens.adminLine")}</p>
+              <Link
+                to="/settings/access/tokens"
+                className="text-sm text-accent-ink underline-offset-2 hover:underline max-md:inline-flex max-md:min-h-11 max-md:items-center"
+              >
+                {t("settings.apiTokens.adminLink")}
+              </Link>
+            </div>
+          </>
+        ) : null}
       </CardContent>
     </Card>
   );

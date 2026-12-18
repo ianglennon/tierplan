@@ -5739,7 +5739,7 @@ export interface paths {
         };
         /**
          * List the signed-in user's API tokens
-         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
+         * @description The caller's live personal tokens, newest first, then the ones somebody other than the caller revoked (revokedAt and revokedBy, the username only; they stay for 90 days), with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
          */
         get: operations["listMyTokens"];
         put?: never;
@@ -5788,6 +5788,26 @@ export interface paths {
          * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Leaving expiresAt out keeps the current expiry, unless it has already passed (422 invalid_token_expiry). Audited as token.rotated. Session only: a token is refused with session_required.
          */
         post: operations["rotateMyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/warnings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the signed-in user's API tokens that are about to expire
+         * @description The caller's own live tokens that expire within 14 days, or expired less than 7 days ago, one item per token at the tightest of 14, 7 and 1 days it has reached (threshold 0 once expired), nearest expiry first. An active instance admin also gets the tokens of every service account; nobody gets another person's token. A token whose life was no longer than the threshold never warns at it. Worked out on every read from the tokens as they are, so a revoke or a later expiry removes the item at once, and the same with API tokens or write tokens off. No permission is needed; items is [] when there is nothing to report. Session only: a token is refused with session_required.
+         */
+        get: operations["listMyWarnings"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6791,6 +6811,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every API token on the server
+         * @description An instance admin lists the tokens of every person and service account, newest first, 50 per page by default and 100 at most. Without a status the list holds every token that is not revoked; status, kind and a search over the token name and the owner's name narrow it on the server, together. Each token carries its owner and, once revoked, when and by whom, wherever it was revoked. Pages are cut by the pair created time and ID, so tokens made at the same instant are never repeated or skipped; pass nextCursor back as cursor for the next page. 422 for a cursor the server did not write. The list works while API tokens are off (apiTokensEnabled says so). The secret, its hash and the previous secret are never listed. Session only: a token is refused with session_required.
+         */
+        get: operations["listTokens"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke any API token on the server
+         * @description An instance admin stops one token, a person's or a service account's. The token stops working at once and streams it holds end. Asks for no password and no reason. Works while API tokens are off and while the owner is disabled. An unknown or already revoked token ID answers 404 token_not_found; an ID of more than 64 characters is refused by validation with 422. Audited as token.revoked with reason admin and the admin as actor. Session only: a token is refused with session_required.
+         */
+        delete: operations["revokeToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/update-jobs": {
         parameters: {
             query?: never;
@@ -7522,6 +7582,77 @@ export interface components {
             overlays: components["schemas"]["OverlayUsageBody"][] | null;
             /** @description One row per address pool, in the order the swarm or the daemon lists them. Empty when a swarm was never measured */
             pools: components["schemas"]["AddressPoolBody"][] | null;
+        };
+        AdminTokenBody: {
+            /**
+             * Format: date-time
+             * @description When the token was created
+             */
+            createdAt: string;
+            /** @description Which environments the token reaches: all or listed */
+            envScope: string;
+            /** @description The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment */
+            envs?: components["schemas"]["AdminTokenEnvBody"][] | null;
+            /**
+             * Format: date-time
+             * @description When the token stops working; absent when it never expires
+             */
+            expiresAt?: string;
+            /** @description The token's prefix and last four characters, to recognise it by */
+            hint: string;
+            /** @description The token's ID, to revoke it by */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the token last authenticated a request; absent when it never has
+             */
+            lastUsedAt?: string;
+            /** @description The address of that request; absent when the token was never used */
+            lastUsedIp?: string;
+            /** @description What the token may do: read or write */
+            mode: string;
+            /** @description The name the owner gave the token */
+            name: string;
+            /** @description Who owns the token */
+            owner: components["schemas"]["AdminTokenOwnerBody"];
+            /**
+             * Format: date-time
+             * @description When the token was revoked, by whoever revoked it; present only for a revoked token
+             */
+            revokedAt?: string;
+            /** @description The username of whoever revoked the token; present only together with revokedAt, absent when that user is no longer known */
+            revokedBy?: string;
+            /**
+             * @description active, expired (its expiry has passed) or revoked. A revoked token that is also past its expiry is revoked
+             * @enum {string}
+             */
+            status: "active" | "expired" | "revoked";
+        };
+        AdminTokenEnvBody: {
+            /** @description The environment's ID */
+            id: string;
+            /** @description The environment's name */
+            name: string;
+        };
+        AdminTokenOwnerBody: {
+            /** @description True when the account was deleted */
+            deleted: boolean;
+            /** @description True while the account is disabled */
+            disabled: boolean;
+            /** @description The owner's ID */
+            id: string;
+            /** @description user for a person, service for a service account */
+            kind: string;
+            /** @description The owner's username, kept when the account was deleted */
+            name: string;
+        };
+        AdminTokensBody: {
+            /** @description Whether API tokens are on for this instance. The list is readable while they are off */
+            apiTokensEnabled: boolean;
+            /** @description The tokens of this page, newest first */
+            items: components["schemas"]["AdminTokenBody"][] | null;
+            /** @description Pass this as cursor for the next page; absent on the last page */
+            nextCursor?: string;
         };
         AdoptCheckBody: {
             /** @description True when a pasted file has an error, so nothing was compared with what runs: gaps and ownershipOnly are then empty */
@@ -18896,6 +19027,13 @@ export interface components {
              * @description When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once
              */
             previousUntil?: string;
+            /**
+             * Format: date-time
+             * @description When somebody other than you revoked the token. Present only in GET /api/me/tokens, for a token an admin revoked; absent for a live token
+             */
+            revokedAt?: string;
+            /** @description The username of whoever revoked the token. Present only together with revokedAt; absent when that user is no longer known */
+            revokedBy?: string;
         };
         TokenEnvBody: {
             /** @description The environment's ID */
@@ -18921,6 +19059,36 @@ export interface components {
              */
             generation: number;
         };
+        TokenWarningBody: {
+            /**
+             * Format: date-time
+             * @description When the token stops working, or stopped
+             */
+            expiresAt: string;
+            /** @description The name the owner gave the token */
+            name: string;
+            /** @description The owner's ID */
+            ownerId: string;
+            /**
+             * @description user for a person's own token, service for a service account's
+             * @enum {string}
+             */
+            ownerKind: "user" | "service";
+            /** @description The owner's username */
+            ownerName: string;
+            /**
+             * Format: int64
+             * @description The days left that the token has reached: 14, 7 or 1 days, or 0 when it has expired
+             * @enum {integer}
+             */
+            threshold: 14 | 7 | 1 | 0;
+            /** @description The token's ID */
+            tokenId: string;
+        };
+        TokenWarningsBody: {
+            /** @description The tokens about to expire, nearest expiry first; [] when there are none */
+            items: components["schemas"]["TokenWarningBody"][] | null;
+        };
         TokensBody: {
             /** @description Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected */
             apiTokenWritesEnabled: boolean;
@@ -18931,7 +19099,7 @@ export interface components {
              * @description How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none
              */
             rotationOverlapSeconds: number;
-            /** @description The caller's unrevoked tokens, newest first. Expired ones stay listed */
+            /** @description The caller's live tokens, newest first, and then, in the personal list, the tokens somebody else revoked, latest revocation first; they stay for 90 days. Expired ones stay listed */
             tokens: components["schemas"]["TokenBody"][] | null;
         };
         TransferOwnedInputBody: {
@@ -33479,6 +33647,36 @@ export interface operations {
             };
         };
     };
+    listMyWarnings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenWarningsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     listEligibleOwners: {
         parameters: {
             query?: never;
@@ -35688,6 +35886,77 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ImpactBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listTokens: {
+        parameters: {
+            query?: {
+                /** @description Which tokens: active, expired, revoked or all. Without it, every token that is not revoked, active and expired together. A token that is both expired and revoked is revoked */
+                status?: "active" | "expired" | "revoked" | "all";
+                /** @description Only the tokens of people (user) or of service accounts (service); both without it */
+                kind?: "user" | "service";
+                /** @description Only the tokens whose name or owner's name contains this text. Letters match without regard to case for ASCII only; every other character, including % and _, matches only itself. Leading and trailing spaces are ignored */
+                q?: string;
+                /** @description The nextCursor of the previous page; opaque */
+                cursor?: string;
+                /** @description Page size; 50 by default, at most 100 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminTokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the admin token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

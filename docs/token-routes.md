@@ -6,7 +6,7 @@
 
 This page lists every route the server registers and what an API token scope meets on it. A route's permission gives its class, as listed in [permissions.md](permissions.md); a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. The page is generated from the router by `make gen`; do not edit it by hand.
 
-463 routes by effective class: read 126, write 71, never 213, session-only 35, public 11, exempt 7.
+466 routes by effective class: read 126, write 71, never 213, session-only 38, public 11, exempt 7.
 
 | Method | Path | Requirement | Permission class | Annotation | Effective class | ReadSafe | Read scope | Write scope | Reason |
 |---|---|---|---|---|---|---|---|---|---|
@@ -371,6 +371,7 @@ This page lists every route the server registers and what an API token scope mee
 | POST | /api/me/tokens | self-service | - | session-only | session-only |  | session_required | session_required |  |
 | DELETE | /api/me/tokens/{id} | self-service | - | session-only | session-only |  | session_required | session_required |  |
 | POST | /api/me/tokens/{id}/rotate | self-service | - | session-only | session-only |  | session_required | session_required |  |
+| GET | /api/me/warnings | self-service | - | session-only | session-only |  | session_required | session_required |  |
 | GET | /api/owned/{kind}/{resourceId}/eligible-owners | perm users.manage (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | POST | /api/owned/{kind}/{resourceId}/transfer | perm users.manage (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | GET | /api/pulls | self-service | - | read | read |  | allow | allow |  |
@@ -440,6 +441,8 @@ This page lists every route the server registers and what an API token scope mee
 | POST | /api/teams/{teamId}/impact | perm teams.manage (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | POST | /api/teams/{teamId}/members | perm teams.manage (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | DELETE | /api/teams/{teamId}/members/{userId} | perm teams.manage (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
+| GET | /api/tokens | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | the tokens of other people are managed by a signed-in instance admin (D-06) |
+| DELETE | /api/tokens/{id} | perm users.manage (global) | never | session-only | session-only |  | session_required | session_required | the tokens of other people are managed by a signed-in instance admin (D-06) |
 | GET | /api/update-jobs | self-service | - | read | read |  | allow | allow |  |
 | GET | /api/users | perm users.manage (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | POST | /api/users | perm users.manage (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |

@@ -206,9 +206,10 @@ func (g csrfGuard) Check(r *http.Request, p *rbac.Principal) error {
 	return nil
 }
 
-// RunSessionCleanup deletes expired sessions now and then every hour until ctx
-// ends. Expiry is enforced on lookup; this only keeps the table from growing
-// with sessions nobody presents again (T-01-53).
+// RunSessionCleanup runs the housekeeping sweep now and then every hour until ctx ends: it deletes expired
+// sessions, and it removes the API token rows that have been revoked or expired for 90 days (PurgeAPITokens).
+// Session expiry is enforced on lookup and a token's on every request; this only keeps the tables from growing
+// with rows nobody presents again (T-01-53). Each step is logged on its own and one failing never skips the other.
 func RunSessionCleanup(ctx context.Context, s *store.Store, idle time.Duration, now func() time.Time) {
 	if now == nil {
 		now = time.Now
@@ -225,6 +226,14 @@ func RunSessionCleanup(ctx context.Context, s *store.Store, idle time.Duration, 
 			slog.Error("session cleanup failed", "error", err)
 		case n > 0:
 			slog.Info("expired sessions removed", "count", n)
+		}
+		removed, err := PurgeAPITokens(ctx, s, t)
+		switch {
+		case ctx.Err() != nil:
+		case err != nil:
+			slog.Error("API token cleanup failed", "error", err)
+		case removed > 0:
+			slog.Info("expired API tokens removed", "count", removed)
 		}
 	}
 	run()

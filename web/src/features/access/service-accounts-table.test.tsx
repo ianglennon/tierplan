@@ -521,7 +521,7 @@ describe("the delete confirmation", () => {
 });
 
 describe("the Service accounts tab", () => {
-  it("is the third Access tab, links to the list, and sets the document title", async () => {
+  it("is the third of four Access tabs, links to the list, and sets the document title", async () => {
     const router = createRouter({
       routeTree,
       history: createMemoryHistory({ initialEntries: ["/settings/access/service-accounts"] }),
@@ -535,7 +535,7 @@ describe("the Service accounts tab", () => {
     const names = within(tabs)
       .getAllByRole("tab")
       .map((t) => t.textContent);
-    expect(names).toEqual(["Users", "Teams", "Service accounts"]);
+    expect(names).toEqual(["Users", "Teams", "Service accounts", "API tokens"]);
     const tab = within(tabs).getByRole("tab", { name: "Service accounts" });
     expect(tab.getAttribute("href")).toBe("/settings/access/service-accounts");
     expect(tab.getAttribute("data-active")).not.toBeNull();

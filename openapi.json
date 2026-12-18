@@ -707,6 +707,172 @@
         ],
         "type": "object"
       },
+      "AdminTokenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "description": "When the token was created",
+            "format": "date-time",
+            "type": "string"
+          },
+          "envScope": {
+            "description": "Which environments the token reaches: all or listed",
+            "type": "string"
+          },
+          "envs": {
+            "description": "The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment",
+            "items": {
+              "$ref": "#/components/schemas/AdminTokenEnvBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "description": "When the token stops working; absent when it never expires",
+            "format": "date-time",
+            "type": "string"
+          },
+          "hint": {
+            "description": "The token's prefix and last four characters, to recognise it by",
+            "type": "string"
+          },
+          "id": {
+            "description": "The token's ID, to revoke it by",
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "description": "When the token last authenticated a request; absent when it never has",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastUsedIp": {
+            "description": "The address of that request; absent when the token was never used",
+            "type": "string"
+          },
+          "mode": {
+            "description": "What the token may do: read or write",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name the owner gave the token",
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/AdminTokenOwnerBody",
+            "description": "Who owns the token"
+          },
+          "revokedAt": {
+            "description": "When the token was revoked, by whoever revoked it; present only for a revoked token",
+            "format": "date-time",
+            "type": "string"
+          },
+          "revokedBy": {
+            "description": "The username of whoever revoked the token; present only together with revokedAt, absent when that user is no longer known",
+            "type": "string"
+          },
+          "status": {
+            "description": "active, expired (its expiry has passed) or revoked. A revoked token that is also past its expiry is revoked",
+            "enum": [
+              "active",
+              "expired",
+              "revoked"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hint",
+          "mode",
+          "envScope",
+          "createdAt",
+          "status",
+          "owner"
+        ],
+        "type": "object"
+      },
+      "AdminTokenEnvBody": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The environment's ID",
+            "type": "string"
+          },
+          "name": {
+            "description": "The environment's name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AdminTokenOwnerBody": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "description": "True when the account was deleted",
+            "type": "boolean"
+          },
+          "disabled": {
+            "description": "True while the account is disabled",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The owner's ID",
+            "type": "string"
+          },
+          "kind": {
+            "description": "user for a person, service for a service account",
+            "type": "string"
+          },
+          "name": {
+            "description": "The owner's username, kept when the account was deleted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "disabled",
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "AdminTokensBody": {
+        "additionalProperties": false,
+        "properties": {
+          "apiTokensEnabled": {
+            "description": "Whether API tokens are on for this instance. The list is readable while they are off",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "The tokens of this page, newest first",
+            "items": {
+              "$ref": "#/components/schemas/AdminTokenBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nextCursor": {
+            "description": "Pass this as cursor for the next page; absent on the last page",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "apiTokensEnabled"
+        ],
+        "type": "object"
+      },
       "AdoptCheckBody": {
         "additionalProperties": false,
         "properties": {
@@ -28432,6 +28598,15 @@
             "description": "When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once",
             "format": "date-time",
             "type": "string"
+          },
+          "revokedAt": {
+            "description": "When somebody other than you revoked the token. Present only in GET /api/me/tokens, for a token an admin revoked; absent for a live token",
+            "format": "date-time",
+            "type": "string"
+          },
+          "revokedBy": {
+            "description": "The username of whoever revoked the token. Present only together with revokedAt; absent when that user is no longer known",
+            "type": "string"
           }
         },
         "required": [
@@ -28498,6 +28673,80 @@
         ],
         "type": "object"
       },
+      "TokenWarningBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "When the token stops working, or stopped",
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name the owner gave the token",
+            "type": "string"
+          },
+          "ownerId": {
+            "description": "The owner's ID",
+            "type": "string"
+          },
+          "ownerKind": {
+            "description": "user for a person's own token, service for a service account's",
+            "enum": [
+              "user",
+              "service"
+            ],
+            "type": "string"
+          },
+          "ownerName": {
+            "description": "The owner's username",
+            "type": "string"
+          },
+          "threshold": {
+            "description": "The days left that the token has reached: 14, 7 or 1 days, or 0 when it has expired",
+            "enum": [
+              14,
+              7,
+              1,
+              0
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "tokenId": {
+            "description": "The token's ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokenId",
+          "name",
+          "threshold",
+          "expiresAt",
+          "ownerKind",
+          "ownerId",
+          "ownerName"
+        ],
+        "type": "object"
+      },
+      "TokenWarningsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "The tokens about to expire, nearest expiry first; [] when there are none",
+            "items": {
+              "$ref": "#/components/schemas/TokenWarningBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "TokensBody": {
         "additionalProperties": false,
         "properties": {
@@ -28515,7 +28764,7 @@
             "type": "integer"
           },
           "tokens": {
-            "description": "The caller's unrevoked tokens, newest first. Expired ones stay listed",
+            "description": "The caller's live tokens, newest first, and then, in the personal list, the tokens somebody else revoked, latest revocation first; they stay for 90 days. Expired ones stay listed",
             "items": {
               "$ref": "#/components/schemas/TokenBody"
             },
@@ -54442,7 +54691,7 @@
     },
     "/api/me/tokens": {
       "get": {
-        "description": "The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.",
+        "description": "The caller's live personal tokens, newest first, then the ones somebody other than the caller revoked (revokedAt and revokedBy, the username only; they stay for 90 days), with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.",
         "operationId": "listMyTokens",
         "responses": {
           "200": {
@@ -54621,6 +54870,45 @@
           }
         },
         "summary": "Rotate the secret of one of the caller's API tokens",
+        "tags": [
+          "account"
+        ]
+      }
+    },
+    "/api/me/warnings": {
+      "get": {
+        "description": "The caller's own live tokens that expire within 14 days, or expired less than 7 days ago, one item per token at the tightest of 14, 7 and 1 days it has reached (threshold 0 once expired), nearest expiry first. An active instance admin also gets the tokens of every service account; nobody gets another person's token. A token whose life was no longer than the threshold never warns at it. Worked out on every read from the tokens as they are, so a revoke or a later expiry removes the item at once, and the same with API tokens or write tokens off. No permission is needed; items is [] when there is nothing to report. Session only: a token is refused with session_required.",
+        "operationId": "listMyWarnings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenWarningsBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the signed-in user's API tokens that are about to expire",
         "tags": [
           "account"
         ]
@@ -58069,6 +58357,149 @@
         "summary": "Remove a user from a team",
         "tags": [
           "teams"
+        ]
+      }
+    },
+    "/api/tokens": {
+      "get": {
+        "description": "An instance admin lists the tokens of every person and service account, newest first, 50 per page by default and 100 at most. Without a status the list holds every token that is not revoked; status, kind and a search over the token name and the owner's name narrow it on the server, together. Each token carries its owner and, once revoked, when and by whom, wherever it was revoked. Pages are cut by the pair created time and ID, so tokens made at the same instant are never repeated or skipped; pass nextCursor back as cursor for the next page. 422 for a cursor the server did not write. The list works while API tokens are off (apiTokensEnabled says so). The secret, its hash and the previous secret are never listed. Session only: a token is refused with session_required.",
+        "operationId": "listTokens",
+        "parameters": [
+          {
+            "description": "Which tokens: active, expired, revoked or all. Without it, every token that is not revoked, active and expired together. A token that is both expired and revoked is revoked",
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "description": "Which tokens: active, expired, revoked or all. Without it, every token that is not revoked, active and expired together. A token that is both expired and revoked is revoked",
+              "enum": [
+                "active",
+                "expired",
+                "revoked",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the tokens of people (user) or of service accounts (service); both without it",
+            "explode": false,
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "description": "Only the tokens of people (user) or of service accounts (service); both without it",
+              "enum": [
+                "user",
+                "service"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only the tokens whose name or owner's name contains this text. Letters match without regard to case for ASCII only; every other character, including % and _, matches only itself. Leading and trailing spaces are ignored",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "Only the tokens whose name or owner's name contains this text. Letters match without regard to case for ASCII only; every other character, including % and _, matches only itself. Leading and trailing spaces are ignored",
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The nextCursor of the previous page; opaque",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "The nextCursor of the previous page; opaque",
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size; 50 by default, at most 100",
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "description": "Page size; 50 by default, at most 100",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTokensBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List every API token on the server",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/tokens/{id}": {
+      "delete": {
+        "description": "An instance admin stops one token, a person's or a service account's. The token stops working at once and streams it holds end. Asks for no password and no reason. Works while API tokens are off and while the owner is disabled. An unknown or already revoked token ID answers 404 token_not_found; an ID of more than 64 characters is refused by validation with 422. Audited as token.revoked with reason admin and the admin as actor. Session only: a token is refused with session_required.",
+        "operationId": "revokeToken",
+        "parameters": [
+          {
+            "description": "The token's ID, as the admin token list gives it",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The token's ID, as the admin token list gives it",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke any API token on the server",
+        "tags": [
+          "users"
         ]
       }
     },
