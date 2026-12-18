@@ -403,6 +403,7 @@
     "tokens": {
       "titleExpires": "“{{name}}” expires {{when}}",
       "titleExpired": "“{{name}}” expired {{when}}",
+      "readFailed": "Couldn't check your API tokens. TierPlan will try again in a minute.",
       "personal": {
         "soon": "Your API token stops working then. Rotate it first so anything using it keeps working.",
         "tomorrow": "Your API token stops working then. Rotate it now so anything using it keeps working.",

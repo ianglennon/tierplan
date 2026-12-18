@@ -129,13 +129,20 @@ export function useEnvWarnings(): { items: EnvWarning[]; allowed: boolean; loadi
 // have just expired (D-12, D-13), and for an active instance admin the service accounts'
 // too. It needs no permission: anyone who is signed in owns tokens, so it runs as soon as
 // /api/me has answered. A refresh that fails keeps the last items, and the list is read
-// again every 60 seconds. loading is true until the first answer, a failed first read
-// included, so the bell never claims there is nothing before it knows. Nothing is stored
-// about an item in the browser: there is no dismissal.
-export function useTokenWarnings(): { items: TokenWarning[]; allowed: boolean; loading: boolean } {
+// again every 60 seconds. loading is true until the first read has answered or has failed for
+// good, so the bell never claims there is nothing before it knows. failed is true when the
+// first read failed for good and nothing has answered since: the bell then says so, and the
+// next refresh (a minute on) may still replace it. Nothing is stored about an item in the
+// browser: there is no dismissal.
+export function useTokenWarnings(): {
+  items: TokenWarning[];
+  allowed: boolean;
+  loading: boolean;
+  failed: boolean;
+} {
   const { data: me } = useMe();
   const allowed = !!me;
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     queryKey: TOKEN_WARNINGS_KEY,
     enabled: allowed,
     refetchInterval: REFETCH_MS,
@@ -145,7 +152,13 @@ export function useTokenWarnings(): { items: TokenWarning[]; allowed: boolean; l
       return body.items ?? [];
     },
   });
-  return { items: allowed ? (data ?? []) : [], allowed, loading: allowed && data === undefined };
+  const unanswered = allowed && data === undefined;
+  return {
+    items: allowed ? (data ?? []) : [],
+    allowed,
+    loading: unanswered && !isError,
+    failed: unanswered && isError,
+  };
 }
 
 // One line of the bell. Environment items, the collapsed offline item and the
@@ -1849,7 +1862,7 @@ export function HealthBell() {
     allowed: registryAllowed,
     loading: registryLoading,
   } = useRegistryAlerts();
-  const { items: tokenItems, loading: tokenLoading } = useTokenWarnings();
+  const { items: tokenItems, loading: tokenLoading, failed: tokenFailed } = useTokenWarnings();
   const [acknowledging, setAcknowledging] = useState(false);
   const [open, setOpen] = useState(false);
   const [install, setInstall] = useState<{ open: boolean; envId?: string }>({ open: false });
@@ -1884,10 +1897,13 @@ export function HealthBell() {
   );
   // The token source holds the bell's skeleton only for a person it is the only source of
   // (no settings, environment or registry access), so the bell never says "No warnings"
-  // before it knows. Anyone else sees what the other sources know at once, and a slow or
+  // before it knows. Once its first read has failed for good, that person sees a line saying
+  // the tokens could not be checked, in place of the skeleton and of "No warnings", until a
+  // read succeeds. Anyone else sees what the other sources know at once, and a slow or
   // failed token read adds nothing to the count and takes nothing from it (D-12, UC-44-25).
   const onlyTokens = !instanceAllowed && !envAllowed && !registryAllowed;
   const loading = instanceLoading || envLoading || registryLoading || (onlyTokens && tokenLoading);
+  const tokensUnreadable = onlyTokens && tokenFailed;
   const count = loading ? 0 : entries.length;
 
   async function acknowledge() {
@@ -1970,7 +1986,9 @@ export function HealthBell() {
               </ItemContent>
             </Item>
           ) : entries.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t("shell.warnings.empty")}</p>
+            <p className="text-sm text-muted-foreground">
+              {tokensUnreadable ? t("bell.tokens.readFailed") : t("shell.warnings.empty")}
+            </p>
           ) : (
             // The list scrolls inside 320px (UI-SPEC). The viewport's own wrapper is a
             // table, which would widen to its longest line; as a block it wraps.

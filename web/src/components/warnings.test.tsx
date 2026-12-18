@@ -3521,21 +3521,53 @@ describe("API token source beside the others", () => {
     expect(screen.getByRole("button", { name: "Warnings" }).textContent).toBe("");
   });
 
-  it("keeps the skeleton and never says No warnings after a failed first read, and shows the items at the next answer", async () => {
+  it("says the tokens could not be checked, not No warnings, after a failed first read, and shows the items at the next answer", async () => {
     me = PLAIN;
     tokenStatus = 500;
     renderWarnings();
     await waitFor(() => expect(tokenQueryState()?.status).toBe("error"));
     await openBell();
-    expect(document.querySelector('[data-loading="true"]')).toBeTruthy();
+    const line = await screen.findByText(
+      "Couldn't check your API tokens. TierPlan will try again in a minute.",
+    );
+    expect(line.className).toContain("text-muted-foreground");
+    // The line stands in for both the skeleton and "No warnings".
+    expect(document.querySelector('[data-loading="true"]')).toBeNull();
+    expect(document.querySelectorAll("[data-slot=skeleton]")).toHaveLength(0);
     expect(screen.queryByText("No warnings")).toBeNull();
+    expect(badge()).toBeNull();
 
     tokenStatus = 200;
     tokenItems = [tokenWarning()];
     await refetchTokens();
     expect(await screen.findByRole("button", { name: "Warnings, 1 item" })).toBeTruthy();
     expect(await screen.findAllByRole("listitem")).toHaveLength(1);
-    expect(document.querySelector('[data-loading="true"]')).toBeNull();
+    expect(screen.queryByText(/Couldn't check your API tokens/)).toBeNull();
+  });
+
+  it("keeps the skeleton while a failing first read is still being retried", async () => {
+    me = PLAIN;
+    queryClient.setQueryDefaults(TOKEN_WARNINGS_KEY, { retry: 1, retryDelay: 60_000 });
+    tokenStatus = 500;
+    renderWarnings();
+    await waitFor(() => expect(tokenWarningCalls()).toHaveLength(1));
+    await openBell();
+    await waitFor(() => expect(tokenQueryState()?.fetchFailureCount).toBe(1));
+    expect(tokenQueryState()?.status).toBe("pending");
+    expect(document.querySelector('[data-loading="true"]')).toBeTruthy();
+    expect(screen.queryByText(/Couldn't check your API tokens/)).toBeNull();
+    expect(screen.queryByText("No warnings")).toBeNull();
+  });
+
+  it("says nothing of the failed token read to a person with another source", async () => {
+    me = READER;
+    envItems = [];
+    tokenStatus = 500;
+    renderWarnings();
+    await waitFor(() => expect(tokenQueryState()?.status).toBe("error"));
+    fireEvent.click(await screen.findByRole("button", { name: "Warnings" }));
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(screen.queryByText(/Couldn't check your API tokens/)).toBeNull();
   });
 
   it("shows the environment problems and their count while the token read is pending", async () => {
