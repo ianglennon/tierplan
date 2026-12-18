@@ -6800,7 +6800,7 @@ export interface paths {
         };
         /**
          * List every API token on the server
-         * @description An instance admin lists the tokens of every person and service account, newest first, 50 per page by default and 100 at most. Each token carries its owner and, once revoked, when and by whom. The secret, its hash and the previous secret are never listed. Session only: a token is refused with session_required.
+         * @description An instance admin lists the tokens of every person and service account, newest first, 50 per page by default and 100 at most. Without a status the list holds every token that is not revoked; status, kind and a search over the token name and the owner's name narrow it on the server, together. Each token carries its owner and, once revoked, when and by whom, wherever it was revoked. Pages are cut by the pair created time and ID, so tokens made at the same instant are never repeated or skipped; pass nextCursor back as cursor for the next page. 422 for a cursor the server did not write. The list works while API tokens are off (apiTokensEnabled says so). The secret, its hash and the previous secret are never listed. Session only: a token is refused with session_required.
          */
         get: operations["listTokens"];
         put?: never;
@@ -7631,6 +7631,8 @@ export interface components {
             apiTokensEnabled: boolean;
             /** @description The tokens of this page, newest first */
             items: components["schemas"]["AdminTokenBody"][] | null;
+            /** @description Pass this as cursor for the next page; absent on the last page */
+            nextCursor?: string;
         };
         AdoptCheckBody: {
             /** @description True when a pasted file has an error, so nothing was compared with what runs: gaps and ownershipOnly are then empty */
@@ -35819,6 +35821,14 @@ export interface operations {
     listTokens: {
         parameters: {
             query?: {
+                /** @description Which tokens: active, expired, revoked or all. Without it, every token that is not revoked, active and expired together. A token that is both expired and revoked is revoked */
+                status?: "active" | "expired" | "revoked" | "all";
+                /** @description Only the tokens of people (user) or of service accounts (service); both without it */
+                kind?: "user" | "service";
+                /** @description Only the tokens whose name or owner's name contains this text. Letters match without regard to case for ASCII only; every other character, including % and _, matches only itself. Leading and trailing spaces are ignored */
+                q?: string;
+                /** @description The nextCursor of the previous page; opaque */
+                cursor?: string;
                 /** @description Page size; 50 by default, at most 100 */
                 limit?: number;
             };

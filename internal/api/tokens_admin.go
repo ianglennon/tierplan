@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -67,6 +68,7 @@ type AdminTokenBody struct {
 // AdminTokensBody is one page of the admin token list.
 type AdminTokensBody struct {
 	Items            []AdminTokenBody `json:"items" doc:"The tokens of this page, newest first"`
+	NextCursor       string           `json:"nextCursor,omitempty" doc:"Pass this as cursor for the next page; absent on the last page"`
 	APITokensEnabled bool             `json:"apiTokensEnabled" doc:"Whether API tokens are on for this instance. The list is readable while they are off"`
 }
 
@@ -78,7 +80,11 @@ type AdminTokensOutput struct {
 
 // ListAdminTokensInput is the query of GET /api/tokens.
 type ListAdminTokensInput struct {
-	Limit int `query:"limit" minimum:"1" doc:"Page size; 50 by default, at most 100"`
+	Status string `query:"status" enum:"active,expired,revoked,all" doc:"Which tokens: active, expired, revoked or all. Without it, every token that is not revoked, active and expired together. A token that is both expired and revoked is revoked"`
+	Kind   string `query:"kind" enum:"user,service" doc:"Only the tokens of people (user) or of service accounts (service); both without it"`
+	Query  string `query:"q" maxLength:"100" doc:"Only the tokens whose name or owner's name contains this text. Letters match without regard to case for ASCII only; every other character, including % and _, matches only itself. Leading and trailing spaces are ignored"`
+	Cursor string `query:"cursor" maxLength:"200" doc:"The nextCursor of the previous page; opaque"`
+	Limit  int    `query:"limit" minimum:"1" doc:"Page size; 50 by default, at most 100"`
 }
 
 // adminTokenBodyOf is the wire shape of one token of the admin list.
@@ -149,7 +155,11 @@ func registerTokenAdminList(r *httpx.Router, d AccessDeps) {
 		Path:        "/api/tokens",
 		Summary:     "List every API token on the server",
 		Description: "An instance admin lists the tokens of every person and service account, newest first, 50 per page by default " +
-			"and 100 at most. Each token carries its owner and, once revoked, when and by whom. The secret, its hash and the " +
+			"and 100 at most. Without a status the list holds every token that is not revoked; status, kind and a search over the " +
+			"token name and the owner's name narrow it on the server, together. Each token carries its owner and, once revoked, " +
+			"when and by whom, wherever it was revoked. Pages are cut by the pair created time and ID, so tokens made at the same " +
+			"instant are never repeated or skipped; pass nextCursor back as cursor for the next page. 422 for a cursor the server " +
+			"did not write. The list works while API tokens are off (apiTokensEnabled says so). The secret, its hash and the " +
 			"previous secret are never listed. Session only: a token is refused with session_required.",
 		Tags: []string{"users"},
 	}, tokenAdminManage(), func(ctx context.Context, in *ListAdminTokensInput) (*AdminTokensOutput, error) {
@@ -158,11 +168,16 @@ func registerTokenAdminList(r *httpx.Router, d AccessDeps) {
 			limit = tokenPageDefault
 		}
 		limit = min(limit, tokenPageMax)
-		items, _, err := d.Access.ListAdminTokens(ctx, access.AdminTokenFilter{Limit: limit})
+		items, next, err := d.Access.ListAdminTokens(ctx, access.AdminTokenFilter{
+			Status: in.Status, Kind: in.Kind, Query: in.Query, Cursor: in.Cursor, Limit: limit,
+		})
+		if errors.Is(err, access.ErrTokenCursor) {
+			return nil, validationProblem("query.cursor", "invalid_cursor")
+		}
 		if err != nil {
 			return nil, tokenError(d, "list tokens", err)
 		}
-		body := AdminTokensBody{Items: make([]AdminTokenBody, 0, len(items)), APITokensEnabled: d.Instance.APITokensEnabled()}
+		body := AdminTokensBody{Items: make([]AdminTokenBody, 0, len(items)), NextCursor: next, APITokensEnabled: d.Instance.APITokensEnabled()}
 		for _, t := range items {
 			body.Items = append(body.Items, adminTokenBodyOf(t))
 		}
