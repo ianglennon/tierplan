@@ -408,6 +408,12 @@
         "tomorrow": "Your API token stops working then. Rotate it now so anything using it keeps working.",
         "expired": "Your API token is being refused. Rotate it to get a new secret, or revoke it if you no longer need it.",
         "open": "Open API tokens"
+      },
+      "service": {
+        "soon": "API token of the service account {{account}}. It stops working then. Rotate it first so scripts and pipelines keep working.",
+        "tomorrow": "API token of the service account {{account}}. It stops working then. Rotate it now so scripts and pipelines keep working.",
+        "expired": "API token of the service account {{account}}. It is being refused. Rotate it to get a new secret, or revoke it if it isn't needed.",
+        "open": "Open service account"
       }
     }
   }

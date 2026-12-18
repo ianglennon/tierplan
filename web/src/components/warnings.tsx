@@ -569,7 +569,15 @@ function BellItem({
 // An API token that is about to stop working, or has (D-14, D-16, D-19): its name, the time
 // left and one action. The time left comes last in the title, so it wraps. Names are React
 // text, never markup.
-function TokenExpiryEntry({ w, openTokens }: { w: TokenWarning; openTokens: () => void }) {
+function TokenExpiryEntry({
+  w,
+  close,
+  openTokens,
+}: {
+  w: TokenWarning;
+  close: () => void;
+  openTokens: () => void;
+}) {
   const t = useT();
   const now = useNow();
   const stage = tokenStage(w.threshold);
@@ -578,6 +586,7 @@ function TokenExpiryEntry({ w, openTokens }: { w: TokenWarning; openTokens: () =
     ? formatRelative(w.expiresAt, new Date(now), t)
     : untilText(w.expiresAt, now);
   const body = expired ? "expired" : w.threshold === 1 ? "tomorrow" : "soon";
+  const service = w.ownerKind === "service";
   return (
     <BellItem
       id={stage.id}
@@ -588,15 +597,31 @@ function TokenExpiryEntry({ w, openTokens }: { w: TokenWarning; openTokens: () =
       })}
     >
       <ItemDescription className="line-clamp-none wrap-anywhere">
-        {t(`bell.tokens.personal.${body}`)}
+        {service
+          ? t(`bell.tokens.service.${body}`, { account: w.ownerName })
+          : t(`bell.tokens.personal.${body}`)}
       </ItemDescription>
-      <button
-        type="button"
-        className={`${linkClass} w-fit text-left text-sm ${touchLink}`}
-        onClick={openTokens}
-      >
-        {t("bell.tokens.personal.open")}
-      </button>
+      {service ? (
+        // A service account's token is rotated on the account's page, at its tokens card (D-19).
+        <Link
+          to="/settings/access/service-accounts/$id"
+          params={{ id: w.ownerId }}
+          hash="tokens"
+          className={`${linkClass} text-sm ${touchLink}`}
+          onClick={close}
+        >
+          {t("bell.tokens.service.open")}
+        </Link>
+      ) : (
+        // A person's own token goes nowhere: the action opens the dialog where they rotate it.
+        <button
+          type="button"
+          className={`${linkClass} w-fit text-left text-sm ${touchLink}`}
+          onClick={openTokens}
+        >
+          {t("bell.tokens.personal.open")}
+        </button>
+      )}
     </BellItem>
   );
 }
@@ -1879,7 +1904,12 @@ export function HealthBell() {
                       return <EnvEntry key={entry.key} w={entry.w} {...actions} />;
                     case "tokenExpiry":
                       return (
-                        <TokenExpiryEntry key={entry.key} w={entry.w} openTokens={openTokens} />
+                        <TokenExpiryEntry
+                          key={entry.key}
+                          w={entry.w}
+                          close={actions.close}
+                          openTokens={openTokens}
+                        />
                       );
                     case "manyOffline":
                       return (

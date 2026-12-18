@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
-import { ENV_WARNINGS_KEY } from "@/api/warnings";
+import { ENV_WARNINGS_KEY, TOKEN_WARNINGS_KEY } from "@/api/warnings";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { bellEntries, DataNotPersistedBanner, HealthBell } from "@/components/warnings";
@@ -169,6 +169,7 @@ function makeRouter() {
       page("/env/$envId/stacks/$stackId"),
       page("/settings/environments"),
       page("/settings/environments/$envId"),
+      page("/settings/access/service-accounts/$id"),
     ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
@@ -2957,5 +2958,258 @@ describe("API token expiry in the bell", () => {
     expect(entry.querySelector("[title]")?.textContent).toBe(
       "“<img src=x onerror=alert(1)>” expires in 7 days",
     );
+  });
+});
+
+describe("API token stages and order", () => {
+  const titleOf = (el: HTMLElement) => el.querySelector("[title]")?.textContent;
+
+  it("tells each stage with its urgency, its copy and its time", async () => {
+    me = PLAIN;
+    tokenItems = [
+      tokenWarning({ tokenId: "1".repeat(32), name: "Fortnight", threshold: 14 }),
+      tokenWarning({ tokenId: "2".repeat(32), name: "Week", threshold: 7 }),
+      tokenWarning({
+        tokenId: "3".repeat(32),
+        name: "Tomorrow",
+        threshold: 1,
+        expiresAt: new Date(Date.now() + 5 * HOUR_MS + 600_000).toISOString(),
+      }),
+      tokenWarning({
+        tokenId: "4".repeat(32),
+        name: "Gone",
+        threshold: 0,
+        expiresAt: new Date(Date.now() - 2 * DAY_MS - HOUR_MS).toISOString(),
+      }),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 4 items");
+    const byName = (name: string) =>
+      screen
+        .getAllByRole("listitem")
+        .find((el) => titleOf(el)?.includes(`“${name}”`)) as HTMLElement;
+    await screen.findAllByRole("listitem");
+
+    const fortnight = byName("Fortnight");
+    expect(fortnight.getAttribute("data-warning")).toBe("api_token_expiring");
+    expect(titleOf(fortnight)).toBe("“Fortnight” expires in 14 days");
+    expect(fortnight.textContent).toContain(
+      "Your API token stops working then. Rotate it first so anything using it keeps working.",
+    );
+    expect(titleOf(byName("Week"))).toBe("“Week” expires in 7 days");
+    expect(byName("Week").textContent).toContain("Rotate it first");
+
+    const tomorrow = byName("Tomorrow");
+    expect(tomorrow.getAttribute("data-warning")).toBe("api_token_expiring");
+    expect(titleOf(tomorrow)).toBe("“Tomorrow” expires in 5 hours");
+    expect(tomorrow.textContent).toContain(
+      "Your API token stops working then. Rotate it now so anything using it keeps working.",
+    );
+
+    const gone = byName("Gone");
+    expect(gone.getAttribute("data-warning")).toBe("api_token_expired");
+    expect(titleOf(gone)).toBe("“Gone” expired 2 d ago");
+    expect(gone.textContent).toContain(
+      "Your API token is being refused. Rotate it to get a new secret, or revoke it if you no longer need it.",
+    );
+    for (const name of ["Fortnight", "Week", "Tomorrow", "Gone"]) {
+      expect(within(byName(name)).getAllByRole("button")).toHaveLength(1);
+    }
+  });
+
+  it("lists errors before warnings and the newest stage reached first inside a severity", async () => {
+    me = PLAIN;
+    const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+    tokenItems = [
+      // Reached 14 days before its expiry: 14 days from now means it began just now.
+      tokenWarning({
+        tokenId: "1".repeat(32),
+        name: "Began now",
+        threshold: 14,
+        expiresAt: at(14 * DAY_MS + HOUR_MS),
+      }),
+      tokenWarning({
+        tokenId: "2".repeat(32),
+        name: "Began a week ago",
+        threshold: 14,
+        expiresAt: at(7 * DAY_MS + HOUR_MS),
+      }),
+      tokenWarning({
+        tokenId: "3".repeat(32),
+        name: "Expired long ago",
+        threshold: 0,
+        expiresAt: at(-5 * DAY_MS),
+      }),
+      tokenWarning({
+        tokenId: "4".repeat(32),
+        name: "Expired lately",
+        threshold: 0,
+        expiresAt: at(-1 * DAY_MS),
+      }),
+      tokenWarning({
+        tokenId: "5".repeat(32),
+        name: "Last day",
+        threshold: 1,
+        expiresAt: at(3 * HOUR_MS + 600_000),
+      }),
+    ];
+    // An environment problem of the same severity sits among them: errors first, whatever the source.
+    me = ADMIN_AND_READER;
+    envItems = [
+      {
+        id: "env_offline",
+        severity: "error",
+        envId: "e1",
+        envName: "Edge",
+        reason: "timeout",
+        since: at(-3 * DAY_MS),
+      },
+    ];
+    renderWarnings();
+    await openBell("Warnings, 6 items");
+    const els = await screen.findAllByRole("listitem");
+    expect(els.map((el) => titleOf(el))).toEqual([
+      "“Last day” expires in 3 hours",
+      "“Expired lately” expired 1 d ago",
+      "Edge is offline",
+      "“Expired long ago” expired 5 d ago",
+      "“Began now” expires in 14 days",
+      "“Began a week ago” expires in 7 days",
+    ]);
+  });
+
+  it("gives one item with one action to each token, whoever owns it", async () => {
+    me = ADMIN;
+    tokenItems = [
+      tokenWarning({ tokenId: "1".repeat(32), name: "Mine", ownerKind: "user", ownerId: "u-1" }),
+      tokenWarning({
+        tokenId: "2".repeat(32),
+        name: "Deploy",
+        ownerKind: "service",
+        ownerId: "sa-1",
+        ownerName: "deployer",
+      }),
+      tokenWarning({
+        tokenId: "3".repeat(32),
+        name: "Mine too",
+        ownerKind: "user",
+        ownerId: "u-1",
+      }),
+      tokenWarning({
+        tokenId: "4".repeat(32),
+        name: "Mine three",
+        ownerKind: "user",
+        ownerId: "u-1",
+      }),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 4 items");
+    const els = await screen.findAllByRole("listitem");
+    expect(els).toHaveLength(4);
+    for (const el of els) {
+      expect(
+        within(el).queryAllByRole("button").length + within(el).queryAllByRole("link").length,
+      ).toBe(1);
+    }
+  });
+
+  it("names the account in a service account's item and links to its tokens card", async () => {
+    me = ADMIN;
+    tokenItems = [
+      tokenWarning({
+        name: "Deploy",
+        ownerKind: "service",
+        ownerId: "sa-1",
+        ownerName: "deployer",
+      }),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const [entry] = await screen.findAllByRole("listitem");
+    expect(entry?.textContent).toContain(
+      "API token of the service account deployer. It stops working then. Rotate it first so scripts and pipelines keep working.",
+    );
+    expect(within(entry as HTMLElement).queryByRole("button")).toBeNull();
+    const link = within(entry as HTMLElement).getByRole("link", { name: "Open service account" });
+    expect(link.getAttribute("href")).toBe("/settings/access/service-accounts/sa-1#tokens");
+    fireEvent.click(link);
+    expect(await screen.findByTestId("page")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/settings/access/service-accounts/sa-1");
+    expect(router.state.location.hash).toBe("tokens");
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("words the service account's token at 1 day and when it has expired", async () => {
+    me = ADMIN;
+    tokenItems = [
+      tokenWarning({
+        tokenId: "1".repeat(32),
+        name: "Soon",
+        threshold: 1,
+        ownerKind: "service",
+        ownerId: "sa-1",
+        ownerName: "deployer",
+        expiresAt: new Date(Date.now() + 5 * HOUR_MS + 600_000).toISOString(),
+      }),
+      tokenWarning({
+        tokenId: "2".repeat(32),
+        name: "Old",
+        threshold: 0,
+        ownerKind: "service",
+        ownerId: "sa-1",
+        ownerName: "deployer",
+        expiresAt: new Date(Date.now() - 2 * DAY_MS - HOUR_MS).toISOString(),
+      }),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 2 items");
+    // The stage reached last is listed first inside a severity: the 1 day stage began 19 hours ago.
+    const [soon, expired] = await screen.findAllByRole("listitem");
+    expect(expired?.getAttribute("data-warning")).toBe("api_token_expired");
+    expect(expired?.textContent).toContain(
+      "API token of the service account deployer. It is being refused. Rotate it to get a new secret, or revoke it if it isn't needed.",
+    );
+    expect(soon?.textContent).toContain(
+      "API token of the service account deployer. It stops working then. Rotate it now so scripts and pipelines keep working.",
+    );
+  });
+
+  it("shows one item for a token when the next read has a tighter stage", async () => {
+    me = PLAIN;
+    tokenItems = [tokenWarning({ threshold: 14 })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(titleOf((await screen.findAllByRole("listitem"))[0] as HTMLElement)).toBe(
+      "“Homepage” expires in 14 days",
+    );
+    tokenItems = [tokenWarning({ threshold: 7 })];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: TOKEN_WARNINGS_KEY });
+    });
+    await waitFor(() =>
+      expect(titleOf(screen.getAllByRole("listitem")[0] as HTMLElement)).toBe(
+        "“Homepage” expires in 7 days",
+      ),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("draws a token and an account name that hold a tag as text, in a title that wraps", async () => {
+    me = ADMIN;
+    tokenItems = [
+      tokenWarning({
+        name: "<b>bold</b>",
+        ownerKind: "service",
+        ownerId: "sa-1",
+        ownerName: "<i onmouseover=x>acct</i>",
+      }),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const [entry] = await screen.findAllByRole("listitem");
+    expect(entry?.querySelector("b, i")).toBeNull();
+    expect(titleOf(entry as HTMLElement)).toBe("“<b>bold</b>” expires in 7 days");
+    expect(entry?.textContent).toContain("service account <i onmouseover=x>acct</i>.");
+    expect(entry?.querySelector("[title]")?.className).toContain("wrap-anywhere");
   });
 });
