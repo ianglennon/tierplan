@@ -2,6 +2,13 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -82,10 +89,20 @@ afterEach(() => {
   queryClient.clear();
 });
 
+// The card draws a Link to the tokens tab, so it needs a router above it: the card's own page and
+// the tab it links to.
 function renderCard() {
+  const root = createRootRoute();
+  const router = createRouter({
+    routeTree: root.addChildren([
+      createRoute({ getParentRoute: () => root, path: "/", component: ApiTokensCard }),
+      createRoute({ getParentRoute: () => root, path: "/settings/access/tokens" }),
+    ]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ApiTokensCard />
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
 }
@@ -619,5 +636,61 @@ describe("ApiTokensCard", () => {
     expect(tokens.getAttribute("aria-checked")).toBe("true");
     expect(save().getAttribute("aria-disabled")).toBe("true");
     expect(tokenPuts()).toHaveLength(0);
+  });
+});
+
+describe("the link to every token on the server", () => {
+  const LINE = "See every token on this server and revoke any of them.";
+
+  it("ends the card for an instance admin, below the write tokens section", async () => {
+    renderCard();
+    await writesLoaded();
+    const link = await screen.findByRole("link", { name: "Review all API tokens" });
+    expect(link.getAttribute("href")).toBe("/settings/access/tokens");
+    const line = screen.getByText(LINE);
+    expect(line.className).toContain("text-muted-foreground");
+    // The line and the link stack in a column that wraps, and the link is a 44px target on a phone.
+    expect(link.parentElement).toBe(line.parentElement);
+    expect(link.parentElement?.className).toContain("flex-col");
+    expect(link.className).toContain("max-md:min-h-11");
+    // It comes after the last switch of the card, and is in no form or fieldset.
+    const writes = screen.getByRole("switch", { name: "Allow write tokens" });
+    expect(writes.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(link.closest("fieldset")).toBeNull();
+    expect(link.closest("form")).toBeNull();
+  });
+
+  it("is not in the document for a person who can read settings but not manage users", async () => {
+    me = makeMe({ permissions: { global: ["settings.read"], environments: {} } });
+    renderCard();
+    await writesLoaded();
+    expect(screen.queryByText(LINE)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Review all API tokens" })).toBeNull();
+  });
+
+  it("shows with the card while its settings are loading", async () => {
+    getAnswer = () => new Promise<Response>(() => {});
+    getWritesAnswer = () => new Promise<Response>(() => {});
+    renderCard();
+    expect(await screen.findByRole("link", { name: "Review all API tokens" })).toBeTruthy();
+    expect(screen.getByText(LINE)).toBeTruthy();
+  });
+
+  it("shows beside the card's own error when the settings cannot be read", async () => {
+    getAnswer = () => Response.json({}, { status: 500 });
+    getWritesAnswer = () => Response.json({}, { status: 500 });
+    renderCard();
+    expect(await screen.findByText("Couldn't load this setting.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Review all API tokens" })).toBeTruthy();
+  });
+
+  it("sends no PUT when it is used, with a draft open", async () => {
+    renderCard();
+    const toggle = await loaded();
+    fireEvent.click(toggle);
+    expect(screen.getByText("Saving turns API tokens on.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "Review all API tokens" }));
+    await act(async () => {});
+    expect(puts()).toEqual([]);
   });
 });

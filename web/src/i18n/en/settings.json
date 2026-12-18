@@ -74,6 +74,8 @@
       "offDone": "API tokens turned off.",
       "loading": "Loading this setting",
       "loadFailed": "Couldn't load this setting.",
+      "adminLine": "See every token on this server and revoke any of them.",
+      "adminLink": "Review all API tokens",
       "confirm": {
         "title": "Turn off API tokens?",
         "body": "Every token stops working at once and open streams that use them end. Tokens aren't deleted. They work again when you turn this back on.",
