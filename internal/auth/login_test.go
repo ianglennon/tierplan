@@ -961,6 +961,20 @@ func sweepsIdleSessions(t *testing.T) {
 	f.clk.advance(testIdle + time.Minute)
 	fresh := f.mustLogin(t, "admin", false)
 
+	// A token revoked 91 days ago with an environment row is removed by the same sweep, a live one stays.
+	f.addToken(t, "tok-dead", "id-admin", auth.PrefixPersonal, time.Time{})
+	f.addToken(t, "tok-live", "id-admin", auth.PrefixPersonal, time.Time{})
+	if _, err := f.st.Write.Exec(`UPDATE api_tokens SET revoked_at = ? WHERE id = 'tok-dead'`,
+		f.clk.now().Add(-91*24*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.Write.Exec(`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at) VALUES ('env-1', 'agent', 'one', '', 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.Q.InsertAPITokenEnv(context.Background(), sqlc.InsertAPITokenEnvParams{TokenID: "tok-dead", EnvID: "env-1"}); err != nil {
+		t.Fatal(err)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -973,6 +987,16 @@ func sweepsIdleSessions(t *testing.T) {
 	}
 	if _, ok := f.sessionRow(t, fresh.IDHash); !ok {
 		t.Fatal("cleanup deleted a live session")
+	}
+	var tokens, envRows int
+	if err := f.st.Read.QueryRow(`SELECT (SELECT count(*) FROM api_tokens WHERE id = 'tok-dead'), (SELECT count(*) FROM api_token_envs)`).Scan(&tokens, &envRows); err != nil {
+		t.Fatal(err)
+	}
+	if tokens != 0 || envRows != 0 {
+		t.Fatalf("the token dead for 91 days survived the sweep: tokens=%d envRows=%d", tokens, envRows)
+	}
+	if err := f.st.Read.QueryRow(`SELECT count(*) FROM api_tokens WHERE id = 'tok-live'`).Scan(&tokens); err != nil || tokens != 1 {
+		t.Fatalf("the live token was removed: count=%d err=%v", tokens, err)
 	}
 	cancel()
 	testsupport.Await(t, "RunSessionCleanup to return after its context was cancelled", done)

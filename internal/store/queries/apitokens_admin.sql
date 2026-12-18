@@ -54,3 +54,12 @@ FROM api_token_envs e
 JOIN environments ON environments.id = e.env_id
 WHERE e.token_id IN (SELECT value FROM json_each(CAST(sqlc.arg(token_ids) AS TEXT)))
 ORDER BY e.token_id, environments.name, e.env_id;
+
+-- name: PurgeDeadAPITokens :execrows
+-- Removes every token that has been dead since cutoff or longer (D-11, AM-07): revoked at or before it, or
+-- expired at or before it, whichever came first, whether or not anyone revoked it. The environments of the token
+-- go with it through the cascade. The two arms are joined by OR and each tests its own column for NULL, so a NULL in
+-- one never hides the other, and a token that is neither revoked nor expired, or that never expires, matches neither.
+DELETE FROM api_tokens
+WHERE (revoked_at IS NOT NULL AND revoked_at <= CAST(sqlc.arg(cutoff) AS INTEGER))
+   OR (expires_at IS NOT NULL AND expires_at <= CAST(sqlc.arg(cutoff) AS INTEGER));

@@ -196,3 +196,21 @@ func (q *Queries) ListAdminAPITokens(ctx context.Context, arg ListAdminAPITokens
 	}
 	return items, nil
 }
+
+const purgeDeadAPITokens = `-- name: PurgeDeadAPITokens :execrows
+DELETE FROM api_tokens
+WHERE (revoked_at IS NOT NULL AND revoked_at <= CAST(?1 AS INTEGER))
+   OR (expires_at IS NOT NULL AND expires_at <= CAST(?1 AS INTEGER))
+`
+
+// Removes every token that has been dead since cutoff or longer (D-11, AM-07): revoked at or before it, or
+// expired at or before it, whichever came first, whether or not anyone revoked it. The environments of the token
+// go with it through the cascade. The two arms are joined by OR and each tests its own column for NULL, so a NULL in
+// one never hides the other, and a token that is neither revoked nor expired, or that never expires, matches neither.
+func (q *Queries) PurgeDeadAPITokens(ctx context.Context, cutoff int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, purgeDeadAPITokens, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
