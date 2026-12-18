@@ -3,6 +3,7 @@
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
+import { Braces, TriangleAlert } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { type AdminToken, adminTokensQuery } from "@/api/tokens";
@@ -15,6 +16,7 @@ import {
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
+  EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
@@ -26,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -57,6 +60,9 @@ const CELL = "px-3 py-0";
 // A cell that can hold more than two lines (a long environment list).
 const TALL_CELL = "px-3 py-2";
 
+// How many skeleton rows keep the layout stable while the first page loads.
+const SKELETON_ROWS = 6;
+
 type ColumnId =
   | "token"
   | "owner"
@@ -70,6 +76,9 @@ type ColumnId =
 
 interface Column {
   id: ColumnId;
+  // The width from which the column shows. A column without one shows at every width. The header
+  // and every cell take the same classes, so a hidden column leaves no gap.
+  from?: "md" | "lg" | "xl";
   // The cell's classes, which a row may add to.
   className?: string;
   cell: (
@@ -118,7 +127,41 @@ function Owner({ owner }: { owner: AdminToken["owner"] }) {
   );
 }
 
-// Status is the token's state in words: plain text for Active, a badge with text for the others.
+// RevokedLine is the second line of the Status cell of a revoked token, at every width: when it
+// was revoked and by whom. A revoker the server no longer knows is left out, and then so is "by".
+function RevokedLine({ token }: { token: AdminToken }) {
+  const t = useT();
+  if (!token.revokedAt) return null;
+  const by = token.revokedBy?.trim();
+  return (
+    <span className="flex min-w-0 items-baseline gap-1 text-xs text-muted-foreground">
+      <RelativeTime value={token.revokedAt} />
+      {by ? (
+        <span className="min-w-0 truncate">{t("adminTokens.revokedBy", { name: by })}</span>
+      ) : null}
+    </span>
+  );
+}
+
+// ExpiryLine is the second line of the Status cell of every other token. It is there for narrow
+// screens, where the Expires column is hidden.
+function ExpiryLine({ token }: { token: AdminToken }) {
+  const t = useT();
+  let text = t("adminTokens.statusLine.neverExpires");
+  if (token.expiresAt) {
+    const date = new Date(token.expiresAt).toLocaleDateString();
+    text = t(
+      token.status === "expired"
+        ? "adminTokens.statusLine.expired"
+        : "adminTokens.statusLine.expires",
+      { date },
+    );
+  }
+  return <span className="text-xs text-muted-foreground md:hidden">{text}</span>;
+}
+
+// Status is the token's state in words: plain text for Active, a badge with text for the others,
+// never colour alone, and a second line under it.
 function Status({ token }: { token: AdminToken }) {
   const t = useT();
   return (
@@ -130,6 +173,7 @@ function Status({ token }: { token: AdminToken }) {
           {t(`adminTokens.status.${token.status}`)}
         </Badge>
       )}
+      {token.status === "revoked" ? <RevokedLine token={token} /> : <ExpiryLine token={token} />}
     </div>
   );
 }
@@ -145,10 +189,12 @@ const COLUMNS: readonly Column[] = [
   { id: "status", cell: (token) => <Status token={token} /> },
   {
     id: "access",
+    from: "md",
     cell: (token) => <AccessCell token={{ id: token.id, mode: token.mode }} writesOff={false} />,
   },
   {
     id: "environments",
+    from: "lg",
     cell: (token) => (
       <EnvironmentsCell
         token={{
@@ -161,11 +207,13 @@ const COLUMNS: readonly Column[] = [
   },
   {
     id: "created",
+    from: "xl",
     className: "whitespace-nowrap",
     cell: (token) => <RelativeTime value={token.createdAt} />,
   },
   {
     id: "expires",
+    from: "md",
     className: "whitespace-nowrap",
     cell: (token) => (
       <ExpiresCell
@@ -176,6 +224,7 @@ const COLUMNS: readonly Column[] = [
   },
   {
     id: "lastUsed",
+    from: "lg",
     className: "whitespace-nowrap",
     cell: (token, t) =>
       token.lastUsedAt ? (
@@ -186,6 +235,7 @@ const COLUMNS: readonly Column[] = [
   },
   {
     id: "lastIp",
+    from: "xl",
     className: "font-mono text-xs tabular-nums",
     cell: (token, t) =>
       token.lastUsedIp ? (
@@ -195,6 +245,16 @@ const COLUMNS: readonly Column[] = [
       ),
   },
 ];
+
+const SHOWN_FROM = {
+  md: "hidden md:table-cell",
+  lg: "hidden lg:table-cell",
+  xl: "hidden xl:table-cell",
+} as const;
+
+function shownFrom(column: Column): string | undefined {
+  return column.from ? SHOWN_FROM[column.from] : undefined;
+}
 
 // The selects cannot hold an empty value, so the default of each stands for "no filter in the URL".
 const STATUS_DEFAULT = "default";
@@ -348,16 +408,69 @@ export function AdminTokensTable() {
   const loaded = query.data !== undefined;
   const failed = query.isError && !loaded;
   const filtered = !!search.status || !!search.kind || !!search.q;
-  const noMatch = loaded && !stale && tokens.length === 0 && filtered;
+  const answered = loaded && !stale && tokens.length === 0;
+  const noMatch = answered && filtered;
+  const empty = answered && !filtered;
+  // Whether API tokens are on, as the last page read says. The list works either way.
+  const off = pages.at(-1)?.apiTokensEnabled === false;
 
   return (
     <div className="flex flex-col gap-4">
+      {off ? (
+        <Alert variant="warning">
+          <TriangleAlert aria-hidden="true" />
+          <AlertTitle>{t("tokens.off.title")}</AlertTitle>
+          <AlertDescription>
+            <p>{t("adminTokens.off.body")}</p>
+            <Link
+              to="/settings/general"
+              hash="api-tokens"
+              className="rounded-sm text-accent-ink underline-offset-2 hover:underline max-md:inline-flex max-md:min-h-11 max-md:items-center"
+            >
+              {t("adminTokens.off.link")}
+            </Link>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <Toolbar search={search} text={text} onText={setText} onChange={change} onClear={clear} />
 
       {loaded && tokens.length > 0 ? (
         <p role="status" className="text-sm text-muted-foreground tabular-nums">
           {t(more ? "adminTokens.captionMore" : "adminTokens.caption", { count: tokens.length })}
         </p>
+      ) : null}
+
+      {failed ? (
+        <Alert variant="destructive">
+          <AlertTitle>{t("adminTokens.loadFailed")}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            <span>{t("adminTokens.loadFailedBody")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:h-11"
+              disabled={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              {query.isFetching ? <Spinner aria-hidden="true" /> : null}
+              {t("adminTokens.retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {empty ? (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Braces aria-hidden="true" />
+            </EmptyMedia>
+            <EmptyTitle>{t("adminTokens.empty.title")}</EmptyTitle>
+            <EmptyDescription>{t("adminTokens.empty.body")}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       ) : null}
 
       {noMatch ? (
@@ -376,14 +489,19 @@ export function AdminTokensTable() {
         </Empty>
       ) : null}
 
-      {!failed && !noMatch ? (
+      {!failed && !noMatch && !empty ? (
         <div
           ref={wrapper}
           className="relative max-h-[calc(100dvh-18rem)] overflow-x-auto overflow-y-auto rounded-xl ring-1 ring-foreground/10"
         >
+          {loaded ? null : (
+            <span role="status" className="sr-only">
+              {t("adminTokens.loading")}
+            </span>
+          )}
           <table
             data-slot="table"
-            aria-busy={stale || undefined}
+            aria-busy={stale || !loaded || undefined}
             aria-label={t("adminTokens.tableLabel")}
             className={cn("w-full caption-bottom text-sm", stale && "opacity-60")}
           >
@@ -392,7 +510,10 @@ export function AdminTokensTable() {
                 {COLUMNS.map((c) => (
                   <TableHead
                     key={c.id}
-                    className="sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold whitespace-nowrap text-muted-foreground"
+                    className={cn(
+                      "sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold whitespace-nowrap text-muted-foreground",
+                      shownFrom(c),
+                    )}
                   >
                     {t(`adminTokens.columns.${c.id}`)}
                   </TableHead>
@@ -400,24 +521,39 @@ export function AdminTokensTable() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {tokens.map((token) => (
-                <TableRow
-                  key={token.id}
-                  className={cn(ROW, token.status !== "active" && "text-muted-foreground")}
-                >
-                  {COLUMNS.map((c) => (
-                    <TableCell
-                      key={c.id}
-                      className={cn(
-                        c.id === "environments" && token.envScope === "listed" ? TALL_CELL : CELL,
-                        c.className,
-                      )}
+              {!loaded
+                ? Array.from({ length: SKELETON_ROWS }, (_, i) => (
+                    // Placeholder rows have no identity of their own.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: static skeleton rows
+                    <TableRow key={i} className={ROW}>
+                      {COLUMNS.map((c) => (
+                        <TableCell key={c.id} className={cn(CELL, shownFrom(c))}>
+                          <Skeleton className="h-4 w-24" aria-hidden="true" />
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  ))
+                : tokens.map((token) => (
+                    <TableRow
+                      key={token.id}
+                      className={cn(ROW, token.status !== "active" && "text-muted-foreground")}
                     >
-                      {c.cell(token, t)}
-                    </TableCell>
+                      {COLUMNS.map((c) => (
+                        <TableCell
+                          key={c.id}
+                          className={cn(
+                            c.id === "environments" && token.envScope === "listed"
+                              ? TALL_CELL
+                              : CELL,
+                            shownFrom(c),
+                            c.className,
+                          )}
+                        >
+                          {c.cell(token, t)}
+                        </TableCell>
+                      ))}
+                    </TableRow>
                   ))}
-                </TableRow>
-              ))}
             </TableBody>
           </table>
         </div>

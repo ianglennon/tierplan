@@ -376,3 +376,267 @@ describe("the caption and paging", () => {
     await screen.findByText("2 tokens");
   });
 });
+
+// The row of the token with this name.
+async function rowOf(name: string) {
+  const body = await rows();
+  const found = body.find((r) => within(r).queryByText(name));
+  if (!found) throw new Error(`no row for ${name}`);
+  return found;
+}
+
+describe("facts that are missing, and the states of a row", () => {
+  it("reads Never used, Never and a dash when there is no use, no expiry and no address", async () => {
+    items = [token()];
+    renderTab();
+    const row = await rowOf("homepage");
+    expect(within(row).getByText("Never used")).toBeTruthy();
+    expect(within(row).getByText("Never")).toBeTruthy();
+    expect(within(row).getByText("—")).toBeTruthy();
+    expect(within(row).getByText("Never expires")).toBeTruthy();
+  });
+
+  it("shows what is known when it is there", async () => {
+    items = [
+      token({
+        expiresAt: "2027-03-01T10:00:00Z",
+        lastUsedAt: "2026-12-17T10:00:00Z",
+        lastUsedIp: "203.0.113.7",
+      }),
+    ];
+    renderTab();
+    const row = await rowOf("homepage");
+    expect(within(row).getByText("203.0.113.7").className).toContain("font-mono");
+    expect(within(row).queryByText("Never used")).toBeNull();
+    expect(within(row).queryByText("Never")).toBeNull();
+    // The date is the same one the narrow Status line carries.
+    const date = new Date("2027-03-01T10:00:00Z").toLocaleDateString();
+    expect(within(row).getByText(`Expires ${date}`)).toBeTruthy();
+  });
+
+  it("writes a deleted owner as plain text with (deleted), and a disabled one keeps the link", async () => {
+    items = [
+      token({
+        id: "t1",
+        name: "orphaned",
+        owner: owner({ id: "u9", name: "gone", deleted: true }),
+      }),
+      token({ id: "t2", name: "sleepy", owner: owner({ id: "u8", name: "bob", disabled: true }) }),
+    ];
+    renderTab();
+    const orphaned = await rowOf("orphaned");
+    expect(within(orphaned).getByText("gone")).toBeTruthy();
+    expect(within(orphaned).getByText("(deleted)")).toBeTruthy();
+    expect(within(orphaned).queryByRole("link", { name: "gone" })).toBeNull();
+    const sleepy = await rowOf("sleepy");
+    expect(within(sleepy).getByRole("link", { name: "bob" })).toBeTruthy();
+    expect(within(sleepy).getByText("Disabled")).toBeTruthy();
+    expect(within(sleepy).queryByText("(deleted)")).toBeNull();
+  });
+
+  it("mutes a revoked row, says who and when, and leaves 'by' out for an unknown revoker", async () => {
+    items = [
+      token({
+        id: "t1",
+        name: "by-name",
+        status: "revoked",
+        revokedAt: "2026-12-17T10:00:00Z",
+        revokedBy: "ada",
+      }),
+      token({ id: "t2", name: "by-nobody", status: "revoked", revokedAt: "2026-12-17T10:00:00Z" }),
+    ];
+    renderTab("/settings/access/tokens?status=revoked");
+    const named = await rowOf("by-name");
+    expect(named.className).toContain("text-muted-foreground");
+    expect(within(named).getByText("Revoked")).toBeTruthy();
+    const line = within(named).getByText("by ada");
+    expect(line.parentElement?.className).not.toContain("md:hidden");
+    expect(line.parentElement?.querySelector("time")).not.toBeNull();
+    const nobody = await rowOf("by-nobody");
+    expect(within(nobody).getByText("Revoked")).toBeTruthy();
+    expect(within(nobody).queryByText(/^by /)).toBeNull();
+    expect(nobody.querySelectorAll("td")[2]?.querySelector("time")).not.toBeNull();
+  });
+
+  it("mutes an expired row and badges it", async () => {
+    items = [token({ name: "stale", status: "expired", expiresAt: "2026-12-01T10:00:00Z" })];
+    renderTab();
+    const row = await rowOf("stale");
+    expect(row.className).toContain("text-muted-foreground");
+    expect(within(row).getByText("Expired")).toBeTruthy();
+    // No second badge from the Expires cell: the Status column says it.
+    expect(within(row).getAllByText("Expired")).toHaveLength(1);
+    const date = new Date("2026-12-01T10:00:00Z").toLocaleDateString();
+    expect(within(row).getByText(`Expired ${date}`)).toBeTruthy();
+  });
+
+  it("puts the second line of the Status cell for other rows on narrow screens only", async () => {
+    items = [
+      token({ id: "t1", name: "open-ended" }),
+      token({ id: "t2", name: "dated", expiresAt: "2027-03-01T10:00:00Z" }),
+    ];
+    renderTab();
+    const never = (await rowOf("open-ended")).querySelector("td:nth-child(3)") as HTMLElement;
+    expect(within(never).getByText("Never expires").className).toContain("md:hidden");
+    const dated = (await rowOf("dated")).querySelector("td:nth-child(3)") as HTMLElement;
+    const date = new Date("2027-03-01T10:00:00Z").toLocaleDateString();
+    expect(within(dated).getByText(`Expires ${date}`).className).toContain("md:hidden");
+  });
+
+  it("drops columns by width on the header and on every cell", async () => {
+    items = [token()];
+    renderTab();
+    const row = await rowOf("homepage");
+    const headers = screen.getAllByRole("columnheader");
+    const cells = Array.from(row.querySelectorAll("td"));
+    expect(headers.map((h) => h.textContent)).toEqual([
+      "Token",
+      "Owner",
+      "Status",
+      "Access",
+      "Environments",
+      "Created",
+      "Expires",
+      "Last used",
+      "Last IP address",
+    ]);
+    const shown: Record<string, string> = {
+      Access: "md:table-cell",
+      Expires: "md:table-cell",
+      Environments: "lg:table-cell",
+      "Last used": "lg:table-cell",
+      Created: "xl:table-cell",
+      "Last IP address": "xl:table-cell",
+    };
+    headers.forEach((header, i) => {
+      const name = header.textContent ?? "";
+      const rule = shown[name];
+      for (const el of [header, cells[i] as HTMLElement]) {
+        if (rule) {
+          expect(el.className, name).toContain("hidden");
+          expect(el.className, name).toContain(rule);
+        } else {
+          expect(el.className, name).not.toContain("hidden");
+        }
+      }
+    });
+    // The wrapper scrolls sideways at every width.
+    expect(screen.getByRole("table", { name: "API tokens" }).parentElement?.className).toContain(
+      "overflow-x-auto",
+    );
+  });
+
+  it("shows markup in a token name and an owner name as text", async () => {
+    const name = "<img src=x onerror=alert(1)>";
+    const who = "<b>mallory</b>";
+    items = [token({ name, owner: owner({ name: who }) })];
+    renderTab();
+    const row = await rowOf(name);
+    expect(within(row).getByText(who)).toBeTruthy();
+    expect(document.querySelector("img[src=x]")).toBeNull();
+    expect(row.querySelector("b")).toBeNull();
+  });
+});
+
+describe("loading, failing, empty and off", () => {
+  it("shows six skeleton rows, aria-busy and the loading text on the first load", async () => {
+    answer = () => new Promise<Response>(() => {});
+    renderTab();
+    const table = await screen.findByRole("table", { name: "API tokens" });
+    expect(table.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByText("Loading API tokens")).toBeTruthy();
+    expect(within(table).getAllByRole("row")).toHaveLength(1 + 6);
+    // The toolbar is there while the rows are not.
+    expect(screen.getByRole("searchbox", { name: "Search API tokens" })).toBeTruthy();
+  });
+
+  it("shows a destructive alert and no table when the first load fails, and Retry loads it", async () => {
+    answer = () => Response.json({ title: "boom" }, { status: 500 });
+    renderTab();
+    expect(await screen.findByText("Couldn't load API tokens.")).toBeTruthy();
+    expect(screen.getByText("Check the connection and try again.")).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "API tokens" })).toBeNull();
+    expect(screen.queryByText("No API tokens")).toBeNull();
+    answer = () => Response.json({ items, apiTokensEnabled: true });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await rowOf("homepage")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load API tokens.")).toBeNull();
+  });
+
+  it.each([
+    ["a server error", 500],
+    ["a cursor the server refuses", 422],
+  ])(
+    "shows an alert in place of Load more when the next page fails with %s",
+    async (_n, status) => {
+      let fail = true;
+      answer = (params) =>
+        params.get("cursor") && fail
+          ? Response.json({ status, title: "no" }, { status })
+          : params.get("cursor")
+            ? page("b", 1)
+            : page("a", 2, "next");
+      renderTab();
+      await screen.findByText("Showing 2 tokens. There are more.");
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      expect(await screen.findByText("Couldn't load more tokens.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+      // The rows already there stay.
+      expect(screen.getByText("a-0")).toBeTruthy();
+      fail = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByText("b-0");
+      expect(screen.queryByText("Couldn't load more tokens.")).toBeNull();
+    },
+  );
+
+  it("keeps the rows and says nothing when a refetch fails", async () => {
+    renderTab();
+    await rows();
+    answer = () => Response.json({ title: "boom" }, { status: 500 });
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["tokens", "admin"] });
+    });
+    await settled(queryClient);
+    expect(screen.getByText("homepage")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Couldn't load API tokens.")).toBeNull();
+  });
+
+  it("says No API tokens on the default filters, with the hint, the toolbar and no caption", async () => {
+    items = [];
+    renderTab();
+    expect(await screen.findByText("No API tokens")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Nobody has a live API token on this server. Revoked tokens show under Status, Revoked.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("searchbox", { name: "Search API tokens" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /^Status/ })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("table", { name: "API tokens" })).toBeNull();
+    expect(screen.queryByText("No tokens match")).toBeNull();
+  });
+
+  it("warns that API tokens are off, above the toolbar, with a link, and still lists the tokens", async () => {
+    answer = () => Response.json({ items, apiTokensEnabled: false });
+    renderTab();
+    const title = await screen.findByText("API tokens are turned off");
+    const alert = title.closest('[role="alert"]') as HTMLElement;
+    expect(alert).toBeTruthy();
+    const link = within(alert).getByRole("link", { name: "Open API token settings" });
+    expect(link.getAttribute("href")).toBe("/settings/general#api-tokens");
+    expect(
+      alert.compareDocumentPosition(screen.getByRole("searchbox", { name: "Search API tokens" })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(await rowOf("homepage")).toBeTruthy();
+  });
+
+  it("shows no off notice while API tokens are on", async () => {
+    renderTab();
+    await rows();
+    expect(screen.queryByText("API tokens are turned off")).toBeNull();
+  });
+});

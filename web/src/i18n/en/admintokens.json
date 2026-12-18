@@ -50,6 +50,22 @@
       "title": "No tokens match",
       "body": "Try another search, or clear the filters."
     },
-    "revokedBy": "by {{name}}"
+    "statusLine": {
+      "expires": "Expires {{date}}",
+      "expired": "Expired {{date}}",
+      "neverExpires": "Never expires"
+    },
+    "revokedBy": "by {{name}}",
+    "loading": "Loading API tokens",
+    "loadFailed": "Couldn't load API tokens.",
+    "loadFailedBody": "Check the connection and try again.",
+    "empty": {
+      "title": "No API tokens",
+      "body": "Nobody has a live API token on this server. Revoked tokens show under Status, Revoked."
+    },
+    "off": {
+      "body": "Every token is refused until they are turned back on, and open streams that use them end. You can still review and revoke tokens here.",
+      "link": "Open API token settings"
+    }
   }
 }
