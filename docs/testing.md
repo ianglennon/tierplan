@@ -356,7 +356,17 @@ To see what CI decided, run `scripts/ci-changes.sh origin/main HEAD` (the reason
 
 ## Who may run code on the runners
 
-`pull_request` workflows run on the self-hosted runners, which have Docker access, and Docker access is equivalent to root on the runner VM. That is acceptable while the repository is private and every contributor is trusted. Before the repository is made public, workflows from outside contributors must need a maintainer's approval before they run, or pull request workflows must be restricted to branches of the same repository (and run on GitHub-hosted runners otherwise). Make this change before the visibility change, not after.
+`pull_request` workflows run on the self-hosted runners, which have Docker access, and Docker access is equivalent to root on the runner VM. The repository is public, so a pull request from an outside contributor must not run there until a maintainer has read it.
+
+GitHub enforces this with a repository setting, not with anything in the workflow files: **Settings > Actions > General > Approval for running fork pull request workflows from contributors** is set to **Require approval for all external contributors**. Do not lower it. The weaker choices ask only for a contributor's first pull request. To check the setting:
+
+```sh
+gh api repos/ianglennon/tierplan/actions/permissions/fork-pr-contributor-approval
+```
+
+The answer must be `{"approval_policy":"all_external_contributors"}`.
+
+Before you approve a run, read the whole diff, above all changes to `.github/`, the `Makefile`, `scripts/`, tests and dependencies: approving runs that code on the runner. Do not add a workflow that runs a pull request's code on `pull_request_target`, because those runs do not wait for approval.
 
 ## What CI tells you
 
