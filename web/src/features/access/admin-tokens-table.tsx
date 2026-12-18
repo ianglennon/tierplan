@@ -4,7 +4,7 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { Braces, TriangleAlert } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 
 import { type AdminToken, adminTokensQuery } from "@/api/tokens";
 import { RelativeTime } from "@/components/relative-time";
@@ -31,6 +31,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { AdminRevokeTokenDialog } from "@/features/access/admin-revoke-token-dialog";
 import {
   ADMIN_TOKEN_KINDS,
   ADMIN_TOKEN_MAX_QUERY,
@@ -72,7 +73,15 @@ type ColumnId =
   | "created"
   | "expires"
   | "lastUsed"
-  | "lastIp";
+  | "lastIp"
+  | "actions";
+
+// What a row's cells can ask of the table: open the confirmation for a token, and hand over the
+// Revoke button so the table can put focus back on one after a revoke.
+interface RowActions {
+  onRevoke: (token: AdminToken) => void;
+  buttonRef: (id: string, button: HTMLButtonElement | null) => void;
+}
 
 interface Column {
   id: ColumnId;
@@ -84,6 +93,7 @@ interface Column {
   cell: (
     token: AdminToken,
     t: (key: string, options?: Record<string, unknown>) => string,
+    row: RowActions,
   ) => ReactNode;
 }
 
@@ -244,6 +254,32 @@ const COLUMNS: readonly Column[] = [
         <span className="text-muted-foreground">{t("tokens.missing")}</span>
       ),
   },
+  {
+    // Pinned to the right edge under 768px, so Revoke is reachable without scrolling sideways. The
+    // button is there for every token that is not revoked, whatever the API token switch says and
+    // whoever the owner is: an admin can stop a token that is already refused.
+    id: "actions",
+    className: "sticky right-0 bg-background text-right md:static md:bg-transparent",
+    cell: (token, t, row) =>
+      token.status === "revoked" ? null : (
+        <div className="flex justify-end">
+          <Button
+            ref={(button) => row.buttonRef(token.id, button)}
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-md:h-11"
+            aria-label={t("adminTokens.revoke.label", {
+              name: token.name,
+              owner: token.owner.name,
+            })}
+            onClick={() => row.onRevoke(token)}
+          >
+            {t("adminTokens.revoke.button")}
+          </Button>
+        </div>
+      ),
+  },
 ];
 
 const SHOWN_FROM = {
@@ -274,12 +310,13 @@ interface ToolbarProps {
   onText: (text: string) => void;
   onChange: (patch: AdminTokensSearch) => void;
   onClear: () => void;
+  searchRef: Ref<HTMLInputElement>;
 }
 
 // Toolbar is the search field, the Status and Owner selects and, while something differs from the
 // default, Clear filters. It stays on screen whatever the list is doing, so the field keeps its
 // text and its focus while the rows change.
-function Toolbar({ search, text, onText, onChange, onClear }: ToolbarProps) {
+function Toolbar({ search, text, onText, onChange, onClear, searchRef }: ToolbarProps) {
   const t = useT();
   const id = useId();
   const differs = !!search.status || !!search.kind || !!search.q || text.trim() !== "";
@@ -290,6 +327,7 @@ function Toolbar({ search, text, onText, onChange, onClear }: ToolbarProps) {
           {t("adminTokens.searchLabel")}
         </Label>
         <Input
+          ref={searchRef}
           id={`${id}-search`}
           type="search"
           value={text}
@@ -398,12 +436,81 @@ export function AdminTokensTable() {
   }
 
   // The wrapper goes back to its top when the first rows of a new filter replace the old ones.
+  const rowActions: RowActions = { onRevoke: openRevoke, buttonRef: setRevokeButton };
   const wrapper = useRef<HTMLDivElement>(null);
   const wasStale = useRef(false);
   useEffect(() => {
     if (wasStale.current && !stale && wrapper.current) wrapper.current.scrollTop = 0;
     wasStale.current = stale;
   }, [stale]);
+
+  // Revoke: the token whose confirmation is open, and where focus goes when it closes. A revoke
+  // that went through asks for focus on the Revoke button that now sits where its row was; the
+  // request waits until the dialog has gone and the list has been read again, so no button of a row
+  // that is leaving gets it. Keep token or Esc return to the button that opened the dialog.
+  const [revoking, setRevoking] = useState<AdminToken | null>(null);
+  const revokeButtons = useRef(new Map<string, HTMLButtonElement>());
+  const searchField = useRef<HTMLInputElement>(null);
+  const openedFor = useRef<string | null>(null);
+  const focusRequest = useRef<{ index: number; dialogGone: boolean } | null>(null);
+  const settled = !query.isFetching;
+  const settledNow = useRef(settled);
+  settledNow.current = settled;
+  const latestTokens = useRef(tokens);
+  latestTokens.current = tokens;
+
+  function setRevokeButton(id: string, button: HTMLButtonElement | null) {
+    if (button) revokeButtons.current.set(id, button);
+    else revokeButtons.current.delete(id);
+  }
+
+  // The row that now sits where the revoked one was, else the last row with a button, else the
+  // search field. A revoked row stays under Revoked and All statuses but has no button, so it is
+  // skipped by the same rule.
+  function applyFocusRequest() {
+    const request = focusRequest.current;
+    if (!request?.dialogGone || !settledNow.current) return;
+    focusRequest.current = null;
+    const ids = latestTokens.current.filter((x) => x.status !== "revoked").map((x) => x.id);
+    const id = ids[request.index] ?? ids.at(-1);
+    const button = id ? revokeButtons.current.get(id) : undefined;
+    (button ?? searchField.current)?.focus();
+  }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: data is the trigger: the rows may have changed
+  useEffect(() => {
+    applyFocusRequest();
+  }, [settled, query.data]);
+
+  function openRevoke(token: AdminToken) {
+    openedFor.current = token.id;
+    setRevoking(token);
+  }
+
+  function revokeDone() {
+    // The rows as they are now, not as they were when the request started: the list may have moved.
+    const live = latestTokens.current.filter((x) => x.status !== "revoked");
+    focusRequest.current = {
+      index: Math.max(
+        0,
+        live.findIndex((x) => x.id === openedFor.current),
+      ),
+      dialogGone: false,
+    };
+    setRevoking(null);
+  }
+
+  function revokeCloseAutoFocus(event: Event) {
+    event.preventDefault();
+    const request = focusRequest.current;
+    if (request) {
+      request.dialogGone = true;
+      applyFocusRequest();
+      return;
+    }
+    const own = openedFor.current ? revokeButtons.current.get(openedFor.current) : undefined;
+    (own ?? searchField.current)?.focus();
+  }
 
   const loaded = query.data !== undefined;
   const failed = query.isError && !loaded;
@@ -433,7 +540,14 @@ export function AdminTokensTable() {
         </Alert>
       ) : null}
 
-      <Toolbar search={search} text={text} onText={setText} onChange={change} onClear={clear} />
+      <Toolbar
+        search={search}
+        text={text}
+        onText={setText}
+        onChange={change}
+        onClear={clear}
+        searchRef={searchField}
+      />
 
       {loaded && tokens.length > 0 ? (
         <p role="status" className="text-sm text-muted-foreground tabular-nums">
@@ -513,6 +627,8 @@ export function AdminTokensTable() {
                     className={cn(
                       "sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold whitespace-nowrap text-muted-foreground",
                       shownFrom(c),
+                      // Pinned to the right edge under 768px, above the cells that scroll under it.
+                      c.id === "actions" && "text-right max-md:right-0 max-md:z-20",
                     )}
                   >
                     {t(`adminTokens.columns.${c.id}`)}
@@ -549,7 +665,7 @@ export function AdminTokensTable() {
                             c.className,
                           )}
                         >
-                          {c.cell(token, t)}
+                          {c.cell(token, t, rowActions)}
                         </TableCell>
                       ))}
                     </TableRow>
@@ -591,6 +707,13 @@ export function AdminTokensTable() {
           </Button>
         </div>
       ) : null}
+
+      <AdminRevokeTokenDialog
+        token={revoking}
+        onClose={() => setRevoking(null)}
+        onDone={revokeDone}
+        onCloseAutoFocus={revokeCloseAutoFocus}
+      />
     </div>
   );
 }

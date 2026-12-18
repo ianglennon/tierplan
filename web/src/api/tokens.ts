@@ -213,6 +213,31 @@ export async function revokeMyToken(id: string): Promise<RevokeTokenResult> {
   }
 }
 
+export type AdminRevokeTokenResult =
+  | { kind: "ok" }
+  // The token is unknown, already revoked or the ID is malformed (404 token_not_found).
+  | { kind: "gone" }
+  | { kind: "error" }
+  // The request itself failed: no answer reached us.
+  | { kind: "unreachable" };
+
+// adminRevokeToken ends any token on the server as an instance admin: no password, no reason, and
+// it works while API tokens are off and while the owner is disabled. A token that is gone answers
+// 404 token_not_found, which the caller tells apart from a failure.
+export async function adminRevokeToken(id: string): Promise<AdminRevokeTokenResult> {
+  try {
+    const { error, response } = await api.DELETE("/api/tokens/{id}", {
+      params: { path: { id } },
+    });
+    if (response.ok) return { kind: "ok" };
+    const problem = readProblem(error, response);
+    if (problem.status === 404 && problem.type === "token_not_found") return { kind: "gone" };
+    return { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}
+
 // The ["settings", "api-tokens"] query: the instance switch for API tokens, what it
 // is worth now, the choice kept in the database and the variable that locks it.
 export const apiTokenSettingsQuery = queryOptions({

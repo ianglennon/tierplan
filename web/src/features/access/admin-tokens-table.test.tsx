@@ -499,6 +499,7 @@ describe("facts that are missing, and the states of a row", () => {
       "Expires",
       "Last used",
       "Last IP address",
+      "Actions",
     ]);
     const shown: Record<string, string> = {
       Access: "md:table-cell",
