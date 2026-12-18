@@ -55,6 +55,10 @@ import { cn } from "@/lib/utils";
 
 const route = getRouteApi("/_app/settings/access/tokens");
 
+// The left edge of the pinned Actions column: a one pixel line drawn inside the cell, which a
+// collapsed table border would not keep while the cells scroll under it.
+const PINNED = "shadow-[inset_1px_0_0_var(--border)]";
+
 // A row is 48px: the Token cell holds two lines, the name over its hint.
 const ROW = "h-12";
 const CELL = "px-3 py-0";
@@ -90,6 +94,9 @@ interface Column {
   from?: "md" | "lg" | "xl";
   // The cell's classes, which a row may add to.
   className?: string;
+  // Whether this token's cell can hold more than two lines (or a badge over a line), and so takes
+  // the taller padding.
+  tall?: (token: AdminToken) => boolean;
   cell: (
     token: AdminToken,
     t: (key: string, options?: Record<string, unknown>) => string,
@@ -205,6 +212,7 @@ const COLUMNS: readonly Column[] = [
   {
     id: "environments",
     from: "lg",
+    tall: (token) => token.envScope === "listed",
     cell: (token) => (
       <EnvironmentsCell
         token={{
@@ -255,11 +263,13 @@ const COLUMNS: readonly Column[] = [
       ),
   },
   {
-    // Pinned to the right edge under 768px, so Revoke is reachable without scrolling sideways. The
-    // button is there for every token that is not revoked, whatever the API token switch says and
-    // whoever the owner is: an admin can stop a token that is already refused.
+    // Pinned to the right edge at every width, so Revoke is reachable without scrolling sideways.
+    // The background is opaque, on a hovered row too (the row's own tint, mixed in), so the
+    // cells that scroll under it do not show through, and a line on its left edge shows it is
+    // pinned. The button is there for every token that is not revoked, whatever the API token
+    // switch says and whoever the owner is: an admin can stop a token that is already refused.
     id: "actions",
-    className: "sticky right-0 bg-background text-right md:static md:bg-transparent",
+    className: `sticky right-0 ${PINNED} bg-background text-right group-hover/row:bg-[color-mix(in_oklch,var(--muted)_50%,var(--background))]`,
     cell: (token, t, row) =>
       token.status === "revoked" ? null : (
         <div className="flex justify-end">
@@ -650,7 +660,7 @@ export function AdminTokensTable() {
                       "sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold whitespace-nowrap text-muted-foreground",
                       shownFrom(c),
                       // Pinned to the right edge under 768px, above the cells that scroll under it.
-                      c.id === "actions" && "text-right max-md:right-0 max-md:z-20",
+                      c.id === "actions" && `right-0 z-20 text-right ${PINNED}`,
                     )}
                   >
                     {t(`adminTokens.columns.${c.id}`)}
@@ -674,15 +684,17 @@ export function AdminTokensTable() {
                 : tokens.map((token) => (
                     <TableRow
                       key={token.id}
-                      className={cn(ROW, token.status !== "active" && "text-muted-foreground")}
+                      className={cn(
+                        ROW,
+                        "group/row",
+                        token.status !== "active" && "text-muted-foreground",
+                      )}
                     >
                       {COLUMNS.map((c) => (
                         <TableCell
                           key={c.id}
                           className={cn(
-                            c.id === "environments" && token.envScope === "listed"
-                              ? TALL_CELL
-                              : CELL,
+                            c.tall?.(token) ? TALL_CELL : CELL,
                             shownFrom(c),
                             c.className,
                           )}

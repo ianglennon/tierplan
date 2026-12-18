@@ -383,7 +383,7 @@ describe("what the dialog says", () => {
 });
 
 describe("the pinned Actions column", () => {
-  it("is pinned to the right edge under 768px on the header and on every cell", async () => {
+  it("is pinned to the right edge at every width on the header and on every cell", async () => {
     items = [
       token(),
       token({ id: "t2", name: "old", status: "revoked", revokedAt: "2026-12-02T10:00:00Z" }),
@@ -391,17 +391,30 @@ describe("the pinned Actions column", () => {
     renderTab("/settings/access/tokens?status=all");
     const button = await revokeButton("Revoke ci, owned by alice");
     const header = screen.getByRole("columnheader", { name: "Actions" });
-    expect(header.className).toContain("max-md:right-0");
-    expect(header.className).toContain("max-md:z-20");
+    expect(header.className).toContain("sticky");
+    expect(header.className).toContain("right-0");
+    expect(header.className).toContain("z-20");
     expect(header.className).toContain("bg-muted");
+    expect(header.className).toContain("shadow-[inset_1px_0_0_var(--border)]");
     const cell = button.closest("td") as HTMLElement;
     expect(cell.className).toContain("sticky right-0");
+    // Opaque, on a hovered row too, and drawn with a line on its left edge.
     expect(cell.className).toContain("bg-background");
+    expect(cell.className).toContain("group-hover/row:bg-[color-mix(");
+    expect(cell.className).toContain("shadow-[inset_1px_0_0_var(--border)]");
+    expect(cell.closest("tr")?.className).toContain("group/row");
+    // Nothing turns the pin off at a wider screen.
+    for (const el of [header, cell]) {
+      expect(el.className).not.toContain("md:static");
+      expect(el.className).not.toContain("md:bg-transparent");
+      expect(el.className).not.toContain("max-md:right-0");
+    }
     // A revoked row's Actions cell is empty, and still pinned, so the row keeps its shape.
     const revokedRow = screen.getByText("old").closest("tr") as HTMLElement;
     const last = revokedRow.querySelector("td:last-child") as HTMLElement;
     expect(last.textContent).toBe("");
     expect(last.className).toContain("sticky right-0");
+    expect(last.className).toContain("bg-background");
   });
 });
 
