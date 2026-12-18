@@ -366,7 +366,7 @@ describe("TokensTable revoked rows (D-10)", () => {
     revoked: Partial<TokenInfo>,
     extra: { onRotate?: (token: TokenInfo) => void; rotateRef?: TokensTableRef } = {},
   ) {
-    return render(
+    const ui = () => (
       <TooltipProvider>
         <TokensTable
           tokens={[
@@ -381,8 +381,10 @@ describe("TokensTable revoked rows (D-10)", () => {
             </button>
           )}
         />
-      </TooltipProvider>,
+      </TooltipProvider>
     );
+    const view = render(ui());
+    return { ...view, rerenderSame: () => view.rerender(ui()) };
   }
 
   type TokensTableRef = (id: string, button: HTMLButtonElement | null) => void;
@@ -453,12 +455,21 @@ describe("TokensTable revoked rows (D-10)", () => {
 
   it("registers no Rotate button for a revoked row and never calls onRotate for it", () => {
     const onRotate = vi.fn();
-    const rotateRef = vi.fn();
-    renderRevoked({ revokedAt: REVOKED_AT, revokedBy: "ada" }, { onRotate, rotateRef });
-    const ids = rotateRef.mock.calls
-      .filter(([, button]) => button !== null)
-      .map(([id]) => id as string);
-    expect(ids).toEqual(["a".repeat(32)]);
+    // React clears and sets a ref again on every render, so the test keeps what is registered
+    // now, as the dialog does, and does not count the calls.
+    const registered = new Map<string, HTMLButtonElement>();
+    const rotateRef = vi.fn((id: string, button: HTMLButtonElement | null) => {
+      if (button) registered.set(id, button);
+      else registered.delete(id);
+    });
+    const { rerenderSame } = renderRevoked(
+      { revokedAt: REVOKED_AT, revokedBy: "ada" },
+      { onRotate, rotateRef },
+    );
+    expect([...registered.keys()]).toEqual(["a".repeat(32)]);
+    rerenderSame();
+    expect([...registered.keys()]).toEqual(["a".repeat(32)]);
+    expect(rotateRef.mock.calls.some(([id]) => id !== "a".repeat(32))).toBe(false);
     expect(onRotate).not.toHaveBeenCalled();
   });
 
