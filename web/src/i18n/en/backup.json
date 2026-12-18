@@ -2,7 +2,7 @@
   "backup": {
     "tabTitle": "Backup",
     "title": "Back up and restore TierPlan",
-    "intro": "A backup holds users, teams, access, settings, environments and the audit log, and the same for anything added in later releases. It doesn't hold the master key, sessions or pending links. Keep the backup passphrase safe: TierPlan can't recover it.",
+    "intro": "A backup holds users, teams, access, settings, environments and the audit log, and the same for anything added in later releases. It doesn't hold the master key, sessions, pending links or API tokens, so after a restore every script and dashboard needs a new token. Service accounts come back with their roles and no tokens. Keep the backup passphrase safe: TierPlan can't recover it.",
     "download": {
       "title": "Download a backup",
       "passphrase": "Passphrase",
