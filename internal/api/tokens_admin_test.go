@@ -308,4 +308,30 @@ func TestAdminTokensRevoke(t *testing.T) {
 			t.Errorf("token.revoked rows = %+v, want none", rows)
 		}
 	})
+
+	t.Run("an admin who loses the instance-admin flag is refused on the next list and the next revoke", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		f.addUser(t, "root2", true)
+		cookie, csrf := f.signIn(t, "admin", false)
+		target := f.mustCreateToken(t, cookie, csrf, `{"name":"target"}`)
+		demoted, demotedCSRF := f.signIn(t, "root2", false)
+		list := authReq{method: http.MethodGet, path: "/api/tokens", cookie: demoted}
+		if rec := f.call(t, list); rec.Code != http.StatusOK {
+			t.Fatalf("before the demotion the list answers %d %s, want 200", rec.Code, rec.Body)
+		}
+		// The flag goes in the database; the same session calls again.
+		if _, err := f.st.Write.Exec(`UPDATE users SET instance_admin = 0 WHERE id = 'id-root2'`); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.call(t, list); rec.Code != http.StatusForbidden {
+			t.Errorf("after the demotion the list answers %d %s, want 403", rec.Code, rec.Body)
+		}
+		if rec := f.adminRevokeToken(t, demoted, demotedCSRF, target.Token.ID); rec.Code != http.StatusForbidden {
+			t.Errorf("after the demotion the revoke answers %d %s, want 403", rec.Code, rec.Body)
+		}
+		if at, _ := f.tokenRevocation(t, target.Token.ID); at.Valid {
+			t.Error("the demoted admin revoked the token")
+		}
+	})
 }
