@@ -99,6 +99,15 @@ type fakeEngine struct {
 	onPull func(ctx context.Context) error
 	// onKill, when set, runs at the start of every ContainerKill, without the lock.
 	onKill func()
+	// onCreate, when set, runs at the start of every ContainerCreate, without the lock.
+	onCreate func()
+	// onRemove, when set, runs at the start of every ContainerRemove with the ID or
+	// name it was called with, without the lock.
+	onRemove func(idOrName string)
+	// lateCreateErr, when set, makes ContainerCreate store the container exactly as a
+	// normal create does and then answer with this error and no ID. It models an
+	// engine that finishes a create the client gave up on.
+	lateCreateErr error
 	// copies records the container ID of every CopyFromContainer call.
 	copies []string
 	// calls records the name of each method called, in order (not every method:
@@ -244,6 +253,12 @@ func (f *fakeEngine) ImagePull(ctx context.Context, ref string) error {
 
 func (f *fakeEngine) ContainerCreate(_ context.Context, spec ContainerSpec) (string, []string, error) {
 	f.mu.Lock()
+	hook := f.onCreate
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.fail("ContainerCreate"); err != nil {
 		return "", nil, err
@@ -266,6 +281,9 @@ func (f *fakeEngine) ContainerCreate(_ context.Context, spec ContainerSpec) (str
 	}
 	f.creates++
 	f.lastSpec = spec
+	if f.lateCreateErr != nil {
+		return "", nil, f.lateCreateErr
+	}
 	return id, slices.Clone(f.warnings), nil
 }
 
@@ -423,6 +441,12 @@ func (f *fakeEngine) ContainerKill(_ context.Context, id string) error {
 }
 
 func (f *fakeEngine) ContainerRemove(ctx context.Context, id string, _ bool) error {
+	f.mu.Lock()
+	hook := f.onRemove
+	f.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removeCtxErrs = append(f.removeCtxErrs, ctx.Err())

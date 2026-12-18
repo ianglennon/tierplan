@@ -9,7 +9,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,6 +275,158 @@ func TestProbeRemovalDoesNotUseTheProbeContext(t *testing.T) {
 	}
 	if len(eng.containers) != 0 {
 		t.Errorf("%d containers left, want none", len(eng.containers))
+	}
+}
+
+// removeEvents counts the "remove" events the fake recorded.
+func (f *fakeEngine) removeEvents() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, e := range f.events {
+		if e == "remove" {
+			n++
+		}
+	}
+	return n
+}
+
+// refreshInBackground runs a full Refresh on its own goroutine and returns a
+// channel that closes when it ends, for tests that must drive the fake clock.
+func refreshInBackground(t *testing.T, s *Service) <-chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	ctx := testsupport.Context(t)
+	go func() {
+		defer close(done)
+		s.Refresh(ctx)
+	}()
+	return done
+}
+
+func TestProbeRemovesAContainerAFailedCreateLeft(t *testing.T) {
+	body, _, _ := fixtureMetadata(t)
+	rows := []struct {
+		name string
+		err  error
+		// cancel makes the create also end the context the test passed to Refresh.
+		cancel bool
+	}{
+		{"the create hit its deadline", context.DeadlineExceeded, false},
+		{"the create was cancelled", context.Canceled, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			s, eng := probeRig(t, nil)
+			eng.putVolumeFile(scanwire.VolumeName, dbFile, body)
+			ctx, cancel := context.WithCancel(testsupport.Context(t))
+			defer cancel()
+			eng.mu.Lock()
+			eng.lateCreateErr = row.err
+			if row.cancel {
+				eng.onCreate = cancel
+			}
+			eng.mu.Unlock()
+
+			s.Refresh(ctx)
+
+			if got := s.Facts().DB; got != wire.ScanDBUnknown {
+				t.Errorf("facts DB = %q, want unknown", got)
+			}
+			creates, starts, removes, _, left := eng.counts()
+			if creates != 1 || starts != 0 || removes != 1 || left != 0 {
+				t.Errorf("creates=%d starts=%d removes=%d left=%d, want the container the failed create made removed", creates, starts, removes, left)
+			}
+			eng.mu.Lock()
+			defer eng.mu.Unlock()
+			if len(eng.removeCtxErrs) != 1 || eng.removeCtxErrs[0] != nil {
+				t.Errorf("the removal ran on contexts with errors %v, want one removal on a live context", eng.removeCtxErrs)
+			}
+		})
+	}
+}
+
+func TestProbeRemovesALateCreateOnARetry(t *testing.T) {
+	body, _, _ := fixtureMetadata(t)
+	clk := newFakeClock()
+	s, eng := probeRig(t, func(c *Config) { c.Clock = clk })
+	eng.putVolumeFile(scanwire.VolumeName, dbFile, body)
+	eng.mu.Lock()
+	eng.errs["ContainerCreate"] = context.DeadlineExceeded
+	var calls atomic.Int32
+	// The engine finishes the create while the agent waits between tries.
+	eng.onRemove = func(name string) {
+		if calls.Add(1) == 2 {
+			seedContainer(eng, name, scannerLabels(), false)
+		}
+	}
+	eng.mu.Unlock()
+
+	done := refreshInBackground(t, s)
+	clk.awaitHeld(t, probeLateCreatePause, 1)
+	clk.fireFor(probeLateCreatePause)
+	testsupport.Await(t, "the refresh to end", done)
+
+	if _, _, removes, _, left := eng.counts(); removes != 1 || left != 0 {
+		t.Errorf("removes=%d left=%d, want the late container removed and none left", removes, left)
+	}
+	if n := eng.removeEvents(); n != 2 {
+		t.Errorf("%d removal tries, want 2", n)
+	}
+}
+
+func TestProbeGivesUpOnALateCreateThatNeverComes(t *testing.T) {
+	body, _, _ := fixtureMetadata(t)
+	clk := newFakeClock()
+	s, eng := probeRig(t, func(c *Config) { c.Clock = clk })
+	eng.putVolumeFile(scanwire.VolumeName, dbFile, body)
+	eng.mu.Lock()
+	eng.errs["ContainerCreate"] = context.DeadlineExceeded
+	eng.mu.Unlock()
+
+	done := refreshInBackground(t, s)
+	for range probeLateCreateTries - 1 {
+		clk.awaitHeld(t, probeLateCreatePause, 1)
+		clk.fireFor(probeLateCreatePause)
+	}
+	testsupport.Await(t, "the refresh to end", done)
+
+	if n := eng.removeEvents(); n != probeLateCreateTries {
+		t.Errorf("%d removal tries, want %d", n, probeLateCreateTries)
+	}
+	_, asked := clk.waits()
+	pauses := 0
+	for _, d := range asked {
+		if d == probeLateCreatePause {
+			pauses++
+		}
+	}
+	if pauses != probeLateCreateTries-1 {
+		t.Errorf("%d pauses, want %d", pauses, probeLateCreateTries-1)
+	}
+	if got := s.Facts().DB; got != wire.ScanDBUnknown {
+		t.Errorf("facts DB = %q, want unknown", got)
+	}
+}
+
+func TestProbeTriesOnceWhenTheEngineAnsweredTheCreate(t *testing.T) {
+	body, _, _ := fixtureMetadata(t)
+	clk := newFakeClock()
+	s, eng := probeRig(t, func(c *Config) { c.Clock = clk })
+	eng.putVolumeFile(scanwire.VolumeName, dbFile, body)
+	eng.mu.Lock()
+	eng.errs["ContainerCreate"] = errors.New("Error response from daemon: 500 internal")
+	eng.mu.Unlock()
+
+	done := refreshInBackground(t, s)
+	testsupport.Await(t, "the refresh to end without a pause", done)
+
+	if n := eng.removeEvents(); n != 1 {
+		t.Errorf("%d removal tries, want 1", n)
+	}
+	_, asked := clk.waits()
+	if slices.Contains(asked, probeLateCreatePause) {
+		t.Errorf("the agent waited %v between tries, want no wait after an answered create", probeLateCreatePause)
 	}
 }
 
