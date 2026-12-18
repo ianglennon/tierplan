@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/config"
 )
@@ -181,6 +183,84 @@ func TestAdminTokensRevoke(t *testing.T) {
 		}
 		if got := len(f.audits(t, "token.revoked")); got != before {
 			t.Errorf("token.revoked rows = %d, want %d: a refused revoke wrote an entry", got, before)
+		}
+	})
+
+	t.Run("the owner's list shows who revoked it", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		f.addUser(t, "alice", false)
+		aliceCookie, aliceCSRF := f.signIn(t, "alice", false)
+		live := f.mustCreateToken(t, aliceCookie, aliceCSRF, `{"name":"live"}`)
+		gone := f.mustCreateToken(t, aliceCookie, aliceCSRF, `{"name":"gone"}`)
+		own := f.mustCreateToken(t, aliceCookie, aliceCSRF, `{"name":"own"}`)
+		cookie, csrf := f.signIn(t, "admin", false)
+		if rec := f.adminRevokeToken(t, cookie, csrf, gone.Token.ID); rec.Code != http.StatusNoContent {
+			t.Fatalf("admin revoke: %d %s, want 204", rec.Code, rec.Body)
+		}
+		if rec := f.revokeToken(t, aliceCookie, aliceCSRF, own.Token.ID); rec.Code != http.StatusNoContent {
+			t.Fatalf("owner revoke: %d %s, want 204", rec.Code, rec.Body)
+		}
+
+		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/me/tokens", cookie: aliceCookie})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list: %d %s", rec.Code, rec.Body)
+		}
+		var out struct {
+			Tokens []map[string]any `json:"tokens"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Tokens) != 2 || out.Tokens[0]["id"] != live.Token.ID || out.Tokens[1]["id"] != gone.Token.ID {
+			t.Fatalf("tokens = %v, want the live one and then the one the admin revoked, and not the one alice revoked", out.Tokens)
+		}
+		if _, ok := out.Tokens[0]["revokedAt"]; ok {
+			t.Errorf("the live token has revokedAt: %v", out.Tokens[0])
+		}
+		if _, ok := out.Tokens[0]["revokedBy"]; ok {
+			t.Errorf("the live token has revokedBy: %v", out.Tokens[0])
+		}
+		row := out.Tokens[1]
+		at, err := time.Parse(time.RFC3339Nano, row["revokedAt"].(string))
+		if err != nil || !at.Equal(f.clk.now()) {
+			t.Errorf("revokedAt = %v (%v), want the fixture clock %v", row["revokedAt"], err, f.clk.now())
+		}
+		if row["revokedBy"] != "admin" {
+			t.Errorf("revokedBy = %v, want admin", row["revokedBy"])
+		}
+		// The owner learns the revoker's username and the time, and nothing else about the revoker.
+		for k := range row {
+			if strings.Contains(strings.ToLower(k), "revoke") && k != "revokedAt" && k != "revokedBy" {
+				t.Errorf("the revoked row has the extra key %q", k)
+			}
+		}
+		if strings.Contains(rec.Body.String(), "id-admin") {
+			t.Errorf("the list leaks the revoker's ID: %s", rec.Body)
+		}
+	})
+
+	t.Run("a service account's list stays as it is", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		id := f.addServiceAccount(t, "deploy-bot", "")
+		a := f.mustCreateSAToken(t, cookie, csrf, id, `{"name":"a"}`)
+		b := f.mustCreateSAToken(t, cookie, csrf, id, `{"name":"b"}`)
+		keep := f.mustCreateSAToken(t, cookie, csrf, id, `{"name":"keep"}`)
+		if rec := f.adminRevokeToken(t, cookie, csrf, a.Token.ID); rec.Code != http.StatusNoContent {
+			t.Fatalf("revoke from the list of every token: %d %s, want 204", rec.Code, rec.Body)
+		}
+		if rec := f.revokeSAToken(t, cookie, csrf, id, b.Token.ID); rec.Code != http.StatusNoContent {
+			t.Fatalf("revoke on the card: %d %s, want 204", rec.Code, rec.Body)
+		}
+
+		list, rec := f.listSATokens(t, cookie, id)
+		if len(list.Tokens) != 1 || list.Tokens[0].ID != keep.Token.ID {
+			t.Fatalf("tokens = %+v, want only the third", list.Tokens)
+		}
+		if strings.Contains(rec.Body.String(), "revokedAt") || strings.Contains(rec.Body.String(), "revokedBy") {
+			t.Errorf("the card's list carries a revoked field: %s", rec.Body)
 		}
 	})
 

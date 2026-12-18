@@ -5739,7 +5739,7 @@ export interface paths {
         };
         /**
          * List the signed-in user's API tokens
-         * @description The caller's unrevoked personal tokens, newest first, with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
+         * @description The caller's live personal tokens, newest first, then the ones somebody other than the caller revoked (revokedAt and revokedBy, the username only; they stay for 90 days), with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
          */
         get: operations["listMyTokens"];
         put?: never;
@@ -18916,6 +18916,13 @@ export interface components {
              * @description When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once
              */
             previousUntil?: string;
+            /**
+             * Format: date-time
+             * @description When somebody other than you revoked the token. Present only in GET /api/me/tokens, for a token an admin revoked; absent for a live token
+             */
+            revokedAt?: string;
+            /** @description The username of whoever revoked the token. Present only together with revokedAt; absent when that user is no longer known */
+            revokedBy?: string;
         };
         TokenEnvBody: {
             /** @description The environment's ID */
@@ -18951,7 +18958,7 @@ export interface components {
              * @description How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none
              */
             rotationOverlapSeconds: number;
-            /** @description The caller's unrevoked tokens, newest first. Expired ones stay listed */
+            /** @description The caller's live tokens, newest first, and then, in the personal list, the tokens somebody else revoked, latest revocation first; they stay for 90 days. Expired ones stay listed */
             tokens: components["schemas"]["TokenBody"][] | null;
         };
         TransferOwnedInputBody: {

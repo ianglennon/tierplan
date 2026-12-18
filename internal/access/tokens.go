@@ -132,6 +132,11 @@ type TokenInfo struct {
 	// otherwise (D-11, IN-02). The stored previous hash and hint stay in the row until the next
 	// rotation: the audit of a refused old secret needs them (AM-05).
 	PreviousUntil *time.Time
+	// RevokedAt and RevokedByName are set only on a token somebody other than its owner revoked,
+	// which a person's own list still shows (D-10, AM-01): when, and the revoker's username (empty
+	// when no user matches the stored revoker). Nothing else about the revoker leaves the service.
+	RevokedAt     *time.Time
+	RevokedByName string
 }
 
 // CreateToken mints a personal token for ownerID and returns its description and
@@ -403,21 +408,31 @@ func sortTokenEnvs(envs []TokenEnv) {
 
 // ListTokens lists the owner's unrevoked tokens, newest first and by ID descending
 // among tokens made at the same instant. Expired tokens stay listed, marked
-// Expired; revoked ones are gone (TOK-03). A listed token carries its environments,
-// ordered by name, each with whether the owner reaches it now (D-08).
+// Expired (TOK-03). Revoked ones are gone, except for a person's list, which also
+// returns the tokens somebody else revoked, after the live ones and with the latest
+// revocation first (D-10, AM-01); a token the owner revoked is gone at once. A listed
+// token carries its environments, ordered by name, each with whether the owner reaches it now (D-08).
+//
+// A call with ForServiceAccount never returns a revoked token: only admins read a service
+// account's list, and every revoke of its tokens is by an admin, who finds them in the list
+// of every token (AM-01).
 func (s *Service) ListTokens(ctx context.Context, ownerID string, opts ...Option) ([]TokenInfo, error) {
 	o := optionsOf(opts)
 	// A disabled account still lists its tokens, so an admin can see and revoke them (D-14).
 	if _, err := liveAccountTx(ctx, s.Store.RQ, ownerID, o.accountKind()); err != nil {
 		return nil, err
 	}
-	rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, ownerID)
+	var others int64
+	if o.accountKind() == KindUser {
+		others = 1
+	}
+	rows, err := s.Store.RQ.ListOwnerAPITokens(ctx, sqlc.ListOwnerAPITokensParams{OwnerID: ownerID, RevokedByOthers: others})
 	if err != nil {
 		return nil, fmt.Errorf("access: list tokens: %w", err)
 	}
 	var envs map[string][]TokenEnv
 	if slices.ContainsFunc(rows, func(t sqlc.ListOwnerAPITokensRow) bool { return t.EnvScope == tokenEnvScopeListed }) {
-		if envs, err = s.tokenEnvsByToken(ctx, s.Store.RQ, ownerID, ""); err != nil {
+		if envs, err = s.tokenEnvsByToken(ctx, s.Store.RQ, ownerID, "", others); err != nil {
 			return nil, err
 		}
 	}
@@ -443,16 +458,22 @@ func tokenInfoOfRow(r sqlc.ListOwnerAPITokensRow, envs map[string][]TokenEnv, no
 			t.Envs = []TokenEnv{}
 		}
 	}
+	revoked := r.RevokedAt.Valid
+	if revoked {
+		at := time.Unix(0, r.RevokedAt.Int64).UTC()
+		t.RevokedAt, t.RevokedByName = &at, r.RevokedByName
+	}
 	if r.ExpiresAt.Valid {
 		e := time.Unix(0, r.ExpiresAt.Int64).UTC()
 		t.ExpiresAt = &e
-		t.Expired = !e.After(now)
+		// A revoked token is not reported as expired (D-10).
+		t.Expired = !revoked && !e.After(now)
 	}
 	if r.LastUsedAt.Valid {
 		u := time.Unix(0, r.LastUsedAt.Int64).UTC()
 		t.LastUsedAt = &u
 	}
-	if r.PrevExpiresAt.Valid {
+	if r.PrevExpiresAt.Valid && !revoked {
 		// The half-open window of the bearer: the previous secret works while now is before this instant.
 		if p := time.Unix(0, r.PrevExpiresAt.Int64).UTC(); p.After(now) {
 			t.PreviousUntil = &p
@@ -464,9 +485,10 @@ func tokenInfoOfRow(r sqlc.ListOwnerAPITokensRow, envs map[string][]TokenEnv, no
 // tokenEnvsByToken reads the environments of the owner's listed tokens once, or of one token
 // when tokenID is set, and the owner's access once, through q, and groups the environments by
 // token. The names come from the server; Reachable is the owner's role on the environment now,
-// not at create time (D-08).
-func (s *Service) tokenEnvsByToken(ctx context.Context, q *sqlc.Queries, ownerID, tokenID string) (map[string][]TokenEnv, error) {
-	rows, err := q.ListOwnerAPITokenEnvs(ctx, ownerID)
+// not at create time (D-08). revokedByOthers is the switch of ListOwnerAPITokens: 1 also reads the
+// environments of tokens somebody else revoked.
+func (s *Service) tokenEnvsByToken(ctx context.Context, q *sqlc.Queries, ownerID, tokenID string, revokedByOthers int64) (map[string][]TokenEnv, error) {
+	rows, err := q.ListOwnerAPITokenEnvs(ctx, sqlc.ListOwnerAPITokenEnvsParams{OwnerID: ownerID, RevokedByOthers: revokedByOthers})
 	if err != nil {
 		return nil, fmt.Errorf("access: list token environments: %w", err)
 	}
@@ -491,7 +513,7 @@ func (s *Service) tokenEnvsOne(ctx context.Context, q *sqlc.Queries, ownerID, to
 	if envScope != tokenEnvScopeListed {
 		return nil, nil
 	}
-	m, err := s.tokenEnvsByToken(ctx, q, ownerID, tokenID)
+	m, err := s.tokenEnvsByToken(ctx, q, ownerID, tokenID, 0)
 	if err != nil {
 		return nil, err
 	}

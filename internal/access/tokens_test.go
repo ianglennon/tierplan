@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
@@ -707,7 +708,9 @@ func TestListTokens(t *testing.T) {
 		gone := mk(t, f, "alice", "gone", nil)
 		mk(t, f, "alice", "kept", nil)
 		mk(t, f, "bob", "bobs", nil)
-		if err := f.svc.RevokeToken(f.ctx, testAdmin, "alice", gone.ID); err != nil {
+		// The owner revokes it, as DELETE /api/me/tokens/{id} does: a token somebody else revoked stays listed (D-10).
+		alice := audit.Actor{Type: audit.ActorUser, ID: "alice", Name: "alice"}
+		if err := f.svc.RevokeToken(f.ctx, alice, "alice", gone.ID); err != nil {
 			t.Fatal(err)
 		}
 		got, err := f.svc.ListTokens(f.ctx, "alice")
