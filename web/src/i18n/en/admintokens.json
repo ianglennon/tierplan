@@ -1,0 +1,25 @@
+{
+  "adminTokens": {
+    "tabLabel": "API tokens",
+    "tabTitle": "API tokens",
+    "tableLabel": "API tokens",
+    "columns": {
+      "token": "Token",
+      "owner": "Owner",
+      "status": "Status",
+      "access": "Access",
+      "environments": "Environments",
+      "created": "Created",
+      "expires": "Expires",
+      "lastUsed": "Last used",
+      "lastIp": "Last IP address",
+      "actions": "Actions"
+    },
+    "status": {
+      "active": "Active",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "revokedBy": "by {{name}}"
+  }
+}

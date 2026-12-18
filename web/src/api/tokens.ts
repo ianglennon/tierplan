@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import { readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
+import { type AdminTokensSearch, adminTokensParams } from "@/features/access/admin-tokens-search";
 
 export type TokenInfo = components["schemas"]["TokenBody"];
 export type TokenList = components["schemas"]["TokensBody"];
 export type CreateTokenInput = components["schemas"]["CreateTokenBody"];
 export type APITokenSettings = components["schemas"]["APITokenSettingsBody"];
+// One token of the admin list, with its owner, and one page of that list.
+export type AdminToken = components["schemas"]["AdminTokenBody"];
+export type AdminTokenList = components["schemas"]["AdminTokensBody"];
 
 // The ["tokens", "mine"] query: the signed-in user's live API tokens, newest
 // first, and whether API tokens are switched on for the instance.
@@ -22,6 +26,27 @@ export const myTokensQuery = queryOptions({
     return data;
   },
 });
+
+// The ["tokens", "admin", ...] query: every token on the server for an instance admin, newest first,
+// 50 to a page, narrowed on the server by the filters. The key holds the filters and nothing else,
+// so one view is one cache entry. A page that fails shows the inline error with Retry, so there is
+// no automatic retry.
+export function adminTokensQuery(search: AdminTokensSearch) {
+  const params = adminTokensParams(search);
+  return infiniteQueryOptions({
+    queryKey: ["tokens", "admin", params.status ?? null, params.kind ?? null, params.q ?? null],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }) => {
+      const { data } = await api.GET("/api/tokens", {
+        params: { query: { ...params, cursor: pageParam } },
+      });
+      if (!data) throw new Error("GET /api/tokens failed");
+      return data;
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+    retry: false,
+  });
+}
 
 export type CreateTokenResult =
   // The secret is in this one response only; the caller keeps it in component
