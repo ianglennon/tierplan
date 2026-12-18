@@ -464,8 +464,9 @@ const (
 	// env_scope and expires_at, plus env_count and env_ids when the scope is listed (env_ids is sorted, comma-joined and
 	// may be cut at 512 bytes, env_count is always whole; Phase 41, D-05).
 	ActionTokenCreated = "token.created"
-	// A personal API token was revoked, by its owner or because the owner was deleted. The entry carries credential_id,
-	// owner_id, name and reason (owner or owner_deleted).
+	// A personal API token was revoked: by its owner, because the owner was deleted, or by an instance admin from the
+	// list of every token. The entry carries credential_id, owner_id, name and reason (owner, owner_deleted or admin),
+	// plus owner_kind ("service") for a service account's token.
 	ActionTokenRevoked = "token.revoked"
 	// A personal API token was refused for the first time after its expiry, once per token per process, by the system
 	// actor system:api-tokens. The entry carries credential_id, owner_id and expires_at.
