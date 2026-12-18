@@ -24,8 +24,12 @@ const bearerRestorePass = "restore passphrase 123"
 // TestBearerTokensAreRefusedAfterARestore: a restore never brings an API token back. Two tokens work on
 // the server that takes a backup; one is revoked after the backup was taken. The backup is restored over
 // the same data directory, and the server that starts on it answers 401 invalid_token for both: the
-// live one because its row is gone, the revoked one because it is not brought back live (TOK-09, D-01,
-// D-02). The restored server is usable at once: a token made after the restore works.
+// live one because its row is gone, the revoked one because it is not brought back live (TOK-09, D-01).
+// This pins the outcome an operator sees, not the restore's own delete: backup.Export already leaves
+// both token tables out, so the staged database holds no token rows with or without that delete. The
+// tests in internal/backup/restore_test.go (TestRestoreDropsTokenRows and
+// TestRestoreThatCannotCommitLeavesTheLiveTokensAlone) are what pin it (D-02). The restored server is
+// usable at once: a token made after the restore works.
 func TestBearerTokensAreRefusedAfterARestore(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir() + "/data"
