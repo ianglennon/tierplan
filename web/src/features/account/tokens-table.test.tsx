@@ -350,3 +350,127 @@ describe("TokensTable Rotate and Revoke actions (D-16, D-17)", () => {
     expect(screen.queryByRole("button", { name: /^Revoke/ })).toBeNull();
   });
 });
+
+describe("TokensTable revoked rows (D-10)", () => {
+  const REVOKED_AT = "2026-12-16T11:00:00Z";
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  function renderRevoked(
+    revoked: Partial<TokenInfo>,
+    extra: { onRotate?: (token: TokenInfo) => void; rotateRef?: TokensTableRef } = {},
+  ) {
+    return render(
+      <TooltipProvider>
+        <TokensTable
+          tokens={[
+            token({ id: "a".repeat(32), name: "Live one" }),
+            token({ id: "b".repeat(32), name: "Gone one", ...revoked }),
+          ]}
+          onRotate={extra.onRotate ?? (() => {})}
+          {...(extra.rotateRef ? { rotateRef: extra.rotateRef } : {})}
+          renderAction={(t) => (
+            <button type="button" aria-label={`Revoke, ${t.name}`}>
+              Revoke
+            </button>
+          )}
+        />
+      </TooltipProvider>,
+    );
+  }
+
+  type TokensTableRef = (id: string, button: HTMLButtonElement | null) => void;
+
+  it("names the revoker and the time, mutes the row, and offers nothing to do (tracer)", () => {
+    renderRevoked({ revokedAt: REVOKED_AT, revokedBy: "ada" });
+    const rows = screen.getAllByRole("row").slice(1);
+    const live = rows[0] as HTMLElement;
+    const gone = rows[1] as HTMLElement;
+
+    expect(within(gone).getByText("Revoked by ada, 1 h ago")).toBeTruthy();
+    expect(gone.className).toContain("text-muted-foreground");
+    // The Name cell takes the padding of a cell with three lines.
+    expect(within(gone).getByText("Gone one").closest("td")?.className).toContain("py-2");
+    // No action of any kind in the row.
+    expect(within(gone).queryAllByRole("button")).toHaveLength(0);
+
+    // The live row keeps both.
+    expect(
+      within(live)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Rotate, Live one", "Revoke, Live one"]);
+    expect(live.className).not.toContain("text-muted-foreground");
+    expect(within(live).queryByText(/Revoked by/)).toBeNull();
+  });
+
+  it("reads Revoked by an admin when the revoker is not known (UC-44-21)", () => {
+    renderRevoked({ revokedAt: REVOKED_AT });
+    expect(screen.getByText("Revoked by an admin, 1 h ago")).toBeTruthy();
+    cleanup();
+    renderRevoked({ revokedAt: REVOKED_AT, revokedBy: "" });
+    expect(screen.getByText("Revoked by an admin, 1 h ago")).toBeTruthy();
+  });
+
+  it("leaves the time out when it cannot be read (UC-44-21)", () => {
+    renderRevoked({ revokedAt: "not a time", revokedBy: "ada" });
+    expect(screen.getByText("Revoked by ada")).toBeTruthy();
+    cleanup();
+    renderRevoked({ revokedAt: "not a time" });
+    expect(screen.getByText("Revoked by an admin")).toBeTruthy();
+  });
+
+  it("puts the absolute time in the tooltip of the line", async () => {
+    renderRevoked({ revokedAt: REVOKED_AT, revokedBy: "ada" });
+    const line = screen.getByText("Revoked by ada, 1 h ago");
+    expect(line.getAttribute("tabindex")).toBe("0");
+    await act(async () => {
+      fireEvent.focus(line);
+    });
+    const tip = screen.getAllByText(/2026/);
+    expect(tip.some((n) => /\d{2}:\d{2}:\d{2}/.test(n.textContent ?? ""))).toBe(true);
+  });
+
+  it("shows no Expired badge on a revoked row whose expiry has passed", () => {
+    renderRevoked({
+      revokedAt: REVOKED_AT,
+      revokedBy: "ada",
+      expired: true,
+      expiresAt: "2026-01-01T00:00:00Z",
+    });
+    expect(screen.queryByText("Expired")).toBeNull();
+    cleanup();
+    // A live expired row keeps its badge.
+    renderTable([token({ expired: true, expiresAt: "2026-01-01T00:00:00Z" })]);
+    expect(screen.getByText("Expired")).toBeTruthy();
+  });
+
+  it("registers no Rotate button for a revoked row and never calls onRotate for it", () => {
+    const onRotate = vi.fn();
+    const rotateRef = vi.fn();
+    renderRevoked({ revokedAt: REVOKED_AT, revokedBy: "ada" }, { onRotate, rotateRef });
+    const ids = rotateRef.mock.calls
+      .filter(([, button]) => button !== null)
+      .map(([id]) => id as string);
+    expect(ids).toEqual(["a".repeat(32)]);
+    expect(onRotate).not.toHaveBeenCalled();
+  });
+
+  it("renders a revoker or token name that holds a tag as text (T-44-15)", () => {
+    renderRevoked({
+      name: "<img src=x onerror=alert(1)>",
+      revokedAt: REVOKED_AT,
+      revokedBy: "<b>mallory</b>",
+    });
+    expect(screen.getByText("Revoked by <b>mallory</b>, 1 h ago")).toBeTruthy();
+    expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeTruthy();
+    expect(document.querySelector("b")).toBeNull();
+    expect(document.querySelector("img")).toBeNull();
+  });
+});
