@@ -48,12 +48,15 @@ func hostNetNode(t *testing.T, r *tunRig, env tunneltest.Environment, name, host
 	return &agentConn{conn: c, id: c.Identity.AgentID}
 }
 
-// awaitGone waits until the hub holds no session for the agent.
-func awaitGone(t *testing.T, r *tunRig, id string) {
+// awaitGone waits until the hub holds no session for the agent and its views, which the route
+// check reads, show the agent disconnected. The session goes before the views are updated, so
+// waiting on the session alone could find the agent still connected and read it as failed.
+func awaitGone(t *testing.T, r *tunRig, envID, id string) {
 	t.Helper()
 	if _, err := r.srv.Hub.AwaitSession(testsupport.Context(t), id, func(s *tunnel.Session) bool { return s == nil }); err != nil {
 		t.Fatalf("agent %s kept its session: %v", id, err)
 	}
+	r.awaitDisconnected(t, envID, id)
 }
 
 func byNode(t *testing.T, got []NodeRoutes, node string) NodeRoutes {
@@ -79,7 +82,7 @@ func TestHostRoutesStates(t *testing.T) {
 		"n-offline":   hostNetNode(t, r, env, "n-offline", wire.HostNetOK, good),
 	}
 	_ = nodes["n-offline"].conn.WS.CloseNow()
-	awaitGone(t, r, nodes["n-offline"].id)
+	awaitGone(t, r, env.ID, nodes["n-offline"].id)
 
 	h := NewHostRoutes(r.svc, r.srv.Hub, HostRoutesOptions{Now: r.clk.Now})
 	got, err := h.Get(testsupport.Context(t), env.ID)
@@ -295,7 +298,7 @@ func TestHostRoutesCache(t *testing.T) {
 
 	// A session that ended drops the cache entry, and the node reads offline.
 	_ = a.conn.WS.CloseNow()
-	awaitGone(t, r, a.id)
+	awaitGone(t, r, env.ID, a.id)
 	if n := get(); n.State != RouteCheckOffline || len(n.Routes) != 0 {
 		t.Fatalf("node = %+v, want offline with no routes", n)
 	}
