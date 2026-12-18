@@ -6843,7 +6843,7 @@ export interface paths {
         post?: never;
         /**
          * Revoke any API token on the server
-         * @description An instance admin stops one token, a person's or a service account's. The token stops working at once and streams it holds end. Asks for no password and no reason. Works while API tokens are off and while the owner is disabled. An unknown, already revoked or malformed token ID answers 404 token_not_found. Audited as token.revoked with reason admin and the admin as actor. Session only: a token is refused with session_required.
+         * @description An instance admin stops one token, a person's or a service account's. The token stops working at once and streams it holds end. Asks for no password and no reason. Works while API tokens are off and while the owner is disabled. An unknown or already revoked token ID answers 404 token_not_found; an ID of more than 64 characters is refused by validation with 422. Audited as token.revoked with reason admin and the admin as actor. Session only: a token is refused with session_required.
          */
         delete: operations["revokeToken"];
         options?: never;
