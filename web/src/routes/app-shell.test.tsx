@@ -52,6 +52,7 @@ function stubApi() {
       }
       if (path === "/api/environments") return Response.json({ items: [] });
       if (path === "/api/environments/warnings") return Response.json({ items: envWarnings });
+      if (path === "/api/me/warnings") return Response.json({ items: [] });
       if (path === "/api/version") {
         return Response.json({
           commit: "",

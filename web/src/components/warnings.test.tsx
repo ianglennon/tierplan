@@ -17,6 +17,7 @@ import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
 import { ENV_WARNINGS_KEY } from "@/api/warnings";
 import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { bellEntries, DataNotPersistedBanner, HealthBell } from "@/components/warnings";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { EnvHealthStreamProvider } from "@/features/environments/health-stream";
@@ -62,6 +63,12 @@ let envStatus = 200;
 let envGate: Promise<void> | null = null;
 // What GET /api/registries/alerts answers.
 let registryItems: Array<Record<string, unknown>> = [];
+// What GET /api/me/warnings answers (the signed-in person's expiring API tokens), and when and how.
+let tokenItems: Array<Record<string, unknown>> = [];
+let tokenStatus = 200;
+let tokenGate: Promise<void> | null = null;
+// What GET /api/me/tokens answers, for the dialog the bell opens.
+let myTokens: Array<Record<string, unknown>> = [];
 
 beforeEach(() => {
   sent = [];
@@ -72,6 +79,10 @@ beforeEach(() => {
   envStatus = 200;
   envGate = null;
   registryItems = [];
+  tokenItems = [];
+  tokenStatus = 200;
+  tokenGate = null;
+  myTokens = [];
   setCsrfToken("csrf-1");
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -88,6 +99,19 @@ beforeEach(() => {
         return Response.json({ items: envItems });
       }
       if (path === "/api/registries/alerts") return Response.json({ items: registryItems });
+      if (path === "/api/me/warnings") {
+        await tokenGate;
+        if (tokenStatus !== 200) return Response.json({}, { status: tokenStatus });
+        return Response.json({ items: tokenItems });
+      }
+      if (path === "/api/me/tokens") {
+        return Response.json({
+          apiTokensEnabled: true,
+          apiTokenWritesEnabled: true,
+          rotationOverlapSeconds: 3600,
+          tokens: myTokens,
+        });
+      }
       if (path === "/api/warnings/key-backup/ack") {
         if (ackStatus === 204) {
           items = items.filter((w) => w.id !== "key_backup");
@@ -113,12 +137,12 @@ let router: ReturnType<typeof makeRouter>;
 function makeRouter() {
   const root = createRootRoute({
     component: () => (
-      <>
+      <TooltipProvider>
         <DataNotPersistedBanner />
         <HealthBell />
         <Toaster />
         <Outlet />
-      </>
+      </TooltipProvider>
     ),
   });
   const page = (path: string) =>
@@ -2849,6 +2873,89 @@ describe("HealthBell vulnerability findings items", () => {
     expect(await screen.findByText("First vulnerability scan of prod")).toBeTruthy();
     expect(itemOf("vuln_findings_baseline").textContent).toContain(
       "1 critical, 5 high and 2 low across 1 image.",
+    );
+  });
+});
+
+// The bell as a person with no role at all reads it: the only thing it can hold is their own tokens.
+const PLAIN = makeMe({ permissions: { global: [], environments: {} } });
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+
+// One item of GET /api/me/warnings. By default a person's own token that runs out in 7 days.
+function tokenWarning(over: Record<string, unknown> = {}) {
+  const threshold = typeof over.threshold === "number" ? over.threshold : 7;
+  return {
+    tokenId: "a".repeat(32),
+    name: "Homepage",
+    threshold,
+    // An hour over, so the time left reads as whole days however long the test takes.
+    expiresAt: new Date(Date.now() + threshold * DAY_MS + HOUR_MS).toISOString(),
+    ownerKind: "user",
+    ownerId: "u-1",
+    ownerName: "alice",
+    ...over,
+  };
+}
+
+const tokenWarningCalls = () => sent.filter((s) => s.path === "/api/me/warnings");
+
+describe("API token expiry in the bell", () => {
+  it("shows a person with no role their expiring token and opens their tokens from it", async () => {
+    me = PLAIN;
+    tokenItems = [tokenWarning()];
+    renderWarnings();
+    const bell = await screen.findByRole("button", { name: "Warnings, 1 item" });
+    expect(bell.textContent).toBe("1");
+    // Nothing but the person's own tokens is read for them.
+    expect(warningsCalls()).toHaveLength(0);
+    expect(envWarningsCalls()).toHaveLength(0);
+    expect(registryAlertCalls()).toHaveLength(0);
+    fireEvent.click(bell);
+
+    const [entry] = await screen.findAllByRole("listitem");
+    expect(entry?.getAttribute("data-warning")).toBe("api_token_expiring");
+    expect(entry?.querySelector("[title]")?.textContent).toBe("“Homepage” expires in 7 days");
+    expect(entry?.textContent).toContain(
+      "Your API token stops working then. Rotate it first so anything using it keeps working.",
+    );
+    const actions = within(entry as HTMLElement).getAllByRole("button");
+    expect(actions.map((b) => b.textContent)).toEqual(["Open API tokens"]);
+
+    fireEvent.click(actions[0] as HTMLElement);
+    const dialog = await screen.findByRole("dialog", { name: "API tokens" });
+    // The popover is closed before the dialog opens.
+    expect(screen.queryByText("No warnings")).toBeNull();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(bell));
+  });
+
+  it("asks only GET /api/me/warnings of a person with no role, with no dismissal control and nothing stored", async () => {
+    me = PLAIN;
+    tokenItems = [tokenWarning()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const entry = (await screen.findAllByRole("listitem"))[0] as HTMLElement;
+    expect(within(entry).queryByRole("button", { name: /dismiss|snooze|hide|close/i })).toBeNull();
+    expect(JSON.stringify({ ...window.localStorage, ...window.sessionStorage })).not.toContain(
+      "Homepage",
+    );
+    expect(tokenWarningCalls().length).toBeGreaterThan(0);
+    expect(tokenWarningCalls().every((s) => s.method === "GET")).toBe(true);
+  });
+
+  it("draws a token name that holds a tag as text", async () => {
+    me = PLAIN;
+    tokenItems = [tokenWarning({ name: "<img src=x onerror=alert(1)>" })];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const entry = (await screen.findAllByRole("listitem"))[0] as HTMLElement;
+    expect(entry.querySelector("img")).toBeNull();
+    expect(entry.querySelector("[title]")?.textContent).toBe(
+      "“<img src=x onerror=alert(1)>” expires in 7 days",
     );
   });
 });

@@ -21,11 +21,14 @@ const VIEWER = makeMe({ csrfToken: "csrf-2", permissions: { global: [], environm
 let me = ADMIN;
 let warnings: Array<Record<string, string>> = [];
 let warningRequests = 0;
+// How many times GET /api/me/warnings, the one warning read anyone signed in may make, was asked.
+let tokenWarningRequests = 0;
 
 beforeEach(() => {
   me = ADMIN;
   warnings = [];
   warningRequests = 0;
+  tokenWarningRequests = 0;
   setCsrfToken(null);
   vi.stubGlobal(
     "fetch",
@@ -58,6 +61,10 @@ beforeEach(() => {
       if (path === "/api/warnings") {
         warningRequests++;
         return Response.json({ items: warnings });
+      }
+      if (path === "/api/me/warnings") {
+        tokenWarningRequests++;
+        return Response.json({ items: [] });
       }
       if (path === "/api/version") {
         return Response.json({
@@ -158,12 +165,13 @@ describe("account and warnings in the app shell", () => {
     ).toBeTruthy();
   });
 
-  it("shows a user without settings.read neither the bell nor the banner, and asks for no warnings", async () => {
+  it("shows a user without settings.read the bell but not the banner, and the only warning read is their own token expiries", async () => {
     me = VIEWER;
     warnings = [{ id: "data_not_persisted", reason: "tmpfs" }];
     renderAt("/");
     await screen.findByRole("button", { name: "User menu" });
-    expect(screen.queryByRole("button", { name: /^Warnings/ })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Warnings" })).toBeTruthy();
+    await waitFor(() => expect(tokenWarningRequests).toBeGreaterThan(0));
     expect(screen.queryByText(/^Data isn't being persisted\./)).toBeNull();
     expect(warningRequests).toBe(0);
   });

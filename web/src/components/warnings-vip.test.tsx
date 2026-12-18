@@ -43,6 +43,7 @@ beforeEach(() => {
       if (path === "/api/warnings") return Response.json({ items: [] });
       if (path === "/api/environments/warnings") return Response.json({ items: envItems });
       if (path === "/api/registries/alerts") return Response.json({ items: [] });
+      if (path === "/api/me/warnings") return Response.json({ items: [] });
       return Response.json({}, { status: 404 });
     }),
   );

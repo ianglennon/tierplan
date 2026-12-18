@@ -9,7 +9,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { api } from "@/api/client";
 import { type CredentialAlert, credentialAlertsQuery } from "@/api/registries";
 import type { components } from "@/api/schema";
-import { ENV_WARNINGS_KEY, WARNINGS_KEY } from "@/api/warnings";
+import { ENV_WARNINGS_KEY, TOKEN_WARNINGS_KEY, WARNINGS_KEY } from "@/api/warnings";
 import { useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,7 @@ import {
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
+import { TokensDialog } from "@/features/account/tokens-dialog";
 import { InstallDialog } from "@/features/environments/install-dialog";
 import { ReasonText } from "@/features/environments/reason-text";
 import { errorClassOf, errorCopy } from "@/features/https/copy";
@@ -63,6 +64,7 @@ const COLLAPSE_OFFLINE_ABOVE = 5;
 const BADGE_CAP = 9;
 
 export type EnvWarning = components["schemas"]["EnvWarningBody"];
+export type TokenWarning = components["schemas"]["TokenWarningBody"];
 
 // useRegistryAlerts reads the credentials that expire within 7 days, have expired or were
 // refused by their registry (D-07). The server lists a credential only to the people who
@@ -123,6 +125,29 @@ export function useEnvWarnings(): { items: EnvWarning[]; allowed: boolean; loadi
   return { items: allowed ? (data ?? []) : [], allowed, loading: allowed && isPending };
 }
 
+// useTokenWarnings reads the signed-in person's own API tokens that are about to expire or
+// have just expired (D-12, D-13), and for an active instance admin the service accounts'
+// too. It needs no permission: anyone who is signed in owns tokens, so it runs as soon as
+// /api/me has answered. A refresh that fails keeps the last items, and the list is read
+// again every 60 seconds. loading is true until the first answer, a failed first read
+// included, so the bell never claims there is nothing before it knows. Nothing is stored
+// about an item in the browser: there is no dismissal.
+export function useTokenWarnings(): { items: TokenWarning[]; allowed: boolean; loading: boolean } {
+  const { data: me } = useMe();
+  const allowed = !!me;
+  const { data } = useQuery({
+    queryKey: TOKEN_WARNINGS_KEY,
+    enabled: allowed,
+    refetchInterval: REFETCH_MS,
+    queryFn: async () => {
+      const { data: body } = await api.GET("/api/me/warnings");
+      if (!body) throw new Error("GET /api/me/warnings failed");
+      return body.items ?? [];
+    },
+  });
+  return { items: allowed ? (data ?? []) : [], allowed, loading: allowed && data === undefined };
+}
+
 // One line of the bell. Environment items, the collapsed offline item and the
 // instance items all have a severity and, where it is known, when they began.
 type Entry =
@@ -135,6 +160,13 @@ type Entry =
   | { kind: "ingress"; key: string; severity: "warning"; since?: string; w: Warning }
   | { kind: "vulnDbStale"; key: string; severity: "error" | "warning"; since?: string; w: Warning }
   | { kind: "env"; key: string; severity: EnvWarning["severity"]; since?: string; w: EnvWarning }
+  | {
+      kind: "tokenExpiry";
+      key: string;
+      severity: "error" | "warning";
+      since?: string;
+      w: TokenWarning;
+    }
   | {
       kind: "registry";
       key: string;
@@ -211,6 +243,23 @@ const REGISTRY_KINDS = ["expired", "auth_failed", "expiring"] as const;
 const entryKey = (w: EnvWarning) =>
   `${w.id}:${w.envId ?? ""}:${w.agentId ?? w.node ?? w.serviceId ?? w.containerId ?? w.stackId ?? w.vuln?.repository ?? ""}`;
 
+// How an API token item is told, from the threshold the server reached: 14 and 7 days are
+// warnings, 1 day and expired are errors (D-14). since is when that stage began, which
+// is what puts the newest first inside a severity.
+function tokenStage(threshold: TokenWarning["threshold"]): {
+  id: "api_token_expiring" | "api_token_expired";
+  severity: "error" | "warning";
+} {
+  if (threshold === 0) return { id: "api_token_expired", severity: "error" };
+  return { id: "api_token_expiring", severity: threshold === 1 ? "error" : "warning" };
+}
+
+function tokenSince(w: TokenWarning): string | undefined {
+  const at = Date.parse(w.expiresAt);
+  if (Number.isNaN(at)) return undefined;
+  return new Date(at - w.threshold * 86_400_000).toISOString();
+}
+
 // bellEntries is what the bell lists, in order: errors before warnings, then newest
 // first, and what has no time after what has, in the order it came. More than five
 // offline environments are one item. now (milliseconds) decides whether a served
@@ -227,6 +276,7 @@ export function bellEntries(
     https?: Warning[];
     ingress?: Warning[];
     vulnDb?: Warning[];
+    tokens?: TokenWarning[];
   },
   now: number = Date.now(),
 ): Entry[] {
@@ -434,6 +484,22 @@ export function bellEntries(
       alerts,
     });
   }
+  // One item per token, at the tightest stage it has reached (D-14); two tokens never merge,
+  // whoever owns them (D-19).
+  const tightest = new Map<string, TokenWarning>();
+  for (const w of instance.tokens ?? []) {
+    const seen = tightest.get(w.tokenId);
+    if (!seen || w.threshold < seen.threshold) tightest.set(w.tokenId, w);
+  }
+  for (const w of tightest.values()) {
+    entries.push({
+      kind: "tokenExpiry",
+      key: `${w.tokenId}:${w.threshold}`,
+      severity: tokenStage(w.threshold).severity,
+      since: tokenSince(w),
+      w,
+    });
+  }
   if (instance.keyBackup)
     entries.push({ kind: "keyBackup", key: "key_backup", severity: "warning" });
 
@@ -497,6 +563,41 @@ function BellItem({
         {children}
       </ItemContent>
     </Item>
+  );
+}
+
+// An API token that is about to stop working, or has (D-14, D-16, D-19): its name, the time
+// left and one action. The time left comes last in the title, so it wraps. Names are React
+// text, never markup.
+function TokenExpiryEntry({ w, openTokens }: { w: TokenWarning; openTokens: () => void }) {
+  const t = useT();
+  const now = useNow();
+  const stage = tokenStage(w.threshold);
+  const expired = w.threshold === 0;
+  const when = expired
+    ? formatRelative(w.expiresAt, new Date(now), t)
+    : untilText(w.expiresAt, now);
+  const body = expired ? "expired" : w.threshold === 1 ? "tomorrow" : "soon";
+  return (
+    <BellItem
+      id={stage.id}
+      wrap
+      title={t(expired ? "bell.tokens.titleExpired" : "bell.tokens.titleExpires", {
+        name: w.name,
+        when,
+      })}
+    >
+      <ItemDescription className="line-clamp-none wrap-anywhere">
+        {t(`bell.tokens.personal.${body}`)}
+      </ItemDescription>
+      <button
+        type="button"
+        className={`${linkClass} w-fit text-left text-sm ${touchLink}`}
+        onClick={openTokens}
+      >
+        {t("bell.tokens.personal.open")}
+      </button>
+    </BellItem>
   );
 }
 
@@ -1650,9 +1751,11 @@ export function HealthBell() {
   const { items, loading: instanceLoading } = useWarnings();
   const { items: envItems, loading: envLoading } = useEnvWarnings();
   const { items: registryItems, loading: registryLoading } = useRegistryAlerts();
+  const { items: tokenItems } = useTokenWarnings();
   const [acknowledging, setAcknowledging] = useState(false);
   const [open, setOpen] = useState(false);
   const [install, setInstall] = useState<{ open: boolean; envId?: string }>({ open: false });
+  const [tokensOpen, setTokensOpen] = useState(false);
   const bell = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
 
@@ -1677,6 +1780,7 @@ export function HealthBell() {
       https: httpsItems,
       ingress: ingressItems,
       vulnDb: vulnDbItems,
+      tokens: tokenItems,
     },
     now,
   );
@@ -1697,6 +1801,14 @@ export function HealthBell() {
     } finally {
       setAcknowledging(false);
     }
+  }
+
+  // The tokens dialog hands focus back to what opened it; the popover is gone by then, so
+  // that is the bell. It holds even after a rotate or a revoke removed the item.
+  function openTokens() {
+    returnFocus.current = bell.current;
+    setOpen(false);
+    setTokensOpen(true);
   }
 
   const actions: ItemActionsProps = {
@@ -1765,6 +1877,10 @@ export function HealthBell() {
                   switch (entry.kind) {
                     case "env":
                       return <EnvEntry key={entry.key} w={entry.w} {...actions} />;
+                    case "tokenExpiry":
+                      return (
+                        <TokenExpiryEntry key={entry.key} w={entry.w} openTokens={openTokens} />
+                      );
                     case "manyOffline":
                       return (
                         <BellItem
@@ -2002,6 +2118,7 @@ export function HealthBell() {
         returnFocusRef={returnFocus}
         onOpenChange={(next) => setInstall((current) => ({ ...current, open: next }))}
       />
+      <TokensDialog open={tokensOpen} onOpenChange={setTokensOpen} returnFocusRef={bell} />
     </>
   );
 }

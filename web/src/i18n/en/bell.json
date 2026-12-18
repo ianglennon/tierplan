@@ -399,6 +399,16 @@
         "lastError": "The last attempt to refresh it failed: {{reason}}.",
         "link": "Open settings"
       }
+    },
+    "tokens": {
+      "titleExpires": "“{{name}}” expires {{when}}",
+      "titleExpired": "“{{name}}” expired {{when}}",
+      "personal": {
+        "soon": "Your API token stops working then. Rotate it first so anything using it keeps working.",
+        "tomorrow": "Your API token stops working then. Rotate it now so anything using it keeps working.",
+        "expired": "Your API token is being refused. Rotate it to get a new secret, or revoke it if you no longer need it.",
+        "open": "Open API tokens"
+      }
     }
   }
 }
