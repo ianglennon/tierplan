@@ -123,10 +123,7 @@ function hasOverlap(token: Pick<TokenInfo, "previousUntil" | "revokedAt">, now: 
 
 // hasThirdLine says whether the Name cell shows a third line, an overlap or a revoke, so the cell
 // can take the padding of a cell with three lines.
-function hasThirdLine(
-  token: Pick<TokenInfo, "previousUntil" | "revokedAt">,
-  now: number,
-): boolean {
+function hasThirdLine(token: Pick<TokenInfo, "previousUntil" | "revokedAt">, now: number): boolean {
   return !!token.revokedAt || hasOverlap(token, now);
 }
 

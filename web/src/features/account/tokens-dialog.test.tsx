@@ -38,6 +38,8 @@ let listGate: Promise<void> | null;
 let revoke: (id: string) => Response | Promise<Response>;
 // What a rotate is answered with.
 let rotate: (id: string) => Response | Promise<Response>;
+// What a create is answered with.
+let create: () => Response | Promise<Response>;
 // An obviously fake 53-character secret.
 const SECRET = `tpu_${"FAKETOKEN".repeat(6).slice(0, 49)}`;
 let calls: string[];
@@ -56,6 +58,7 @@ beforeEach(() => {
     tokens = tokens.filter((t) => t.id !== id);
     return new Response(null, { status: 204 });
   };
+  create = () => Response.json({}, { status: 404 });
   rotate = (id) =>
     Response.json({
       token: tokens.find((t) => t.id === id) ?? token({ id }),
@@ -80,6 +83,7 @@ beforeEach(() => {
             })
           : Response.json({ title: "boom" }, { status: listStatus });
       }
+      if (path === "/api/me/tokens" && req.method === "POST") return create();
       const rotating = /^\/api\/me\/tokens\/([^/]+)\/rotate$/.exec(path);
       if (rotating?.[1] && req.method === "POST") return rotate(rotating[1]);
       const one = /^\/api\/me\/tokens\/([^/]+)$/.exec(path);
@@ -826,5 +830,125 @@ describe("rotating a token from its row (TOK-05)", () => {
     expect(await within(d).findByText("No API tokens")).toBeTruthy();
     expect(within(d).queryByRole("button", { name: /^Rotate/ })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(createButton(d)));
+  });
+});
+
+describe("revoked rows in the list (D-10, AM-01)", () => {
+  const REVOKED_AT = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  const NOTE = "Revoked tokens stay listed for 90 days, then are removed.";
+  const revoked = (over: Record<string, unknown> = {}) =>
+    token({
+      id: "r".repeat(32),
+      name: "Cut off",
+      revokedAt: REVOKED_AT,
+      revokedBy: "ada",
+      ...over,
+    });
+  const problem = (status: number, type: string, detail = "") =>
+    Response.json({ status, type, title: type, detail }, { status });
+
+  it("shows the table, the marker and the note for a list of only revoked rows, and keeps Create token (UC-44-17)", async () => {
+    tokens = [revoked()];
+    renderDialog();
+    const d = await dialog();
+    expect(await within(d).findByText("Revoked by ada, 2 h ago")).toBeTruthy();
+    expect(
+      within(d).queryByText("No API tokens", { selector: "[data-slot=empty-title]" }),
+    ).toBeNull();
+    expect(within(d).getByRole("table")).toBeTruthy();
+    expect(within(d).getByText(NOTE)).toBeTruthy();
+    expect(createButton(d).disabled).toBe(false);
+    // Nothing to do on the row.
+    const row = within(d).getByText("Cut off").closest("tr") as HTMLElement;
+    expect(within(row).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("lists live rows first and shows the note only while a revoked row shows (UC-44-20, UC-44-23)", async () => {
+    tokens = [token({ name: "ci" }), revoked()];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    const rows = within(d).getAllByRole("row").slice(1);
+    expect(rows.map((r) => r.querySelector("td")?.textContent)).toEqual([
+      expect.stringContaining("ci"),
+      expect.stringContaining("Cut off"),
+    ]);
+    expect(within(d).getByText(NOTE)).toBeTruthy();
+    cleanup();
+    queryClient.clear();
+
+    tokens = [token({ name: "ci" })];
+    renderDialog();
+    const d2 = await dialog();
+    await within(d2).findByText("ci");
+    expect(within(d2).queryByText(NOTE)).toBeNull();
+  });
+
+  it("shows no note while the list loads or after a failed load (UC-44-18, UC-44-19)", async () => {
+    tokens = [revoked()];
+    let release = () => {};
+    listGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderDialog();
+    const d = await dialog();
+    expect(within(d).getByRole("table").getAttribute("aria-busy")).toBe("true");
+    expect(within(d).queryByText(NOTE)).toBeNull();
+    release();
+    await within(d).findByText("Cut off");
+    cleanup();
+    queryClient.clear();
+
+    listGate = null;
+    listStatus = 500;
+    renderDialog();
+    const d2 = await dialog();
+    expect(await within(d2).findByText("Couldn't load your tokens.")).toBeTruthy();
+    expect(within(d2).queryByText(NOTE)).toBeNull();
+  });
+
+  it("returns focus to the rotated row's Rotate button with a revoked row in the list", async () => {
+    tokens = [token({ name: "ci" }), revoked()];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    expect(within(d).getAllByRole("button", { name: /^Rotate/ })).toHaveLength(1);
+
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate, ci" }));
+    fireEvent.click(await within(d).findByRole("button", { name: "Rotate token" }));
+    await within(d).findByText("Token rotated");
+    fireEvent.click(within(d).getByRole("button", { name: "Done" }));
+    const button = await within(d).findByRole("button", { name: "Rotate, ci" });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  it("returns focus to Create token after a revoke, with the revoked row still listed", async () => {
+    tokens = [token({ name: "ci" }), revoked()];
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(within(d).getByRole("button", { name: "Revoke, ci" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Revoke ci?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(within(d).queryByText("ci")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(createButton(d)));
+    expect(within(d).getByText("Cut off")).toBeTruthy();
+  });
+
+  it("names the number the server gave when a create is refused at the cap, whatever rows are listed", async () => {
+    tokens = [token({ name: "ci" }), revoked(), revoked({ id: "s".repeat(32), name: "Cut off 2" })];
+    create = () => problem(409, "token_limit", "You have 50 tokens. Revoke one.");
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("ci");
+    fireEvent.click(createButton(d));
+    const form = await screen.findByRole("dialog", { name: "Create an API token" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Homepage" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Create token" }));
+    const alert = await within(form).findByRole("alert");
+    expect(alert.textContent).toBe(
+      "You have 50 tokens. Revoke one you no longer use, then try again.",
+    );
   });
 });

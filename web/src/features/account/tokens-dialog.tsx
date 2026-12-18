@@ -435,6 +435,9 @@ export function TokensDialog({
                     </Button>
                   )}
                 />
+                {tokens.some((token) => token.revokedAt) ? (
+                  <p className="text-xs text-muted-foreground">{t("tokens.revokedNote")}</p>
+                ) : null}
               </>
             )}
             {source.copy?.ownerNote ? (
