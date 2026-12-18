@@ -6,6 +6,7 @@ import { Braces, TriangleAlert } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
 import type { TokenInfo } from "@/api/tokens";
+import { TOKEN_WARNINGS_KEY } from "@/api/warnings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -211,7 +212,12 @@ export function TokensDialog({
   // secret is on screen: it cannot be shown again.
   const locked = creating || rotatePending || view === "created";
 
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: source.listQuery.queryKey });
+  // A create, a rotate and a revoke can end a warning in the bell, so it reads its list again too.
+  // The browser never edits that list itself: the server decides what is still expiring.
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: source.listQuery.queryKey });
+    void queryClient.invalidateQueries({ queryKey: TOKEN_WARNINGS_KEY });
+  };
 
   // Closing the dialog drops the draft and the secret.
   useEffect(() => {

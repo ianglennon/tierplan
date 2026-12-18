@@ -5,9 +5,10 @@ import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setCsrfToken } from "@/api/client";
+import { api, setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
 import { serviceAccountQuery, serviceAccountsQuery } from "@/api/service-accounts";
+import { TOKEN_WARNINGS_KEY } from "@/api/warnings";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ServiceAccountTokensCard } from "@/features/access/service-account-tokens-card";
@@ -44,6 +45,8 @@ let accountReads: number;
 // How many times the account's detail row and the list of accounts were read.
 let detailReads: number;
 let listReads: number;
+// How many times the bell's token warnings were read.
+let warningReads: number;
 // What the account can see now, and the grants made to it.
 let access: { environments: Array<{ envId: string; envName: string }>; grants: unknown[] };
 // How the next create and rotate are answered.
@@ -81,6 +84,7 @@ beforeEach(() => {
   accountReads = 0;
   detailReads = 0;
   listReads = 0;
+  warningReads = 0;
   access = {
     environments: [
       { envId: "env-a", envName: "Alpha" },
@@ -127,6 +131,10 @@ beforeEach(() => {
       }
       if (path === "/api/service-accounts" && req.method === "GET") {
         listReads += 1;
+        return Response.json({ items: [] });
+      }
+      if (path === "/api/me/warnings" && req.method === "GET") {
+        warningReads += 1;
         return Response.json({ items: [] });
       }
       if (path === `/api/users/${ID}/access` && req.method === "GET") {
@@ -179,6 +187,27 @@ async function observeAccount() {
   );
   await waitFor(() => expect(detailReads).toBe(1));
   await waitFor(() => expect(listReads).toBe(1));
+}
+
+// The bell holds the token warnings query for as long as the page is open; the card must make it
+// read again. This mounts it and waits for its first read.
+async function observeWarnings() {
+  function Observer() {
+    useQuery({
+      queryKey: TOKEN_WARNINGS_KEY,
+      queryFn: async () => {
+        const { data } = await api.GET("/api/me/warnings");
+        return data?.items ?? [];
+      },
+    });
+    return null;
+  }
+  render(
+    <QueryClientProvider client={queryClient}>
+      <Observer />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(warningReads).toBe(1));
 }
 
 const createButton = () => screen.getByRole("button", { name: "Create token" });
@@ -346,6 +375,49 @@ describe("ServiceAccountTokensCard: rotate, revoke and focus", () => {
     await screen.findByRole("dialog", { name: "Token created" });
     await waitFor(() => expect(detailReads).toBe(2));
     await waitFor(() => expect(listReads).toBe(2));
+  });
+
+  it("reads the bell's token warnings again after a revoke, a create and a rotate (D-13)", async () => {
+    await observeWarnings();
+    renderCard();
+    await screen.findByText("ci");
+
+    fireEvent.click(rotateBtn("ci"));
+    const rotating = await screen.findByRole("dialog", { name: "Rotate ci" });
+    fireEvent.click(within(rotating).getByRole("button", { name: "Rotate token" }));
+    expect(await within(rotating).findByText("Token rotated")).toBeTruthy();
+    await waitFor(() => expect(warningReads).toBe(2));
+    fireEvent.click(within(rotating).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const d = await openCreate("ci");
+    fireEvent.change(within(d).getByLabelText("Name"), { target: { value: "pipeline" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Create token" }));
+    await screen.findByRole("dialog", { name: "Token created" });
+    await waitFor(() => expect(warningReads).toBe(3));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Token created" })).getByRole("button", {
+        name: "Done",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(revokeBtn("ci"));
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+    await waitFor(() => expect(warningReads).toBe(4));
+  });
+
+  it("does not read the bell's token warnings again when a revoke is cancelled", async () => {
+    await observeWarnings();
+    renderCard();
+    await screen.findByText("ci");
+    fireEvent.click(revokeBtn("ci"));
+    const confirm = await screen.findByRole("alertdialog");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(deletes).toEqual([]);
+    expect(warningReads).toBe(1);
   });
 
   it("revokes on the service account's route, reads the list again and focuses Create token", async () => {

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setCsrfToken } from "@/api/client";
+import { api, setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
+import { TOKEN_WARNINGS_KEY } from "@/api/warnings";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { UserMenu } from "@/components/user-menu";
@@ -44,6 +45,8 @@ let create: () => Response | Promise<Response>;
 const SECRET = `tpu_${"FAKETOKEN".repeat(6).slice(0, 49)}`;
 let calls: string[];
 let csrfSeen: Array<string | null>;
+// How many times the bell's token warnings were read.
+let warningReads: number;
 
 beforeEach(() => {
   tokens = [token()];
@@ -54,6 +57,7 @@ beforeEach(() => {
   listGate = null;
   calls = [];
   csrfSeen = [];
+  warningReads = 0;
   revoke = (id) => {
     tokens = tokens.filter((t) => t.id !== id);
     return new Response(null, { status: 204 });
@@ -82,6 +86,10 @@ beforeEach(() => {
               tokens,
             })
           : Response.json({ title: "boom" }, { status: listStatus });
+      }
+      if (path === "/api/me/warnings" && req.method === "GET") {
+        warningReads += 1;
+        return Response.json({ items: [] });
       }
       if (path === "/api/me/tokens" && req.method === "POST") return create();
       const rotating = /^\/api\/me\/tokens\/([^/]+)\/rotate$/.exec(path);
@@ -950,5 +958,82 @@ describe("revoked rows in the list (D-10, AM-01)", () => {
     expect(alert.textContent).toBe(
       "You have 50 tokens. Revoke one you no longer use, then try again.",
     );
+  });
+});
+
+// The bell holds the token warnings query for as long as the app is open. Whatever fixes a token
+// in this dialog makes it read again at once, so an item whose cause is gone does not wait for the
+// next poll (D-13). Nothing is removed by the browser itself: it only asks again.
+describe("the bell's token warnings after a change here (D-13)", () => {
+  async function observeWarnings() {
+    function Observer() {
+      useQuery({
+        queryKey: TOKEN_WARNINGS_KEY,
+        queryFn: async () => {
+          const { data } = await api.GET("/api/me/warnings");
+          return data?.items ?? [];
+        },
+      });
+      return null;
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Observer />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(warningReads).toBe(1));
+  }
+
+  it("reads them again after a revoke", async () => {
+    await observeWarnings();
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Homepage");
+    fireEvent.click(within(d).getByRole("button", { name: "Revoke, Homepage" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Revoke Homepage?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+    await waitFor(() => expect(warningReads).toBe(2));
+  });
+
+  it("reads them again after a rotate", async () => {
+    await observeWarnings();
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Homepage");
+    fireEvent.click(within(d).getByRole("button", { name: "Rotate, Homepage" }));
+    fireEvent.click(await within(d).findByRole("button", { name: "Rotate token" }));
+    expect(await within(d).findByText("Token rotated")).toBeTruthy();
+    await waitFor(() => expect(warningReads).toBe(2));
+  });
+
+  it("reads them again after a create", async () => {
+    create = () => {
+      const made = token({ id: "n".repeat(32), name: "pipeline" });
+      tokens = [made, ...tokens];
+      return Response.json({ token: made, secret: SECRET }, { status: 201 });
+    };
+    await observeWarnings();
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Homepage");
+    fireEvent.click(createButton(d));
+    const form = await screen.findByRole("dialog", { name: "Create an API token" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "pipeline" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Create token" }));
+    await screen.findByRole("dialog", { name: "Token created" });
+    await waitFor(() => expect(warningReads).toBe(2));
+  });
+
+  it("does not read them again when a revoke is cancelled", async () => {
+    await observeWarnings();
+    renderDialog();
+    const d = await dialog();
+    await within(d).findByText("Homepage");
+    fireEvent.click(within(d).getByRole("button", { name: "Revoke, Homepage" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Revoke Homepage?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls.filter((c) => c.startsWith("DELETE"))).toEqual([]);
+    expect(warningReads).toBe(1);
   });
 });

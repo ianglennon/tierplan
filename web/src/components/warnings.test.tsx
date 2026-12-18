@@ -69,6 +69,8 @@ let tokenStatus = 200;
 let tokenGate: Promise<void> | null = null;
 // What GET /api/me/tokens answers, for the dialog the bell opens.
 let myTokens: Array<Record<string, unknown>> = [];
+// What the server does to its warnings once a rotation of a token went through.
+let afterRotate: (tokenId: string) => void = () => {};
 
 beforeEach(() => {
   sent = [];
@@ -83,6 +85,7 @@ beforeEach(() => {
   tokenStatus = 200;
   tokenGate = null;
   myTokens = [];
+  afterRotate = () => {};
   setCsrfToken("csrf-1");
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -103,6 +106,20 @@ beforeEach(() => {
         await tokenGate;
         if (tokenStatus !== 200) return Response.json({}, { status: tokenStatus });
         return Response.json({ items: tokenItems });
+      }
+      const mine = /^\/api\/me\/tokens\/([^/]+)(\/rotate)?$/.exec(path);
+      if (mine?.[1] && req.method === "DELETE") {
+        myTokens = myTokens.filter((t) => t.id !== mine[1]);
+        tokenItems = tokenItems.filter((w) => w.tokenId !== mine[1]);
+        return new Response(null, { status: 204 });
+      }
+      if (mine?.[1] && mine[2] && req.method === "POST") {
+        afterRotate(mine[1]);
+        return Response.json({
+          token: myTokens.find((t) => t.id === mine[1]),
+          secret: `tpu_${"FAKETOKEN".repeat(6).slice(0, 49)}`,
+          previousUntil: new Date(Date.now() + HOUR_MS).toISOString(),
+        });
       }
       if (path === "/api/me/tokens") {
         return Response.json({
@@ -3379,6 +3396,83 @@ describe("Service account tokens that expire together", () => {
     expect(titleOf(screen.getAllByRole("listitem")[0] as HTMLElement)).toBe(
       "“Deploy 1” expires in 7 days",
     );
+  });
+});
+
+describe("A fix made in the tokens dialog clears the bell at once (D-13)", () => {
+  const myToken = (over: Record<string, unknown> = {}) => ({
+    id: "a".repeat(32),
+    name: "Homepage",
+    hint: "tpu_…k2JK",
+    mode: "read",
+    envScope: "all",
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 7 * DAY_MS + HOUR_MS).toISOString(),
+    expired: false,
+    ...over,
+  });
+
+  async function openDialogFromItem() {
+    me = PLAIN;
+    myTokens = [myToken()];
+    tokenItems = [tokenWarning()];
+    renderWarnings();
+    const bell = await screen.findByRole("button", { name: "Warnings, 1 item" });
+    fireEvent.click(bell);
+    fireEvent.click(await screen.findByRole("button", { name: "Open API tokens" }));
+    const dialog = await screen.findByRole("dialog", { name: "API tokens" });
+    await within(dialog).findByText("Homepage");
+    return { bell, dialog };
+  }
+
+  it("drops the item after a revoke there, and closing the dialog gives focus to the bell", async () => {
+    const { bell, dialog } = await openDialogFromItem();
+    const before = tokenWarningCalls().length;
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke, Homepage" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Revoke Homepage?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke token" }));
+
+    // The bell asks again at once, with no wait for the 60 s poll, and the server no longer lists it.
+    await waitFor(() => expect(tokenWarningCalls().length).toBeGreaterThan(before));
+    await waitFor(() => expect(bell.getAttribute("aria-label")).toBe("Warnings"));
+    expect(bell.textContent).toBe("");
+
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "API tokens" }), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(bell));
+    fireEvent.click(bell);
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+  });
+
+  it("drops the item after a rotation that moved the expiry out of every threshold", async () => {
+    const { bell, dialog } = await openDialogFromItem();
+    afterRotate = () => {
+      tokenItems = [];
+    };
+    const before = tokenWarningCalls().length;
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rotate, Homepage" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Rotate token" }));
+    expect(await within(dialog).findByText("Token rotated")).toBeTruthy();
+
+    await waitFor(() => expect(tokenWarningCalls().length).toBeGreaterThan(before));
+    await waitFor(() => expect(bell.getAttribute("aria-label")).toBe("Warnings"));
+    expect(bell.textContent).toBe("");
+  });
+
+  it("keeps the item after a rotation that kept an expiry inside a threshold (AM-06)", async () => {
+    const { bell, dialog } = await openDialogFromItem();
+    // The server still answers the token at stage 7: nothing the browser does hides it.
+    const before = tokenWarningCalls().length;
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Rotate, Homepage" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Rotate token" }));
+    expect(await within(dialog).findByText("Token rotated")).toBeTruthy();
+
+    await waitFor(() => expect(tokenWarningCalls().length).toBeGreaterThan(before));
+    expect(bell.getAttribute("aria-label")).toBe("Warnings, 1 item");
+    expect(bell.textContent).toBe("1");
   });
 });
 
