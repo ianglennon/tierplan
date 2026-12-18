@@ -303,6 +303,29 @@ func TestTokenSessionOnlyServiceAccountRoutes(t *testing.T) {
 	}
 }
 
+// TestTokenSessionOnlyAdminTokenRoutes pins D-06: every route at /api/tokens or under it is SessionOnly and needs
+// users.manage at the instance, so a token never manages another person's token and a route added there later
+// cannot default to another class or a weaker permission.
+func TestTokenSessionOnlyAdminTokenRoutes(t *testing.T) {
+	reg := rbac.DefaultRegistry()
+	n := 0
+	for _, rec := range server.NewRouter(server.RouterDeps{}).Routes() {
+		if rec.Exempt || (rec.Path != "/api/tokens" && !strings.HasPrefix(rec.Path, "/api/tokens/")) {
+			continue
+		}
+		n++
+		if got, err := reg.TokenRouteClass(rec.Req); err != nil || got != rbac.RouteClassSessionOnly {
+			t.Errorf("%s: class %s (err %v), want %s (D-06)", routeKey(rec), got, err, rbac.RouteClassSessionOnly)
+		}
+		if rec.Req.Perm != rbac.PermUsersManage || rec.Req.Scope != rbac.ScopeGlobal {
+			t.Errorf("%s: needs %q at scope %v, want %q at the instance (D-06)", routeKey(rec), rec.Req.Perm, rec.Req.Scope, rbac.PermUsersManage)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no route under /api/tokens: the walk found nothing")
+	}
+}
+
 // reviewedReadClassWrites are the routes whose class is Read and whose method is
 // not GET or HEAD (research table C, less POST .../images/tags/details and PUT
 // .../vulns/scan/policy, which are Never): a read scope is refused on them by the
