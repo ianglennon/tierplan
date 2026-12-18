@@ -43,12 +43,14 @@ type StackLifecycleInput struct {
 
 // StackLifecycleBody is a stop or a start that has begun.
 type StackLifecycleBody struct {
+	httpx.JobLink
 	JobID     string `json:"jobId" doc:"The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses"`
 	Recreates bool   `json:"recreates" doc:"True for a start that has to create services again (a global or job service a stop removed), which the page follows in the console; a start that only scales opens nothing. Always false for a stop"`
 }
 
 // StackLifecycleOutput wraps StackLifecycleBody for huma.
 type StackLifecycleOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         StackLifecycleBody
 }

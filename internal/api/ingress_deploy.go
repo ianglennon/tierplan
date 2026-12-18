@@ -237,11 +237,13 @@ type IngressEnablePreviewOutput struct {
 
 // IngressEnableStartBody is the answer to the enable: the job that does it.
 type IngressEnableStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressEnableStartOutput wraps IngressEnableStartBody for huma.
 type IngressEnableStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressEnableStartBody
 }
@@ -285,11 +287,13 @@ type IngressDisablePreviewOutput struct {
 
 // IngressDisableStartBody is the answer to the switch-off: the job that does it.
 type IngressDisableStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressDisableStartOutput wraps IngressDisableStartBody for huma.
 type IngressDisableStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressDisableStartBody
 }

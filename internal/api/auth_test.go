@@ -230,6 +230,10 @@ type authFixture struct {
 	stackStop, stackStart func(context.Context, *dockerx.Client, *types.Project) error
 	// stackDown replaces the Compose SDK's down in the removal of a standalone stack (plan 07-27).
 	stackDown func(context.Context, *dockerx.Client, string) error
+	// jobWaits holds the waits of GET /api/jobs/{jobId}?wait=true; the build makes it when a test leaves it nil.
+	// jobWaitRecheck is how often an open wait re-checks its credential, zero for the default.
+	jobWaits       *api.JobWaits
+	jobWaitRecheck time.Duration
 	// pullsHeartbeat, pullsMaxStreams and pullsMaxLifetime tune the pull stream, and
 	// pullsNodeTimeout the longest one node may pull; zero is the default.
 	jobHub           *jobs.Hub
@@ -837,6 +841,18 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	api.RegisterAudit(r, api.AuditDeps{Store: f.st, RetentionDays: f.auditRetention, Now: f.clk.now, Checker: checker, Refusals: f.aud, Log: log})
 	api.RegisterBackup(r, api.BackupDeps{Store: f.st, Vault: f.v, Audit: f.aud, Instance: f.inst, DataDir: f.dataInfo.Path, Dir: f.backupDir, Scheduler: f.scheduler, AppVersion: "v9.9.9", Now: f.clk.now, Log: log})
 	api.RegisterRestore(r, f.restoreDeps(log))
+	// A fixture that never built the hub (a first build, before the environment service exists) gets a hub
+	// of its own for this route and keeps f.jobHub unset: a hub made here would be cleaned up before the
+	// fake engine is stopped, and the engine would wait for pulls nobody cancels.
+	jobHub := f.jobHub
+	if jobHub == nil {
+		jobHub = jobs.New(jobs.Options{})
+		t.Cleanup(jobHub.Close)
+	}
+	if f.jobWaits == nil {
+		f.jobWaits = api.NewJobWaits(0)
+	}
+	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled})
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}

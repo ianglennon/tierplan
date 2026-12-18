@@ -629,6 +629,7 @@ func TestFrozenScanNamesDoNotChange(t *testing.T) {
 		{RoleLabel, "tierplan.role"},
 		{RoleScanner, "scanner"},
 		{KeepLabel, "tierplan.keep"},
+		{ProbeNamePrefix, "tierplan-scanner-probe-"},
 	} {
 		if p[0] != p[1] {
 			t.Errorf("a frozen name changed: %q, want %q", p[0], p[1])
@@ -647,6 +648,30 @@ func TestFrozenScanNamesDoNotChange(t *testing.T) {
 	} {
 		if c[0] != c[1] {
 			t.Errorf("%s changed: %d, want %d", name, c[0], c[1])
+		}
+	}
+}
+
+func TestFrozenProbeNameRule(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want bool
+	}{
+		{"tierplan-scanner-probe-00000000", true},
+		{"tierplan-scanner-probe-deadbeef", true},
+		{"tierplan-scanner-probe-0123abcd", true},
+		{"tierplan-scanner-probe-", false},
+		{"tierplan-scanner-probe-DEADBEEF", false},
+		{"tierplan-scanner-probe-0123456", false},
+		{"tierplan-scanner-probe-012345678", false},
+		{"tierplan-scanner-probe-xyz", false},
+		{"x-tierplan-scanner-probe-deadbeef", false},
+		{"/tierplan-scanner-probe-deadbeef", false},
+		{"tierplan-scanner-probe-deadbeef ", false},
+		{"tierplan-scanner", false},
+	} {
+		if got := IsProbeName(c.name); got != c.want {
+			t.Errorf("IsProbeName(%q) = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

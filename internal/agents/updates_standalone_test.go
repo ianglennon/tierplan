@@ -93,8 +93,8 @@ func TestStandaloneStackForcedUpdate(t *testing.T) {
 			JobID   string `json:"jobId"`
 			StackID string `json:"stackId"`
 		}
-		if code != http.StatusOK || json.Unmarshal(body, &started) != nil || started.JobID == "" || started.StackID != id {
-			t.Fatalf("POST updates/run = %d %s, want 200 with a job of stack %s", code, body, id)
+		if code != http.StatusAccepted || json.Unmarshal(body, &started) != nil || started.JobID == "" || started.StackID != id {
+			t.Fatalf("POST updates/run = %d %s, want 202 with a job of stack %s", code, body, id)
 		}
 		var job saJob
 		testsupport.Poll(t, standaloneDeployWait*2, "the update job "+started.JobID+" to end", func() (bool, string) {

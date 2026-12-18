@@ -119,6 +119,7 @@ type PullCredentialBody struct {
 
 // PullStartBody is the answer to a start.
 type PullStartBody struct {
+	httpx.JobLink
 	JobID      string                       `json:"jobId" doc:"The ID of the pull job. GET /api/pulls/{jobId} reads it and GET /api/pulls/{jobId}/stream follows it"`
 	Ref        string                       `json:"ref" doc:"The normalised reference being pulled: nginx:1.27 is docker.io/library/nginx:1.27"`
 	Credential Nullable[PullCredentialBody] `json:"credential" doc:"The credential the pull uses, or null for an anonymous pull"`
@@ -127,6 +128,7 @@ type PullStartBody struct {
 
 // PullStartOutput wraps PullStartBody for huma.
 type PullStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         PullStartBody
 }
@@ -588,7 +590,7 @@ func startPull(ctx context.Context, d PullsDeps, in *PullStartInput) (*PullStart
 	}
 	job, err := d.Jobs.Start(spec, run.run)
 	if errors.Is(err, jobs.ErrTooMany) {
-		return nil, httpx.Problem(http.StatusTooManyRequests, problemTooManyPulls, "You already have 5 pulls running. Wait for one to finish.")
+		return nil, httpx.TooManyJobs(problemTooManyPulls, "You already have 5 pulls running. Wait for one to finish.")
 	}
 	if err != nil {
 		d.Log.Error("could not start a pull job", "error", err)

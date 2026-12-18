@@ -28,7 +28,7 @@ func TestBulkCutOffByShutdownLeavesItsStackItemForRecovery(t *testing.T) {
 		method: http.MethodPost, path: "/api/fleet/updates/run", body: bulkBody(bulkItem(s.e.ID, "service", "shop_web", nil)),
 		cookie: s.operator.cookie, csrf: s.operator.csrf,
 	})
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.Code, rec.Body)
 	}
 	ans := answerOf[bulkAnswer](t, rec)
@@ -81,7 +81,7 @@ func TestStackUpdateCutOffByShutdownLeavesItsRunForRecovery(t *testing.T) {
 	s.move(t, "web", 'b')
 	s.f.fake.SetTaskState("shop_web", "preparing", "")
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "shop", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID

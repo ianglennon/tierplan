@@ -111,7 +111,7 @@ type stackRunAnswer struct {
 func (s *shopFix) updateStack(t *testing.T, c *roleCaller, kind, name string, expect map[string]string) (stackRunAnswer, jobAnswer) {
 	t.Helper()
 	rec := c.do(http.MethodPost, "updates/run", stackRunBody(kind, name, expect))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update %s %s: %d %s", kind, name, rec.Code, rec.Body)
 	}
 	got := answerOf[stackRunAnswer](t, rec)
@@ -414,7 +414,7 @@ func TestUnmanagedStackAdoptFirst(t *testing.T) {
 
 	// Its service still updates as a plain workload.
 	rec = operator.do(http.MethodPost, "updates/run", stackRunBody("service", "legacy_web", map[string]string{"legacy_web": updDigest('b')}))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update of the service = %d %s, want it to start", rec.Code, rec.Body)
 	}
 	answer := answerOf[stackRunAnswer](t, rec)
@@ -526,7 +526,7 @@ func TestGitStackUpdateKeepsCommit(t *testing.T) {
 
 	caller := a.f.caller(t, a.e, "operator-2", "operator")
 	rec := caller.do(http.MethodPost, "updates/run", stackRunBody("stack", "web", map[string]string{"web_web": updDigest('b')}))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	if job := a.f.awaitDeploy(t, answerOf[stackRunAnswer](t, rec).JobID); job.State != "done" {
@@ -667,7 +667,7 @@ func TestCancelledUpdateNamesWhoCancelled(t *testing.T) {
 	s.move(t, "web", 'b')
 	s.f.fake.SetTaskState("shop_web", "preparing", "")
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "shop", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID
@@ -693,7 +693,7 @@ func TestFailedUpdateNoRebase(t *testing.T) {
 	s.move(t, "web", 'b')
 	s.f.fake.SetTaskState("shop_web", "preparing", "")
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "shop", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID

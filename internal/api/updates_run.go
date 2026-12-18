@@ -59,12 +59,14 @@ type UpdateRunInput struct {
 
 // UpdateRunBody is the answer of an update that started.
 type UpdateRunBody struct {
+	httpx.JobLink
 	JobID   string `json:"jobId" doc:"The update's job: follow it at GET /api/env/{envId}/update-jobs/{jobId} or its stream. For a stack, or a service of a stack TierPlan manages, the job is the stack's own deploy: follow it at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}"`
 	StackID string `json:"stackId,omitempty" doc:"Left out unless set: the stack whose new revision the update deploys. The job is then the stack's deploy job"`
 }
 
 // UpdateRunOutput wraps UpdateRunBody for huma.
 type UpdateRunOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         UpdateRunBody
 }
@@ -127,9 +129,10 @@ func registerUpdateRun(r *httpx.Router, d UpdatesDeps) {
 	}
 	httpx.Register(r, huma.Operation{
 		OperationID: "runImageUpdate", Method: http.MethodPost, Path: "/api/env/{envId}/updates/run",
-		Summary: "Update a service to its newer image",
+		DefaultStatus: http.StatusAccepted,
+		Summary:       "Update a service to its newer image",
 		Description: "Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, " +
-			"then updates the service to it as a job: the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. " +
+			"then updates the service to it as a job and answers 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. " +
 			"The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, " +
 			"409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. " +
 			"force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. " +
@@ -329,7 +332,7 @@ func updateRunProblem(d UpdatesDeps, env *httpx.Env, err error) error {
 	case errors.Is(err, updates.ErrUnsupportedKind):
 		return httpx.Problem(http.StatusUnprocessableEntity, "", "That kind of workload can't be updated yet.")
 	case errors.Is(err, jobs.ErrTooMany):
-		return httpx.Problem(http.StatusTooManyRequests, problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+		return httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
 	}
 	return snapshotProblem(d.log(), env.ID, err)
 }

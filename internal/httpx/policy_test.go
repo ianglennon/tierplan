@@ -895,6 +895,34 @@ func TestStillAuthorizedFollowsTheSessionTheEnvironmentAndThePermission(t *testi
 	}
 }
 
+// A huma route sees its session end through StillAuthorized, as a Guarded one does (D-28): the policy stores the recheck for
+// both. Before the policy stored it a huma handler always read true.
+func TestStillAuthorizedOnARegisteredRoute(t *testing.T) {
+	ra := &recheckAuth{}
+	f := newFixture(t, func(o *Options) { o.Authenticator = ra })
+
+	type out struct{ Body struct{ Calls []bool } }
+	Register(f.r, huma.Operation{OperationID: "probeHuma", Method: http.MethodGet, Path: "/api/probe-huma"}, rbac.SelfServiceRead,
+		func(ctx context.Context, _ *struct{}) (*out, error) {
+			o := &out{}
+			o.Body.Calls = append(o.Body.Calls, StillAuthorized(ctx))
+			ra.set(true, nil)
+			o.Body.Calls = append(o.Body.Calls, StillAuthorized(ctx))
+			return o, nil
+		})
+	rec := do(f.r.Handler(), http.MethodGet, "/api/probe-huma", as("admin-user"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("probe = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	var got struct{ Calls []bool }
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Calls) != 2 || !got.Calls[0] || got.Calls[1] {
+		t.Fatalf("StillAuthorized = %v (%v), want true then false", got.Calls, err)
+	}
+	if n := len(f.audit.all()); n != 0 {
+		t.Fatalf("re-checking audited %d entries, want none", n)
+	}
+}
+
 // TestStillAuthorizedMirrorsTheVisibilityFirstOrder pins each way a long-lived
 // stream stops being authorised: the caller's last grant on the environment goes,
 // the environment is gone or disabled, or the permission check itself fails.

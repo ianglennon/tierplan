@@ -64,12 +64,14 @@ type StartVulnScanInput struct {
 
 // VulnScanStartedBody is the answer of the start route.
 type VulnScanStartedBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream"`
 	Items int    `json:"items" minimum:"1" doc:"How many scans the job holds: one for each distinct image content and platform in scope"`
 }
 
 // StartVulnScanOutput wraps VulnScanStartedBody for huma.
 type StartVulnScanOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         VulnScanStartedBody
 }
@@ -275,7 +277,7 @@ func vulnScanStartProblem(err error) error {
 		return httpx.Problem(http.StatusUnprocessableEntity, problemInvalidScope,
 			"That is not something to scan. Name an image ID or reference (with an optional platform), a stack, or all images of the environment.")
 	case errors.Is(err, jobs.ErrTooMany):
-		return httpx.Problem(http.StatusTooManyRequests, problemTooManyScans, "You already have the most scans running at once. Wait for one to finish.")
+		return httpx.TooManyJobs(problemTooManyScans, "You already have the most scans running at once. Wait for one to finish.")
 	}
 	return nil
 }

@@ -66,11 +66,13 @@ type IngressVIPPreviewOutput struct {
 
 // IngressVIPStartBody is the answer to the enable, the change and the switch-off: the job that does it.
 type IngressVIPStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressVIPStartOutput wraps IngressVIPStartBody for huma.
 type IngressVIPStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressVIPStartBody
 }

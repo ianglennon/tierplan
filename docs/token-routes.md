@@ -6,7 +6,7 @@
 
 This page lists every route the server registers and what an API token scope meets on it. A route's permission gives its class, as listed in [permissions.md](permissions.md); a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. The page is generated from the router by `make gen`; do not edit it by hand.
 
-462 routes by effective class: read 125, write 71, never 213, session-only 35, public 11, exempt 7.
+463 routes by effective class: read 126, write 71, never 213, session-only 35, public 11, exempt 7.
 
 | Method | Path | Requirement | Permission class | Annotation | Effective class | ReadSafe | Read scope | Write scope | Reason |
 |---|---|---|---|---|---|---|---|---|---|
@@ -355,6 +355,7 @@ This page lists every route the server registers and what an API token scope mee
 | POST | /api/invite/accept | public | - | - | public |  | allow | allow |  |
 | POST | /api/invite/lookup | public | - | - | public |  | allow | allow |  |
 | GET | /api/janitor-jobs | self-service | - | read | read |  | allow | allow |  |
+| GET | /api/jobs/{jobId} | self-service | - | read | read |  | allow | allow |  |
 | GET | /api/local-host | perm environments.create (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | GET | /api/me | self-service | - | read | read |  | allow | allow |  |
 | POST | /api/me/password | self-service | - | session-only | session-only |  | session_required | session_required |  |

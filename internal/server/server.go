@@ -153,6 +153,8 @@ type Server struct {
 	shells *shells.Registry
 	// jobs holds the image pulls in progress and the ones that finished a few minutes ago.
 	jobs *jobs.Hub
+	// jobWaits holds the open waits of GET /api/jobs/{jobId}?wait=true. serve releases them when the server stops.
+	jobWaits *api.JobWaits
 	// stats samples the containers that browsers watch; closed with the server.
 	stats *api.StatsHub
 	// tunnel holds the live agent connections; agents creates agent
@@ -234,6 +236,7 @@ type RouterDeps struct {
 	Volumes       api.VolumesDeps
 	Images        api.ImagesDeps
 	Pulls         api.PullsDeps
+	Jobs          api.JobsDeps // the unified job status route, Phase 43
 	Stacks        api.StacksDeps
 	Registries    api.RegistriesDeps
 	Git           api.GitDeps
@@ -337,6 +340,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterVolumes(r, d.Volumes)
 	api.RegisterImages(r, d.Images)
 	api.RegisterPulls(r, d.Pulls)
+	api.RegisterJobs(r, d.Jobs)
 	api.RegisterStacks(r, d.Stacks)
 	api.RegisterRegistries(r, d.Registries)
 	api.RegisterIngress(r, d.Ingress)
@@ -1135,6 +1139,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The job hub holds the pulls in progress. It is memory only; the audit log is the
 	// record, and Close ends every running job before the database closes (D-26).
 	jobHub := jobs.New(jobs.Options{})
+	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
+	jobWaits := api.NewJobWaits(0)
 	// Let's Encrypt: the manager swaps the live certificate through the installer and answers the
 	// HTTP-01 check from its token store on the existing listener (D-01, D-02). A bad directory
 	// setting stops start-up.
@@ -1497,6 +1503,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			ExtraOrigins:       selfRt.ExtraOrigins,
 			Proxy:              proxyObs,
 			PublicOrigin:       inst.PublicOrigin,
+			BasePath:           inst.BasePath,
 			Logger:             log,
 			// Strict-Transport-Security is the policy's decision (D-10): only on a
 			// response to a request that came over TLS, an X-Forwarded-Proto header
@@ -1569,6 +1576,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
+		Jobs:             api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled},
 		Stacks:           stacksDeps,
 		Ingress:          api.IngressDeps{Store: ingressStore, DNSProviders: acmeDNS.Providers, Audit: aud, Checker: checker, CertSweep: certMgr.SweepNow, Log: log},
 		IngressCerts:     api.IngressCertDeps{Manager: certMgr, Store: certStore, Domains: ingressStore, Audit: aud, Checker: checker, Log: log},
@@ -1687,6 +1695,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		broker:     broker,
 		shells:     shellRegistry,
 		jobs:       jobHub,
+		jobWaits:   jobWaits,
 		stats:      statsHub,
 		resolver:   resolver,
 		tunnel:     tunnelHub,
@@ -2015,6 +2024,12 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 	// http.Server.Shutdown ignores hijacked connections, and every ingress node session is one. Closing the hub sends
 	// each a close frame with the reason shutdown, so the nodes reconnect with backoff (D-29, T-22-47).
 	srv.RegisterOnShutdown(s.ingressHub.Close)
+	// A wait on a job holds its request open for up to 50 seconds. Releasing the waits answers each at once with the job as it
+	// stands, so a stop or a self-update is not held up (D-16). The job hub is not closed here: closing it cancels the running
+	// jobs, and a wait must end only itself (D-28).
+	if s.jobWaits != nil {
+		srv.RegisterOnShutdown(s.jobWaits.Stop)
+	}
 	errc := make(chan error, 1)
 	// Every mode serves through the one sniffing listener, which tells TLS from plain HTTP on each
 	// connection (D-01); plain carries only the ACME challenge, so the scheme is always https.

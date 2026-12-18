@@ -58,11 +58,11 @@ func ExpectedPermissionClass(p rbac.Permission) rbac.RouteClass {
 func e(path string) string { return "/api/env/{envId}" + path }
 
 // handRouteClasses is the hand list, keyed "METHOD path": every SelfService
-// route (47, which have no permission to inherit a class from: D-07, D-08, CP-6
+// route (48, which have no permission to inherit a class from: D-07, D-08, CP-6
 // and the D-06 analogy for audit) and every Perm route an annotation makes
 // stricter (D-07, D-08, CP-2, CP-5 and the shells.manage routes).
 var handRouteClasses = map[string]rbac.RouteClass{
-	// SelfService, Read (19): the lists and lookups D-07 names, and CP-6's thirteen.
+	// SelfService, Read (20): the lists and lookups D-07 names, and CP-6's thirteen.
 	"GET /api/environments":                   rbac.RouteClassRead,
 	"GET /api/environments/warnings":          rbac.RouteClassRead,
 	"GET /api/fleet/failing":                  rbac.RouteClassRead,
@@ -74,6 +74,7 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"GET /api/git/repos":                      rbac.RouteClassRead,
 	"GET /api/git/repos/{repoId}":             rbac.RouteClassRead,
 	"GET /api/janitor-jobs":                   rbac.RouteClassRead,
+	"GET /api/jobs/{jobId}":                   rbac.RouteClassRead, // D-07 (Phase 43)
 	"GET /api/me":                             rbac.RouteClassRead,
 	"GET /api/pulls":                          rbac.RouteClassRead,
 	"GET /api/pulls/{jobId}":                  rbac.RouteClassRead,

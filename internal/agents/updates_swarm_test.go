@@ -147,8 +147,8 @@ func updateJobID(t *testing.T, code int, body []byte) string {
 	var started struct {
 		JobID string `json:"jobId"`
 	}
-	if code != http.StatusOK || json.Unmarshal(body, &started) != nil || started.JobID == "" {
-		t.Fatalf("POST updates/run = %d %s, want 200 with a job", code, body)
+	if code != http.StatusAccepted || json.Unmarshal(body, &started) != nil || started.JobID == "" {
+		t.Fatalf("POST updates/run = %d %s, want 202 with a job", code, body)
 	}
 	return started.JobID
 }
@@ -540,8 +540,8 @@ func (f *swarmFix) startStackUpdate(t *testing.T, kind, name string, expect map[
 		JobID   string `json:"jobId"`
 		StackID string `json:"stackId"`
 	}
-	if code != http.StatusOK || json.Unmarshal(raw, &started) != nil || started.JobID == "" || started.StackID == "" {
-		t.Fatalf("POST updates/run of %s %s = %d %s, want 200 with a job and a stack", kind, name, code, raw)
+	if code != http.StatusAccepted || json.Unmarshal(raw, &started) != nil || started.JobID == "" || started.StackID == "" {
+		t.Fatalf("POST updates/run of %s %s = %d %s, want 202 with a job and a stack", kind, name, code, raw)
 	}
 	return started.JobID, started.StackID
 }

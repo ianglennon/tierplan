@@ -28,8 +28,12 @@ const (
 	// probeCleanupTimeout bounds the removal of a probe container, which runs even
 	// when the probe's own context has ended.
 	probeCleanupTimeout = 15 * time.Second
-	// probeNamePrefix names a probe container; the random suffix keeps two apart.
-	probeNamePrefix = "tierplan-scanner-probe-"
+	// probeLateCreateTries is how many times the agent tries to remove a probe
+	// container by name after a create whose outcome it never learned.
+	probeLateCreateTries = 4
+	// probeLateCreatePause is the wait on the service clock between those tries, so
+	// an engine that finishes the create a little later is still caught.
+	probeLateCreatePause = 2 * time.Second
 	// metadataPath is Trivy's DB metadata file on the scanner volume.
 	metadataPath = scannerData + "/db/trivy/metadata.json"
 	// maxMetadataBytes caps the metadata file the agent reads (T-30-54); the real
@@ -161,9 +165,11 @@ func (s *Service) probeStopped(ctx context.Context) dbFacts {
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return dbUnknown
 	}
-	id, _, err := s.eng.ContainerCreate(ctx, probeSpec(probeNamePrefix+hex.EncodeToString(suffix[:]), choice.Ref))
+	name := scanwire.ProbeNamePrefix + hex.EncodeToString(suffix[:])
+	id, _, err := s.eng.ContainerCreate(ctx, probeSpec(name, choice.Ref))
 	if err != nil {
-		s.log.Warn("scan facts: could not create the probe container", "error", err)
+		s.log.Warn("scan facts: could not create the probe container", "container", name, "error", err)
+		s.removeFailedProbe(ctx, name, err)
 		return dbUnknown
 	}
 	defer func() {
@@ -174,6 +180,80 @@ func (s *Service) probeStopped(ctx context.Context) dbFacts {
 		}
 	}()
 	return s.readDB(ctx, id)
+}
+
+// removeFailedProbe removes the probe container a failed create may have left. A
+// create that fails on the client's deadline can still be finished by the engine,
+// which leaves a container the agent never got an ID for, so the removal goes by
+// the exact name the create asked for. It runs on a context that the probe's own
+// end cannot cancel, bounded by probeCleanupTimeout.
+//
+// When the outcome of the create is unknown (the probe's context ended, or the
+// create's error is a deadline or a cancellation) the engine may still be
+// working, so a not-found answer is tried again up to probeLateCreateTries times,
+// with probeLateCreatePause between the tries. An engine that answered the create
+// with an error left nothing in flight, so it gets one try. Not found on the last
+// try is success: nothing is left that the agent can see, and the next refresh
+// sweeps what a slower engine makes later.
+func (s *Service) removeFailedProbe(ctx context.Context, name string, createErr error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeCleanupTimeout)
+	defer cancel()
+	tries := 1
+	if ctx.Err() != nil || errors.Is(createErr, context.DeadlineExceeded) || errors.Is(createErr, context.Canceled) {
+		tries = probeLateCreateTries
+	}
+	for try := 1; ; try++ {
+		err := s.eng.ContainerRemove(rctx, name, true)
+		if err == nil {
+			s.log.Info("scan facts: removed the probe container a failed create left", "container", name)
+			return
+		}
+		if !errors.Is(err, ErrNotFound) {
+			s.log.Warn("scan facts: could not remove the probe container a failed create may have left; a later refresh or the next start-up sweep removes it", "container", name, "error", err)
+			return
+		}
+		if try >= tries {
+			return
+		}
+		select {
+		case <-s.clk.After(probeLateCreatePause):
+		case <-rctx.Done():
+			return
+		}
+	}
+}
+
+// sweepStaleProbes removes the probe containers an earlier probe left. It runs
+// under probeMu and the life slot, so no probe of this process is in flight and
+// every probe-named scanner container is a leftover: a create that the engine
+// finished after the agent gave up, or one from an earlier process. It makes one
+// cheap list call filtered by the scanner's role label and matches the names in
+// process. A container goes only when it carries the label and has a probe's name
+// (scanwire.IsProbeName), the rule Sweep and the uninstall use (SV-01); the scanner
+// container is never touched. A read-only agent removes nothing (IN-01). Failures
+// are logged and the refresh goes on.
+func (s *Service) sweepStaleProbes(ctx context.Context) {
+	if s.cfg.ReadOnly {
+		return
+	}
+	refs, err := s.eng.ContainerList(ctx, scanwire.RoleLabel+"="+scanwire.RoleScanner)
+	if err != nil {
+		s.log.Warn("scan facts: could not list the scanner containers to remove a leftover probe", "error", err)
+		return
+	}
+	for _, ref := range refs {
+		if !scanwire.IsProbeName(ref.Name) {
+			continue
+		}
+		err := s.eng.ContainerRemove(ctx, ref.ID, true)
+		switch {
+		case err == nil:
+			s.log.Info("scan facts: removed a probe container an earlier probe left", "container", ref.Name, "id", ref.ID)
+		case errors.Is(err, ErrNotFound):
+		default:
+			s.log.Warn("scan facts: could not remove a probe container an earlier probe left", "container", ref.Name, "error", err)
+		}
+	}
 }
 
 // probeDB looks at the scanner's container and volume and says what is there
@@ -223,14 +303,16 @@ func (s *Service) probeDB(ctx context.Context, light bool) (db *dbFacts, haveCon
 // limits, whether the scanner container and volume exist, and the DB on the
 // volume. The agent calls it at start, and the service calls it after Off, an
 // idle stop and a container (re)creation. It takes the life slot, so a probe
-// container never stands in the way of a volume removal.
+// container never stands in the way of a volume removal. Before it probes, it
+// removes the probe containers an earlier run left (sweepStaleProbes).
 func (s *Service) Refresh(ctx context.Context) { s.refresh(ctx, false) }
 
 // refresh is Refresh. A light one, which the service runs after its own state
 // changes, brings the container and volume flags up to date and reads the DB from
 // a running container, but makes no probe container for a stopped volume: the
 // cache already holds what the last probe or trailer saw, and a change is not
-// worth a container created and removed after every idle stop.
+// worth a container created and removed after every idle stop. Both kinds remove
+// stale probe containers first.
 func (s *Service) refresh(ctx context.Context, light bool) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
@@ -253,6 +335,7 @@ func (s *Service) refresh(ctx context.Context, light bool) {
 		return
 	}
 
+	s.sweepStaleProbes(ctx)
 	db, haveContainer, haveVolume, err := s.probeDB(ctx, light)
 	s.mu.Lock()
 	defer s.mu.Unlock()

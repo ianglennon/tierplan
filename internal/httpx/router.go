@@ -80,6 +80,9 @@ type Options struct {
 	// request so it can change at runtime. Empty means "the request's own
 	// origin", which is the state before setup stores a public URL (D-04).
 	PublicOrigin func() string
+	// BasePath returns the escaped path the server is served under, for example /tierplan; nil means
+	// none. It builds the job status links (D-21) and is never read from a request.
+	BasePath func() string
 	// ExtraOrigins returns the origins a mutation may also come from, read on every request
 	// (D-07): the route host's origin while TierPlan's own route is on, plus the agent URL's
 	// whenever one is set, which the server derives from the stored claim and the stored URLs. It is never derived from a request, so no header can widen the set.
@@ -161,7 +164,7 @@ func Register[I, O any](r *Router, op huma.Operation, req rbac.Requirement, h fu
 
 	r.record(RouteRecord{Method: op.Method, Path: op.Path, Req: req})
 
-	huma.Register(r.api, op, h)
+	huma.Register(r.api, op, linkJob(r, op.Method+" "+op.Path, h))
 }
 
 // Exempt mounts a plain chi route that is outside the policy seam and the

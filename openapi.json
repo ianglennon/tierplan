@@ -5634,7 +5634,11 @@
             "type": "string"
           },
           "jobId": {
-            "description": "The job: follow it at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary",
+            "description": "The job: follow it at its statusUrl, GET /api/jobs/{jobId}, or at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary",
+            "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
             "type": "string"
           }
         },
@@ -10982,6 +10986,10 @@
           "jobId": {
             "description": "The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream",
             "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           }
         },
         "required": [
@@ -11171,6 +11179,10 @@
         "properties": {
           "jobId": {
             "description": "The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream",
+            "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
             "type": "string"
           }
         },
@@ -12052,6 +12064,10 @@
           "jobId": {
             "description": "The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream",
             "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           }
         },
         "required": [
@@ -12753,6 +12769,10 @@
         "properties": {
           "jobId": {
             "description": "The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream",
+            "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
             "type": "string"
           }
         },
@@ -14446,6 +14466,10 @@
           "runId": {
             "description": "The ID of this run",
             "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           }
         },
         "required": [
@@ -14676,6 +14700,155 @@
           "networks",
           "images",
           "estBytes"
+        ],
+        "type": "object"
+      },
+      "JobBody": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "description": "When the job started, RFC 3339 UTC",
+            "type": "string"
+          },
+          "envId": {
+            "description": "The environment the job works on",
+            "type": "string"
+          },
+          "finishedAt": {
+            "description": "When the job ended, RFC 3339 UTC, empty while it runs",
+            "type": "string"
+          },
+          "id": {
+            "description": "The job's ID",
+            "type": "string"
+          },
+          "items": {
+            "description": "The job's items, in order",
+            "items": {
+              "$ref": "#/components/schemas/JobItemBody"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert",
+            "type": "string"
+          },
+          "state": {
+            "description": "running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished",
+            "enum": [
+              "running",
+              "done",
+              "partial",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "envId",
+          "state",
+          "createdAt",
+          "finishedAt",
+          "items"
+        ],
+        "type": "object"
+      },
+      "JobItemBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "A stable word for how an item failed or was not run, empty otherwise",
+            "type": "string"
+          },
+          "count": {
+            "description": "How many parts the item has",
+            "format": "int64",
+            "type": "integer"
+          },
+          "current": {
+            "description": "How many of total were done, in unit",
+            "format": "int64",
+            "type": "integer"
+          },
+          "detail": {
+            "description": "The engine's own words about a failed item, cleaned and clipped, with secret values hidden. Empty when there are none",
+            "type": "string"
+          },
+          "done": {
+            "description": "How many parts of the item (the layers of an image) have finished",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The item's ID, stable within the job",
+            "type": "string"
+          },
+          "kind": {
+            "description": "What sort of item this is (step, service, task, group ...), empty for none",
+            "type": "string"
+          },
+          "label": {
+            "description": "The item's name: a step's words, a service's name or a node's",
+            "type": "string"
+          },
+          "message": {
+            "description": "A sentence for the code",
+            "type": "string"
+          },
+          "parent": {
+            "description": "The ID of the item this one belongs to, empty for a top-level item",
+            "type": "string"
+          },
+          "result": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "What the item produced, as named strings; an empty object when it has produced nothing",
+            "type": "object"
+          },
+          "state": {
+            "description": "Where the item is. skipped is an item that was not run because an earlier one failed",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed",
+              "skipped",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "total": {
+            "description": "How many there are to do, 0 until known",
+            "format": "int64",
+            "type": "integer"
+          },
+          "unit": {
+            "description": "What current and total count (bytes, services, tasks ...), or empty",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "parent",
+          "kind",
+          "state",
+          "code",
+          "message",
+          "detail",
+          "current",
+          "total",
+          "unit",
+          "done",
+          "count",
+          "result"
         ],
         "type": "object"
       },
@@ -17619,6 +17792,10 @@
           "ref": {
             "description": "The normalised reference being pulled: nginx:1.27 is docker.io/library/nginx:1.27",
             "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           }
         },
         "required": [
@@ -18123,6 +18300,10 @@
         "properties": {
           "jobId": {
             "description": "The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses. It stays readable after the stack is gone",
+            "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
             "type": "string"
           }
         },
@@ -20030,6 +20211,10 @@
             "description": "True when TierPlan resolved the tag and wrote the digest into the spec",
             "type": "boolean"
           },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
+          },
           "steps": {
             "description": "The steps of the apply in order: the image, each object created, the service",
             "items": {
@@ -20199,6 +20384,10 @@
           "pinned": {
             "description": "True when TierPlan resolved the tag and wrote the digest into the spec",
             "type": "boolean"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           },
           "steps": {
             "description": "The steps of the create in order: the image, each object created, the service",
@@ -22664,6 +22853,10 @@
             "description": "The number of the revision the deploy took from the draft",
             "format": "int64",
             "type": "integer"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           }
         },
         "required": [
@@ -24742,6 +24935,10 @@
           "recreates": {
             "description": "True for a start that has to create services again (a global or job service a stop removed), which the page follows in the console; a start that only scales opens nothing. Always false for a stop",
             "type": "boolean"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           }
         },
         "required": [
@@ -29411,6 +29608,10 @@
           "stackId": {
             "description": "Left out unless set: the stack whose new revision the update deploys. The job is then the stack's deploy job",
             "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
           }
         },
         "required": [
@@ -33286,6 +33487,10 @@
           },
           "jobId": {
             "description": "The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream",
+            "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
             "type": "string"
           }
         },
@@ -38432,6 +38637,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -39510,6 +39727,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -40153,6 +40382,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -40690,6 +40931,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -40747,6 +41000,18 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -40963,6 +41228,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -41071,6 +41348,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -41128,6 +41417,18 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -41980,6 +42281,18 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -44707,6 +45020,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -44722,6 +45047,18 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -45038,6 +45375,18 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -46410,6 +46759,18 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -47859,6 +48220,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -48339,6 +48712,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -48522,6 +48907,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -48581,6 +48978,18 @@
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -49535,7 +49944,7 @@
     },
     "/api/env/{envId}/updates/run": {
       "post": {
-        "description": "Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job: the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.",
+        "description": "Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job and answers 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.",
         "operationId": "runImageUpdate",
         "parameters": [
           {
@@ -49560,7 +49969,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -49568,10 +49977,22 @@
                 }
               }
             },
-            "description": "OK",
+            "description": "Accepted",
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
                   "type": "string"
                 }
               }
@@ -50814,6 +51235,18 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
               }
             }
           },
@@ -51907,7 +52340,7 @@
     },
     "/api/fleet/updates/run": {
       "post": {
-        "description": "Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.",
+        "description": "Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.",
         "operationId": "runFleetUpdates",
         "requestBody": {
           "content": {
@@ -51928,10 +52361,33 @@
                 }
               }
             },
-            "description": "OK",
+            "description": "Nothing was started: every workload is named in skipped",
             "headers": {
               "Cache-Control": {
                 "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetBulkRunBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when at least one job started",
                   "type": "string"
                 }
               }
@@ -53393,6 +53849,125 @@
         "summary": "The clean-ups you can follow",
         "tags": [
           "environments"
+        ]
+      }
+    },
+    "/api/jobs/{jobId}": {
+      "get": {
+        "description": "The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.",
+        "operationId": "getJob",
+        "parameters": [
+          {
+            "description": "The job's ID, as the start route answered it",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "The job's ID, as the start route answered it",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Wait for the job to end, for at most timeout seconds",
+            "explode": false,
+            "in": "query",
+            "name": "wait",
+            "schema": {
+              "description": "Wait for the job to end, for at most timeout seconds",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "How long to wait, in seconds, with wait=true; ignored without it",
+            "explode": false,
+            "in": "query",
+            "name": "timeout",
+            "schema": {
+              "default": 30,
+              "description": "How long to wait, in seconds, with wait=true; ignored without it",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL. Sent with a 202 only",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the next poll. Sent with a 202 only",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBody"
+                }
+              }
+            },
+            "description": "The wait timed out or the server is stopping: the job as it stands",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "description": "Always no-store",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A job's status",
+        "tags": [
+          "jobs"
         ]
       }
     },
