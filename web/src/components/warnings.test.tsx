@@ -170,6 +170,7 @@ function makeRouter() {
       page("/settings/environments"),
       page("/settings/environments/$envId"),
       page("/settings/access/service-accounts/$id"),
+      page("/settings/access/tokens"),
     ]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
@@ -3211,6 +3212,173 @@ describe("API token stages and order", () => {
     expect(titleOf(entry as HTMLElement)).toBe("“<b>bold</b>” expires in 7 days");
     expect(entry?.textContent).toContain("service account <i onmouseover=x>acct</i>.");
     expect(entry?.querySelector("[title]")?.className).toContain("wrap-anywhere");
+  });
+});
+
+describe("Service account tokens that expire together", () => {
+  const titleOf = (el: HTMLElement) => el.querySelector("[title]")?.textContent;
+  const serviceToken = (n: number, over: Record<string, unknown> = {}) =>
+    tokenWarning({
+      tokenId: String(n).repeat(32),
+      name: `Deploy ${n}`,
+      ownerKind: "service",
+      ownerId: `sa-${n}`,
+      ownerName: `account ${n}`,
+      ...over,
+    });
+  const expiredToken = (n: number) =>
+    serviceToken(n, {
+      threshold: 0,
+      expiresAt: new Date(Date.now() - 2 * DAY_MS - HOUR_MS).toISOString(),
+    });
+
+  it("tells three tokens at 7 days as one item that opens the list filtered to service accounts", async () => {
+    me = ADMIN;
+    tokenItems = [serviceToken(1), serviceToken(2), serviceToken(3)];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const [entry] = await screen.findAllByRole("listitem");
+    expect(await screen.findAllByRole("listitem")).toHaveLength(1);
+    expect(entry?.getAttribute("data-warning")).toBe("api_token_expiring_many");
+    expect(titleOf(entry as HTMLElement)).toBe("3 service account tokens expire within 7 days");
+    expect(entry?.textContent).toContain(
+      "Scripts and pipelines that use them stop working then. Rotate them first.",
+    );
+    // No single token is named in the item.
+    expect(entry?.textContent).not.toContain("Deploy 1");
+    const link = within(entry as HTMLElement).getByRole("link", {
+      name: "Review service account tokens",
+    });
+    expect(within(entry as HTMLElement).queryByRole("button")).toBeNull();
+    expect(link.getAttribute("href")).toBe("/settings/access/tokens?kind=service");
+    fireEvent.click(link);
+    expect(await screen.findByTestId("page")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/settings/access/tokens");
+    expect(router.state.location.search).toEqual({ kind: "service" });
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("words each collapsed stage", async () => {
+    me = ADMIN;
+    tokenItems = [
+      serviceToken(1, { threshold: 14 }),
+      serviceToken(2, { threshold: 14 }),
+      serviceToken(3, {
+        threshold: 1,
+        expiresAt: new Date(Date.now() + 5 * HOUR_MS + 600_000).toISOString(),
+      }),
+      serviceToken(4, {
+        threshold: 1,
+        expiresAt: new Date(Date.now() + 5 * HOUR_MS + 600_000).toISOString(),
+      }),
+      expiredToken(5),
+      expiredToken(6),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 3 items");
+    const els = await screen.findAllByRole("listitem");
+    const ids = els.map((el) => el.getAttribute("data-warning"));
+    expect(ids).toContain("api_token_expired_many");
+    expect(ids.filter((id) => id === "api_token_expiring_many")).toHaveLength(2);
+    const byTitle = (title: string) => els.find((el) => titleOf(el) === title) as HTMLElement;
+    expect(byTitle("2 service account tokens expire within 14 days").textContent).toContain(
+      "Rotate them first.",
+    );
+    expect(byTitle("2 service account tokens expire within a day").textContent).toContain(
+      "Rotate them now.",
+    );
+    const gone = byTitle("2 service account tokens have expired");
+    expect(gone.getAttribute("data-warning")).toBe("api_token_expired_many");
+    expect(gone.textContent).toContain(
+      "Scripts and pipelines that use them are being refused. Rotate them, or revoke the ones you don't need.",
+    );
+  });
+
+  it("gives two at 7 days as one counted item and one at 14 days as a named one", async () => {
+    me = ADMIN;
+    tokenItems = [serviceToken(1), serviceToken(2), serviceToken(3, { threshold: 14 })];
+    renderWarnings();
+    await openBell("Warnings, 2 items");
+    const els = await screen.findAllByRole("listitem");
+    expect(els.map((el) => el.getAttribute("data-warning")).sort()).toEqual([
+      "api_token_expiring",
+      "api_token_expiring_many",
+    ]);
+    const titles = els.map((el) => titleOf(el));
+    expect(titles).toContain("2 service account tokens expire within 7 days");
+    expect(titles).toContain("“Deploy 3” expires in 14 days");
+  });
+
+  it("gives two at 7 days and two expired as two counted items, the expired one first", async () => {
+    me = ADMIN;
+    tokenItems = [serviceToken(1), serviceToken(2), expiredToken(3), expiredToken(4)];
+    renderWarnings();
+    await openBell("Warnings, 2 items");
+    const els = await screen.findAllByRole("listitem");
+    expect(els.map((el) => titleOf(el))).toEqual([
+      "2 service account tokens have expired",
+      "2 service account tokens expire within 7 days",
+    ]);
+  });
+
+  it("never merges a personal token into a group, nor counts it", async () => {
+    me = ADMIN;
+    tokenItems = [
+      tokenWarning({ tokenId: "a".repeat(32), name: "Mine one" }),
+      tokenWarning({ tokenId: "b".repeat(32), name: "Mine two" }),
+      serviceToken(1),
+      serviceToken(2),
+    ];
+    renderWarnings();
+    // The bell counts items, not tokens: two named personal ones and one counted one.
+    await openBell("Warnings, 3 items");
+    const els = await screen.findAllByRole("listitem");
+    expect(els).toHaveLength(3);
+    const many = els.filter((el) => el.getAttribute("data-warning") === "api_token_expiring_many");
+    expect(many).toHaveLength(1);
+    expect(titleOf(many[0] as HTMLElement)).toBe("2 service account tokens expire within 7 days");
+    const personal = els.filter((el) => el.getAttribute("data-warning") === "api_token_expiring");
+    expect(personal.map((el) => titleOf(el)).sort()).toEqual([
+      "“Mine one” expires in 7 days",
+      "“Mine two” expires in 7 days",
+    ]);
+    for (const el of personal) {
+      expect(within(el).getByRole("button", { name: "Open API tokens" })).toBeTruthy();
+    }
+  });
+
+  it("counts a token once, at its tightest stage, when it is listed at two", async () => {
+    me = ADMIN;
+    tokenItems = [
+      serviceToken(1, { threshold: 14 }),
+      serviceToken(1, { threshold: 7 }),
+      serviceToken(2),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const [entry] = await screen.findAllByRole("listitem");
+    expect(titleOf(entry as HTMLElement)).toBe("2 service account tokens expire within 7 days");
+  });
+
+  it("falls back to a named item when the group drops to one token on the next read", async () => {
+    me = ADMIN;
+    tokenItems = [serviceToken(1), serviceToken(2)];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText("2 service account tokens expire within 7 days")).toBeTruthy();
+    tokenItems = [serviceToken(1)];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: TOKEN_WARNINGS_KEY });
+    });
+    await waitFor(() =>
+      expect(screen.getAllByRole("listitem")[0]?.getAttribute("data-warning")).toBe(
+        "api_token_expiring",
+      ),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(titleOf(screen.getAllByRole("listitem")[0] as HTMLElement)).toBe(
+      "“Deploy 1” expires in 7 days",
+    );
   });
 });
 

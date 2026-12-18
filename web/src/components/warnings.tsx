@@ -168,6 +168,15 @@ type Entry =
       w: TokenWarning;
     }
   | {
+      kind: "tokenExpiryMany";
+      key: string;
+      severity: "error" | "warning";
+      since?: string;
+      // The stage the service-account tokens share: the threshold the server reached.
+      threshold: TokenWarning["threshold"];
+      count: number;
+    }
+  | {
       kind: "registry";
       key: string;
       severity: EnvWarning["severity"];
@@ -484,20 +493,48 @@ export function bellEntries(
       alerts,
     });
   }
-  // One item per token, at the tightest stage it has reached (D-14); two tokens never merge,
-  // whoever owns them (D-19).
+  // One item per token, at the tightest stage it has reached (D-14). A personal token is always its
+  // own item. Service-account tokens at the same stage are one counted item when there are two or
+  // more, so ten accounts running out together take one line (D-19); one alone is named.
   const tightest = new Map<string, TokenWarning>();
   for (const w of instance.tokens ?? []) {
     const seen = tightest.get(w.tokenId);
     if (!seen || w.threshold < seen.threshold) tightest.set(w.tokenId, w);
   }
-  for (const w of tightest.values()) {
+  const serviceByStage = new Map<TokenWarning["threshold"], TokenWarning[]>();
+  const namedToken = (w: TokenWarning) =>
     entries.push({
       kind: "tokenExpiry",
       key: `${w.tokenId}:${w.threshold}`,
       severity: tokenStage(w.threshold).severity,
       since: tokenSince(w),
       w,
+    });
+  for (const w of tightest.values()) {
+    if (w.ownerKind !== "service") {
+      namedToken(w);
+      continue;
+    }
+    serviceByStage.set(w.threshold, [...(serviceByStage.get(w.threshold) ?? []), w]);
+  }
+  for (const [threshold, ws] of serviceByStage) {
+    const [first] = ws;
+    if (!first) continue;
+    if (ws.length === 1) {
+      namedToken(first);
+      continue;
+    }
+    entries.push({
+      kind: "tokenExpiryMany",
+      key: `service_tokens:${threshold}`,
+      severity: tokenStage(threshold).severity,
+      since:
+        ws
+          .map((w) => tokenSince(w) ?? "")
+          .sort()
+          .at(-1) || undefined,
+      threshold,
+      count: ws.length,
     });
   }
   if (instance.keyBackup)
@@ -622,6 +659,38 @@ function TokenExpiryEntry({
           {t("bell.tokens.personal.open")}
         </button>
       )}
+    </BellItem>
+  );
+}
+
+// Two or more service-account tokens at one stage (D-19, UC-44-30): a count and one action to the
+// admin list filtered to service accounts. Personal tokens are never part of it.
+function TokenExpiryManyEntry({
+  threshold,
+  count,
+  close,
+}: {
+  threshold: TokenWarning["threshold"];
+  count: number;
+  close: () => void;
+}) {
+  const t = useT();
+  const stage = tokenStage(threshold);
+  const when = threshold <= 0 ? "expired" : threshold <= 1 ? "d1" : threshold <= 7 ? "d7" : "d14";
+  const body = threshold <= 0 ? "gone" : threshold <= 1 ? "tomorrow" : "soon";
+  return (
+    <BellItem id={`${stage.id}_many`} wrap title={t(`bell.tokens.many.${when}.title`, { count })}>
+      <ItemDescription className="line-clamp-none wrap-anywhere">
+        {t(`bell.tokens.many.${body}`, { count })}
+      </ItemDescription>
+      <Link
+        to="/settings/access/tokens"
+        search={{ kind: "service" }}
+        className={`${linkClass} text-sm ${touchLink}`}
+        onClick={close}
+      >
+        {t("bell.tokens.many.open")}
+      </Link>
     </BellItem>
   );
 }
@@ -1918,6 +1987,15 @@ export function HealthBell() {
                           w={entry.w}
                           close={actions.close}
                           openTokens={openTokens}
+                        />
+                      );
+                    case "tokenExpiryMany":
+                      return (
+                        <TokenExpiryManyEntry
+                          key={entry.key}
+                          threshold={entry.threshold}
+                          count={entry.count}
+                          close={actions.close}
                         />
                       );
                     case "manyOffline":
