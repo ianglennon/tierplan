@@ -222,7 +222,11 @@ func TestAdminTokensRevoke(t *testing.T) {
 			t.Errorf("the live token has revokedBy: %v", out.Tokens[0])
 		}
 		row := out.Tokens[1]
-		at, err := time.Parse(time.RFC3339Nano, row["revokedAt"].(string))
+		revokedAt, ok := row["revokedAt"].(string)
+		if !ok {
+			t.Fatalf("revokedAt = %v, want a time", row["revokedAt"])
+		}
+		at, err := time.Parse(time.RFC3339Nano, revokedAt)
 		if err != nil || !at.Equal(f.clk.now()) {
 			t.Errorf("revokedAt = %v (%v), want the fixture clock %v", row["revokedAt"], err, f.clk.now())
 		}
