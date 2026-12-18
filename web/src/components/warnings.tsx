@@ -1773,10 +1773,14 @@ export function HealthBell() {
   const t = useT();
   const queryClient = useQueryClient();
   const { data: me } = useMe();
-  const { items, loading: instanceLoading } = useWarnings();
-  const { items: envItems, loading: envLoading } = useEnvWarnings();
-  const { items: registryItems, loading: registryLoading } = useRegistryAlerts();
-  const { items: tokenItems } = useTokenWarnings();
+  const { items, allowed: instanceAllowed, loading: instanceLoading } = useWarnings();
+  const { items: envItems, allowed: envAllowed, loading: envLoading } = useEnvWarnings();
+  const {
+    items: registryItems,
+    allowed: registryAllowed,
+    loading: registryLoading,
+  } = useRegistryAlerts();
+  const { items: tokenItems, loading: tokenLoading } = useTokenWarnings();
   const [acknowledging, setAcknowledging] = useState(false);
   const [open, setOpen] = useState(false);
   const [install, setInstall] = useState<{ open: boolean; envId?: string }>({ open: false });
@@ -1809,7 +1813,12 @@ export function HealthBell() {
     },
     now,
   );
-  const loading = instanceLoading || envLoading || registryLoading;
+  // The token source holds the bell's skeleton only for a person it is the only source of
+  // (no settings, environment or registry access), so the bell never says "No warnings"
+  // before it knows. Anyone else sees what the other sources know at once, and a slow or
+  // failed token read adds nothing to the count and takes nothing from it (D-12, UC-44-25).
+  const onlyTokens = !instanceAllowed && !envAllowed && !registryAllowed;
+  const loading = instanceLoading || envLoading || registryLoading || (onlyTokens && tokenLoading);
   const count = loading ? 0 : entries.length;
 
   async function acknowledge() {

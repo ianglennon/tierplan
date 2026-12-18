@@ -3213,3 +3213,134 @@ describe("API token stages and order", () => {
     expect(entry?.querySelector("[title]")?.className).toContain("wrap-anywhere");
   });
 });
+
+describe("API token source beside the others", () => {
+  // The token read is held, failed or answered by the test itself: no timer, no retry wait.
+  let release: () => void;
+  const hold = () => {
+    tokenGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  };
+  const tokenQueryState = () => queryClient.getQueryState(TOKEN_WARNINGS_KEY);
+  const refetchTokens = () =>
+    act(async () => {
+      await queryClient.invalidateQueries({ queryKey: TOKEN_WARNINGS_KEY });
+    });
+  const edgeOffline = {
+    id: "env_offline",
+    severity: "error",
+    envId: "e1",
+    envName: "Edge",
+    reason: "timeout",
+    since: new Date(Date.now() - HOUR_MS).toISOString(),
+  };
+
+  beforeEach(() => {
+    queryClient.setQueryDefaults(TOKEN_WARNINGS_KEY, { retry: false });
+  });
+  afterEach(() => {
+    queryClient.setQueryDefaults(TOKEN_WARNINGS_KEY, { retry: 1 });
+  });
+
+  it("holds the skeleton for a person with no other source until the token read answers, then says No warnings", async () => {
+    me = PLAIN;
+    hold();
+    renderWarnings();
+    await waitFor(() => expect(tokenWarningCalls()).toHaveLength(1));
+    await openBell();
+    expect(document.querySelector('[data-loading="true"]')).toBeTruthy();
+    expect(screen.queryByText("No warnings")).toBeNull();
+    expect(badge()).toBeNull();
+
+    release();
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(document.querySelector('[data-loading="true"]')).toBeNull();
+    expect(screen.getByRole("button", { name: "Warnings" }).textContent).toBe("");
+  });
+
+  it("keeps the skeleton and never says No warnings after a failed first read, and shows the items at the next answer", async () => {
+    me = PLAIN;
+    tokenStatus = 500;
+    renderWarnings();
+    await waitFor(() => expect(tokenQueryState()?.status).toBe("error"));
+    await openBell();
+    expect(document.querySelector('[data-loading="true"]')).toBeTruthy();
+    expect(screen.queryByText("No warnings")).toBeNull();
+
+    tokenStatus = 200;
+    tokenItems = [tokenWarning()];
+    await refetchTokens();
+    expect(await screen.findByRole("button", { name: "Warnings, 1 item" })).toBeTruthy();
+    expect(await screen.findAllByRole("listitem")).toHaveLength(1);
+    expect(document.querySelector('[data-loading="true"]')).toBeNull();
+  });
+
+  it("shows the environment problems and their count while the token read is pending", async () => {
+    me = READER;
+    envItems = [edgeOffline];
+    hold();
+    renderWarnings();
+    const bell = await screen.findByRole("button", { name: "Warnings, 1 item" });
+    expect(tokenQueryState()?.status).toBe("pending");
+    fireEvent.click(bell);
+    expect(await screen.findByText("Edge is offline")).toBeTruthy();
+    expect(document.querySelector('[data-loading="true"]')).toBeNull();
+
+    // The source that answers late joins the count when it does.
+    tokenItems = [tokenWarning()];
+    release();
+    expect(await screen.findByRole("button", { name: "Warnings, 2 items" })).toBeTruthy();
+  });
+
+  it("shows the environment problems and their count while the token read fails", async () => {
+    me = READER;
+    envItems = [edgeOffline];
+    tokenStatus = 500;
+    renderWarnings();
+    await waitFor(() => expect(tokenQueryState()?.status).toBe("error"));
+    const bell = await screen.findByRole("button", { name: "Warnings, 1 item" });
+    fireEvent.click(bell);
+    expect(await screen.findByText("Edge is offline")).toBeTruthy();
+    expect(screen.queryByText("No warnings")).toBeNull();
+  });
+
+  it("keeps the token items after one good answer when a refresh fails", async () => {
+    me = PLAIN;
+    tokenItems = [tokenWarning()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findAllByRole("listitem")).toHaveLength(1);
+
+    tokenStatus = 500;
+    await refetchTokens();
+    await waitFor(() => expect(tokenQueryState()?.status).toBe("error"));
+    expect(tokenQueryState()?.data).toBeTruthy();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Warnings, 1 item" })).toBeTruthy();
+  });
+
+  it("says No warnings, under a bell named Warnings with no count, when a person has nothing to report", async () => {
+    me = PLAIN;
+    renderWarnings();
+    await waitFor(() => expect(tokenQueryState()?.status).toBe("success"));
+    const bell = screen.getByRole("button", { name: "Warnings" });
+    expect(bell.textContent).toBe("");
+    expect(badge()).toBeNull();
+    fireEvent.click(bell);
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+  });
+
+  it("scrolls twelve token items inside the popover and caps the badge at 9+", async () => {
+    me = PLAIN;
+    tokenItems = Array.from({ length: 12 }, (_, i) =>
+      tokenWarning({ tokenId: String(i).padStart(32, "0"), name: `Token ${i}` }),
+    );
+    renderWarnings();
+    await openBell("Warnings, 12 items");
+    expect(badge()).toBe("9+");
+    const area = document.querySelector("[data-slot=scroll-area]");
+    expect(area?.className).toContain("max-h-80");
+    expect(area?.querySelectorAll('[role="listitem"]')).toHaveLength(12);
+  });
+});
