@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, keepPreviousData, queryOptions } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import { readProblem } from "@/api/problem";
@@ -29,8 +29,9 @@ export const myTokensQuery = queryOptions({
 
 // The ["tokens", "admin", ...] query: every token on the server for an instance admin, newest first,
 // 50 to a page, narrowed on the server by the filters. The key holds the filters and nothing else,
-// so one view is one cache entry. A page that fails shows the inline error with Retry, so there is
-// no automatic retry.
+// so one view is one cache entry. A filter change keeps the rows of the old filters on screen until
+// the first page of the new ones is there. A page that fails shows the inline error with Retry, so
+// there is no automatic retry.
 export function adminTokensQuery(search: AdminTokensSearch) {
   const params = adminTokensParams(search);
   return infiniteQueryOptions({
@@ -44,6 +45,7 @@ export function adminTokensQuery(search: AdminTokensSearch) {
       return data;
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
+    placeholderData: keepPreviousData,
     retry: false,
   });
 }

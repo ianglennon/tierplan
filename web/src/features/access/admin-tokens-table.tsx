@@ -3,12 +3,39 @@
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { type AdminToken, adminTokensQuery } from "@/api/tokens";
 import { RelativeTime } from "@/components/relative-time";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  ADMIN_TOKEN_KINDS,
+  ADMIN_TOKEN_MAX_QUERY,
+  ADMIN_TOKEN_STATUSES,
+  type AdminTokenKind,
+  type AdminTokenStatus,
+  type AdminTokensSearch,
+} from "@/features/access/admin-tokens-search";
 import { ServiceAccountBadge } from "@/features/access/service-account-badge";
 import { UserStatusBadge } from "@/features/access/user-status-badge";
 import {
@@ -18,6 +45,7 @@ import {
   NameCell,
 } from "@/features/account/tokens-table";
 import { TruncatedText } from "@/features/resources/resource-table";
+import { searchTiming, useDebounced } from "@/features/search/use-debounced";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -168,57 +196,265 @@ const COLUMNS: readonly Column[] = [
   },
 ];
 
+// The selects cannot hold an empty value, so the default of each stands for "no filter in the URL".
+const STATUS_DEFAULT = "default";
+const OWNER_ALL = "all";
+
+function isStatus(value: string): value is AdminTokenStatus {
+  return (ADMIN_TOKEN_STATUSES as readonly string[]).includes(value);
+}
+
+function isKind(value: string): value is AdminTokenKind {
+  return (ADMIN_TOKEN_KINDS as readonly string[]).includes(value);
+}
+
+interface ToolbarProps {
+  search: AdminTokensSearch;
+  text: string;
+  onText: (text: string) => void;
+  onChange: (patch: AdminTokensSearch) => void;
+  onClear: () => void;
+}
+
+// Toolbar is the search field, the Status and Owner selects and, while something differs from the
+// default, Clear filters. It stays on screen whatever the list is doing, so the field keeps its
+// text and its focus while the rows change.
+function Toolbar({ search, text, onText, onChange, onClear }: ToolbarProps) {
+  const t = useT();
+  const id = useId();
+  const differs = !!search.status || !!search.kind || !!search.q || text.trim() !== "";
+  return (
+    <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-end">
+      <div className="flex flex-col gap-1 md:w-80">
+        <Label htmlFor={`${id}-search`} className="text-xs text-muted-foreground">
+          {t("adminTokens.searchLabel")}
+        </Label>
+        <Input
+          id={`${id}-search`}
+          type="search"
+          value={text}
+          maxLength={ADMIN_TOKEN_MAX_QUERY}
+          placeholder={t("adminTokens.searchPlaceholder")}
+          autoComplete="off"
+          className="h-11 md:h-8"
+          onChange={(e) => onText(e.target.value)}
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label id={`${id}-status-label`} className="text-xs text-muted-foreground">
+          {t("adminTokens.filters.status.label")}
+        </Label>
+        <Select
+          value={search.status ?? STATUS_DEFAULT}
+          onValueChange={(v) =>
+            onChange({ status: v !== STATUS_DEFAULT && isStatus(v) ? v : undefined })
+          }
+        >
+          <SelectTrigger
+            id={`${id}-status`}
+            aria-labelledby={`${id}-status-label ${id}-status`}
+            className="w-44 max-md:h-11 max-md:w-full"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            {[STATUS_DEFAULT, ...ADMIN_TOKEN_STATUSES].map((v) => (
+              <SelectItem key={v} value={v}>
+                {t(`adminTokens.filters.status.${v}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label id={`${id}-owner-label`} className="text-xs text-muted-foreground">
+          {t("adminTokens.filters.owner.label")}
+        </Label>
+        <Select
+          value={search.kind ?? OWNER_ALL}
+          onValueChange={(v) => onChange({ kind: isKind(v) ? v : undefined })}
+        >
+          <SelectTrigger
+            id={`${id}-owner`}
+            aria-labelledby={`${id}-owner-label ${id}-owner`}
+            className="w-44 max-md:h-11 max-md:w-full"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper">
+            {[OWNER_ALL, ...ADMIN_TOKEN_KINDS].map((v) => (
+              <SelectItem key={v} value={v}>
+                {t(`adminTokens.filters.owner.${v}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      {differs ? (
+        <Button type="button" variant="outline" className="max-md:h-11" onClick={onClear}>
+          {t("adminTokens.filters.clear")}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 // AdminTokensTable is Settings > Access > API tokens: every token on the server with its owner,
-// newest first, as the server sends them. It renders names as text only and offers no way to
-// create, edit or rotate somebody else's token.
+// newest first, as the server sends them, narrowed on the server by status, owner kind and a search.
+// The filters are the URL's search params, so a filtered view is a link and survives a refresh. It
+// renders names as text only and offers no way to create, edit or rotate somebody else's token.
 export function AdminTokensTable() {
   const t = useT();
   const search = route.useSearch();
+  const navigate = route.useNavigate();
   const query = useInfiniteQuery(adminTokensQuery(search));
-  const tokens = (query.data?.pages ?? []).flatMap((page) => page.items ?? []);
+  const pages = query.data?.pages ?? [];
+  const tokens = pages.flatMap((page) => page.items ?? []);
+  const more = query.hasNextPage;
+  // The rows on screen belong to the filters before this one, until the new first page is there.
+  const stale = query.isPlaceholderData;
+
+  // The search text is the field's own; the URL follows it after a pause in typing. The latest
+  // values sit in a ref, so the effect below runs for a new text and for nothing else: a Clear that
+  // empties the URL must not be undone by the text it has not yet stopped waiting for.
+  const [text, setText] = useState(search.q ?? "");
+  const settledText = useDebounced(text.trim(), searchTiming.debounceMs);
+  const latest = useRef({ q: search.q, navigate });
+  latest.current = { q: search.q, navigate };
+  useEffect(() => {
+    if (settledText === (latest.current.q ?? "")) return;
+    void latest.current.navigate({
+      search: (prev) => ({ ...prev, q: settledText || undefined }),
+      replace: true,
+    });
+  }, [settledText]);
+
+  function change(patch: AdminTokensSearch) {
+    void navigate({ search: (prev) => ({ ...prev, ...patch }), replace: true });
+  }
+  function clear() {
+    setText("");
+    void navigate({ search: {}, replace: true });
+  }
+
+  // The wrapper goes back to its top when the first rows of a new filter replace the old ones.
+  const wrapper = useRef<HTMLDivElement>(null);
+  const wasStale = useRef(false);
+  useEffect(() => {
+    if (wasStale.current && !stale && wrapper.current) wrapper.current.scrollTop = 0;
+    wasStale.current = stale;
+  }, [stale]);
+
+  const loaded = query.data !== undefined;
+  const failed = query.isError && !loaded;
+  const filtered = !!search.status || !!search.kind || !!search.q;
+  const noMatch = loaded && !stale && tokens.length === 0 && filtered;
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="relative max-h-[calc(100dvh-18rem)] overflow-x-auto overflow-y-auto rounded-xl ring-1 ring-foreground/10">
-        <table
-          data-slot="table"
-          aria-label={t("adminTokens.tableLabel")}
-          className="w-full caption-bottom text-sm"
+      <Toolbar search={search} text={text} onText={setText} onChange={change} onClear={clear} />
+
+      {loaded && tokens.length > 0 ? (
+        <p role="status" className="text-sm text-muted-foreground tabular-nums">
+          {t(more ? "adminTokens.captionMore" : "adminTokens.caption", { count: tokens.length })}
+        </p>
+      ) : null}
+
+      {noMatch ? (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyTitle role="heading" aria-level={2} className="text-base">
+              {t("adminTokens.noMatch.title")}
+            </EmptyTitle>
+            <EmptyDescription>{t("adminTokens.noMatch.body")}</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button type="button" variant="outline" className="max-md:h-11" onClick={clear}>
+              {t("adminTokens.filters.clear")}
+            </Button>
+          </EmptyContent>
+        </Empty>
+      ) : null}
+
+      {!failed && !noMatch ? (
+        <div
+          ref={wrapper}
+          className="relative max-h-[calc(100dvh-18rem)] overflow-x-auto overflow-y-auto rounded-xl ring-1 ring-foreground/10"
         >
-          <TableHeader>
-            <TableRow className={cn(ROW, "hover:bg-transparent")}>
-              {COLUMNS.map((c) => (
-                <TableHead
-                  key={c.id}
-                  className="sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold whitespace-nowrap text-muted-foreground"
-                >
-                  {t(`adminTokens.columns.${c.id}`)}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {tokens.map((token) => (
-              <TableRow
-                key={token.id}
-                className={cn(ROW, token.status !== "active" && "text-muted-foreground")}
-              >
+          <table
+            data-slot="table"
+            aria-busy={stale || undefined}
+            aria-label={t("adminTokens.tableLabel")}
+            className={cn("w-full caption-bottom text-sm", stale && "opacity-60")}
+          >
+            <TableHeader>
+              <TableRow className={cn(ROW, "hover:bg-transparent")}>
                 {COLUMNS.map((c) => (
-                  <TableCell
+                  <TableHead
                     key={c.id}
-                    className={cn(
-                      c.id === "environments" && token.envScope === "listed" ? TALL_CELL : CELL,
-                      c.className,
-                    )}
+                    className="sticky top-0 z-10 h-12 bg-muted px-3 text-xs font-semibold whitespace-nowrap text-muted-foreground"
                   >
-                    {c.cell(token, t)}
-                  </TableCell>
+                    {t(`adminTokens.columns.${c.id}`)}
+                  </TableHead>
                 ))}
               </TableRow>
-            ))}
-          </TableBody>
-        </table>
-      </div>
+            </TableHeader>
+            <TableBody>
+              {tokens.map((token) => (
+                <TableRow
+                  key={token.id}
+                  className={cn(ROW, token.status !== "active" && "text-muted-foreground")}
+                >
+                  {COLUMNS.map((c) => (
+                    <TableCell
+                      key={c.id}
+                      className={cn(
+                        c.id === "environments" && token.envScope === "listed" ? TALL_CELL : CELL,
+                        c.className,
+                      )}
+                    >
+                      {c.cell(token, t)}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </table>
+        </div>
+      ) : null}
+
+      {query.isFetchNextPageError ? (
+        <Alert variant="destructive">
+          <AlertTitle>{t("adminTokens.loadMoreFailed")}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            <span>{t("adminTokens.loadMoreFailedBody")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:h-11"
+              onClick={() => void query.fetchNextPage()}
+            >
+              {t("adminTokens.retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {more && !query.isFetchNextPageError ? (
+        <div className="flex justify-center">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={query.isFetchingNextPage || stale}
+            onClick={() => void query.fetchNextPage()}
+            className="max-md:h-11"
+          >
+            {query.isFetchingNextPage ? <Spinner aria-hidden="true" /> : null}
+            {t("audit.loadMore")}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

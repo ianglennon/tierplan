@@ -20,6 +20,36 @@
       "expired": "Expired",
       "revoked": "Revoked"
     },
+    "searchLabel": "Search API tokens",
+    "searchPlaceholder": "Search by token or owner name",
+    "filters": {
+      "status": {
+        "label": "Status",
+        "default": "Active and expired",
+        "active": "Active",
+        "expired": "Expired",
+        "revoked": "Revoked",
+        "all": "All statuses"
+      },
+      "owner": {
+        "label": "Owner",
+        "all": "All owners",
+        "user": "Users",
+        "service": "Service accounts"
+      },
+      "clear": "Clear filters"
+    },
+    "caption_one": "{{count}} token",
+    "caption_other": "{{count}} tokens",
+    "captionMore_one": "Showing {{count}} token. There are more.",
+    "captionMore_other": "Showing {{count}} tokens. There are more.",
+    "loadMoreFailed": "Couldn't load more tokens.",
+    "loadMoreFailedBody": "Check the connection and try again.",
+    "retry": "Retry",
+    "noMatch": {
+      "title": "No tokens match",
+      "body": "Try another search, or clear the filters."
+    },
     "revokedBy": "by {{name}}"
   }
 }
