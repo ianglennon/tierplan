@@ -58072,6 +58072,44 @@
         ]
       }
     },
+    "/api/tokens/{id}": {
+      "delete": {
+        "description": "An instance admin stops one token, a person's or a service account's. The token stops working at once and streams it holds end. Asks for no password and no reason. Works while API tokens are off and while the owner is disabled. An unknown, already revoked or malformed token ID answers 404 token_not_found. Audited as token.revoked with reason admin and the admin as actor. Session only: a token is refused with session_required.",
+        "operationId": "revokeToken",
+        "parameters": [
+          {
+            "description": "The token's ID, as the admin token list gives it",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The token's ID, as the admin token list gives it",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke any API token on the server",
+        "tags": [
+          "users"
+        ]
+      }
+    },
     "/api/update-jobs": {
       "get": {
         "description": "The image updates that are running or ended in the last 10 minutes, newest first, for the header's Jobs indicator. Every update on an environment you may read (environments.read) is listed, whoever started it; an update on any other environment is left out, as if it did not exist. An update that has left the server's history is not listed, and its job answers 404 update_job_not_found.",

@@ -126,6 +126,10 @@ var handRouteClasses = map[string]rbac.RouteClass{
 	"DELETE /api/service-accounts/{id}/tokens/{tokenId}":      rbac.RouteClassSessionOnly,
 	"POST /api/service-accounts/{id}/tokens/{tokenId}/rotate": rbac.RouteClassSessionOnly,
 
+	// Perm overrides, SessionOnly: every token on the server (Phase 44 D-06). Stopping the token of somebody
+	// else is for a signed-in instance admin, so no token reaches it, read or write.
+	"DELETE /api/tokens/{id}": rbac.RouteClassSessionOnly,
+
 	// Perm overrides, Never (16): logs are unmasked (D-07, CP-5), janitor
 	// evidence carries log lines (CP-5), volume sizes walk every node (D-07),
 	// tag lookups use stored credentials (D-07, CP-5), the scan-policy PUT
