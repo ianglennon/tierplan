@@ -439,7 +439,12 @@ GORELEASER := go run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
 
 # Validates .goreleaser.yaml, builds this machine's server, agent and ingress
 # binaries the way a release does (SPA, ldflags, trimpath) and runs each one's
-# version output.
+# version output. The last step is a snapshot release that publishes, signs and
+# pushes nothing (docker, sbom and sign are skipped): goreleaser's before hook builds
+# the API reference, and scripts/release-reference-check.sh then proves that the page
+# and its licence notices are in dist/checksums.txt with their real hashes and are
+# named under both extra_files lists of dist/config.yaml (45-06, D-11, AM-04). It
+# stays last, because --clean empties dist.
 # Needs no Docker.
 release-check:
 	$(GORELEASER) check
@@ -462,6 +467,8 @@ release-check:
 	  v[0-9]*) ;; \
 	  *) echo "release-check: the release ingress binary reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
 	esac
+	$(GORELEASER) release --snapshot --clean --skip=docker,sbom,sign
+	scripts/release-reference-check.sh dist build/api
 
 # The release image for this machine's engine, built exactly as a release builds
 # it but not pushed, signed or SBOM'd. Needs Docker with buildx.

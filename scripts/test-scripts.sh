@@ -1741,6 +1741,79 @@ expect fail "go-toolchain-active-differs" env GOTOOLCHAIN=local scripts/go-toolc
 expect_out "go-toolchain-active-differs names the pin" "go.mod pins go9.9.9"
 expect_out "go-toolchain-active-differs names the host Go" "${host_go}"
 
+# --- release reference check (45-06, D-11, AM-04) ---
+# A small snapshot made by hand: a reference directory, a dist directory with
+# checksums.txt and the configuration goreleaser would write. Nothing is built.
+mk_ref_fixture() {
+  local dir="$1" h l
+  rm -rf "${dir}"
+  mkdir -p "${dir}/dist" "${dir}/ref"
+  printf '<html>reference</html>\n' >"${dir}/ref/tierplan-api-reference.html"
+  printf 'notices\n' >"${dir}/ref/tierplan-api-reference-licences.txt"
+  h="$(sha256sum "${dir}/ref/tierplan-api-reference.html" | cut -d' ' -f1)"
+  l="$(sha256sum "${dir}/ref/tierplan-api-reference-licences.txt" | cut -d' ' -f1)"
+  printf '%s  keepalived-2.4.3.tar.gz\n%s  tierplan-api-reference.html\n%s  tierplan-api-reference-licences.txt\n' \
+    "$(printf x | sha256sum | cut -d' ' -f1)" "${h}" "${l}" >"${dir}/dist/checksums.txt"
+  cat >"${dir}/dist/config.yaml" <<'YAML'
+project_name: tierplan
+release:
+  prerelease: auto
+  extra_files:
+    - glob: build/keepalived/keepalived-2.4.3.tar.gz
+    - glob: build/api/tierplan-api-reference.html
+    - glob: build/api/tierplan-api-reference-licences.txt
+checksum:
+  name_template: checksums.txt
+  extra_files:
+    - glob: build/keepalived/keepalived-2.4.3.tar.gz
+    - glob: build/api/tierplan-api-reference.html
+    - glob: build/api/tierplan-api-reference-licences.txt
+dockers_v2:
+  - id: tierplan
+    extra_files:
+      - LICENSE
+YAML
+}
+rrc="${scratch}/rrc"
+mk_ref_fixture "${rrc}"
+expect pass "release-reference-good" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+mk_ref_fixture "${rrc}"
+sed -i 's/^[0-9a-f]\{64\}  tierplan-api-reference.html$/0000000000000000000000000000000000000000000000000000000000000000  tierplan-api-reference.html/' "${rrc}/dist/checksums.txt"
+expect fail "release-reference-wrong-hash" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-wrong-hash names the file" "tierplan-api-reference.html has sha256 0000"
+mk_ref_fixture "${rrc}"
+sed -i '/  tierplan-api-reference-licences.txt$/d' "${rrc}/dist/checksums.txt"
+expect fail "release-reference-no-checksum-line" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-no-checksum-line names the file" "tierplan-api-reference-licences.txt is not listed in"
+mk_ref_fixture "${rrc}"
+grep '  tierplan-api-reference.html$' "${rrc}/dist/checksums.txt" >"${rrc}/dist/extra-line" && cat "${rrc}/dist/extra-line" >>"${rrc}/dist/checksums.txt"
+expect fail "release-reference-doubled-checksum-line" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-doubled-checksum-line says so" "tierplan-api-reference.html is listed 2 times"
+mk_ref_fixture "${rrc}"
+awk '/^release:/ {r=1} /^checksum:/ {r=0} !(r && /tierplan-api-reference.html$/)' "${rrc}/dist/config.yaml" >"${rrc}/dist/config.new" && mv "${rrc}/dist/config.new" "${rrc}/dist/config.yaml"
+expect fail "release-reference-not-in-release-block" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-not-in-release-block names the block" "tierplan-api-reference.html is not under release.extra_files"
+mk_ref_fixture "${rrc}"
+awk '/^checksum:/ {r=1} /^dockers_v2:/ {r=0} !(r && /tierplan-api-reference-licences.txt$/)' "${rrc}/dist/config.yaml" >"${rrc}/dist/config.new" && mv "${rrc}/dist/config.new" "${rrc}/dist/config.yaml"
+expect fail "release-reference-not-in-checksum-block" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-not-in-checksum-block names the block" "tierplan-api-reference-licences.txt is not under checksum.extra_files"
+mk_ref_fixture "${rrc}"
+printf '    - glob: build/api/tierplan-api-reference.html\n' >>"${rrc}/dist/config.yaml"
+sed -i 's|^      - LICENSE$|      - LICENSE\n      - build/api/tierplan-api-reference.html|' "${rrc}/dist/config.yaml"
+expect pass "release-reference-image-block-ignored" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+mk_ref_fixture "${rrc}"
+: >"${rrc}/ref/tierplan-api-reference.html"
+expect fail "release-reference-empty-file" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-empty-file says so" "tierplan-api-reference.html is empty"
+mk_ref_fixture "${rrc}"
+rm "${rrc}/ref/tierplan-api-reference-licences.txt"
+expect fail "release-reference-missing-file" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-missing-file says so" "tierplan-api-reference-licences.txt does not exist"
+mk_ref_fixture "${rrc}"
+rm "${rrc}/dist/checksums.txt"
+expect fail "release-reference-no-snapshot" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-no-snapshot names the file" "checksums.txt does not exist"
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

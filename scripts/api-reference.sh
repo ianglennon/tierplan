@@ -12,13 +12,15 @@
 # Takes:   API_REFERENCE_VERSION  the version in the page title (default dev)
 #          API_REFERENCE_OUT      the output directory (default build/api)
 # Writes:  ${API_REFERENCE_OUT}/tierplan-api-reference.html
+#          ${API_REFERENCE_OUT}/tierplan-api-reference-licences.txt  (plan 45-06, D-13)
 #
 # Needs pnpm, Node and jq, nothing else. Steps: check the spec; install the pinned
 # package from its frozen lockfile with install scripts off; render into a
 # temporary directory inside the output directory with telemetry and update checks
-# off; run scripts/api-reference-check.sh on that file; move it into place. The
-# move is a rename inside one directory, so an interrupted or parallel build leaves
-# the old file or a whole new one, and a page that fails its check is never left.
+# off; run scripts/api-reference-check.sh on that file; write the licence notices
+# that travel with the page; move both into place. The move is a rename inside one
+# directory, so an interrupted or parallel build leaves the old files or whole new
+# ones, and a page that fails its check is never left.
 #
 #   make api-reference API_REFERENCE_VERSION=v0.4.0
 set -euo pipefail
@@ -30,6 +32,7 @@ VERSION="${API_REFERENCE_VERSION:-dev}"
 SPEC="${API_REFERENCE_SPEC:-openapi.json}"
 OUT="${API_REFERENCE_OUT:-build/api}"
 NAME="tierplan-api-reference.html"
+LICENCES_NAME="tierplan-api-reference-licences.txt"
 
 case "${SPEC}" in /*) ;; *) SPEC="${ROOT}/${SPEC}" ;; esac
 case "${OUT}" in /*) ;; *) OUT="${ROOT}/${OUT}" ;; esac
@@ -75,6 +78,14 @@ REDOCLY_TELEMETRY=off \
 
 "${ROOT}/scripts/api-reference-check.sh" "${tmp}/${NAME}"
 
+# The notices of the tool and of the code it puts inside the page (D-13). A missing or
+# empty LICENSE fails the build, so the page never goes out without it.
+tool_dir="${ROOT}/tools/api-reference/node_modules/@redocly/cli"
+[ -s "${tool_dir}/LICENSE" ] || fail "${tool_dir}/LICENSE is missing or empty"
+cat "${tool_dir}/LICENSE" >"${tmp}/${LICENCES_NAME}"
+[ -s "${tmp}/${LICENCES_NAME}" ] || fail "the licence notices came out empty"
+
+mv -f "${tmp}/${LICENCES_NAME}" "${OUT}/${LICENCES_NAME}"
 mv -f "${tmp}/${NAME}" "${OUT}/${NAME}"
 
 if command -v sha256sum >/dev/null; then
