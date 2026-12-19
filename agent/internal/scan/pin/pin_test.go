@@ -35,21 +35,30 @@ func TestEmbeddedPinLoads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	// The committed pin names a published scanner: a release-built agent scans with it, and release.yml refuses a tag
-	// whose pin is empty. The digests themselves change with every scanner bump, so only their presence is checked here.
-	if !p.Published() {
-		t.Error("the committed pin is unpublished: paste the pin JSON from the Scanner release run")
-	}
-	if want := p.Repository + "@" + p.IndexDigest; p.Reference() != want {
-		t.Errorf("Reference = %q, want %q", p.Reference(), want)
-	}
-	for _, arch := range []string{"amd64", "arm64"} {
-		if p.ConfigDigests[arch] == "" {
-			t.Errorf("the committed pin has no %s config digest", arch)
+	// The committed pin is either fully published (a release-built agent scans with it) or fully unpublished (a new
+	// Trivy version is on main before its Scanner release has run, and the agent then reports scanner_unpublished).
+	// Anything between the two is a half-pasted pin and fails here. That a release needs the published form is
+	// enforced elsewhere: scripts/scanner-pin-check.sh --published, run by release.yml before a tag is built. The
+	// digests change with every scanner bump, so only their presence is checked.
+	if p.Published() {
+		if want := p.Repository + "@" + p.IndexDigest; p.Reference() != want {
+			t.Errorf("Reference = %q, want %q", p.Reference(), want)
+		}
+		for _, arch := range []string{"amd64", "arm64"} {
+			if p.ConfigDigests[arch] == "" {
+				t.Errorf("the committed pin has an index digest but no %s config digest: paste the whole pin JSON from the Scanner release run", arch)
+			}
+		}
+	} else {
+		if len(p.ConfigDigests) != 0 {
+			t.Errorf("the committed pin has config digests %v but no index digest: paste the whole pin JSON from the Scanner release run, or empty both", p.ConfigDigests)
+		}
+		if p.Reference() != "" {
+			t.Errorf("the committed pin has no index digest but Reference = %q, want empty", p.Reference())
 		}
 	}
-	if p.TrivyVersion != "0.76.2" || p.DBSchema != 2 {
-		t.Errorf("trivy %q schema %d, want 0.76.2 and 2", p.TrivyVersion, p.DBSchema)
+	if p.TrivyVersion != "0.77.0" || p.DBSchema != 2 {
+		t.Errorf("trivy %q schema %d, want 0.77.0 and 2", p.TrivyVersion, p.DBSchema)
 	}
 }
 

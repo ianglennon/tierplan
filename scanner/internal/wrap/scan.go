@@ -140,7 +140,7 @@ var maxInventory int64 = scanwire.MaxInventoryBytes
 // The scan cache is in memory (--cache-backend memory), so jobs that run at once
 // (TIERPLAN_AGENT_SCAN_CONCURRENCY above 1) share nothing they write. With the
 // default fs backend every Trivy opens cache/fanal/fanal.db, a bbolt file, with
-// an exclusive lock for its whole run (Trivy v0.76.2 pkg/cache/fs.go, a 5 s lock
+// an exclusive lock for its whole run (Trivy v0.77.0 pkg/cache/fs.go, a 5 s lock
 // timeout), so a second job would fail with "cache may be in use by another
 // process", and one job's cache clear would delete the file under another.
 // --cache-dir still names where the DBs are: Trivy opens the vulnerability DB

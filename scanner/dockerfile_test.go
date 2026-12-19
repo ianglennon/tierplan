@@ -20,7 +20,7 @@ import (
 
 const (
 	// trivyVersion is the release both the script and the image carry.
-	trivyVersion = "0.76.2"
+	trivyVersion = "0.77.0"
 	// distroless is the one final base every TierPlan image shares.
 	distroless = "gcr.io/distroless/static-debian13@sha256:58133991db06659feaabe0f4e97a35cebf15ef4ea08f8a4c6d2ee5f75e4aa6a0"
 	// alpineBase is the build base keepalived/Dockerfile uses too.
@@ -195,7 +195,7 @@ type spdxDoc struct {
 }
 
 // TestScannerSBOMTemplate fills the three placeholders as the Trivy stage does and checks the
-// result is SPDX 2.3 JSON that declares Trivy 0.76.2 as Apache-2.0 with the tarball's sum and
+// result is SPDX 2.3 JSON that declares Trivy 0.77.0 as Apache-2.0 with the tarball's sum and
 // the wrapper as Apache-2.0 (D-05). BuildKit's own scan of the image declares no licence
 // for Trivy; this document is what closes that gap.
 func TestScannerSBOMTemplate(t *testing.T) {

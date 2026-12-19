@@ -11,7 +11,7 @@
 // FixtureIdentity is the image identity key of that archive: the sha256 config
 // digest that manifest.json[0].Config names (the key the SC3 spike confirmed
 // equals the scanner's Metadata.ImageID). The canned report in testdata is
-// real Trivy v0.76.2 output for that archive, with only the report id and the
+// real Trivy v0.77.0 output for that archive, with only the report id and the
 // creation time replaced by fixed values, and lists FixtureCVE for zlib.
 //
 // Run is the fake scanner. It is called the way the real wrapper calls Trivy

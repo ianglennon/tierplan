@@ -64,7 +64,7 @@ func TestNormaliseTheFixtureReport(t *testing.T) {
 	if got.Image != want {
 		t.Errorf("Image = %+v, want %+v", got.Image, want)
 	}
-	if got.Scanner != (scanwire.ScannerInfo{Name: "trivy", Version: "0.76.2"}) {
+	if got.Scanner != (scanwire.ScannerInfo{Name: "trivy", Version: "0.77.0"}) {
 		t.Errorf("Scanner = %+v", got.Scanner)
 	}
 	if got.DB != in.DB {

@@ -31,9 +31,9 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 TESTDATA=$ROOT/proto/scantest/testdata
 
-# Trivy v0.76.2 (SC5), by index digest. Never a floating tag.
-TRIVY_VERSION=0.76.2
-TRIVY_IMAGE=ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+# Trivy v0.77.0 (SC5), by index digest. Never a floating tag.
+TRIVY_VERSION=0.77.0
+TRIVY_IMAGE=ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 # The fixture image (proto/scantest) is alpine 3.12.12 with zlib 1.2.12-r0.
 OS_BUCKET="alpine 3.12"

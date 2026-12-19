@@ -556,7 +556,7 @@ mkdir -p "${sp_dir}"
 sp_idx="sha256:$(printf 'a%.0s' $(seq 1 64))"
 sp_amd="sha256:$(printf 'b%.0s' $(seq 1 64))"
 sp_arm="sha256:$(printf 'c%.0s' $(seq 1 64))"
-sp_unpub='{"v":1,"repository":"ghcr.io/ianglennon/tierplan-scanner","indexDigest":"","configDigests":{},"trivyVersion":"0.76.2","dbSchema":2}'
+sp_unpub='{"v":1,"repository":"ghcr.io/ianglennon/tierplan-scanner","indexDigest":"","configDigests":{},"trivyVersion":"0.77.0","dbSchema":2}'
 sp_pub="$(scripts/scanner-pin-check.sh --emit "${sp_idx}" "${sp_amd}" "${sp_arm}")"
 printf '%s\n' "${sp_unpub}" >"${sp_dir}/unpublished.json"
 expect pass "scanner-pin-unpublished-is-valid" scripts/scanner-pin-check.sh --pin "${sp_dir}/unpublished.json"
@@ -1529,7 +1529,7 @@ if command -v cosign >/dev/null 2>&1; then
   ss_dir() {
     local d
     d="$(mktemp -d "${scratch}/scanner-source.XXXXXX")"
-    cp "${ss_fix}/trivy_0.76.2_checksums.txt" "${ss_fix}/trivy_0.76.2_checksums.txt.sigstore.json" "${d}/"
+    cp "${ss_fix}/trivy_0.77.0_checksums.txt" "${ss_fix}/trivy_0.77.0_checksums.txt.sigstore.json" "${d}/"
     echo "${d}"
   }
 
@@ -1537,22 +1537,22 @@ if command -v cosign >/dev/null 2>&1; then
   expect pass "scanner-source-accepts-the-pinned-release" ss_run "${ss_ok}"
 
   ss_sha="$(ss_dir)"
-  head -c 16 /dev/zero >"${ss_sha}/trivy_0.76.2_Linux-64bit.tar.gz"
+  head -c 16 /dev/zero >"${ss_sha}/trivy_0.77.0_Linux-64bit.tar.gz"
   expect fail "scanner-source-wrong-sha256" ss_run "${ss_sha}"
   expect_out "scanner-source-wrong-sha256 names both" "has sha256"
-  expect fail "scanner-source-wrong-sha256-file-removed" test -e "${ss_sha}/trivy_0.76.2_Linux-64bit.tar.gz"
+  expect fail "scanner-source-wrong-sha256-file-removed" test -e "${ss_sha}/trivy_0.77.0_Linux-64bit.tar.gz"
 
   ss_id="$(ss_dir)"
-  cp "${ss_fix}/grype_0.122.1_checksums.txt" "${ss_id}/trivy_0.76.2_checksums.txt"
-  cp "${ss_fix}/grype_0.122.1_checksums.txt.sigstore.json" "${ss_id}/trivy_0.76.2_checksums.txt.sigstore.json"
+  cp "${ss_fix}/grype_0.122.1_checksums.txt" "${ss_id}/trivy_0.77.0_checksums.txt"
+  cp "${ss_fix}/grype_0.122.1_checksums.txt.sigstore.json" "${ss_id}/trivy_0.77.0_checksums.txt.sigstore.json"
   expect fail "scanner-source-wrong-identity" ss_run "${ss_id}"
   expect_out "scanner-source-wrong-identity says so" "is not signed by"
 
   ss_tamper="$(ss_dir)"
   # One byte of the signed list changes: the first character of the first hash.
-  first="$(head -c 1 "${ss_tamper}/trivy_0.76.2_checksums.txt")"
+  first="$(head -c 1 "${ss_tamper}/trivy_0.77.0_checksums.txt")"
   if [ "${first}" = "0" ]; then swap="1"; else swap="0"; fi
-  { printf '%s' "${swap}"; tail -c +2 "${ss_fix}/trivy_0.76.2_checksums.txt"; } >"${ss_tamper}/trivy_0.76.2_checksums.txt"
+  { printf '%s' "${swap}"; tail -c +2 "${ss_fix}/trivy_0.77.0_checksums.txt"; } >"${ss_tamper}/trivy_0.77.0_checksums.txt"
   expect fail "scanner-source-tampered-checksums" ss_run "${ss_tamper}"
   expect_out "scanner-source-tampered-checksums says so" "is not signed by"
 else

@@ -1,1 +1,1 @@
-{"v":1,"repository":"ghcr.io/ianglennon/tierplan-scanner","indexDigest":"sha256:4aafec2d528652c025422c45862f7050743da1212985c6de3f6fe3140bbac57b","configDigests":{"amd64":"sha256:523950bee0cf2bf44baec9f6db07fb442333c2b17e8697ce53285970c6397804","arm64":"sha256:cde8e70b3277311506a7b1a7e4dfa8a21b165656610094c9d249a9b556b394bf"},"trivyVersion":"0.76.2","dbSchema":2,"wrapperProto":2}
+{"v":1,"repository":"ghcr.io/ianglennon/tierplan-scanner","indexDigest":"","configDigests":{},"trivyVersion":"0.77.0","dbSchema":2,"wrapperProto":2}
