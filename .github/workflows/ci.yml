@@ -299,6 +299,11 @@ jobs:
           node-version: 24
       - run: pnpm -C web install --frozen-lockfile
       - run: make gen-check
+      # The API reference page and its licence notices (45-06, D-09, AM-06), built from the
+      # openapi.json that gen-check has just proved current. The build tool installs from its
+      # own frozen lockfile in tools/api-reference/. The browser check of the page runs in
+      # the e2e job, because these runners have no browser.
+      - run: make api-reference
 
   licences:
     needs: changes
@@ -592,7 +597,9 @@ jobs:
 
   # D-75: the release configuration stays valid on every pull request, without a
   # tag and without Docker: goreleaser check, a snapshot build of this runner's
-  # binary, and its version subcommand.
+  # binary, and its version subcommand. It also runs a snapshot release that publishes,
+  # signs and pushes nothing, and checks that the API reference page and its licence
+  # notices are attached and checksummed (45-06, D-11, AM-04).
   release-check:
     needs: changes
     if: needs.changes.outputs.code == 'true'
