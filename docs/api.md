@@ -38,6 +38,39 @@ export CURL_CA_BUNDLE=$HOME/tierplan-server.crt
 
 Do not turn the certificate check off: the token travels in every request, and a check that is off hands it to whatever answers.
 
+For a Homepage dashboard, [homepage.md](homepage.md) has a widget that is ready to copy.
+
+## Read-only or read and write
+
+A token is **read-only** or **read and write**. You choose when you make it, and it cannot be changed afterwards. A token never does more than its owner can: if your role on an environment is Viewer, a read and write token of yours cannot deploy there, and it is refused with `403`, as you would be.
+
+- A **read-only** token can call the routes that only read: lists, details, the Overview, a job's status.
+- A **read and write** token can also call the routes that change things and are open to tokens, such as scaling a service or starting a deploy of a stack that already exists.
+- A few calls that change nothing need a read and write token as well, because they are sent with `POST`: the previews and checks, such as the subnet check of an environment.
+
+Each route's operation in [the API reference](#the-api-reference) says which token it takes in the field `x-tierplan-token`: `read` (a read-only token is enough), `write` (only a read and write token), `session-only` (no token, sign-in only) or `public` (no credential at all). [token-routes.md](token-routes.md) lists every route with its class. The routes that this page uses:
+
+| Route | Token it needs |
+|---|---|
+| `GET /api/fleet/summary` | read-only |
+| `GET /api/environments` | read-only |
+| `GET /api/env/{envId}/stacks` | read-only |
+| `GET /api/env/{envId}/stacks/{stackId}/draft` | read-only |
+| `POST /api/env/{envId}/stacks/{stackId}/deploys` | read and write |
+| `GET /api/jobs/{jobId}` | read-only |
+
+A read-only token that calls a route that needs more is refused `403 token_read_only`. A read and write token is refused `403 api_writes_disabled` while an admin has turned write tokens off ([Limits](#limits)).
+
+## Narrow a token to some environments
+
+A token covers **all environments**, or only the ones chosen when it was made. A chosen list never grows: an environment added later is not on it. An environment that is not on the list answers `404 environment_not_found`, exactly as one that does not exist. So a 404 can mean "not for this token", and a script cannot tell the two apart. The same goes for a job: a token sees a job only in an environment it can still reach.
+
+If you lose access to a listed environment, the token loses it too on its next request, and has it again if you get it back.
+
+### Rotate a token
+
+When a token is about to expire or may have leaked, rotate it in TierPlan ([the steps](access.md#api-tokens)). It keeps its name, access and environments and gets a new secret. The old secret still works for 1 hour, so you have time to change your script, and you can stop it at once if it leaked.
+
 ## Start a deploy and wait for it
 
 This script starts a deploy of a stack that already exists, waits until the deploy has ended, and exits 0 only if it worked. It needs a **read and write** token, because starting a deploy changes things. It reads four variables, and stops with a message when one is missing:
@@ -168,3 +201,44 @@ The states of a finished job:
 **The stack must exist already.** No token can create a stack, so create it in TierPlan first and save the draft you want deployed.
 
 **On a machine that other people use,** a token on a command line can show in the process list. The script avoids that by giving curl the header on standard input (`-H @-`). In your own one-off commands you can do the same, or put the header line in a file that only you can read and use `-H @"$HOME/.tierplan-header"`.
+
+### Calls that answer when they are done
+
+Not every call that takes time is a job. These do their work first and answer when it is done, so a script waits for the answer itself:
+
+- **Bulk container and image actions** (start, stop, restart and remove many containers, remove or untag images). Send at most about 12 containers in one call when a proxy with a 60-second limit stands in front of TierPlan: a stop that waits for a slow container can take long, and the proxy gives up before TierPlan answers. The work goes on when the proxy gives up. A call may hold up to 25.
+- **Update checks** (`POST /api/env/{envId}/updates/check` and `POST /api/fleet/updates/check`). A check that takes longer than 60 seconds answers `504 check_timed_out`. What it learned is kept, and it is safe to try again.
+- **The first git fetch of a large repository** (`POST /api/env/{envId}/stacks/{stackId}/git/pull`) can be slow, because it brings the whole repository over. Later fetches are quick.
+
+## Limits
+
+| Limit | What it is |
+|---|---|
+| Failed token attempts | Each address may make 10 failed attempts, then one more every 6 seconds. The next one answers `429 rate_limited` with `Retry-After`, before any lookup. Behind a proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every client looks like the proxy, so they share one budget and a few bad attempts from anyone can make the proxy's address answer `429` for every token. |
+| Successful requests | Not limited. There is no rate limit on a token's successful calls. |
+| Running jobs | At most 5 jobs running at once for one owner, the owner's browser included. A service account has its own 5. The sixth start answers `429 too_many_deploys` with `Retry-After`. |
+| Waits | At most 8 waits at once for one owner, counted together with the owner's open event streams. The ninth answers `429 too_many_streams` with `Retry-After`. |
+| Length of a wait | From 1 to 50 seconds with `?wait=true&timeout=`, 30 by default. |
+| Finished jobs | A job's status is kept for 10 minutes after it ends, and at most 200 jobs are held, so an old one can be dropped sooner. It is kept in memory only: a restart of TierPlan loses every job. |
+| Live tokens | At most 50 live tokens for one owner. An expired token does not count. |
+
+Also:
+
+- **A token in a URL is refused.** A request with a token in any query parameter answers `400 token_in_query` and the token is not looked up, because URLs end up in proxy and server logs. Treat such a token as leaked and rotate it.
+- **Two switches can turn tokens off for everyone.** While an admin has **Allow API tokens** off, every token is refused `403 api_tokens_disabled`. While **Allow write tokens** is off, a read and write token acts as read-only: it keeps reading, and a write is refused `403 api_writes_disabled`. A deploy that was already started keeps running. The environment variables `TIERPLAN_API_TOKENS` and `TIERPLAN_API_TOKEN_WRITES` set the two switches and lock them in Settings ([the details](access.md#api-tokens)).
+- **No token works after a restore.** Every token issued before a restore is refused, revoked ones included, and a script must be given a new one ([After a restore: API tokens](backup.md#after-a-restore-api-tokens)).
+- **A 404 on a job** means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to this token. The answer is the same for all four.
+
+## What a token can never do
+
+Some things are never open to a token, even a read and write one: the audit log, container logs and shells, everything that handles secrets, creating a stack or a git sync (so a token cannot set up something that outlives it), and changing any setting. A route like that answers `403 token_not_permitted`. The pages of your own account, your sessions, users and service accounts answer `403 session_required`, because they are for a person who signed in. [token-routes.md](token-routes.md) lists every route and its class, and [API tokens](access.md#api-tokens) explains why.
+
+## Service accounts
+
+A [service account](access.md#service-accounts) is an identity for a script, not a person, so its tokens do not depend on one person's account. Only an instance admin makes one and its tokens, in the browser. Its token starts with `tps_` where a personal one starts with `tpu_`, is sent exactly the same way and acts as the service account, never as more than it can do. The audit log shows what a script did under the account's own name.
+
+## The API reference
+
+Every release from v0.4.0 on carries the file `tierplan-api-reference.html`: one self-contained page that loads nothing from another site, with each route's parameters, answers and token class. Open it in a browser, or from a release's page. It is made from `openapi.json`, which is the same description the server is built from, and it has the title of its version.
+
+It holds the routes TierPlan describes as typed operations, with the token class of each. It does not hold the event and log streams, the browser shell, the downloads or the health checks: [token-routes.md](token-routes.md) lists those. TierPlan does not serve the file itself.
