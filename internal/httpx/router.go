@@ -138,6 +138,9 @@ func New(opts Options) *Router {
 	r.mux.MethodNotAllowed(r.methodNotAllowed)
 
 	cfg := huma.DefaultConfig("TierPlan API", apiVersion)
+	// The reference opens with an introduction (D-12): how to send a token, what the
+	// token words mean, the shape of an error, and what the document leaves out.
+	cfg.Info.Description = openapiIntro
 	// No unauthenticated spec, docs or schema routes, and no $schema link
 	// transformer: the contract is the committed openapi.json (Pitfall 4).
 	cfg.OpenAPIPath = ""

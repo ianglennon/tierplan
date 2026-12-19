@@ -89,7 +89,16 @@ try {
 
   await page.goto(pathToFileURL(file).href, { waitUntil: "load" });
 
-  // 1. The first operation is on the page: the first path that starts with /api/.
+  // 1. The introduction is the first thing on the page (D-12): its headings are in the
+  // sidebar and its first section is in view. The operations sit behind the tag groups
+  // under it, so the first group is opened, and then the first operation is on the page:
+  // the first path that starts with /api/.
+  await page.getByRole("heading", { name: "Sending a token" }).waitFor({ state: "visible", timeout: DEADLINE_MS });
+  await page.locator('a[href="#/section/what-is-not-here"]').first().waitFor({ state: "visible", timeout: DEADLINE_MS });
+  await page
+    .locator('a[href^="#/"]:not([href="#/"]):not([href^="#/section/"])')
+    .first()
+    .click();
   const firstPath = page.getByText(/^\/api\//).first();
   await firstPath.waitFor({ state: "visible", timeout: DEADLINE_MS });
   const firstText = (await firstPath.innerText()).trim();

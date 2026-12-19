@@ -33,3 +33,4 @@ chatgpt.com             # the "open in" share targets Redoc lists as text
 example.com             # example values in the bundle and in openapi.json
 localhost               # a base URL that the router code builds, and an example value
 host                    # the placeholder in an example (https://host/path.git)
+tierplan.example.com    # the example address in the introduction's curl command (openapi_intro.md); text only, the page loads nothing from it
