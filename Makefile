@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -778,6 +778,17 @@ upgrade-smoke: e2e-image agent-image
 	fi; \
 	docker buildx build --platform linux/amd64 -f $(UPGRADE_BASE_DIR)/Dockerfile -t tierplan:base --load $(UPGRADE_BASE_CTX); \
 	BASE_IMAGE=tierplan:base HEAD_IMAGE=tierplan:e2e AGENT_IMAGE=tierplan-agent:dev scripts/upgrade-smoke.sh
+
+# The widget of docs/homepage.md rendered by a real Homepage (the version and digest
+# pinned in scripts/homepage-smoke.sh) against a real TierPlan, in two product states and
+# with a revoked token, read off the page in Chromium (DOC-09, D-28 to D-31). It does not
+# depend on e2e-image: the e2e job has just built tierplan:e2e and building it again costs
+# minutes, so run `make e2e-image` first when the image is not there. Needs Docker, curl,
+# jq and Node; the Chromium of e2e/ is installed here (E2E_BROWSER_ARGS as for e2e-copy).
+homepage-smoke:
+	pnpm -C e2e install --frozen-lockfile
+	pnpm -C e2e exec playwright install $(E2E_BROWSER_ARGS)
+	scripts/homepage-smoke.sh
 
 # The restore-over-a-running-container proof (D-30, PLAT-03, RESEARCH A3/A5): in the
 # shipped image with no restart policy, restore a backup through the web UI's API and
