@@ -302,7 +302,7 @@ func writeFile(path string, data []byte) error {
 	return os.Chmod(path, 0o644)
 }
 
-// javaSchema is trivy-java-db's pkg/db Init at the revision Trivy v0.76.2 pins
+// javaSchema is trivy-java-db's pkg/db Init at the revision Trivy v0.77.0 pins
 // (SchemaVersion 1), as the SC4 spike measured it.
 var javaSchema = []string{
 	"CREATE TABLE artifacts(id INTEGER PRIMARY KEY, group_id TEXT, artifact_id TEXT)",
