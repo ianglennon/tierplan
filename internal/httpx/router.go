@@ -138,12 +138,19 @@ func New(opts Options) *Router {
 	r.mux.MethodNotAllowed(r.methodNotAllowed)
 
 	cfg := huma.DefaultConfig("TierPlan API", apiVersion)
+	// The reference opens with an introduction (D-12): how to send a token, what the
+	// token words mean, the shape of an error, and what the document leaves out.
+	cfg.Info.Description = openapiIntro
 	// No unauthenticated spec, docs or schema routes, and no $schema link
 	// transformer: the contract is the committed openapi.json (Pitfall 4).
 	cfg.OpenAPIPath = ""
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
 	cfg.CreateHooks = nil
+	// Two security schemes, declared once. Each operation names the ones it accepts
+	// (describeTokenAccess); there is no document-wide security, so an operation that
+	// is missed fails a test instead of inheriting a claim (D-02).
+	cfg.Components.SecuritySchemes = securitySchemes()
 	// No refusal echoes a password, a whole body or a list (T-41-30, T-41-41, T-41-52).
 	cfg.Transformers = append(cfg.Transformers, redactErrorValues)
 	r.api = humachi.New(r.mux, cfg)
@@ -156,6 +163,7 @@ func New(opts Options) *Router {
 // global chain at registration time (Pitfall 5).
 func Register[I, O any](r *Router, op huma.Operation, req rbac.Requirement, h func(context.Context, *I) (*O, error)) {
 	checkRoute(op.Method, op.Path, req)
+	describeTokenAccess(&op, req)
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
