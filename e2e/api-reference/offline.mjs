@@ -123,10 +123,10 @@ try {
   await page.waitForURL(/#\/.+\/.+/, { timeout: DEADLINE_MS });
 
   // 4. The token class the page was built with is shown on the operation (D-12).
-  if (carriesToken) {
-    await page.getByText(TOKEN_LABEL).first().waitFor({ state: "visible", timeout: DEADLINE_MS });
+  if (!carriesToken) {
+    problems.push("the page has no x-tierplan-token in it: the spec it was built from lost the token class");
   } else {
-    console.log("offline: SKIPPED the tierplan-token label check: the page has no x-tierplan-token in it yet");
+    await page.getByText(TOKEN_LABEL).first().waitFor({ state: "visible", timeout: DEADLINE_MS });
   }
 
   // 5. Scroll to the end: every scrollable element, until each is at its bottom.
