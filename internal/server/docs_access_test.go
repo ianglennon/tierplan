@@ -11,6 +11,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/auth"
 )
 
 // These tests keep docs/access.md, the guide for the people and admins who use API tokens, in step with
@@ -265,4 +269,84 @@ func TestDocsAccessReadmeList(t *testing.T) {
 			t.Errorf("the README line for docs/api.md does not name the API reference file: %q", l)
 		}
 	}
+}
+
+// accessDays writes a whole number of days as the page does: "1 day", "7 days", "14 days". guideWords writes
+// 7 days as "1 week" and 1 day as "24 hours", which is not how the page counts the warning stages.
+func accessDays(d time.Duration) string {
+	const day = 24 * time.Hour
+	if d%day != 0 || d <= 0 {
+		return d.String()
+	}
+	if d == day {
+		return "1 day"
+	}
+	return fmt.Sprintf("%d days", int64(d/day))
+}
+
+// checkAccessPhrases is checkGuidePhrases for a page that wraps its lines: the text of a section is read with
+// every run of white space as one space, so a phrase may stand across a line break of the file.
+func checkAccessPhrases(doc string, rows []guidePhrase) []string {
+	var bad []string
+	for _, r := range rows {
+		sec := strings.Join(strings.Fields(guideSection(doc, r.section)), " ")
+		switch {
+		case sec == "":
+			bad = append(bad, fmt.Sprintf("the page has no section %q", r.section))
+		case !strings.Contains(sec, r.phrase):
+			bad = append(bad, fmt.Sprintf("section %q does not say %q", r.section, r.phrase))
+		}
+	}
+	return bad
+}
+
+// accessLifetimeRows are the numbers and names of the token section that come from the code (D-20): how long a
+// dead token stays listed, the three stages and the linger of the bell's warnings, the limit of live tokens
+// and the overlap of a rotation, and the three reasons of token.revoked and the refusal of a removed token in
+// the audit paragraph. The words the interface uses are read from the screens and checked by eye, not here.
+func accessLifetimeRows() []guidePhrase {
+	return []guidePhrase{
+		{accessSecTokens, "removed for good " + guideWords(auth.TokenRetention) + " after the first of the two"},
+		{accessSecTokens, fmt.Sprintf("warns its owner %s, %s and %s before",
+			accessDays(access.TokenWarnFirst), accessDays(access.TokenWarnSecond), accessDays(access.TokenWarnFinal))},
+		{accessSecTokens, "and for " + accessDays(access.TokenExpiredLinger) + " after it has expired"},
+		{accessSecTokens, fmt.Sprintf("at most %d live tokens", access.MaxLiveTokens)},
+		{accessSecTokens, "keeps working for **" + guideWords(access.TokenRotationOverlap) + "**"},
+		{accessSecServiceAccounts, fmt.Sprintf("at most %d live tokens", access.MaxLiveTokens)},
+		{accessSecTokens, "with the reason `owner` when the owner revoked it"},
+		{accessSecTokens, "`owner_deleted` when deleting a user revoked it"},
+		{accessSecTokens, "`admin` when an instance admin revoked it"},
+		{accessSecTokens, "is recorded as `" + auth.ReasonUnknownToken + "`"},
+		// What Phase 44 added, in the words of its screens.
+		{accessSecTokens, "marked **Revoked by**"},
+		{accessSecTokens, "**Review all API tokens**"},
+		{accessSecTokens, "**Settings, Access, API tokens**"},
+	}
+}
+
+// TestDocsAccessTokenLifetimes: the retention, the warning stages, the limits and the audit reasons that the
+// token section states are the code's, and a number changed in the code or the page is noticed.
+func TestDocsAccessTokenLifetimes(t *testing.T) {
+	page := docText(t, accessDocName)
+	rows := accessLifetimeRows()
+
+	t.Run("real", func(t *testing.T) {
+		for _, p := range checkAccessPhrases(page, rows) {
+			t.Error(p)
+		}
+	})
+	t.Run("known-bad", func(t *testing.T) {
+		for _, r := range rows {
+			// The phrase may wrap in the file, so it is found with any white space between its words.
+			re := regexp.MustCompile(strings.ReplaceAll(regexp.QuoteMeta(r.phrase), " ", `\s+`))
+			bad := re.ReplaceAllString(page, "9999 nonsense")
+			if bad == page {
+				t.Errorf("the page does not hold %q to be changed", r.phrase)
+				continue
+			}
+			if got := checkAccessPhrases(bad, []guidePhrase{r}); len(got) == 0 {
+				t.Errorf("a changed %q was not noticed", r.phrase)
+			}
+		}
+	})
 }

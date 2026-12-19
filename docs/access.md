@@ -225,6 +225,12 @@ environments, expiry, when it was last used and from which address, never the to
 **Revoke** stops a token at once; an event stream that is open with it ends within about 15
 seconds. Revoking cannot be undone.
 
+A token you revoked yourself leaves your list at once. A token that an instance admin revoked stays
+in it, marked **Revoked by**, with the admin's name and the time, so that you can see what happened
+to your script. When TierPlan no longer knows the admin, it reads "Revoked by an admin". An expired
+token stays in the list too, marked **Expired**. A token that has been revoked or has expired is
+removed for good 90 days after the first of the two; its audit entries stay.
+
 **Rotate one** when a token is about to expire or you want a fresh secret: choose **Rotate** on its
 row. The token keeps its name, access and environments, gets a new secret and a new expiry (the
 same choices as when you create one), and the new secret is shown once, like the first. Rotating a
@@ -237,9 +243,37 @@ oldest at once. Use of the old secret is recorded in the audit log, and after th
 refused like any wrong token. An event stream that was opened with the old secret ends within about
 15 seconds of the old secret stopping; a stream opened with the new secret carries on.
 
+**Before a token expires,** the bell in the header warns its owner 14 days, 7 days and 1 day before,
+and for 7 days after it has expired. A token gives one item at a time, at the nearest of these it has
+reached, and the item suggests rotating it. The first two are warnings; the one for the last day and
+the one for an expired token are errors. A token is warned about only for a stage that is shorter
+than its whole life, so a token made for 6 days first warns on its last day, and one made for a day
+or less is never warned about. A token that never expires gives no item. Rotating a token to a later
+expiry, or revoking it, removes its item, and an item cannot be dismissed. The warnings do not depend
+on the switches below: they show while tokens are turned off too.
+
+Each person sees the warnings for their own tokens only. An instance admin sees their own and also
+those of every service account's tokens: two or more at the same stage are one item that counts
+them, and a single one is named, with a link to its service account.
+
 **If your account is disabled**, your tokens are refused with the same `401` while it stays
-disabled, and they work again when an admin enables you. To stop a token for good, revoke it.
-**Deleting a user revokes every token they own.**
+disabled, and they work again when an admin enables you. To stop a token for good, revoke it; for
+the token of a disabled person, an instance admin can revoke it from the list of every token
+(below). **Deleting a user revokes every token they own.**
+
+**Every token on the server.** An instance admin finds the tokens of everyone, people and service
+accounts, in **Settings, Access, API tokens**. **Review all API tokens**, under **Allow API tokens**
+in Settings > General, opens it. The table shows each token with its owner (a service account has a
+**Service account** badge, and a disabled owner a **Disabled** badge), its status, access,
+environments, when it was created, when it expires, when it was last used and from which address.
+It lists the tokens that are active or expired. The **Status** filter changes that to **Active**,
+**Expired**, **Revoked** or **All statuses**, the **Owner** filter narrows it to users or to service
+accounts, and a search takes part of a token's name or of its owner's name. A revoked token shows
+who revoked it and when. **Revoke** stops any token at once, and it works while tokens are turned
+off and for a disabled owner. When the token belongs to a person, that person sees in their own list
+that an admin revoked it. An admin can revoke any token but cannot see a secret, and cannot rotate
+or change the token of somebody else. The revoked tokens of a service account are not on its page's
+**API tokens** card: they are here, under **Revoked**.
 
 **Turning tokens off for everyone.** An admin with permission to change settings can switch
 **Allow API tokens** off in Settings > General. While it is off every token is refused with
@@ -264,6 +298,10 @@ kept and used again if you remove the variable, and any value other than `on`, `
 `false` stops TierPlan at startup. If **Allow API tokens** is off, no token works at all, so the
 writes switch has no effect until it is back on.
 
+**A restore removes every token.** Restoring a backup deletes all API tokens, personal and service
+account ones, and service accounts come back with their roles and no tokens. Every script then needs
+a new token ([After a restore: API tokens](backup.md#after-a-restore-api-tokens)).
+
 **Changing your password does not revoke your tokens.** A token is separate from your sign-in:
 changing or resetting your password ends your sessions but leaves your tokens working. If you
 change your password because a token may have leaked, revoke the token, or rotate it and choose
@@ -276,7 +314,8 @@ your proxy in that variable ([reverse-proxy.md](reverse-proxy.md)). The numbers 
 [Limits](api.md#limits).
 
 **What the audit log records.** `token.created`, `token.rotated` and `token.revoked` (with the
-reason `owner` when the owner revoked it and `owner_deleted` when deleting a user revoked it),
+reason `owner` when the owner revoked it, `owner_deleted` when deleting a user revoked it and
+`admin` when an instance admin revoked it),
 `token.expired` (the first refused use after a token's expiry, once per token for each run of the
 server, so a restart can write it again), and `token.used`: one row per token, address and hour,
 so a busy script does not fill the log. A use of the old secret during a rotation's overlap is a
@@ -284,7 +323,9 @@ so a busy script does not fill the log. A use of the old secret during a rotatio
 the token's public ID as the target, so filtering the log by that ID gives the history of one
 token; the details carry the same ID as `credential_id`, and the owner's ID as `owner_id` on
 created, rotated, revoked and expired. Every refused use of a token is recorded with the reason
-and the token's identity; a refusal of the old secret after its hour has the reason `rotated`.
+and the token's identity; a refusal of the old secret after its hour has the reason `rotated`. A use
+of a token that has already been removed after its 90 days is recorded as `unknown_token`, because
+TierPlan no longer knows whose it was.
 Changes to the writes switch are recorded as settings changes. No row holds a token or any part
 of one.
 
