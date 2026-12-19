@@ -8,7 +8,8 @@
 # agent/ module), the ingress image ghcr.io/ianglennon/tierplan-ingress (built
 # from the ingress/ module) and the virtual IP image ghcr.io/ianglennon/tierplan-keepalived
 # (the ingress helper plus keepalived compiled from verified source), each at the
-# server's version. The keepalived source tarball is attached to the release (D-27).
+# server's version. The keepalived source tarball is attached to the release (D-27), and so
+# are the API reference page and its licence notices (45-06, D-10, D-13).
 # Pushes to main publish :edge of all four from ci.yml. No floating catch-all tag is ever published
 # while TierPlan is 0.x (D-75), and no release is cut in Phase 1.
 #
@@ -29,6 +30,12 @@ before:
     # against its pinned sha256. The keepalived image is compiled from these very
     # bytes, and the release and checksums.txt carry the same file (D-27).
     - scripts/keepalived-source.sh
+    # The API reference (45-06, D-09): one self-contained page and its licence notices in
+    # build/api/, made from the committed openapi.json by the same make target as the CI
+    # job and a hand build. It runs here, before goreleaser computes checksums, so both
+    # files exist when the two extra_files lists below are read. The version is in the
+    # page title.
+    - make api-reference API_REFERENCE_VERSION=v{{ .Version }}
 
 builds:
   - id: tierplan
@@ -101,8 +108,12 @@ checksum:
   name_template: checksums.txt
   # The keepalived source tarball is listed in checksums.txt, which is signed, so
   # its hash is covered by the same signature as the binaries (D-27).
+  # The API reference page and its licence notices are listed too (D-10, D-13), each by
+  # its exact path: a pattern would also catch whatever else lands in build/api/.
   extra_files:
     - glob: build/keepalived/keepalived-2.4.3.tar.gz
+    - glob: build/api/tierplan-api-reference.html
+    - glob: build/api/tierplan-api-reference-licences.txt
 
 # SPDX SBOMs of the archives. scripts/sbom-archive.sh runs syft (installed and
 # pinned by the release workflow) with the SBOM cataloger, so the web interface's
@@ -292,6 +303,11 @@ changelog:
 release:
   prerelease: auto
   # The GPL source offer (D-27): the unmodified keepalived 2.4.3 tarball the image is
-  # built from is attached to every release.
+  # built from is attached to every release. So are the API reference page and its licence
+  # notices (D-10, D-13), the same two exact paths as in checksum.extra_files, so the
+  # signed checksums.txt covers what is attached. scripts/release-reference-check.sh
+  # reads both lists from dist/config.yaml, because a snapshot never shows this one.
   extra_files:
     - glob: build/keepalived/keepalived-2.4.3.tar.gz
+    - glob: build/api/tierplan-api-reference.html
+    - glob: build/api/tierplan-api-reference-licences.txt

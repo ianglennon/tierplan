@@ -45,10 +45,14 @@ type JobWaits struct {
 	held     atomic.Int64
 }
 
-// NewJobWaits makes the waits' state. Each principal may hold max waits at once; 0 or less means 8.
+// DefaultMaxWaits is how many waits one principal may hold at once when NewJobWaits is given no limit. It is the
+// event-stream limit, so a script's waits and a person's open tabs weigh the same. The API reference quotes it.
+const DefaultMaxWaits = defaultMaxStreams
+
+// NewJobWaits makes the waits' state. Each principal may hold max waits at once; 0 or less means DefaultMaxWaits (8).
 func NewJobWaits(max int) *JobWaits {
 	if max <= 0 {
-		max = defaultMaxStreams
+		max = DefaultMaxWaits
 	}
 	return &JobWaits{limiter: &streamLimiter{max: max, open: map[string]int{}}, stopping: make(chan struct{})}
 }

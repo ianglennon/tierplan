@@ -198,14 +198,25 @@ type Event struct {
 	Output *Output
 }
 
+// The limits a hub takes when its Options leave them at zero. The API reference and the docs quote them, and
+// a test compares each page with these names (AM-07).
+const (
+	// DefaultRetention is how long a finished job is kept.
+	DefaultRetention = 10 * time.Minute
+	// DefaultMaxRetained is the most jobs kept, running and finished.
+	DefaultMaxRetained = 200
+	// DefaultMaxRunningPerUser is the most jobs one owner may have running.
+	DefaultMaxRunningPerUser = 5
+)
+
 // Options tune the hub. A zero field takes its default.
 type Options struct {
-	// Retention is how long a finished job is kept. Default 10 minutes.
+	// Retention is how long a finished job is kept. Default DefaultRetention (10 minutes).
 	Retention time.Duration
 	// MaxRetained is the most jobs kept, running and finished; the oldest finished is
-	// evicted first. Default 200.
+	// evicted first. Default DefaultMaxRetained (200).
 	MaxRetained int
-	// MaxRunningPerUser is the most jobs one owner may have running. Default 5.
+	// MaxRunningPerUser is the most jobs one owner may have running. Default DefaultMaxRunningPerUser (5).
 	MaxRunningPerUser int
 	// Coalesce is the shortest gap between two events of one item that Reporter.Update
 	// publishes; the latest state is always published once the gap has passed.
@@ -224,13 +235,13 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.Retention <= 0 {
-		o.Retention = 10 * time.Minute
+		o.Retention = DefaultRetention
 	}
 	if o.MaxRetained <= 0 {
-		o.MaxRetained = 200
+		o.MaxRetained = DefaultMaxRetained
 	}
 	if o.MaxRunningPerUser <= 0 {
-		o.MaxRunningPerUser = 5
+		o.MaxRunningPerUser = DefaultMaxRunningPerUser
 	}
 	if o.Coalesce <= 0 {
 		o.Coalesce = 250 * time.Millisecond

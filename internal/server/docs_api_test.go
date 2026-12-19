@@ -1,0 +1,731 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/config"
+	"github.com/ianglennon/tierplan/internal/jobs"
+)
+
+// These tests hold docs/api.md to the code. The page is for someone with a script, so its one complete
+// example is run here against a stand-in server, and every number, route and code the page quotes is looked
+// up in the code or in openapi.json. The tests are named TestDocs* because they read docs/ (see
+// docs/testing.md, "Changes that touch only documentation").
+
+const (
+	apiDocName   = "api.md"
+	apiExampleID = "<!-- api-example: deploy -->"
+	// apiTestToken is made up for the test. It has no token's shape.
+	apiTestToken = "made-up-credential-for-the-docs-test" //nolint:gosec // G101: a made-up string, not a credential
+)
+
+// apiExample is the script after the marker comment: the first fenced block that follows it, without the fences.
+func apiExample(doc, marker string) (string, bool) {
+	_, after, ok := strings.Cut(doc, marker)
+	if !ok {
+		return "", false
+	}
+	var out []string
+	in := false
+	for _, line := range strings.Split(after, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			if in {
+				return strings.Join(out, "\n") + "\n", true
+			}
+			in = true
+			continue
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return "", false
+}
+
+// apiStep is one answer of the stand-in server.
+type apiStep struct {
+	status     int
+	retryAfter string
+	body       string
+}
+
+// apiFake is a stand-in for TierPlan with the three routes the example calls. start and wait are answered in
+// order and the last one repeats.
+type apiFake struct {
+	prefix string // the base path TierPlan would be served under
+	draft  apiStep
+	start  []apiStep
+	wait   []apiStep
+
+	mu         sync.Mutex
+	nStart     int
+	nWait      int
+	seen       []string // "METHOD path" of each request
+	complaints []string // a request the example should never have made
+}
+
+func (f *apiFake) next(steps []apiStep, n *int) apiStep {
+	s := steps[min(*n, len(steps)-1)]
+	*n++
+	return s
+}
+
+func (f *apiFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seen = append(f.seen, r.Method+" "+r.URL.Path)
+	if got := r.Header.Get("Authorization"); got != "Bearer "+apiTestToken {
+		f.complaints = append(f.complaints, "a request without the bearer header: "+r.Method+" "+r.URL.Path)
+	}
+	if strings.Contains(r.URL.RawQuery, apiTestToken) || strings.Contains(r.URL.Path, apiTestToken) {
+		f.complaints = append(f.complaints, "the token is in the URL of "+r.Method+" "+r.URL.Path)
+	}
+	var step apiStep
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == f.prefix+"/api/env/e1/stacks/s1/draft":
+		step = f.draft
+	case r.Method == http.MethodPost && r.URL.Path == f.prefix+"/api/env/e1/stacks/s1/deploys":
+		var in struct {
+			DraftVersion int `json:"draftVersion"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.DraftVersion != 3 {
+			f.complaints = append(f.complaints, fmt.Sprintf("the deploy named draft version %d (error %v), the draft is at 3", in.DraftVersion, err))
+		}
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			f.complaints = append(f.complaints, "the deploy was sent as "+ct)
+		}
+		step = f.next(f.start, &f.nStart)
+	case r.Method == http.MethodGet && r.URL.Path == f.prefix+"/api/jobs/j1":
+		if r.URL.Query().Get("wait") != "true" {
+			f.complaints = append(f.complaints, "the status was asked for without wait=true")
+		}
+		step = f.next(f.wait, &f.nWait)
+	default:
+		f.complaints = append(f.complaints, "a request to a route the example does not use: "+r.Method+" "+r.URL.Path)
+		step = apiStep{status: http.StatusTeapot, body: `{}`}
+	}
+	if step.retryAfter != "" {
+		w.Header().Set("Retry-After", step.retryAfter)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(step.status)
+	_, _ = w.Write([]byte(step.body))
+}
+
+const (
+	apiDraftBody  = `{"version":3,"isDraft":true}`
+	apiJobStarted = `{"jobId":"j1","revision":4,"statusUrl":"%s/api/jobs/j1"}`
+	apiJobDone    = `{"id":"j1","kind":"stack.deploy","envId":"e1","state":"done","items":[{"id":"web","label":"web","state":"done"}]}`
+	apiJobFailed  = `{"id":"j1","kind":"stack.deploy","envId":"e1","state":"failed","items":[{"id":"web","label":"web","state":"failed","code":"image_not_found","message":"the image nginx:nope was not found"}]}`
+	apiJobRunning = `{"id":"j1","kind":"stack.deploy","envId":"e1","state":"running","items":[]}`
+	apiProblem    = `{"type":"%s","title":"x","status":%d,"detail":"%s"}`
+)
+
+// TestDocsAPIJobExample runs the deploy example of docs/api.md with bash, curl and jq against a stand-in TLS
+// server. A stub sleep first on PATH records how long the script asked to wait, so the test takes no time and
+// shows that each Retry-After was honoured. bash, curl and jq are what the CI runners' other scripts use; a
+// missing one is a failure, not a skip.
+func TestDocsAPIJobExample(t *testing.T) {
+	for _, tool := range []string{"bash", "curl", "jq"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatalf("this test runs the example of docs/api.md and needs %s: %v", tool, err)
+		}
+	}
+	script, ok := apiExample(docText(t, apiDocName), apiExampleID)
+	if !ok {
+		t.Fatalf("docs/%s has no example under %q", apiDocName, apiExampleID)
+	}
+
+	type testCase struct {
+		name       string
+		prefix     string
+		draft      apiStep
+		start      []apiStep
+		wait       []apiStep
+		unset      string // a variable to leave out
+		wantExit   func(code int) bool
+		wantStderr []string
+		wantStdout []string
+		wantSleeps []string
+		wantSeen   []string
+	}
+	startOK := func(prefix string) apiStep {
+		return apiStep{status: 202, retryAfter: "2", body: fmt.Sprintf(apiJobStarted, prefix)}
+	}
+	zero := func(c int) bool { return c == 0 }
+	one := func(c int) bool { return c == 1 }
+	two := func(c int) bool { return c == 2 }
+	draftOK := apiStep{status: 200, body: apiDraftBody}
+	cases := []testCase{
+		{
+			name: "done after a 429, a 202 and a 503", draft: draftOK,
+			start: []apiStep{
+				{status: 429, retryAfter: "7", body: fmt.Sprintf(apiProblem, "too_many_deploys", 429, "5 jobs are running")},
+				startOK(""),
+			},
+			wait: []apiStep{
+				{status: 202, retryAfter: "3", body: apiJobRunning},
+				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
+				{status: 200, body: apiJobDone},
+			},
+			wantExit:   zero,
+			wantStdout: []string{"deploy j1 started", "deploy j1 ended: done"},
+			wantSleeps: []string{"7", "3", "5"},
+			wantSeen: []string{
+				"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys", "POST /api/env/e1/stacks/s1/deploys",
+				"GET /api/jobs/j1", "GET /api/jobs/j1", "GET /api/jobs/j1",
+			},
+		},
+		{
+			name: "a final state failed", draft: draftOK,
+			start:      []apiStep{startOK("")},
+			wait:       []apiStep{{status: 200, body: apiJobFailed}},
+			wantExit:   one,
+			wantStdout: []string{"deploy j1 ended: failed"},
+			wantStderr: []string{"image_not_found", "the image nginx:nope was not found"},
+			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys", "GET /api/jobs/j1"},
+		},
+		{
+			name: "404 on the wait", draft: draftOK,
+			start:      []apiStep{startOK("")},
+			wait:       []apiStep{{status: 404, body: fmt.Sprintf(apiProblem, "job_not_found", 404, "gone")}},
+			wantExit:   one,
+			wantStderr: []string{"job j1"},
+			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys", "GET /api/jobs/j1"},
+		},
+		{
+			// One answer of 202 starts the count again, so the script gives up after 20 in a row and not 20 in all.
+			name: "a 503 that does not end", draft: draftOK,
+			start: []apiStep{startOK("")},
+			wait: []apiStep{
+				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
+				{status: 202, retryAfter: "3", body: apiJobRunning},
+				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
+			},
+			wantExit:   one,
+			wantStderr: []string{"gave up waiting for job j1", "HTTP 503", "may still be running"},
+			wantSleeps: append([]string{"5", "3"}, slices.Repeat([]string{"5"}, 19)...),
+			wantSeen: append([]string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys"},
+				slices.Repeat([]string{"GET /api/jobs/j1"}, 22)...),
+		},
+		{
+			name: "409 operation_locked on the start", draft: draftOK,
+			start:      []apiStep{{status: 409, body: fmt.Sprintf(apiProblem, "operation_locked", 409, "another operation holds the environment")}},
+			wantExit:   one,
+			wantStderr: []string{"operation_locked", "another operation holds the environment"},
+			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys"},
+		},
+		{
+			name: "a base path", prefix: "/tierplan", draft: draftOK,
+			start:      []apiStep{startOK("/tierplan")},
+			wait:       []apiStep{{status: 200, body: apiJobDone}},
+			wantExit:   zero,
+			wantStdout: []string{"deploy j1 ended: done"},
+			wantSeen: []string{
+				"GET /tierplan/api/env/e1/stacks/s1/draft", "POST /tierplan/api/env/e1/stacks/s1/deploys", "GET /tierplan/api/jobs/j1",
+			},
+		},
+		{
+			name: "a stack with no saved draft", draft: apiStep{status: 200, body: `{"version":0,"isDraft":false}`},
+			wantExit:   one,
+			wantStderr: []string{"no saved draft"},
+			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft"},
+		},
+		{
+			name: "a variable that is not set", unset: "STACK_ID",
+			wantExit:   two,
+			wantStderr: []string{"STACK_ID is not set"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &apiFake{prefix: tc.prefix, draft: tc.draft, start: tc.start, wait: tc.wait}
+			srv := httptest.NewTLSServer(fake)
+			defer srv.Close()
+
+			dir := t.TempDir()
+			certFile := filepath.Join(dir, "server.crt")
+			certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+			if err := os.WriteFile(certFile, certPEM, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			binDir := filepath.Join(dir, "bin")
+			if err := os.Mkdir(binDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			sleepLog := filepath.Join(dir, "sleeps")
+			stub := "#!/bin/sh\necho \"$1\" >> \"$SLEEP_LOG\"\n"
+			if err := os.WriteFile(filepath.Join(binDir, "sleep"), []byte(stub), 0o700); err != nil { //nolint:gosec // a test stub that must be executable
+				t.Fatal(err)
+			}
+			scriptFile := filepath.Join(dir, "deploy.sh")
+			if err := os.WriteFile(scriptFile, []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			env := []string{
+				"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"HOME=" + dir, "TMPDIR=" + dir,
+				"SLEEP_LOG=" + sleepLog,
+				"CURL_CA_BUNDLE=" + certFile,
+				"TIERPLAN_URL=" + srv.URL + tc.prefix,
+				"TIERPLAN_TOKEN=" + apiTestToken,
+				"ENV_ID=e1", "STACK_ID=s1",
+			}
+			if tc.unset != "" {
+				var kept []string
+				for _, e := range env {
+					if !strings.HasPrefix(e, tc.unset+"=") {
+						kept = append(kept, e)
+					}
+				}
+				env = kept
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "bash", scriptFile) //nolint:gosec // G204: the script is the page's example, written to a temporary file
+			cmd.Env = env
+			var stdout, stderr strings.Builder
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			code := 0
+			if err := cmd.Run(); err != nil {
+				ee, isExit := err.(*exec.ExitError)
+				if !isExit {
+					t.Fatalf("the script did not run: %v", err)
+				}
+				code = ee.ExitCode()
+			}
+			report := fmt.Sprintf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+
+			if !tc.wantExit(code) {
+				t.Errorf("unexpected exit code\n%s", report)
+			}
+			for _, w := range tc.wantStdout {
+				if !strings.Contains(stdout.String(), w) {
+					t.Errorf("standard output lacks %q\n%s", w, report)
+				}
+			}
+			for _, w := range tc.wantStderr {
+				if !strings.Contains(stderr.String(), w) {
+					t.Errorf("standard error lacks %q\n%s", w, report)
+				}
+			}
+			if strings.Contains(stdout.String()+stderr.String(), apiTestToken) {
+				t.Errorf("the script printed the token")
+			}
+
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			for _, c := range fake.complaints {
+				t.Errorf("%s", c)
+			}
+			if tc.wantSeen != nil && strings.Join(fake.seen, "\n") != strings.Join(tc.wantSeen, "\n") {
+				t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(fake.seen, "\n"), strings.Join(tc.wantSeen, "\n"))
+			}
+			if tc.wantSeen == nil && len(fake.seen) != 0 {
+				t.Errorf("no request was expected, got %v", fake.seen)
+			}
+			var sleeps []string
+			if b, err := os.ReadFile(sleepLog); err == nil { //nolint:gosec // G304: a file of this test's own temporary folder
+				sleeps = strings.Fields(string(b))
+			}
+			if strings.Join(sleeps, ",") != strings.Join(tc.wantSleeps, ",") {
+				t.Errorf("the script waited %v, want %v (the Retry-After of each answer)\n%s", sleeps, tc.wantSleeps, report)
+			}
+			for _, s := range sleeps {
+				if _, err := strconv.Atoi(s); err != nil {
+					t.Errorf("sleep was asked for %q", s)
+				}
+			}
+		})
+	}
+}
+
+// apiLimitsSection and apiRotateSection are the sections whose numbers the tests below hold to the code.
+const (
+	apiLimitsSection = "Limits"
+	apiNarrowSection = "Narrow a token to some environments"
+)
+
+// apiLimitRows is a phrase row for each number docs/api.md quotes. The numbers come from the constants of
+// the code and from the bounds of the job route's timeout parameter in openapi.json, and the words around
+// them are the page's own. The "about 12 containers" and the 60-second proxy are an estimate and not a limit
+// of the code, so the page says "about" and no row looks for them.
+func apiLimitRows(t *testing.T) []guidePhrase {
+	t.Helper()
+	timeout, ok := openAPIDoc(t).operation(t, "/api/jobs/{jobId}", "get").param("timeout")
+	if !ok || timeout.Schema.Minimum == nil || timeout.Schema.Maximum == nil {
+		t.Fatal("GET /api/jobs/{jobId} has no timeout parameter with a minimum and a maximum")
+	}
+	def, _ := timeout.Schema.Default.(float64)
+	return []guidePhrase{
+		{apiLimitsSection, fmt.Sprintf("%d failed attempts", bearerFailBurst)},
+		{apiLimitsSection, "then one more every " + guideWords(bearerFailEvery)},
+		{apiLimitsSection, fmt.Sprintf("At most %d jobs running at once", jobs.DefaultMaxRunningPerUser)},
+		{apiLimitsSection, fmt.Sprintf("At most %d waits at once", api.DefaultMaxWaits)},
+		{apiLimitsSection, fmt.Sprintf("From %d to %d seconds", int(*timeout.Schema.Minimum), int(*timeout.Schema.Maximum))},
+		{apiLimitsSection, fmt.Sprintf("%d by default", int(def))},
+		{apiLimitsSection, "kept for " + guideWords(jobs.DefaultRetention) + " after it ends"},
+		{apiLimitsSection, fmt.Sprintf("at most %d jobs are held", jobs.DefaultMaxRetained)},
+		{apiLimitsSection, fmt.Sprintf("At most %d live tokens", access.MaxLiveTokens)},
+		{apiNarrowSection, "The old secret still works for " + guideWords(access.TokenRotationOverlap)},
+		{apiLimitsSection, "`" + config.EnvAPITokens + "`"},
+		{apiLimitsSection, "`" + config.EnvAPITokenWrites + "`"},
+	}
+}
+
+// TestDocsAPILimits: every number in the limits section is the constant of the code, and the page names the
+// variables the code reads (D-20). Each row is changed in a copy of the page and must be seen.
+func TestDocsAPILimits(t *testing.T) {
+	doc := docText(t, apiDocName)
+	rows := apiLimitRows(t)
+
+	t.Run("real", func(t *testing.T) {
+		for _, p := range checkGuidePhrases(doc, rows) {
+			t.Error(p)
+		}
+	})
+	t.Run("missing section", func(t *testing.T) {
+		if got := checkGuidePhrases("# nothing", rows); len(got) == 0 {
+			t.Fatal("a page without the limits section was accepted")
+		}
+	})
+	guidePhrasesBite(t, doc, rows)
+
+	// The variable of the trusted proxies is read by a table in internal/config that exports no name for it, so
+	// the source is searched for it. The page must say it exactly as the code reads it.
+	t.Run("trusted proxies variable", func(t *testing.T) {
+		const name = "TIERPLAN_TRUSTED_PROXIES"
+		src, err := os.ReadFile("../config/config.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), `"`+name+`"`) {
+			t.Fatalf("internal/config no longer reads %s: change the page and this test", name)
+		}
+		if got := checkGuidePhrases(doc, []guidePhrase{{apiLimitsSection, "`" + name + "`"}}); len(got) != 0 {
+			t.Error(got[0])
+		}
+	})
+}
+
+var (
+	apiPathRe      = regexp.MustCompile(`/api/[A-Za-z0-9_{}$/.\-]*`)
+	apiVarRe       = regexp.MustCompile(`\$\{?[A-Za-z_][A-Za-z0-9_]*\}?`)
+	apiBraceRe     = regexp.MustCompile(`\{[^}]*\}`)
+	apiSpanRe      = regexp.MustCompile("`([^`\n]+)`")
+	apiClaimRe     = regexp.MustCompile("(?m)^\\|\\s*`(GET|POST|PUT|PATCH|DELETE) (/api/[^`\\s]+)`\\s*\\|\\s*([^|]+?)\\s*\\|")
+	apiCallRe      = regexp.MustCompile(`(?m)^\s*call (GET|POST|PUT|PATCH|DELETE) "[^"]*?(/api/[^"?]*)`)
+	apiBearerRe    = regexp.MustCompile(`Bearer\s*(\S*)`)
+	apiBearerArgRe = regexp.MustCompile(`(?:-H|--header)[ =]*["']?Authorization: Bearer`)
+	apiTokenRe     = regexp.MustCompile(`\btp[us]_[A-Za-z0-9]{20,}`)
+	apiClassWords  = map[string]string{"read-only": "read", "read and write": "write"}
+)
+
+// apiNormPath turns a path of the page or of openapi.json into one shape: a trailing dot or slash is
+// dropped, and a shell variable ($ENV_ID) or a template ({envId}) becomes {}.
+func apiNormPath(p string) string {
+	p = strings.TrimRight(p, "./-")
+	p = apiVarRe.ReplaceAllString(p, "{}")
+	return apiBraceRe.ReplaceAllString(p, "{}")
+}
+
+// apiCodeRegions are the fenced blocks and the code spans of the page: the places where it names a route.
+func apiCodeRegions(doc string) (fenced, spans []string) {
+	var block []string
+	var prose []string
+	in := false
+	for _, line := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			if in {
+				fenced = append(fenced, strings.Join(block, "\n"))
+				block = nil
+			}
+			in = !in
+			continue
+		}
+		if in {
+			block = append(block, line)
+		} else {
+			prose = append(prose, line)
+		}
+	}
+	for _, m := range apiSpanRe.FindAllStringSubmatch(strings.Join(prose, "\n"), -1) {
+		spans = append(spans, m[1])
+	}
+	return fenced, spans
+}
+
+// checkAPIRoutes reports every route the page names that is not a path of openapi.json or token-routes.md,
+// every route the page says needs a read-only or a read and write token whose x-tierplan-token says another
+// word, and every route an example calls that the page's table of token classes does not list.
+func checkAPIRoutes(doc string, ops oaDocument, tokenRoutes string) []string {
+	known := map[string]bool{}
+	for p := range ops.Paths {
+		known[apiNormPath(p)] = true
+	}
+	for _, p := range apiPathRe.FindAllString(tokenRoutes, -1) {
+		known[apiNormPath(p)] = true
+	}
+	byRoute := map[string]oaOperation{}
+	for p, byMethod := range ops.Paths {
+		for m, op := range byMethod {
+			byRoute[strings.ToUpper(m)+" "+apiNormPath(p)] = op
+		}
+	}
+
+	var bad []string
+	fenced, spans := apiCodeRegions(doc)
+	for _, region := range append(append([]string(nil), fenced...), spans...) {
+		for _, p := range apiPathRe.FindAllString(region, -1) {
+			if !known[apiNormPath(p)] {
+				bad = append(bad, fmt.Sprintf("the page names %s, which is not a path of openapi.json or token-routes.md", p))
+			}
+		}
+	}
+
+	claimed := map[string]bool{}
+	for _, line := range strings.Split(doc, "\n") {
+		m := apiClaimRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		want, isClass := apiClassWords[m[3]]
+		if !isClass {
+			continue
+		}
+		key := m[1] + " " + apiNormPath(m[2])
+		claimed[key] = true
+		op, ok := byRoute[key]
+		switch {
+		case !ok:
+			bad = append(bad, fmt.Sprintf("the page says %s %s needs a %s token, and openapi.json has no such operation", m[1], m[2], m[3]))
+		case op.TokenClass != want:
+			bad = append(bad, fmt.Sprintf("the page says %s %s needs a %s token, and openapi.json says x-tierplan-token %q", m[1], m[2], m[3], op.TokenClass))
+		}
+	}
+
+	// A route an example calls must be in that table, so its class is stated where it is used.
+	for _, region := range fenced {
+		for _, m := range apiCallRe.FindAllStringSubmatch(region, -1) {
+			if key := m[1] + " " + apiNormPath(m[2]); !claimed[key] {
+				bad = append(bad, fmt.Sprintf("an example calls %s, and the page's table does not say which token it needs", key))
+			}
+		}
+		// A curl command with no -X is a GET.
+		if strings.Contains(region, "curl") && !apiCallRe.MatchString(region) {
+			for _, p := range apiPathRe.FindAllString(region, -1) {
+				if key := "GET " + apiNormPath(p); !claimed[key] {
+					bad = append(bad, fmt.Sprintf("a curl example calls %s, and the page's table does not say which token it needs", key))
+				}
+			}
+		}
+	}
+	for _, span := range spans {
+		if !strings.Contains(span, "curl") {
+			continue
+		}
+		for _, p := range apiPathRe.FindAllString(span, -1) {
+			if key := "GET " + apiNormPath(p); !claimed[key] {
+				bad = append(bad, fmt.Sprintf("a curl example calls %s, and the page's table does not say which token it needs", key))
+			}
+		}
+	}
+	sort.Strings(bad)
+	return bad
+}
+
+// TestDocsAPIRoutes: every route in an example exists in openapi.json, with the token class the page says.
+func TestDocsAPIRoutes(t *testing.T) {
+	doc := docText(t, apiDocName)
+	ops := openAPIDoc(t)
+	tokenRoutes := docText(t, "token-routes.md")
+
+	t.Run("real", func(t *testing.T) {
+		for _, p := range checkAPIRoutes(doc, ops, tokenRoutes) {
+			t.Error(p)
+		}
+		if len(apiClaimRe.FindAllString(doc, -1)) < 5 {
+			t.Error("the page's table of token classes has fewer than the five routes the examples use")
+		}
+	})
+
+	t.Run("known-bad", func(t *testing.T) {
+		const claim = "| `POST /api/env/{envId}/stacks/{stackId}/deploys` | read and write |"
+		if !strings.Contains(doc, claim) {
+			t.Fatalf("the page's table lacks %q", claim)
+		}
+		cases := map[string]string{
+			"a read token said for a write route": strings.Replace(doc, claim, "| `POST /api/env/{envId}/stacks/{stackId}/deploys` | read-only |", 1),
+			"a route that does not exist":         doc + "\nSee `GET /api/nothing/here` too.\n",
+			"a path that does not exist":          doc + "\nSee `/api/env/{envId}/not-a-route`.\n",
+			"a claim for a route that is not":     strings.Replace(doc, claim, claim+"\n| `GET /api/not-a-route` | read-only |", 1),
+			"a route the table does not list":     strings.Replace(doc, claim, "", 1),
+		}
+		for name, bad := range cases {
+			t.Run(name, func(t *testing.T) {
+				if got := checkAPIRoutes(bad, ops, tokenRoutes); len(got) == 0 {
+					t.Fatal("the change was not noticed")
+				}
+			})
+		}
+	})
+}
+
+// checkAPINoToken reports text that looks like a token, and a Bearer in a code block that is followed by
+// something other than a variable.
+func checkAPINoToken(doc string) []string {
+	var bad []string
+	for _, m := range apiTokenRe.FindAllString(doc, -1) {
+		bad = append(bad, fmt.Sprintf("the page holds text of the shape of a token: %.8s...", m))
+	}
+	fenced, spans := apiCodeRegions(doc)
+	for _, region := range append(append([]string(nil), fenced...), spans...) {
+		if apiBearerArgRe.MatchString(region) {
+			bad = append(bad, "an example puts the token on curl's command line, where the process list shows it")
+		}
+		for _, m := range apiBearerRe.FindAllStringSubmatch(region, -1) {
+			if m[1] != "" && !strings.HasPrefix(m[1], "$") {
+				bad = append(bad, fmt.Sprintf("a Bearer in a code block is followed by %q and not by a variable", m[1]))
+			}
+		}
+	}
+	return bad
+}
+
+// TestDocsAPIShowsNoToken: no page shows a token, or a command with a token written into it.
+func TestDocsAPIShowsNoToken(t *testing.T) {
+	doc := docText(t, apiDocName)
+	if bad := checkAPINoToken(doc); len(bad) != 0 {
+		t.Fatalf("docs/%s shows a token:\n%s", apiDocName, strings.Join(bad, "\n"))
+	}
+	if !strings.Contains(doc, "Bearer $TIERPLAN_TOKEN") {
+		t.Fatal("the page has no example with Bearer $TIERPLAN_TOKEN, so the check above looked at nothing")
+	}
+	cases := map[string]string{
+		"a personal token":        doc + "\n`tpu_" + strings.Repeat("a1", 12) + "`\n",
+		"a service token":         doc + "\n```bash\necho tps_" + strings.Repeat("Z9", 15) + "\n```\n",
+		"a bearer with a value":   doc + "\n```bash\ncurl -H 'Authorization: Bearer abc123' x\n```\n",
+		"a bearer as an argument": doc + "\n```bash\ncurl -H \"Authorization: Bearer $TIERPLAN_TOKEN\" x\n```\n",
+		"a bearer in a span":      doc + "\nSend `Authorization: Bearer abc123`.\n",
+	}
+	for name, bad := range cases {
+		t.Run("known-bad/"+name, func(t *testing.T) {
+			if got := checkAPINoToken(bad); len(got) == 0 {
+				t.Fatal("the change was not noticed")
+			}
+		})
+	}
+}
+
+// apiSections are the second-level headings of docs/api.md in the order D-15 gives: the first call, what a
+// token can do, narrowing, jobs, errors, limits, what a token can never do, service accounts, the reference.
+var apiSections = []string{
+	"Five minutes to a first call",
+	"Read-only or read and write",
+	"Narrow a token to some environments",
+	"Start a deploy and wait for it",
+	"Errors by code",
+	"Limits",
+	"What a token can never do",
+	"Service accounts",
+	"The API reference",
+}
+
+// apiHeadings are the "## " headings of the page outside code fences, in order.
+func apiHeadings(doc string) []string {
+	var out []string
+	fenced := false
+	for _, line := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fenced = !fenced
+		}
+		if !fenced && strings.HasPrefix(line, "## ") {
+			out = append(out, strings.TrimSpace(strings.TrimPrefix(line, "## ")))
+		}
+	}
+	return out
+}
+
+// checkAPISections reports a heading that is missing, one that is extra and one that stands out of order.
+func checkAPISections(doc string) []string {
+	got := apiHeadings(doc)
+	var bad []string
+	pos := map[string]int{}
+	for i, h := range got {
+		pos[h] = i
+	}
+	last := -1
+	for _, want := range apiSections {
+		i, ok := pos[want]
+		switch {
+		case !ok:
+			bad = append(bad, fmt.Sprintf("the page has no section %q", want))
+		case i < last:
+			bad = append(bad, fmt.Sprintf("the section %q stands before one that must come first", want))
+		default:
+			last = i
+		}
+	}
+	if len(got) != len(apiSections) {
+		bad = append(bad, fmt.Sprintf("the page has %d sections, want %d: %q", len(got), len(apiSections), got))
+	}
+	return bad
+}
+
+// TestDocsAPISections: the page has its nine sections and they stand in the order of D-15. A page with the
+// jobs before the narrowing, a missing section and an extra one are each tried and must be seen.
+func TestDocsAPISections(t *testing.T) {
+	doc := docText(t, apiDocName)
+	for _, p := range checkAPISections(doc) {
+		t.Error(p)
+	}
+
+	moved := func() string {
+		narrow := guideSection(doc, "Narrow a token to some environments")
+		jobs := guideSection(doc, "Start a deploy and wait for it")
+		if narrow == "" || jobs == "" {
+			t.Fatal("the page lacks the narrowing or the jobs section")
+		}
+		return strings.Replace(strings.Replace(doc, narrow, "@@N@@", 1), jobs, narrow, 1)
+	}
+	swapped := strings.Replace(moved(), "@@N@@", guideSection(doc, "Start a deploy and wait for it"), 1)
+	cases := map[string]string{
+		"jobs before narrowing":   swapped,
+		"a section missing":       strings.Replace(doc, "## Limits\n", "### Limits\n", 1),
+		"an extra section":        doc + "\n## One more\n",
+		"a section renamed":       strings.Replace(doc, "## The API reference", "## The reference", 1),
+		"a heading in a fence":    strings.Replace(doc, "## Errors by code", "```\n## Errors by code\n```", 1),
+		"errors after the limits": strings.Replace(strings.Replace(doc, "## Errors by code", "## @@E@@", 1), "## Limits", "## Errors by code", 1),
+	}
+	for name, bad := range cases {
+		t.Run("known-bad/"+name, func(t *testing.T) {
+			if got := checkAPISections(bad); len(got) == 0 {
+				t.Fatal("the change was not noticed")
+			}
+		})
+	}
+}

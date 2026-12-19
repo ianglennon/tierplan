@@ -269,7 +269,7 @@ mkdir "${chg_repo}"
 chg_git() { git -C "${chg_repo}" -c user.name="Test Author" -c user.email="test@example.invalid" -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 chg_git init -q -b main
 mkdir -p "${chg_repo}/internal" "${chg_repo}/docs/proxy" "${chg_repo}/docs/img" "${chg_repo}/notes"
-for chg_f in internal/x.go docs/guide.md docs/reverse-proxy.md docs/proxy/nginx.conf README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md Makefile; do
+for chg_f in internal/x.go docs/guide.md docs/reverse-proxy.md docs/homepage.md docs/proxy/nginx.conf README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md Makefile; do
   printf 'base %s\n' "${chg_f}" >"${chg_repo}/${chg_f}"
 done
 chg_git add -A
@@ -293,6 +293,7 @@ chg_branch() {
 chg_docs="$(chg_branch docs-only docs/guide.md README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md docs/img/diagram.png)"
 chg_docs_go="$(chg_branch docs-plus-go docs/guide.md internal/x.go)"
 chg_revproxy="$(chg_branch reverse-proxy docs/reverse-proxy.md)"
+chg_homepage="$(chg_branch homepage docs/homepage.md)"
 chg_nonmd="$(chg_branch docs-non-md docs/proxy/nginx.conf)"
 chg_mdout="$(chg_branch md-outside-docs notes/NOTICE.md)"
 chg_othermd="$(chg_branch top-level-other-md NOTES.md)"
@@ -320,6 +321,7 @@ chg_unknown="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 expect pass "ci-changes-docs-only" chg_is false "${chg_repo}" "${chg_root}" "${chg_docs}"
 expect pass "ci-changes-docs-plus-go" chg_is true "${chg_repo}" "${chg_root}" "${chg_docs_go}"
 expect pass "ci-changes-exception-reverse-proxy" chg_is true "${chg_repo}" "${chg_root}" "${chg_revproxy}"
+expect pass "ci-changes-exception-homepage" chg_is true "${chg_repo}" "${chg_root}" "${chg_homepage}"
 expect pass "ci-changes-docs-non-md" chg_is true "${chg_repo}" "${chg_root}" "${chg_nonmd}"
 expect pass "ci-changes-md-outside-docs" chg_is true "${chg_repo}" "${chg_root}" "${chg_mdout}"
 expect pass "ci-changes-top-level-other-md" chg_is true "${chg_repo}" "${chg_root}" "${chg_othermd}"
@@ -1264,7 +1266,7 @@ e2e_room() { # <workflow> <playwright config>: the e2e job's minutes above globa
 printf 'jobs:\n  t:\n    steps:\n      - name: Upload\n        if: failure()\n        uses: actions/upload-artifact@x\n' >"${scratch}/upload-failure-only.yml"
 expect fail "ci-upload-on-failure-only-is-caught" upload_on_cancel "${scratch}/upload-failure-only.yml"
 expect pass "ci-uploads-run-on-cancel" upload_on_cancel .github/workflows/ci.yml
-sed 's/^    timeout-minutes: 45$/    timeout-minutes: 30/' .github/workflows/ci.yml >"${scratch}/ci-e2e-30.yml"
+sed 's/^    timeout-minutes: 55$/    timeout-minutes: 30/' .github/workflows/ci.yml >"${scratch}/ci-e2e-30.yml"
 expect fail "ci-e2e-timeout-without-room-is-caught" e2e_room "${scratch}/ci-e2e-30.yml" e2e/playwright.config.ts
 expect pass "ci-e2e-timeout-leaves-room" e2e_room .github/workflows/ci.yml e2e/playwright.config.ts
 
@@ -1740,6 +1742,177 @@ mk_toolchain_fixture "${tcfix}" "go9.9.9"
 expect fail "go-toolchain-active-differs" env GOTOOLCHAIN=local scripts/go-toolchain-check.sh "${tcfix}"
 expect_out "go-toolchain-active-differs names the pin" "go.mod pins go9.9.9"
 expect_out "go-toolchain-active-differs names the host Go" "${host_go}"
+
+# --- release reference check (45-06, D-11, AM-04) ---
+# A small snapshot made by hand: a reference directory, a dist directory with
+# checksums.txt and the configuration goreleaser would write. Nothing is built.
+mk_ref_fixture() {
+  local dir="$1" h l
+  rm -rf "${dir}"
+  mkdir -p "${dir}/dist" "${dir}/ref"
+  printf '<html>reference</html>\n' >"${dir}/ref/tierplan-api-reference.html"
+  printf 'notices\n' >"${dir}/ref/tierplan-api-reference-licences.txt"
+  h="$(sha256sum "${dir}/ref/tierplan-api-reference.html" | cut -d' ' -f1)"
+  l="$(sha256sum "${dir}/ref/tierplan-api-reference-licences.txt" | cut -d' ' -f1)"
+  printf '%s  keepalived-2.4.3.tar.gz\n%s  tierplan-api-reference.html\n%s  tierplan-api-reference-licences.txt\n' \
+    "$(printf x | sha256sum | cut -d' ' -f1)" "${h}" "${l}" >"${dir}/dist/checksums.txt"
+  cat >"${dir}/dist/config.yaml" <<'YAML'
+project_name: tierplan
+release:
+  prerelease: auto
+  extra_files:
+    - glob: build/keepalived/keepalived-2.4.3.tar.gz
+    - glob: build/api/tierplan-api-reference.html
+    - glob: build/api/tierplan-api-reference-licences.txt
+checksum:
+  name_template: checksums.txt
+  extra_files:
+    - glob: build/keepalived/keepalived-2.4.3.tar.gz
+    - glob: build/api/tierplan-api-reference.html
+    - glob: build/api/tierplan-api-reference-licences.txt
+dockers_v2:
+  - id: tierplan
+    extra_files:
+      - LICENSE
+YAML
+}
+rrc="${scratch}/rrc"
+mk_ref_fixture "${rrc}"
+expect pass "release-reference-good" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+mk_ref_fixture "${rrc}"
+sed -i 's/^[0-9a-f]\{64\}  tierplan-api-reference.html$/0000000000000000000000000000000000000000000000000000000000000000  tierplan-api-reference.html/' "${rrc}/dist/checksums.txt"
+expect fail "release-reference-wrong-hash" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-wrong-hash names the file" "tierplan-api-reference.html has sha256 0000"
+mk_ref_fixture "${rrc}"
+sed -i '/  tierplan-api-reference-licences.txt$/d' "${rrc}/dist/checksums.txt"
+expect fail "release-reference-no-checksum-line" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-no-checksum-line names the file" "tierplan-api-reference-licences.txt is not listed in"
+mk_ref_fixture "${rrc}"
+grep '  tierplan-api-reference.html$' "${rrc}/dist/checksums.txt" >"${rrc}/dist/extra-line" && cat "${rrc}/dist/extra-line" >>"${rrc}/dist/checksums.txt"
+expect fail "release-reference-doubled-checksum-line" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-doubled-checksum-line says so" "tierplan-api-reference.html is listed 2 times"
+mk_ref_fixture "${rrc}"
+awk '/^release:/ {r=1} /^checksum:/ {r=0} !(r && /tierplan-api-reference.html$/)' "${rrc}/dist/config.yaml" >"${rrc}/dist/config.new" && mv "${rrc}/dist/config.new" "${rrc}/dist/config.yaml"
+expect fail "release-reference-not-in-release-block" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-not-in-release-block names the block" "tierplan-api-reference.html is not under release.extra_files"
+mk_ref_fixture "${rrc}"
+awk '/^checksum:/ {r=1} /^dockers_v2:/ {r=0} !(r && /tierplan-api-reference-licences.txt$/)' "${rrc}/dist/config.yaml" >"${rrc}/dist/config.new" && mv "${rrc}/dist/config.new" "${rrc}/dist/config.yaml"
+expect fail "release-reference-not-in-checksum-block" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-not-in-checksum-block names the block" "tierplan-api-reference-licences.txt is not under checksum.extra_files"
+mk_ref_fixture "${rrc}"
+printf '    - glob: build/api/tierplan-api-reference.html\n' >>"${rrc}/dist/config.yaml"
+sed -i 's|^      - LICENSE$|      - LICENSE\n      - build/api/tierplan-api-reference.html|' "${rrc}/dist/config.yaml"
+expect pass "release-reference-image-block-ignored" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+mk_ref_fixture "${rrc}"
+: >"${rrc}/ref/tierplan-api-reference.html"
+expect fail "release-reference-empty-file" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-empty-file says so" "tierplan-api-reference.html is empty"
+mk_ref_fixture "${rrc}"
+rm "${rrc}/ref/tierplan-api-reference-licences.txt"
+expect fail "release-reference-missing-file" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-missing-file says so" "tierplan-api-reference-licences.txt does not exist"
+mk_ref_fixture "${rrc}"
+rm "${rrc}/dist/checksums.txt"
+expect fail "release-reference-no-snapshot" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
+expect_out "release-reference-no-snapshot names the file" "checksums.txt does not exist"
+
+# --- API reference licence notices (45-06, D-13, T-45-16) ---
+# A fake page with the licence banners the check reads, and a notices file for it.
+npg="${scratch}/notices-page.html"
+nnt="${scratch}/notices.txt"
+printf '%s\n' '/*!sc*/' '<script>/*! @license DOMPurify 3.4.17 | (c) Cure53 and other contributors | Released under the Apache license 2.0 */' \
+  '/*! js-yaml 5.4.1 https://github.com/nodeca/js-yaml @license MIT */' \
+  '/** FlexSearch.js v0.8.212 (Bundle)\r\n * Author and Copyright: Thomas Wilkerling\r\n */' >"${npg}"
+printf '%s\n' 'DOMPurify 3.4.17 Cure53 and other contributors' 'FlexSearch 0.8.212 Thomas Wilkerling' 'js-yaml@5.4.3' >"${nnt}"
+expect pass "api-notices-complete" node scripts/api-reference-notices-check.mjs "${npg}" "${nnt}"
+printf '%s\n' 'DOMPurify 3.4.17 Cure53 and other contributors' 'js-yaml@5.4.3' >"${scratch}/notices-no-flex.txt"
+expect fail "api-notices-library-missing" node scripts/api-reference-notices-check.mjs "${npg}" "${scratch}/notices-no-flex.txt"
+expect_out "api-notices-library-missing names it" "no notice for FlexSearch 0.8.212"
+printf '%s\n' 'DOMPurify 3.4.16 Cure53 and other contributors' 'FlexSearch 0.8.212 Thomas Wilkerling' 'js-yaml@5.4.3' >"${scratch}/notices-old-version.txt"
+expect fail "api-notices-version-differs" node scripts/api-reference-notices-check.mjs "${npg}" "${scratch}/notices-old-version.txt"
+expect_out "api-notices-version-differs names it" "no notice for DOMPurify 3.4.17"
+printf '%s\n' 'DOMPurify 3.4.17 Cure53 and other contributors' 'FlexSearch 0.8.212 Thomas Wilkerling' >"${scratch}/notices-no-yaml.txt"
+expect fail "api-notices-unlisted-library" node scripts/api-reference-notices-check.mjs "${npg}" "${scratch}/notices-no-yaml.txt"
+expect_out "api-notices-unlisted-library names it" "no notice for js-yaml 5.4.1"
+printf '%s\n' '/*! @license DOMPurify 3.4.17 | (c) Cure53 and other contributors */' '/*! something unnamed */' >"${scratch}/notices-page-unnamed.html"
+expect fail "api-notices-banner-without-identity" node scripts/api-reference-notices-check.mjs "${scratch}/notices-page-unnamed.html" "${nnt}"
+expect_out "api-notices-banner-without-identity prints it" "something unnamed"
+printf '%s\n' '/*! js-yaml 5.4.1 @license MIT */' >"${scratch}/notices-page-nobanners.html"
+expect fail "api-notices-expected-banners-absent" node scripts/api-reference-notices-check.mjs "${scratch}/notices-page-nobanners.html" "${nnt}"
+expect_out "api-notices-expected-banners-absent says so" "the banner of DOMPurify was not found"
+
+# --- API reference licence notices inside the page (45-06, AM-10) ---
+# A small page shaped like the built one (policy, telemetry flag, the template's placeholder)
+# and a notices text with markup characters, "$" patterns and a host the allowed list does not
+# know. The text must survive the round trip exactly; the section must hold no tag, link or
+# script; and the static check must examine the rest of the page as strictly as before.
+emb="${scratch}/embed"
+mkdir -p "${emb}"
+cat >"${emb}/base.html" <<'EOF'
+<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"></head><body><script>const __redoc_options = {"disableTelemetry":true};</script>
+<!-- tierplan-licence-notices:here -->
+</body></html>
+EOF
+printf '%s\n' 'Notices for DOMPurify 3.4.17 <b>bold</b> & "quoted" it'"'"'s $& $1 &amp; &lt;' \
+  'see https://notlisted.example.org/licence for the text' '' 'last line, no trailing space' >"${emb}/notices.txt"
+embed="scripts/api-reference-notices-embed.mjs"
+check="scripts/api-reference-check.sh"
+cp "${emb}/base.html" "${emb}/page.html"
+expect pass "api-embed-embeds" node "${embed}" embed "${emb}/page.html" "${emb}/notices.txt"
+expect pass "api-embed-verifies" node "${embed}" verify "${emb}/page.html" "${emb}/notices.txt"
+expect pass "api-embed-check-ignores-notice-urls-in-the-section" "${check}" "${emb}/page.html"
+cp "${emb}/base.html" "${emb}/page2.html"
+node "${embed}" embed "${emb}/page2.html" "${emb}/notices.txt"
+expect pass "api-embed-same-bytes-twice" cmp "${emb}/page.html" "${emb}/page2.html"
+expect pass "api-embed-page-without-section-checked-as-before" "${check}" "${emb}/base.html"
+expect fail "api-embed-verify-needs-the-section" node "${embed}" verify "${emb}/base.html" "${emb}/notices.txt"
+expect_out "api-embed-verify-needs-the-section says so" "no licence notices section"
+expect fail "api-embed-banner-check-refuses-an-embedded-page" node scripts/api-reference-notices-check.mjs "${emb}/page.html" "${emb}/notices.txt"
+expect_out "api-embed-banner-check-refuses-an-embedded-page says why" "before they are embedded"
+
+# The build fails on a missing section, an altered one, a second one and markup in it.
+# The section spans lines (the text has line ends), so these two cut and copy it with node.
+node -e 'const fs=require("fs");const p=fs.readFileSync(process.argv[1],"utf8");const b=p.indexOf("<!-- tierplan-licence-notices:begin -->");const e=p.indexOf("<!-- tierplan-licence-notices:end -->")+"<!-- tierplan-licence-notices:end -->".length;fs.writeFileSync(process.argv[2],p.slice(0,b)+p.slice(e));fs.writeFileSync(process.argv[3],p+p.slice(b,e))' \
+  "${emb}/page.html" "${emb}/page-missing.html" "${emb}/page-twice.html"
+expect fail "api-embed-section-missing" node "${embed}" verify "${emb}/page-missing.html" "${emb}/notices.txt"
+expect_out "api-embed-section-missing says so" "no licence notices section"
+sed 's/no trailing space/no trailing spice/' "${emb}/page.html" >"${emb}/page-altered.html"
+expect fail "api-embed-section-altered" node "${embed}" verify "${emb}/page-altered.html" "${emb}/notices.txt"
+expect_out "api-embed-section-altered says so" "differ from"
+sed 's/&lt;b&gt;bold&lt;\/b&gt;/<b>bold<\/b>/' "${emb}/page.html" >"${emb}/page-markup.html"
+expect fail "api-embed-section-unescaped-markup" node "${embed}" verify "${emb}/page-markup.html" "${emb}/notices.txt"
+expect_out "api-embed-section-unescaped-markup says so" "unescaped < or >"
+expect fail "api-embed-check-refuses-unescaped-markup" "${check}" "${emb}/page-markup.html"
+sed 's/ &amp; &quot;quoted/ \& \&quot;quoted/' "${emb}/page.html" >"${emb}/page-bareamp.html"
+expect fail "api-embed-section-bare-ampersand" node "${embed}" verify "${emb}/page-bareamp.html" "${emb}/notices.txt"
+expect_out "api-embed-section-bare-ampersand says so" "not one of the escapes"
+expect fail "api-embed-section-twice" node "${embed}" verify "${emb}/page-twice.html" "${emb}/notices.txt"
+expect_out "api-embed-section-twice says so" "exactly once"
+expect fail "api-embed-check-refuses-two-sections" "${check}" "${emb}/page-twice.html"
+expect fail "api-embed-embed-twice" node "${embed}" embed "${emb}/page.html" "${emb}/notices.txt"
+expect_out "api-embed-embed-twice says so" "already holds"
+printf '<html><body></body></html>\n' >"${emb}/page-noplaceholder.html"
+expect fail "api-embed-no-placeholder" node "${embed}" embed "${emb}/page-noplaceholder.html" "${emb}/notices.txt"
+expect_out "api-embed-no-placeholder says so" "placeholder"
+expect fail "api-embed-placeholder-left-in-page" node "${embed}" verify "${emb}/base.html" "${emb}/notices.txt"
+
+# The static check is not loosened by the section: a script in it, a host outside it, a remote
+# script, a missing policy and telemetry on are all still found. Only the section may hold the
+# notices' own URLs.
+sed 's#<pre id="licence-notices-text">#<pre id="licence-notices-text"><script src="https://evil.example.net/x.js"></script>#' "${emb}/page.html" >"${emb}/page-script.html"
+expect fail "api-embed-check-refuses-a-script-in-the-section" "${check}" "${emb}/page-script.html"
+expect_out "api-embed-check-refuses-a-script-in-the-section says so" "tag or an unescaped"
+sed 's#<body>#<body><a href="https://notlisted.example.org/x">x</a>#' "${emb}/page.html" >"${emb}/page-host-outside.html"
+expect fail "api-embed-check-host-outside-section" "${check}" "${emb}/page-host-outside.html"
+expect_out "api-embed-check-host-outside-section names it" "the host notlisted.example.org appears and is not in"
+sed 's#<body>#<body><script src="https://cdn.example.net/x.js"></script>#' "${emb}/page.html" >"${emb}/page-remote-script.html"
+expect fail "api-embed-check-remote-script-outside-section" "${check}" "${emb}/page-remote-script.html"
+expect_out "api-embed-check-remote-script-outside-section names it" "an element loads from another host"
+sed "s#default-src 'none'#default-src *#" "${emb}/page.html" >"${emb}/page-nopolicy.html"
+expect fail "api-embed-check-policy-outside-section" "${check}" "${emb}/page-nopolicy.html"
+expect_out "api-embed-check-policy-outside-section says so" "no Content-Security-Policy"
+sed 's/"disableTelemetry":true/"disableTelemetry":false/' "${emb}/page.html" >"${emb}/page-telemetry.html"
+expect fail "api-embed-check-telemetry-outside-section" "${check}" "${emb}/page-telemetry.html"
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"

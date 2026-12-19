@@ -33,13 +33,17 @@
 #   docs/reverse-proxy.md       scripts/proxy-smoke.sh greps each line of docs/proxy/*
 #                               in it, inside the smoke itself (the proxy-smoke job,
 #                               skipped on the fast path)
+#   docs/homepage.md            scripts/homepage-smoke.sh takes the widget's YAML from
+#                               it and runs that YAML in a real Homepage; the smoke is
+#                               a step of the e2e job, which the fast path skips (D-32)
 # A doc that a job outside make docs-check starts to read goes on the exception list
 # in the same change.
 #
 # Why the other docs that checks read are NOT exceptions: on a prose-only change the
 # docs job (make docs-check) runs every check that reads prose. That is the TestDocs*
 # Go tests (README.md, https.md, ingress.md, install-in-swarm.md, agent.md,
-# permissions.md, token-routes.md, and every page under docs/ for banned strings), the
+# permissions.md, token-routes.md, api.md, homepage.md, access.md, threat-model.md, and
+# every page under docs/ for banned strings), the
 # *.docs.test.* web tests (vulnerabilities.md) and the quarantine check (testing.md).
 # gen-check's prose inputs, permissions.md and token-routes.md, are each compared by a
 # TestDocs test too. No test compares the README's docker run with
@@ -71,6 +75,7 @@ fail_safe() {
 is_prose() {
   case "$1" in
     docs/reverse-proxy.md) return 1 ;;
+    docs/homepage.md) return 1 ;;
     docs/*.md | README.md | CONTRIBUTING.md | CODE_OF_CONDUCT.md | SECURITY.md) return 0 ;;
     docs/*.png | docs/*.jpg | docs/*.jpeg | docs/*.gif | docs/*.svg | docs/*.webp) return 0 ;;
     *) return 1 ;;

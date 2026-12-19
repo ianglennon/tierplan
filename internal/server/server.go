@@ -727,6 +727,16 @@ func rollbackRestore(ctx context.Context, cfg config.Config, log *slog.Logger, d
 	return nil
 }
 
+// The budget of failed bearer-token attempts, per client address (D-12, AM-07). An address may fail
+// bearerFailBurst times at once and then once per bearerFailEvery; an address not seen for bearerFailIdle is
+// forgotten. The budget has a limiter of its own so a broken script cannot lock browser sign-in. The API
+// reference and the access guide quote these numbers, and a test compares them with the pages.
+const (
+	bearerFailBurst = 10
+	bearerFailEvery = 6 * time.Second
+	bearerFailIdle  = 10 * time.Minute
+)
+
 // assemble loads the master key, opens and migrates the database and builds the
 // server on the prepared, locked data directory. It closes what it opened when it
 // fails, and leaves the lock to its caller.
@@ -1482,9 +1492,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		authn = bo.wrapAuth(authn)
 	}
 	// One credential per request: a TierPlan bearer, or else the session (D-02, D-03).
-	// Failed bearer attempts have a limiter of their own: ten at once, then one per 6 s per address,
-	// so a broken script cannot lock browser sign-in (D-12).
-	bearerLimiter := auth.NewIPLimiter(6*time.Second, 10, 10*time.Minute, bo.tokenClock)
+	// Failed bearer attempts have a limiter of their own: bearerFailBurst at once, then one per bearerFailEvery
+	// per address, so a broken script cannot lock browser sign-in (D-12).
+	bearerLimiter := auth.NewIPLimiter(bearerFailEvery, bearerFailBurst, bearerFailIdle, bo.tokenClock)
 	// A token's last use is kept in memory and written once a minute, never on the request path (D-13).
 	tokenUsage := auth.NewTokenUsage(st, log, bo.tokenClock)
 	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage, Enabled: inst.APITokensEnabled, Audit: aud, Log: log})

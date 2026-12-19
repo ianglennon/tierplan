@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 The TierPlan Authors
+#
+# Hosts that may appear as TEXT in the built API reference (plan 45-03).
+# scripts/api-reference-check.sh fails on any other http or https host in the file.
+#
+# These are strings in the bundled code and in the document's descriptions: XML
+# namespaces, licence and help links, comments, the names of tools a reader might
+# paste the page into. They are not loads. What proves that the page loads
+# nothing from outside is the content security policy in csp.hbs (default-src
+# 'none') and the browser check in e2e/api-reference/offline.mjs, which records
+# every request of a page that is opened, searched and scrolled. This list exists
+# so that a new host in a later @redocly/cli version, or in a new description, is
+# looked at by a person before it ships: add a line only after reading where it
+# comes from.
+#
+# One host per line, then a comment saying why it may appear. Lines that start
+# with # are ignored.
+
+www.w3.org              # XML and SVG namespace URIs inside the bundle
+redocly.com             # documentation, licence and help links in the bundle
+cdn.redocly.com         # a string in the bundle (not requested: the policy blocks it)
+cdn.redoc.ly            # the sidebar badge logo; the policy blocks the request
+otel.cloud.redocly.com  # the telemetry endpoint string; the page bakes disableTelemetry true
+github.com              # source and issue links in the bundle and the document
+react.dev               # an error-message link inside React
+reactrouter.com         # an error-message link inside React Router
+yarnpkg.com             # a package-manager link in the bundle
+commonmark.org          # Markdown help link in the bundle
+en.wikipedia.org        # a reference link in the bundle
+claude.ai               # the "open in" share targets Redoc lists as text
+chatgpt.com             # the "open in" share targets Redoc lists as text
+example.com             # example values in the bundle and in openapi.json
+localhost               # a base URL that the router code builds, and an example value
+host                    # the placeholder in an example (https://host/path.git)
+tierplan.example.com    # the example address in the introduction's curl command (openapi_intro.md); text only, the page loads nothing from it
