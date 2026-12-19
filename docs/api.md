@@ -80,7 +80,7 @@ This script starts a deploy of a stack that already exists, waits until the depl
 - `ENV_ID`, the environment's ID
 - `STACK_ID`, the stack's ID
 
-You find the IDs with two read calls: `curl ... "$TIERPLAN_URL/api/environments" | jq '.items[] | {id, name}'` and `curl ... "$TIERPLAN_URL/api/env/$ENV_ID/stacks" | jq '.items[] | {id, name, hasDraft}'`, sent with the same header as above.
+You find the IDs with two read calls: `curl ... "$TIERPLAN_URL/api/environments" | jq '.items[] | {id, name}'` and `curl ... "$TIERPLAN_URL/api/env/$ENV_ID/stacks" | jq '.items[] | select(.managed) | {id, name}'`, sent with the same header as above. Only a stack that TierPlan manages has an ID to deploy.
 
 <!-- api-example: deploy -->
 ```bash
@@ -210,11 +210,39 @@ Not every call that takes time is a job. These do their work first and answer wh
 - **Update checks** (`POST /api/env/{envId}/updates/check` and `POST /api/fleet/updates/check`). A check that takes longer than 60 seconds answers `504 check_timed_out`. What it learned is kept, and it is safe to try again.
 - **The first git fetch of a large repository** (`POST /api/env/{envId}/stacks/{stackId}/git/pull`) can be slow, because it brings the whole repository over. Later fetches are quick.
 
+## Errors by code
+
+An error answers with a status and a JSON body of type `application/problem+json`. Its `type` is the code, `title` is the words for the status, and `detail` is a sentence for a person. A script should act on the status and the code, and only show the sentence. Two answers have no code, and the table says so.
+
+| Status | Code | What it means | What to do |
+|---|---|---|---|
+| 400 | `token_in_query` | The request carried a token in its URL. | Send the token in the `Authorization: Bearer` header only. Treat the token as leaked: rotate or revoke it. |
+| 401 | none | No credential was sent. | Send the header. |
+| 401 | `invalid_token` | The token is wrong, unknown, revoked or expired, or its owner is disabled. The answer never says which; the audit log does. | Check the token, or make a new one. Do not retry the same token in a loop: every failure counts against the budget for failed attempts. |
+| 403 | `token_read_only` | A read-only token called a route that changes things. | Use a read and write token. |
+| 403 | `token_not_permitted` | No token may call this route, even a read and write one. | Do it in the browser. [What a token can never do](#what-a-token-can-never-do). |
+| 403 | `session_required` | The route is only for a person who signed in. | Do it in the browser. |
+| 403 | `api_tokens_disabled` | An admin has turned API tokens off for everyone. | Ask an admin. Tokens work again when the switch is back on. |
+| 403 | `api_writes_disabled` | An admin has turned write tokens off, and this call needed a write. | Ask an admin. Reads still work. |
+| 403 | none | The token's owner may not do this on this environment. | Ask for the role, or use another token. |
+| 404 | `environment_not_found` | The environment does not exist, or it is not on this token's list. The answer is the same for both. | Check the ID, and the environments the token covers. |
+| 404 | `job_not_found` | The job is unknown, has expired or been dropped, was lost in a restart, or is not visible to this token. | Look at the stack's page in TierPlan. See [Limits](#limits). |
+| 409 | `draft_changed` | The draft is not at the version you named: someone saved or discarded it since you read it. | Read the draft again, look at it, and send the new version. |
+| 409 | `concurrent_unacknowledged` | Someone deployed this stack after the draft was started, and a deploy never overwrites a newer one unseen. | Look at what changed in TierPlan. Send `"acknowledgeConcurrent": true` only when you mean to deploy over it. |
+| 409 | `operation_locked` | Another stack operation runs on this environment. Nothing was started. | Wait until it ends and try again. The `detail` names it. A script run twice meets this. |
+| 429 | `rate_limited` | Too many failed token attempts from this address. | Wait `Retry-After` seconds, and fix the token. |
+| 429 | `too_many_deploys` | The owner already has the most jobs running at once. | Wait `Retry-After` seconds and start it again. |
+| 429 | `too_many_streams` | The owner already has the most waits and event streams open. | Close one, or wait `Retry-After` seconds. |
+| 503 | `jobs_unavailable` | The job's status could not be checked just now. This does not mean the job is gone. | Ask again after `Retry-After` seconds. |
+| 504 | `check_timed_out` | An update check took longer than 60 seconds. What it learned is kept. | It is safe to try again. |
+
+`429 rate_limited`, `429 too_many_deploys`, `429 too_many_streams` and `503 jobs_unavailable` carry a `Retry-After` header in whole seconds. No other answer in this table does. Other routes have codes of their own, and each operation of [the API reference](#the-api-reference) lists them.
+
 ## Limits
 
 | Limit | What it is |
 |---|---|
-| Failed token attempts | Each address may make 10 failed attempts, then one more every 6 seconds. The next one answers `429 rate_limited` with `Retry-After`, before any lookup. Behind a proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every client looks like the proxy, so they share one budget and a few bad attempts from anyone can make the proxy's address answer `429` for every token. |
+| Failed token attempts | Each address may make 10 failed attempts, then one more every 6 seconds. When an address has none left, every request it sends with a token, a good one too, answers `429 rate_limited` with `Retry-After`, before any lookup. Behind a proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every client looks like the proxy, so they share one budget and a few bad attempts from anyone can make the proxy's address answer `429` for every token. |
 | Successful requests | Not limited. There is no rate limit on a token's successful calls. |
 | Running jobs | At most 5 jobs running at once for one owner, the owner's browser included. A service account has its own 5. The sixth start answers `429 too_many_deploys` with `Retry-After`. |
 | Waits | At most 8 waits at once for one owner, counted together with the owner's open event streams. The ninth answers `429 too_many_streams` with `Retry-After`. |

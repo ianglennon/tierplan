@@ -619,3 +619,92 @@ func TestDocsAPIShowsNoToken(t *testing.T) {
 		})
 	}
 }
+
+// apiSections are the second-level headings of docs/api.md in the order D-15 gives: the first call, what a
+// token can do, narrowing, jobs, errors, limits, what a token can never do, service accounts, the reference.
+var apiSections = []string{
+	"Five minutes to a first call",
+	"Read-only or read and write",
+	"Narrow a token to some environments",
+	"Start a deploy and wait for it",
+	"Errors by code",
+	"Limits",
+	"What a token can never do",
+	"Service accounts",
+	"The API reference",
+}
+
+// apiHeadings are the "## " headings of the page outside code fences, in order.
+func apiHeadings(doc string) []string {
+	var out []string
+	fenced := false
+	for _, line := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fenced = !fenced
+		}
+		if !fenced && strings.HasPrefix(line, "## ") {
+			out = append(out, strings.TrimSpace(strings.TrimPrefix(line, "## ")))
+		}
+	}
+	return out
+}
+
+// checkAPISections reports a heading that is missing, one that is extra and one that stands out of order.
+func checkAPISections(doc string) []string {
+	got := apiHeadings(doc)
+	var bad []string
+	pos := map[string]int{}
+	for i, h := range got {
+		pos[h] = i
+	}
+	last := -1
+	for _, want := range apiSections {
+		i, ok := pos[want]
+		switch {
+		case !ok:
+			bad = append(bad, fmt.Sprintf("the page has no section %q", want))
+		case i < last:
+			bad = append(bad, fmt.Sprintf("the section %q stands before one that must come first", want))
+		default:
+			last = i
+		}
+	}
+	if len(got) != len(apiSections) {
+		bad = append(bad, fmt.Sprintf("the page has %d sections, want %d: %q", len(got), len(apiSections), got))
+	}
+	return bad
+}
+
+// TestDocsAPISections: the page has its nine sections and they stand in the order of D-15. A page with the
+// jobs before the narrowing, a missing section and an extra one are each tried and must be seen.
+func TestDocsAPISections(t *testing.T) {
+	doc := docText(t, apiDocName)
+	for _, p := range checkAPISections(doc) {
+		t.Error(p)
+	}
+
+	moved := func() string {
+		narrow := guideSection(doc, "Narrow a token to some environments")
+		jobs := guideSection(doc, "Start a deploy and wait for it")
+		if narrow == "" || jobs == "" {
+			t.Fatal("the page lacks the narrowing or the jobs section")
+		}
+		return strings.Replace(strings.Replace(doc, narrow, "@@N@@", 1), jobs, narrow, 1)
+	}
+	swapped := strings.Replace(moved(), "@@N@@", guideSection(doc, "Start a deploy and wait for it"), 1)
+	cases := map[string]string{
+		"jobs before narrowing":   swapped,
+		"a section missing":       strings.Replace(doc, "## Limits\n", "### Limits\n", 1),
+		"an extra section":        doc + "\n## One more\n",
+		"a section renamed":       strings.Replace(doc, "## The API reference", "## The reference", 1),
+		"a heading in a fence":    strings.Replace(doc, "## Errors by code", "```\n## Errors by code\n```", 1),
+		"errors after the limits": strings.Replace(strings.Replace(doc, "## Errors by code", "## @@E@@", 1), "## Limits", "## Errors by code", 1),
+	}
+	for name, bad := range cases {
+		t.Run("known-bad/"+name, func(t *testing.T) {
+			if got := checkAPISections(bad); len(got) == 0 {
+				t.Fatal("the change was not noticed")
+			}
+		})
+	}
+}
