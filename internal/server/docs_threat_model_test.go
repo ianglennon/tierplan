@@ -13,6 +13,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/jobs"
 )
 
 // These tests keep docs/threat-model.md honest about API tokens and service accounts (Phase 45, DOC-10, D-33 to
@@ -54,11 +59,21 @@ var tmPinnedHeadings = map[int]string{
 	106: "**Homepage sends its token to whatever answers at TierPlan's address (accepted; T-45-20).**",
 }
 
-// tmRisk is one numbered item of "Residual risks". Letter is "a" for 68a, the one item that has one.
+// tmCorrected are the corrections that Phase 44 made necessary, kept under their old numbers (D-33): since
+// Phase 44 an instance admin can revoke a single token of another person, so the advice after a leaked token or a
+// suspected compromise does not stop at the owner's own revoke and the deletion of the user.
+var tmCorrected = map[int]string{
+	94: "an instance admin can revoke any single token of another person",
+	99: "an instance admin must revoke them",
+}
+
+// tmRisk is one numbered item of "Residual risks". Letter is "a" for 68a, the one item that has one. Line is the
+// whole item.
 type tmRisk struct {
 	n       int
 	letter  string
 	heading string
+	line    string
 }
 
 var (
@@ -78,7 +93,7 @@ func threatRisks(doc string) []tmRisk {
 		if err != nil {
 			continue
 		}
-		out = append(out, tmRisk{n: n, letter: m[2], heading: tmHeadingText.FindString(m[3])})
+		out = append(out, tmRisk{n: n, letter: m[2], heading: tmHeadingText.FindString(m[3]), line: line})
 	}
 	return out
 }
@@ -116,15 +131,20 @@ func checkThreatRisks(doc string) []string {
 	if last := want - 1; last < tmLastRisk {
 		bad = append(bad, fmt.Sprintf("the last risk is %d, want %d or more: a risk was removed", last, tmLastRisk))
 	}
-	byNum := map[int]string{}
+	byNum := map[int]tmRisk{}
 	for _, it := range items {
 		if it.letter == "" {
-			byNum[it.n] = it.heading
+			byNum[it.n] = it
 		}
 	}
 	for n := 92; n <= tmLastRisk; n++ {
-		if got, ok := byNum[n]; ok && got != tmPinnedHeadings[n] {
-			bad = append(bad, fmt.Sprintf("the heading of risk %d changed: have %q, want %q", n, got, tmPinnedHeadings[n]))
+		if got, ok := byNum[n]; ok && got.heading != tmPinnedHeadings[n] {
+			bad = append(bad, fmt.Sprintf("the heading of risk %d changed: have %q, want %q", n, got.heading, tmPinnedHeadings[n]))
+		}
+	}
+	for n, phrase := range tmCorrected {
+		if it, ok := byNum[n]; ok && !strings.Contains(it.line, phrase) {
+			bad = append(bad, fmt.Sprintf("risk %d no longer says %q", n, phrase))
 		}
 	}
 	return bad
@@ -188,6 +208,8 @@ func TestDocsThreatModelRisks(t *testing.T) {
 		"a changed heading":   {replace("**Re-enabling an owner restores their tokens", "**Re-enabling an owner restores some of their tokens"), "the heading of risk 94 changed"},
 		"the last risk cut":   {replace(lineOf(tmLastRisk)+"\n", ""), "the last risk is"},
 		"a heading of 101":    {replace("**A copied data volume, a VM snapshot", "**A copied data volume or a VM snapshot"), "the heading of risk 101 changed"},
+		"94 not corrected":    {replace("an instance admin can revoke any single token of another person", "the owner can revoke it"), "risk 94 no longer says"},
+		"99 not corrected":    {replace("or an instance admin must revoke them", "or an admin must delete the user"), "risk 99 no longer says"},
 		"no residual section": {strings.Replace(doc, "## "+tmRisksSection, "## Other risks", 1), "has no \"Residual risks\" section"},
 	}
 	for name, c := range cases {
@@ -350,7 +372,7 @@ func TestDocsThreatModelOverview(t *testing.T) {
 
 	rowOf := func(th tmThreat) string {
 		for _, l := range strings.Split(guideSection(doc, tmOverviewSection), "\n") {
-			if strings.HasPrefix(l, "|") && strings.Contains(strings.ToLower(l), th.key) {
+			if first, _, _ := strings.Cut(strings.TrimPrefix(l, "|"), "|"); strings.HasPrefix(l, "|") && strings.Contains(strings.ToLower(first), th.key) {
 				return l
 			}
 		}
@@ -365,19 +387,24 @@ func TestDocsThreatModelOverview(t *testing.T) {
 		if firstTest == nil {
 			t.Fatalf("the row for %s names no test", th.name)
 		}
-		cases := map[string]struct{ from, to, want string }{
-			"row removed":       {row + "\n", "", "has no row for"},
-			"no control":        {stops, tmNamedTest.ReplaceAllString(stops, "a test"), "names no control"},
-			"a test that isn't": {firstTest[0], "`TestNoSuchThingAnywhere`", "which no test file defines"},
-			"a risk that isn't": {remains, tmNumber.ReplaceAllString(remains, "999"), "points at risk 999"},
-			"no risk":           {remains, tmNumber.ReplaceAllString(remains, "none"), "points at no residual risk"},
+		cases := map[string]struct{ row, want string }{
+			"row removed":       {"", "has no row for"},
+			"no control":        {strings.Replace(row, stops, tmNamedTest.ReplaceAllString(stops, "a test"), 1), "names no control"},
+			"a test that isn't": {strings.Replace(row, firstTest[0], "`TestNoSuchThingAnywhere`", 1), "which no test file defines"},
+			"a risk that isn't": {strings.Replace(row, remains, tmNumber.ReplaceAllString(remains, "999"), 1), "points at risk 999"},
+			"no risk":           {strings.Replace(row, remains, tmNumber.ReplaceAllString(remains, "none"), 1), "points at no residual risk"},
 		}
 		for name, c := range cases {
 			t.Run("known-bad/"+th.key+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				mutated := strings.Replace(doc, c.from, c.to, 1)
+				// The row is changed where it stands in the overview, not where its text first appears on the page.
+				with := c.row
+				if with != "" {
+					with += "\n"
+				}
+				mutated := strings.Replace(doc, row+"\n", with, 1)
 				if mutated == doc {
-					t.Fatalf("the page has no %q to change", c.from)
+					t.Fatalf("the page has no row %q to change", row)
 				}
 				for _, p := range checkThreatOverview(mutated, tests) {
 					if strings.Contains(p, c.want) {
@@ -404,5 +431,211 @@ func TestDocsThreatModelOverview(t *testing.T) {
 			}
 		}
 		t.Fatal("an introduction that does not link token-routes.md was accepted")
+	})
+}
+
+// tmPhaseSection is the heading of the section that describes one phase, by the start of its text.
+func tmPhaseSection(n int) string { return "What Phase " + strconv.Itoa(n) + " adds" }
+
+// tmBoundaryRow starts the row of the trust-boundary table for a script or a dashboard with a token.
+const tmBoundaryRow = "| A script or a dashboard with an API token to the API |"
+
+// checkThreatPhases reports what is missing from the way the page tells its reader about Phases 40 to 45: a
+// "What Phase N adds" heading for each, in order and before the overview and the residual risks, the range of
+// risks that Phase 45 added (101) in the sentence that opens the residual risks, one sentence for each phase in
+// the introduction and the title, a row for a script or a dashboard with a token in the trust-boundary table, an
+// in-page link that has no heading, and anything on the page that is shaped like a token. It is empty when the
+// page is whole.
+func checkThreatPhases(doc string) []string {
+	var bad []string
+	last := -1
+	for n := 40; n <= 45; n++ {
+		at := regexp.MustCompile(`(?m)^## ` + tmPhaseSection(n)).FindStringIndex(doc)
+		if at == nil {
+			bad = append(bad, fmt.Sprintf("the page has no %q heading", "## "+tmPhaseSection(n)))
+			continue
+		}
+		if at[0] < last {
+			bad = append(bad, fmt.Sprintf("%q is not after the section of the phase before it", tmPhaseSection(n)))
+		}
+		last = at[0]
+	}
+	overview := strings.Index(doc, "\n## "+tmOverviewSection)
+	risks := strings.Index(doc, "\n## "+tmRisksSection)
+	switch {
+	case overview < 0 || risks < 0:
+		bad = append(bad, "the page has no overview or no residual risks section")
+	case overview < last || risks < overview:
+		bad = append(bad, "the phase sections, the overview and the residual risks are not in that order")
+	}
+
+	title, _, _ := strings.Cut(doc, "\n")
+	if !strings.Contains(title, "Phases 40 to 45") {
+		bad = append(bad, `the title does not name "Phases 40 to 45"`)
+	}
+	intro, _, _ := strings.Cut(doc, "\n## ")
+	for n := 40; n <= 45; n++ {
+		if !strings.Contains(intro, fmt.Sprintf("Phase %d is described in", n)) {
+			bad = append(bad, fmt.Sprintf("the introduction has no sentence that starts %q", fmt.Sprintf("Phase %d is described in", n)))
+		}
+	}
+
+	riskIntro, _, _ := strings.Cut(guideSection(doc, tmRisksSection), "\n1. ")
+	if !regexp.MustCompile(`101[^.\n]*Phase 45`).MatchString(riskIntro) {
+		bad = append(bad, `the sentence that opens the residual risks does not say that 101 and the risks after it are new in Phase 45`)
+	}
+	if !strings.Contains(doc, tmBoundaryRow) {
+		bad = append(bad, "the trust-boundary table has no row for a script or a dashboard with an API token")
+	}
+
+	slugs := docsHeadingSlugs(doc)
+	for _, m := range docsLinkRe.FindAllStringSubmatch(doc, -1) {
+		if m[1] == "" && !slugs[m[2]] {
+			bad = append(bad, fmt.Sprintf("the page links #%s, which has no such heading", m[2]))
+		}
+	}
+	if m := apiTokenRe.FindString(doc); m != "" {
+		bad = append(bad, "the page holds something shaped like a token")
+	}
+	return bad
+}
+
+// TestDocsThreatModelPhases: the page has a "What Phase N adds" section for each of Phases 40 to 45 in order,
+// says in the sentence that opens the residual risks that 101 and later are new in Phase 45, names each phase in
+// the title and the introduction, has the trust-boundary row for a token, links only to headings it has, and
+// shows nothing shaped like a token. Each way of failing is tried on a copy and must be seen.
+func TestDocsThreatModelPhases(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, threatModelDoc)
+
+	t.Run("real", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range checkThreatPhases(doc) {
+			t.Error(p)
+		}
+	})
+	cases := map[string]struct{ from, to, want string }{
+		"Phase 42 section renamed":   {"## What Phase 42 adds", "## Service accounts", `no "## What Phase 42 adds" heading`},
+		"Phase 45 section renamed":   {"## What Phase 45 adds", "## The reference", `no "## What Phase 45 adds" heading`},
+		"title without the phases":   {"and Phases 40 to 45: ", "and ", `does not name "Phases 40 to 45"`},
+		"no sentence for Phase 43":   {"Phase 43 is described in", "Phase 43 is in", "has no sentence that starts"},
+		"range sentence without 101": {"101 to 106 are new in Phase 45", "100 to 106 are new in Phase 45", "does not say that 101"},
+		"no boundary row":            {tmBoundaryRow, "| A script |", "no row for a script or a dashboard"},
+		"a link to no heading":       {"](#api-tokens-and-service-accounts-at-a-glance)", "](#api-tokens-at-a-glance)", "which has no such heading"},
+		"a token in the page":        {"## Reporting a problem", "tpu_" + strings.Repeat("a", 43) + "\n\n## Reporting a problem", "shaped like a token"},
+	}
+	for name, c := range cases {
+		t.Run("known-bad/"+name, func(t *testing.T) {
+			t.Parallel()
+			mutated := strings.Replace(doc, c.from, c.to, 1)
+			if mutated == doc {
+				t.Fatalf("the page has no %q to change", c.from)
+			}
+			for _, p := range checkThreatPhases(mutated) {
+				if strings.Contains(p, c.want) {
+					return
+				}
+			}
+			t.Fatalf("%s was not reported as %q", name, c.want)
+		})
+	}
+	t.Run("known-bad/Phase 41 after Phase 42", func(t *testing.T) {
+		t.Parallel()
+		mutated := strings.Replace(doc, "## What Phase 41 adds", "## What Phase 45 adds", 1)
+		mutated = strings.Replace(mutated, "## What Phase 45 adds: the published reference", "## What Phase 41 adds: the published reference", 1)
+		if got := checkThreatPhases(mutated); len(got) == 0 {
+			t.Fatal("phase sections out of order were accepted")
+		}
+	})
+}
+
+// tmNumberRows is a phrase row for each number the phase sections and the risks quote. The numbers come from
+// the constants of the code and from the bounds of the job route's timeout parameter in openapi.json, and the
+// words around them are the page's own, as docs/api.md and docs/access.md state them (D-35).
+func tmNumberRows(t *testing.T) []guidePhrase {
+	t.Helper()
+	timeout, ok := openAPIDoc(t).operation(t, "/api/jobs/{jobId}", "get").param("timeout")
+	if !ok || timeout.Schema.Minimum == nil || timeout.Schema.Maximum == nil {
+		t.Fatal("GET /api/jobs/{jobId} has no timeout parameter with a minimum and a maximum")
+	}
+	def, _ := timeout.Schema.Default.(float64)
+	const (
+		p43 = "What Phase 43 adds: job status and waiting"
+		p44 = "What Phase 44 adds: admin oversight, restore and expiry"
+	)
+	retention := int(auth.TokenRetention.Hours() / 24)
+	return []guidePhrase{
+		{p43, fmt.Sprintf("lasts from %d to %d seconds, %d when left out", int(*timeout.Schema.Minimum), int(*timeout.Schema.Maximum), int(def))},
+		{p43, fmt.Sprintf("at most %d waits at once", api.DefaultMaxWaits)},
+		{p43, fmt.Sprintf("at most %d running jobs", jobs.DefaultMaxRunningPerUser)},
+		{p43, fmt.Sprintf("a service account has its own %d", jobs.DefaultMaxRunningPerUser)},
+		{p43, "kept for " + guideWords(jobs.DefaultRetention)},
+		{p43, fmt.Sprintf("at most %d jobs are held", jobs.DefaultMaxRetained)},
+		{p44, "removed for good " + guideWords(auth.TokenRetention) + " after the first of the two"},
+		{p44, fmt.Sprintf("warns %s, %s and %s before a token expires and for %s after",
+			accessDays(access.TokenWarnFirst), accessDays(access.TokenWarnSecond), accessDays(access.TokenWarnFinal), accessDays(access.TokenExpiredLinger))},
+		{tmRisksSection, "removed for good " + guideWords(auth.TokenRetention) + " after the first of the two"},
+		{tmRisksSection, fmt.Sprintf("a clock 120 days ahead removes every token that was due to expire in the next %d days", 120-retention)},
+		{tmRisksSection, "a job is kept in memory for " + guideWords(jobs.DefaultRetention) + " after it ends"},
+	}
+}
+
+// TestDocsThreatModelNumbers: the numbers of the Phase 43 and Phase 44 sections and of risks 104 and 105 are
+// the constants of the code, so a limit that moves is seen here and not left in a page that decides whether a
+// token is safe to hand out. Each row is changed in a copy of the page and must be seen.
+func TestDocsThreatModelNumbers(t *testing.T) {
+	doc := docText(t, threatModelDoc)
+	rows := tmNumberRows(t)
+
+	t.Run("real", func(t *testing.T) {
+		for _, p := range checkGuidePhrases(doc, rows) {
+			t.Error(p)
+		}
+	})
+	t.Run("missing section", func(t *testing.T) {
+		if got := checkGuidePhrases("# nothing", rows); len(got) == 0 {
+			t.Fatal("a page without the sections was accepted")
+		}
+	})
+	guidePhrasesBite(t, doc, rows)
+}
+
+// checkThreatNamedTests reports every test that the page names in backticks and no test file defines. The
+// overview's rows are checked by checkThreatOverview as well; this one reads the whole page, the older sections
+// included, so a test that is renamed or removed is not left as the evidence of a control.
+func checkThreatNamedTests(doc string, tests map[string]bool) []string {
+	var bad []string
+	seen := map[string]bool{}
+	for _, m := range tmNamedTest.FindAllStringSubmatch(doc, -1) {
+		if !seen[m[1]] && !tests[m[1]] {
+			bad = append(bad, fmt.Sprintf("the page names %s, which no test file defines", m[1]))
+		}
+		seen[m[1]] = true
+	}
+	return bad
+}
+
+// TestDocsThreatModelNamedTests: every test the page names exists, and the page names at least the tests of the
+// overview. A name that is changed in a copy of the page must be seen.
+func TestDocsThreatModelNamedTests(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, threatModelDoc)
+	tests := definedTests(t)
+
+	for _, p := range checkThreatNamedTests(doc, tests) {
+		t.Error(p)
+	}
+	if n := len(tmNamedTest.FindAllString(doc, -1)); n < 40 {
+		t.Errorf("the page names %d tests, want at least 40 (the sections of Phases 42 to 45 and the overview)", n)
+	}
+	t.Run("known-bad", func(t *testing.T) {
+		t.Parallel()
+		mutated := strings.Replace(doc, "`TestBearerRateLimit`", "`TestBearerRateLimitGone`", 1)
+		if mutated == doc {
+			t.Fatal("the page does not name TestBearerRateLimit")
+		}
+		if got := checkThreatNamedTests(mutated, tests); len(got) == 0 {
+			t.Fatal("a test that does not exist was accepted")
+		}
 	})
 }
