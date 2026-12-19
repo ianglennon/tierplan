@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -791,6 +791,15 @@ e2e-copy:
 	pnpm -C e2e install --frozen-lockfile
 	pnpm -C e2e exec playwright install $(E2E_BROWSER_ARGS)
 	pnpm -C e2e exec playwright test -c playwright.copy.config.ts
+
+# The built API reference in a real Chromium, with no network: opened from disk, searched, an
+# operation opened, scrolled to the end and closed, with every request to anything but a file, blob or
+# data URL recorded and any one of them a failure (plan 45-03, AM-03). A target of its own because the
+# gen-check runners have no browser; the e2e job has one. Needs no Docker.
+api-reference-browser: api-reference
+	pnpm -C e2e install --frozen-lockfile
+	pnpm -C e2e exec playwright install $(E2E_BROWSER_ARGS)
+	node e2e/api-reference/offline.mjs build/api/tierplan-api-reference.html
 
 # The certificate the proxy serves is generated here (7 days, SANs 127.0.0.1,
 # localhost and the proxy's address on the compose network) with its SPKI pin,
