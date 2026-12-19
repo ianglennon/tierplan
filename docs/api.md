@@ -28,7 +28,7 @@ Every example is `bash` with `curl` and `jq`, reads the token from `$TIERPLAN_TO
 
    You get a JSON object with `environments`, `failing`, `updates` and `pools`. A count that TierPlan could not read is `null`, never `0`.
 
-The token goes in the `Authorization: Bearer` header and nowhere else. A token in the URL, in any query parameter, is refused (see [Limits](#limits)).
+The token goes in the `Authorization: Bearer` header and nowhere else. A token in the URL, in any query parameter, is refused (see [Limits](#limits)). A request is answered on one credential: a request that carries two tokens is refused, and a token that is refused is never rescued by a session cookie sent beside it.
 
 **A self-signed certificate.** TierPlan serves its own certificate until you give it another one ([HTTPS](https.md)). Give `curl` that certificate and it checks it as it would any other. Copy `server.crt` from TierPlan's data folder (`/data/tls/server.crt`) to the machine that runs the script, and name it for `curl`:
 
@@ -242,7 +242,7 @@ An error answers with a status and a JSON body of type `application/problem+json
 
 | Limit | What it is |
 |---|---|
-| Failed token attempts | Each address may make 10 failed attempts, then one more every 6 seconds. When an address has none left, every request it sends with a token, a good one too, answers `429 rate_limited` with `Retry-After`, before any lookup. Behind a proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every client looks like the proxy, so they share one budget and a few bad attempts from anyone can make the proxy's address answer `429` for every token. |
+| Failed token attempts | Each address may make 10 failed attempts, then one more every 6 seconds. When an address has none left, every request it sends with a token, a good one too, answers `429 rate_limited` with `Retry-After`, before any lookup. This limit is separate from the sign-in limit and does not affect signing in. Behind a proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every client looks like the proxy, so they share one budget and a few bad attempts from anyone can make the proxy's address answer `429` for every token. |
 | Successful requests | Not limited. There is no rate limit on a token's successful calls. |
 | Running jobs | At most 5 jobs running at once for one owner, the owner's browser included. A service account has its own 5. The sixth start answers `429 too_many_deploys` with `Retry-After`. |
 | Waits | At most 8 waits at once for one owner, counted together with the owner's open event streams. The ninth answers `429 too_many_streams` with `Retry-After`. |

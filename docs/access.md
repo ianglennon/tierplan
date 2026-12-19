@@ -214,19 +214,11 @@ token no longer counts toward that limit and no longer holds its name.
 **A token's access and environments cannot be changed after it is made.** To change either,
 create a new token and revoke the old one.
 
-**Use it** by sending it in an `Authorization: Bearer` header:
-
-```sh
-curl -H "Authorization: Bearer $TIERPLAN_TOKEN" https://tierplan.example.com/api/fleet/summary
-```
-
-A token is accepted only in that header. A request that carries a token in the URL, in any query
-parameter, is refused with `400 token_in_query`, because URLs end up in proxy and server logs.
-A request is answered on one credential: one with two tokens is refused, and a token that is
-refused is never rescued by a session cookie sent beside it. A request that is refused for any reason about the token
-itself (it is wrong, unknown, revoked, expired, or its owner is disabled) gets the same `401
-invalid_token` answer, so a caller learns nothing about which it was. The reason is in the audit
-log.
+**Use it** by sending the token in the `Authorization: Bearer` header of each request, never in a
+URL. [api.md](api.md) is the page for whoever writes the script: it shows how, with an example that
+starts a deploy and waits for it, and lists the errors a script can get and the limits that apply.
+Whatever is wrong with a token, the caller is given the same refusal, so the reason is only in the
+audit log (see "What the audit log records" below).
 
 **List and revoke** your tokens in the same dialog. It shows each token's name, access,
 environments, expiry, when it was last used and from which address, never the token itself.
@@ -277,12 +269,11 @@ changing or resetting your password ends your sessions but leaves your tokens wo
 change your password because a token may have leaked, revoke the token, or rotate it and choose
 **Stop the old secret now**.
 
-**Failed attempts are limited.** Each address may make ten failed token attempts, then one more
-every 6 seconds; the next one answers `429 rate_limited` with a `Retry-After` header, before any
-lookup. This is separate from the sign-in limit and does not affect signing in. Successful
-requests are not limited. Behind a reverse proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every
-client appears to come from the proxy's address and shares one failure budget, so a few bad
-attempts from anyone can make the proxy's address answer `429 rate_limited` for every token.
+**Failed attempts are limited** for each address. Behind a reverse proxy that is not in
+`TIERPLAN_TRUSTED_PROXIES`, every client seems to come from the proxy, so a few bad attempts from
+anyone use up the one budget they all share, and every token is refused until it fills again. List
+your proxy in that variable ([reverse-proxy.md](reverse-proxy.md)). The numbers are in
+[Limits](api.md#limits).
 
 **What the audit log records.** `token.created`, `token.rotated` and `token.revoked` (with the
 reason `owner` when the owner revoked it and `owner_deleted` when deleting a user revoked it),
@@ -300,9 +291,9 @@ of one.
 ## Service accounts
 
 A **service account** is an identity for a script, not a person. Use one for a CI pipeline or a
-deploy script, so its API tokens do not depend on one person's account. When that person leaves
-or is disabled, the tokens carry on, and the audit log shows what the script did under the
-service account's own name.
+deploy script ([api.md](api.md) shows how a script calls TierPlan), so its API tokens do not
+depend on one person's account. When that person leaves or is disabled, the tokens carry on, and
+the audit log shows what the script did under the service account's own name.
 
 Only an instance admin creates, edits, disables, enables and deletes service accounts, and only an
 instance admin creates, lists, rotates and revokes their tokens. All of it is on the browser side:
