@@ -24,7 +24,7 @@ const guideHSTSSection = "HSTS"
 // and use guideSection, guideWords and guidePhrase below, each test in a file of its own.
 func docText(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "docs", name))
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", name)) //nolint:gosec // G304: the docs folder of this repository and a name the tests choose
 	if err != nil {
 		t.Fatal(err)
 	}
