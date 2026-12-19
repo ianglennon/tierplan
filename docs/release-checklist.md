@@ -20,6 +20,17 @@ Follow this order whenever a release needs a new scanner image: a Trivy bump, or
 2. **Land the agent's pin PR.** Paste the JSON into `agent/internal/scan/pin/scanner.pin.json` in a pull request and merge it. `scripts/scanner-pin-check.sh --published` must print nothing and exit 0 on the release commit.
 3. **Tag TierPlan.** Only now make the `vX.Y.Z` tag on that release commit (the tag item at the end of this list). The release workflow runs the same pin check before goreleaser.
 
+### A release from a milestone branch, in order
+
+Follow this order when the release comes from a milestone branch and not from work done on `main`. It does not change the first item of "The checks": a release is tagged on `main` only, on the merge commit of the milestone branch. It runs after any scanner release and its pin PR, which are done on `main`.
+
+1. **Merge `main` forward into the milestone branch** with a merge commit, after the scanner release and its pin PR. The release branch then holds every patch that was already released, and the scanner pin it carries is the published one.
+2. **Land the release preparation in a pull request into the milestone branch.** That is the pins, the docs tags and this file. The docs move to the new `:X.Y` in that pull request and not after the tag, because the release notes link to the docs at the tag, and the README at the tag must install the new line.
+3. **Run the release UAT and the real-certificate run on the last commit of that pull request.** Their result counts for the milestone branch's head and for the release commit only while the trees are identical. Compare `git rev-parse <commit>^{tree}` for the three commits and record all three in the release record. A difference in documentation only is exempt. Any other difference means the affected items run again.
+4. **Confirm that `origin/main` is an ancestor of the milestone branch,** then open the pull request from the milestone branch to `main`. Its full CI run is the gate. Merge it with a merge commit, never a squash, so the tag sits on a commit that holds the whole milestone.
+5. **Tag that merge commit on `main` at once.** `main` names an image tag that does not exist until the release workflow has run, so do not leave a gap.
+6. **Verify every published output, complete the release notes, and delete the milestone branch** on origin and on this host. A tag that has been published is never moved: a problem found now becomes the next patch release.
+
 The checks below are in the order a release goes. Do not tick the tag item before the real-certificate items, the scanner items and the release UAT are ticked. A waived item counts as ticked once its waiver is in the release record.
 
 ### The checks
