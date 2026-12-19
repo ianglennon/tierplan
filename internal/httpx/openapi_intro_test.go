@@ -10,11 +10,11 @@ import (
 	"testing"
 )
 
-// introLinks are the two pages the introduction points at. They are absolute, because the
+// The two links are the pages the introduction points at. They are absolute, because the
 // reference is opened from a disk.
 const (
 	introAPIGuide   = "https://github.com/ianglennon/tierplan/blob/main/docs/api.md"
-	introTokenRoute = "https://github.com/ianglennon/tierplan/blob/main/docs/token-routes.md"
+	introRouteList = "https://github.com/ianglennon/tierplan/blob/main/docs/token-routes.md"
 )
 
 // introTokenShape is a personal or service-account token, as TierPlan writes one: a prefix and a long
@@ -41,7 +41,7 @@ func introFindings(text string) []string {
 		{"the public value", "| **" + TokenAccessPublic + "** |"},
 		{"the CSRF header", "X-CSRF-Token"},
 		{"the guide for scripts", introAPIGuide},
-		{"the list of routes that are not here", introTokenRoute},
+		{"the list of routes that are not here", introRouteList},
 		{"the bearer header", "Authorization"},
 		{"the token variable", "$TIERPLAN_TOKEN"},
 		{"the wait", "?wait=true"},
@@ -115,7 +115,7 @@ func TestOpenAPIIntroCheckBites(t *testing.T) {
 		"session-only value gone":   strings.ReplaceAll(openapiIntro, "| **"+TokenAccessSessionOnly+"** |", "| none |"),
 		"csrf header gone":          strings.ReplaceAll(openapiIntro, "X-CSRF-Token", "a header"),
 		"guide link gone":           strings.ReplaceAll(openapiIntro, introAPIGuide, "docs/api.md"),
-		"route list link gone":      strings.ReplaceAll(openapiIntro, introTokenRoute, "docs/token-routes.md"),
+		"route list link gone":      strings.ReplaceAll(openapiIntro, introRouteList, "docs/token-routes.md"),
 		"token shape added":         openapiIntro + "\nexport TIERPLAN_TOKEN=tpu_abcdefghijklmnopqrstuv0123456789\n",
 		"foreign host added":        openapiIntro + "\nhttps://dev.homelab.org.uk:8443/api/fleet/summary\n",
 		"address of a host added":   openapiIntro + "\nhttp://192.168.1.50:8080/api\n",
