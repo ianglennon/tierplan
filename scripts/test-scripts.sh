@@ -1814,6 +1814,31 @@ rm "${rrc}/dist/checksums.txt"
 expect fail "release-reference-no-snapshot" scripts/release-reference-check.sh "${rrc}/dist" "${rrc}/ref"
 expect_out "release-reference-no-snapshot names the file" "checksums.txt does not exist"
 
+# --- API reference licence notices (45-06, D-13, T-45-16) ---
+# A fake page with the licence banners the check reads, and a notices file for it.
+npg="${scratch}/notices-page.html"
+nnt="${scratch}/notices.txt"
+printf '%s\n' '/*!sc*/' '<script>/*! @license DOMPurify 3.4.17 | (c) Cure53 and other contributors | Released under the Apache license 2.0 */' \
+  '/*! js-yaml 5.4.1 https://github.com/nodeca/js-yaml @license MIT */' \
+  '/** FlexSearch.js v0.8.212 (Bundle)\r\n * Author and Copyright: Thomas Wilkerling\r\n */' >"${npg}"
+printf '%s\n' 'DOMPurify 3.4.17 Cure53 and other contributors' 'FlexSearch 0.8.212 Thomas Wilkerling' 'js-yaml@5.4.3' >"${nnt}"
+expect pass "api-notices-complete" node scripts/api-reference-notices-check.mjs "${npg}" "${nnt}"
+printf '%s\n' 'DOMPurify 3.4.17 Cure53 and other contributors' 'js-yaml@5.4.3' >"${scratch}/notices-no-flex.txt"
+expect fail "api-notices-library-missing" node scripts/api-reference-notices-check.mjs "${npg}" "${scratch}/notices-no-flex.txt"
+expect_out "api-notices-library-missing names it" "no notice for FlexSearch 0.8.212"
+printf '%s\n' 'DOMPurify 3.4.16 Cure53 and other contributors' 'FlexSearch 0.8.212 Thomas Wilkerling' 'js-yaml@5.4.3' >"${scratch}/notices-old-version.txt"
+expect fail "api-notices-version-differs" node scripts/api-reference-notices-check.mjs "${npg}" "${scratch}/notices-old-version.txt"
+expect_out "api-notices-version-differs names it" "no notice for DOMPurify 3.4.17"
+printf '%s\n' 'DOMPurify 3.4.17 Cure53 and other contributors' 'FlexSearch 0.8.212 Thomas Wilkerling' >"${scratch}/notices-no-yaml.txt"
+expect fail "api-notices-unlisted-library" node scripts/api-reference-notices-check.mjs "${npg}" "${scratch}/notices-no-yaml.txt"
+expect_out "api-notices-unlisted-library names it" "no notice for js-yaml 5.4.1"
+printf '%s\n' '/*! @license DOMPurify 3.4.17 | (c) Cure53 and other contributors */' '/*! something unnamed */' >"${scratch}/notices-page-unnamed.html"
+expect fail "api-notices-banner-without-identity" node scripts/api-reference-notices-check.mjs "${scratch}/notices-page-unnamed.html" "${nnt}"
+expect_out "api-notices-banner-without-identity prints it" "something unnamed"
+printf '%s\n' '/*! js-yaml 5.4.1 @license MIT */' >"${scratch}/notices-page-nobanners.html"
+expect fail "api-notices-expected-banners-absent" node scripts/api-reference-notices-check.mjs "${scratch}/notices-page-nobanners.html" "${nnt}"
+expect_out "api-notices-expected-banners-absent says so" "the banner of DOMPurify was not found"
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

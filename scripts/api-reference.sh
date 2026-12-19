@@ -78,12 +78,50 @@ REDOCLY_TELEMETRY=off \
 
 "${ROOT}/scripts/api-reference-check.sh" "${tmp}/${NAME}"
 
-# The notices of the tool and of the code it puts inside the page (D-13). A missing or
-# empty LICENSE fails the build, so the page never goes out without it.
+# The notices of the tool and of the code it puts inside the page (D-13, AM-05). The file
+# lists notices and is not a legal opinion; whether it is enough is the maintainer's call
+# (docs/release-checklist.md). Every part is read from a file, so a missing or empty one
+# fails the build and the page never goes out without its notices.
 tool_dir="${ROOT}/tools/api-reference/node_modules/@redocly/cli"
-[ -s "${tool_dir}/LICENSE" ] || fail "${tool_dir}/LICENSE is missing or empty"
-cat "${tool_dir}/LICENSE" >"${tmp}/${LICENCES_NAME}"
-[ -s "${tmp}/${LICENCES_NAME}" ] || fail "the licence notices came out empty"
+tool_version="$(jq -r '.devDependencies["@redocly/cli"] // empty' "${ROOT}/tools/api-reference/package.json")"
+[ -n "${tool_version}" ] || fail "tools/api-reference/package.json does not pin @redocly/cli"
+[ "$(jq -r .version "${tool_dir}/package.json")" = "${tool_version}" ] ||
+  fail "the installed @redocly/cli is not ${tool_version}"
+for part in "${tool_dir}/LICENSE" "${tool_dir}/THIRD_PARTY_NOTICES" \
+  "${ROOT}/tools/api-reference/extra-notices.txt" "${ROOT}/LICENSE"; do
+  [ -s "${part}" ] || fail "${part} is missing or empty"
+done
+{
+  echo "Licence notices for tierplan-api-reference.html"
+  echo "================================================"
+  echo
+  echo "tierplan-api-reference.html is built from TierPlan's openapi.json by @redocly/cli"
+  echo "${tool_version}, and the page contains third-party code. This file lists the notices of"
+  echo "that code: the licence of the tool itself, the tool's own list of third-party notices,"
+  echo "the notices that list leaves out or gives under another version, and the Apache"
+  echo "License 2.0 text. It is a list of notices and not a legal opinion."
+  echo
+  echo "Part 1. @redocly/cli ${tool_version}: LICENSE"
+  echo "------------------------------------------------"
+  cat "${tool_dir}/LICENSE"
+  echo
+  echo
+  echo "Part 2. @redocly/cli ${tool_version}: THIRD_PARTY_NOTICES"
+  echo "------------------------------------------------"
+  cat "${tool_dir}/THIRD_PARTY_NOTICES"
+  echo
+  echo "Part 3. Further notices (tools/api-reference/extra-notices.txt)"
+  echo "------------------------------------------------"
+  cat "${ROOT}/tools/api-reference/extra-notices.txt"
+  echo
+  echo "Part 4. Apache License 2.0 (the LICENSE file of TierPlan)"
+  echo "------------------------------------------------"
+  cat "${ROOT}/LICENSE"
+} >"${tmp}/${LICENCES_NAME}"
+
+# A library inside the page with no notice here stops the build and is printed, so that a
+# new one in a later tool version is seen by a person (T-45-16).
+node "${ROOT}/scripts/api-reference-notices-check.mjs" "${tmp}/${NAME}" "${tmp}/${LICENCES_NAME}"
 
 mv -f "${tmp}/${LICENCES_NAME}" "${OUT}/${LICENCES_NAME}"
 mv -f "${tmp}/${NAME}" "${OUT}/${NAME}"
