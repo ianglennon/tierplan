@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
@@ -149,6 +150,8 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 				name = env.Name
 			}
 			return operationLocked(name, locked.Holder)
+		case errors.Is(err, jobs.ErrTooMany):
+			return ingressTooManyJobs()
 		case errors.Is(err, ingressdeploy.ErrSelfRouteNotEnabled):
 			return httpx.Problem(http.StatusConflict, problemSelfRouteNotOn, selfRouteNotOnText)
 		case errors.Is(err, envs.ErrNotFound):

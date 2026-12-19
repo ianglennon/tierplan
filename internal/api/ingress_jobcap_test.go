@@ -14,10 +14,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 )
 
-// The seven ingress operations that start a job answer a caller who already has the most jobs running with a
-// 500 that has no code, not with the 429 every other start route gives (Phase 43 D-30 left it; the job API is
-// not changed in Phase 45). Their own reference text says so (D-18). This test holds the text to the
-// behaviour: it needs the route to answer 500 at the cap, so the sentence has to go when the answer is fixed.
+// The seven ingress operations that start a job answer a caller who already has the most jobs running with the
+// 429 and Retry-After every other start route gives, and their reference text says so.
 
 // ingressStartOperations are the operations that start an ingress job. The previews start none.
 var ingressStartOperations = []string{
@@ -36,7 +34,7 @@ var ingressPreviewOperations = []string{
 // jobCapSentence is what the seven descriptions say, written out here from the constant the hub's cap is
 // built from, not taken from the code under test.
 func jobCapSentence() string {
-	return fmt.Sprintf("When you already have %d jobs running, the answer is 500 with no code, not 429; wait for one of them to finish and try again.", jobs.DefaultMaxRunningPerUser)
+	return fmt.Sprintf("429 too_many_deploys, with Retry-After, when you already have %d jobs running; wait for one of them to finish and try again.", jobs.DefaultMaxRunningPerUser)
 }
 
 // ingressDescriptions is the description of every ingress operation the three registrations add, by operation ID.
@@ -67,27 +65,60 @@ func ingressDescriptions(t *testing.T) map[string]string {
 func TestIngressStartRoutesSayWhatTheJobCapAnswers(t *testing.T) {
 	t.Parallel()
 
-	t.Run("the route answers 500 at the cap", func(t *testing.T) {
+	// refused fills the owner's cap, makes the call and requires the 429, with no operation lock left behind.
+	refused := func(t *testing.T, f *deployFix, cred credentialUser, owner, method, path, body string) {
+		t.Helper()
+		fillOwnersCap(t, f.hub, f.envA, owner)
+		rec := f.credCall(t, cred, method, "/api/env/"+f.envA+"/ingress"+path, body)
+		assertRefusedAtCap(t, rec, "too_many_deploys")
+		if _, detail := deployProblem(t, rec.Body.Bytes()); detail != "You already have 5 jobs running. Wait for one to finish." {
+			t.Errorf("detail = %q", detail)
+		}
+		if h, held := f.stackLocks.Held(f.envA); held {
+			t.Errorf("the refused start left the environment locked: %+v", h)
+		}
+	}
+	const envAdmin, instanceAdmin = "user:id-ing-admin-a", "user:id-admin"
+
+	t.Run("enableIngress", func(t *testing.T) {
 		t.Parallel()
 		f := newDeployFix(t, false)
-		fillOwnersCap(t, f.hub, f.envA, "user:id-ing-admin-a")
-
-		rec := f.credCall(t, f.adminA, http.MethodPost, "/api/env/"+f.envA+"/ingress/enable", `{}`)
-		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("at the cap: %d %s, want 500: if the route now answers 429, the sentence on the seven operations must go", rec.Code, rec.Body)
-		}
-		if got := problemType(t, rec); strings.HasPrefix(got, "too_many") {
-			t.Errorf("the 500 carries the code %q: the sentence says it has none", got)
-		}
-		if got := rec.Header().Get("Retry-After"); got != "" {
-			t.Errorf("Retry-After = %q on the 500: the sentence says nothing of one", got)
-		}
-		// The same owner below the cap is not refused, so the 500 above is the cap and nothing else.
-		g := newDeployFix(t, false)
-		if rec := g.credCall(t, g.adminA, http.MethodPost, "/api/env/"+g.envA+"/ingress/enable", `{}`); rec.Code != http.StatusAccepted {
-			t.Fatalf("below the cap: %d %s, want 202", rec.Code, rec.Body)
-		}
+		refused(t, f, f.adminA, envAdmin, http.MethodPost, "/enable", `{}`)
 	})
+	t.Run("disableIngress", func(t *testing.T) {
+		t.Parallel()
+		f := newVIPWriteFix(t, nil)
+		refused(t, f.deployFix, f.adminA, envAdmin, http.MethodPost, "/disable", "")
+	})
+	t.Run("enableIngressSelfRoute", func(t *testing.T) {
+		t.Parallel()
+		f := newSelfRouteFix(t, nil)
+		refused(t, f.deployFix, f.admin, instanceAdmin, http.MethodPost, "/self", selfRouteHostBody)
+	})
+	t.Run("disableIngressSelfRoute", func(t *testing.T) {
+		t.Parallel()
+		f := newSelfRouteFix(t, nil)
+		f.claim(t)
+		refused(t, f.deployFix, f.admin, instanceAdmin, http.MethodDelete, "/self", "")
+	})
+	t.Run("enableIngressVIP", func(t *testing.T) {
+		t.Parallel()
+		f := newVIPWriteFix(t, nil)
+		refused(t, f.deployFix, f.adminA, envAdmin, http.MethodPost, "/vip", vipBody(vipWriteAddress))
+	})
+	for _, c := range []struct{ op, method, body string }{
+		{"changeIngressVIP", http.MethodPut, vipBody("10.9.0.60/24")},
+		{"disableIngressVIP", http.MethodDelete, ""},
+	} {
+		t.Run(c.op, func(t *testing.T) {
+			t.Parallel()
+			f := newVIPWriteFix(t, nil)
+			if job := f.startAndWait(t, http.MethodPost, "/api/env/"+f.envA+"/ingress/vip", vipBody(vipWriteAddress)); job.State != jobs.JobDone {
+				t.Fatalf("enable job = %+v, want done", job)
+			}
+			refused(t, f.deployFix, f.adminA, envAdmin, c.method, "/vip", c.body)
+		})
+	}
 
 	t.Run("the seven operations say so and the previews do not", func(t *testing.T) {
 		t.Parallel()
@@ -102,7 +133,7 @@ func TestIngressStartRoutesSayWhatTheJobCapAnswers(t *testing.T) {
 			if !strings.Contains(d, want) {
 				t.Errorf("%s does not hold the sentence %q", id, want)
 			}
-			if strings.Count(d, "jobs running, the answer is 500") != 1 {
+			if strings.Count(d, "too_many_deploys") != 1 {
 				t.Errorf("%s does not hold the sentence exactly once", id)
 			}
 		}
@@ -112,7 +143,7 @@ func TestIngressStartRoutesSayWhatTheJobCapAnswers(t *testing.T) {
 				t.Errorf("%s is not in the document", id)
 				continue
 			}
-			if strings.Contains(d, "answer is 500") {
+			if strings.Contains(d, "too_many_deploys") {
 				t.Errorf("%s starts no job and must not carry the note", id)
 			}
 		}

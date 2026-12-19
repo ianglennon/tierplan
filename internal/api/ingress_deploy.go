@@ -366,13 +366,15 @@ func ingressFindings(fs []ingressdeploy.Finding) []IngressFindingBody {
 	return out
 }
 
-// ingressJobCapNote is the sentence the seven ingress operations that start a job add to their text (D-18). Their
-// fail closures do not know jobs.ErrTooMany, so a caller who already has the most jobs running gets a 500 with no
-// code, not the 429 with Retry-After that every other start route answers. That is left as it is (Phase 43 D-30);
-// the text says so. TestIngressStartRoutesSayWhatTheJobCapAnswers needs the 500, so the sentence goes with it
-// when the answer is fixed.
-var ingressJobCapNote = "When you already have " + strconv.Itoa(jobs.DefaultMaxRunningPerUser) +
-	" jobs running, the answer is 500 with no code, not 429; wait for one of them to finish and try again."
+// ingressJobCapNote is the sentence the seven ingress operations that start a job add to their text: what they answer
+// to a caller who already has the most jobs running (ingressTooManyJobs).
+var ingressJobCapNote = "429 " + problemTooManyDeploys + ", with Retry-After, when you already have " + strconv.Itoa(jobs.DefaultMaxRunningPerUser) +
+	" jobs running; wait for one of them to finish and try again."
+
+// ingressTooManyJobs is the answer of an ingress start refused at the caller's cap of running jobs, the same as a stack's.
+func ingressTooManyJobs() error {
+	return httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+}
 
 // RegisterIngressDeploy registers the preview and the enable of an environment's ingress, and the read and the stream of
 // the enable job. All of them need ingress.manage on the environment (its Admin). The routes are always registered;
@@ -414,6 +416,8 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 				name = env.Name
 			}
 			return operationLocked(name, locked.Holder)
+		case errors.Is(err, jobs.ErrTooMany):
+			return ingressTooManyJobs()
 		case errors.Is(err, envs.ErrNotFound):
 			return httpx.Problem(http.StatusNotFound, problemEnvironmentNotFound, "environment not found")
 		}
