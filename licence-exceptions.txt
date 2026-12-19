@@ -44,9 +44,9 @@ go github.com/in-toto/attestation Unknown  # Apache-2.0 notice in LICENSE (v1.2.
 go github.com/in-toto/in-toto-golang Unknown  # Apache-2.0 notice in LICENSE (v0.11.0); go-licenses cannot classify the short file
 go gotest.tools/v3 Unknown  # Apache-2.0 notice in LICENSE (v3.5.2); go-licenses cannot classify the short file
 
-# --- Reviewed 2026-11-20 (plan 23-01, spike S11), re-reviewed 2026-12-12 for Traefik v3.7.22, in the tierplan-ingress image ---
+# --- Reviewed 2026-11-20 (plan 23-01, spike S11), re-reviewed 2026-12-19 for Traefik v3.7.23, in the tierplan-ingress image ---
 
-# The tierplan-ingress image copies the Traefik v3.7.22 binary. TierPlan does not compile it but
+# The tierplan-ingress image copies the Traefik v3.7.23 binary. TierPlan does not compile it but
 # distributes it, so its 419 Go packages (the same on linux/amd64 and linux/arm64) are gated too
 # (scripts/licences-check.sh, the Traefik leg). Eleven rows failed the allowlist; these ten lines
 # clear them. Nothing here is GPL-3.0, LGPL-3.0, BSL, SSPL, GPL-2.0-only or proprietary.
@@ -55,7 +55,7 @@ go github.com/nrdcg/vegadns Unknown  # LICENSE of v0.3.0 holds only the Apache-2
 go github.com/traefik/traefik/dynamic/ext Unknown  # nested module of the Traefik repository with no LICENSE of its own; MIT LICENSE.md at the repository root
 
 # The next seven modules are new in Traefik v3.7.20 (Alibaba Cloud DNS provider). Each has no LICENSE
-# file at the version Traefik v3.7.22 uses (checked in the module cache and on the tag), so go-licenses
+# file at the version Traefik v3.7.23 uses (checked in the module cache and on the tag), so go-licenses
 # prints Unknown. Each repository's default-branch LICENSE is the full Apache License 2.0 (GitHub detects
 # Apache-2.0). Accepted as Apache-2.0 on that evidence by the maintainer on 2026-11-28; a version that
 # ships its own LICENSE file, or changes licence, is re-reviewed.
