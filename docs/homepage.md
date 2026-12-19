@@ -84,7 +84,7 @@ services:
       HOMEPAGE_VAR_TIERPLAN_TOKEN: ${TIERPLAN_TOKEN}
 ```
 
-It is shorter and weaker: anyone who can inspect the container, or read `docker inspect` on its host, can read the token. Use the secret when more than you can reach that host.
+It is shorter and weaker: anyone who can inspect the container, or read `docker inspect` on its host, can read the token. Use the secret when anyone besides you can reach that host.
 
 **A token that does not belong to a person.** A personal token acts as you and stops working when your account is disabled or deleted. When an instance admin sets the widget up for other people, make a [service account](access.md#service-accounts) instead and give it the **Viewer** role on the environments the dashboard should show. Its tokens work the same way here, start with `tps_`, and do not depend on one person.
 
