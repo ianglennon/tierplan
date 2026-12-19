@@ -35,7 +35,7 @@
 # token) live in files of a 0600 work directory that is removed on every exit path. They
 # reach curl through files (-H @file, -d @file), never as an argument, and nothing prints
 # them: a failure prints codes, labels and tile texts, and a container's log tail only
-# after every line that holds a secret is dropped.
+# after every line that holds a secret is dropped (TierPlan logs its setup token at start).
 #
 # Concurrency (CI runners share hosts): every container, network and volume carries a run
 # id in its name, the label tierplan.ci.owner=$TIERPLAN_CI_OWNER (local-<pid> when unset,
@@ -107,12 +107,15 @@ die() { echo "FAIL: $*"; exit 1; }
 # keep_secret FILE: remembers the contents of FILE (a secret) so that a log tail can be
 # stripped of every line that holds it. Empty lines are never kept: one would match all.
 keep_secret() { grep -v '^$' "$1" >>"${SEC}/values" || true; }
-# safe_tail CONTAINER: the last lines of a container's log, without a line that holds a secret.
+# safe_tail CONTAINER: the last lines of a container's log, without a line that holds a
+# secret. TierPlan logs the setup token once, at its first start, before this script knows it:
+# until a secret is known only the warning and error lines are shown, and never a line that
+# names the setup.
 safe_tail() {
   if [ -s "${SEC}/values" ]; then
     docker logs "$1" 2>&1 | tail -n 30 | grep -vFf "${SEC}/values" || true
   else
-    echo "(log withheld: no secret is known yet to strip from it)"
+    docker logs "$1" 2>&1 | grep -E '"level":"(WARN|ERROR)"' | grep -vi 'setup' | tail -n 15 || true
   fi
 }
 

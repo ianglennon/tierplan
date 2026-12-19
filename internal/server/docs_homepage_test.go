@@ -5,6 +5,8 @@ package server
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -500,6 +502,98 @@ func TestDocsHomepageText(t *testing.T) {
 		moved := doc[:tokenAt] + doc[widgetAt:strings.Index(doc, "\n## Reading the numbers\n")] + doc[tokenAt:widgetAt] + doc[strings.Index(doc, "\n## Reading the numbers\n"):]
 		if len(checkHomepageSections(moved)) == 0 {
 			t.Fatal("the widget before the token was not noticed")
+		}
+	})
+}
+
+var (
+	// homepagePinRe is the one line of scripts/homepage-smoke.sh that names the Homepage image the smoke
+	// test runs (D-28): a tag of the form vN.N.N and the sha256 digest of the image, nothing else.
+	homepagePinRe = regexp.MustCompile(`(?m)^HOMEPAGE_IMAGE=['"]ghcr\.io/gethomepage/homepage:(v\d+\.\d+\.\d+)@(sha256:[0-9a-f]{64})['"]\s*$`)
+	// homepageAnyPinRe finds every line that assigns the variable, so a second assignment is noticed.
+	homepageAnyPinRe = regexp.MustCompile(`(?m)^\s*(?:export\s+)?HOMEPAGE_IMAGE=`)
+	// homepageVersionRe finds a Homepage version in the page: the word Homepage and a version after it, or an
+	// image reference homepage:vN. The version is group 1, with or without its leading v.
+	homepageVersionRe = regexp.MustCompile(`(?i)\bhomepage(?:\s+version)?\s+v?(\d+\.\d+(?:\.\d+)?)|\bhomepage:v?(\d+\.\d+(?:\.\d+)?)`)
+)
+
+// checkHomepageVersion returns what is wrong with the pair of the smoke script and the page: the script
+// pins the image by version and digest in exactly one line, and the page names that version and no other
+// Homepage version. A page that names a version nobody tested would be a promise the smoke test never kept.
+func checkHomepageVersion(script, doc string) []string {
+	var bad []string
+	if n := len(homepageAnyPinRe.FindAllString(script, -1)); n != 1 {
+		bad = append(bad, fmt.Sprintf("scripts/homepage-smoke.sh assigns HOMEPAGE_IMAGE %d times, want exactly 1", n))
+	}
+	m := homepagePinRe.FindStringSubmatch(script)
+	if m == nil {
+		return append(bad, "scripts/homepage-smoke.sh has no HOMEPAGE_IMAGE of the form ghcr.io/gethomepage/homepage:vN.N.N@sha256:<64 hex digits>: the image must be pinned by version and digest")
+	}
+	pinned := strings.TrimPrefix(m[1], "v")
+	found := false
+	for _, v := range homepageVersionRe.FindAllStringSubmatch(doc, -1) {
+		version := strings.TrimPrefix(v[1]+v[2], "v")
+		if version != pinned {
+			bad = append(bad, fmt.Sprintf("docs/homepage.md names Homepage %s but scripts/homepage-smoke.sh runs %s", version, pinned))
+			continue
+		}
+		found = true
+	}
+	if !found {
+		bad = append(bad, fmt.Sprintf("docs/homepage.md does not name Homepage v%s, the version scripts/homepage-smoke.sh runs", pinned))
+	}
+	return bad
+}
+
+func TestDocsHomepageVersion(t *testing.T) {
+	doc := docText(t, homepageDocName)
+	b, err := os.ReadFile(filepath.Join("..", "..", "scripts", "homepage-smoke.sh")) //nolint:gosec // G304: a script of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(b)
+
+	t.Run("real", func(t *testing.T) {
+		if bad := checkHomepageVersion(script, doc); len(bad) != 0 {
+			t.Fatalf("the Homepage version of the page and of the smoke test differ:\n- %s", strings.Join(bad, "\n- "))
+		}
+	})
+
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	pin := func(tag string) string {
+		return "HOMEPAGE_IMAGE='ghcr.io/gethomepage/homepage:" + tag + "'\n"
+	}
+	good := pin("v2.10.0@" + digest)
+	cases := []struct {
+		name   string
+		script string
+		doc    string
+		want   string
+	}{
+		{"a tag without a digest", pin("v2.10.0"), doc, "pinned by version and digest"},
+		{"a digest of the wrong length", pin("v2.10.0@sha256:abcd"), doc, "pinned by version and digest"},
+		{"a floating tag", pin("latest@" + digest), doc, "pinned by version and digest"},
+		{"no pin at all", "echo nothing\n", doc, "assigns HOMEPAGE_IMAGE 0 times"},
+		{"two pins", good + good, doc, "assigns HOMEPAGE_IMAGE 2 times"},
+		{"a page with another version", good, doc + "\nTested with Homepage v2.11.0.\n", "names Homepage 2.11.0 but"},
+		{"a page with another image tag", good, doc + "\nRun ghcr.io/gethomepage/homepage:v2.9.1 with it.\n", "names Homepage 2.9.1 but"},
+		{"a page with no version", good, strings.ReplaceAll(doc, "Homepage v2.10.0", "Homepage"), "does not name Homepage v2.10.0"},
+		{"a script that moved on", pin("v2.12.0@" + digest), doc, "names Homepage 2.10.0 but"},
+	}
+	for _, c := range cases {
+		t.Run("known-bad/"+c.name, func(t *testing.T) {
+			bad := checkHomepageVersion(c.script, c.doc)
+			if len(bad) == 0 {
+				t.Fatal("the change was not noticed")
+			}
+			if !strings.Contains(strings.Join(bad, "\n"), c.want) {
+				t.Fatalf("the problems %q do not mention %q", bad, c.want)
+			}
+		})
+	}
+	t.Run("known-good", func(t *testing.T) {
+		if bad := checkHomepageVersion(good, doc); len(bad) != 0 {
+			t.Fatalf("a page and a pin of the same version were refused: %q", bad)
 		}
 	})
 }
