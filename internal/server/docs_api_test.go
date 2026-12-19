@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -212,6 +213,21 @@ func TestDocsAPIJobExample(t *testing.T) {
 			wantExit:   one,
 			wantStderr: []string{"job j1"},
 			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys", "GET /api/jobs/j1"},
+		},
+		{
+			// One answer of 202 starts the count again, so the script gives up after 20 in a row and not 20 in all.
+			name: "a 503 that does not end", draft: draftOK,
+			start: []apiStep{startOK("")},
+			wait: []apiStep{
+				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
+				{status: 202, retryAfter: "3", body: apiJobRunning},
+				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
+			},
+			wantExit:   one,
+			wantStderr: []string{"gave up waiting for job j1", "HTTP 503", "may still be running"},
+			wantSleeps: append([]string{"5", "3"}, slices.Repeat([]string{"5"}, 19)...),
+			wantSeen: append([]string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys"},
+				slices.Repeat([]string{"GET /api/jobs/j1"}, 22)...),
 		},
 		{
 			name: "409 operation_locked on the start", draft: draftOK,
@@ -417,15 +433,16 @@ func TestDocsAPILimits(t *testing.T) {
 }
 
 var (
-	apiPathRe     = regexp.MustCompile(`/api/[A-Za-z0-9_{}$/.\-]*`)
-	apiVarRe      = regexp.MustCompile(`\$\{?[A-Za-z_][A-Za-z0-9_]*\}?`)
-	apiBraceRe    = regexp.MustCompile(`\{[^}]*\}`)
-	apiSpanRe     = regexp.MustCompile("`([^`\n]+)`")
-	apiClaimRe    = regexp.MustCompile("(?m)^\\|\\s*`(GET|POST|PUT|PATCH|DELETE) (/api/[^`\\s]+)`\\s*\\|\\s*([^|]+?)\\s*\\|")
-	apiCallRe     = regexp.MustCompile(`(?m)^\s*call (GET|POST|PUT|PATCH|DELETE) "[^"]*?(/api/[^"?]*)`)
-	apiBearerRe   = regexp.MustCompile(`Bearer\s*(\S*)`)
-	apiTokenRe    = regexp.MustCompile(`\btp[us]_[A-Za-z0-9]{20,}`)
-	apiClassWords = map[string]string{"read-only": "read", "read and write": "write"}
+	apiPathRe      = regexp.MustCompile(`/api/[A-Za-z0-9_{}$/.\-]*`)
+	apiVarRe       = regexp.MustCompile(`\$\{?[A-Za-z_][A-Za-z0-9_]*\}?`)
+	apiBraceRe     = regexp.MustCompile(`\{[^}]*\}`)
+	apiSpanRe      = regexp.MustCompile("`([^`\n]+)`")
+	apiClaimRe     = regexp.MustCompile("(?m)^\\|\\s*`(GET|POST|PUT|PATCH|DELETE) (/api/[^`\\s]+)`\\s*\\|\\s*([^|]+?)\\s*\\|")
+	apiCallRe      = regexp.MustCompile(`(?m)^\s*call (GET|POST|PUT|PATCH|DELETE) "[^"]*?(/api/[^"?]*)`)
+	apiBearerRe    = regexp.MustCompile(`Bearer\s*(\S*)`)
+	apiBearerArgRe = regexp.MustCompile(`(?:-H|--header)[ =]*["']?Authorization: Bearer`)
+	apiTokenRe     = regexp.MustCompile(`\btp[us]_[A-Za-z0-9]{20,}`)
+	apiClassWords  = map[string]string{"read-only": "read", "read and write": "write"}
 )
 
 // apiNormPath turns a path of the page or of openapi.json into one shape: a trailing dot or slash is
@@ -587,6 +604,9 @@ func checkAPINoToken(doc string) []string {
 	}
 	fenced, spans := apiCodeRegions(doc)
 	for _, region := range append(append([]string(nil), fenced...), spans...) {
+		if apiBearerArgRe.MatchString(region) {
+			bad = append(bad, "an example puts the token on curl's command line, where the process list shows it")
+		}
 		for _, m := range apiBearerRe.FindAllStringSubmatch(region, -1) {
 			if m[1] != "" && !strings.HasPrefix(m[1], "$") {
 				bad = append(bad, fmt.Sprintf("a Bearer in a code block is followed by %q and not by a variable", m[1]))
@@ -606,10 +626,11 @@ func TestDocsAPIShowsNoToken(t *testing.T) {
 		t.Fatal("the page has no example with Bearer $TIERPLAN_TOKEN, so the check above looked at nothing")
 	}
 	cases := map[string]string{
-		"a personal token":      doc + "\n`tpu_" + strings.Repeat("a1", 12) + "`\n",
-		"a service token":       doc + "\n```bash\necho tps_" + strings.Repeat("Z9", 15) + "\n```\n",
-		"a bearer with a value": doc + "\n```bash\ncurl -H 'Authorization: Bearer abc123' x\n```\n",
-		"a bearer in a span":    doc + "\nSend `Authorization: Bearer abc123`.\n",
+		"a personal token":        doc + "\n`tpu_" + strings.Repeat("a1", 12) + "`\n",
+		"a service token":         doc + "\n```bash\necho tps_" + strings.Repeat("Z9", 15) + "\n```\n",
+		"a bearer with a value":   doc + "\n```bash\ncurl -H 'Authorization: Bearer abc123' x\n```\n",
+		"a bearer as an argument": doc + "\n```bash\ncurl -H \"Authorization: Bearer $TIERPLAN_TOKEN\" x\n```\n",
+		"a bearer in a span":      doc + "\nSend `Authorization: Bearer abc123`.\n",
 	}
 	for name, bad := range cases {
 		t.Run("known-bad/"+name, func(t *testing.T) {

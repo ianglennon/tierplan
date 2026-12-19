@@ -13,13 +13,17 @@ import (
 // The two links are the pages the introduction points at. They are absolute, because the
 // reference is opened from a disk.
 const (
-	introAPIGuide   = "https://github.com/ianglennon/tierplan/blob/main/docs/api.md"
+	introAPIGuide  = "https://github.com/ianglennon/tierplan/blob/main/docs/api.md"
 	introRouteList = "https://github.com/ianglennon/tierplan/blob/main/docs/token-routes.md"
 )
 
 // introTokenShape is a personal or service-account token, as TierPlan writes one: a prefix and a long
 // run of letters and digits. A text that holds one would teach a reader to paste a real token.
 var introTokenShape = regexp.MustCompile(`(?i)\bt[a-z]{2}_[A-Za-z0-9]{20,}`)
+
+// introBearerArg finds a bearer header given to curl as an argument. The shell expands the variable, so
+// any local user could read the token in the process list. The examples use -H @- instead.
+var introBearerArg = regexp.MustCompile(`(?:-H|--header)[ =]*["']?Authorization: Bearer`)
 
 // introHosts finds every host the text names in an http or https address.
 var introHosts = regexp.MustCompile(`https?://([^/\s)"'` + "`" + `]+)`)
@@ -55,6 +59,9 @@ func introFindings(text string) []string {
 	}
 	if introTokenShape.MatchString(text) {
 		out = append(out, "the text holds something shaped like a token")
+	}
+	if introBearerArg.MatchString(text) {
+		out = append(out, "an example puts the token on curl's command line, where the process list shows it")
 	}
 	for _, m := range introHosts.FindAllStringSubmatch(text, -1) {
 		host := m[1]
@@ -101,7 +108,7 @@ func TestOpenAPIIntroIsInTheDocument(t *testing.T) {
 	}
 }
 
-// TestOpenAPIIntroCheckBites feeds the check twelve damaged texts and expects each one to be reported, and
+// TestOpenAPIIntroCheckBites feeds the check thirteen damaged texts and expects each one to be reported, and
 // the good one to be reported clean, so the check cannot pass by finding nothing.
 func TestOpenAPIIntroCheckBites(t *testing.T) {
 	if got := introFindings(openapiIntro); len(got) != 0 {
@@ -117,6 +124,7 @@ func TestOpenAPIIntroCheckBites(t *testing.T) {
 		"guide link gone":           strings.ReplaceAll(openapiIntro, introAPIGuide, "docs/api.md"),
 		"route list link gone":      strings.ReplaceAll(openapiIntro, introRouteList, "docs/token-routes.md"),
 		"token shape added":         openapiIntro + "\nexport TIERPLAN_TOKEN=tpu_abcdefghijklmnopqrstuv0123456789\n",
+		"token as an argument":      openapiIntro + "\ncurl -H \"Authorization: Bearer $TIERPLAN_TOKEN\" x\n",
 		"foreign host added":        openapiIntro + "\nhttps://dev.homelab.org.uk:8443/api/fleet/summary\n",
 		"address of a host added":   openapiIntro + "\nhttp://192.168.1.50:8080/api\n",
 		"a limit as a number added": openapiIntro + "\nAt most 5 jobs run at once.\n",

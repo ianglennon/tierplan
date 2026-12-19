@@ -6,10 +6,11 @@ This is the scheme `bearerAuth`. Make an API token in TierPlan (user menu, then 
 
 ```bash
 TIERPLAN_URL=https://tierplan.example.com
-curl --silent --show-error \
-  -H "Authorization: Bearer $TIERPLAN_TOKEN" \
-  "$TIERPLAN_URL/api/environments"
+printf '%s\n' "Authorization: Bearer $TIERPLAN_TOKEN" |
+  curl --silent --show-error -H @- "$TIERPLAN_URL/api/environments"
 ```
+
+With `-H @-`, `curl` reads the header from standard input, so the token does not show in the process list.
 
 A token in the URL, in any query parameter, is refused: URLs end up in logs. A request with no credential answers `401`.
 

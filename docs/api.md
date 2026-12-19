@@ -21,10 +21,11 @@ Every example is `bash` with `curl` and `jq`, reads the token from `$TIERPLAN_TO
 3. Ask for the four counts of the Overview:
 
    ```bash
-   curl --silent --show-error \
-     -H "Authorization: Bearer $TIERPLAN_TOKEN" \
-     "$TIERPLAN_URL/api/fleet/summary" | jq .
+   printf '%s\n' "Authorization: Bearer $TIERPLAN_TOKEN" |
+     curl --silent --show-error -H @- "$TIERPLAN_URL/api/fleet/summary" | jq .
    ```
+
+   `-H @-` makes `curl` read the header from standard input, so the token does not show in the machine's process list.
 
    You get a JSON object with `environments`, `failing`, `updates` and `pools`. A count that TierPlan could not read is `null`, never `0`.
 
@@ -159,12 +160,18 @@ status_url=$(jq -r '.statusUrl // empty' "$tmp/b")
 echo "deploy $job_id started"
 
 # 3. Wait. With wait=true TierPlan holds the request until the job ends or the timeout is up.
+refused=0
 while :; do
   call GET "$ORIGIN$status_url?wait=true&timeout=30"
   case $status in
     200) break ;;                                  # the job has ended
-    202) sleep "$(retry_after)" ;;                 # still running: ask again
-    429 | 503) sleep "$(retry_after)" ;;           # not now: ask again after the pause it names
+    202) refused=0                                 # still running: ask again
+         sleep "$(retry_after)" ;;
+    429 | 503)                                     # not now: ask again after the pause it names
+         refused=$((refused + 1))
+         [ "$refused" -lt 20 ] ||
+           { echo "gave up waiting for job $job_id: HTTP $status 20 times in a row. The deploy may still be running." >&2; exit 1; }
+         sleep "$(retry_after)" ;;
     404) echo "TierPlan no longer knows job $job_id: it expired, TierPlan restarted, or you cannot see it." >&2
          echo "Look at the stack's page in TierPlan to see how the deploy ended." >&2
          exit 1 ;;
@@ -184,7 +191,7 @@ How it behaves:
 
 - **202 from the start** means the deploy started. The answer holds `jobId`, `statusUrl` and the revision it took. The start also answers `Location` and `Retry-After` headers with the same address and the seconds to wait before a first look; with `?wait=true` you do not need to wait first.
 - **`?wait=true`** holds the request until the job ends, for 30 seconds here (the most is 50). A **200** is the job as it ended. A **202** is the job as it stands when the time ran out: it is still running, so ask again after `Retry-After`. A timeout is not an error.
-- **429 and 503 with `Retry-After`** mean "not now". The script waits that many seconds and asks again. A 503 `jobs_unavailable` does not mean the job is gone.
+- **429 and 503 with `Retry-After`** mean "not now". The script waits that many seconds and asks again, and gives up after 20 such answers in a row to the wait, so it cannot hold a CI job for ever. A 503 `jobs_unavailable` does not mean the job is gone.
 - **404** means TierPlan does not know the job: it ended more than 10 minutes ago and was dropped, TierPlan restarted, or the job is not one this token can see. The script stops and tells you where to look.
 
 The states of a finished job:
@@ -200,7 +207,7 @@ The states of a finished job:
 
 **The stack must exist already.** No token can create a stack, so create it in TierPlan first and save the draft you want deployed.
 
-**On a machine that other people use,** a token on a command line can show in the process list. The script avoids that by giving curl the header on standard input (`-H @-`). In your own one-off commands you can do the same, or put the header line in a file that only you can read and use `-H @"$HOME/.tierplan-header"`.
+**On a machine that other people use,** a token on a command line can show in the process list. The examples here avoid that by giving curl the header on standard input (`-H @-`). In your own one-off commands do the same, or put the header line in a file that only you can read and use `-H @"$HOME/.tierplan-header"`.
 
 ### Calls that answer when they are done
 
@@ -267,6 +274,6 @@ A [service account](access.md#service-accounts) is an identity for a script, not
 
 ## The API reference
 
-Every release from v0.4.0 on carries the file `tierplan-api-reference.html`: one self-contained page that loads nothing from another site, with each route's parameters, answers and token class. Open it in a browser, or from a release's page. It is made from `openapi.json`, which is the same description the server is built from, and it has the title of its version.
+Every release from v0.4.0 on carries the file `tierplan-api-reference.html`: one self-contained page that loads nothing from another site, with each route's parameters, answers and token class. Open it in a browser, or from a release's page. It is made from `openapi.json`, which is the same description the server is built from, and it has the title of its version. Its links to these pages open the newest version of them, which may describe a later TierPlan than yours: the same pages at your version are in the repository under its release tag.
 
 It holds the routes TierPlan describes as typed operations, with the token class of each. It does not hold the event and log streams, the browser shell, the downloads or the health checks: [token-routes.md](token-routes.md) lists those. TierPlan does not serve the file itself.
