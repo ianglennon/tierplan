@@ -5,9 +5,9 @@
 # Checks the scanner image (`make scanner-image` builds tierplan-scanner:dev) for the
 # shape D-14 and SCAN-07 give it:
 #
-#   - the labels tierplan.role=scanner, tierplan.keep=true and tierplan.trivy.version=0.76.2;
+#   - the labels tierplan.role=scanner, tierplan.keep=true and tierplan.trivy.version=0.77.0;
 #   - the image runs as 65532:65532 and its entrypoint is `tierplan-scanner idle`;
-#   - Trivy runs under the scanner sandbox flags and reports 0.76.2;
+#   - Trivy runs under the scanner sandbox flags and reports 0.77.0;
 #   - the image has no shell;
 #   - `selfcheck` under the D-14 flags reports uid 65532, only the lo interface, no Docker
 #     socket, a read-only root and the pids limit, so the sandbox is proven from inside;
@@ -15,7 +15,7 @@
 #     and stops with exit code 0 on docker stop (SIGTERM handled, not killed);
 #   - the licence text, the notice and the SBOM entry (tierplan-scanner.spdx.json) are in the image with a size above zero
 #     (names and sizes from the archive docker cp makes, never contents), and the SBOM entry
-#     is SPDX 2.3, declares Trivy 0.76.2 as Apache-2.0 and the wrapper as Apache-2.0, each
+#     is SPDX 2.3, declares Trivy 0.77.0 as Apache-2.0 and the wrapper as Apache-2.0, each
 #     declared and concluded (two lines of each, D-05, D-07);
 #   - the image label org.opencontainers.image.licenses is Apache-2.0 and /licenses/tierplan/
 #     holds TierPlan's LICENSE and NOTICE (scripts/image-licence-files.sh, D-03, D-06);
@@ -63,7 +63,7 @@ label() { docker image inspect -f "{{index .Config.Labels \"$2\"}}" "$1"; }
 # 1. Labels, user and entrypoint.
 [ "$(label "${SCANNER_TAG}" tierplan.role)" = "scanner" ] || fail "label tierplan.role is not scanner"
 [ "$(label "${SCANNER_TAG}" tierplan.keep)" = "true" ] || fail "label tierplan.keep is not true"
-[ "$(label "${SCANNER_TAG}" tierplan.trivy.version)" = "0.76.2" ] || fail "label tierplan.trivy.version is not 0.76.2"
+[ "$(label "${SCANNER_TAG}" tierplan.trivy.version)" = "0.77.0" ] || fail "label tierplan.trivy.version is not 0.77.0"
 pass "the labels name the role, the janitor exemption and the Trivy version"
 
 user="$(docker image inspect -f '{{.Config.User}}' "${SCANNER_TAG}")"
@@ -78,8 +78,8 @@ CONTAINERS+=("${name}")
 out="$(docker run --rm --label "${OWNER_LABEL}" --name "${name}" --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges --entrypoint /usr/local/bin/trivy "${SCANNER_TAG}" --version 2>&1)" \
   || fail "trivy --version did not run: ${out}"
-printf '%s\n' "${out}" | grep -qx 'Version: 0.76.2' || fail "trivy --version printed '${out}', want a Version: 0.76.2 line"
-pass "trivy prints Version: 0.76.2"
+printf '%s\n' "${out}" | grep -qx 'Version: 0.77.0' || fail "trivy --version printed '${out}', want a Version: 0.77.0 line"
+pass "trivy prints Version: 0.77.0"
 
 # 3. No shell: the entrypoint override must fail to start.
 name="tierplan-scanner-smoke-$$-noshell"
@@ -164,7 +164,7 @@ for f in /licenses/trivy/LICENSE /usr/share/doc/tierplan-scanner/NOTICE.md "${SB
 done
 # The SBOM entry is the one file whose content is read: the licence claim is the point of it.
 docker cp "${name}:${SBOM}" - | tar -xO >"${WORK}/sbom.json" || fail "could not read ${SBOM} out of the image"
-for want in '"spdxVersion": "SPDX-2.3"' '"versionInfo": "0.76.2"' '"licenseDeclared": "Apache-2.0"'; do
+for want in '"spdxVersion": "SPDX-2.3"' '"versionInfo": "0.77.0"' '"licenseDeclared": "Apache-2.0"'; do
   grep -qF -- "${want}" "${WORK}/sbom.json" || fail "${SBOM} lacks ${want}"
   pass "${SBOM} has ${want}"
 done

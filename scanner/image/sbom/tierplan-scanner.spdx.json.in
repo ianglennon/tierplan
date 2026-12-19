@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "tierplan-scanner",
-  "documentNamespace": "https://spdx.org/spdxdocs/tierplan-scanner-trivy-0.76.2-@TRIVY_SHA256@",
+  "documentNamespace": "https://spdx.org/spdxdocs/tierplan-scanner-trivy-0.77.0-@TRIVY_SHA256@",
   "creationInfo": {
     "created": "@CREATED@",
     "creators": [
@@ -18,8 +18,8 @@
     {
       "SPDXID": "SPDXRef-Package-trivy",
       "name": "trivy",
-      "versionInfo": "0.76.2",
-      "downloadLocation": "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/@TRIVY_FILE@",
+      "versionInfo": "0.77.0",
+      "downloadLocation": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/@TRIVY_FILE@",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
@@ -36,7 +36,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:github/aquasecurity/trivy@v0.76.2"
+          "referenceLocator": "pkg:github/aquasecurity/trivy@v0.77.0"
         }
       ]
     },

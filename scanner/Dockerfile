@@ -47,13 +47,13 @@ ARG TARGETARCH
 # scanner finds Trivy by its Go build info and declares no licence for it; it merges this
 # file, which does (D-05). The build fails if a placeholder is left.
 ARG SOURCE_DATE_EPOCH=0
-COPY build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz /src/
+COPY build/scanner/trivy_0.77.0_Linux-64bit.tar.gz build/scanner/trivy_0.77.0_Linux-ARM64.tar.gz /src/
 COPY scanner/image/sbom/tierplan-scanner.spdx.json.in /src/tierplan-scanner.spdx.json.in
 
 RUN set -eu; \
     case "${TARGETARCH}" in \
-      amd64) file=trivy_0.76.2_Linux-64bit.tar.gz; sum=bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf ;; \
-      arm64) file=trivy_0.76.2_Linux-ARM64.tar.gz; sum=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 ;; \
+      amd64) file=trivy_0.77.0_Linux-64bit.tar.gz; sum=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;; \
+      arm64) file=trivy_0.77.0_Linux-ARM64.tar.gz; sum=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;; \
       *) echo "scanner image: unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     cd /src; \
@@ -71,16 +71,16 @@ FROM gcr.io/distroless/static-debian13@sha256:58133991db06659feaabe0f4e97a35cebf
 ARG TARGETPLATFORM
 
 LABEL org.opencontainers.image.title="TierPlan scanner" \
-      org.opencontainers.image.description="Trivy 0.76.2 and the TierPlan wrapper: the sandboxed vulnerability scanner a TierPlan agent runs on its host" \
+      org.opencontainers.image.description="Trivy 0.77.0 and the TierPlan wrapper: the sandboxed vulnerability scanner a TierPlan agent runs on its host" \
       org.opencontainers.image.source="https://github.com/ianglennon/tierplan" \
       org.opencontainers.image.url="https://github.com/ianglennon/tierplan" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="The TierPlan Authors" \
       tierplan.role="scanner" \
       tierplan.keep="true" \
-      tierplan.trivy.version="0.76.2" \
-      tierplan.trivy.sha256.amd64="bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf" \
-      tierplan.trivy.sha256.arm64="ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3"
+      tierplan.trivy.version="0.77.0" \
+      tierplan.trivy.sha256.amd64="c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6" \
+      tierplan.trivy.sha256.arm64="fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"
 
 COPY --from=trivy /out/trivy /usr/local/bin/trivy
 COPY --from=trivy /out/LICENSE /licenses/trivy/LICENSE
