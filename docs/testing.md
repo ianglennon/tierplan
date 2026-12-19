@@ -334,7 +334,12 @@ If main's head commit changed only documentation, its run skipped the suite and 
 
 A change to prose does not need the full suite, which takes about 2.5 hours and about 10 runner-hours. So CI starts with a `changes` job that runs `scripts/ci-changes.sh` over the change set: a pull request from where it left main (`base...head`, so a main that moved on does not count), a push to main from the previous main to the new one. It prints `code=false` when every changed path is prose, and `code=true` otherwise.
 
-Prose is `*.md` under `docs/` (at any depth), images under `docs/` (png, jpg, jpeg, gif, svg, webp), and the top-level `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `SECURITY.md`. The one exception is `docs/reverse-proxy.md`: `scripts/proxy-smoke.sh` checks each line of `docs/proxy/*` against it, and the proxy-smoke job is skipped on this path, so a change to it runs everything. A doc that a job outside `make docs-check` starts to read goes on that exception list in the same change. Anything else, including a `.md` file elsewhere and a non-markdown file under `docs/`, is code. A rename is judged by both of its paths.
+Prose is `*.md` under `docs/` (at any depth), images under `docs/` (png, jpg, jpeg, gif, svg, webp), and the top-level `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` and `SECURITY.md`. There are two exceptions, each a page that a job outside `make docs-check` reads, so a change to either runs everything:
+
+- `docs/reverse-proxy.md`: `scripts/proxy-smoke.sh` checks each line of `docs/proxy/*` against it, and the proxy-smoke job is skipped on this path.
+- `docs/homepage.md`: `scripts/homepage-smoke.sh` takes the widget's YAML from it and runs that YAML in a real Homepage, and the smoke is a step of the e2e job, which is skipped on this path. The people who copy the page copy that YAML, so an edit that breaks it must not pass unseen.
+
+A doc that a job outside `make docs-check` starts to read goes on that exception list in the same change, in `scripts/ci-changes.sh`, with a case in `scripts/test-scripts.sh`, here and in the comment at the top of `.github/workflows/ci.yml`. Anything else, including a `.md` file elsewhere and a non-markdown file under `docs/`, is code. A rename is judged by both of its paths.
 
 On `code=false` only `changes`, `spdx`, `dco` (pull requests only) and `docs` run. Every other job is skipped, including `edge`, so a docs-only push to main publishes no `:edge` image: `edge` needs `changes` and its `if` requires `code == 'true'`, and GitHub skips a job whose needs were skipped. `main` has no required checks, so a skipped job blocks nothing.
 

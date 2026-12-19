@@ -269,7 +269,7 @@ mkdir "${chg_repo}"
 chg_git() { git -C "${chg_repo}" -c user.name="Test Author" -c user.email="test@example.invalid" -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 chg_git init -q -b main
 mkdir -p "${chg_repo}/internal" "${chg_repo}/docs/proxy" "${chg_repo}/docs/img" "${chg_repo}/notes"
-for chg_f in internal/x.go docs/guide.md docs/reverse-proxy.md docs/proxy/nginx.conf README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md Makefile; do
+for chg_f in internal/x.go docs/guide.md docs/reverse-proxy.md docs/homepage.md docs/proxy/nginx.conf README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md Makefile; do
   printf 'base %s\n' "${chg_f}" >"${chg_repo}/${chg_f}"
 done
 chg_git add -A
@@ -293,6 +293,7 @@ chg_branch() {
 chg_docs="$(chg_branch docs-only docs/guide.md README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md docs/img/diagram.png)"
 chg_docs_go="$(chg_branch docs-plus-go docs/guide.md internal/x.go)"
 chg_revproxy="$(chg_branch reverse-proxy docs/reverse-proxy.md)"
+chg_homepage="$(chg_branch homepage docs/homepage.md)"
 chg_nonmd="$(chg_branch docs-non-md docs/proxy/nginx.conf)"
 chg_mdout="$(chg_branch md-outside-docs notes/NOTICE.md)"
 chg_othermd="$(chg_branch top-level-other-md NOTES.md)"
@@ -320,6 +321,7 @@ chg_unknown="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 expect pass "ci-changes-docs-only" chg_is false "${chg_repo}" "${chg_root}" "${chg_docs}"
 expect pass "ci-changes-docs-plus-go" chg_is true "${chg_repo}" "${chg_root}" "${chg_docs_go}"
 expect pass "ci-changes-exception-reverse-proxy" chg_is true "${chg_repo}" "${chg_root}" "${chg_revproxy}"
+expect pass "ci-changes-exception-homepage" chg_is true "${chg_repo}" "${chg_root}" "${chg_homepage}"
 expect pass "ci-changes-docs-non-md" chg_is true "${chg_repo}" "${chg_root}" "${chg_nonmd}"
 expect pass "ci-changes-md-outside-docs" chg_is true "${chg_repo}" "${chg_root}" "${chg_mdout}"
 expect pass "ci-changes-top-level-other-md" chg_is true "${chg_repo}" "${chg_root}" "${chg_othermd}"

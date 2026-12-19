@@ -40,9 +40,9 @@
 #     among them); edge needs changes and every gate, and does not need docs.
 #
 # Docs-only fast path (quick task 261214-vb2): the changes job runs scripts/ci-changes.sh,
-# which classifies the change set (the allowlist of prose paths, and its one exception,
-# live in that script). When only prose changed it prints code=false, and then every job
-# except changes, spdx, dco and docs is skipped, edge included, so a docs-only change does
+# which classifies the change set (the allowlist of prose paths, and its exceptions,
+# docs/reverse-proxy.md and docs/homepage.md, live in that script). When only prose
+# changed it prints code=false, and then every job except changes, spdx, dco and docs is skipped, edge included, so a docs-only change does
 # not pay for the full suite. The docs job runs only then (make docs-check, about 5 to 10
 # minutes in all), because the checks that read prose still have to run. Anything the script cannot classify (no diff, a base that is not
 # in the clone, a shallow clone, any git error) gives code=true and runs everything. main
