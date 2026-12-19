@@ -1839,6 +1839,79 @@ printf '%s\n' '/*! js-yaml 5.4.1 @license MIT */' >"${scratch}/notices-page-noba
 expect fail "api-notices-expected-banners-absent" node scripts/api-reference-notices-check.mjs "${scratch}/notices-page-nobanners.html" "${nnt}"
 expect_out "api-notices-expected-banners-absent says so" "the banner of DOMPurify was not found"
 
+# --- API reference licence notices inside the page (45-06, AM-10) ---
+# A small page shaped like the built one (policy, telemetry flag, the template's placeholder)
+# and a notices text with markup characters, "$" patterns and a host the allowed list does not
+# know. The text must survive the round trip exactly; the section must hold no tag, link or
+# script; and the static check must examine the rest of the page as strictly as before.
+emb="${scratch}/embed"
+mkdir -p "${emb}"
+cat >"${emb}/base.html" <<'EOF'
+<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"></head><body><script>const __redoc_options = {"disableTelemetry":true};</script>
+<!-- tierplan-licence-notices:here -->
+</body></html>
+EOF
+printf '%s\n' 'Notices for DOMPurify 3.4.17 <b>bold</b> & "quoted" it'"'"'s $& $1 &amp; &lt;' \
+  'see https://notlisted.example.org/licence for the text' '' 'last line, no trailing space' >"${emb}/notices.txt"
+embed="scripts/api-reference-notices-embed.mjs"
+check="scripts/api-reference-check.sh"
+cp "${emb}/base.html" "${emb}/page.html"
+expect pass "api-embed-embeds" node "${embed}" embed "${emb}/page.html" "${emb}/notices.txt"
+expect pass "api-embed-verifies" node "${embed}" verify "${emb}/page.html" "${emb}/notices.txt"
+expect pass "api-embed-check-ignores-notice-urls-in-the-section" "${check}" "${emb}/page.html"
+cp "${emb}/base.html" "${emb}/page2.html"
+node "${embed}" embed "${emb}/page2.html" "${emb}/notices.txt"
+expect pass "api-embed-same-bytes-twice" cmp "${emb}/page.html" "${emb}/page2.html"
+expect pass "api-embed-page-without-section-checked-as-before" "${check}" "${emb}/base.html"
+expect fail "api-embed-verify-needs-the-section" node "${embed}" verify "${emb}/base.html" "${emb}/notices.txt"
+expect_out "api-embed-verify-needs-the-section says so" "no licence notices section"
+expect fail "api-embed-banner-check-refuses-an-embedded-page" node scripts/api-reference-notices-check.mjs "${emb}/page.html" "${emb}/notices.txt"
+expect_out "api-embed-banner-check-refuses-an-embedded-page says why" "before they are embedded"
+
+# The build fails on a missing section, an altered one, a second one and markup in it.
+# The section spans lines (the text has line ends), so these two cut and copy it with node.
+node -e 'const fs=require("fs");const p=fs.readFileSync(process.argv[1],"utf8");const b=p.indexOf("<!-- tierplan-licence-notices:begin -->");const e=p.indexOf("<!-- tierplan-licence-notices:end -->")+"<!-- tierplan-licence-notices:end -->".length;fs.writeFileSync(process.argv[2],p.slice(0,b)+p.slice(e));fs.writeFileSync(process.argv[3],p+p.slice(b,e))' \
+  "${emb}/page.html" "${emb}/page-missing.html" "${emb}/page-twice.html"
+expect fail "api-embed-section-missing" node "${embed}" verify "${emb}/page-missing.html" "${emb}/notices.txt"
+expect_out "api-embed-section-missing says so" "no licence notices section"
+sed 's/no trailing space/no trailing spice/' "${emb}/page.html" >"${emb}/page-altered.html"
+expect fail "api-embed-section-altered" node "${embed}" verify "${emb}/page-altered.html" "${emb}/notices.txt"
+expect_out "api-embed-section-altered says so" "differ from"
+sed 's/&lt;b&gt;bold&lt;\/b&gt;/<b>bold<\/b>/' "${emb}/page.html" >"${emb}/page-markup.html"
+expect fail "api-embed-section-unescaped-markup" node "${embed}" verify "${emb}/page-markup.html" "${emb}/notices.txt"
+expect_out "api-embed-section-unescaped-markup says so" "unescaped < or >"
+expect fail "api-embed-check-refuses-unescaped-markup" "${check}" "${emb}/page-markup.html"
+sed 's/ &amp; &quot;quoted/ \& \&quot;quoted/' "${emb}/page.html" >"${emb}/page-bareamp.html"
+expect fail "api-embed-section-bare-ampersand" node "${embed}" verify "${emb}/page-bareamp.html" "${emb}/notices.txt"
+expect_out "api-embed-section-bare-ampersand says so" "not one of the escapes"
+expect fail "api-embed-section-twice" node "${embed}" verify "${emb}/page-twice.html" "${emb}/notices.txt"
+expect_out "api-embed-section-twice says so" "exactly once"
+expect fail "api-embed-check-refuses-two-sections" "${check}" "${emb}/page-twice.html"
+expect fail "api-embed-embed-twice" node "${embed}" embed "${emb}/page.html" "${emb}/notices.txt"
+expect_out "api-embed-embed-twice says so" "already holds"
+printf '<html><body></body></html>\n' >"${emb}/page-noplaceholder.html"
+expect fail "api-embed-no-placeholder" node "${embed}" embed "${emb}/page-noplaceholder.html" "${emb}/notices.txt"
+expect_out "api-embed-no-placeholder says so" "placeholder"
+expect fail "api-embed-placeholder-left-in-page" node "${embed}" verify "${emb}/base.html" "${emb}/notices.txt"
+
+# The static check is not loosened by the section: a script in it, a host outside it, a remote
+# script, a missing policy and telemetry on are all still found. Only the section may hold the
+# notices' own URLs.
+sed 's#<pre id="licence-notices-text">#<pre id="licence-notices-text"><script src="https://evil.example.net/x.js"></script>#' "${emb}/page.html" >"${emb}/page-script.html"
+expect fail "api-embed-check-refuses-a-script-in-the-section" "${check}" "${emb}/page-script.html"
+expect_out "api-embed-check-refuses-a-script-in-the-section says so" "tag or an unescaped"
+sed 's#<body>#<body><a href="https://notlisted.example.org/x">x</a>#' "${emb}/page.html" >"${emb}/page-host-outside.html"
+expect fail "api-embed-check-host-outside-section" "${check}" "${emb}/page-host-outside.html"
+expect_out "api-embed-check-host-outside-section names it" "the host notlisted.example.org appears and is not in"
+sed 's#<body>#<body><script src="https://cdn.example.net/x.js"></script>#' "${emb}/page.html" >"${emb}/page-remote-script.html"
+expect fail "api-embed-check-remote-script-outside-section" "${check}" "${emb}/page-remote-script.html"
+expect_out "api-embed-check-remote-script-outside-section names it" "an element loads from another host"
+sed "s#default-src 'none'#default-src *#" "${emb}/page.html" >"${emb}/page-nopolicy.html"
+expect fail "api-embed-check-policy-outside-section" "${check}" "${emb}/page-nopolicy.html"
+expect_out "api-embed-check-policy-outside-section says so" "no Content-Security-Policy"
+sed 's/"disableTelemetry":true/"disableTelemetry":false/' "${emb}/page.html" >"${emb}/page-telemetry.html"
+expect fail "api-embed-check-telemetry-outside-section" "${check}" "${emb}/page-telemetry.html"
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

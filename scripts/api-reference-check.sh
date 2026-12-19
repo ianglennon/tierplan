@@ -17,6 +17,13 @@
 #      protocol-relative source;
 #   5. every http or https host that appears anywhere in the file is listed in
 #      tools/api-reference/allowed-hosts.txt (override: API_REFERENCE_ALLOWED_HOSTS).
+# A finished page also carries its licence notices as escaped text in a closed details
+# element (plan 45-06, AM-10). The notices quote project URLs as plain text, so checks 2
+# to 5 are run on the page WITH THAT SECTION CUT OUT, and nothing else is let through:
+# the cut (scripts/api-reference-notices-embed.mjs strip) fails unless the section is one
+# begin marker, the fixed details and pre element, text with no tag in it, and one end
+# marker. A page with no section (the page before the notices are embedded) is checked
+# whole, as before.
 # Check 5 matches strings in code and text, not loads. The policy and the browser
 # check (e2e/api-reference/offline.mjs) are what prove that nothing is loaded;
 # the list exists so that a new host in a later version is looked at before it
@@ -51,21 +58,40 @@ if [ ! -f "${allowed}" ]; then
   exit 1
 fi
 
+# The page to examine: the file itself, or the file without its notices section.
+page="${file}"
+if grep -qE 'tierplan-licence-notices:(begin|end)' "${file}"; then
+  if ! command -v node >/dev/null; then
+    echo "api-reference-check: ${file}: node is required to examine the licence notices section" >&2
+    exit 1
+  fi
+  stripped="$(mktemp "${TMPDIR:-/tmp}/api-reference-check.XXXXXX")"
+  trap 'rm -f "${stripped}" "${stripped}.err"' EXIT
+  if ! node scripts/api-reference-notices-embed.mjs strip "${file}" "${stripped}" 2>"${stripped}.err"; then
+    while IFS= read -r line; do
+      problem "${line}"
+    done <"${stripped}.err"
+    echo "api-reference-check: ${file}: ${problems} problem(s)" >&2
+    exit 1
+  fi
+  page="${stripped}"
+fi
+
 # 2. The policy is an element, not a word in a comment.
-if ! grep -qE "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'[;\"]" "${file}"; then
+if ! grep -qE "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'[;\"]" "${page}"; then
   problem "no Content-Security-Policy meta element starting from default-src 'none'"
 fi
 
 # 3. Telemetry is off in the configuration baked into the page.
-if ! grep -qE 'disableTelemetry"[[:space:]]*:[[:space:]]*true' "${file}"; then
+if ! grep -qE 'disableTelemetry"[[:space:]]*:[[:space:]]*true' "${page}"; then
   problem 'the configuration does not say disableTelemetry true'
 fi
-if grep -qE 'disableTelemetry"?[[:space:]]*:[[:space:]]*(false|!1)' "${file}"; then
+if grep -qE 'disableTelemetry"?[[:space:]]*:[[:space:]]*(false|!1)' "${page}"; then
   problem 'the configuration says disableTelemetry false'
 fi
 
 # 4. No element that loads something names a remote source.
-elements="$(grep -oE '<(script|link|img|iframe)[^>]*>' "${file}" || true)"
+elements="$(grep -oE '<(script|link|img|iframe)[^>]*>' "${page}" || true)"
 if [ -n "${elements}" ]; then
   remote="$(printf '%s\n' "${elements}" | grep -E "(src|href)[[:space:]]*=[[:space:]]*[\"'\`]?(https?:)?//" || true)"
   if [ -n "${remote}" ]; then
@@ -77,7 +103,7 @@ fi
 
 # 5. Every host that appears is one a person has looked at.
 listed="$(sed -e 's/#.*$//' -e 's/[[:space:]]*$//' -e 's/^[[:space:]]*//' "${allowed}" | grep -v '^$' || true)"
-hosts="$(grep -oE 'https?://[A-Za-z0-9._-]+' "${file}" | sed -E 's#^https?://##' | tr 'A-Z' 'a-z' | sort -u || true)"
+hosts="$(grep -oE 'https?://[A-Za-z0-9._-]+' "${page}" | sed -E 's#^https?://##' | tr 'A-Z' 'a-z' | sort -u || true)"
 while IFS= read -r host; do
   [ -n "${host}" ] || continue
   if ! printf '%s\n' "${listed}" | grep -qxF -- "${host}"; then

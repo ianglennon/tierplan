@@ -13,14 +13,18 @@
 #          API_REFERENCE_OUT      the output directory (default build/api)
 # Writes:  ${API_REFERENCE_OUT}/tierplan-api-reference.html
 #          ${API_REFERENCE_OUT}/tierplan-api-reference-licences.txt  (plan 45-06, D-13)
+#          The page also carries the same notices inside itself, in a closed details
+#          element at the bottom (AM-10), so a copy of the page alone has them.
 #
 # Needs pnpm, Node and jq, nothing else. Steps: check the spec; install the pinned
 # package from its frozen lockfile with install scripts off; render into a
 # temporary directory inside the output directory with telemetry and update checks
 # off; run scripts/api-reference-check.sh on that file; write the licence notices
-# that travel with the page; move both into place. The move is a rename inside one
-# directory, so an interrupted or parallel build leaves the old files or whole new
-# ones, and a page that fails its check is never left.
+# that travel with the page; check the page's own bundled code against them; embed them
+# in the page and check that the embedded copy is the same text; move both into place.
+# The move is a rename inside one directory, so an interrupted or parallel build leaves
+# the old files or whole new ones, and a page that fails a check is never left. Two
+# builds of the same input give the same bytes.
 #
 #   make api-reference API_REFERENCE_VERSION=v0.4.0
 set -euo pipefail
@@ -120,8 +124,17 @@ done
 } >"${tmp}/${LICENCES_NAME}"
 
 # A library inside the page with no notice here stops the build and is printed, so that a
-# new one in a later tool version is seen by a person (T-45-16).
+# new one in a later tool version is seen by a person (T-45-16). This runs on the page
+# BEFORE the notices are embedded: the notices quote the banners, so on a page that holds
+# them every banner would find its own copy (the check refuses such a page).
 node "${ROOT}/scripts/api-reference-notices-check.mjs" "${tmp}/${NAME}" "${tmp}/${LICENCES_NAME}"
+
+# The notices go inside the page too (AM-10). Then the finished page must hold them exactly
+# once and equal to the file, and must pass the static check again: that check cuts the
+# section out and examines the rest, and fails if the section holds any markup.
+node "${ROOT}/scripts/api-reference-notices-embed.mjs" embed "${tmp}/${NAME}" "${tmp}/${LICENCES_NAME}"
+node "${ROOT}/scripts/api-reference-notices-embed.mjs" verify "${tmp}/${NAME}" "${tmp}/${LICENCES_NAME}"
+"${ROOT}/scripts/api-reference-check.sh" "${tmp}/${NAME}"
 
 mv -f "${tmp}/${LICENCES_NAME}" "${OUT}/${LICENCES_NAME}"
 mv -f "${tmp}/${NAME}" "${OUT}/${NAME}"

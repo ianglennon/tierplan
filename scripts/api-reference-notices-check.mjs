@@ -3,7 +3,8 @@
 //
 // Fails when code inside the API reference page has no notice (plan 45-06, D-13,
 // AM-05, T-45-16). Called by scripts/api-reference.sh after it has assembled
-// tierplan-api-reference-licences.txt.
+// tierplan-api-reference-licences.txt, on the page as the renderer made it, before those
+// notices are embedded in the page (AM-10).
 //
 // It reads the licence banners the page carries: comments that start with an
 // exclamation mark (the styled-components "/*!sc*/" markers are not banners) and
@@ -27,6 +28,15 @@ if (!pagePath || !noticesPath) {
 }
 const page = readFileSync(pagePath, "utf8");
 const notices = readFileSync(noticesPath, "utf8");
+// The notices quote the banners, so a page that already holds them would find a copy of
+// every banner in itself. The check judges the page's own code: give it the page as the
+// renderer made it, before scripts/api-reference-notices-embed.mjs embed (AM-10).
+if (/tierplan-licence-notices:(begin|end)/.test(page)) {
+  console.error(
+    "api-reference: the page already holds the licence notices section; this check must run on the page before they are embedded",
+  );
+  process.exit(1);
+}
 
 const LICENCE_WORDS = new Set(["MIT", "Apache", "Apache-2.0", "ISC", "BSD", "BSD-3-Clause", "MPL-2.0"]);
 const MUST_HAVE_VERSION = ["DOMPurify", "FlexSearch"];

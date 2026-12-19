@@ -6,7 +6,11 @@
 // the first operation, search for a word of the API, open the operation that the
 // search finds, scroll to the end), closed, and every request that was attempted
 // to anything but file, blob, data or about is printed. Any such request fails the
-// check, and so does a page error. Run by `make api-reference-browser`:
+// check, and so does a page error. It also checks the licence notices that the page
+// carries inside itself (AM-10): the section is there, closed, opens, shows its text
+// (DOMPurify among it) at the reader's side of the sidebar and not under it, holds no
+// element of its own, and the page can still be scrolled to its end. Run by
+// `make api-reference-browser`:
 //
 //   node e2e/api-reference/offline.mjs build/api/tierplan-api-reference.html
 //
@@ -95,7 +99,8 @@ try {
 
   // 2. Search for it and wait for a result: the dialog that holds the input lists
   // operations (their paths start with /api/) once the search has answered.
-  await page.getByText("Search", { exact: false }).first().click();
+  // Inside Redoc's own root: the licence notices below it (AM-10) mention "search" too.
+  await page.locator("#redoc").getByText("Search", { exact: false }).first().click();
   const input = page.getByPlaceholder("Search docs...");
   await input.waitFor({ state: "visible", timeout: DEADLINE_MS });
   await input.fill(word);
@@ -116,24 +121,64 @@ try {
   }
 
   // 5. Scroll to the end: every scrollable element, until each is at its bottom.
-  await page.waitForFunction(
-    () => {
-      // Elements that can scroll: the document, and boxes whose overflow lets them.
-      const canScroll = (el) =>
-        el === document.scrollingElement || ["auto", "scroll"].includes(getComputedStyle(el).overflowY);
-      const scrollers = [document.scrollingElement, ...document.querySelectorAll("*")].filter(
-        (el) => el && el.scrollHeight > el.clientHeight + 1 && canScroll(el),
-      );
-      let atBottom = true;
-      for (const el of scrollers) {
-        el.scrollTop = el.scrollHeight;
-        if (el.scrollTop + el.clientHeight < el.scrollHeight - 2) atBottom = false;
-      }
-      return atBottom;
-    },
-    undefined,
-    { timeout: DEADLINE_MS, polling: 250 },
-  );
+  const scrollToEnd = () =>
+    page.waitForFunction(
+      () => {
+        // Elements that can scroll: the document, and boxes whose overflow lets them.
+        const canScroll = (el) =>
+          el === document.scrollingElement || ["auto", "scroll"].includes(getComputedStyle(el).overflowY);
+        const scrollers = [document.scrollingElement, ...document.querySelectorAll("*")].filter(
+          (el) => el && el.scrollHeight > el.clientHeight + 1 && canScroll(el),
+        );
+        let atBottom = true;
+        for (const el of scrollers) {
+          el.scrollTop = el.scrollHeight;
+          if (el.scrollTop + el.clientHeight < el.scrollHeight - 2) atBottom = false;
+        }
+        return atBottom;
+      },
+      undefined,
+      { timeout: DEADLINE_MS, polling: 250 },
+    );
+  await scrollToEnd();
+
+  // 5b. The licence notices inside the page (AM-10): one section, collapsed, text that is
+  // plain (no element inside it), and, once opened, visible in the part of the page that
+  // is the reader's and not under Redoc's fixed sidebar.
+  const section = page.locator("details#licence-notices");
+  await section.waitFor({ state: "attached", timeout: DEADLINE_MS });
+  const sections = await section.count();
+  if (sections !== 1) problems.push(`the page has ${sections} licence notices sections, not 1`);
+  const notices = page.locator("#licence-notices-text");
+  if (await section.evaluate((el) => el.open)) problems.push("the licence notices section is open before anyone opened it");
+  if (await notices.isVisible()) problems.push("the licence notices text is visible while its section is closed");
+  await section.locator("summary").scrollIntoViewIfNeeded();
+  await section.locator("summary").click();
+  await notices.waitFor({ state: "visible", timeout: DEADLINE_MS });
+  if (!(await section.evaluate((el) => el.open))) problems.push("clicking the summary did not open the licence notices");
+  const shown = await notices.innerText();
+  if (!shown.includes("DOMPurify")) problems.push("the opened licence notices do not mention DOMPurify");
+  const elementsInside = await notices.locator("*").count();
+  if (elementsInside !== 0) problems.push(`the licence notices text holds ${elementsInside} element(s); it must be plain text`);
+  // Not under the sidebar: the element found at the text's first character and at the
+  // summary is the section's own, and the text is wide enough to read.
+  await notices.scrollIntoViewIfNeeded();
+  const placement = await page.evaluate(() => {
+    const own = document.querySelector("#licence-notices");
+    const probe = (el) => {
+      const r = el.getBoundingClientRect();
+      const x = Math.min(Math.max(r.left + 8, 0), innerWidth - 1);
+      const y = Math.min(Math.max(r.top + 8, 0), innerHeight - 1);
+      const hit = document.elementFromPoint(x, y);
+      return { covered: !hit || !own.contains(hit), width: r.width };
+    };
+    return { summary: probe(own.querySelector("summary")), text: probe(own.querySelector("pre")) };
+  });
+  if (placement.summary.covered) problems.push("the licence notices summary is covered by another element");
+  if (placement.text.covered) problems.push("the licence notices text is covered by another element (the sidebar?)");
+  if (placement.text.width < 400) problems.push(`the licence notices text is only ${Math.round(placement.text.width)}px wide`);
+  // Opened, the page still scrolls to its end.
+  await scrollToEnd();
 
   // 6. Close the page the way a reader leaves it. Redoc's telemetry (when a page was
   // built with it on) is sent from the page's pagehide and visibilitychange handlers, and
@@ -172,6 +217,6 @@ if (bad.length > 0 || pageErrors.length > 0 || problems.length > 0) {
 }
 const blockedLogo = attempted.length - bad.length;
 console.log(
-  `offline: PASS ${file}: opened, searched "${word}", opened an operation, scrolled, closed; no request to another host` +
+  `offline: PASS ${file}: opened, searched "${word}", opened an operation, scrolled, opened the licence notices, closed; no request to another host` +
     (blockedLogo > 0 ? ` (${blockedLogo} blocked by the policy: the sidebar logo)` : ""),
 );
