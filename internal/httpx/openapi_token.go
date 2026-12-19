@@ -23,7 +23,7 @@ import (
 
 // TokenExtension is the operation key that states the least token access a route
 // accepts.
-const TokenExtension = "x-tierplan-token"
+const TokenExtension = "x-tierplan-token" //nolint:gosec // G101: the name of a document key, not a credential
 
 // The values of TokenExtension.
 const (
