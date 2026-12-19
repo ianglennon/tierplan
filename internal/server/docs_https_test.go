@@ -19,14 +19,22 @@ import (
 
 const guideHSTSSection = "HSTS"
 
-// guideText reads docs/https.md. The tests of this package run in internal/server.
-func guideText(t *testing.T) string {
+// docText reads one page under docs/ by its file name, such as "https.md". The tests of this package run
+// in internal/server. The docs tests of the API reference and the access guide read their pages through it,
+// and use guideSection, guideWords and guidePhrase below, each test in a file of its own.
+func docText(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile("../../docs/https.md")
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// guideText reads docs/https.md.
+func guideText(t *testing.T) string {
+	t.Helper()
+	return docText(t, "https.md")
 }
 
 // guideSection is the text of the "## heading" section: from its heading line to the next "## "
