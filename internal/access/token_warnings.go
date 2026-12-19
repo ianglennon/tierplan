@@ -15,15 +15,17 @@ import (
 // The expiry thresholds, from the loosest to the tightest, and how long an expired token stays a warning
 // (D-14, D-16). They are tried tightest first.
 const (
-	tokenWarnFirst  = 14 * 24 * time.Hour
-	tokenWarnSecond = 7 * 24 * time.Hour
-	tokenWarnFinal  = 24 * time.Hour
-	// tokenExpiredLinger is how long a token that has expired still gives an item.
-	tokenExpiredLinger = 7 * 24 * time.Hour
+	// TokenWarnFirst, TokenWarnSecond and TokenWarnFinal are the time left at which a token starts to warn: 14, 7
+	// and 1 days.
+	TokenWarnFirst  = 14 * 24 * time.Hour
+	TokenWarnSecond = 7 * 24 * time.Hour
+	TokenWarnFinal  = 24 * time.Hour
+	// TokenExpiredLinger is how long a token that has expired still gives an item.
+	TokenExpiredLinger = 7 * 24 * time.Hour
 )
 
 // tokenWarnThresholds is the thresholds from the tightest to the loosest.
-var tokenWarnThresholds = []time.Duration{tokenWarnFinal, tokenWarnSecond, tokenWarnFirst}
+var tokenWarnThresholds = []time.Duration{TokenWarnFinal, TokenWarnSecond, TokenWarnFirst}
 
 // TokenWarning is one token that is about to expire or has just expired. A token gives at most one, at the
 // tightest threshold it has reached.
@@ -46,7 +48,7 @@ func tokenWarningStage(created, expires, now time.Time) (days int, ok bool) {
 	life := expires.Sub(created)
 	remaining := expires.Sub(now)
 	if remaining <= 0 {
-		return 0, life > tokenWarnFinal && now.Sub(expires) < tokenExpiredLinger
+		return 0, life > TokenWarnFinal && now.Sub(expires) < TokenExpiredLinger
 	}
 	for _, th := range tokenWarnThresholds {
 		if remaining <= th && life > th {
@@ -72,8 +74,8 @@ func (s *Service) TokenWarnings(ctx context.Context, callerID string, includeSer
 	// The bounds admit everything the rule can accept: an expiry at most the loosest threshold ahead, and an
 	// expired one for less than the linger. The rule itself decides each row.
 	rows, err := s.Store.RQ.ListExpiringAPITokens(ctx, sqlc.ListExpiringAPITokensParams{
-		LowerBound:     sql.NullInt64{Int64: now.Add(-tokenExpiredLinger).UnixNano(), Valid: true},
-		UpperBound:     sql.NullInt64{Int64: now.Add(tokenWarnFirst).UnixNano(), Valid: true},
+		LowerBound:     sql.NullInt64{Int64: now.Add(-TokenExpiredLinger).UnixNano(), Valid: true},
+		UpperBound:     sql.NullInt64{Int64: now.Add(TokenWarnFirst).UnixNano(), Valid: true},
 		CallerID:       callerID,
 		IncludeService: include,
 	})
