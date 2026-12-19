@@ -1266,7 +1266,7 @@ e2e_room() { # <workflow> <playwright config>: the e2e job's minutes above globa
 printf 'jobs:\n  t:\n    steps:\n      - name: Upload\n        if: failure()\n        uses: actions/upload-artifact@x\n' >"${scratch}/upload-failure-only.yml"
 expect fail "ci-upload-on-failure-only-is-caught" upload_on_cancel "${scratch}/upload-failure-only.yml"
 expect pass "ci-uploads-run-on-cancel" upload_on_cancel .github/workflows/ci.yml
-sed 's/^    timeout-minutes: 45$/    timeout-minutes: 30/' .github/workflows/ci.yml >"${scratch}/ci-e2e-30.yml"
+sed 's/^    timeout-minutes: 55$/    timeout-minutes: 30/' .github/workflows/ci.yml >"${scratch}/ci-e2e-30.yml"
 expect fail "ci-e2e-timeout-without-room-is-caught" e2e_room "${scratch}/ci-e2e-30.yml" e2e/playwright.config.ts
 expect pass "ci-e2e-timeout-leaves-room" e2e_room .github/workflows/ci.yml e2e/playwright.config.ts
 
