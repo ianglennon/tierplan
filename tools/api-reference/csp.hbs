@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: 2026 The TierPlan Authors -->
+<!--
+  The page template of the API reference (plan 45-03, AM-03). The meta policy
+  below is what keeps the finished page from loading anything from another host:
+  default-src 'none' refuses every kind of load that is not listed. Scripts and
+  styles are inline, images and fonts are data or blob, and the page may open a
+  blob worker (the search index). Redoc's sidebar badge points at a remote logo;
+  this policy blocks it, and the browser reports that one violation, which
+  e2e/api-reference/offline.mjs allows by name.
+-->
+<!DOCTYPE html><html lang="en"><head><meta charset="utf8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'">
+<title>{{title}}</title><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body { padding: 0; margin: 0; }</style>
+{{{redocHead}}}</head><body>{{{redocHTML}}}</body></html>

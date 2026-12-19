@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -37,6 +37,15 @@ WEB_SBOM := build/sbom/tierplan-web.spdx.json
 
 web-sbom:
 	scripts/web-sbom.sh $(WEB_SBOM)
+
+# The API reference: one self-contained page, build/api/tierplan-api-reference.html, made from the
+# committed openapi.json by the pinned build tool in tools/api-reference/ (never part of the product's
+# dependencies). Three callers: the CI job that runs gen-check, goreleaser's before hook and
+# release-check. API_REFERENCE_VERSION is the version in the page title.
+API_REFERENCE_VERSION ?= dev
+
+api-reference:
+	API_REFERENCE_VERSION=$(API_REFERENCE_VERSION) scripts/api-reference.sh
 
 build: web
 	CGO_ENABLED=0 go build -trimpath $(if $(LDFLAGS),-ldflags "$(LDFLAGS)") -o bin/tierplan ./cmd/tierplan
