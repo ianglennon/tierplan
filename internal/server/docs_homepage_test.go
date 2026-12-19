@@ -443,6 +443,8 @@ func homepageText() []guidePhrase {
 		{"The token", "365 days"},
 		{"The token", "**Viewer** role"},
 		{"The token", "14, 7 and 1 days"},
+		{"The token", "A restore of TierPlan from a backup deletes every token, the dashboard's too"},
+		{"The token", "(backup.md#after-a-restore-api-tokens)"},
 		{"The widget", "refreshInterval: 60000"},
 		{"The widget", "Every call reads every environment the token can see"},
 		{"Reading the numbers", "A **dash**"},

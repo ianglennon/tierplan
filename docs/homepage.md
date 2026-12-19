@@ -90,6 +90,8 @@ It is shorter and weaker: anyone who can inspect the container, or read `docker 
 
 **When the 365 days are over.** The tile then shows an error (see [When the widget shows an error](#when-the-widget-shows-an-error)). TierPlan's bell warns the token's owner 14, 7 and 1 days before the token expires, and for a service account's token it warns the instance admins. Before then, choose **Rotate** on the token's row in **API tokens**, copy the new secret, put it into Homepage (a new Docker secret, or the new content of the file) and restart Homepage so it reads it again. The old secret keeps working for 1 hour after the rotation.
 
+**After a restore.** A restore of TierPlan from a backup deletes every token, the dashboard's too, so the tile shows the error for a wrong token until you make a new token under **API tokens** and give it to Homepage as above ([After a restore: API tokens](backup.md#after-a-restore-api-tokens)).
+
 ## The widget
 
 Add this group to Homepage's `services.yaml`, with your own address in place of `tierplan.example.com`:
