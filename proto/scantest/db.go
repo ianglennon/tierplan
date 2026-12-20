@@ -19,11 +19,11 @@ import (
 const (
 	// TrivyVersion is the Trivy release the fixture DB and the canned report were made
 	// with (CONTEXT D-16b).
-	TrivyVersion = "0.76.2"
+	TrivyVersion = "0.77.0"
 
 	// TrivyImage is the scanner image, pinned by the index digest the SC5 spike
 	// verified. Never pulled by tag.
-	TrivyImage = "ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+	TrivyImage = "ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 
 	// TrivyDBSchemaVersion is the vulnerability DB schema TrivyVersion reads. Trivy
 	// refuses a DB whose metadata Version differs from it.

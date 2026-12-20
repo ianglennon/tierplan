@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.7",
-  "serialNumber": "urn:uuid:36b66643-ad20-40b9-a665-29b01d59fa48",
+  "serialNumber": "urn:uuid:cc1c4476-5b75-4e5c-856d-2a94ea2bc6e3",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-07T01:21:14+00:00",
+    "timestamp": "2026-12-19T14:43:30+00:00",
     "tools": {
       "components": [
         {
@@ -15,12 +15,12 @@
           },
           "group": "aquasecurity",
           "name": "trivy",
-          "version": "0.76.2"
+          "version": "0.77.0"
         }
       ]
     },
     "component": {
-      "bom-ref": "5dfe18f1-5292-44e9-880b-ec6222155d79",
+      "bom-ref": "eee72b3b-7a37-4d78-90db-0686b151b6a4",
       "type": "container",
       "name": "/tmp/c/in.tar",
       "properties": [
@@ -53,7 +53,7 @@
   },
   "components": [
     {
-      "bom-ref": "afe7e5c6-8ffa-4e9a-a800-106a4bb65d5b",
+      "bom-ref": "b6a66935-d56c-4386-a715-90db8b37befb",
       "type": "operating-system",
       "name": "alpine",
       "version": "3.12.12",
@@ -107,15 +107,15 @@
   ],
   "dependencies": [
     {
-      "ref": "5dfe18f1-5292-44e9-880b-ec6222155d79",
+      "ref": "b6a66935-d56c-4386-a715-90db8b37befb",
       "dependsOn": [
-        "afe7e5c6-8ffa-4e9a-a800-106a4bb65d5b"
+        "pkg:apk/alpine/zlib@1.2.12-r0?arch=x86_64&distro=3.12.12"
       ]
     },
     {
-      "ref": "afe7e5c6-8ffa-4e9a-a800-106a4bb65d5b",
+      "ref": "eee72b3b-7a37-4d78-90db-0686b151b6a4",
       "dependsOn": [
-        "pkg:apk/alpine/zlib@1.2.12-r0?arch=x86_64&distro=3.12.12"
+        "b6a66935-d56c-4386-a715-90db8b37befb"
       ]
     },
     {
