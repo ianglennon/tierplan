@@ -585,7 +585,7 @@ scanner-context:
 	scripts/scanner-source.sh
 	rm -rf $(SCANNER_CTX)
 	mkdir -p $(SCANNER_CTX)/linux/amd64 $(SCANNER_CTX)/linux/arm64 $(SCANNER_CTX)/build/scanner $(SCANNER_CTX)/scanner
-	cp build/scanner/trivy_0.76.2_Linux-64bit.tar.gz build/scanner/trivy_0.76.2_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
+	cp build/scanner/trivy_0.77.0_Linux-64bit.tar.gz build/scanner/trivy_0.77.0_Linux-ARM64.tar.gz $(SCANNER_CTX)/build/scanner/
 	cp -R scanner/image $(SCANNER_CTX)/scanner/image
 	cp LICENSE NOTICE $(SCANNER_CTX)/
 	for arch in amd64 arm64; do \
@@ -609,7 +609,7 @@ scanner-image-multiarch: scanner-context
 	done
 
 # Checks the scanner image (D-14, SCAN-07): labels, user and entrypoint; Trivy reports
-# 0.76.2; there is no shell; the sandbox as the agent runs it, seen from inside; a new
+# 0.77.0; there is no shell; the sandbox as the agent runs it, seen from inside; a new
 # volume gets the layout and idle stops cleanly. Needs Docker and tar.
 scanner-image-smoke:
 	scripts/scanner-image-smoke.sh

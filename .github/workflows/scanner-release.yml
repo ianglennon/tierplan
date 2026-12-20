@@ -6,7 +6,7 @@
 # does, so it is released on its own cadence and the agent compiles in the digest
 # (agent/internal/scan/pin/scanner.pin.json), not a tag.
 #
-# Started by hand on main only (workflow_dispatch with the tag, like 0.76.2-1). The tag is
+# Started by hand on main only (workflow_dispatch with the tag, like 0.77.0-1). The tag is
 # <trivy-version>-<n> and must start with the Trivy version scripts/scanner-source.sh
 # pins. The job verifies the Trivy source (cosign and sha256), builds tierplan-scanner for
 # linux/amd64 and linux/arm64 with an SBOM, pushes it, signs the index digest with keyless
@@ -35,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag, <trivy-version>-<n>, for example 0.76.2-1"
+        description: "Image tag, <trivy-version>-<n>, for example 0.77.0-1"
         required: true
         type: string
 

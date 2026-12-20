@@ -12,8 +12,8 @@ its own altered copy in a scratch directory).
 
 | File | What it is | Where it came from |
 |---|---|---|
-| `trivy_0.76.2_checksums.txt` | the Trivy v0.76.2 release checksums file | `https://github.com/aquasecurity/trivy/releases/download/v0.76.2/` (Apache-2.0 project) |
-| `trivy_0.76.2_checksums.txt.sigstore.json` | its sigstore bundle, signed by the Trivy release workflow at `refs/tags/v0.76.2` | same place |
+| `trivy_0.77.0_checksums.txt` | the Trivy v0.77.0 release checksums file | `https://github.com/aquasecurity/trivy/releases/download/v0.77.0/` (Apache-2.0 project) |
+| `trivy_0.77.0_checksums.txt.sigstore.json` | its sigstore bundle, signed by the Trivy release workflow at `refs/tags/v0.77.0` | same place |
 | `grype_0.122.1_checksums.txt` | the Grype v0.122.1 release checksums file | `https://github.com/anchore/grype/releases/download/v0.122.1/` (Apache-2.0 project) |
 | `grype_0.122.1_checksums.txt.sigstore.json` | its sigstore bundle, signed by Anchore's release identity | same place |
 | `trusted_root.json` | the public sigstore trusted root (Fulcio and Rekor keys) | the TUF cache of `cosign` (`~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json`) |

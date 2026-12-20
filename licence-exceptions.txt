@@ -67,9 +67,9 @@ go github.com/alibabacloud-go/darabonba-signature-util Unknown  # v0.0.7 has no 
 go github.com/alibabacloud-go/darabonba-string Unknown  # v1.0.2 has no LICENSE file; Apache-2.0 per the repository's default-branch LICENSE, accepted by the maintainer 2026-11-28
 go github.com/alibabacloud-go/endpoint-util Unknown  # v1.1.0 has no LICENSE file; Apache-2.0 per the repository's default-branch LICENSE, accepted by the maintainer 2026-11-28
 
-# --- Reviewed 2026-12-01 (plan 30-17, maintainer decision), in the tierplan-scanner image ---
+# --- Reviewed 2026-12-01 (plan 30-17, maintainer decision), re-reviewed 2026-12-19 for Trivy v0.77.0, in the tierplan-scanner image ---
 
-# The tierplan-scanner image copies the Trivy v0.76.2 release binary (Apache-2.0). TierPlan does not
+# The tierplan-scanner image copies the Trivy v0.77.0 release binary (Apache-2.0). TierPlan does not
 # compile or link it: the agent drives it over the scanner container's stdin and stdout. It is
 # distributed, so its compiled-in modules are gated (scripts/licences-check.sh, the Trivy leg, the same
 # on linux/amd64 and linux/arm64). Three rows failed the allowlist; these three lines clear them. Each is

@@ -305,7 +305,7 @@ An environment's age is the age of the oldest database among its agents, so one 
 
 ## What the offline scanner misses: Java
 
-Scanning is offline by design: the agent makes no network lookups for a scan. That has a cost, and it falls on Java. Trivy v0.76.2, used offline, misses Java libraries in two cases:
+Scanning is offline by design: the agent makes no network lookups for a scan. That has a cost, and it falls on Java. Trivy v0.77.0, used offline, misses Java libraries in two cases:
 
 - a jar that has no `pom.properties` inside it, so Trivy cannot tell which library and version it is;
 - a library that has been repackaged into another jar (a shaded or fat jar). Both Trivy and Grype miss these.
