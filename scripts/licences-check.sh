@@ -26,7 +26,7 @@ GO_LICENSES="github.com/google/go-licenses/v2@v2.0.1"
 
 # One Go for the whole gate. go-licenses must load packages with the same Go it was
 # built with, or it fails to load any ("some errors occurred when loading"). A
-# `toolchain` line in a scanned go.mod (Traefik v3.7.23 has toolchain go1.27.5) or a
+# `toolchain` line in a scanned go.mod (Traefik's has one) or a
 # GOTOOLCHAIN in the environment would otherwise switch the build and the scans to
 # different Go versions. TierPlan's own go.mod pins the release toolchain
 # (scripts/go-toolchain-check.sh); GOTOOLCHAIN=local deliberately ignores that pin
