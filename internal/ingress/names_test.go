@@ -80,6 +80,13 @@ func TestValidateHost(t *testing.T) {
 		}
 	})
 
+	t.Run("an overlong non-ASCII name is refused for its length, before it is converted", func(t *testing.T) {
+		err := ValidateHost(strings.Repeat("ü", maxHostLen) + ".example.com")
+		if err == nil || !strings.Contains(err.Error(), "longer than 253 characters") {
+			t.Errorf("error %v, want the length refusal", err)
+		}
+	})
+
 	t.Run("non-ASCII with no valid international form still refuses", func(t *testing.T) {
 		// A lone combining mark cannot start a label, so ToASCII fails.
 		err := ValidateHost("́.example.com")

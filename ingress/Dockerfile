@@ -20,11 +20,11 @@
 #
 # The Traefik reference is pinned here and in internal/ingressrender/traefiktest,
 # and scripts/ingress-pin-check.sh keeps the two equal (D-08). The base is the
-# same distroless "static" digest as Dockerfile and agent/Dockerfile; the three
-# are bumped together and the same script checks they agree. Both digests are
+# same distroless "static" digest as the other four Dockerfiles; the five are
+# bumped together and the same script checks they agree. Both digests are
 # multi-arch indexes: buildx picks the platform from them. Bump deliberately,
 # never by tag.
-FROM traefik:v3.7.22@sha256:bf60d74737622fa3afae634d6d438eb3504befd8c31ea0d89728455e66f57cc2 AS traefik
+FROM traefik:v3.7.23@sha256:a403779c9b2fccbfb5f23155847e2d9ba316f452b695ca7652fb7598c442c502 AS traefik
 
 FROM gcr.io/distroless/static-debian13@sha256:58133991db06659feaabe0f4e97a35cebf15ef4ea08f8a4c6d2ee5f75e4aa6a0
 
