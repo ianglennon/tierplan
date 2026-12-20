@@ -1298,9 +1298,6 @@ These are decided and planned for later phases. None of them is in this version.
   label.
 - **Two-way git sync.** TierPlan reads a repository and never commits to it; [git stacks](#git-stacks) are read-only
   apart from their variables and overlay files.
-- **Update detection.** Nothing says an image has a newer version, and there is no fleet view of updates.
-- **A janitor** for old objects (it will share the operation lock), and orphan rules for networks and volumes (they
-  will treat [an adopted stack's recorded networks and volumes as owned](#what-adopting-owns)).
 - **Variables shared across stacks or environments.**
 - **A folder on the host, synced by the agent, for relative bind mounts.**
 - **Delivering a secret variable as a Docker secret.**
