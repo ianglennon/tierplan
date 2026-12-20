@@ -33,11 +33,12 @@ func ValidateHost(host string) error {
 	if host == "" {
 		return errors.New("the hostname is empty")
 	}
-	if !isASCII(host) {
-		return nonASCIIError(host)
-	}
+	// The length comes first: converting a non-ASCII name costs time that grows with its length.
 	if len(host) > maxHostLen {
 		return fmt.Errorf("the hostname is longer than %d characters", maxHostLen)
+	}
+	if !isASCII(host) {
+		return nonASCIIError(host)
 	}
 	labels := strings.Split(host, ".")
 	if len(labels) < 2 {
