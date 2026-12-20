@@ -639,11 +639,19 @@ expect_out "tagged-packages-unused-tag says why" "no package has tests under the
 expect fail "tagged-packages-no-argument" scripts/tagged-packages.sh
 expect pass "test-int-shuffled" mk test-int
 expect_out "test-int shuffles" "-shuffle=on"
+expect_out "test-int builds the older agent release" "-t tierplan-agent:v0.2.0"
+expect_out "test-int builds the newer agent release" "-t tierplan-agent:v0.2.1"
+expect_out "test-int fails on a missing image" "TIERPLAN_TEST_REQUIRE_IMAGES=1"
 expect_out "test-int is scoped to the tagged packages" "internal/dockerx"
 if grep -qF -- "./internal/..." <<<"${LAST_OUT}"; then
   echo "SCRIPT TEST FAIL: test-int-scoped (must not run ./internal/...)"
   failures=$((failures + 1))
 fi
+
+expect pass "test-swarm-images" mk test-swarm
+expect_out "test-swarm builds the older agent release" "-t tierplan-agent:v0.2.0"
+expect_out "test-swarm builds the newer agent release" "-t tierplan-agent:v0.2.1"
+expect_out "test-swarm fails on a missing image" "TIERPLAN_TEST_REQUIRE_IMAGES=1"
 
 # --- Timeout margins (06.1-10, D-22): go test -timeout sits 10 minutes under the job ---
 expect pass "timeouts-ok" scripts/timeouts-check.sh scripts/testdata/timeouts/ci-ok.yml scripts/testdata/timeouts/Makefile

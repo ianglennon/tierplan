@@ -13,8 +13,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/server/servertest"
 )
 
-// Versions of the two agent images the self-update tests build with
-// `make agent-image AGENT_VERSION=<v> AGENT_TAG=tierplan-agent:<v>`.
+// Versions of the two agent images the self-update tests run. `make agent-release-images`
+// builds them, as AGENT_TEST_RELEASES in the Makefile names them.
 const (
 	oldRelease = "v0.2.0"
 	newRelease = "v0.2.1"
