@@ -5,12 +5,18 @@ package store_test
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/store"
 )
 
@@ -710,5 +716,379 @@ func TestVulnIgnoreCategoryIsChecked(t *testing.T) {
 	}
 	if _, err := s.Write.Exec(`INSERT INTO vuln_ignores (id, vuln_id, category) VALUES ('y', 'CVE-1', 'accepted_risk')`); err != nil {
 		t.Errorf("an ignore with category accepted_risk was refused: %v", err)
+	}
+}
+
+// upTo53 is the embedded migrations as far as 00053, the schema v0.3.1 ships, the last before the token schema
+// (Phase 39).
+func upTo53(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := upTo52(t)
+	data, err := os.ReadFile("migrations/00053_vuln_gate_policy.sql") //nolint:gosec // a test reads the embedded migration file by its fixed name
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["00053_vuln_gate_policy.sql"] = &fstest.MapFile{Data: data}
+	return m
+}
+
+// migrateFrom53 opens a store, migrates it to 00053, runs setup on it, and migrates it on to the embedded latest. It
+// returns the store and the version the second migration started from.
+func migrateFrom53(t *testing.T, setup func(exec func(q string, args ...any))) (*store.Store, int64) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.3.1", DataDir: dir, Migrations: upTo53(t)}); err != nil {
+		t.Fatal(err)
+	}
+	setup(func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir})
+	if err != nil {
+		t.Fatalf("migrate from 00053: %v", err)
+	}
+	return s, res.From
+}
+
+// A v0.3.1 database (schema 53) holding users, an environment, a role assignment and a session gains the token
+// tables with their constraints and keeps its rows (Phase 39 D-11, roadmap success criterion 4). A 'listed' token
+// whose environment is deleted keeps no environment rows and stays 'listed', so it grants nothing (D-10, T-39-23).
+func TestAPITokensArriveOnA00053Database(t *testing.T) {
+	ctx := context.Background()
+	s, from := migrateFrom53(t, func(exec func(string, ...any)) {
+		exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at, password_changed_at) VALUES ('u-1', 'ada', 'x', 1, 1, 1)`)
+		exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at, password_changed_at) VALUES ('u-2', 'bob', 'y', 2, 2, 2)`)
+		exec(insertTestEnv, "env-a", "A")
+		exec(`INSERT INTO role_assignments (id, principal_type, principal_id, role_id, env_id, created_at) VALUES ('ra-1', 'user', 'u-2', 'operator', 'env-a', 3)`)
+		exec(`INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, remember, ip, user_agent, public_id) VALUES (x'01', 'u-1', 4, 4, 0, '192.0.2.1', 'ua', 'pub-1')`)
+	})
+	if from != 53 {
+		t.Fatalf("migrated from %d, want 53", from)
+	}
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 56 {
+		t.Fatalf("SchemaVersion = %d, %v; want 56", v, err)
+	}
+	for _, name := range []string{"api_tokens", "api_token_envs"} {
+		if !hasTable(t, s, name) {
+			t.Fatalf("table %s is missing after the upgrade", name)
+		}
+	}
+	assertColumns(t, s, "api_tokens", []string{
+		"id", "owner_id", "name", "hash", "hint", "mode", "env_scope", "created_at", "created_by",
+		"expires_at", "revoked_at", "revoked_by", "last_used_at", "last_used_ip",
+		"prev_hash", "prev_hint", "prev_expires_at",
+	})
+	assertColumns(t, s, "api_token_envs", []string{"token_id", "env_id"})
+
+	exec := func(q string, args ...any) error {
+		_, err := s.Write.ExecContext(ctx, q, args...)
+		return err
+	}
+	const ins = `INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by) VALUES (?, 'u-1', 'ci', ?, 'h', ?, ?, 5, 'u-1')`
+	if err := exec(ins, "tok-bad-mode", []byte{0xa0}, "admin", "all"); err == nil {
+		t.Error("a token with mode 'admin' was accepted")
+	}
+	if err := exec(ins, "tok-bad-scope", []byte{0xa1}, "read", "some"); err == nil {
+		t.Error("a token with env_scope 'some' was accepted")
+	}
+	if err := exec(ins, "tok-1", []byte{0xb0}, "read", "listed"); err != nil {
+		t.Fatalf("insert tok-1: %v", err)
+	}
+	if err := exec(ins, "tok-dup", []byte{0xb0}, "write", "all"); err == nil {
+		t.Error("a second token with the same hash was accepted")
+	}
+	if err := exec(ins, "tok-2", []byte{0xb1}, "write", "listed"); err != nil {
+		t.Fatalf("insert tok-2: %v", err)
+	}
+	if err := exec(insertTestEnv, "env-b", "B"); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO api_token_envs (token_id, env_id) VALUES ('tok-1', 'env-b')`,
+		`INSERT INTO api_token_envs (token_id, env_id) VALUES ('tok-2', 'env-a')`,
+	} {
+		if err := exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var expires sql.NullInt64
+	var lastIP string
+	if err := s.Read.QueryRowContext(ctx, `SELECT expires_at, last_used_ip FROM api_tokens WHERE id = 'tok-1'`).Scan(&expires, &lastIP); err != nil {
+		t.Fatal(err)
+	}
+	if expires.Valid || lastIP != "" {
+		t.Errorf("a new token reads expires_at %v and last_used_ip %q; want NULL (never) and ''", expires, lastIP)
+	}
+
+	count := func(q string) int {
+		t.Helper()
+		var n int
+		if err := s.Read.QueryRowContext(ctx, q).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return n
+	}
+
+	// The token's only environment goes: its row goes with it, and the token stays 'listed' with no rows.
+	if err := exec(`DELETE FROM environments WHERE id = 'env-b'`); err != nil {
+		t.Fatalf("delete env-b: %v", err)
+	}
+	if n := count(`SELECT count(*) FROM api_token_envs WHERE token_id = 'tok-1'`); n != 0 {
+		t.Errorf("tok-1 keeps %d environment rows after its environment was deleted, want 0", n)
+	}
+	if n := count(`SELECT count(*) FROM api_tokens WHERE id = 'tok-1' AND env_scope = 'listed'`); n != 1 {
+		t.Error("tok-1 is gone or no longer 'listed' after its environment was deleted")
+	}
+
+	// The token goes: its environment rows go with it, and the environment stays.
+	if err := exec(`DELETE FROM api_tokens WHERE id = 'tok-2'`); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT count(*) FROM api_token_envs WHERE token_id = 'tok-2'`); n != 0 {
+		t.Errorf("tok-2 leaves %d environment rows behind, want 0", n)
+	}
+
+	// The rows the v0.3.1 database held are as they were.
+	var u1, u2 string
+	if err := s.Read.QueryRowContext(ctx, `SELECT username FROM users WHERE id = 'u-1'`).Scan(&u1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Read.QueryRowContext(ctx, `SELECT username FROM users WHERE id = 'u-2'`).Scan(&u2); err != nil {
+		t.Fatal(err)
+	}
+	if u1 != "ada" || u2 != "bob" {
+		t.Errorf("the users read %q and %q, want ada and bob", u1, u2)
+	}
+	var sessUser, sessIP string
+	if err := s.Read.QueryRowContext(ctx, `SELECT user_id, ip FROM sessions WHERE public_id = 'pub-1'`).Scan(&sessUser, &sessIP); err != nil {
+		t.Fatal(err)
+	}
+	if sessUser != "u-1" || sessIP != "192.0.2.1" {
+		t.Errorf("the session reads user %q and ip %q, want u-1 and 192.0.2.1", sessUser, sessIP)
+	}
+	if n := count(`SELECT count(*) FROM environments WHERE id = 'env-a' AND name = 'A'`); n != 1 {
+		t.Error("the environment is missing or changed")
+	}
+	if n := count(`SELECT count(*) FROM role_assignments WHERE id = 'ra-1' AND principal_type = 'user' AND principal_id = 'u-2' AND role_id = 'operator' AND env_id = 'env-a'`); n != 1 {
+		t.Error("the role assignment is missing or changed")
+	}
+}
+
+// upTo54 is the embedded migrations as far as 00054, the token schema of Phase 39, the last before the rotation
+// columns (Phase 41).
+func upTo54(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := upTo53(t)
+	data, err := os.ReadFile("migrations/00054_api_tokens.sql") //nolint:gosec // a test reads the embedded migration file by its fixed name
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["00054_api_tokens.sql"] = &fstest.MapFile{Data: data}
+	return m
+}
+
+// migrateFrom54 opens a store, migrates it to 00054, runs setup on it, and migrates it on to the embedded latest. It
+// returns the store and the version the second migration started from.
+func migrateFrom54(t *testing.T, setup func(exec func(q string, args ...any))) (*store.Store, int64) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0-pre", DataDir: dir, Migrations: upTo54(t)}); err != nil {
+		t.Fatal(err)
+	}
+	setup(func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir})
+	if err != nil {
+		t.Fatalf("migrate from 00054: %v", err)
+	}
+	return s, res.From
+}
+
+// upTo55 is the embedded migrations as far as 00055, the token rotation columns of Phase 41, the last before the
+// service-account columns (Phase 42).
+func upTo55(t *testing.T) fstest.MapFS {
+	t.Helper()
+	m := upTo54(t)
+	data, err := os.ReadFile("migrations/00055_api_token_rotation.sql") //nolint:gosec // a test reads the embedded migration file by its fixed name
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["00055_api_token_rotation.sql"] = &fstest.MapFile{Data: data}
+	return m
+}
+
+// migrateFrom55 opens a store, migrates it to 00055, runs setup on it, and migrates it on to the embedded latest. It
+// returns the store and the version the second migration started from.
+func migrateFrom55(t *testing.T, setup func(exec func(q string, args ...any))) (*store.Store, int64) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0-pre", DataDir: dir, Migrations: upTo55(t)}); err != nil {
+		t.Fatal(err)
+	}
+	setup(func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	})
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v0.4.0", DataDir: dir})
+	if err != nil {
+		t.Fatalf("migrate from 00055: %v", err)
+	}
+	return s, res.From
+}
+
+// A schema-54 database holding a token migrates to the latest schema and the token still authenticates through the bearer path
+// (Phase 41 D-09, research Pitfall 6).
+func TestAPITokenRotationColumnsArriveOnA00054Database(t *testing.T) {
+	ctx := context.Background()
+	raw, err := auth.NewToken(auth.PrefixPersonal, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, from := migrateFrom54(t, func(exec func(string, ...any)) {
+		exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at, password_changed_at) VALUES ('u-1', 'ada', 'x', 1, 1, 1)`)
+		exec(`INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by) VALUES ('tok-1', 'u-1', 'ci', ?, ?, 'read', 'all', 5, 'u-1')`,
+			auth.HashToken(raw), auth.TokenHint(raw))
+	})
+	if from != 54 {
+		t.Fatalf("migrated from %d, want 54", from)
+	}
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 56 {
+		t.Fatalf("SchemaVersion = %d, %v; want 56", v, err)
+	}
+
+	t.Run("the migrated token still authenticates", func(t *testing.T) {
+		fixed := time.Unix(0, 100)
+		b := auth.NewBearer(s, auth.BearerOptions{Now: func() time.Time { return fixed }, Enabled: func() bool { return true }})
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/environments", nil)
+		p, err := b.Authenticate(r, raw)
+		if err != nil || p == nil || p.ID != "u-1" || p.Token == nil || p.Token.ID != "tok-1" {
+			t.Fatalf("Authenticate = %+v, %v; want the owner u-1 through token tok-1", p, err)
+		}
+	})
+
+	exec := func(q string, args ...any) error {
+		_, err := s.Write.ExecContext(ctx, q, args...)
+		return err
+	}
+	const ins = `INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by, prev_hash) VALUES (?, 'u-1', 'ci', ?, 'h', 'read', 'all', 5, 'u-1', ?)`
+
+	t.Run("the columns are the old fourteen then the three rotation columns", func(t *testing.T) {
+		assertColumns(t, s, "api_tokens", []string{
+			"id", "owner_id", "name", "hash", "hint", "mode", "env_scope", "created_at", "created_by",
+			"expires_at", "revoked_at", "revoked_by", "last_used_at", "last_used_ip",
+			"prev_hash", "prev_hint", "prev_expires_at",
+		})
+	})
+
+	t.Run("the migrated row reads NULL for every rotation column", func(t *testing.T) {
+		var h []byte
+		var hint sql.NullString
+		var exp sql.NullInt64
+		if err := s.Read.QueryRowContext(ctx, `SELECT prev_hash, prev_hint, prev_expires_at FROM api_tokens WHERE id = 'tok-1'`).Scan(&h, &hint, &exp); err != nil {
+			t.Fatal(err)
+		}
+		if h != nil || hint.Valid || exp.Valid {
+			t.Errorf("the migrated token reads prev_hash %v, prev_hint %v, prev_expires_at %v; want all NULL", h, hint, exp)
+		}
+	})
+
+	t.Run("many rows may have no previous hash", func(t *testing.T) {
+		for i, id := range []string{"tok-n1", "tok-n2"} {
+			if err := exec(ins, id, []byte{0xc0, byte(i)}, nil); err != nil {
+				t.Fatalf("insert %s with prev_hash NULL: %v", id, err)
+			}
+		}
+	})
+
+	t.Run("two tokens cannot hold the same previous hash", func(t *testing.T) {
+		if err := exec(ins, "tok-p1", []byte{0xd0}, []byte{0xee}); err != nil {
+			t.Fatalf("insert tok-p1: %v", err)
+		}
+		err := exec(ins, "tok-p2", []byte{0xd1}, []byte{0xee})
+		if err == nil {
+			t.Fatal("a second token with the same non-NULL prev_hash was accepted")
+		}
+		if !strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			t.Errorf("the refusal reads %q, want a UNIQUE constraint error", err)
+		}
+	})
+
+	t.Run("the unique index exists and prev_expires_at has none", func(t *testing.T) {
+		rows, err := s.Read.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'api_tokens' AND name LIKE 'api_tokens_prev%'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rows.Close() }()
+		var got []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, name)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0] != "api_tokens_prev_hash" {
+			t.Errorf("api_tokens has prev indexes %v, want only api_tokens_prev_hash", got)
+		}
+	})
+
+	t.Run("a fresh database has the same columns and index", func(t *testing.T) {
+		f := migratedFresh(t)
+		assertColumns(t, f, "api_tokens", []string{
+			"id", "owner_id", "name", "hash", "hint", "mode", "env_scope", "created_at", "created_by",
+			"expires_at", "revoked_at", "revoked_by", "last_used_at", "last_used_ip",
+			"prev_hash", "prev_hint", "prev_expires_at",
+		})
+		var n int
+		if err := f.Read.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'api_tokens_prev_hash'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("a fresh database has %d api_tokens_prev_hash indexes (%v), want 1", n, err)
+		}
+	})
+}
+
+// assertColumns checks a table has exactly the named columns, in order.
+func assertColumns(t *testing.T, s *store.Store, table string, want []string) {
+	t.Helper()
+	rows, err := s.Read.Query(`SELECT name FROM pragma_table_info(?) ORDER BY cid`, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%s has columns %v, want %v", table, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%s has columns %v, want %v", table, got, want)
+		}
 	}
 }

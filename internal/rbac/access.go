@@ -62,13 +62,22 @@ type EnvAccess struct {
 	Role    Role
 	Extras  []Perm
 	Sources []Source
+
+	// tokenMode is the mode of the API token the access was narrowed for
+	// (phase 39 D-05). The zero value means no token: a session's access.
+	tokenMode TokenMode
 }
 
 // Allows reports whether the access holds an environment-scoped permission: the
 // role is at least the permission's MinRole, and a permission that is an Extra
 // is held by an Admin always, by an Operator only when an assignment carries it,
-// and by a Viewer never (D-15, D-16, D-17).
+// and by a Viewer never (D-15, D-16, D-17). Under a token the permission's token
+// class must also be one the token's mode allows, and no Extra is held whatever
+// the role (phase 39 D-05).
 func (a EnvAccess) Allows(reg Permission) bool {
+	if a.tokenMode != 0 && (reg.Extra || !classAllowed(reg.TokenClass, a.tokenMode)) {
+		return false
+	}
 	if reg.Scope != ScopeEnvironment || a.Role == RoleNone || a.Role < reg.MinRole {
 		return false
 	}
@@ -78,9 +87,29 @@ func (a EnvAccess) Allows(reg Permission) bool {
 	return a.Role >= RoleOperator && slices.Contains(a.Extras, reg.Name)
 }
 
-// merge folds b into a: the higher role, the union of extras and of sources.
+// IsEnvAdmin reports whether the access is an environment Admin's own: Role is
+// RoleAdmin and the access was not narrowed for a token. The privileged-spec
+// policies (CheckServiceSpec, CheckComposeDeploy) accept a privileged spec from
+// an Env Admin only; a token is never an Env Admin there, whatever its owner
+// holds (phase 39 gap G1, AK1 CP-10).
+func (a EnvAccess) IsEnvAdmin() bool { return a.Role == RoleAdmin && a.tokenMode == 0 }
+
+// stricterMode is the stricter of two token modes, where the zero value (no
+// token) yields to any token mode and read is stricter than write.
+func stricterMode(a, b TokenMode) TokenMode {
+	switch {
+	case a == 0:
+		return b
+	case b == 0:
+		return a
+	}
+	return min(a, b)
+}
+
+// merge folds b into a: the higher role, the union of extras and of sources,
+// and the stricter token mode.
 func (a EnvAccess) merge(b EnvAccess) EnvAccess {
-	out := EnvAccess{Role: max(a.Role, b.Role)}
+	out := EnvAccess{Role: max(a.Role, b.Role), tokenMode: stricterMode(a.tokenMode, b.tokenMode)}
 	out.Extras = append(append([]Perm(nil), a.Extras...), b.Extras...)
 	slices.Sort(out.Extras)
 	out.Extras = slices.Compact(out.Extras)
@@ -116,16 +145,40 @@ type Access struct {
 	// adminExtras is the extras an instance admin's synthesised access carries:
 	// every Extra permission of the registry the Access was built with.
 	adminExtras []Perm
+
+	// token is the scope the access was narrowed for (phase 39 D-05), nil for a
+	// session. It is set only by narrowForToken.
+	token *TokenScope
 }
+
+// Token is the scope this access was narrowed for, or nil when it is a
+// session's (or a system principal's) access. The scope is the Access's own
+// copy; callers must not change it.
+func (a Access) Token() *TokenScope { return a.token }
 
 // For is the effective access to one environment: the AllEnvironments grants
 // merged with the environment's own. An instance admin has Admin with every
 // extra and the one source SourceInstanceAdmin. An environment ID of "" matches
-// the all-environments grants only.
+// the all-environments grants only. Access narrowed for a token carries the
+// token's mode on what For returns, so Allows applies the token classes; a
+// token whose mode is not valid holds nothing (phase 39 D-10).
 func (a Access) For(envID string) EnvAccess {
 	if !a.Active {
 		return EnvAccess{}
 	}
+	if a.token != nil {
+		if !validTokenMode(a.token.Mode) {
+			return EnvAccess{}
+		}
+		out := a.forEnv(envID)
+		out.tokenMode = a.token.Mode
+		return out
+	}
+	return a.forEnv(envID)
+}
+
+// forEnv is For without the token stamp.
+func (a Access) forEnv(envID string) EnvAccess {
 	if a.InstanceAdmin {
 		return EnvAccess{
 			Role:    RoleAdmin,

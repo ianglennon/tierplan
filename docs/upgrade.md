@@ -6,7 +6,7 @@ that volume, so they carry over. This page covers both `docker run` and compose 
 TierPlan does when it starts on an older database, and how to go back.
 
 TierPlan is on 0.x versions, so a minor release can change behaviour. Read the release notes of
-the version you are moving to before you upgrade, and pin an `X.Y` tag (for example `0.3`)
+the version you are moving to before you upgrade, and pin an `X.Y` tag (for example `0.4`)
 rather than a floating tag.
 
 ## Before you upgrade
@@ -33,9 +33,9 @@ rather than a floating tag.
 Use the same volume and the same environment variables as before. Only the image tag changes.
 
 ```sh
-docker pull ghcr.io/ianglennon/tierplan:0.3
+docker pull ghcr.io/ianglennon/tierplan:0.4
 docker rm -f tierplan
-docker run -d --name tierplan ... -v tierplan:/data ghcr.io/ianglennon/tierplan:0.3
+docker run -d --name tierplan ... -v tierplan:/data ghcr.io/ianglennon/tierplan:0.4
 ```
 
 Replace `...` with the flags you used the first time (the published port, the Docker socket

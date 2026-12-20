@@ -242,7 +242,7 @@ func RegisterTags(r *httpx.Router, d TagsDeps) {
 			"repository_not_found or repository_unavailable (the registry refused the repository although the credential's sign-in works, so it does not exist or the account cannot read it), or 502 with the problem type needs_login (the registry wants a login and no stored credential matches), login_refused (it refused the matching credential), " +
 			"registry_unreachable or registry_tls; errors names the registry as registry.host and registry.repo and the credential used, if any, as credential.id, credential.name, credential.scopeKind and credential.scopeName. Not audited.",
 		Tags: []string{"registries"},
-	}, rbac.SelfService, func(ctx context.Context, in *BrowseTagsInput) (*TagListOutput, error) {
+	}, rbac.SelfService.NeverForTokens("outbound registry lookups with stored credentials (D-07, CP-6)"), func(ctx context.Context, in *BrowseTagsInput) (*TagListOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -259,7 +259,7 @@ func RegisterTags(r *httpx.Router, d TagsDeps) {
 			"images.read on at least one environment, and on envId when it is given (403, audited), an unparsable reference is 422 ref_invalid, the limit of the tag list applies (429 rate_limited), 26 tags are 422 and so is a tag that is not 1 to 128 letters, digits, underscores, dots or dashes (tag_invalid). Docker Hub is read through its tags API, which costs no pulls; any other registry through a manifest HEAD and, per digest, the manifest and the config of one platform " +
 			"(linux/amd64, else the environment's node architecture, else the first). Results are cached per credential, repository and digest. A tag that could not be read carries a code, never a failure of the request. Not audited.",
 		Tags: []string{"registries"},
-	}, rbac.SelfService, func(ctx context.Context, in *TagDetailsInput) (*TagDetailsOutput, error) {
+	}, rbac.SelfService.NeverForTokens("outbound registry lookups with stored credentials (D-07, CP-6)"), func(ctx context.Context, in *TagDetailsInput) (*TagDetailsOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -715,7 +715,8 @@ type EnvTagDetailsInput struct {
 // credentials and that environment's own, and saying what runs there and which of the
 // environment's architectures a tag misses.
 func registerEnvTags(r *httpx.Router, d TagsDeps) {
-	reads := rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment}
+	reads := rbac.Requirement{Perm: rbac.PermImagesRead, Scope: rbac.ScopeEnvironment}.
+		NeverForTokens("outbound registry lookups with stored credentials (D-07, CP-5)")
 	httpx.Register(r, huma.Operation{
 		OperationID: "envBrowseTags",
 		Method:      http.MethodGet,

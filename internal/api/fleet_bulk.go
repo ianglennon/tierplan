@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -65,8 +66,9 @@ type FleetBulkSkipRequest struct {
 
 // FleetBulkJob is the job that updates the workloads taken in one environment.
 type FleetBulkJob struct {
+	httpx.JobLink
 	EnvID string `json:"envId" doc:"The environment's ID"`
-	JobID string `json:"jobId" doc:"The job: follow it at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary"`
+	JobID string `json:"jobId" doc:"The job: follow it at its statusUrl, GET /api/jobs/{jobId}, or at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary"`
 }
 
 // FleetBulkRefused is a workload that was not taken, and why.
@@ -85,8 +87,11 @@ type FleetBulkRunBody struct {
 	Skipped []FleetBulkRefused `json:"skipped" doc:"The workloads that were not taken, and why. Items the caller may not update in an environment they may not read are named no_permission, as an environment that does not exist is"`
 }
 
-// FleetBulkRunOutput wraps FleetBulkRunBody for huma.
+// FleetBulkRunOutput wraps FleetBulkRunBody for huma: 202 when at least one job started, 200 when every workload was skipped (D-20).
+// Each job has its own statusUrl and the answer sends no Location, because several jobs have no single status URL (D-22).
 type FleetBulkRunOutput struct {
+	httpx.JobsRetryAfter
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         FleetBulkRunBody
 }
@@ -155,9 +160,26 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 			"and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). " +
 			"Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. " +
 			"While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. " +
+			"Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. " +
 			"Open to every signed-in person; what they may update is judged for each workload. Reasons: " + bulkReasonsDocText + ".",
-		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetBulkRunInput) (*FleetBulkRunOutput, error) {
+		Tags: []string{"fleet"}, DefaultStatus: http.StatusAccepted,
+		Responses: map[string]*huma.Response{
+			"200": {
+				Description: "Nothing was started: every workload is named in skipped",
+				Headers:     map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: "string"}}},
+				Content: map[string]*huma.MediaType{"application/json": {
+					Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[FleetBulkRunBody](), true, "FleetBulkRunBody"),
+				}},
+			},
+			// Two success answers make huma leave out the default error answer it adds for one, so it is stated here.
+			"default": {
+				Description: "Error",
+				Content: map[string]*huma.MediaType{"application/problem+json": {
+					Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "ErrorModel"),
+				}},
+			},
+		},
+	}, rbac.SelfServiceWrite, func(ctx context.Context, in *FleetBulkRunInput) (*FleetBulkRunOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -166,7 +188,11 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 		if err != nil {
 			return nil, err
 		}
-		return &FleetBulkRunOutput{CacheControl: "no-store", Body: body}, nil
+		out := &FleetBulkRunOutput{Status: http.StatusAccepted, CacheControl: "no-store", Body: body}
+		if len(body.Jobs) == 0 {
+			out.Status = http.StatusOK
+		}
+		return out, nil
 	})
 	httpx.Register(r, huma.Operation{
 		OperationID: "skipFleetUpdates", Method: http.MethodPost, Path: "/api/fleet/updates/skip",
@@ -176,7 +202,7 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 			"A workload that has no update available now is refused not_selectable. One audit entry image.update_skipped for each workload, all with the same bulk ID in the detail bulk. At most 500 workloads. " +
 			"Open to every signed-in person; what they may skip is judged for each workload. Reasons: " + bulkReasonsDocText + ".",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetBulkSkipInput) (*FleetBulkSkipOutput, error) {
+	}, rbac.SelfServiceWrite, func(ctx context.Context, in *FleetBulkSkipInput) (*FleetBulkSkipOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

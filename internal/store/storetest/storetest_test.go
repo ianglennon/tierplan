@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/store"
@@ -91,5 +92,33 @@ func TestNewIsSafeFromParallelTests(t *testing.T) {
 				t.Fatalf("write: %v", err)
 			}
 		})
+	}
+}
+
+// ExecUnchecked forces one row the CHECK constraints would refuse, and switches the checks on again: a plain write
+// straight after still fails, so nothing leaks to later statements on the single writer connection (Phase 42 D-08).
+func TestExecUnchecked(t *testing.T) {
+	ctx := context.Background()
+	s := storetest.New(t)
+	const ins = `INSERT INTO users (id, username, password_hash, instance_admin, kind, created_at, updated_at, password_changed_at) VALUES (?, ?, '', 0, 'service', 1, 1, 1)`
+	for _, id := range []string{"svc-1", "svc-2"} {
+		if _, err := s.Write.ExecContext(ctx, ins, id, "name-"+id); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+	}
+
+	storetest.ExecUnchecked(t, s, `UPDATE users SET instance_admin = 1 WHERE id = ?`, "svc-1")
+
+	var admin int
+	if err := s.Write.QueryRowContext(ctx, `SELECT instance_admin FROM users WHERE id = 'svc-1'`).Scan(&admin); err != nil {
+		t.Fatal(err)
+	}
+	if admin != 1 {
+		t.Fatalf("instance_admin on svc-1 = %d, want 1 (the CHECK was ignored)", admin)
+	}
+
+	_, err := s.Write.ExecContext(ctx, `UPDATE users SET instance_admin = 1 WHERE id = 'svc-2'`)
+	if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+		t.Fatalf("a plain update after ExecUnchecked = %v, want a CHECK constraint failure (the pragma must be off again)", err)
 	}
 }

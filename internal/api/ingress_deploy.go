@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -237,11 +238,13 @@ type IngressEnablePreviewOutput struct {
 
 // IngressEnableStartBody is the answer to the enable: the job that does it.
 type IngressEnableStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressEnableStartOutput wraps IngressEnableStartBody for huma.
 type IngressEnableStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressEnableStartBody
 }
@@ -285,11 +288,13 @@ type IngressDisablePreviewOutput struct {
 
 // IngressDisableStartBody is the answer to the switch-off: the job that does it.
 type IngressDisableStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressDisableStartOutput wraps IngressDisableStartBody for huma.
 type IngressDisableStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressDisableStartBody
 }
@@ -361,6 +366,16 @@ func ingressFindings(fs []ingressdeploy.Finding) []IngressFindingBody {
 	return out
 }
 
+// ingressJobCapNote is the sentence the seven ingress operations that start a job add to their text: what they answer
+// to a caller who already has the most jobs running (ingressTooManyJobs).
+var ingressJobCapNote = "429 " + problemTooManyDeploys + ", with Retry-After, when you already have " + strconv.Itoa(jobs.DefaultMaxRunningPerUser) +
+	" jobs running; wait for one of them to finish and try again."
+
+// ingressTooManyJobs is the answer of an ingress start refused at the caller's cap of running jobs, the same as a stack's.
+func ingressTooManyJobs() error {
+	return httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+}
+
 // RegisterIngressDeploy registers the preview and the enable of an environment's ingress, and the read and the stream of
 // the enable job. All of them need ingress.manage on the environment (its Admin). The routes are always registered;
 // without a Service they answer 503 ingress_unavailable.
@@ -401,6 +416,8 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 				name = env.Name
 			}
 			return operationLocked(name, locked.Holder)
+		case errors.Is(err, jobs.ErrTooMany):
+			return ingressTooManyJobs()
 		case errors.Is(err, envs.ErrNotFound):
 			return httpx.Problem(http.StatusNotFound, problemEnvironmentNotFound, "environment not found")
 		}
@@ -455,7 +472,8 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 			"On a standalone host the job makes the join token, brings up the compose project tierplan-ingress (one proxy container, a bridge network and the cache volume) through the host's one node and switches ingress on. " +
 			"409 " + problemIngressPreflightRefused + " when the preflight refuses, with each finding's code and items in errors (ingress_host_unreachable on a standalone host whose agent is not connected); " +
 			"409 " + problemOperationLocked + " while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). " +
-			"Audited as ingress.enabled when the job switches it on.",
+			"Audited as ingress.enabled when the job switches it on." +
+			" " + ingressJobCapNote,
 		Tags: []string{"ingress"},
 	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressEnableInput) (*IngressEnableStartOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
@@ -529,7 +547,8 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 			"409 " + problemIngressRoutesLive + " while a claim with routes exists, listing each hostname and path with its stack in errors; 409 " + problemIngressPaused + " while a restore's pause stands; " +
 			"On a standalone host the job removes the proxy container, the ingress network, the tierplan-self network (after TierPlan's own container leaves it) and the cache volume through the host's one node; a network another container still uses fails the job, naming it. " +
 			"409 ingress_host_unreachable on a standalone host whose agent is not connected; 409 ingress_foreign_container on a standalone host whose proxy project holds a container that is not the proxy; 409 " + problemOperationLocked + " while another operation holds the environment. Nothing is written when it is refused. " +
-			"Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin).",
+			"Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin)." +
+			" " + ingressJobCapNote,
 		Tags: []string{"ingress"},
 	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *EnvironmentPathInput) (*IngressDisableStartOutput, error) {
 		p := httpx.PrincipalFrom(ctx)

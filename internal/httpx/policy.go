@@ -121,7 +121,8 @@ func EnvFrom(ctx context.Context) *Env {
 
 // StillAuthorized re-runs the policy that let a Guarded request in, against the
 // state of the world now: the session behind the principal must still be valid
-// (when the Authenticator is a SessionRechecker), an environment-scoped route's
+// (when the Authenticator is a SessionRechecker; a principal carrying a token is
+// refused when it is not), an environment-scoped route's
 // environment must still exist and be enabled, and the Checker must still allow
 // the requirement. A long-lived handler calls it periodically and returns when
 // it is false; the client's reconnect then goes through the full policy and gets
@@ -138,9 +139,9 @@ func StillAuthorized(ctx context.Context) bool {
 }
 
 // recheck builds the closure Guarded stores for StillAuthorized: the same checks
-// authorize makes, in the same order (session, visibility, environment, then
-// permission), for this principal, requirement and environment.
-func (r *Router) recheck(route string, p *rbac.Principal, need rbac.Requirement, envID string) func(context.Context) bool {
+// authorize makes, in the same order (session, token, visibility, environment,
+// then permission), for this principal, requirement, method and environment.
+func (r *Router) recheck(route, method string, p *rbac.Principal, need rbac.Requirement, envID string) func(context.Context) bool {
 	return func(ctx context.Context) bool {
 		deny := func(why string, err error) bool {
 			if err != nil {
@@ -148,7 +149,14 @@ func (r *Router) recheck(route string, p *rbac.Principal, need rbac.Requirement,
 			}
 			return false
 		}
-		if rc, ok := r.opts.Authenticator.(SessionRechecker); ok {
+		rc, canRecheck := r.opts.Authenticator.(SessionRechecker)
+		// A token's revocation and expiry are only seen through Recheck, so a
+		// token never holds a stream open on an Authenticator that cannot recheck
+		// (review WR-03). A session there keeps the old behaviour (D-16).
+		if p.Token != nil && !canRecheck {
+			return deny("token has no recheck", nil)
+		}
+		if canRecheck {
 			valid, err := rc.Recheck(ctx, p)
 			if err != nil || !valid {
 				return deny("session", err)
@@ -156,6 +164,11 @@ func (r *Router) recheck(route string, p *rbac.Principal, need rbac.Requirement,
 		}
 		if r.opts.Checker == nil {
 			return deny("no checker", nil)
+		}
+		// The same token verdict as authorize's tokenGate, so a long-lived route
+		// never keeps a token its class refuses.
+		if p.Token != nil && r.opts.Checker.TokenVerdict(p, need, method) != "" {
+			return deny("token", nil)
 		}
 		if need.Perm != "" && need.Scope == rbac.ScopeEnvironment {
 			// The same order as authorize (D-08): a user whose last grant on the
@@ -293,7 +306,25 @@ func inEnvTree(path string) bool {
 // checkRoute panics at registration when a requirement and its path disagree:
 // an environment-scoped permission must live under /api/env/{envId}/ (so the
 // environment is resolved), and nothing else may (D-48).
+//
+// It also refuses a token annotation the method contradicts (D-02): ReadSafe on a
+// GET or HEAD, which is read already, and a SelfService Read route on any other
+// method, which would refuse every read scope (give it Write or SessionOnly), and
+// a SelfService route with no token annotation at all.
 func checkRoute(method, path string, need rbac.Requirement) {
+	isRead := method == http.MethodGet || method == http.MethodHead
+	switch {
+	case need.Token == rbac.RouteTokenReadSafe && isRead:
+		panic(fmt.Sprintf("httpx: %s %s: ReadSafe is for a non-GET route that only reads (D-02)", method, path))
+	case need.SelfService && need.Token == rbac.RouteTokenRead && !isRead:
+		panic(fmt.Sprintf("httpx: %s %s: a SelfService Read route must be a GET or HEAD; give it Write or SessionOnly (D-02)", method, path))
+	case need.SelfService && need.Token == rbac.RouteTokenUnset:
+		// The run-time default stays SessionOnly (fail closed), but a route must
+		// not reach it by omission: every self-service route says what a token
+		// may do on it (D-02, D-12).
+		panic(fmt.Sprintf("httpx: %s %s is a self-service route with no token annotation (D-02): "+
+			"use rbac.SelfServiceRead, SelfServiceWrite, SelfServiceSessionOnly or SelfService.NeverForTokens", method, path))
+	}
 	need.MustBeValid()
 	if envScoped := need.Perm != "" && need.Scope == rbac.ScopeEnvironment; envScoped != inEnvTree(path) {
 		panic(fmt.Sprintf("httpx: %s %s: environment-scoped routes, and only those, live under %s/ (D-48)", method, path, envPathPrefix))
@@ -563,6 +594,14 @@ func (r *Router) authorize(w http.ResponseWriter, req *http.Request, need rbac.R
 	ctx := req.Context()
 
 	p, err := r.opts.Authenticator.Authenticate(req)
+	// A credential that was presented and refused is answered here, on every route
+	// (Public ones too) and before the Origin and CSRF checks, so no cookie, route
+	// shortcut or foreign Origin changes the answer (D-02, D-06, research A1).
+	var refusal *AuthRefusal
+	if errors.As(err, &refusal) {
+		r.refuse(w, req, refusal, envID)
+		return nil, nil, false
+	}
 	if err != nil {
 		r.opts.Logger.Error("authentication failed", "error", err)
 		if !need.Public {
@@ -597,6 +636,11 @@ func (r *Router) authorize(w http.ResponseWriter, req *http.Request, need rbac.R
 		// Before the environment lookup, so an anonymous caller cannot probe
 		// which environments exist.
 		r.deny(w, req, nil, http.StatusUnauthorized, "", rbac.ReasonUnauthenticated, envID, "Sign in to continue.")
+		return nil, nil, false
+	}
+	// Before visibility, so a refused class answers the same 403 whether the
+	// environment is seen, unseen or missing (D-05).
+	if !r.tokenGate(w, req, p, need, envID) {
 		return nil, nil, false
 	}
 
@@ -658,6 +702,41 @@ func (r *Router) authorize(w http.ResponseWriter, req *http.Request, need rbac.R
 	return p, env, true
 }
 
+// tokenDetails is the detail each token refusal is answered with.
+var tokenDetails = map[string]string{
+	rbac.TokenSessionRequired: "This route needs a signed-in session. An API token cannot use it.",
+	rbac.TokenReadOnly:        "This token is read-only, and this route changes state.",
+	rbac.TokenNotPermitted:    "API tokens cannot use this route.",
+	// Write tokens off (phase 41 D-15): the token is not read-only, the server
+	// is not taking writes from tokens.
+	rbac.TokenWritesDisabled: "Write tokens are turned off on this server. This token acts as read-only for now.",
+}
+
+// tokenGate refuses a principal that carries a token scope on a route whose
+// effective class does not let that scope in (D-03, D-05). It answers 403 with
+// the problem code, which is also the audit reason of the permission.denied row
+// deny writes; it adds no audit details. A request without a token passes
+// untouched. Without a Checker a token is refused token_not_permitted (fail
+// closed). It reports whether the request may go on.
+func (r *Router) tokenGate(w http.ResponseWriter, req *http.Request, p *rbac.Principal, need rbac.Requirement, envID string) bool {
+	if p == nil || p.Token == nil {
+		return true
+	}
+	code := rbac.TokenNotPermitted
+	if r.opts.Checker != nil {
+		code = r.opts.Checker.TokenVerdict(p, need, req.Method)
+	}
+	if code == "" {
+		return true
+	}
+	detail, ok := tokenDetails[code]
+	if !ok {
+		code, detail = rbac.TokenNotPermitted, tokenDetails[rbac.TokenNotPermitted]
+	}
+	r.deny(w, req, p, http.StatusForbidden, code, code, envID, detail)
+	return false
+}
+
 func (r *Router) publicOrigin() string {
 	if r.opts.PublicOrigin == nil {
 		return ""
@@ -682,33 +761,73 @@ func truncateEnvID(id string) string {
 // failed write turns the response into a 500: a refusal nobody can see is not
 // allowed to look like a normal one.
 func (r *Router) deny(w http.ResponseWriter, req *http.Request, p *rbac.Principal, status int, ptype, reason, envID, detail string) {
-	if r.opts.Auditor != nil {
-		actor := audit.Actor{Type: audit.ActorAnonymous}
-		if p != nil {
-			actor = p.AuditActor()
-		}
-		pattern := req.URL.Path
-		if rc := chi.RouteContext(req.Context()); rc != nil && rc.RoutePattern() != "" {
-			pattern = rc.RoutePattern()
-		}
-		err := r.opts.Auditor.Record(req.Context(), audit.Entry{
-			Actor:      actor,
-			Action:     audit.ActionPermissionDenied,
-			Result:     audit.ResultDenied,
-			Reason:     reason,
-			TargetType: "route",
-			TargetID:   req.Method + " " + pattern,
-			EnvID:      truncateEnvID(envID),
-			IP:         ClientIP(req.Context()),
-			UserAgent:  req.UserAgent(),
-		})
-		if err != nil {
-			r.opts.Logger.Error("could not audit a denial; refusing with 500", "error", err, "reason", reason)
-			writeProblem(w, http.StatusInternalServerError, "internal error")
-			return
-		}
+	if err := r.auditDenial(req, p, reason, envID, tokenAuditDetails(p)); err != nil {
+		r.opts.Logger.Error("could not audit a denial; refusing with 500", "error", err, "reason", reason)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
 	}
 	writeProblemType(w, status, ptype, detail)
+}
+
+// tokenAuditDetails are the audit details of a refusal of a token principal: that it came by
+// bearer and which credential it was, so the refusal is attributable to the token and
+// not only to its owner (D-14). They are nil for any other principal. The entry is
+// built once, so the refusal coalescer keeps them.
+func tokenAuditDetails(p *rbac.Principal) map[string]string {
+	if p == nil || p.Token == nil {
+		return nil
+	}
+	d := map[string]string{"via": "bearer"}
+	if p.Token.ID != "" {
+		d["credential_id"] = p.Token.ID
+	}
+	return d
+}
+
+// refuse answers a credential the Authenticator refused: the refusal's headers,
+// status, type and detail, which are the same for every cause, and an anonymous
+// permission.denied row carrying the real reason (D-06). A failed audit write
+// answers 500, like deny.
+func (r *Router) refuse(w http.ResponseWriter, req *http.Request, ref *AuthRefusal, envID string) {
+	if err := r.auditDenial(req, nil, ref.Reason, envID, ref.Details); err != nil {
+		r.opts.Logger.Error("could not audit a refused credential; refusing with 500", "error", err, "reason", ref.Reason)
+		writeProblem(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	for k, vs := range ref.Header {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	writeProblemType(w, ref.Status, ref.Type, ref.Detail)
+}
+
+// auditDenial records a permission.denied row for p (anonymous when nil). Without
+// an Auditor (the openapi subcommand, which serves nothing) it records nothing.
+func (r *Router) auditDenial(req *http.Request, p *rbac.Principal, reason, envID string, details map[string]string) error {
+	if r.opts.Auditor == nil {
+		return nil
+	}
+	actor := audit.Actor{Type: audit.ActorAnonymous}
+	if p != nil {
+		actor = p.AuditActor()
+	}
+	pattern := req.URL.Path
+	if rc := chi.RouteContext(req.Context()); rc != nil && rc.RoutePattern() != "" {
+		pattern = rc.RoutePattern()
+	}
+	return r.opts.Auditor.Record(req.Context(), audit.Entry{
+		Actor:      actor,
+		Action:     audit.ActionPermissionDenied,
+		Result:     audit.ResultDenied,
+		Reason:     reason,
+		TargetType: "route",
+		TargetID:   req.Method + " " + pattern,
+		EnvID:      truncateEnvID(envID),
+		IP:         ClientIP(req.Context()),
+		UserAgent:  req.UserAgent(),
+		Details:    details,
+	})
 }
 
 func truncate(s string, n int) string {
@@ -735,6 +854,10 @@ func (r *Router) policy(need rbac.Requirement) func(huma.Context, func(huma.Cont
 		if env != nil {
 			ctx = huma.WithValue(ctx, envKey{}, env)
 		}
+		// So a long-lived huma handler, a wait on a job, can re-validate what authorised it, as one behind Guarded can (D-28).
+		// Only a handler that calls StillAuthorized reads it; for every other route the closure is never called.
+		op := ctx.Operation()
+		ctx = huma.WithValue(ctx, recheckKey{}, r.recheck(op.Method+" "+op.Path, req.Method, p, need, envID))
 		next(ctx)
 	}
 }
@@ -791,7 +914,7 @@ func (r *Router) Guarded(method, path string, need rbac.Requirement, h http.Hand
 			ctx = context.WithValue(ctx, envKey{}, env)
 		}
 		// So a long-lived handler can re-validate what authorised it (WR-02).
-		ctx = context.WithValue(ctx, recheckKey{}, r.recheck(method+" "+path, p, need, envID))
+		ctx = context.WithValue(ctx, recheckKey{}, r.recheck(method+" "+path, method, p, need, envID))
 		h.ServeHTTP(w, req.WithContext(ctx))
 	}))
 }

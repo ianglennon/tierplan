@@ -45,7 +45,7 @@ func (s *shopFix) rejectNewVersion(service string, c byte) {
 func (s *shopFix) startUpdate(t *testing.T, kind, name string) (string, jobs.Job) {
 	t.Helper()
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody(kind, name, nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update %s %s: %d %s", kind, name, rec.Code, rec.Body)
 	}
 	id := answerOf[stackRunAnswer](t, rec).JobID
@@ -337,7 +337,7 @@ func TestEngineRolledBackStackFirst(t *testing.T) {
 	before := len(s.f.fake.ServiceUpdates())
 
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "shop", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID
@@ -392,7 +392,7 @@ func TestStandaloneStackRollback(t *testing.T) {
 	up.failNext(errors.New("container solo-web-1 exited"))
 
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "solo", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID
@@ -453,7 +453,7 @@ func TestGitStackRollbackKeepsAutoDeploy(t *testing.T) {
 
 	caller := a.f.caller(t, a.e, "operator-2", "operator")
 	rec := caller.do(http.MethodPost, "updates/run", stackRunBody("stack", "web", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID
@@ -545,7 +545,7 @@ func TestCancelledUpdateNoRollback(t *testing.T) {
 	s.f.fake.SetTaskState("shop_web", "preparing", "")
 	before := len(s.f.fake.ServiceUpdates())
 	rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "shop", nil))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
 	}
 	jobID := answerOf[stackRunAnswer](t, rec).JobID

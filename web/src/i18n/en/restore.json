@@ -38,7 +38,7 @@
     },
     "confirm": {
       "title": "Restore this backup?",
-      "body": "This replaces all users, teams, access, settings, environments and audit entries in this TierPlan with the backup's. Everyone is signed out, including you. TierPlan saves a snapshot first, so you can go back.",
+      "body": "This replaces all users, teams, access, settings, environments and audit entries in this TierPlan with the backup's. Everyone is signed out, including you. API tokens aren't in a backup, so every token stops working, and scripts and dashboards need new ones. TierPlan saves a snapshot first, so you can go back.",
       "cancel": "Cancel",
       "confirm": "Restore backup",
       "pending": "Applying backup…"

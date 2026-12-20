@@ -1,0 +1,5 @@
+# Same supply-chain guard as web/ and e2e/ (T-01-08): refuse any package version
+# published less than 24 hours ago (unit: minutes). No exclusion is needed:
+# @redocly/cli 2.91.0 was published on 2026-12-11, and the maintainer approved
+# that exact package, version and integrity hash on 2026-12-18 (plan 45-03).
+minimumReleaseAge: 1440

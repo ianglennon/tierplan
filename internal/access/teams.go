@@ -52,6 +52,10 @@ type TeamMember struct {
 	// Status is a user status (Status...), judged like the users table does.
 	Status  string
 	AddedAt time.Time
+	// Service is true for a service account (users.kind); Description is its description,
+	// empty for a person (D-15).
+	Service     bool
+	Description string
 }
 
 // TeamDetail is a team with its members, sorted by username.
@@ -155,11 +159,13 @@ func (s *Service) GetTeam(ctx context.Context, id string) (TeamDetail, error) {
 	now := s.now()
 	d := TeamDetail{Team: teamOf(r), Members: make([]TeamMember, 0, len(ms))}
 	for _, m := range ms {
-		u := sqlc.User{PasswordHash: m.PasswordHash, Disabled: m.Disabled, LockedUntil: m.LockedUntil, DeletedAt: m.DeletedAt}
+		// The Kind is what keeps a service account out of the invite states (AM-06).
+		u := sqlc.User{PasswordHash: m.PasswordHash, Disabled: m.Disabled, LockedUntil: m.LockedUntil, DeletedAt: m.DeletedAt, Kind: m.Kind}
 		d.Members = append(d.Members, TeamMember{
 			UserID: m.ID, Username: m.Username, DisplayName: m.DisplayName, InstanceAdmin: m.InstanceAdmin != 0,
 			Status:  Status(u, now, m.LinkExpiresAt.Valid && m.LinkExpiresAt.Int64 > now.UnixNano()),
 			AddedAt: time.Unix(0, m.AddedAt).UTC(),
+			Service: m.Kind == KindService, Description: m.Description,
 		})
 	}
 	return d, nil

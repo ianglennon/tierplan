@@ -132,6 +132,31 @@ type AgentBlock struct {
 	CreatedBy string
 }
 
+type ApiToken struct {
+	ID            string
+	OwnerID       string
+	Name          string
+	Hash          []byte
+	Hint          string
+	Mode          string
+	EnvScope      string
+	CreatedAt     int64
+	CreatedBy     string
+	ExpiresAt     sql.NullInt64
+	RevokedAt     sql.NullInt64
+	RevokedBy     sql.NullString
+	LastUsedAt    sql.NullInt64
+	LastUsedIp    string
+	PrevHash      []byte
+	PrevHint      sql.NullString
+	PrevExpiresAt sql.NullInt64
+}
+
+type ApiTokenEnv struct {
+	TokenID string
+	EnvID   string
+}
+
 type AppMetum struct {
 	Key       string
 	Value     string
@@ -920,6 +945,9 @@ type User struct {
 	Email             string
 	DeletedAt         sql.NullInt64
 	LastLoginAt       sql.NullInt64
+	Kind              string
+	Description       string
+	CreatedBy         string
 }
 
 type UserLink struct {

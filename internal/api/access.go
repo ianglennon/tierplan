@@ -33,6 +33,15 @@ const (
 	problemOwnerNotEligible = "owner_not_eligible"
 	// problemAutomationNotFound is an automation that is not recorded.
 	problemAutomationNotFound = "automation_not_found"
+	// problemServiceAccount is a person-only action aimed at a service account: it has no password, profile
+	// or invite (Phase 42, D-01).
+	problemServiceAccount = "service_account"
+	// problemServiceAccountNotAdmin is an attempt to make a service account an instance admin (D-08).
+	problemServiceAccountNotAdmin = "service_account_not_admin"
+	// problemServiceAccountNotFound is an ID that is no live service account: a person's, unknown or deleted.
+	problemServiceAccountNotFound = "service_account_not_found"
+	// problemServiceAccountDisabled is a token change on a disabled service account (D-12).
+	problemServiceAccountDisabled = "service_account_disabled"
 )
 
 // invalidLinkDetail is the one message every unusable link carries: expired,
@@ -51,6 +60,10 @@ type AccessDeps struct {
 	Sessions *auth.Sessions
 	// Limiter throttles the public invite routes per client address.
 	Limiter *auth.IPLimiter
+	// PasswordLimiter throttles password re-entry on the token routes per user. It is the
+	// same instance as AccountDeps.Limiter, so POST /api/me/password and the token routes
+	// share one guess budget (D-02). Nil means none.
+	PasswordLimiter *auth.IPLimiter
 	// AnonAudit records the refusals an anonymous caller can repeat without
 	// limit; it is normally an auth.AuditThrottle. Nil means the access
 	// service's own writer.
@@ -74,12 +87,16 @@ func RegisterAccess(r *httpx.Router, d AccessDeps) {
 		d.Log = slog.Default()
 	}
 	registerUsers(r, d)
+	registerServiceAccounts(r, d)
 	registerTeams(r, d)
 	registerGrants(r, d)
 	registerOwned(r, d)
 	registerEnvAccess(r, d)
 	registerInvite(r, d)
 	registerSessions(r, d)
+	registerTokens(r, d)
+	registerTokenAdmin(r, d)
+	registerMeWarnings(r, d)
 	registerProfile(r, d)
 }
 

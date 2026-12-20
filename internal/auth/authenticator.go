@@ -108,6 +108,10 @@ func (a *authenticator) Authenticate(r *http.Request) (*rbac.Principal, error) {
 		return nil, fmt.Errorf("auth: look up session user: %w", err)
 	case u.Disabled != 0:
 		return nil, a.drop(ctx, hash)
+	case u.Kind == kindService:
+		// D-09: a service account never holds a session, so one that exists is
+		// refused and removed, not trusted.
+		return nil, a.drop(ctx, hash)
 	}
 
 	if now-row.LastSeenAt >= int64(touchInterval) {
@@ -147,7 +151,8 @@ func (a *authenticator) Recheck(ctx context.Context, p *rbac.Principal) (bool, e
 	if err != nil {
 		return false, fmt.Errorf("auth: recheck session user: %w", err)
 	}
-	return u.Disabled == 0, nil
+	// D-09: a service account never holds a session, so a row naming one is not valid.
+	return u.Disabled == 0 && u.Kind != kindService, nil
 }
 
 // expired applies D-31. A browser-session cookie ends after idle without use. A
@@ -183,6 +188,14 @@ func (g csrfGuard) Check(r *http.Request, p *rbac.Principal) error {
 	if p == nil {
 		return nil
 	}
+	// A bearer principal carries no cookie and no session, so there is no ambient
+	// credential for a cross-site request to ride on (D-04). The test keys on the
+	// principal the authenticator produced, never on an Authorization header: a
+	// session principal still needs its own session's CSRF token below, whatever
+	// headers it also sends (research A7).
+	if p.Token != nil && len(p.SessionIDHash) == 0 {
+		return nil
+	}
 	if len(p.SessionIDHash) == 0 {
 		return ErrCSRF
 	}
@@ -193,9 +206,10 @@ func (g csrfGuard) Check(r *http.Request, p *rbac.Principal) error {
 	return nil
 }
 
-// RunSessionCleanup deletes expired sessions now and then every hour until ctx
-// ends. Expiry is enforced on lookup; this only keeps the table from growing
-// with sessions nobody presents again (T-01-53).
+// RunSessionCleanup runs the housekeeping sweep now and then every hour until ctx ends: it deletes expired
+// sessions, and it removes the API token rows that have been revoked or expired for 90 days (PurgeAPITokens).
+// Session expiry is enforced on lookup and a token's on every request; this only keeps the tables from growing
+// with rows nobody presents again (T-01-53). Each step is logged on its own and one failing never skips the other.
 func RunSessionCleanup(ctx context.Context, s *store.Store, idle time.Duration, now func() time.Time) {
 	if now == nil {
 		now = time.Now
@@ -212,6 +226,14 @@ func RunSessionCleanup(ctx context.Context, s *store.Store, idle time.Duration, 
 			slog.Error("session cleanup failed", "error", err)
 		case n > 0:
 			slog.Info("expired sessions removed", "count", n)
+		}
+		removed, err := PurgeAPITokens(ctx, s, t)
+		switch {
+		case ctx.Err() != nil:
+		case err != nil:
+			slog.Error("API token cleanup failed", "error", err)
+		case removed > 0:
+			slog.Info("expired API tokens removed", "count", removed)
 		}
 	}
 	run()

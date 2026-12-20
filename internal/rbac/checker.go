@@ -48,6 +48,9 @@ type Decision struct {
 type Checker struct {
 	s   *store.Store
 	reg Registry
+	// tokenWrites reports whether write tokens are on. It is called on every
+	// decision, never cached. Nil means they are on (phase 41 D-15).
+	tokenWrites func() bool
 }
 
 // CheckerOption configures a Checker.
@@ -56,6 +59,15 @@ type CheckerOption func(*Checker)
 // WithRegistry makes the Checker decide against reg instead of the default
 // registry. Tests use it to pin the matrix without editing the real one.
 func WithRegistry(reg Registry) CheckerOption { return func(c *Checker) { c.reg = reg } }
+
+// WithTokenWrites makes the Checker read, on every decision, whether write tokens
+// are on (phase 41 D-15). While on() reports false a token's stored write scope
+// acts as a read scope, in Access and so in Check, EnvAccess and
+// EffectivePermissions, and in TokenVerdict, which refuses it with
+// TokenWritesDisabled wherever only a write scope would have passed. The stored
+// scope is never changed. A nil on, and a Checker built without this option,
+// mean write tokens are on.
+func WithTokenWrites(on func() bool) CheckerOption { return func(c *Checker) { c.tokenWrites = on } }
 
 // NewChecker returns a Checker over s.
 func NewChecker(s *store.Store, opts ...CheckerOption) *Checker {
@@ -67,6 +79,10 @@ func NewChecker(s *store.Store, opts ...CheckerOption) *Checker {
 }
 
 func deny(reason string) Decision { return Decision{Reason: reason} }
+
+// kindService is users.kind for a service account. It is spelled out here because rbac cannot import access, where
+// access.KindService is the same value.
+const kindService = "service"
 
 // userFlags is what decides whether a user may act at all.
 type userFlags struct{ active, instanceAdmin bool }
@@ -87,7 +103,10 @@ func (c *Checker) flagsQ(ctx context.Context, q *sqlc.Queries, userID string) (u
 		return userFlags{}, fmt.Errorf("rbac: read access flags: %w", err)
 	}
 	active := f.Disabled == 0 && !f.DeletedAt.Valid
-	return userFlags{active: active, instanceAdmin: active && f.InstanceAdmin != 0}, nil
+	// D-06 and D-08, defence in depth: a service account is never an instance admin. The 00056 CHECK already refuses
+	// instance_admin = 1 on a service row; this keeps the rule true even if a row were forced past it, so such an
+	// account holds only what its teams and grants give it (D-07).
+	return userFlags{active: active, instanceAdmin: active && f.InstanceAdmin != 0 && f.Kind != kindService}, nil
 }
 
 // adminExtras lists every Extra permission of the registry, sorted: what an
@@ -142,18 +161,48 @@ func (c *Checker) assignments(ctx context.Context, q *sqlc.Queries, userID strin
 // assignment being read. A system principal acting on behalf of an owner holds
 // exactly what the owner holds now (D-14), provided it is one of
 // SystemPrincipals: a forged system name holds nothing.
+//
+// A user principal with a token holds its owner's access as read now, narrowed
+// by the token's scope (phase 39 D-05, Access.narrowForToken): the owner is
+// re-read on every call, never cached on the principal or the scope. A token on
+// any other kind of principal holds nothing.
+//
+// The scope it narrows by is the effective one (phase 41 D-15): while write
+// tokens are off, a stored write scope narrows as a read scope.
 func (c *Checker) Access(ctx context.Context, p *Principal) (Access, error) {
 	switch {
 	case p == nil:
 		return Access{}, nil
+	case p.Token != nil && p.Type != PrincipalUser:
+		return Access{}, nil
 	case p.Type == PrincipalUser:
-		return c.AccessQ(ctx, c.s.RQ, p.ID)
+		a, err := c.AccessQ(ctx, c.s.RQ, p.ID)
+		if err != nil || p.Token == nil {
+			return a, err
+		}
+		eff, _ := c.effectiveScope(p.Token)
+		return a.narrowForToken(eff), nil
 	case p.Type == PrincipalSystem && p.OnBehalfOf != "":
 		if _, listed := SystemPrincipals[p.ID]; listed {
 			return c.AccessQ(ctx, c.s.RQ, p.OnBehalfOf)
 		}
 	}
 	return Access{}, nil
+}
+
+// effectiveScope is the scope enforcement judges a token by (phase 41 D-15), the
+// one place a token's mode is turned into the mode it acts with. It is s itself
+// unless s is a write scope and write tokens are off, when it is a copy in read
+// mode (downgraded is then true): the stored scope is never modified (D-16), and
+// the flag is read on every call.
+func (c *Checker) effectiveScope(s *TokenScope) (eff *TokenScope, downgraded bool) {
+	if s == nil || s.Mode != TokenModeWrite || c.tokenWrites == nil || c.tokenWrites() {
+		return s, false
+	}
+	cp := *s
+	cp.Mode = TokenModeRead
+	cp.Envs = slices.Clone(s.Envs)
+	return &cp, true
 }
 
 // AccessQ is the Access of the user with this ID, read through q. q may be bound
@@ -197,7 +246,23 @@ func (c *Checker) Check(ctx context.Context, p *Principal, req Requirement, envI
 	if p == nil {
 		return deny(ReasonUnauthenticated)
 	}
+	if p.Token != nil && p.Type != PrincipalUser {
+		// A token is only ever carried by a user principal (phase 39 D-10).
+		return deny(ReasonForbidden)
+	}
 	if req.SelfService {
+		if p.Token == nil {
+			return Decision{Allowed: true}
+		}
+		// A token whose owner is disabled, deleted or unknown holds nothing, on a
+		// SelfService route too (phase 39 gap G3).
+		a, err := c.Access(ctx, p)
+		if err != nil {
+			return Decision{Reason: ReasonForbidden, Err: fmt.Errorf("rbac: check self service: %w", err)}
+		}
+		if !a.Active {
+			return deny(ReasonOwnerInactive)
+		}
 		return Decision{Allowed: true}
 	}
 	reg, ok := c.reg.Lookup(req.Perm)
@@ -215,6 +280,11 @@ func (c *Checker) Check(ctx context.Context, p *Principal, req Requirement, envI
 		return deny(ReasonForbidden)
 	case PrincipalUser:
 		if reg.Scope == ScopeGlobal {
+			// No token holds a global permission in 0.4.0, whoever its owner is
+			// (phase 39 D-09): refused before the instance-admin flag is read.
+			if p.Token != nil {
+				return deny(ReasonForbidden)
+			}
 			// A global permission is an instance admin's alone: no environment
 			// assignment grants one (D-01, D-07), so the assignments are not read.
 			f, err := c.flags(ctx, p.ID)
@@ -277,7 +347,7 @@ func (c *Checker) EffectivePermissions(ctx context.Context, p *Principal) (globa
 	if p == nil {
 		return nil, perEnv, nil
 	}
-	if p.Type == PrincipalSystem && p.OnBehalfOf == "" {
+	if p.Type == PrincipalSystem && p.OnBehalfOf == "" && p.Token == nil {
 		for _, perm := range SystemPrincipals[p.ID] {
 			reg, ok := c.reg.Lookup(perm)
 			if !ok {

@@ -120,6 +120,38 @@ func (l *IPLimiter) Allow(ip string) bool {
 	return e.lim.AllowN(now, 1)
 }
 
+// Exhausted reports whether ip has no attempt left and, when it has none, how
+// long until one is available. It is a peek: it never spends an attempt and
+// never adds an entry, so an address that never failed costs no memory and a
+// caller can refuse before it does any work (D-12).
+//
+// It fails closed like Allow: an address with no entry while the table is full (after
+// dropping the idle entries) is reported exhausted for one refill interval, because Allow
+// would refuse to count its failures, so its budget could never run out.
+func (l *IPLimiter) Exhausted(ip string) (bool, time.Duration) {
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	e, ok := l.entries[limiterKey(ip)]
+	if !ok {
+		if len(l.entries) >= l.maxEntries {
+			if now.Sub(l.lastSweep) >= l.ttl {
+				l.sweep(now)
+			}
+			if len(l.entries) >= l.maxEntries {
+				return true, l.every
+			}
+		}
+		return false, 0
+	}
+	tokens := e.lim.TokensAt(now)
+	if tokens >= 1 {
+		return false, 0
+	}
+	return true, time.Duration((1 - tokens) * float64(l.every))
+}
+
 // sweep drops entries idle for ttl. The caller holds l.mu.
 func (l *IPLimiter) sweep(now time.Time) {
 	for k, e := range l.entries {

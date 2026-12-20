@@ -69,6 +69,12 @@ const (
 	EnvACMEProfile = "TIERPLAN_ACME_PROFILE"
 	// EnvHSTS turns the Strict-Transport-Security header on or off.
 	EnvHSTS = "TIERPLAN_HSTS"
+	// EnvAPITokens turns API tokens on or off for the whole server and locks the setting for the
+	// life of the process (D-11, AM-04).
+	EnvAPITokens = "TIERPLAN_API_TOKENS" //nolint:gosec // G101: a variable name, not a credential
+	// EnvAPITokenWrites turns read-write API tokens on or off for the whole server and locks the
+	// setting for the life of the process (D-14). While off, a write token acts as a read token.
+	EnvAPITokenWrites = "TIERPLAN_API_TOKEN_WRITES" //nolint:gosec // G101: a variable name, not a credential
 )
 
 // The challenge and provider names the environment accepts. They equal acme.ChallengeHTTP01,
@@ -94,6 +100,12 @@ type Config struct {
 	// an internal host name or a LAN address (D-18). Normalised like PublicURL;
 	// empty when unset, and then agents dial the public URL.
 	AgentURL string
+	// APITokens is TIERPLAN_API_TOKENS: nil when unset (the stored setting applies, on by default),
+	// otherwise the switch value, which locks the setting (D-11, AM-04).
+	APITokens *bool
+	// APITokenWrites is TIERPLAN_API_TOKEN_WRITES: nil when unset (the stored setting applies, on by
+	// default), otherwise the switch value, which locks the setting (D-14).
+	APITokenWrites *bool
 
 	EncryptionKey string // secret
 	// TrustedProxies are the peers whose forwarded headers are believed (D-39).
@@ -428,6 +440,32 @@ var settings = []setting{
 				return err
 			}
 			c.ACME.HSTS = &on
+			return nil
+		}},
+	{env: EnvAPITokens, desc: "turns API tokens on or off for the whole server and locks the setting; when unset the stored setting applies (on by default)",
+		apply: func(c *Config, raw string) error {
+			if raw == "" {
+				c.APITokens = nil
+				return nil
+			}
+			on, err := parseSwitch(raw)
+			if err != nil {
+				return err
+			}
+			c.APITokens = &on
+			return nil
+		}},
+	{env: EnvAPITokenWrites, desc: "turns read-write API tokens on or off for the whole server and locks the setting; while off they act as read-only; when unset the stored setting applies (on by default)",
+		apply: func(c *Config, raw string) error {
+			if raw == "" {
+				c.APITokenWrites = nil
+				return nil
+			}
+			on, err := parseSwitch(raw)
+			if err != nil {
+				return err
+			}
+			c.APITokenWrites = &on
 			return nil
 		}},
 	{env: "TIERPLAN_TLS_SELF_SIGNED", flag: "tls-self-signed", desc: "deprecated and without effect: TierPlan always serves HTTPS with a self-signed certificate unless a certificate file is supplied; any value is accepted and logged at start",

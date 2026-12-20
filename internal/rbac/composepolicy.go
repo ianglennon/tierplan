@@ -44,7 +44,8 @@ type ComposeDecision struct {
 // own deploy permission. A file with any finding needs env Admin on envID, or
 // instance admin; for a system principal acting on behalf of an owner, the
 // owner's current access decides (D-14), so an automation never deploys what its
-// owner could not.
+// owner could not. A token is never an env Admin here, whoever its owner is
+// (phase 39 CP-10, EnvAccess.IsEnvAdmin).
 //
 // It reads the raw file, which cannot see include: or extends: targets or
 // environment interpolation; an unresolved ${...} is itself a finding. The
@@ -84,7 +85,7 @@ func (c *Checker) decideCompose(ctx context.Context, p *Principal, envID string,
 	if err != nil {
 		return ComposeDecision{Reason: ReasonPrivilegedCompose, Findings: findings}, fmt.Errorf("rbac: check compose deploy: %w", err)
 	}
-	if a.Active && a.For(envID).Role >= RoleAdmin {
+	if a.Active && a.For(envID).IsEnvAdmin() {
 		return ComposeDecision{Allowed: true, Findings: findings}, nil
 	}
 	lines := make([]string, len(findings))

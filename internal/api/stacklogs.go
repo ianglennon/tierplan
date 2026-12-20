@@ -238,8 +238,9 @@ func registerStackLogs(r *httpx.Router, d StacksDeps) *stackLogMount {
 	t := d.Logs.withDefaults()
 	d.Logs = t
 	m := &stackLogMount{
-		d:       d,
-		need:    rbac.Requirement{Perm: rbac.PermStacksRead, Scope: rbac.ScopeEnvironment},
+		d: d,
+		need: rbac.Requirement{Perm: rbac.PermStacksRead, Scope: rbac.ScopeEnvironment}.
+			NeverForTokens("stack logs are shown unmasked (D-23, CP-5)"),
 		streams: &streamLimiter{max: t.MaxStreamsPerUser, open: map[string]int{}},
 		mem:     newLogAuditMemory(logAuditTTL, logAuditMax, t.Now),
 		user:    &streamLimiter{max: maxLogDownloads, open: map[string]int{}},

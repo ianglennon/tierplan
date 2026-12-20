@@ -134,7 +134,7 @@ func RegisterEnvStream(r *httpx.Router, d EnvStreamDeps) {
 		d.MaxLifetime = defaultMaxStreamLifetime
 	}
 	lim := &streamLimiter{max: d.MaxStreamsPerUser, open: map[string]int{}}
-	r.Guarded(http.MethodGet, "/api/environments/stream", rbac.SelfService, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	r.Guarded(http.MethodGet, "/api/environments/stream", rbac.SelfServiceSessionOnly, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		serveEnvStream(w, req, d, lim)
 	}))
 }

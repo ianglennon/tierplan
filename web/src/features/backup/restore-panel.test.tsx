@@ -145,6 +145,17 @@ async function reachConfirm() {
   return dialog;
 }
 
+describe("Restore confirmation copy", () => {
+  it("says API tokens aren't in a backup, so every token stops working", async () => {
+    const dialog = await reachConfirm();
+    expect(
+      within(dialog).getByText(
+        "This replaces all users, teams, access, settings, environments and audit entries in this TierPlan with the backup's. Everyone is signed out, including you. API tokens aren't in a backup, so every token stops working, and scripts and dashboards need new ones. TierPlan saves a snapshot first, so you can go back.",
+      ),
+    ).toBeTruthy();
+  });
+});
+
 describe("Restore card (tracer): Settings > Backup to Backup restored", () => {
   it("sits after the Download and Scheduled backups cards, before the Master key note", async () => {
     renderPage();

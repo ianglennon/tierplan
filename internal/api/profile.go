@@ -60,7 +60,7 @@ func registerProfile(r *httpx.Router, d AccessDeps) {
 		Summary:     "Read the signed-in user's own profile",
 		Description: "The username, display name and email, with the updatedAt a save must be based on.",
 		Tags:        []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*ProfileOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, _ *struct{}) (*ProfileOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -82,7 +82,7 @@ func registerProfile(r *httpx.Router, d AccessDeps) {
 			"An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing. " +
 			"Audited as user.updated with the caller as actor and target.",
 		Tags: []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, in *UpdateMyProfileInput) (*ProfileOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *UpdateMyProfileInput) (*ProfileOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

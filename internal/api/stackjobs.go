@@ -53,7 +53,7 @@ func registerStackJobs(r *httpx.Router, d StacksDeps) {
 			"Every job on an environment where you may read stacks (stacks.read) is listed, whoever started it; a job on any other environment is left out, as if it did not exist. " +
 			"A job that has left the server's history is not listed, and its console answers 404 stack_job_not_found.",
 		Tags: []string{"stacks"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceRead,
 		func(ctx context.Context, _ *struct{}) (*StackJobListOutput, error) {
 			return listStackJobs(ctx, d)
 		})

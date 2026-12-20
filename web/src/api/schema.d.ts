@@ -1563,7 +1563,7 @@ export interface paths {
         put?: never;
         /**
          * Switch ingress off for a swarm or standalone environment
-         * @description Refused while routes are live; otherwise answers 202 with a job's ID at once. Every switch-off first releases TierPlan's own route when it is on in the environment (the first item, self_route; it ends self_route_release_failed with every later item not run when it fails, and ingress stays on). On a swarm the job then runs in this order: remove the virtual IP when the environment has one (its keepalived service, the wait for every node to release the address, its key secret and its row), which is the first item, virtual_ip, and ends vip_remove_failed with every later item not run when it fails, so the proxies are never removed under a running keepalived and ingress stays on; then stop serving routes (ingress is switched off and the proxies' sessions are closed), remove the proxy service and wait for its tasks to be gone, wipe the certificate cache volume on every node through that node's agent, remove the ingress network, remove the tierplan-self network unless TierPlan is still on it (self_network; a failure ends disable_self_network_failed), remove the join token secrets, disable the join token (its hash and audit stay) and remove the proxy node rows. A node whose agent is not connected, or whose volume could not be removed, is named in the volumes step's result and is wiped when its agent reconnects. Claims and certificates are not touched. Running it again after a failure finishes what is left. 409 ingress_routes_live while a claim with routes exists, listing each hostname and path with its stack in errors; 409 ingress_paused while a restore's pause stands; On a standalone host the job removes the proxy container, the ingress network, the tierplan-self network (after TierPlan's own container leaves it) and the cache volume through the host's one node; a network another container still uses fails the job, naming it. 409 ingress_host_unreachable on a standalone host whose agent is not connected; 409 ingress_foreign_container on a standalone host whose proxy project holds a container that is not the proxy; 409 operation_locked while another operation holds the environment. Nothing is written when it is refused. Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin).
+         * @description Refused while routes are live; otherwise answers 202 with a job's ID at once. Every switch-off first releases TierPlan's own route when it is on in the environment (the first item, self_route; it ends self_route_release_failed with every later item not run when it fails, and ingress stays on). On a swarm the job then runs in this order: remove the virtual IP when the environment has one (its keepalived service, the wait for every node to release the address, its key secret and its row), which is the first item, virtual_ip, and ends vip_remove_failed with every later item not run when it fails, so the proxies are never removed under a running keepalived and ingress stays on; then stop serving routes (ingress is switched off and the proxies' sessions are closed), remove the proxy service and wait for its tasks to be gone, wipe the certificate cache volume on every node through that node's agent, remove the ingress network, remove the tierplan-self network unless TierPlan is still on it (self_network; a failure ends disable_self_network_failed), remove the join token secrets, disable the join token (its hash and audit stay) and remove the proxy node rows. A node whose agent is not connected, or whose volume could not be removed, is named in the volumes step's result and is wiped when its agent reconnects. Claims and certificates are not touched. Running it again after a failure finishes what is left. 409 ingress_routes_live while a claim with routes exists, listing each hostname and path with its stack in errors; 409 ingress_paused while a restore's pause stands; On a standalone host the job removes the proxy container, the ingress network, the tierplan-self network (after TierPlan's own container leaves it) and the cache volume through the host's one node; a network another container still uses fails the job, naming it. 409 ingress_host_unreachable on a standalone host whose agent is not connected; 409 ingress_foreign_container on a standalone host whose proxy project holds a container that is not the proxy; 409 operation_locked while another operation holds the environment. Nothing is written when it is refused. Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
          */
         post: operations["disableIngress"];
         delete?: never;
@@ -1731,7 +1731,7 @@ export interface paths {
         put?: never;
         /**
          * Switch ingress on for a swarm or standalone environment
-         * @description Runs the preflight again, then, as a job answered with 202 and its ID at once, makes the join token's swarm secret, the ingress network and the global proxy service and switches ingress on. Existing stacks are not changed: a stack must be redeployed to be attached to the ingress network. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream; enrolment and readiness of the proxy nodes are read through the ingress status and the node list. On a standalone host the job makes the join token, brings up the compose project tierplan-ingress (one proxy container, a bridge network and the cache volume) through the host's one node and switches ingress on. 409 ingress_preflight_refused when the preflight refuses, with each finding's code and items in errors (ingress_host_unreachable on a standalone host whose agent is not connected); 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). Audited as ingress.enabled when the job switches it on.
+         * @description Runs the preflight again, then, as a job answered with 202 and its ID at once, makes the join token's swarm secret, the ingress network and the global proxy service and switches ingress on. Existing stacks are not changed: a stack must be redeployed to be attached to the ingress network. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream; enrolment and readiness of the proxy nodes are read through the ingress status and the node list. On a standalone host the job makes the join token, brings up the compose project tierplan-ingress (one proxy container, a bridge network and the cache volume) through the host's one node and switches ingress on. 409 ingress_preflight_refused when the preflight refuses, with each finding's code and items in errors (ingress_host_unreachable on a standalone host whose agent is not connected); 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). Audited as ingress.enabled when the job switches it on. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
          */
         post: operations["enableIngress"];
         delete?: never;
@@ -1899,12 +1899,12 @@ export interface paths {
         put?: never;
         /**
          * Switch TierPlan's own route on
-         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job (ingress_self_route_enable) runs the preview's checks again as its first item, self_check, and a refusal ends it there with the refusing item's reason as the code (for example host_taken, vip_ingress_off, self_route_already_on or self_route_not_here) before anything is written. Otherwise self_claim stores the hostname for TierPlan with its audit entry (ingress.self_route_enabled), and self_network waits for the ingress to report the tierplan-self network. The job ends done once the claim is stored, even when the route is not served yet. Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 operation_locked while another operation holds the environment, naming it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied.
+         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job (ingress_self_route_enable) runs the preview's checks again as its first item, self_check, and a refusal ends it there with the refusing item's reason as the code (for example host_taken, vip_ingress_off, self_route_already_on or self_route_not_here) before anything is written. Otherwise self_claim stores the hostname for TierPlan with its audit entry (ingress.self_route_enabled), and self_network waits for the ingress to report the tierplan-self network. The job ends done once the claim is stored, even when the route is not served yet. Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 operation_locked while another operation holds the environment, naming it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
          */
         post: operations["enableIngressSelfRoute"];
         /**
          * Switch TierPlan's own route off
-         * @description Answers 202 with a job's ID at once. The job (ingress_self_route_disable) waits up to 30 seconds for the environment's operation lock, which a stack operation may hold, then releases the hostname, with the lock or without it, with its audit entry (ingress.self_route_disabled) as self_release, then reports from the ingress's next pass whether the tierplan-self network was removed or kept (self_network). No state of the route, the engine, the certificate or the environment stops it: TierPlan stays reachable on its direct address. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 self_route_not_on when TierPlan's own route is not on in this environment; another operation holding the environment never refuses it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied.
+         * @description Answers 202 with a job's ID at once. The job (ingress_self_route_disable) waits up to 30 seconds for the environment's operation lock, which a stack operation may hold, then releases the hostname, with the lock or without it, with its audit entry (ingress.self_route_disabled) as self_release, then reports from the ingress's next pass whether the tierplan-self network was removed or kept (self_network). No state of the route, the engine, the certificate or the environment stops it: TierPlan stays reachable on its direct address. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 self_route_not_on when TierPlan's own route is not on in this environment; another operation holding the environment never refuses it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
          */
         delete: operations["disableIngressSelfRoute"];
         options?: never;
@@ -1986,17 +1986,17 @@ export interface paths {
         get: operations["getIngressVIP"];
         /**
          * Change the address or the router ID of a swarm's virtual IP
-         * @description The body is the whole configuration, as the preview takes it: an address, and a router ID or none to derive it from the cluster ID again. Takes the environment's operation lock, runs every check of the preview again on the new request and answers 202 with a job's ID at once. The job updates the keepalived service, waits until every node runs it and only then stores the new address with its audit entry (ingress.vip_changed). A wait that runs out of time (10 minutes) or is cancelled ends its item failed or cancelled and the address is stored all the same, since swarm carries on; an update that swarm stopped or rolled back is not stored. The key and its secret are kept: a change never rotates them. An address change rolls one node at a time and a router ID change removes the service and creates it again, which the preview says first. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, as for the enable, and an address that is not an address with its prefix length (from /8 to /32) is 422 vip_address_invalid; a virtual IP whose switch-off failed part way is 409 vip_removal_pending, and switching it off again finishes the removal; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin).
+         * @description The body is the whole configuration, as the preview takes it: an address, and a router ID or none to derive it from the cluster ID again. Takes the environment's operation lock, runs every check of the preview again on the new request and answers 202 with a job's ID at once. The job updates the keepalived service, waits until every node runs it and only then stores the new address with its audit entry (ingress.vip_changed). A wait that runs out of time (10 minutes) or is cancelled ends its item failed or cancelled and the address is stored all the same, since swarm carries on; an update that swarm stopped or rolled back is not stored. The key and its secret are kept: a change never rotates them. An address change rolls one node at a time and a router ID change removes the service and creates it again, which the preview says first. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, as for the enable, and an address that is not an address with its prefix length (from /8 to /32) is 422 vip_address_invalid; a virtual IP whose switch-off failed part way is 409 vip_removal_pending, and switching it off again finishes the removal; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
          */
         put: operations["changeIngressVIP"];
         /**
          * Switch the virtual IP on for a swarm
-         * @description Takes the environment's operation lock, runs every check of the preview again and answers 202 with a job's ID at once. The job makes the VRRP key, stores it as a swarm secret, creates the global keepalived service and stores the address with its audit entry (ingress.vip_enabled). Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, and each refusing finding in errors: vip_swarm_only, vip_ingress_off, ingress_paused, vip_already_enabled, vip_privileged_not_allowed (naming TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES=true, with each manager and its state in errors), vip_not_unicast, vip_is_network_or_broadcast, vip_outside_node_subnet, vip_is_node_address, vip_in_use_by_environment, vip_overlaps_docker, vip_router_id_in_use, vip_ipv6_unsupported and vip_name_taken. An address that is not an address with its prefix length, from /8 to /32, is 422 vip_address_invalid. 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. TierPlan never sets the privileged-services setting itself: every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin).
+         * @description Takes the environment's operation lock, runs every check of the preview again and answers 202 with a job's ID at once. The job makes the VRRP key, stores it as a swarm secret, creates the global keepalived service and stores the address with its audit entry (ingress.vip_enabled). Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, and each refusing finding in errors: vip_swarm_only, vip_ingress_off, ingress_paused, vip_already_enabled, vip_privileged_not_allowed (naming TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES=true, with each manager and its state in errors), vip_not_unicast, vip_is_network_or_broadcast, vip_outside_node_subnet, vip_is_node_address, vip_in_use_by_environment, vip_overlaps_docker, vip_router_id_in_use, vip_ipv6_unsupported and vip_name_taken. An address that is not an address with its prefix length, from /8 to /32, is 422 vip_address_invalid. 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. TierPlan never sets the privileged-services setting itself: every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
          */
         post: operations["enableIngressVIP"];
         /**
          * Switch a swarm's virtual IP off
-         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job removes the keepalived service, waits for every node to release the address, removes the key's swarm secret and deletes the stored row with its audit entry (ingress.vip_disabled). A step that fails leaves the row switched off and names what is left in the swarm; switching off again finishes it. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin).
+         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job removes the keepalived service, waits for every node to release the address, removes the key's swarm secret and deletes the stored row with its audit entry (ingress.vip_disabled). A step that fails leaves the row switched off and names what is left in the swarm; switching off again finishes it. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
          */
         delete: operations["disableIngressVIP"];
         options?: never;
@@ -4259,7 +4259,7 @@ export interface paths {
         put?: never;
         /**
          * Update a service to its newer image
-         * @description Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job: the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.
+         * @description Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job and answers 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.
          */
         post: operations["runImageUpdate"];
         delete?: never;
@@ -4955,7 +4955,7 @@ export interface paths {
         put?: never;
         /**
          * Update the selected workloads across environments
-         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.
+         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.
          */
         post: operations["runFleetUpdates"];
         delete?: never;
@@ -5509,6 +5509,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A job's status
+         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
+         */
+        get: operations["getJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/local-host": {
         parameters: {
             query?: never;
@@ -5702,6 +5722,90 @@ export interface paths {
          * @description The shell, custom command, user and working directory of the caller's most recent successful shell in a container of the image, so the launcher can preselect them on any browser. 404 shell_preference_not_found when the caller has none for that image. At most 200 images are remembered per user; the oldest are dropped. Nothing typed in a shell is part of it.
          */
         get: operations["getShellPreference"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the signed-in user's API tokens
+         * @description The caller's live personal tokens, newest first, then the ones somebody other than the caller revoked (revokedAt and revokedBy, the username only; they stay for 90 days), with the last four characters of each as a hint, each one's mode (read or write) and environment scope (all or listed), when each was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds, how long a rotation keeps the old secret working. A listed token carries its environments by name, each with whether the caller can reach it now, and a token whose secret was rotated carries previousUntil while the previous secret still works. The secret is never listed. Session only: a token is refused with session_required.
+         */
+        get: operations["listMyTokens"];
+        put?: never;
+        /**
+         * Create an API token
+         * @description Makes a token and answers it with its secret. The mode is read (the default) or write; a write token needs currentPassword and the write switch on (409 api_writes_disabled otherwise). The token reaches every environment the caller can read, including ones added later (envScope all, the default), or only the environments in envIds (envScope listed, 1 to 100 IDs of environments the caller can see now). It never reaches more than its owner does. A write token's name, expiry and environment fields are checked before the password, so a request that is refused for them spends no password attempt. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A name that is empty or over 64 characters or an expiry that is not in the future: 422. A listed token with no envIds: 422 envs_required on body.envIds; an all token with envIds: 422 envs_not_allowed; an ID that is unknown or that the caller cannot see: the one 422 env_not_found, which never says which, and nothing is created. A name a live token already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created. Session only: a token is refused with session_required.
+         */
+        post: operations["createMyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of the caller's API tokens
+         * @description The token stops working at once. An unknown, already revoked or another user's token answers 404 token_not_found. Works while API tokens are off. Audited as token.revoked. Session only: a token is refused with session_required.
+         */
+        delete: operations["revokeMyToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/tokens/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the secret of one of the caller's API tokens
+         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. A token that has already expired is revived and keeps no old secret. expiresAt replaces the expiry (null for never). Rotating a read-write token needs currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks and rotates while writes are off. While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Leaving expiresAt out keeps the current expiry, unless it has already passed (422 invalid_token_expiry). Audited as token.rotated. Session only: a token is refused with session_required.
+         */
+        post: operations["rotateMyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/warnings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the signed-in user's API tokens that are about to expire
+         * @description The caller's own live tokens that expire within 14 days, or expired less than 7 days ago, one item per token at the tightest of 14, 7 and 1 days it has reached (threshold 0 once expired), nearest expiry first. An active instance admin also gets the tokens of every service account; nobody gets another person's token. A token whose life was no longer than the threshold never warns at it. Worked out on every read from the tokens as they are, so a revoke or a later expiry removes the item at once, and the same with API tokens or write tokens off. No permission is needed; items is [] when there is nothing to report. Session only: a token is refused with session_required.
+         */
+        get: operations["listMyWarnings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5982,6 +6086,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/service-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List service accounts
+         * @description Every live service account sorted by name, never a person. A service account cannot sign in and has no password: it holds tokens. Each row says whether it is active or disabled, how many teams it is in and how many tokens are live. Instance admins only, and never with a token.
+         */
+        get: operations["listServiceAccounts"];
+        put?: never;
+        /**
+         * Create a service account
+         * @description A service account is a name for automation: it has no password, no sign-in and no link, only tokens that are minted for it afterwards. Its name shares the username namespace with people. An invalid name answers 422 on body.name (invalid_username), a description over 200 characters 422 on body.description (description_too_long), a name in use 409 username_taken and the name of a deleted user 409 username_reserved.
+         */
+        post: operations["createServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one service account
+         * @description The account as its page shows it, with the teams it belongs to and the version a description edit is based on. A person's ID, an unknown ID and a deleted account answer 404 service_account_not_found.
+         */
+        get: operations["getServiceAccount"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a service account
+         * @description Cannot be undone: its live tokens are revoked, and its grants and team memberships are removed, in one step. Its name stays reserved. A service account that is already deleted, and a person's ID, answer 404 service_account_not_found.
+         */
+        delete: operations["deleteServiceAccount"];
+        options?: never;
+        head?: never;
+        /**
+         * Edit a service account's description
+         * @description Send the description with the updatedAt you read. If the account changed since, nothing is saved and the answer is 409 stale_change. The name can never be changed. A description over 200 characters answers 422 on body.description (description_too_long). Saving what is already there changes nothing.
+         */
+        patch: operations["updateServiceAccount"];
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Disable a service account
+         * @description Every token of the account stops working at once and no new one can be made for it. Its grants and team memberships are kept. Answers the account as it now is. Disabling a disabled account changes nothing.
+         */
+        post: operations["disableServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable a service account
+         * @description Lets a disabled account's tokens work again. Answers the account as it now is. Enabling an enabled account changes nothing.
+         */
+        post: operations["enableServiceAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a service account's API tokens
+         * @description The account's unrevoked tokens, newest first, in the shape of the personal list: the last four characters of each as a hint, its mode (read or write) and environment scope, when it was last used and whether it has expired, whether API tokens and write tokens are on for this instance, and rotationOverlapSeconds. The secret is never listed. Works for a disabled account. A person's ID or an unknown one: 404 service_account_not_found. Instance admins only, and never with a token.
+         */
+        get: operations["listServiceAccountTokens"];
+        put?: never;
+        /**
+         * Create an API token for a service account
+         * @description Makes a token that acts as the service account and reaches only what the account reaches, and answers it with its secret, which starts with tps_. The body is the personal create body. A write token needs the signed-in admin's own currentPassword (the account has none) and the write switch on (409 api_writes_disabled otherwise); a name, expiry or environment field that is refused is refused before the password, so it spends no attempt. The secret is in this response only and cannot be read again. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. A name a live token of the account already has: 409 token_name_taken. The 51st live token: 409 token_limit. Audited as token.created with owner_kind service. Instance admins only, and never with a token.
+         */
+        post: operations["createServiceAccountToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke one of a service account's API tokens
+         * @description The token stops working at once. Works for a disabled account and while API tokens are off. A person's ID or an unknown one: 404 service_account_not_found. An unknown, already revoked or another owner's token: 404 token_not_found. Audited as token.revoked with owner_kind service. Instance admins only, and never with a token.
+         */
+        delete: operations["revokeServiceAccountToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/service-accounts/{id}/tokens/{tokenId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate the secret of one of a service account's API tokens
+         * @description Replaces the token's secret in place: the ID, name, mode and environments stay. The answer carries the new secret, shown this once and starting with tps_, and previousUntil, when the old secret keeps working: for 1 hour, or until the token's old expiry if that comes first, unless stopPrevious is true. Rotating a read-write token needs the signed-in admin's own currentPassword (422 current_password_incorrect; 429 after too many attempts) and the write switch on (409 api_writes_disabled); a read token never asks. While API tokens are off: 409 api_tokens_disabled. A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. An unknown, revoked or another owner's token: 404 token_not_found. An expiry that is not in the future: 422 invalid_token_expiry, checked before the password. Audited as token.rotated with owner_kind service. Instance admins only, and never with a token.
+         */
+        post: operations["rotateServiceAccountToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -6004,6 +6264,54 @@ export interface paths {
          * @description Only the fields sent are changed. Invalid fields answer 422 with a stable code per field (instance_name_required, instance_name_too_long, invalid_public_url, invalid_agent_url). An agent URL whose host the ingress serves (the self route's or a stack's) answers 422 agent_url_is_ingress_host, and a public URL whose host the ingress serves answers 422 public_url_is_ingress_host unless the same save or the stored settings keep an agent URL the ingress does not serve; both change nothing. A public URL with a base path while TierPlan's own route is on answers 422 public_url_path_with_self_route: the route serves TierPlan at the root of its hostname, so switch it off first. An http public URL answers 422 invalid_public_url and an http agent URL answers 422 invalid_agent_url, each with the reason in the problem detail: TierPlan serves HTTPS only and agents connect only over wss://. An https agent URL, an https public URL and clearing the agent URL are accepted. A different public URL while TIERPLAN_PUBLIC_URL is set answers 409 public_url_locked, and a different agent URL while TIERPLAN_AGENT_URL is set answers 409 agent_url_locked; both change nothing. An empty agentUrl clears it. A change takes effect at once: the Origin check and the session cookie's name and Path use the new public URL from the next request; the cookie is always Secure. When the address agents dial changes, every agent connected over a TLS-verified session is sent the new address and the server's pins over its tunnel and dials that address from its next connection; an agent takes only a wss:// address this way. From then on the server accepts agent handshakes only for the new host and port, with no fallback period: an agent that was offline or on plain ws:// at the time is refused auth_rejected until it is reinstalled with the new address or the change is reverted. Each change is audited as settings.updated with the old and new value of every changed field.
          */
         patch: operations["updateSettings"];
+        trace?: never;
+    };
+    "/api/settings/api-token-writes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the write tokens switch
+         * @description enabled is whether read-write API tokens may write now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read; no API token holds it.
+         */
+        get: operations["getAPITokenWriteSettings"];
+        /**
+         * Turn write tokens on or off
+         * @description While off, read-write API tokens act as read-only: their writes are refused with 403 api_writes_disabled on the next request and open token streams that need a write scope end at their next recheck. Tokens are kept and write again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_writes_from and api_writes_to (on or off). While TIERPLAN_API_TOKEN_WRITES fixes the switch every write is refused with 409 api_token_writes_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateAPITokenWriteSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/api-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the API token switch
+         * @description enabled is whether API tokens work now. storedEnabled is the choice in the database, which TIERPLAN_API_TOKENS overrides without changing. locked is true while that variable fixes the switch and lockVar names it. Needs settings.read.
+         */
+        get: operations["getAPITokenSettings"];
+        /**
+         * Turn API tokens on or off
+         * @description While off, every API token is refused with 403 api_tokens_disabled on its next request and open token streams end at their next recheck. Tokens are kept and work again when the switch is turned back on. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with api_access_from and api_access_to (on or off). While TIERPLAN_API_TOKENS fixes the switch every write is refused with 409 api_tokens_locked, the fixed value included, and nothing is stored or audited. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateAPITokenSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/settings/janitor": {
@@ -6503,6 +6811,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List every API token on the server
+         * @description An instance admin lists the tokens of every person and service account, newest first, 50 per page by default and 100 at most. Without a status the list holds every token that is not revoked; status, kind and a search over the token name and the owner's name narrow it on the server, together. Each token carries its owner and, once revoked, when and by whom, wherever it was revoked. Pages are cut by the pair created time and ID, so tokens made at the same instant are never repeated or skipped; pass nextCursor back as cursor for the next page. 422 for a cursor the server did not write. The list works while API tokens are off (apiTokensEnabled says so). The secret, its hash and the previous secret are never listed. Session only: a token is refused with session_required.
+         */
+        get: operations["listTokens"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke any API token on the server
+         * @description An instance admin stops one token, a person's or a service account's. The token stops working at once and streams it holds end. Asks for no password and no reason. Works while API tokens are off and while the owner is disabled. An unknown or already revoked token ID answers 404 token_not_found; an ID of more than 64 characters is refused by validation with 422. Audited as token.revoked with reason admin and the admin as actor. Session only: a token is refused with session_required.
+         */
+        delete: operations["revokeToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/update-jobs": {
         parameters: {
             query?: never;
@@ -6570,7 +6918,7 @@ export interface paths {
         head?: never;
         /**
          * Edit a user's display name and email
-         * @description Send displayName, email or both, with the updatedAt you read. If the user changed since, nothing is saved and the answer is 409 stale_change. The username can never be changed and is not accepted. An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing.
+         * @description Send displayName, email or both, with the updatedAt you read. If the user changed since, nothing is saved and the answer is 409 stale_change. The username can never be changed and is not accepted. A service account has no profile: 409 service_account. An invalid field answers 422 on body.displayName or body.email. Saving what is already there changes nothing.
          */
         patch: operations["updateUser"];
         trace?: never;
@@ -6706,7 +7054,7 @@ export interface paths {
         put?: never;
         /**
          * Turn instance admin on or off for a user
-         * @description Instance authority belongs to a user, never to a team. Setting what is already set changes nothing. Turning it off for the last active instance admin answers 409 last_instance_admin. Answers the user as they now are.
+         * @description Instance authority belongs to a user, never to a team. Setting what is already set changes nothing. Turning it off for the last active instance admin answers 409 last_instance_admin. A service account can never be an instance admin: 409 service_account_not_admin. Answers the user as they now are.
          */
         post: operations["setInstanceAdmin"];
         delete?: never;
@@ -6726,7 +7074,7 @@ export interface paths {
         put?: never;
         /**
          * Replace a user's invite link
-         * @description For a user who has not yet set a password. The new link replaces the previous one, which stops working at once, and is valid for TIERPLAN_INVITE_TTL. A user who has already set a password answers 409 not_invited; an unknown or deleted user answers 404 user_not_found.
+         * @description For a user who has not yet set a password. The new link replaces the previous one, which stops working at once, and is valid for TIERPLAN_INVITE_TTL. A user who has already set a password answers 409 not_invited; a service account answers 409 service_account; an unknown or deleted user answers 404 user_not_found.
          */
         post: operations["regenerateInvite"];
         delete?: never;
@@ -6766,7 +7114,7 @@ export interface paths {
         put?: never;
         /**
          * Issue a password reset link
-         * @description Ends every session of the user at once, in the same step that makes the link, and answers a one-time link built like an invite's that lets them choose a new password. It is valid for TIERPLAN_INVITE_TTL (72 hours by default) and replaces any link they held. TierPlan sends no email: the admin hands the link over. A disabled user answers 409 user_disabled; an unknown or deleted user answers 404 user_not_found. Audited as user.password_reset_issued with the number of sessions ended.
+         * @description Ends every session of the user at once, in the same step that makes the link, and answers a one-time link built like an invite's that lets them choose a new password. It is valid for TIERPLAN_INVITE_TTL (72 hours by default) and replaces any link they held. TierPlan sends no email: the admin hands the link over. A disabled user answers 409 user_disabled; a service account has no password: 409 service_account; an unknown or deleted user answers 404 user_not_found. Audited as user.password_reset_issued with the number of sessions ended.
          */
         post: operations["resetUserPassword"];
         delete?: never;
@@ -6964,6 +7312,26 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        APITokenSettingsBody: {
+            /** @description Whether API tokens work now: TIERPLAN_API_TOKENS when it is set, otherwise the stored choice. While false every token is refused with 403 api_tokens_disabled */
+            enabled: boolean;
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_API_TOKENS environment variable fixes the switch */
+            locked: boolean;
+            /** @description The choice kept in the database, which TIERPLAN_API_TOKENS overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
+        };
+        APITokenWriteSettingsBody: {
+            /** @description Whether read-write API tokens may write now: TIERPLAN_API_TOKEN_WRITES when it is set, otherwise the stored choice. While false read-write tokens act as read-only and their writes are refused with 403 api_writes_disabled */
+            enabled: boolean;
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_API_TOKEN_WRITES environment variable fixes the switch */
+            locked: boolean;
+            /** @description The choice kept in the database, which TIERPLAN_API_TOKEN_WRITES overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
+        };
         AcceptIngressCertTermsInputBody: {
             /** @description Must be true: the Admin agrees to the terms of service of the directories, on behalf of this install */
             agreeTos: boolean;
@@ -7215,6 +7583,77 @@ export interface components {
             /** @description One row per address pool, in the order the swarm or the daemon lists them. Empty when a swarm was never measured */
             pools: components["schemas"]["AddressPoolBody"][] | null;
         };
+        AdminTokenBody: {
+            /**
+             * Format: date-time
+             * @description When the token was created
+             */
+            createdAt: string;
+            /** @description Which environments the token reaches: all or listed */
+            envScope: string;
+            /** @description The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment */
+            envs?: components["schemas"]["AdminTokenEnvBody"][] | null;
+            /**
+             * Format: date-time
+             * @description When the token stops working; absent when it never expires
+             */
+            expiresAt?: string;
+            /** @description The token's prefix and last four characters, to recognise it by */
+            hint: string;
+            /** @description The token's ID, to revoke it by */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the token last authenticated a request; absent when it never has
+             */
+            lastUsedAt?: string;
+            /** @description The address of that request; absent when the token was never used */
+            lastUsedIp?: string;
+            /** @description What the token may do: read or write */
+            mode: string;
+            /** @description The name the owner gave the token */
+            name: string;
+            /** @description Who owns the token */
+            owner: components["schemas"]["AdminTokenOwnerBody"];
+            /**
+             * Format: date-time
+             * @description When the token was revoked, by whoever revoked it; present only for a revoked token
+             */
+            revokedAt?: string;
+            /** @description The username of whoever revoked the token; present only together with revokedAt, absent when that user is no longer known */
+            revokedBy?: string;
+            /**
+             * @description active, expired (its expiry has passed) or revoked. A revoked token that is also past its expiry is revoked
+             * @enum {string}
+             */
+            status: "active" | "expired" | "revoked";
+        };
+        AdminTokenEnvBody: {
+            /** @description The environment's ID */
+            id: string;
+            /** @description The environment's name */
+            name: string;
+        };
+        AdminTokenOwnerBody: {
+            /** @description True when the account was deleted */
+            deleted: boolean;
+            /** @description True while the account is disabled */
+            disabled: boolean;
+            /** @description The owner's ID */
+            id: string;
+            /** @description user for a person, service for a service account */
+            kind: string;
+            /** @description The owner's username, kept when the account was deleted */
+            name: string;
+        };
+        AdminTokensBody: {
+            /** @description Whether API tokens are on for this instance. The list is readable while they are off */
+            apiTokensEnabled: boolean;
+            /** @description The tokens of this page, newest first */
+            items: components["schemas"]["AdminTokenBody"][] | null;
+            /** @description Pass this as cursor for the next page; absent on the last page */
+            nextCursor?: string;
+        };
         AdoptCheckBody: {
             /** @description True when a pasted file has an error, so nothing was compared with what runs: gaps and ownershipOnly are then empty */
             blocked: boolean;
@@ -7464,6 +7903,8 @@ export interface components {
             deleted: boolean;
             /** @description The actor's name as recorded */
             name: string;
+            /** @description True when the name is a service account */
+            service: boolean;
         };
         AuditEntryDTO: {
             /** @description A stable action key such as auth.login */
@@ -7472,6 +7913,8 @@ export interface components {
             actor: string;
             /** @description True when the user behind the entry has since been deleted. The entry itself is unchanged */
             actorDeleted: boolean;
+            /** @description True when the actor is a service account, so a request made with its token shows the badge. Read when the entry is read */
+            actorService: boolean;
             /** @enum {string} */
             actorType: "user" | "system" | "anonymous";
             details: {
@@ -7585,10 +8028,14 @@ export interface components {
             name: string;
         };
         CandidateUserBody: {
+            /** @description The service account's description, when it is one */
+            description?: string;
             /** @description The user's display name, when set */
             displayName?: string;
             /** @description The user's ID */
             id: string;
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description The user's username */
             username: string;
         };
@@ -8180,8 +8627,37 @@ export interface components {
             /** @description The DNS provider API token, at most 4096 bytes. It is tested first, then stored sealed; it is never returned. 422 ingress_token_missing when left out, ingress_token_too_long when over the bound */
             token?: string;
         };
+        CreateServiceAccountInputBody: {
+            /** @description Optional; at most 200 characters */
+            description?: string;
+            /** @description 3 to 32 characters from a-z, 0-9, dot, dash and underscore; stored lower-case. It shares the username namespace with people */
+            name: string;
+        };
         CreateTeamInputBody: {
             /** @description 1 to 64 characters; not case-sensitive for uniqueness */
+            name: string;
+        };
+        CreateTokenBody: {
+            /** @description Your current password, needed only for mode write; at most 1024 characters */
+            currentPassword?: string;
+            /** @description The environments of a listed token: 1 to 100 IDs of environments you can see now. Each ID is at most 64 characters; a longer one is env_not_found */
+            envIds?: string[] | null;
+            /**
+             * @description all (the default): every environment you can see, including ones added later; listed: only envIds
+             * @enum {string}
+             */
+            envScope?: "all" | "listed";
+            /**
+             * Format: date-time
+             * @description RFC 3339; null or absent means the token never expires. It must be in the future and within 100 years
+             */
+            expiresAt?: string | null;
+            /**
+             * @description read (the default) or write. A write token needs currentPassword
+             * @enum {string}
+             */
+            mode?: "read" | "write";
+            /** @description A name for the token, 1 to 64 characters after trimming, unique among the caller's live tokens */
             name: string;
         };
         CreateUserBody: {
@@ -8197,6 +8673,12 @@ export interface components {
             email?: string;
             /** @description 3 to 32 characters from a-z, 0-9, dot, dash and underscore; stored lower-case */
             username: string;
+        };
+        CreatedTokenBody: {
+            /** @description The token's secret. It is shown this once and cannot be read again */
+            secret: string;
+            /** @description The new token */
+            token: components["schemas"]["TokenBody"];
         };
         CredentialAlertBody: {
             /**
@@ -8533,6 +9015,8 @@ export interface components {
              * @enum {string}
              */
             role: "viewer" | "operator" | "admin";
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description The user's ID */
             userId: string;
             /** @description The user's username */
@@ -8554,6 +9038,8 @@ export interface components {
             role: "viewer" | "operator" | "admin";
             /** @description True for the signed-in user's own row */
             self: boolean;
+            /** @description True for a service account, which cannot sign in */
+            service: boolean;
             /** @description Every source, in the order instance, all, team, direct */
             sources: components["schemas"]["SourceBody"][] | null;
             /** @description The user's ID */
@@ -9169,8 +9655,10 @@ export interface components {
         FleetBulkJob: {
             /** @description The environment's ID */
             envId: string;
-            /** @description The job: follow it at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary */
+            /** @description The job: follow it at its statusUrl, GET /api/jobs/{jobId}, or at GET /api/env/{envId}/update-jobs/{jobId} or its stream. Its items are the workloads, in the order they are updated, then a summary */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         FleetBulkRefused: {
             /** @description For not_updatable, why in TierPlan's words (agent, job_mode, managed_by_stack, pinned_in_file, compose_unmanaged, task_container, ambiguous_name, workload_gone and the like) */
@@ -11035,6 +11523,13 @@ export interface components {
             environmentId: string;
             /** @description The environment's name, or All environments for * */
             environmentName: string;
+            /**
+             * Format: int64
+             * @description Live tokens of a service account; 0 for a person
+             */
+            liveTokens: number;
+            /** @description True when the principal is a service account */
+            service: boolean;
             /** @description The user who loses access */
             userId: string;
             /** @description The user's username */
@@ -11372,6 +11867,8 @@ export interface components {
         IngressDisableStartBody: {
             /** @description The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         IngressDisableVIPBody: {
             /** @description The virtual IP with the prefix length of its segment, for example 192.168.1.250/24 */
@@ -11446,6 +11943,8 @@ export interface components {
         IngressEnableStartBody: {
             /** @description The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         IngressFindingBody: {
             /** @description The stable name of the finding, for example ingress_no_manager */
@@ -11784,6 +12283,8 @@ export interface components {
         IngressSelfRouteStartBody: {
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         IngressSelfSnippetBody: {
             /**
@@ -12069,6 +12570,8 @@ export interface components {
         IngressVIPStartBody: {
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         InstallBody: {
             /** @description The address the agent dials, for example wss://tierplan.example.com/agent/connect. It comes from the agent URL setting, else the public URL, never from the request */
@@ -12762,6 +13265,8 @@ export interface components {
             jobId: string;
             /** @description The ID of this run */
             runId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         JanitorRunSummaryBody: {
             /** @description Who started it: the user's ID, or the name of the system for a scheduled run */
@@ -12861,6 +13366,72 @@ export interface components {
              * @description How many networks the janitor would remove
              */
             networks: number;
+        };
+        JobBody: {
+            /** @description When the job started, RFC 3339 UTC */
+            createdAt: string;
+            /** @description The environment the job works on */
+            envId: string;
+            /** @description When the job ended, RFC 3339 UTC, empty while it runs */
+            finishedAt: string;
+            /** @description The job's ID */
+            id: string;
+            /** @description The job's items, in order */
+            items: components["schemas"]["JobItemBody"][] | null;
+            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert */
+            kind: string;
+            /**
+             * @description running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished
+             * @enum {string}
+             */
+            state: "running" | "done" | "partial" | "failed" | "cancelled";
+        };
+        JobItemBody: {
+            /** @description A stable word for how an item failed or was not run, empty otherwise */
+            code: string;
+            /**
+             * Format: int64
+             * @description How many parts the item has
+             */
+            count: number;
+            /**
+             * Format: int64
+             * @description How many of total were done, in unit
+             */
+            current: number;
+            /** @description The engine's own words about a failed item, cleaned and clipped, with secret values hidden. Empty when there are none */
+            detail: string;
+            /**
+             * Format: int64
+             * @description How many parts of the item (the layers of an image) have finished
+             */
+            done: number;
+            /** @description The item's ID, stable within the job */
+            id: string;
+            /** @description What sort of item this is (step, service, task, group ...), empty for none */
+            kind: string;
+            /** @description The item's name: a step's words, a service's name or a node's */
+            label: string;
+            /** @description A sentence for the code */
+            message: string;
+            /** @description The ID of the item this one belongs to, empty for a top-level item */
+            parent: string;
+            /** @description What the item produced, as named strings; an empty object when it has produced nothing */
+            result: {
+                [key: string]: string;
+            };
+            /**
+             * @description Where the item is. skipped is an item that was not run because an earlier one failed
+             * @enum {string}
+             */
+            state: "waiting" | "running" | "done" | "failed" | "skipped" | "cancelled";
+            /**
+             * Format: int64
+             * @description How many there are to do, 0 until known
+             */
+            total: number;
+            /** @description What current and total count (bytes, services, tasks ...), or empty */
+            unit: string;
         };
         KeepBody: {
             /**
@@ -14072,6 +14643,8 @@ export interface components {
             nodes: components["schemas"]["PullNodeBody"][] | null;
             /** @description The normalised reference being pulled: nginx:1.27 is docker.io/library/nginx:1.27 */
             ref: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         PullStartRequest: {
             /** @description The nodes to pull on, by the nodeId that pull-targets lists. Leave it out to pull on every node. An empty list is 422 nodes_required and an ID that is not a node of this environment is 422 nodes_unknown */
@@ -14240,6 +14813,8 @@ export interface components {
         RemoveStackBody: {
             /** @description The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses. It stays readable after the stack is gone */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         RemoveStackRequest: {
             /** @description The stack's name, typed exactly. Anything else is 422 confirm_mismatch and nothing is removed */
@@ -14534,6 +15109,17 @@ export interface components {
              */
             updated: number;
         };
+        RotateMyTokenBody: {
+            /** @description Your current password, needed only for a read-write token; at most 1024 characters */
+            currentPassword?: string;
+            /**
+             * Format: date-time
+             * @description The token's new expiry as RFC 3339, or null for a token that never expires. It must be in the future and within 100 years, and it replaces the old expiry. Leave it out to keep the token's current expiry; a token whose expiry has already passed must be given a new one (422 invalid_token_expiry)
+             */
+            expiresAt?: string | null;
+            /** @description true to stop the old secret at once; otherwise it keeps working for 1 hour, or until the token's old expiry if that comes first */
+            stopPrevious?: boolean;
+        };
         RotatePreviewBody: {
             /** @description The ID of the object to replace */
             id: string;
@@ -14622,6 +15208,17 @@ export interface components {
             stack: string;
             /** @description The owner of the file; kept */
             uid: string;
+        };
+        RotatedMyTokenBody: {
+            /**
+             * Format: date-time
+             * @description When the old secret stops working; absent when it stopped at once
+             */
+            previousUntil?: string;
+            /** @description The token's new secret. It is shown this once and cannot be read again */
+            secret: string;
+            /** @description The token, with its new hint */
+            token: components["schemas"]["TokenBody"];
         };
         RouteAppliedBody: {
             /**
@@ -14947,6 +15544,81 @@ export interface components {
             /** @description The owner of the file */
             uid: string;
         };
+        ServiceAccountBody: {
+            /**
+             * Format: date-time
+             * @description When the account was created
+             */
+            createdAt: string;
+            /** @description The username of the admin who created the account; empty when that user cannot be found */
+            createdBy: string;
+            /** @description True when that admin has since been deleted */
+            createdByDeleted: boolean;
+            /** @description What the account is for; empty when none was set. At most 200 characters */
+            description: string;
+            /** @description The service account's ID */
+            id: string;
+            /**
+             * Format: int64
+             * @description How many of its tokens are unrevoked and unexpired now
+             */
+            liveTokens: number;
+            /** @description The lower-cased name. It shares the username namespace with people and never changes */
+            name: string;
+            /**
+             * @description Disabled accounts refuse every token and cannot be given a new one
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+            /**
+             * Format: int64
+             * @description How many teams the account belongs to
+             */
+            teamCount: number;
+        };
+        ServiceAccountDetailBody: {
+            /**
+             * Format: date-time
+             * @description When the account was created
+             */
+            createdAt: string;
+            /** @description The username of the admin who created the account; empty when that user cannot be found */
+            createdBy: string;
+            /** @description True when that admin has since been deleted */
+            createdByDeleted: boolean;
+            /** @description What the account is for; empty when none was set. At most 200 characters */
+            description: string;
+            /** @description The service account's ID */
+            id: string;
+            /**
+             * Format: int64
+             * @description How many of its tokens are unrevoked and unexpired now
+             */
+            liveTokens: number;
+            /** @description The lower-cased name. It shares the username namespace with people and never changes */
+            name: string;
+            /**
+             * @description Disabled accounts refuse every token and cannot be given a new one
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+            /**
+             * Format: int64
+             * @description How many teams the account belongs to
+             */
+            teamCount: number;
+            /** @description The teams the account belongs to, sorted by name */
+            teams: components["schemas"]["TeamRefBody"][] | null;
+            /**
+             * Format: date-time
+             * @description The version of the account a description save is based on; send it back unchanged to PATCH
+             */
+            updatedAt: string;
+        };
+        ServiceAccountListBody: {
+            /** @description Every live service account sorted by name; empty when there are none */
+            items: components["schemas"]["ServiceAccountBody"][] | null;
+        };
         ServiceApplyBody: {
             /** @description Empty after a successful apply. A failed apply answers a problem whose errors carry the same lists */
             cleanup: components["schemas"]["ServiceCleanupBody"];
@@ -14958,6 +15630,8 @@ export interface components {
             jobId?: string;
             /** @description True when TierPlan resolved the tag and wrote the digest into the spec */
             pinned: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
             /** @description The steps of the apply in order: the image, each object created, the service */
             steps: components["schemas"]["ServiceApplyStepBody"][] | null;
             /** @description The manager's warnings about the update, scrubbed of masked values; empty when there are none */
@@ -15017,6 +15691,8 @@ export interface components {
             name: string;
             /** @description True when TierPlan resolved the tag and wrote the digest into the spec */
             pinned: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
             /** @description The steps of the create in order: the image, each object created, the service */
             steps: components["schemas"]["ServiceApplyStepBody"][] | null;
             /** @description The manager's warnings about the creation, scrubbed of masked values; empty when there are none */
@@ -15983,6 +16659,8 @@ export interface components {
              * @description The number of the revision the deploy took from the draft
              */
             revision: number;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         StackDeployRequest: {
             /** @description Set when the review answered concurrent and the person has seen what changed and wants to deploy the draft over it. Without it, a draft that started from an older revision than the newest good one is 409 concurrent_unacknowledged and nothing is deployed */
@@ -16883,6 +17561,8 @@ export interface components {
             jobId: string;
             /** @description True for a start that has to create services again (a global or job service a stop removed), which the page follows in the console; a start that only scales opens nothing. Always false for a stop */
             recreates: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         StackListBody: {
             /** @description True when total is more than the rows returned */
@@ -18271,10 +18951,14 @@ export interface components {
              * @description When the user joined the team
              */
             addedAt: string;
+            /** @description A service account's description; empty for a person */
+            description?: string;
             /** @description The name shown for the user; empty when none was set */
             displayName: string;
             /** @description True for an instance admin. Membership never grants this */
             instanceAdmin: boolean;
+            /** @description True for a service account, an account for automation that has no password and no sign-in */
+            service: boolean;
             /**
              * @description The user's status, judged like the users table
              * @enum {string}
@@ -18306,6 +18990,59 @@ export interface components {
              */
             state: "passed" | "failed" | "not_checked";
         };
+        TokenBody: {
+            /**
+             * Format: date-time
+             * @description When the token was created
+             */
+            createdAt: string;
+            /** @description Which environments the token reaches: all or listed */
+            envScope: string;
+            /** @description The environments of a listed token, ordered by name; [] when all of them were deleted. Absent for a token that reaches every environment */
+            envs?: components["schemas"]["TokenEnvBody"][] | null;
+            /** @description True when the token's expiry has passed */
+            expired: boolean;
+            /**
+             * Format: date-time
+             * @description When the token stops working; absent when it never expires
+             */
+            expiresAt?: string;
+            /** @description The token's prefix and last four characters, to recognise it by */
+            hint: string;
+            /** @description The token's ID, to revoke it by */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the token last authenticated a request; absent when it never has
+             */
+            lastUsedAt?: string;
+            /** @description The address of that request; absent when the token was never used */
+            lastUsedIp?: string;
+            /** @description What the token may do: read or write */
+            mode: string;
+            /** @description The name the owner gave the token */
+            name: string;
+            /**
+             * Format: date-time
+             * @description When the previous secret of a rotation stops working; present while the previous secret still works, absent once its overlap has ended or when it was stopped at once
+             */
+            previousUntil?: string;
+            /**
+             * Format: date-time
+             * @description When somebody other than you revoked the token. Present only in GET /api/me/tokens, for a token an admin revoked; absent for a live token
+             */
+            revokedAt?: string;
+            /** @description The username of whoever revoked the token. Present only together with revokedAt; absent when that user is no longer known */
+            revokedBy?: string;
+        };
+        TokenEnvBody: {
+            /** @description The environment's ID */
+            id: string;
+            /** @description The environment's name, as the server holds it, even when you can no longer see the environment */
+            name: string;
+            /** @description Whether you can reach the environment now. A token never reaches more than its owner, so an unreachable environment stays listed but the token gets nothing from it until the role returns */
+            reachable: boolean;
+        };
         TokenStatusBody: {
             /**
              * Format: date-time
@@ -18321,6 +19058,49 @@ export interface components {
              * @description Which token this is for the environment, from 1
              */
             generation: number;
+        };
+        TokenWarningBody: {
+            /**
+             * Format: date-time
+             * @description When the token stops working, or stopped
+             */
+            expiresAt: string;
+            /** @description The name the owner gave the token */
+            name: string;
+            /** @description The owner's ID */
+            ownerId: string;
+            /**
+             * @description user for a person's own token, service for a service account's
+             * @enum {string}
+             */
+            ownerKind: "user" | "service";
+            /** @description The owner's username */
+            ownerName: string;
+            /**
+             * Format: int64
+             * @description The days left that the token has reached: 14, 7 or 1 days, or 0 when it has expired
+             * @enum {integer}
+             */
+            threshold: 14 | 7 | 1 | 0;
+            /** @description The token's ID */
+            tokenId: string;
+        };
+        TokenWarningsBody: {
+            /** @description The tokens about to expire, nearest expiry first; [] when there are none */
+            items: components["schemas"]["TokenWarningBody"][] | null;
+        };
+        TokensBody: {
+            /** @description Whether write tokens are on for this instance. While off, a write token acts as read-only (its writes are refused with 403 api_writes_disabled) and no write token can be created or rotated; read tokens are not affected */
+            apiTokenWritesEnabled: boolean;
+            /** @description Whether API tokens are on for this instance. While off, no token authenticates and none can be created */
+            apiTokensEnabled: boolean;
+            /**
+             * Format: int64
+             * @description How many seconds the previous secret of a rotated token keeps working, at most: it never outlasts the token's old expiry. A rotation that asks to stop the old secret keeps none
+             */
+            rotationOverlapSeconds: number;
+            /** @description The caller's live tokens, newest first, and then, in the personal list, the tokens somebody else revoked, latest revocation first; they stay for 90 days. Expired ones stay listed */
+            tokens: components["schemas"]["TokenBody"][] | null;
         };
         TransferOwnedInputBody: {
             /** @description The ID of the user who takes it over */
@@ -18395,6 +19175,14 @@ export interface components {
             target: "swarm" | "standalone";
             /** @description Left out when update checks are not available or no service is judged: the states of the stack's services rolled up, as on the stack lists */
             update?: components["schemas"]["StackUpdateBody"];
+        };
+        UpdateAPITokenSettingsInputBody: {
+            /** @description True to let API tokens work, false to refuse every token */
+            enabled: boolean;
+        };
+        UpdateAPITokenWriteSettingsInputBody: {
+            /** @description True to let read-write API tokens write, false to make them act as read-only */
+            enabled: boolean;
         };
         UpdateAgentsBody: {
             /**
@@ -18741,6 +19529,8 @@ export interface components {
             jobId: string;
             /** @description Left out unless set: the stack whose new revision the update deploys. The job is then the stack's deploy job */
             stackId?: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         UpdateRunRequest: {
             /** @description For each service name (the compose service name on a standalone host; the container's name for kind container), the digest the confirm showed. The server compares it with what the registry says now and refuses with 409 update_moved when they differ; it never deploys a digest from the request */
@@ -18775,6 +19565,15 @@ export interface components {
         UpdateSchedulePreviewRequest: {
             /** @description A five-field cron expression, such as 0 3 * * * */
             schedule: string;
+        };
+        UpdateServiceAccountInputBody: {
+            /** @description What the account is for; at most 200 characters. Send an empty string to clear it */
+            description: string;
+            /**
+             * Format: date-time
+             * @description The updatedAt of the account this edit is based on. If the account changed since, the answer is 409 stale_change
+             */
+            updatedAt: string;
         };
         UpdateSettingsInputBody: {
             /** @description New agent URL, an absolute https URL, or an empty string to clear it so agents dial the public URL. Refused with a 409 while TIERPLAN_AGENT_URL is set. An http agent URL is refused with 422 invalid_agent_url, because TierPlan serves HTTPS only and agents connect only over wss:// */
@@ -20409,6 +21208,8 @@ export interface components {
             items: number;
             /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
             jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         VulnSchedulePreviewBody: {
             /** @description The next three scans in the server's time zone, with this environment's start offset; empty when the expression is not valid */
@@ -23336,6 +24137,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -23952,6 +24755,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24325,6 +25130,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24669,6 +25476,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24702,6 +25511,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24875,6 +25686,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24912,6 +25725,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24945,6 +25760,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25447,6 +26264,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -27026,6 +27845,8 @@ export interface operations {
             201: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -27036,6 +27857,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -27219,6 +28042,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -27935,6 +28760,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -28746,6 +29573,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29007,6 +29836,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29112,6 +29943,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29147,6 +29980,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29731,10 +30566,12 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
-            200: {
+            /** @description Accepted */
+            202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -30472,6 +31309,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -31196,10 +32035,21 @@ export interface operations {
             };
         };
         responses: {
-            /** @description OK */
+            /** @description Nothing was started: every workload is named in skipped */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetBulkRunBody"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -32272,6 +33122,58 @@ export interface operations {
             };
         };
     };
+    getJob: {
+        parameters: {
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The job's ID, as the start route answered it */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description The wait timed out or the server is stopping: the job as it stands */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getLocalHost: {
         parameters: {
             query?: never;
@@ -32601,6 +33503,167 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ShellPreferenceBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listMyTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rotateMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateMyTokenBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotatedMyTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listMyWarnings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenWarningsBody"];
                 };
             };
             /** @description Error */
@@ -33160,6 +34223,377 @@ export interface operations {
             };
         };
     };
+    listServiceAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateServiceAccountInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    deleteServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateServiceAccountInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    disableServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    enableServiceAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAccountDetailBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listServiceAccountTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    createServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+                /** @description The token's ID, as the token list gives it */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    rotateServiceAccountToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The service account's ID */
+                id: string;
+                /** @description The token's ID, as the token list gives it */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateMyTokenBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotatedMyTokenBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getSettings: {
         parameters: {
             query?: never;
@@ -33211,6 +34645,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getAPITokenWriteSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenWriteSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateAPITokenWriteSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAPITokenWriteSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenWriteSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getAPITokenSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateAPITokenSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAPITokenSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APITokenSettingsBody"];
                 };
             };
             /** @description Error */
@@ -34324,6 +35886,77 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ImpactBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    listTokens: {
+        parameters: {
+            query?: {
+                /** @description Which tokens: active, expired, revoked or all. Without it, every token that is not revoked, active and expired together. A token that is both expired and revoked is revoked */
+                status?: "active" | "expired" | "revoked" | "all";
+                /** @description Only the tokens of people (user) or of service accounts (service); both without it */
+                kind?: "user" | "service";
+                /** @description Only the tokens whose name or owner's name contains this text. Letters match without regard to case for ASCII only; every other character, including % and _, matches only itself. Leading and trailing spaces are ignored */
+                q?: string;
+                /** @description The nextCursor of the previous page; opaque */
+                cursor?: string;
+                /** @description Page size; 50 by default, at most 100 */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminTokensBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    revokeToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's ID, as the admin token list gives it */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

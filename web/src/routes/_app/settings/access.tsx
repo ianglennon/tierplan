@@ -12,6 +12,12 @@ import { useT } from "@/i18n/use-t";
 const ACCESS_TABS = [
   { key: "users", to: "/settings/access/users", label: "users.access.tabs.users" },
   { key: "teams", to: "/settings/access/teams", label: "teams.tabLabel" },
+  {
+    key: "service-accounts",
+    to: "/settings/access/service-accounts",
+    label: "serviceAccounts.tabLabel",
+  },
+  { key: "tokens", to: "/settings/access/tokens", label: "adminTokens.tabLabel" },
 ] as const;
 
 // Settings > Access (D-25, D-60). Instance admins only: users.manage is global.

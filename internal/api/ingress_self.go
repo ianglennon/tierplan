@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
@@ -93,11 +94,13 @@ type IngressSelfRoutePreviewOutput struct {
 
 // IngressSelfRouteStartBody is the answer to the switch-on and the switch-off: the job that does it.
 type IngressSelfRouteStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressSelfRouteStartOutput wraps IngressSelfRouteStartBody for huma.
 type IngressSelfRouteStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressSelfRouteStartBody
 }
@@ -147,6 +150,8 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 				name = env.Name
 			}
 			return operationLocked(name, locked.Holder)
+		case errors.Is(err, jobs.ErrTooMany):
+			return ingressTooManyJobs()
 		case errors.Is(err, ingressdeploy.ErrSelfRouteNotEnabled):
 			return httpx.Problem(http.StatusConflict, problemSelfRouteNotOn, selfRouteNotOnText)
 		case errors.Is(err, envs.ErrNotFound):
@@ -194,7 +199,8 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 			"Otherwise self_claim stores the hostname for TierPlan with its audit entry (ingress.self_route_enabled), and self_network waits for the ingress to report the tierplan-self network. " +
 			"The job ends done once the claim is stored, even when the route is not served yet. Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. " +
 			"409 " + problemOperationLocked + " while another operation holds the environment, naming it. " + selfRouteGateText +
-			" A caller who holds ingress.manage but is not an instance admin is refused 403 " + problemInstanceAdminRequired + " and the refusal is audited as permission.denied.",
+			" A caller who holds ingress.manage but is not an instance admin is refused 403 " + problemInstanceAdminRequired + " and the refusal is audited as permission.denied." +
+			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
 		Middlewares:   adminGate,
@@ -244,7 +250,8 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 			"(ingress.self_route_disabled) as self_release, then reports from the ingress's next pass whether the tierplan-self network was removed or kept (self_network). " +
 			"No state of the route, the engine, the certificate or the environment stops it: TierPlan stays reachable on its direct address. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. " +
 			"409 " + problemSelfRouteNotOn + " when TierPlan's own route is not on in this environment; another operation holding the environment never refuses it. " +
-			selfRouteGateText + " A caller who holds ingress.manage but is not an instance admin is refused 403 " + problemInstanceAdminRequired + " and the refusal is audited as permission.denied.",
+			selfRouteGateText + " A caller who holds ingress.manage but is not an instance admin is refused 403 " + problemInstanceAdminRequired + " and the refusal is audited as permission.denied." +
+			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
 		Middlewares:   adminGate,

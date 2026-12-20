@@ -119,6 +119,7 @@ type PullCredentialBody struct {
 
 // PullStartBody is the answer to a start.
 type PullStartBody struct {
+	httpx.JobLink
 	JobID      string                       `json:"jobId" doc:"The ID of the pull job. GET /api/pulls/{jobId} reads it and GET /api/pulls/{jobId}/stream follows it"`
 	Ref        string                       `json:"ref" doc:"The normalised reference being pulled: nginx:1.27 is docker.io/library/nginx:1.27"`
 	Credential Nullable[PullCredentialBody] `json:"credential" doc:"The credential the pull uses, or null for an anonymous pull"`
@@ -127,6 +128,7 @@ type PullStartBody struct {
 
 // PullStartOutput wraps PullStartBody for huma.
 type PullStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         PullStartBody
 }
@@ -284,7 +286,7 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 		Summary:     "The pulls you can follow",
 		Description: "The pulls running or ended in the last 10 minutes, newest first: your own, and for an instance admin or an Env Admin (environments.configure) also those other people started on the environments they administer, with the starter's username. Nobody else sees another person's pull.",
 		Tags:        []string{"images"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceRead,
 		func(ctx context.Context, _ *struct{}) (*PullListOutput, error) {
 			return listPulls(ctx, d)
 		})
@@ -295,7 +297,7 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 		Description: "The pull as it stands now, for a browser that returns to a pull it started. A pull is kept for 10 minutes after it ends. " +
 			"Only the user who started it, or an instance admin, can read it; anyone else gets 404 pull_not_found.",
 		Tags: []string{"images"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceRead,
 		func(ctx context.Context, in *PullJobInput) (*PullJobOutput, error) {
 			p := httpx.PrincipalFrom(ctx)
 			if p == nil || d.Jobs == nil {
@@ -316,13 +318,13 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 			"Only the user who started the pull, or a holder of images.pull on the pull's environment, may cancel it: anyone else who may not see the pull gets 404 pull_not_found, and one who sees it but cannot cancel gets 403 (audited as permission.denied). " +
 			"A pull that has already ended answers 409 pull_finished and nothing changes, so cancelling twice is safe. A cancel is a change and is never retried.",
 		Tags: []string{"images"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceWrite,
 		func(ctx context.Context, in *PullCancelInput) (*PullJobOutput, error) {
 			return cancelPull(ctx, d, in)
 		})
 
 	lim := &streamLimiter{max: d.MaxStreamsPerUser, open: map[string]int{}}
-	r.Guarded(http.MethodGet, "/api/pulls/{jobId}/stream", rbac.SelfService, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	r.Guarded(http.MethodGet, "/api/pulls/{jobId}/stream", rbac.SelfServiceSessionOnly, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		servePullStream(w, req, d, lim)
 	}))
 }
@@ -344,7 +346,7 @@ func listPulls(ctx context.Context, d PullsDeps) (*PullListOutput, error) {
 		return v
 	}
 	list := d.Jobs.List(func(j jobs.Job) bool {
-		return j.Kind == pullJobKind && (j.Owner == me || administers(j.EnvID))
+		return j.Kind == pullJobKind && (d.ownerSees(ctx, p, j) || administers(j.EnvID))
 	})
 	body := PullListBody{Pulls: make([]PullSummaryBody, 0, len(list))}
 	for _, j := range list {
@@ -382,7 +384,7 @@ func cancelPull(ctx context.Context, d PullsDeps, in *PullCancelInput) (*PullJob
 	if !ok || !d.pullVisible(ctx, p, job) {
 		return nil, gone
 	}
-	if job.Owner != pullOwner(p) && !d.canPullOn(ctx, p, job.EnvID) {
+	if !d.mayCancel(ctx, p, job) {
 		return nil, d.refuseCancel(ctx, p, job, in.UserAgent)
 	}
 	switch err := d.Jobs.Cancel(in.JobID); {
@@ -415,6 +417,17 @@ func cancelPull(ctx context.Context, d PullsDeps, in *PullCancelInput) (*PullJob
 		return nil, gone
 	}
 	return &PullJobOutput{CacheControl: "no-store", Body: pullJobBody(job)}, nil
+}
+
+// mayCancel reports whether the caller may cancel the job. A session may cancel a pull it
+// started, as before. Anyone else, and every token, needs images.pull on the job's
+// environment, checked after the token's narrowing: being the owner is not enough for a
+// token, whose scope may not reach the environment (phase 39 gap G2).
+func (d PullsDeps) mayCancel(ctx context.Context, p *rbac.Principal, job jobs.Job) bool {
+	if p.Token == nil && job.Owner == pullOwner(p) {
+		return true
+	}
+	return d.canPullOn(ctx, p, job.EnvID)
 }
 
 // canPullOn reports whether the caller holds images.pull on the environment.
@@ -454,10 +467,29 @@ func (d PullsDeps) pullVisible(ctx context.Context, p *rbac.Principal, job jobs.
 	if job.Kind != pullJobKind {
 		return false
 	}
-	if job.Owner == pullOwner(p) {
+	if d.ownerSees(ctx, p, job) {
 		return true
 	}
 	return d.pullAdministers(ctx, p, job.EnvID)
+}
+
+// ownerSees reports whether the caller sees the job as the user who started it. A
+// session does whenever it started the job. A token does only when it also may see the
+// job's environment after narrowing: a job remembers who started it, not with which
+// credential, so ownership alone would let a token narrowed to other environments see
+// its owner's pulls everywhere (phase 39 gap G2).
+func (d PullsDeps) ownerSees(ctx context.Context, p *rbac.Principal, job jobs.Job) bool {
+	if job.Owner != pullOwner(p) {
+		return false
+	}
+	if p.Token == nil {
+		return true
+	}
+	if d.Checker == nil || job.EnvID == "" {
+		return false
+	}
+	ea, err := d.Checker.EnvAccess(ctx, p, job.EnvID)
+	return err == nil && ea.Role != rbac.RoleNone
 }
 
 // pullAdministers reports whether the caller runs the environment: an instance admin, or
@@ -558,7 +590,7 @@ func startPull(ctx context.Context, d PullsDeps, in *PullStartInput) (*PullStart
 	}
 	job, err := d.Jobs.Start(spec, run.run)
 	if errors.Is(err, jobs.ErrTooMany) {
-		return nil, httpx.Problem(http.StatusTooManyRequests, problemTooManyPulls, "You already have 5 pulls running. Wait for one to finish.")
+		return nil, httpx.TooManyJobs(problemTooManyPulls, "You already have 5 pulls running. Wait for one to finish.")
 	}
 	if err != nil {
 		d.Log.Error("could not start a pull job", "error", err)

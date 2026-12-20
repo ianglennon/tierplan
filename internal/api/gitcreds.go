@@ -440,7 +440,7 @@ func registerGitCredentialManagement(r *httpx.Router, d GitDeps) {
 		Description: "An instance admin sees every credential. Anyone who holds git.read on at least one environment sees the instance credentials (readOnly) and the credentials of the environments " +
 			"they can read; readOnly is false for the credentials they may change. A caller with no git.read anywhere gets an empty list. No secret is ever included.",
 		Tags: []string{"git"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*GitCredentialListOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, _ *struct{}) (*GitCredentialListOutput, error) {
 		p, err := guard(ctx)
 		if err != nil {
 			return nil, err
@@ -470,7 +470,7 @@ func registerGitCredentialManagement(r *httpx.Router, d GitDeps) {
 		Summary:     "Read one git credential",
 		Description: "The credential as the list shows it. One the caller may not see answers exactly like one that does not exist: 404 credential_not_found.",
 		Tags:        []string{"git"},
-	}, rbac.SelfService, func(ctx context.Context, in *GitCredentialPathInput) (*GitCredentialOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *GitCredentialPathInput) (*GitCredentialOutput, error) {
 		p, err := guard(ctx)
 		if err != nil {
 			return nil, err

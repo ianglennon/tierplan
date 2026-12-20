@@ -629,7 +629,7 @@ func TestActorsMarkADeletedUserAndTheExportsCarryActorDeleted(t *testing.T) {
 	ctx := context.Background()
 
 	actors, err := audit.Actors(ctx, f.s, audit.Filter{})
-	if err != nil || fmt.Sprint(actors) != "[{alice true} {bob false}]" {
+	if err != nil || fmt.Sprint(actors) != "[{alice true false} {bob false false}]" {
 		t.Errorf("actors = %v, err %v; want alice deleted and bob not", actors, err)
 	}
 

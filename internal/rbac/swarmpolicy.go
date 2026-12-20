@@ -50,7 +50,8 @@ type ServiceDecision struct {
 // still checks its own permission. A spec with any finding needs env Admin on
 // envID, or instance admin; for a system principal acting on behalf of an owner
 // the owner's current access decides, so an automation never applies what its
-// owner could not.
+// owner could not. A token is never an env Admin here, whoever its owner is
+// (phase 39 CP-10, EnvAccess.IsEnvAdmin).
 //
 // raw is the spec exactly as it will be forwarded. It is decoded strictly
 // (unknown fields and trailing data are refused), so what is judged is what
@@ -80,7 +81,7 @@ func (c *Checker) CheckServiceSpec(ctx context.Context, p *Principal, envID stri
 	if err != nil {
 		return ServiceDecision{Reason: ReasonPrivilegedService, Findings: findings}, fmt.Errorf("rbac: check service spec: %w", err)
 	}
-	if a.Active && a.For(envID).Role >= RoleAdmin {
+	if a.Active && a.For(envID).IsEnvAdmin() {
 		return ServiceDecision{Allowed: true, Findings: findings}, nil
 	}
 	lines := make([]string, len(findings))

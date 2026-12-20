@@ -3,6 +3,8 @@
 
 package scanwire
 
+import "regexp"
+
 // ProtoVersion is the version of the scan stream, carried in ScanRequest.V.
 const ProtoVersion = 1
 
@@ -281,4 +283,21 @@ const (
 	// KeepLabel is the existing label the janitor honours; it is "true" on every
 	// scanner object.
 	KeepLabel = "tierplan.keep"
+	// ProbeNamePrefix starts the name of a probe container, which the agent creates
+	// from the scanner image with the volume mounted read-only, never starts, reads
+	// the DB metadata through, and removes. The full name is the prefix and 8
+	// lowercase hex characters (see IsProbeName).
+	ProbeNamePrefix = "tierplan-scanner-probe-"
 )
+
+// probeName is the shape of a probe container's name.
+var probeName = regexp.MustCompile(`^` + regexp.QuoteMeta(ProbeNamePrefix) + `[0-9a-f]{8}$`)
+
+// IsProbeName says whether name is the name of a probe container: ProbeNamePrefix
+// and exactly 8 lowercase hex characters. The name is a container name without
+// Docker's leading "/". A container counts as a probe the agent left only when its
+// name passes this check and it carries RoleLabel=RoleScanner. That is the rule the
+// agent's sweeps and the uninstall use, so a user's object that copies one of the
+// two is left alone. The name is shared by agents of every 0.x version, so a newer
+// agent's uninstall recognises an older agent's probe. Frozen.
+func IsProbeName(name string) bool { return probeName.MatchString(name) }

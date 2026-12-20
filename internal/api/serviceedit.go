@@ -186,6 +186,7 @@ type ServiceCleanupBody struct {
 
 // ServiceApplyBody is what an apply sent.
 type ServiceApplyBody struct {
+	httpx.JobLink
 	JobID    string                 `json:"jobId,omitempty" doc:"Left out unless set. Set when the image is checked for vulnerabilities first: the write then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been written yet, image, digest and pinned say what the job will write, and steps and cleanup are empty. The answer is 202 either way"`
 	Image    string                 `json:"image" doc:"The image the service now names: tag@sha256:digest when the tag was resolved"`
 	Digest   string                 `json:"digest" doc:"The digest the image is pinned to; empty when it names none"`
@@ -197,6 +198,7 @@ type ServiceApplyBody struct {
 
 // ServiceApplyOutput wraps ServiceApplyBody for huma.
 type ServiceApplyOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         ServiceApplyBody
 }

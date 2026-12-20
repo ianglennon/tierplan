@@ -7,6 +7,7 @@ import { initReactI18next } from "react-i18next";
 import actions from "./en/actions.json";
 import activeshells from "./en/activeshells.json";
 import addressspace from "./en/addressspace.json";
+import admintokens from "./en/admintokens.json";
 import aggregate from "./en/aggregate.json";
 import audit from "./en/audit.json";
 import auth from "./en/auth.json";
@@ -56,6 +57,7 @@ import restore from "./en/restore.json";
 import schedule from "./en/schedule.json";
 import search from "./en/search.json";
 import secrets from "./en/secrets.json";
+import serviceaccounts from "./en/serviceaccounts.json";
 import servicedetail from "./en/servicedetail.json";
 import serviceform from "./en/serviceform.json";
 import services from "./en/services.json";
@@ -111,6 +113,7 @@ import tags from "./en/tags.json";
 import tasks from "./en/tasks.json";
 import teams from "./en/teams.json";
 import terminal from "./en/terminal.json";
+import tokens from "./en/tokens.json";
 import updates from "./en/updates.json";
 import usedby from "./en/usedby.json";
 import userpage from "./en/userpage.json";
@@ -128,7 +131,7 @@ import vulnssettings from "./en/vulnssettings.json";
 // English only for now (D-65). Resources are bundled statically, so there is
 // no language detector and no backend plugin: nothing is fetched at runtime.
 // Each later plan adds its own namespace file (setup, auth, shell, env,
-// dashboard, audit, overview, install, reason, settings, envsettings, fullpage, switcher, aggregate, bell, backup, invite, needs, users, userpage, sessions, teams, grants, envaccess, owned, noaccess, restore, schedule, actions, activeshells, containers, containerdetail, networks, volumes, logs, terminal, events, pulls, jobs, registries, images, usedBy, tags, services, servicedetail, serviceForm, tasks, specedit, placement, nodes, secrets, configs, stats, restartLoop, addressSpace, subnetPicker, poolGuide, stacks, stackAcceptLive, stackAdopt, stackAdoptCheck, stackAdoptPaste, stackChanges, stackConverge, stackDeploy, stackDrift, stackDriftCause, stackDriftList, stackEditor, stackGenerated, stackHistory, stackImport, stackLinks, stackLists, stackLogs, stackOverview, stackOwnership, stackProblems, stackPull, stackRendered, stackResources, stackRestore, stackRetention, stackReview, stackRevertsDrift, stackRevision, stackRollback, stackStandalone, stackUnmanaged, stackUnmanagedPage, stackVars, stackYamlDiff, gitSource, stackGit, stackIngress, ingress, ingressPage, janitor, janitorDefaults, janitorKeep, janitorNodes, janitorPolicy, janitorRun, janitorStatus, search, https) and registers it
+// dashboard, audit, overview, install, reason, settings, envsettings, fullpage, switcher, aggregate, bell, backup, invite, needs, users, userpage, sessions, teams, grants, envaccess, owned, noaccess, restore, schedule, actions, activeshells, containers, containerdetail, networks, volumes, logs, terminal, events, pulls, jobs, registries, images, usedBy, tags, services, servicedetail, serviceForm, tasks, specedit, placement, nodes, secrets, configs, stats, restartLoop, addressSpace, subnetPicker, poolGuide, stacks, stackAcceptLive, stackAdopt, stackAdoptCheck, stackAdoptPaste, stackChanges, stackConverge, stackDeploy, stackDrift, stackDriftCause, stackDriftList, stackEditor, stackGenerated, stackHistory, stackImport, stackLinks, stackLists, stackLogs, stackOverview, stackOwnership, stackProblems, stackPull, stackRendered, stackResources, stackRestore, stackRetention, stackReview, stackRevertsDrift, stackRevision, stackRollback, stackStandalone, stackUnmanaged, stackUnmanagedPage, stackVars, stackYamlDiff, gitSource, stackGit, stackIngress, ingress, ingressPage, janitor, janitorDefaults, janitorKeep, janitorNodes, janitorPolicy, janitorRun, janitorStatus, search, https, tokens, serviceAccounts, adminTokens) and registers it
 // here, so parallel work never edits the same JSON. The "containers" namespace
 // holds the containers list copy, the "search" namespace the header search and palette copy, and the "terminal" namespace the browser shell's
 // (never "shell", which is the app chrome's). Keys are shaped
@@ -138,6 +141,7 @@ export const resources = {
     actions,
     activeshells,
     addressSpace: addressspace,
+    adminTokens: admintokens,
     aggregate,
     audit,
     auth,
@@ -190,6 +194,7 @@ export const resources = {
     schedule,
     search,
     secrets,
+    serviceAccounts: serviceaccounts,
     servicedetail,
     serviceForm: serviceform,
     services,
@@ -245,6 +250,7 @@ export const resources = {
     tasks,
     teams,
     terminal,
+    tokens,
     updates,
     usedBy: usedby,
     userpage,

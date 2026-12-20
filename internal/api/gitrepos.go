@@ -921,7 +921,7 @@ func registerGitRepoManagement(r *httpx.Router, d GitDeps) {
 		Description: "An instance admin sees every repository. Anyone who holds git.read on at least one environment sees the instance repositories (readOnly) and the repositories of the environments " +
 			"they can read; readOnly is false for the ones they may change. A caller with no git.read anywhere gets an empty list. No secret is ever included.",
 		Tags: []string{"git"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*GitRepoListOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, _ *struct{}) (*GitRepoListOutput, error) {
 		p, err := guard(ctx)
 		if err != nil {
 			return nil, err
@@ -951,7 +951,7 @@ func registerGitRepoManagement(r *httpx.Router, d GitDeps) {
 		Summary:     "Read one git repository",
 		Description: "The repository as the list shows it. One the caller may not see answers exactly like one that does not exist: 404 repository_not_found.",
 		Tags:        []string{"git"},
-	}, rbac.SelfService, func(ctx context.Context, in *GitRepoPathInput) (*GitRepoOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *GitRepoPathInput) (*GitRepoOutput, error) {
 		p, err := guard(ctx)
 		if err != nil {
 			return nil, err

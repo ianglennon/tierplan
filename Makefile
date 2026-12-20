@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -38,6 +38,15 @@ WEB_SBOM := build/sbom/tierplan-web.spdx.json
 web-sbom:
 	scripts/web-sbom.sh $(WEB_SBOM)
 
+# The API reference: one self-contained page, build/api/tierplan-api-reference.html, made from the
+# committed openapi.json by the pinned build tool in tools/api-reference/ (never part of the product's
+# dependencies). Three callers: the CI job that runs gen-check, goreleaser's before hook and
+# release-check. API_REFERENCE_VERSION is the version in the page title.
+API_REFERENCE_VERSION ?= dev
+
+api-reference:
+	API_REFERENCE_VERSION=$(API_REFERENCE_VERSION) scripts/api-reference.sh
+
 build: web
 	CGO_ENABLED=0 go build -trimpath $(if $(LDFLAGS),-ldflags "$(LDFLAGS)") -o bin/tierplan ./cmd/tierplan
 
@@ -47,13 +56,14 @@ SQLC_VERSION := v1.31.1
 gen:
 	go run ./cmd/tierplan openapi > openapi.json
 	go run ./cmd/tierplan permissions --format markdown > docs/permissions.md
+	go test ./internal/server -run '^TestDocsTokenRoutesMatchTheRouter$$' -count=1 -args -update
 	go run ./cmd/tierplan permissions --format typescript > web/src/api/permissions.gen.ts
 	pnpm -C web exec openapi-typescript ../openapi.json -o src/api/schema.d.ts
 	go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate
 	node scripts/gen-notices.mjs
 
 gen-check: gen tidy-check
-	git diff --exit-code -- openapi.json web/src/api/schema.d.ts internal/store/sqlc web/public/third-party-notices.json docs/permissions.md web/src/api/permissions.gen.ts
+	git diff --exit-code -- openapi.json web/src/api/schema.d.ts internal/store/sqlc web/public/third-party-notices.json docs/permissions.md docs/token-routes.md web/src/api/permissions.gen.ts
 
 # go.mod and go.sum of every module must already be tidy: `go mod tidy -diff`
 # prints what tidy would change and exits non-zero without touching the files.
@@ -84,10 +94,10 @@ test: test-go test-web
 # pass gets -timeout <the time left in the budget>, so the passes cannot add up past
 # the job's timeout-minutes. scripts/timeouts-check.sh reads the budget from
 # `make -n` and keeps it 10 minutes below the job; it refuses a looped go test with
-# no budget. TEST_GO_BUDGET is the budget of the test job (65 minutes). go test
+# no budget. TEST_GO_BUDGET is the budget of the test job (90 minutes). go test
 # applies -timeout to each package's test binary, so see docs/testing.md for the
 # per-binary caveat.
-TEST_GO_BUDGET := 55m
+TEST_GO_BUDGET := 80m
 
 # The ingress no-new-privileges test (D-06) needs AllThreadsSyscall, which a cgo build refuses, and -race
 # forces cgo, so under -race it skips. The step after the module loop runs that one test once with cgo off
@@ -429,7 +439,12 @@ GORELEASER := go run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
 
 # Validates .goreleaser.yaml, builds this machine's server, agent and ingress
 # binaries the way a release does (SPA, ldflags, trimpath) and runs each one's
-# version output.
+# version output. The last step is a snapshot release that publishes, signs and
+# pushes nothing (docker, sbom and sign are skipped): goreleaser's before hook builds
+# the API reference, and scripts/release-reference-check.sh then proves that the page
+# and its licence notices are in dist/checksums.txt with their real hashes and are
+# named under both extra_files lists of dist/config.yaml (45-06, D-11, AM-04). It
+# stays last, because --clean empties dist.
 # Needs no Docker.
 release-check:
 	$(GORELEASER) check
@@ -452,6 +467,8 @@ release-check:
 	  v[0-9]*) ;; \
 	  *) echo "release-check: the release ingress binary reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
 	esac
+	$(GORELEASER) release --snapshot --clean --skip=docker,sbom,sign
+	scripts/release-reference-check.sh dist build/api
 
 # The release image for this machine's engine, built exactly as a release builds
 # it but not pushed, signed or SBOM'd. Needs Docker with buildx.
@@ -762,6 +779,17 @@ upgrade-smoke: e2e-image agent-image
 	docker buildx build --platform linux/amd64 -f $(UPGRADE_BASE_DIR)/Dockerfile -t tierplan:base --load $(UPGRADE_BASE_CTX); \
 	BASE_IMAGE=tierplan:base HEAD_IMAGE=tierplan:e2e AGENT_IMAGE=tierplan-agent:dev scripts/upgrade-smoke.sh
 
+# The widget of docs/homepage.md rendered by a real Homepage (the version and digest
+# pinned in scripts/homepage-smoke.sh) against a real TierPlan, in two product states and
+# with a revoked token, read off the page in Chromium (DOC-09, D-28 to D-31). It does not
+# depend on e2e-image: the e2e job has just built tierplan:e2e and building it again costs
+# minutes, so run `make e2e-image` first when the image is not there. Needs Docker, curl,
+# jq and Node; the Chromium of e2e/ is installed here (E2E_BROWSER_ARGS as for e2e-copy).
+homepage-smoke:
+	pnpm -C e2e install --frozen-lockfile
+	pnpm -C e2e exec playwright install $(E2E_BROWSER_ARGS)
+	scripts/homepage-smoke.sh
+
 # The restore-over-a-running-container proof (D-30, PLAT-03, RESEARCH A3/A5): in the
 # shipped image with no restart policy, restore a backup through the web UI's API and
 # check that TierPlan re-executed itself with PID 1 intact (same State.Pid, StartedAt and
@@ -781,6 +809,15 @@ e2e-copy:
 	pnpm -C e2e install --frozen-lockfile
 	pnpm -C e2e exec playwright install $(E2E_BROWSER_ARGS)
 	pnpm -C e2e exec playwright test -c playwright.copy.config.ts
+
+# The built API reference in a real Chromium, with no network: opened from disk, searched, an
+# operation opened, scrolled to the end and closed, with every request to anything but a file, blob or
+# data URL recorded and any one of them a failure (plan 45-03, AM-03). A target of its own because the
+# gen-check runners have no browser; the e2e job has one. Needs no Docker.
+api-reference-browser: api-reference
+	pnpm -C e2e install --frozen-lockfile
+	pnpm -C e2e exec playwright install $(E2E_BROWSER_ARGS)
+	node e2e/api-reference/offline.mjs build/api/tierplan-api-reference.html
 
 # The certificate the proxy serves is generated here (7 days, SANs 127.0.0.1,
 # localhost and the proxy's address on the compose network) with its SPKI pin,

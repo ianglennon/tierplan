@@ -141,7 +141,7 @@ func TestPlainServiceUpdateEndToEnd(t *testing.T) {
 	}
 
 	rec := f.runUpdate(t, e, "web", map[string]string{"web": updDigest('b')})
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.code, rec.body)
 	}
 	job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID)
@@ -235,7 +235,7 @@ func TestUpdateRefusesMovedDigest(t *testing.T) {
 
 	// Confirmed again at the refreshed digest, the update goes through and deploys that one.
 	rec = f.runUpdate(t, e, "web", map[string]string{"web": updDigest('c')})
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("update after the refresh: %d %s", rec.code, rec.body)
 	}
 	if job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID); job.State != jobs.JobDone {
@@ -283,7 +283,7 @@ func TestUpdateTwiceIsRefused(t *testing.T) {
 	f, e := updateEnvOf(t, heads, func(c *dockertest.FakeConfig) { c.PullHold = hold }, plainService("web", 'a'))
 
 	first := f.runUpdate(t, e, "web", map[string]string{"web": updDigest('b')})
-	if first.code != http.StatusOK {
+	if first.code != http.StatusAccepted {
 		t.Fatalf("first update: %d %s", first.code, first.body)
 	}
 	jobID := decode[updateRunAnswer](t, first).JobID
@@ -351,8 +351,8 @@ func TestUpdateRoutePermissions(t *testing.T) {
 
 	cookie, csrf = f.signIn(t, "olive", false)
 	rec := f.call(t, authReq{method: http.MethodPost, path: path, body: body, cookie: cookie, csrf: csrf})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("an operator's update = %d %s, want 200", rec.Code, rec.Body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("an operator's update = %d %s, want 202", rec.Code, rec.Body)
 	}
 	var ans updateRunAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
@@ -507,7 +507,7 @@ func TestPlainContainerUpdateEndToEnd(t *testing.T) {
 	}
 
 	rec := f.req(t, http.MethodPost, "/api/env/"+e.ID+"/updates/run", containerRunBody("app", map[string]string{"app": updDigest('b')}))
-	if rec.code != http.StatusOK {
+	if rec.code != http.StatusAccepted {
 		t.Fatalf("update: %d %s", rec.code, rec.body)
 	}
 	job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID)
@@ -758,7 +758,7 @@ func TestManagedStackContainerUpdatesThroughItsStack(t *testing.T) {
 	_, calls := up.lastProject()
 
 	rec := s.operator.do(http.MethodPost, "updates/run", containerRunBody("solo-web-1", map[string]string{"web": updDigest('b')}))
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("update of the container: %d %s", rec.Code, rec.Body)
 	}
 	got := answerOf[stackRunAnswer](t, rec)
@@ -838,8 +838,8 @@ func TestUpdateAnywayNeedsForce(t *testing.T) {
 			}
 
 			rec = f.runUpdateAs(t, e, "service", "web", map[string]string{"web": updDigest('b')}, true)
-			if rec.code != http.StatusOK {
-				t.Fatalf("update with force = %d %s, want 200", rec.code, rec.body)
+			if rec.code != http.StatusAccepted {
+				t.Fatalf("update with force = %d %s, want 202", rec.code, rec.body)
 			}
 			job := f.awaitUpdate(t, decode[updateRunAnswer](t, rec).JobID)
 			if job.State != jobs.JobDone {
@@ -887,8 +887,8 @@ func TestForceNeedsOperator(t *testing.T) {
 
 	cookie, csrf = f.signIn(t, "olive", false)
 	rec := f.call(t, authReq{method: http.MethodPost, path: path, body: body, cookie: cookie, csrf: csrf})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("an operator's forced update = %d %s, want 200", rec.Code, rec.Body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("an operator's forced update = %d %s, want 202", rec.Code, rec.Body)
 	}
 	var ans updateRunAnswer
 	if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
@@ -983,8 +983,8 @@ func TestForceThroughManagedStack(t *testing.T) {
 
 	before := len(s.f.fake.ServiceUpdates())
 	rec = s.operator.do(http.MethodPost, "updates/run", stackForceBody("service", "shop_web", expect, true))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update with force = %d %s, want 200", rec.Code, rec.Body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("update with force = %d %s, want 202", rec.Code, rec.Body)
 	}
 	got := answerOf[stackRunAnswer](t, rec)
 	if got.StackID != s.st.ID {
@@ -1052,8 +1052,8 @@ func TestRolledBackNeverInUpdateStack(t *testing.T) {
 
 	// force on a request for the whole stack means nothing.
 	rec := s.operator.do(http.MethodPost, "updates/run", stackForceBody("stack", "shop", map[string]string{"shop_api": updDigest('b'), "shop_db": updDigest('b')}, true))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("update stack = %d %s, want 200", rec.Code, rec.Body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("update stack = %d %s, want 202", rec.Code, rec.Body)
 	}
 	got := answerOf[stackRunAnswer](t, rec)
 	if job := s.f.awaitDeploy(t, got.JobID); job.State != "done" {

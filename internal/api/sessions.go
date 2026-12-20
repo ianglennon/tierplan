@@ -108,7 +108,7 @@ func registerSessions(r *httpx.Router, d AccessDeps) {
 		Description: "Every browser the caller is signed in on, most recently active first, with the device, address and " +
 			"last activity, and current set on the one making this request.",
 		Tags: []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, _ *struct{}) (*SessionsOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, _ *struct{}) (*SessionsOutput, error) {
 		p, err := self(ctx)
 		if err != nil {
 			return nil, err
@@ -130,7 +130,7 @@ func registerSessions(r *httpx.Router, d AccessDeps) {
 			"409 current_session. A handle that is not one of the caller's sessions answers 404 session_not_found. " +
 			"Audited as session.revoked.",
 		Tags: []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, in *RevokeSessionInput) (*struct{}, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *RevokeSessionInput) (*struct{}, error) {
 		p, err := self(ctx)
 		if err != nil {
 			return nil, err
@@ -150,7 +150,7 @@ func registerSessions(r *httpx.Router, d AccessDeps) {
 		Description: "Ends every session of the caller except the one making this request, and says how many ended. " +
 			"Audited as user.sessions_revoked.",
 		Tags: []string{"auth"},
-	}, rbac.SelfService, func(ctx context.Context, in *UserAgentInput) (*SessionsEndedOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *UserAgentInput) (*SessionsEndedOutput, error) {
 		p, err := self(ctx)
 		if err != nil {
 			return nil, err

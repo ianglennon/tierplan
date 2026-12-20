@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { KeyRound, LogOut, MonitorSmartphone, UserRound } from "lucide-react";
+import { Braces, KeyRound, LogOut, MonitorSmartphone, UserRound } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -20,6 +20,7 @@ import { ChangePasswordDialog } from "@/features/account/change-password-dialog"
 import { ProfileDialog } from "@/features/account/profile-dialog";
 import { SessionsDialog } from "@/features/account/sessions-dialog";
 import { useSignOut } from "@/features/account/sign-out";
+import { TokensDialog } from "@/features/account/tokens-dialog";
 import { useT } from "@/i18n/use-t";
 import { getTheme, setTheme, type ThemeMode } from "@/lib/theme";
 
@@ -40,7 +41,7 @@ const THEMES: ReadonlyArray<{ mode: ThemeMode; key: string }> = [
 ];
 
 // UserMenu is the header menu on every signed-in page: who is signed in, the
-// theme choice, Profile (D-24), Sessions (D-23), Change password (D-34) and Log out (AUTH-03, D-63).
+// theme choice, Profile (D-24), Sessions (D-23), API tokens (D-17), Change password (D-34) and Log out (AUTH-03, D-63).
 export function UserMenu({ username, instanceAdmin }: UserMenuProps) {
   const t = useT();
   const signOut = useSignOut();
@@ -48,6 +49,7 @@ export function UserMenu({ username, instanceAdmin }: UserMenuProps) {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [tokensOpen, setTokensOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   function chooseTheme(value: string) {
@@ -90,6 +92,10 @@ export function UserMenu({ username, instanceAdmin }: UserMenuProps) {
             <MonitorSmartphone aria-hidden="true" />
             {t("sessions.menu.sessions")}
           </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setTokensOpen(true)}>
+            <Braces aria-hidden="true" />
+            {t("tokens.menu.label")}
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setChangePasswordOpen(true)}>
             <KeyRound aria-hidden="true" />
             {t("shell.userMenu.changePassword")}
@@ -124,6 +130,7 @@ export function UserMenu({ username, instanceAdmin }: UserMenuProps) {
         onOpenChange={setSessionsOpen}
         returnFocusRef={triggerRef}
       />
+      <TokensDialog open={tokensOpen} onOpenChange={setTokensOpen} returnFocusRef={triggerRef} />
     </>
   );
 }

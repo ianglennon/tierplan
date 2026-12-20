@@ -20,6 +20,8 @@ import (
 type TeamMemberRole struct {
 	UserID, Username, DisplayName string
 	Role                          string
+	// Service is true for a service account, which cannot sign in.
+	Service bool
 }
 
 // EnvAccessTeam is a team's row on an environment's Access tab: the highest role
@@ -56,6 +58,8 @@ type EnvAccessPerson struct {
 	GrantRole                     string
 	GrantExtras                   []string
 	InstanceAdmin, Self           bool
+	// Service is true for a service account, which cannot sign in.
+	Service bool
 }
 
 // roleRank orders roles for display, highest first.
@@ -122,11 +126,11 @@ func (s *Service) EnvAccessList(ctx context.Context, envID, callerID string) ([]
 			GrantExtras: []string{}, InstanceAdmin: true, Self: a.ID == callerID,
 		}}
 	}
-	person := func(id, username, display string) *personFold {
+	person := func(id, username, display string, service bool) *personFold {
 		pf, ok := people[id]
 		if !ok {
 			pf = &personFold{p: EnvAccessPerson{
-				UserID: id, Username: username, DisplayName: display, GrantExtras: []string{}, Self: id == callerID,
+				UserID: id, Username: username, DisplayName: display, GrantExtras: []string{}, Self: id == callerID, Service: service,
 			}}
 			people[id] = pf
 		}
@@ -152,7 +156,7 @@ func (s *Service) EnvAccessList(ctx context.Context, envID, callerID string) ([]
 			if onEnv {
 				src = rbac.Source{Kind: rbac.SourceDirect}
 			}
-			pf := person(r.PrincipalID, r.SubjectName, r.SubjectDisplay)
+			pf := person(r.PrincipalID, r.SubjectName, r.SubjectDisplay, r.SubjectService != 0)
 			pf.acc = pf.acc.Merge(rbac.EnvAccess{Role: role, Extras: extras, Sources: []rbac.Source{src}})
 			if onEnv {
 				pf.p.GrantID, pf.p.GrantRole = r.ID, role.ID()
@@ -178,10 +182,10 @@ func (s *Service) EnvAccessList(ctx context.Context, envID, callerID string) ([]
 			if r.MemberID != "" && r.MemberActive != 0 {
 				tsrc := rbac.Source{Kind: rbac.SourceTeam, TeamID: r.PrincipalID, TeamName: r.SubjectName}
 				if !adminIDs[r.MemberID] {
-					pf := person(r.MemberID, r.MemberUsername, r.MemberDisplay)
+					pf := person(r.MemberID, r.MemberUsername, r.MemberDisplay, r.MemberService != 0)
 					pf.acc = pf.acc.Merge(rbac.EnvAccess{Role: role, Extras: extras, Sources: []rbac.Source{tsrc}})
 				}
-				tf.members[r.MemberID] = TeamMemberRole{UserID: r.MemberID, Username: r.MemberUsername, DisplayName: r.MemberDisplay}
+				tf.members[r.MemberID] = TeamMemberRole{UserID: r.MemberID, Username: r.MemberUsername, DisplayName: r.MemberDisplay, Service: r.MemberService != 0}
 			}
 		}
 	}
@@ -255,7 +259,12 @@ func compareNames(a, aID, b, bID string) int {
 // CandidateUser is a user an environment's Access tab can give access to. It
 // carries no email: an env Admin is offered a list to assign from (D-12), not a
 // directory.
-type CandidateUser struct{ ID, Username, DisplayName string }
+type CandidateUser struct {
+	ID, Username, DisplayName string
+	// Service is true for a service account; Description is its purpose text, empty for a person.
+	Service     bool
+	Description string
+}
 
 // CandidateTeam is a team an environment's Access tab can give access to.
 type CandidateTeam struct{ ID, Name string }
@@ -278,7 +287,7 @@ func (s *Service) AccessCandidates(ctx context.Context, envID string) ([]Candida
 	for _, r := range rows {
 		switch r.Kind {
 		case SubjectUser:
-			users = append(users, CandidateUser{ID: r.ID, Username: r.Name, DisplayName: r.DisplayName})
+			users = append(users, CandidateUser{ID: r.ID, Username: r.Name, DisplayName: r.DisplayName, Service: r.IsService != 0, Description: r.Description})
 		case SubjectTeam:
 			teams = append(teams, CandidateTeam{ID: r.ID, Name: r.Name})
 		}

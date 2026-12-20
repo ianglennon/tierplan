@@ -90,7 +90,7 @@ func registerJanitorStream(r *httpx.Router, d JanitorDeps) {
 			"A run on an environment where you may read (environments.read) is listed, whoever started it, a scheduled one too; a run on any other environment is left out, as if it did not exist. " +
 			"A job that has left the server's history is not listed, and its stream answers 404 janitor_job_not_found; the run is still read from its environment's history.",
 		Tags: []string{"environments"},
-	}, rbac.SelfService,
+	}, rbac.SelfServiceRead,
 		func(ctx context.Context, _ *struct{}) (*JanitorJobListOutput, error) {
 			return listJanitorJobs(ctx, d)
 		})

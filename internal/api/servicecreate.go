@@ -52,6 +52,7 @@ type ServiceCreateInput struct {
 
 // ServiceCreateBody is what a create made.
 type ServiceCreateBody struct {
+	httpx.JobLink
 	JobID    string                 `json:"jobId,omitempty" doc:"Left out unless set. Set, with the answer 202, when the image is checked for vulnerabilities first: the create then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been made yet, id is empty, image, digest and pinned say what the job will create, and steps and cleanup are empty"`
 	ID       string                 `json:"id" doc:"The ID the swarm gave the new service; empty while a job has yet to make it"`
 	Name     string                 `json:"name" doc:"The service's name"`
@@ -66,6 +67,7 @@ type ServiceCreateBody struct {
 // ServiceCreateOutput wraps ServiceCreateBody for huma: 201 for a service made at once, 202 for a create that runs as a job
 // because the image is checked for vulnerabilities first. Never cached.
 type ServiceCreateOutput struct {
+	httpx.JobLocation
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         ServiceCreateBody
@@ -117,7 +119,7 @@ func registerServiceCreate(r *httpx.Router, d ServicesDeps) {
 		Responses: map[string]*huma.Response{
 			"202": {
 				Description: "The image is checked for vulnerabilities first: the create runs as a job (jobId)",
-				Headers:     map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: "string"}}},
+				Headers:     createServiceAcceptedHeaders(),
 				Content: map[string]*huma.MediaType{"application/json": {
 					Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[ServiceCreateBody](), true, "ServiceCreateBody"),
 				}},
@@ -275,4 +277,12 @@ func createService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID
 	refreshClusters(ctx, d, envID)
 	auditServiceAction(ctx, d, p, envID, in.UserAgent, audit.ActionServiceCreated, res.serviceID, w.asked(res), w.details(res, actionDone), actionDone)
 	return serviceWriteBody(res), nil
+}
+
+// createServiceAcceptedHeaders are the headers of createService's hand-added 202 response: Cache-Control, and the
+// status link (Location and Retry-After) that the answer carries when it starts a job (D-03).
+func createServiceAcceptedHeaders() map[string]*huma.Param {
+	h := httpx.JobLinkHeaders()
+	h["Cache-Control"] = &huma.Param{Schema: &huma.Schema{Type: "string"}}
+	return h
 }

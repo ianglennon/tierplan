@@ -140,7 +140,7 @@ describe("Backup page layout", () => {
     renderPage();
     const intro = screen.getByText(/^A backup holds users, teams, access, settings/);
     expect(intro.textContent).toBe(
-      "A backup holds users, teams, access, settings, environments and the audit log, and the same for anything added in later releases. It doesn't hold the master key, sessions or pending links. Keep the backup passphrase safe: TierPlan can't recover it.",
+      "A backup holds users, teams, access, settings, environments and the audit log, and the same for anything added in later releases. It doesn't hold the master key, sessions, pending links or API tokens, so after a restore every script and dashboard needs a new token. Service accounts come back with their roles and no tokens. Keep the backup passphrase safe: TierPlan can't recover it.",
     );
     const card = screen.getByRole("heading", { name: "Download a backup" });
     const note = screen.getByRole("button", { name: "Master key" });

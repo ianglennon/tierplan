@@ -128,6 +128,8 @@ type Server struct {
 	monitor  *envs.Monitor
 	// drift checks the stacks of the monitored environments for drift in the background.
 	drift *stackops.DriftMonitor
+	// tokenUsage holds personal tokens' last uses until the next flush (D-13).
+	tokenUsage *auth.TokenUsage
 	// gitSync checks the git stacks; its checks and automatic deploys run apart from the poller and are ended and
 	// waited for by Close before the jobs and the database close.
 	gitSync *gitsync.Service
@@ -151,6 +153,8 @@ type Server struct {
 	shells *shells.Registry
 	// jobs holds the image pulls in progress and the ones that finished a few minutes ago.
 	jobs *jobs.Hub
+	// jobWaits holds the open waits of GET /api/jobs/{jobId}?wait=true. serve releases them when the server stops.
+	jobWaits *api.JobWaits
 	// stats samples the containers that browsers watch; closed with the server.
 	stats *api.StatsHub
 	// tunnel holds the live agent connections; agents creates agent
@@ -232,6 +236,7 @@ type RouterDeps struct {
 	Volumes       api.VolumesDeps
 	Images        api.ImagesDeps
 	Pulls         api.PullsDeps
+	Jobs          api.JobsDeps // the unified job status route, Phase 43
 	Stacks        api.StacksDeps
 	Registries    api.RegistriesDeps
 	Git           api.GitDeps
@@ -335,6 +340,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterVolumes(r, d.Volumes)
 	api.RegisterImages(r, d.Images)
 	api.RegisterPulls(r, d.Pulls)
+	api.RegisterJobs(r, d.Jobs)
 	api.RegisterStacks(r, d.Stacks)
 	api.RegisterRegistries(r, d.Registries)
 	api.RegisterIngress(r, d.Ingress)
@@ -366,6 +372,7 @@ type Option func(*buildOptions)
 type buildOptions struct {
 	selfContainerID string
 	refusalClock    func() time.Time
+	tokenClock      func() time.Time
 	addressClock    func() time.Time
 	janitorClock    stackops.Clock
 	tlsRefreshClock stackops.Clock
@@ -379,12 +386,30 @@ type buildOptions struct {
 	// vulnDB and scanSetting are the Go-only seams of the vulnerability DB mirror (WithVulnDB, WithScanSetting).
 	vulnDB      VulnDBOptions
 	scanSetting tunnel.ScanSettingSource
+	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
+	wrapAuth func(httpx.Authenticator) httpx.Authenticator
+}
+
+// WithAuthenticatorWrap wraps the session authenticator the router uses in wrap. It exists for
+// tests, which put a token scope on a session's principal without a token credential, which no
+// phase before Phase 40 has. It is a Go option only, like WithAddressSpaceClock: no setting, flag
+// or environment variable reaches it, so a production build, which calls Build without it, always
+// authenticates with the session authenticator alone. A nil wrap changes nothing.
+func WithAuthenticatorWrap(wrap func(httpx.Authenticator) httpx.Authenticator) Option {
+	return func(o *buildOptions) { o.wrapAuth = wrap }
 }
 
 // WithRefusalClock replaces the clock of the refusal coalescer, which decides
 // when a minute of repeated refusals has closed. It exists for tests.
 func WithRefusalClock(now func() time.Time) Option {
 	return func(o *buildOptions) { o.refusalClock = now }
+}
+
+// WithTokenClock replaces the clock API tokens expire by, so a test decides when a token has expired
+// without waiting. It exists for tests: it is a Go option only, like WithRefusalClock, and no flag,
+// setting or environment variable reaches it, so a production build always uses time.Now.
+func WithTokenClock(now func() time.Time) Option {
+	return func(o *buildOptions) { o.tokenClock = now }
 }
 
 // WithAddressSpaceClock replaces the clock of the address-space reader, which decides
@@ -702,6 +727,16 @@ func rollbackRestore(ctx context.Context, cfg config.Config, log *slog.Logger, d
 	return nil
 }
 
+// The budget of failed bearer-token attempts, per client address (D-12, AM-07). An address may fail
+// bearerFailBurst times at once and then once per bearerFailEvery; an address not seen for bearerFailIdle is
+// forgotten. The budget has a limiter of its own so a broken script cannot lock browser sign-in. The API
+// reference and the access guide quote these numbers, and a test compares them with the pages.
+const (
+	bearerFailBurst = 10
+	bearerFailEvery = 6 * time.Second
+	bearerFailIdle  = 10 * time.Minute
+)
+
 // assemble loads the master key, opens and migrates the database and builds the
 // server on the prepared, locked data directory. It closes what it opened when it
 // fails, and leaves the lock to its caller.
@@ -879,8 +914,19 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 
 	sessions := auth.NewSessions(st, vlt, cfg.SessionIdleTimeout, cfg.SessionRememberLifetime, nil)
-	checker := rbac.NewChecker(st)
+	checker := rbac.NewChecker(st, rbac.WithTokenWrites(inst.APITokenWritesEnabled))
 	accessSvc := access.New(st, aud, checker, cfg.InviteTTL)
+	// One clock for the access service and the bearer: a rotation's prev_expires_at and the bearer's
+	// comparison against it must read the same time, or a test could not end an overlap (research Pitfall 4).
+	if bo.tokenClock != nil {
+		accessSvc.Now = bo.tokenClock
+	}
+
+	// Five password attempts per user at once, then one every 12 seconds (T-01-60): ample for a
+	// person, slow for a guesser. POST /api/me/password and the token routes that re-ask for the
+	// password (a write create, a rotate) hold this same instance, so a guess spends one budget
+	// whichever route it goes through (phase 41 D-02).
+	pwLimiter := auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil)
 
 	// Sign-in: 10 attempts at once, then one every 2 seconds, per client address.
 	// This is protection against stuffing across usernames; the per-account lock
@@ -1103,6 +1149,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The job hub holds the pulls in progress. It is memory only; the audit log is the
 	// record, and Close ends every running job before the database closes (D-26).
 	jobHub := jobs.New(jobs.Options{})
+	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
+	jobWaits := api.NewJobWaits(0)
 	// Let's Encrypt: the manager swaps the live certificate through the installer and answers the
 	// HTTP-01 check from its token store on the existing listener (D-01, D-02). A bad directory
 	// setting stops start-up.
@@ -1439,11 +1487,23 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	updateRecovery.Stack = api.RecoverStackUpdate(stacksDeps)
 	// The ingress deploy routes, and the HTTPS status's line about TierPlan's own route, which is derived through them.
 	ingressDeployAPI := api.IngressDeployDeps{Service: ingressDeploy, Jobs: jobHub, Checker: checker, Log: log, Routes: stacksDeps}
+	authn := auth.NewAuthenticator(st, cfg.SessionIdleTimeout, inst.CookieScope, nil)
+	if bo.wrapAuth != nil {
+		authn = bo.wrapAuth(authn)
+	}
+	// One credential per request: a TierPlan bearer, or else the session (D-02, D-03).
+	// Failed bearer attempts have a limiter of their own: bearerFailBurst at once, then one per bearerFailEvery
+	// per address, so a broken script cannot lock browser sign-in (D-12).
+	bearerLimiter := auth.NewIPLimiter(bearerFailEvery, bearerFailBurst, bearerFailIdle, bo.tokenClock)
+	// A token's last use is kept in memory and written once a minute, never on the request path (D-13).
+	tokenUsage := auth.NewTokenUsage(st, log, bo.tokenClock)
+	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage, Enabled: inst.APITokensEnabled, Audit: aud, Log: log})
+	authn = auth.NewCompositeAuthenticator(bearer, authn)
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
 			Fallback:       spa,
 			Checker:        checker,
-			Authenticator:  auth.NewAuthenticator(st, cfg.SessionIdleTimeout, inst.CookieScope, nil),
+			Authenticator:  authn,
 			EnvResolver:    envSvc,
 			Auditor:        refusals,
 			MutationGuard:  auth.NewCSRFGuard(sessions),
@@ -1453,6 +1513,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			ExtraOrigins:       selfRt.ExtraOrigins,
 			Proxy:              proxyObs,
 			PublicOrigin:       inst.PublicOrigin,
+			BasePath:           inst.BasePath,
 			Logger:             log,
 			// Strict-Transport-Security is the policy's decision (D-10): only on a
 			// response to a request that came over TLS, an X-Forwarded-Proto header
@@ -1494,18 +1555,18 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			VulnDBStates:  vdb.mirror.Store.List,
 			ScanningInUse: vdbOpts.ScanningInUse,
 			ListenPort:    listenPort(cfg.Listen),
-			// Five password-change attempts per user at once, then one every 12
-			// seconds (T-01-60): ample for a person, slow for a guesser.
-			Limiter: auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
+			// The password budget shared with the token routes (see pwLimiter).
+			Limiter: pwLimiter,
 			Log:     log,
 		},
 		Access: api.AccessDeps{
 			Access: accessSvc, Store: st, Checker: checker, Instance: inst, Sessions: sessions,
 			// Opening or using a link: 5 attempts at once, then one every 12 seconds,
 			// per client address, like the setup token (T-03-40).
-			Limiter:   auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
-			AnonAudit: anonAudit,
-			Log:       log,
+			Limiter:         auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
+			PasswordLimiter: pwLimiter,
+			AnonAudit:       anonAudit,
+			Log:             log,
 		},
 		LocalHost:        api.LocalHostDeps{DockerHost: cfg.DockerHost, Log: log, Envs: envSvc},
 		Environments:     api.EnvironmentsDeps{Envs: envSvc, Agents: agentSvc, Instance: inst, TLSPin: tlsPin, TLSTrust: agentTrust, Checker: checker, Updater: updater, Changed: vulnScanSvc.changed, Log: log},
@@ -1525,6 +1586,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
+		Jobs:             api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled},
 		Stacks:           stacksDeps,
 		Ingress:          api.IngressDeps{Store: ingressStore, DNSProviders: acmeDNS.Providers, Audit: aud, Checker: checker, CertSweep: certMgr.SweepNow, Log: log},
 		IngressCerts:     api.IngressCertDeps{Manager: certMgr, Store: certStore, Domains: ingressStore, Audit: aud, Checker: checker, Log: log},
@@ -1622,6 +1684,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		restart:    restart,
 		listening:  listening,
 		refusals:   refusals,
+		tokenUsage: tokenUsage,
 		cfg:        cfg,
 		log:        log,
 		dataDir:    info,
@@ -1642,6 +1705,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		broker:     broker,
 		shells:     shellRegistry,
 		jobs:       jobHub,
+		jobWaits:   jobWaits,
 		stats:      statsHub,
 		resolver:   resolver,
 		tunnel:     tunnelHub,
@@ -1710,6 +1774,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// bg ends, which is before Close shuts the database.
 	srv.background.Go(func() { anonAudit.Run(bg, time.Minute) })
 	srv.background.Go(func() { refusals.Run(bg, 10*time.Second) })
+	// Personal tokens' last uses are written once a minute, and once more when bg ends.
+	srv.background.Go(func() { tokenUsage.Run(bg, time.Minute) })
 	srv.background.Go(func() { agentAudit.Run(bg, time.Minute) })
 	srv.background.Go(func() { ingressAudit.Run(bg, time.Minute) })
 	srv.background.Go(func() { broker.Run(bg) })
@@ -1769,6 +1835,10 @@ func (s *Server) Store() *store.Store { return s.store }
 // Refusals is the coalescer of signed-in users' refusals. Tests sweep it to close
 // a window without waiting a minute.
 func (s *Server) Refusals() *auth.RefusalCoalescer { return s.refusals }
+
+// TokenUsage is the recorder of personal tokens' last uses. Tests call Flush on it
+// instead of waiting a minute.
+func (s *Server) TokenUsage() *auth.TokenUsage { return s.tokenUsage }
 
 // Vault is the loaded master key, for the dependencies later plans add.
 func (s *Server) Vault() *vault.Vault { return s.vault }
@@ -1964,6 +2034,12 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 	// http.Server.Shutdown ignores hijacked connections, and every ingress node session is one. Closing the hub sends
 	// each a close frame with the reason shutdown, so the nodes reconnect with backoff (D-29, T-22-47).
 	srv.RegisterOnShutdown(s.ingressHub.Close)
+	// A wait on a job holds its request open for up to 50 seconds. Releasing the waits answers each at once with the job as it
+	// stands, so a stop or a self-update is not held up (D-16). The job hub is not closed here: closing it cancels the running
+	// jobs, and a wait must end only itself (D-28).
+	if s.jobWaits != nil {
+		srv.RegisterOnShutdown(s.jobWaits.Stop)
+	}
 	errc := make(chan error, 1)
 	// Every mode serves through the one sniffing listener, which tells TLS from plain HTTP on each
 	// connection (D-01); plain carries only the ACME challenge, so the scheme is always https.

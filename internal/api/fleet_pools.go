@@ -121,7 +121,7 @@ func registerFleetPools(r *httpx.Router, d FleetDeps, fail func(what string, err
 			"in the environments the caller holds environments.read on, fullest first, then by environment name and network name. A standalone host's pool is a guess and says so (estimated). " +
 			"An environment whose address space could not be read is named in notIncluded; one the caller may not read is neither listed nor named. At most 8 environments are read at once, each for at most 5 seconds.",
 		Tags: []string{"fleet"},
-	}, rbac.SelfService, func(ctx context.Context, in *FleetPoolsInput) (*FleetPoolsOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *FleetPoolsInput) (*FleetPoolsOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

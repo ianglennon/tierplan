@@ -54,7 +54,7 @@ func registerShellPreference(r *httpx.Router, d ShellsDeps) {
 			"so the launcher can preselect them on any browser. 404 shell_preference_not_found when the caller has none for that image. " +
 			"At most 200 images are remembered per user; the oldest are dropped. Nothing typed in a shell is part of it.",
 		Tags: []string{"environments"},
-	}, rbac.SelfService, func(ctx context.Context, in *ShellPreferenceInput) (*ShellPreferenceOutput, error) {
+	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *ShellPreferenceInput) (*ShellPreferenceOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

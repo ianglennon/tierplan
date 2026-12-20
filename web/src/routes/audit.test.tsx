@@ -749,6 +749,31 @@ describe("the new actions and deleted users", () => {
     );
   });
 
+  it("marks an entry made with a service account's token with the badge after the name", async () => {
+    answer = () =>
+      Response.json({
+        items: [
+          entry({ id: "a", seq: 3, actor: "deploy-bot", actorService: true }),
+          entry({ id: "b", seq: 2, actor: "gone-bot", actorService: true, actorDeleted: true }),
+          entry({ id: "c", seq: 1, actor: "bob", actorService: false }),
+        ],
+        nextCursor: null,
+        retentionDays: 90,
+      });
+    renderAt("/audit");
+    const badges = await screen.findAllByText("Service account");
+    expect(badges).toHaveLength(2);
+    const rows = screen.getAllByRole("row");
+    const bot = rows.find((r) => r.textContent?.includes("deploy-bot")) as HTMLElement;
+    expect(within(bot).getByText("Service account")).toBeTruthy();
+    // A deleted service account reads the name, the badge, then (deleted).
+    const gone = rows.find((r) => r.textContent?.includes("gone-bot")) as HTMLElement;
+    expect(gone.textContent).toContain("gone-bot Service account (deleted)");
+    // A human's row carries no badge.
+    const bob = rows.find((r) => r.textContent?.includes("bob")) as HTMLElement;
+    expect(within(bob).queryByText("Service account")).toBeNull();
+  });
+
   it("lists a deleted user the same way in the User filter", async () => {
     actors = [
       { name: "alice", deleted: true },

@@ -14,6 +14,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
@@ -66,11 +67,13 @@ type IngressVIPPreviewOutput struct {
 
 // IngressVIPStartBody is the answer to the enable, the change and the switch-off: the job that does it.
 type IngressVIPStartBody struct {
+	httpx.JobLink
 	JobID string `json:"jobId" doc:"The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressVIPStartOutput wraps IngressVIPStartBody for huma.
 type IngressVIPStartOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressVIPStartBody
 }
@@ -176,6 +179,8 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 				name = env.Name
 			}
 			return operationLocked(name, locked.Holder)
+		case errors.Is(err, jobs.ErrTooMany):
+			return ingressTooManyJobs()
 		case errors.Is(err, ingressdeploy.ErrVIPNotEnabled):
 			return httpx.Problem(http.StatusNotFound, problemVIPNotEnabled, vipNotEnabledText)
 		case errors.Is(err, envs.ErrNotFound):
@@ -240,7 +245,8 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 			"vip_privileged_not_allowed (naming TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES=true, with each manager and its state in errors), vip_not_unicast, vip_is_network_or_broadcast, vip_outside_node_subnet, " +
 			"vip_is_node_address, vip_in_use_by_environment, vip_overlaps_docker, vip_router_id_in_use, vip_ipv6_unsupported and vip_name_taken. An address that is not an address with its prefix length, from /8 to /32, is 422 vip_address_invalid. " +
 			"409 " + problemOperationLocked + " while another operation holds the environment, naming it. Nothing is written when it is refused. TierPlan never sets the privileged-services setting itself: " +
-			"every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin).",
+			"every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin)." +
+			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
 	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressVIPInput) (*IngressVIPStartOutput, error) {
@@ -271,7 +277,8 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 			"404 " + problemVIPNotEnabled + " when the environment has no virtual IP. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, as for the enable, " +
 			"and an address that is not an address with its prefix length (from /8 to /32) is 422 vip_address_invalid; a virtual IP whose switch-off failed part way is 409 vip_removal_pending, " +
 			"and switching it off again finishes the removal; 409 " + problemOperationLocked + " while another operation holds the environment, naming it. " +
-			"Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin).",
+			"Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin)." +
+			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
 	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressVIPInput) (*IngressVIPStartOutput, error) {
@@ -324,7 +331,8 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 		Description: "Takes the environment's operation lock and answers 202 with a job's ID at once. The job removes the keepalived service, waits for every node to release the address, removes the key's swarm secret " +
 			"and deletes the stored row with its audit entry (ingress.vip_disabled). A step that fails leaves the row switched off and names what is left in the swarm; switching off again finishes it. " +
 			"Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 " + problemVIPNotEnabled + " when the environment has no virtual IP; " +
-			"409 " + problemOperationLocked + " while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin).",
+			"409 " + problemOperationLocked + " while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin)." +
+			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
 	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *EnvironmentPathInput) (*IngressVIPStartOutput, error) {

@@ -80,6 +80,9 @@ type Options struct {
 	// request so it can change at runtime. Empty means "the request's own
 	// origin", which is the state before setup stores a public URL (D-04).
 	PublicOrigin func() string
+	// BasePath returns the escaped path the server is served under, for example /tierplan; nil means
+	// none. It builds the job status links (D-21) and is never read from a request.
+	BasePath func() string
 	// ExtraOrigins returns the origins a mutation may also come from, read on every request
 	// (D-07): the route host's origin while TierPlan's own route is on, plus the agent URL's
 	// whenever one is set, which the server derives from the stored claim and the stored URLs. It is never derived from a request, so no header can widen the set.
@@ -123,21 +126,33 @@ func New(opts Options) *Router {
 
 	r.mux.Use(middleware.RequestID)
 	r.mux.Use(clientIP(opts.TrustedProxies, opts.LiveTrustedProxies))
+	// Security headers come before the token-in-query refusal, so its 400 carries them too
+	// (Referrer-Policy matters most on the response to a URL that leaked a token).
+	r.mux.Use(securityHeaders(opts.HSTS))
+	r.mux.Use(rejectTokenInQuery)
 	if opts.Proxy != nil {
 		r.mux.Use(opts.Proxy.Observe)
 	}
 	r.mux.Use(middleware.Recoverer)
-	r.mux.Use(securityHeaders(opts.HSTS))
 	r.mux.NotFound(r.notFound)
 	r.mux.MethodNotAllowed(r.methodNotAllowed)
 
 	cfg := huma.DefaultConfig("TierPlan API", apiVersion)
+	// The reference opens with an introduction (D-12): how to send a token, what the
+	// token words mean, the shape of an error, and what the document leaves out.
+	cfg.Info.Description = openapiIntro
 	// No unauthenticated spec, docs or schema routes, and no $schema link
 	// transformer: the contract is the committed openapi.json (Pitfall 4).
 	cfg.OpenAPIPath = ""
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
 	cfg.CreateHooks = nil
+	// Two security schemes, declared once. Each operation names the ones it accepts
+	// (describeTokenAccess); there is no document-wide security, so an operation that
+	// is missed fails a test instead of inheriting a claim (D-02).
+	cfg.Components.SecuritySchemes = securitySchemes()
+	// No refusal echoes a password, a whole body or a list (T-41-30, T-41-41, T-41-52).
+	cfg.Transformers = append(cfg.Transformers, redactErrorValues)
 	r.api = humachi.New(r.mux, cfg)
 	return r
 }
@@ -148,6 +163,7 @@ func New(opts Options) *Router {
 // global chain at registration time (Pitfall 5).
 func Register[I, O any](r *Router, op huma.Operation, req rbac.Requirement, h func(context.Context, *I) (*O, error)) {
 	checkRoute(op.Method, op.Path, req)
+	describeTokenAccess(&op, req)
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
@@ -156,7 +172,7 @@ func Register[I, O any](r *Router, op huma.Operation, req rbac.Requirement, h fu
 
 	r.record(RouteRecord{Method: op.Method, Path: op.Path, Req: req})
 
-	huma.Register(r.api, op, h)
+	huma.Register(r.api, op, linkJob(r, op.Method+" "+op.Path, h))
 }
 
 // Exempt mounts a plain chi route that is outside the policy seam and the

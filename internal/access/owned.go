@@ -60,8 +60,9 @@ func ownedFromRow(r sqlc.OwnedResource) OwnedResource {
 
 // ownerAccess is what a recheck needs to know about one owner.
 type ownerAccess struct {
-	state string // OwnedPausedDeleted or OwnedPausedDisabled for an owner who cannot act, else ""
-	acc   rbac.Access
+	state   string // OwnedPausedDeleted or OwnedPausedDisabled for an owner who cannot act, else ""
+	service bool   // the owner is a service account, which never owns an automation (D-12)
+	acc     rbac.Access
 }
 
 // readOwner reads an owner's standing through q, so a recheck inside a write
@@ -83,7 +84,7 @@ func (s *Service) readOwner(ctx context.Context, q *sqlc.Queries, ownerID string
 	if err != nil {
 		return ownerAccess{}, err
 	}
-	return ownerAccess{acc: a}, nil
+	return ownerAccess{acc: a, service: f.Kind == KindService}, nil
 }
 
 // desiredState is the one state a row should be in given its owner (D-14): a
@@ -117,6 +118,10 @@ func (s *Service) RegisterOwnedTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queri
 	o, err := s.readOwner(ctx, q, r.OwnerID)
 	if err != nil {
 		return err
+	}
+	if o.service {
+		// D-12: an automation is never owned by a service account, whatever roles it holds.
+		return ErrOwnerLacksPermission
 	}
 	if s.desiredState(row, o) != OwnedActive {
 		return ErrOwnerLacksPermission
@@ -410,6 +415,10 @@ func (s *Service) transferTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, a
 	next, err := s.readOwner(ctx, q, newOwnerID)
 	if err != nil {
 		return err
+	}
+	if next.service {
+		// D-12: the transfer is the authority, so a service account is refused here and not only left out of the list.
+		return ErrNotEligible
 	}
 	if s.desiredState(row, next) != OwnedActive {
 		return ErrNotEligible

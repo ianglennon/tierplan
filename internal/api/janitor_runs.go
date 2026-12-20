@@ -52,12 +52,14 @@ type JanitorRunInput struct {
 
 // JanitorRunStartedBody is the answer of POST /api/env/{envId}/janitor/runs.
 type JanitorRunStartedBody struct {
+	httpx.JobLink
 	RunID string `json:"runId" doc:"The ID of this run"`
 	JobID string `json:"jobId" doc:"The job that does the removing: follow it in the jobs list, one item for each removal"`
 }
 
 // JanitorRunStartedOutput wraps JanitorRunStartedBody for huma.
 type JanitorRunStartedOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         JanitorRunStartedBody
 }
@@ -156,7 +158,7 @@ func registerJanitorRuns(r *httpx.Router, d JanitorDeps) {
 			case errors.As(err, &locked):
 				return nil, operationLocked(env.Name, locked.Holder)
 			case errors.Is(err, jobs.ErrTooMany):
-				return nil, httpx.Problem(http.StatusTooManyRequests, problemTooManyJanitorRuns, "You already have 5 jobs running. Wait for one to finish.")
+				return nil, httpx.TooManyJobs(problemTooManyJanitorRuns, "You already have 5 jobs running. Wait for one to finish.")
 			case err != nil:
 				d.log().Error("could not start a janitor run", "environment", env.ID, "error", err)
 				return nil, huma.Error500InternalServerError("internal error")

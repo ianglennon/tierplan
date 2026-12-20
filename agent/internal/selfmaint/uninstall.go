@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -158,13 +157,10 @@ func (m *Maint) checkSwarm(ctx context.Context, cli *client.Client, self contain
 	return tokenSecrets(inspected), ""
 }
 
-// scannerProbeName is a probe container the scan service makes and removes again
-// (agent/internal/scan/probe.go): "tierplan-scanner-probe-" and 8 hex characters.
-// One a killed agent left would hold the volume, so the uninstall removes it too.
-var scannerProbeName = regexp.MustCompile(`^tierplan-scanner-probe-[0-9a-f]{8}$`)
-
 // removeScanner removes the scanner's container (and any probe container left
-// behind) and then its volume on this node. Containers go first: a volume in use
+// behind) and then its volume on this node. A probe container is one the scan
+// service makes and removes again (scanwire.IsProbeName); one a killed agent left
+// would hold the volume, so the uninstall removes it too. Containers go first: a volume in use
 // cannot be removed. An object goes only when it carries the label
 // tierplan.role=scanner and has a name the agent gives it (the same rule as the
 // server's manual cleanup command): a user's object that merely copies the label is
@@ -184,7 +180,7 @@ func (m *Maint) removeScanner(ctx context.Context, cli *client.Client) {
 		if len(c.Names) > 0 {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
-		if name != scanwire.ContainerName && !scannerProbeName.MatchString(name) {
+		if name != scanwire.ContainerName && !scanwire.IsProbeName(name) {
 			m.log.Info("uninstall: a container carries the scanner's label but not its name; it is left", "container", name, "id", c.ID)
 			continue
 		}

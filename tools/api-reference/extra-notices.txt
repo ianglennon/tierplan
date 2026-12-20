@@ -1,0 +1,168 @@
+Notices for code inside tierplan-api-reference.html that @redocly/cli's own
+THIRD_PARTY_NOTICES leaves out or lists under another version or holder.
+
+Each entry gives the name and version the page's own banner names, the copyright
+line as the banner gives it, the licence, and the source address. The licence text
+comes from the licence file in the project's own repository at the commit named in
+the entry (the commit the project's npm package records as its gitHead, or the
+tag), not from memory. This file is a list of notices. It is not a legal opinion.
+
+============================================================
+
+DOMPurify 3.4.17
+  Copyright: (c) Cure53 and other contributors
+  Licence:   Apache-2.0 or MPL-2.0 (a dual licence); used here under Apache-2.0,
+             the licence TierPlan itself is under. The Apache License 2.0 is
+             reproduced in full at the end of tierplan-api-reference-licences.txt.
+  Source:    https://github.com/cure53/DOMPurify (tag 3.4.17, file LICENSE, which
+             holds the Apache License 2.0 text)
+  Banner:    "@license DOMPurify 3.4.17 | (c) Cure53 and other contributors | Released
+             under the Apache license 2.0 and Mozilla Public License 2.0"
+
+============================================================
+
+FlexSearch 0.8.212
+  Copyright: Thomas Wilkerling (Hosted by Nextapps GmbH)
+  Licence:   Apache-2.0; the full text is at the end of
+             tierplan-api-reference-licences.txt.
+  Source:    https://github.com/nextapps-de/flexsearch (commit
+             20b36c243c4f65a6dc6f97f64d4dcfc12934aa92, file LICENSE, which holds
+             the Apache License 2.0 text)
+  Banner:    "FlexSearch.js v0.8.212 (Bundle), Author and Copyright: Thomas
+             Wilkerling, Licence: Apache-2.0"
+
+============================================================
+
+react-router 8.5.3
+  Copyright: (c) Remix Software Inc. (the page's banner); the repository's
+             licence file lists the three holders below
+  Licence:   MIT
+  Source:    https://github.com/remix-run/react-router (tag react-router@8.5.3,
+             file LICENSE.md)
+  Note:      THIRD_PARTY_NOTICES lists react-router 7.18.7 under React Training
+             LLC only. The page embeds 8.5.3.
+
+License text:
+MIT License
+
+Copyright (c) React Training LLC 2015-2019
+Copyright (c) Remix Software Inc. 2020-2021
+Copyright (c) Shopify Inc. 2022-2023
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+============================================================
+
+json-crawl 0.5.3
+  Copyright: (C) 2012-2024 Damir Yusipov (the page's banner); the repository's
+             licence file says Copyright (c) 2022 Damir Yusipov
+  Licence:   MIT
+  Source:    https://github.com/udamir/json-crawl (commit
+             cece2379af9ecb63b17e7ce9ee4f9652af9b318c, file LICENSE)
+
+License text:
+Copyright (c) 2022 Damir Yusipov
+
+MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+============================================================
+
+regenerator-runtime (the page's banner gives no version)
+  Copyright: (c) 2014-present, Facebook, Inc.
+  Licence:   MIT
+  Source:    https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE,
+             the address the banner names
+
+License text:
+MIT License
+
+Copyright (c) 2014-present Sebastian McKenzie and other contributors
+Copyright (c) 2014-present, Facebook, Inc. (ONLY ./src/helpers/regenerator* files)
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+============================================================
+
+Redoc 3.3.0, as the page's own banner has it
+  Copyright: (c) Copyright 2026 Redocly LLC, all rights reserved
+  Licence:   MIT
+  Source:    https://github.com/Redocly/redoc (commit
+             0bbf0617684310b268fa6d6f66773e796898a411, the gitHead of the npm
+             package redoc 3.3.0, file LICENSE)
+  Note:      THIRD_PARTY_NOTICES lists redoc 3.3.0 under Rebilly, Inc. only.
+
+License text:
+The MIT License (MIT)
+
+Copyright (c) 2015-present, Rebilly, Inc.
+Copyright (c) 2021-present, Redocly Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+

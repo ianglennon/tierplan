@@ -220,7 +220,7 @@ func registerVulnFindings(r *httpx.Router, d VulnScanDeps) {
 			"coverage (none, partial or complete) and unscannedImages say how far scanning reaches over the images of the environments that were read. " +
 			"With key and exactly one environment in env (else 422) the answer holds that image only and its rows carry its finding lines (findings, unscoredFindings), each ignore with who made it and when. The route only reads: it never starts a scan or changes a result.",
 		Tags: []string{"images"},
-	}, rbac.SelfService, func(ctx context.Context, in *VulnFindingsInput) (*VulnFindingsOutput, error) {
+	}, rbac.SelfServiceRead, func(ctx context.Context, in *VulnFindingsInput) (*VulnFindingsOutput, error) {
 		return listVulnFindings(ctx, d, in)
 	})
 }

@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: 2026 The TierPlan Authors -->
+<!--
+  The page template of the API reference (plan 45-03, AM-03). The meta policy
+  below is what keeps the finished page from loading anything from another host:
+  default-src 'none' refuses every kind of load that is not listed. Scripts and
+  styles are inline, images and fonts are data or blob, and the page may open a
+  blob worker (the search index). Redoc's sidebar badge points at a remote logo;
+  this policy blocks it, and the browser reports that one violation, which
+  e2e/api-reference/offline.mjs allows by name.
+
+  The placeholder comment at the end of the body is where scripts/api-reference.sh
+  puts the licence notices (plan 45-06, AM-10), in a closed details element, so a
+  copy of the page alone carries them. The rules below line that element up with
+  Redoc's content column: the sidebar is 285px wide and shown from 672px (measured
+  on Redoc 3.3.0; below that Redoc has no sidebar and the element takes the full width).
+-->
+<!DOCTYPE html><html lang="en"><head><meta charset="utf8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src blob:; worker-src blob:; base-uri 'none'; form-action 'none'">
+<title>{{title}}</title><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body { padding: 0; margin: 0; }
+#licence-notices { box-sizing: border-box; margin: 0; padding: 16px 24px 32px; border-top: 1px solid #c8ccd0; background: #fff; color: #1f2328; font: 14px/1.5 system-ui, sans-serif; }
+#licence-notices summary { cursor: pointer; font-weight: 600; }
+#licence-notices pre { margin: 12px 0 0; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 672px) { #licence-notices { margin-left: 285px; padding-left: 40px; padding-right: 40px; } }</style>
+{{{redocHead}}}</head><body>{{{redocHTML}}}
+<!-- tierplan-licence-notices:here -->
+</body></html>

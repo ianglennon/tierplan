@@ -121,6 +121,7 @@ type AuditEntryDTO struct {
 	Details    map[string]string `json:"details"`
 	// ActorDeleted is worked out when the entry is read; the entry itself is never rewritten.
 	ActorDeleted bool `json:"actorDeleted" doc:"True when the user behind the entry has since been deleted. The entry itself is unchanged"`
+	ActorService bool `json:"actorService" doc:"True when the actor is a service account, so a request made with its token shows the badge. Read when the entry is read"`
 }
 
 // AuditListBody is one page of the audit log.
@@ -140,6 +141,7 @@ type AuditListOutput struct {
 type AuditActorDTO struct {
 	Name    string `json:"name" doc:"The actor's name as recorded"`
 	Deleted bool   `json:"deleted" doc:"True when the user behind the name has since been deleted"`
+	Service bool   `json:"service" doc:"True when the name is a service account"`
 }
 
 // AuditActorsOutput lists the actor names seen.
@@ -164,7 +166,7 @@ func auditEntryDTO(r audit.Row) AuditEntryDTO {
 		ActorType: r.ActorType, Actor: r.ActorName, Action: r.Action,
 		TargetType: r.TargetType, Target: r.TargetID, Env: env,
 		Result: r.Result, Reason: r.Reason, IP: r.IP, UserAgent: r.UserAgent, Details: r.Details,
-		ActorDeleted: r.ActorDeleted,
+		ActorDeleted: r.ActorDeleted, ActorService: r.ActorService,
 	}
 }
 
@@ -242,8 +244,9 @@ func RegisterAudit(r *httpx.Router, d AuditDeps) {
 		d.Now = time.Now
 	}
 	// SelfService, like the environment list: the policy only needs a signed-in
-	// caller, and the handler narrows what that caller may read.
-	need := rbac.SelfService
+	// caller, and the handler narrows what that caller may read. No token scope
+	// reaches it (D-07): the log is the record of what tokens did.
+	need := rbac.SelfService.NeverForTokens("audit read and export are accountability data, never for tokens (D-07)")
 	fail := func(what string, err error) error {
 		d.Log.Error("audit request failed", "step", what, "error", err)
 		return huma.Error500InternalServerError("internal error")
@@ -310,7 +313,7 @@ func RegisterAudit(r *httpx.Router, d AuditDeps) {
 		}
 		body := make([]AuditActorDTO, len(actors))
 		for i, a := range actors {
-			body[i] = AuditActorDTO{Name: a.Name, Deleted: a.Deleted}
+			body[i] = AuditActorDTO{Name: a.Name, Deleted: a.Deleted, Service: a.Service}
 		}
 		return &AuditActorsOutput{CacheControl: "no-store", Body: body}, nil
 	})

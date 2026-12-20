@@ -162,6 +162,10 @@ the user's page or `docker exec tierplan tierplan user unlock <username>`.
   are removed. The username is kept as a reserved tombstone and can never be used again, so the
   audit log still reads "alice (deleted)" and nobody can pose as a former user. The dialog asks
   you to type the username.
+- A disabled user's [API tokens](#api-tokens) are refused until the user is enabled, and a
+  deleted user's tokens are revoked.
+- A [service account](#service-accounts) is disabled, enabled and deleted the same way, from its own
+  page in **Settings, Access, Service accounts**.
 
 ## Sessions
 
@@ -171,6 +175,243 @@ user's sessions on the user page and end them all with **End all sessions**. Eve
 audited.
 
 Changing a password, resetting one, disabling a user and restoring a backup also end sessions.
+
+## API tokens
+
+An API token lets a script or a dashboard such as Homepage call TierPlan without a sign-in. The
+tokens described here are personal: they start with `tpu_` and act as you. A script that should
+not depend on one person's account uses a [service account](#service-accounts) instead. A
+token is either **read-only** or **read and write**, and it covers either **all environments** or
+only the ones you choose. It acts as you and never as more than you: it can do what you can do
+now, so if your access shrinks or grows, so does the token's. A read-only token cannot create,
+change or delete anything. A read-and-write token can do what you can do on the routes open to
+tokens, such as scaling a service or starting a deploy of a stack that already exists. Some things
+are never open to a token, even a read-and-write one: the audit log, container logs and shells,
+everything that handles secrets, creating a stack or a git sync (so a token cannot set up
+something that outlives it), and changing any setting. The list of what a token can reach is in
+[token-routes.md](token-routes.md).
+
+**Create one** from the user menu: **API tokens**, then **Create token**. Give it a name you will
+recognise (up to 64 characters, and each of your live tokens needs its own name) and pick when it
+expires: 30, 90 or 365 days, a date of your choosing, or never. Then choose two more things:
+
+- **Access.** **Read-only** is the default. **Read and write** asks for your current password
+  before the token is made, because the token can then change things as you. A wrong password is
+  refused and audited. The password check shares its limit with changing your password: five
+  attempts between the two, then one more every 12 seconds, so guessing here cannot get around
+  the limit there.
+- **Environments.** **All environments** is the default, and it includes environments added
+  later. **Chosen environments** lets you tick the ones the token may use, from the environments
+  you can see now. A chosen list never grows: an environment added later is not on it. An
+  environment that is not on the list answers exactly as one that does not exist, and a token
+  whose list is empty can reach nothing. If you lose access to a listed environment, the token
+  loses it too on its next request, and has it again if you get it back.
+
+TierPlan shows the token **once**, when you create it, and keeps only a hash, so copy it then.
+If you lose it, revoke it and create another. You can have at most 50 live tokens; an expired
+token no longer counts toward that limit and no longer holds its name.
+
+**A token's access and environments cannot be changed after it is made.** To change either,
+create a new token and revoke the old one.
+
+**Use it** by sending the token in the `Authorization: Bearer` header of each request, never in a
+URL. [api.md](api.md) is the page for whoever writes the script: it shows how, with an example that
+starts a deploy and waits for it, and lists the errors a script can get and the limits that apply.
+Whatever is wrong with a token, the caller is given the same refusal, so the reason is only in the
+audit log (see "What the audit log records" below).
+
+**List and revoke** your tokens in the same dialog. It shows each token's name, access,
+environments, expiry, when it was last used and from which address, never the token itself.
+**Revoke** stops a token at once; an event stream that is open with it ends within about 15
+seconds. Revoking cannot be undone.
+
+A token you revoked yourself leaves your list at once. A token that an instance admin revoked stays
+in it, marked **Revoked by**, with the admin's name and the time, so that you can see what happened
+to your script. When TierPlan no longer knows the admin, it reads "Revoked by an admin". An expired
+token stays in the list too, marked **Expired**. A token that has been revoked or has expired is
+removed for good 90 days after the first of the two; its audit entries stay.
+
+**Rotate one** when a token is about to expire or you want a fresh secret: choose **Rotate** on its
+row. The token keeps its name, access and environments, gets a new secret and a new expiry (the
+same choices as when you create one), and the new secret is shown once, like the first. Rotating a
+read-and-write token asks for your current password again. The old secret keeps working for **1
+hour**, so you have time to update a script or a dashboard, or until the token's old expiry if
+that comes sooner; a token that has already expired gets no overlap. Choose **Stop the old secret
+now** if the old secret leaked, and it stops at once. While the overlap runs the list shows **Old
+secret works until** and the time. A token keeps only one old secret, so rotating twice ends the
+oldest at once. Use of the old secret is recorded in the audit log, and after the hour it is
+refused like any wrong token. An event stream that was opened with the old secret ends within about
+15 seconds of the old secret stopping; a stream opened with the new secret carries on.
+
+**Before a token expires,** the bell in the header warns its owner 14 days, 7 days and 1 day before,
+and for 7 days after it has expired. A token gives one item at a time, at the nearest of these it has
+reached, and the item suggests rotating it. The first two are warnings; the one for the last day and
+the one for an expired token are errors. A token is warned about only for a stage that is shorter
+than its whole life, so a token made for 6 days first warns on its last day, and one made for a day
+or less is never warned about. A token that never expires gives no item. Rotating a token to a later
+expiry, or revoking it, removes its item, and an item cannot be dismissed. The warnings do not depend
+on the switches below: they show while tokens are turned off too.
+
+Each person sees the warnings for their own tokens only. An instance admin sees their own and also
+those of every service account's tokens: two or more at the same stage are one item that counts
+them, and a single one is named, with a link to its service account.
+
+**If your account is disabled**, your tokens are refused with the same `401` while it stays
+disabled, and they work again when an admin enables you. To stop a token for good, revoke it; for
+the token of a disabled person, an instance admin can revoke it from the list of every token
+(below). **Deleting a user revokes every token they own.**
+
+**Every token on the server.** An instance admin finds the tokens of everyone, people and service
+accounts, in **Settings, Access, API tokens**. **Review all API tokens**, under **Allow API tokens**
+in Settings > General, opens it. The table shows each token with its owner (a service account has a
+**Service account** badge, and a disabled owner a **Disabled** badge), its status, access,
+environments, when it was created, when it expires, when it was last used and from which address.
+It lists the tokens that are active or expired. The **Status** filter changes that to **Active**,
+**Expired**, **Revoked** or **All statuses**, the **Owner** filter narrows it to users or to service
+accounts, and a search takes part of a token's name or of its owner's name. A revoked token shows
+who revoked it and when. **Revoke** stops any token at once, and it works while tokens are turned
+off and for a disabled owner. When the token belongs to a person, that person sees in their own list
+that an admin revoked it. An admin can revoke any token but cannot see a secret, and cannot rotate
+or change the token of somebody else. The revoked tokens of a service account are not on its page's
+**API tokens** card: they are here, under **Revoked**.
+
+**Turning tokens off for everyone.** An admin with permission to change settings can switch
+**Allow API tokens** off in Settings > General. While it is off every token is refused with
+`403 api_tokens_disabled`, including tokens that already exist, and open streams that use them
+end. Nothing is deleted: tokens work again when the switch goes back on, and people can still
+list and revoke their tokens (they cannot create one). The variable `TIERPLAN_API_TOKENS=on` or
+`off` sets the switch from the environment and locks it in Settings; every attempt to change it
+answers `409 api_tokens_locked`. The stored value is kept and used again if you remove the
+variable, and any value other than `on`, `off`, `true` or `false` stops TierPlan at startup.
+
+**Turning write tokens off for everyone.** An admin with permission to change settings can switch
+**Allow write tokens** off in Settings > General, under **Allow API tokens**. While it is off,
+read-and-write tokens act as read-only: they keep reading, and a request that writes is refused
+with `403 api_writes_disabled`. An open stream that needs a write is ended at its next check, and
+a stream that only reads keeps running. Jobs a token already started keep running. Creating or
+rotating a read-and-write token answers `409 api_writes_disabled`, and the create form disables
+the choice and says why; read-only tokens can still be made, and every token can still be listed
+and revoked. Turning the switch back on restores every token with nothing to redo. The variable
+`TIERPLAN_API_TOKEN_WRITES=on` or `off` sets the switch from the environment and locks it in
+Settings; every attempt to change it answers `409 api_token_writes_locked`. The stored value is
+kept and used again if you remove the variable, and any value other than `on`, `off`, `true` or
+`false` stops TierPlan at startup. If **Allow API tokens** is off, no token works at all, so the
+writes switch has no effect until it is back on.
+
+**A restore removes every token.** Restoring a backup deletes all API tokens, personal and service
+account ones, and service accounts come back with their roles and no tokens. Every script then needs
+a new token ([After a restore: API tokens](backup.md#after-a-restore-api-tokens)).
+
+**Changing your password does not revoke your tokens.** A token is separate from your sign-in:
+changing or resetting your password ends your sessions but leaves your tokens working. If you
+change your password because a token may have leaked, revoke the token, or rotate it and choose
+**Stop the old secret now**.
+
+**Failed attempts are limited** for each address. Behind a reverse proxy that is not in
+`TIERPLAN_TRUSTED_PROXIES`, every client seems to come from the proxy, so a few bad attempts from
+anyone use up the one budget they all share, and every token is refused until it fills again. List
+your proxy in that variable ([reverse-proxy.md](reverse-proxy.md)). The numbers are in
+[Limits](api.md#limits).
+
+**What the audit log records.** `token.created`, `token.rotated` and `token.revoked` (with the
+reason `owner` when the owner revoked it, `owner_deleted` when deleting a user revoked it and
+`admin` when an instance admin revoked it),
+`token.expired` (the first refused use after a token's expiry, once per token for each run of the
+server, so a restart can write it again), and `token.used`: one row per token, address and hour,
+so a busy script does not fill the log. A use of the old secret during a rotation's overlap is a
+`token.used` row with `previous` set to `true`. All five rows have the target type `api_token` and
+the token's public ID as the target, so filtering the log by that ID gives the history of one
+token; the details carry the same ID as `credential_id`, and the owner's ID as `owner_id` on
+created, rotated, revoked and expired. Every refused use of a token is recorded with the reason
+and the token's identity; a refusal of the old secret after its hour has the reason `rotated`. A use
+of a token that has already been removed after its 90 days is recorded as `unknown_token`, because
+TierPlan no longer knows whose it was.
+Changes to the writes switch are recorded as settings changes. No row holds a token or any part
+of one.
+
+## Service accounts
+
+A **service account** is an identity for a script, not a person. Use one for a CI pipeline or a
+deploy script ([api.md](api.md) shows how a script calls TierPlan), so its API tokens do not
+depend on one person's account. When that person leaves or is disabled, the tokens carry on, and
+the audit log shows what the script did under the service account's own name.
+
+Only an instance admin creates, edits, disables, enables and deletes service accounts, and only an
+instance admin creates, lists, rotates and revokes their tokens. All of it is on the browser side:
+the service-account routes are open to a signed-in instance admin only, never to an API token
+(they are listed as session-only in [token-routes.md](token-routes.md)).
+
+**Create one** in **Settings, Access, Service accounts**: choose **Create service account**, then
+give it a name and, if you like, a description. The name follows the rules for usernames (3 to 32
+characters, not case-sensitive, cannot be changed afterwards), and users and service accounts
+share one set of names. The description can be up to 200 characters and is the only thing you can
+edit later, on the service account's page with **Save description**.
+
+**What it can never do.** A service account cannot sign in. It has no password, and TierPlan makes
+no invite link and no reset link for it. It has no profile and no sessions, and the personal
+pages under your user menu do not exist for it. It is never an instance admin: there is no control
+for that, and the server refuses it. It does not count towards "at least one active instance
+admin", so it can never be the account that keeps the last admin in place. And it owns no
+automations: a Git sync or a webhook cannot be handed to it.
+
+**Give it access** the way you give it to a user. On an environment's **Access** tab, an
+environment Admin can give a service account the Admin, Operator or Viewer role and the extras on
+that environment only, and **All environments** access is for an instance admin, as for any user.
+The **Who** list there has its own group, **Service accounts**. An instance admin adds it to
+teams from its **Teams** card, or from a team's page. It can hold the Admin role on an
+environment. Its tokens still reach only the routes open to tokens (see
+[API tokens](#api-tokens)), so Admin there does not give a token user management, secrets or
+shells. The page's **Access** card shows where its access comes from, as it does for a user.
+
+A service account with no access at all has tokens that reach nothing, and its page says so.
+
+**Create its tokens** on its page, in the **API tokens** card: **Create token**. A service account's
+token starts with `tps_`, where a personal token starts with `tpu_`. The choices are the same as
+for your own tokens: a name, an expiry (30, 90 or 365 days, a date or never), **Read-only** or
+**Read and write**, and **All environments** or **Chosen environments**. The environments you can
+choose are the ones the service account can see now. A token acts as the service account and never
+as more than it, so what it can do follows the account's access as that changes.
+
+- **A read-and-write token asks for your own password**, the password of the admin making it, not
+  one for the service account. The account has no password. The check and its limit are the same
+  as for your own read-and-write tokens.
+- Each service account can have at most 50 live tokens. The limit is per account, so it does not
+  use up your own 50.
+- The token **belongs to the service account**, not to you. It is shown once when it is created
+  and TierPlan keeps only a hash, so copy it into your CI system's secret store and nowhere else.
+  If you lose it, revoke it and create another.
+- **Rotate** and **Revoke** work as for personal tokens, from the same card: the old secret works
+  for 1 hour after a rotation unless you stop it, and rotating a read-and-write token asks for
+  your password again. The card shows the list of tokens with their access, environments, expiry
+  and last use.
+- The same switches apply. **Allow API tokens** and **Allow write tokens** in Settings > General
+  turn service-account tokens off or to read-only like any others, and the failed-attempt limit
+  is the same. The audit log records token activity as for personal tokens, with the service
+  account as the token's owner.
+
+**Tokens outlive the people who made them.** A service account's tokens are stopped by disabling
+the account or by deleting it, not by anything that happens to the admin who created them. If an
+admin leaves, rotate or revoke the tokens you do not trust, or disable the account.
+
+**Disable, enable and delete.** On the page's **Account** card, or the row menu in the list:
+
+- **Disable service account** stops every token on its next request, and ends open log and event
+  streams within about 15 seconds. Its roles and team memberships are kept. While it is disabled,
+  creating or rotating a token is refused (`409 service_account_disabled`), and the page says so.
+  You can still list and revoke its tokens.
+- **Enable service account** makes the tokens that were not revoked work again. To stop a token for
+  good, revoke it.
+- **Delete service account** cannot be undone. Every token is revoked, and its roles and team
+  memberships are removed. The name stays reserved, so the audit log still reads "name (deleted)".
+  The dialog shows how many live tokens it will revoke.
+
+A **Service account** badge marks it wherever people are listed: the **Who** list when you give
+access, a team's member list and the add-members list, an environment's Access tab, the "who
+loses access" previews (which count the live tokens affected) and the audit log. **Settings, Access,
+Users** lists people only, so a service account is never mixed in with them. Audit entries for
+creating, editing, disabling, enabling and deleting a service account are named
+`service_account.created`, `service_account.updated`, `service_account.disabled`,
+`service_account.enabled` and `service_account.deleted`.
 
 ## Automations and ownership
 

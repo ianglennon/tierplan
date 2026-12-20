@@ -5,11 +5,16 @@
   </picture>
 </h1>
 
+[![CI](https://github.com/ianglennon/tierplan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ianglennon/tierplan/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/ianglennon/tierplan?sort=semver)](https://github.com/ianglennon/tierplan/releases)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+[![Go](https://img.shields.io/github/go-mod/go-version/ianglennon/tierplan)](go.mod)
+
 TierPlan is an open-source, web-based manager for Docker: many Docker Swarm clusters and standalone Docker hosts, from one place. It aims to be easier to use than Portainer, with nothing held back behind a paid tier.
 
 Licence: [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for the copyright line and where the third-party notices are; every TierPlan image carries both files at `/licenses/tierplan/`.
 
-**Status: early (0.x).** The current release is v0.2.0. Breaking changes are allowed between 0.x minors until 1.0.0. This build lets you install TierPlan, sign in, and look at the Docker host it runs on: a dashboard, containers, images, volumes and networks (read-only), a live event feed, an audit log and settings, users and teams with Viewer, Operator and Admin roles per environment, and encrypted backups you can restore. On a Docker Swarm it also manages services (scale, edit, force update, roll back, create and remove), nodes (drain, promote, label and remove), secrets and configs, shows where tasks run, and merges a service's logs and live stats across its tasks. It also manages **compose stacks**: write a stack in the editor, review what will change, and deploy it to a swarm or a standalone host, with every image pinned to a digest and nothing left behind when you remove it ([docs/stacks.md](docs/stacks.md)). It also shows where each environment's network address space has gone, warns before a swarm pool or overlay runs out, finds orphaned networks and picks right-sized subnets ([docs/networks.md](docs/networks.md)).
+**Status: early (0.x).** The current release is v0.4.0. Breaking changes are allowed between 0.x minors until 1.0.0. This build lets you install TierPlan, sign in, and look at the Docker host it runs on: a dashboard, containers, images, volumes and networks (read-only), a live event feed, an audit log and settings, users and teams with Viewer, Operator and Admin roles per environment, and encrypted backups you can restore. On a Docker Swarm it also manages services (scale, edit, force update, roll back, create and remove), nodes (drain, promote, label and remove), secrets and configs, shows where tasks run, and merges a service's logs and live stats across its tasks. It also manages **compose stacks**: write a stack in the editor, review what will change, and deploy it to a swarm or a standalone host, with every image pinned to a digest and nothing left behind when you remove it ([docs/stacks.md](docs/stacks.md)). It also shows where each environment's network address space has gone, warns before a swarm pool or overlay runs out, finds orphaned networks and picks right-sized subnets ([docs/networks.md](docs/networks.md)).
 
 ## Before you install
 
@@ -25,7 +30,7 @@ docker run -d --name tierplan --restart unless-stopped \
   -v tierplan-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /proc/1/net/route:/host/route:ro \
-  ghcr.io/ianglennon/tierplan:0.3
+  ghcr.io/ianglennon/tierplan:0.4
 ```
 
 The last `-v` is optional: it lets the subnet picker check TierPlan's own host's routes against a subnet you choose; without it that check is skipped and says so.
@@ -35,7 +40,7 @@ The same thing as a Compose file:
 ```yaml
 services:
   tierplan:
-    image: ghcr.io/ianglennon/tierplan:0.3
+    image: ghcr.io/ianglennon/tierplan:0.4
     container_name: tierplan
     restart: unless-stopped
     ports:
@@ -52,7 +57,7 @@ volumes:
 Image tags:
 
 - `:edge` is built from the `main` branch and is not a supported release.
-- From a release on, `X.Y.Z` is that exact version and `X.Y` follows the patch releases of one minor line. Use `:X.Y` (for example `:0.3`).
+- From a release on, `X.Y.Z` is that exact version and `X.Y` follows the patch releases of one minor line. Use `:X.Y` (for example `:0.4`).
 - There is **no `:latest` tag** while TierPlan is 0.x. Every 0.x minor may break the one before it, so a command you copy must name the line it was written for. The in-app "no Docker socket" screens show the same command, with the tag that matches the running build.
 
 The image is published for `linux/amd64` and `linux/arm64`. It is based on distroless `static` (no shell, no package manager).
@@ -123,6 +128,8 @@ Every setting is an environment variable, and most are also a command-line flag 
 | `TIERPLAN_DNS_RESOLVERS` | unset | no | Comma-separated DNS resolvers (`host` or `host:port`, at most 5) the `dns-01` propagation check asks, in your order. Unset means the zone's own nameservers. A value that lists no resolver stops startup. Locks the resolver list; the stored value is kept and used again if you remove the variable. |
 | `TIERPLAN_ACME_PROFILE` | unset | no | The CA's certificate profile name, such as `shortlived` (1 to 64 characters of `a-z`, `0-9`, `.`, `_`, `-`). Locks the profile choice; the stored value is kept and used again if you remove the variable. |
 | `TIERPLAN_HSTS` | unset | no | `on` or `off`: turns the Strict-Transport-Security header on or off. `on` needs a trusted certificate and is refused at start together with `TIERPLAN_ACME=off`, because stopping Let's Encrypt under HSTS would lock browsers out. Locks the HSTS switch; the stored value is kept and used again if you remove the variable. The trust check uses the system roots (`/etc/ssl/certs/ca-certificates.crt` in the image), which `SSL_CERT_FILE` and `SSL_CERT_DIR` change; the check that decides whether to send HSTS, and the one agent installs use to trust the public CA, read those same roots. See [docs/https.md](docs/https.md). |
+| `TIERPLAN_API_TOKENS` | unset | no | `on` or `off`: turns API tokens on or off for the whole server. Locks the switch in Settings > General; the stored value is kept and used again if you remove the variable. Any other value stops startup. See [docs/access.md](docs/access.md#api-tokens). |
+| `TIERPLAN_API_TOKEN_WRITES` | unset | no | `on` or `off`: turns read-write API tokens on or off for the whole server. While off they act as read-only and their writes are refused with `api_writes_disabled`. Locks the switch in Settings > General; the stored value is kept and used again if you remove the variable. Any other value stops startup. See [docs/access.md](docs/access.md#api-tokens). |
 | `TIERPLAN_TLS_SELF_SIGNED` | `false` | no | Deprecated and without effect: TierPlan always serves HTTPS, with its own certificate unless you supply one. Setting it only logs a warning; remove it. |
 | `TIERPLAN_DOCKER_GID` | detected | no | Group ID of the Docker socket, overriding detection. |
 | `TIERPLAN_HOST_ROUTE_FILE` | `/host/route` | no | The host's `/proc/1/net/route` bind-mounted read-only into TierPlan's own container (`-v /proc/1/net/route:/host/route:ro`), so the subnet picker can warn about a subnet that collides with a LAN or VPN route of the host TierPlan runs on. An absolute path. Optional: without the mount the check says it cannot read this host's routes and nothing else changes. See [docs/agent.md](docs/agent.md#host-routes). |
@@ -223,7 +230,9 @@ The source code, version and commit are linked from **Settings > About**, togeth
 - [docs/vulnerabilities.md](docs/vulnerabilities.md): vulnerability scanning: what is scanned and where, why a local-socket environment needs an agent, thresholds and bands, how a score is chosen, ignores and mutes, the Vulnerabilities page and its badges, scanning on demand, the settings, the database's age, and what the offline scanner misses in Java.
 - [docs/services.md](docs/services.md): swarm services, nodes, secrets and configs, service logs and stats, restart loops, and why TierPlan cannot change a service with host access unless the host allows it.
 - [docs/ingress.md](docs/ingress.md): ingress on a swarm: switching it on and off, what that creates, what refuses the switch, how existing stacks join, and the proxy's access log.
-- [docs/access.md](docs/access.md): instance admins, roles, teams, invite and reset links, sessions.
+- [docs/access.md](docs/access.md): instance admins, roles, teams, invite and reset links, sessions, API tokens and service accounts as people and admins use them.
+- [docs/api.md](docs/api.md): calling TierPlan from a script: sending a token, a deploy example that waits for the result, the errors by code and the limits. Every release from v0.4.0 on carries the API reference as the file `tierplan-api-reference.html`.
+- [docs/homepage.md](docs/homepage.md): a Homepage widget that shows four counts from TierPlan, with a read-only token kept in a Docker secret.
 - [docs/permissions.md](docs/permissions.md): what each role may do, generated from the code.
 - [docs/backup.md](docs/backup.md): backups, the three ways to restore, agents after a restore and rotating the master key.
 - [docs/upgrade.md](docs/upgrade.md): moving to a newer version and going back.

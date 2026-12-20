@@ -158,6 +158,13 @@ type buildOpts struct {
 	username     string
 	// sealUnder seals the CA key with this vault instead of the backup's export key.
 	sealUnder *vault.Vault
+	// tokenRows writes two api_tokens rows owned by u-b (one live, one revoked) and an api_token_envs
+	// row tying the first to env-b: rows Export would have left out, as a hand-built or damaged file could hold.
+	tokenRows bool
+	// afterRows runs once the rows above are written, to add what the fixture needs of its own (a trigger, say).
+	afterRows func(exec func(q string, args ...any))
+	// migrateTo stops the fixture's migrations at this schema version; 0 runs them all.
+	migrateTo int64
 }
 
 const builtCA = "the CA key of env-b"
@@ -176,6 +183,9 @@ func buildBackup(t *testing.T, o buildOpts) []byte {
 	}
 	defer func() { _ = st.Close() }()
 	mo := store.MigrateOptions{AppVersion: "fixture", DataDir: dir, SkipBackup: true}
+	if o.migrateTo != 0 {
+		mo.Migrations = migrationsUpTo(t, o.migrateTo)
+	}
 	res, err := store.Migrate(ctx, st, mo)
 	if err != nil {
 		t.Fatalf("migrate the fixture: %v", err)
@@ -212,6 +222,16 @@ func buildBackup(t *testing.T, o buildOpts) []byte {
 	exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at, password_changed_at) VALUES ('u-b', ?, 'x', 1, 1, 1)`, o.username)
 	exec(`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at, env_type) VALUES ('env-b', 'agent', 'Prod', '', 1, 1, 1, 'standalone')`)
 	exec(`INSERT INTO env_cas (env_id, cert_pem, key_sealed, created_at) VALUES ('env-b', 'pem', ?, 1)`, sealed)
+	if o.tokenRows {
+		exec(`INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by)
+			VALUES ('tok-live', 'u-b', 'live', x'0101010101010101010101010101010101010101010101010101010101010101', 'hint-1', 'write', 'listed', 1, 'u-b')`)
+		exec(`INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by, revoked_at, revoked_by)
+			VALUES ('tok-revoked', 'u-b', 'revoked', x'0202020202020202020202020202020202020202020202020202020202020202', 'hint-2', 'read', 'all', 1, 'u-b', 2, 'u-b')`)
+		exec(`INSERT INTO api_token_envs (token_id, env_id) VALUES ('tok-live', 'env-b')`)
+	}
+	if o.afterRows != nil {
+		o.afterRows(exec)
+	}
 	source, err := vault.New(bytes.Repeat([]byte{3}, 32), "source")
 	if err != nil {
 		t.Fatal(err)
@@ -273,6 +293,32 @@ func buildBackup(t *testing.T, o buildOpts) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// migrationsUpTo is the embedded migrations as far as version top, so a fixture database can carry an older schema.
+func migrationsUpTo(t *testing.T, top int64) fstest.MapFS {
+	t.Helper()
+	dir := os.DirFS("../store/migrations")
+	names, err := fs.Glob(dir, "*.sql")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no migrations: %v", err)
+	}
+	m := fstest.MapFS{}
+	for _, name := range names {
+		v, err := strconv.ParseInt(strings.SplitN(name, "_", 2)[0], 10, 64)
+		if err != nil {
+			t.Fatalf("migration %q has no numeric prefix: %v", name, err)
+		}
+		if v > top {
+			continue
+		}
+		b, err := fs.ReadFile(dir, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[name] = &fstest.MapFile{Data: b}
+	}
+	return m
 }
 
 // liveInstall is a data directory holding a restored database, with the hash of
@@ -776,5 +822,111 @@ func TestRestorePauseIsInTheRestoreTransaction(t *testing.T) {
 	}
 	if _, err := restoreInto(t, file2, t.TempDir(), targetVault(t)); err != nil {
 		t.Errorf("a backup with no account failed to restore: %v", err)
+	}
+}
+
+// tokenTableCounts reads both token tables of the restored database in dataDir.
+func tokenTableCounts(t *testing.T, st *store.Store) (tokens, envs int) {
+	t.Helper()
+	if err := st.Read.QueryRow(`SELECT COUNT(*) FROM api_tokens`).Scan(&tokens); err != nil {
+		t.Fatalf("api_tokens: %v", err)
+	}
+	if err := st.Read.QueryRow(`SELECT COUNT(*) FROM api_token_envs`).Scan(&envs); err != nil {
+		t.Fatalf("api_token_envs: %v", err)
+	}
+	return tokens, envs
+}
+
+// TestRestoreDropsTokenRows: Export leaves the token tables out, and the restore deletes any token row it
+// finds as well, so a hand-built or damaged file cannot bring a token back. The rest of the backup stays.
+func TestRestoreDropsTokenRows(t *testing.T) {
+	check := func(t *testing.T, o buildOpts) {
+		t.Helper()
+		dataDir := t.TempDir()
+		target := targetVault(t)
+		if _, err := restoreInto(t, buildBackup(t, o), dataDir, target); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+		st, err := store.Open(context.Background(), dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		if tokens, envs := tokenTableCounts(t, st); tokens != 0 || envs != 0 {
+			t.Fatalf("the restored database holds %d tokens and %d token environments, want none", tokens, envs)
+		}
+		var users, envsN int
+		if err := st.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM users WHERE id = 'u-b'), (SELECT COUNT(*) FROM environments WHERE id = 'env-b')`).Scan(&users, &envsN); err != nil {
+			t.Fatal(err)
+		}
+		if users != 1 || envsN != 1 {
+			t.Fatalf("user u-b: %d, environment env-b: %d; want both kept", users, envsN)
+		}
+		var logins int
+		if err := st.Read.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action = ?`, audit.ActionAuthLogin).Scan(&logins); err != nil {
+			t.Fatal(err)
+		}
+		if logins != 3 {
+			t.Fatalf("the restored audit log holds %d login entries, want the backup's 3", logins)
+		}
+		res, err := audit.Verify(context.Background(), st, target)
+		if err != nil || res.Broken != nil {
+			t.Fatalf("Verify = %+v, %v; want the chain intact", res, err)
+		}
+	}
+
+	t.Run("a file that holds token rows restores none", func(t *testing.T) {
+		check(t, buildOpts{tokenRows: true})
+	})
+	t.Run("a file with no token rows restores as before", func(t *testing.T) {
+		check(t, buildOpts{})
+	})
+	t.Run("a file from a schema older than the token tables restores with both tables present and empty", func(t *testing.T) {
+		check(t, buildOpts{migrateTo: 53})
+	})
+}
+
+// TestRestoreThatCannotCommitLeavesTheLiveTokensAlone: the two token deletes are part of the transaction
+// that commits the restore. The file carries a trigger that breaks the commit when an api_tokens row is
+// deleted, so the restore fails whole: nothing is staged and the live database, with a token revoked in
+// it, is byte for byte the one before.
+func TestRestoreThatCannotCommitLeavesTheLiveTokensAlone(t *testing.T) {
+	ctx := context.Background()
+	dir, target, _ := liveInstall(t)
+
+	// The live database holds a revoked token, as one revoked after the backup was taken would be.
+	live, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.Write.ExecContext(ctx, `INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by, revoked_at, revoked_by)
+		SELECT 'tok-live-revoked', id, 'revoked', x'0303030303030303030303030303030303030303030303030303030303030303', 'hint-3', 'read', 'all', 1, id, 2, id
+		FROM users LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before := hashDatabase(t, dir)
+
+	file := buildBackup(t, buildOpts{tokenRows: true, afterRows: func(exec func(string, ...any)) {
+		exec(`CREATE TABLE tripwire_parent (id INTEGER PRIMARY KEY)`)
+		exec(`CREATE TABLE tripwire_child (parent_id INTEGER REFERENCES tripwire_parent(id) DEFERRABLE INITIALLY DEFERRED)`)
+		exec(`CREATE TRIGGER tripwire AFTER DELETE ON api_tokens
+			BEGIN INSERT INTO tripwire_child (parent_id) VALUES (999); END`)
+	}})
+	staged, err := backup.Stage(ctx, bytes.NewReader(file), []byte(exportPass), dir, schemaOfBinary(t))
+	if err != nil {
+		t.Fatalf("Stage: %v", err)
+	}
+	if err := staged.Prepare(ctx, target, restoreOptions); err == nil {
+		t.Fatal("Prepare succeeded although the transaction that deletes the tokens cannot commit")
+	}
+	if _, err := os.Stat(staged.Dir); err == nil {
+		t.Error("the staging directory survived a failed Prepare")
+	}
+	assertNoStaging(t, dir)
+	if got := hashDatabase(t, dir); got != before {
+		t.Error("the live database changed")
 	}
 }

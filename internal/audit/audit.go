@@ -59,6 +59,9 @@ var (
 	// SystemVulnScan writes the rows the scan service records on its own: a refused report and the results of a revoked
 	// source (Phase 32, D-02a). Like SystemACME it is an audit actor only and holds no permission.
 	SystemVulnScan = Actor{Type: ActorSystem, ID: "system:vulnscan", Name: "system:vulnscan"}
+	// SystemAPITokens writes the token.expired row, the first refused use of an expired personal API token (Phase 40,
+	// D-14). Like SystemACME it is an audit actor only and holds no permission.
+	SystemAPITokens = Actor{Type: ActorSystem, ID: "system:api-tokens", Name: "system:api-tokens"}
 )
 
 // Result is the outcome of an action.
@@ -448,6 +451,62 @@ const (
 	// An instance admin asked for an upstream check now. The entry is written before the run starts and carries
 	// state: "started" when no run was under way as the request arrived, "running" when one was.
 	ActionVulnDBRefreshRequested = "vulndb.refresh_requested"
+)
+
+// The personal API token actions (Phase 40, D-14). The target of every row is the token: TargetType TargetTypeAPIToken
+// and TargetID the token's public ID, so the history of one token is found by its ID. No detail key holds a secret
+// word, and the presented token value and its hash are never a detail.
+const (
+	// TargetTypeAPIToken is the target type of every personal API token row.
+	TargetTypeAPIToken = "api_token"
+
+	// A personal API token was created. The entry carries credential_id (the token's ID again), owner_id, name, mode,
+	// env_scope and expires_at, plus env_count and env_ids when the scope is listed (env_ids is sorted, comma-joined and
+	// may be cut at 512 bytes, env_count is always whole; Phase 41, D-05).
+	ActionTokenCreated = "token.created"
+	// A personal API token was revoked: by its owner, because the owner was deleted, or by an instance admin from the
+	// list of every token. The entry carries credential_id, owner_id, name and reason (owner, owner_deleted or admin),
+	// plus owner_kind ("service") for a service account's token.
+	ActionTokenRevoked = "token.revoked"
+	// A personal API token was refused for the first time after its expiry, once per token per process, by the system
+	// actor system:api-tokens. The entry carries credential_id, owner_id and expires_at.
+	ActionTokenExpired = "token.expired"
+	// A personal API token authenticated a request: one row per token per client address per hour, by the owner. The
+	// entry carries credential_id and via, always "bearer", plus previous ("true") when the previous secret of a
+	// rotation was used (Phase 41, D-14).
+	ActionTokenUsed = "token.used"
+	// A personal API token was rotated by its owner: the secret was replaced, name, mode, environments and expiry kept.
+	// The entry carries credential_id, owner_id, name, mode, env_scope, env_count and env_ids (listed scope only; env_ids
+	// is sorted, comma-joined and may be cut at 512 bytes, env_count is always whole), expires_at and previous_until
+	// (when the previous secret stops, RFC 3339, or now). No key holds the new or previous secret, a hash or a hint of
+	// either (Phase 41, D-13).
+	ActionTokenRotated = "token.rotated"
+)
+
+// The service account actions (Phase 42, D-22). The target of every row is the service account: TargetType
+// TargetTypeServiceAccount and TargetID its user ID. The actor is the instance admin who made the change, and each entry
+// carries username. A service account's token rows reuse the token.* actions with owner_kind "service" added. No detail
+// key holds a secret word, and no token value, hash or hint is ever a detail.
+const (
+	// TargetTypeServiceAccount is the target type of every service account row.
+	TargetTypeServiceAccount = "service_account"
+
+	// A service account was created by an instance admin. The entry carries username.
+	ActionServiceAccountCreated = "service_account.created"
+	// A service account was changed by an instance admin. The entry carries username and fields, the comma-joined names
+	// of what changed.
+	ActionServiceAccountUpdated = "service_account.updated"
+	// A service account was disabled. The entry carries username, ended (sessions ended: a service account has none, so
+	// "0") and paused (automations paused: it owns none, so "0"). Disabling revokes no token, so no count of tokens is
+	// recorded (D-13).
+	ActionServiceAccountDisabled = "service_account.disabled"
+	// A disabled service account was enabled again. The entry carries username.
+	ActionServiceAccountEnabled = "service_account.enabled"
+	// A service account was deleted. The entry carries username, ended (sessions ended, "0"), paused (automations
+	// paused, "0") and reassigned (owned things handed to another user, "0": a service account owns none). Its tokens
+	// are revoked in the same transaction, and each one has its own token.revoked entry with reason owner_deleted; the
+	// count is not a detail of this entry.
+	ActionServiceAccountDeleted = "service_account.deleted"
 )
 
 // The scan service actions (Phase 32, D-23, D-02a, D-03). No detail key holds a secret word: Record refuses any key

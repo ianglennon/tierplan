@@ -230,6 +230,10 @@ type authFixture struct {
 	stackStop, stackStart func(context.Context, *dockerx.Client, *types.Project) error
 	// stackDown replaces the Compose SDK's down in the removal of a standalone stack (plan 07-27).
 	stackDown func(context.Context, *dockerx.Client, string) error
+	// jobWaits holds the waits of GET /api/jobs/{jobId}?wait=true; the build makes it when a test leaves it nil.
+	// jobWaitRecheck is how often an open wait re-checks its credential, zero for the default.
+	jobWaits       *api.JobWaits
+	jobWaitRecheck time.Duration
 	// pullsHeartbeat, pullsMaxStreams and pullsMaxLifetime tune the pull stream, and
 	// pullsNodeTimeout the longest one node may pull; zero is the default.
 	jobHub           *jobs.Hub
@@ -430,10 +434,14 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	t.Helper()
 	log := slog.New(slog.NewJSONHandler(f.logs, nil))
 	login := auth.NewLogin(f.st, f.sess, f.aud, 5, 30*time.Minute, f.limiter, log, f.clk.now)
-	checker := rbac.NewChecker(f.st)
+	checker := rbac.NewChecker(f.st, rbac.WithTokenWrites(f.inst.APITokenWritesEnabled))
+	// The composite, like the server: a bearer token or else the session cookie (Phase 40, D-02).
+	composite := auth.NewCompositeAuthenticator(
+		auth.NewBearer(f.st, auth.BearerOptions{Now: f.clk.now, Enabled: f.inst.APITokensEnabled}),
+		auth.NewAuthenticator(f.st, authIdle, f.inst.CookieScope, f.clk.now))
 	opts := httpx.Options{
 		Checker:       checker,
-		Authenticator: auth.NewAuthenticator(f.st, authIdle, f.inst.CookieScope, f.clk.now),
+		Authenticator: composite,
 		Auditor:       f.aud,
 		MutationGuard: auth.NewCSRFGuard(f.sess),
 		PublicOrigin:  f.inst.PublicOrigin,
@@ -478,7 +486,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	}
 	api.RegisterAccess(r, api.AccessDeps{
 		Access: f.access, Store: f.st, Checker: checker, Instance: f.inst, Sessions: f.sess,
-		Limiter: inviteLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
+		Limiter: inviteLimiter, PasswordLimiter: f.pwLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
 	})
 	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Log: log})
 	if f.vulndb != nil {
@@ -833,6 +841,18 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	api.RegisterAudit(r, api.AuditDeps{Store: f.st, RetentionDays: f.auditRetention, Now: f.clk.now, Checker: checker, Refusals: f.aud, Log: log})
 	api.RegisterBackup(r, api.BackupDeps{Store: f.st, Vault: f.v, Audit: f.aud, Instance: f.inst, DataDir: f.dataInfo.Path, Dir: f.backupDir, Scheduler: f.scheduler, AppVersion: "v9.9.9", Now: f.clk.now, Log: log})
 	api.RegisterRestore(r, f.restoreDeps(log))
+	// A fixture that never built the hub (a first build, before the environment service exists) gets a hub
+	// of its own for this route and keeps f.jobHub unset: a hub made here would be cleaned up before the
+	// fake engine is stopped, and the engine would wait for pulls nobody cancels.
+	jobHub := f.jobHub
+	if jobHub == nil {
+		jobHub = jobs.New(jobs.Options{})
+		t.Cleanup(jobHub.Close)
+	}
+	if f.jobWaits == nil {
+		f.jobWaits = api.NewJobWaits(0)
+	}
+	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled})
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}

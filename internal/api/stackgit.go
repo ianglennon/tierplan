@@ -608,7 +608,8 @@ func registerStackGit(r *httpx.Router, s StacksDeps, g GitDeps) {
 			"Turning it on makes the caller the owner (and resumes a paused one), registers the automation to them and starts a check; turning it off forgets the owner. Turning it on or off is audited as git.autodeploy_enabled or git.autodeploy_disabled, and a request that changes nothing records nothing. " +
 			"Answers the stack's git summary. 403 owner_lacks_permission when the caller could not run it themselves; a stack that is not from a repository is 409 stack_not_git. Needs stacks.deploy (Operator).",
 		Tags: []string{"stacks", "git"},
-	}, rbac.Requirement{Perm: rbac.PermStacksDeploy, Scope: rbac.ScopeEnvironment},
+	}, rbac.Requirement{Perm: rbac.PermStacksDeploy, Scope: rbac.ScopeEnvironment}.
+		NeverForTokens("turning on auto-deploy registers an automation that acts with the owner's full authority after the token is gone"),
 		func(ctx context.Context, in *StackGitAutoDeployInput) (*StackGitOutput, error) {
 			return setStackGitAutoDeploy(ctx, s, g, in)
 		})

@@ -78,7 +78,7 @@ function Actor({ entry }: { entry: AuditEntry }) {
   if (entry.actorType === "system") {
     return <TruncatedText mono>{entry.actor}</TruncatedText>;
   }
-  return <ActorName name={entry.actor} deleted={entry.actorDeleted} />;
+  return <ActorName name={entry.actor} deleted={entry.actorDeleted} service={entry.actorService} />;
 }
 
 interface DetailProps {

@@ -516,7 +516,7 @@ func TestIngressGateUpdateBulkRefusesAndNamesNoOtherEnvironment(t *testing.T) {
 		method: http.MethodPost, path: "/api/fleet/updates/run", body: bulkBody(bulkItem(s.e.ID, "service", "shop_web", map[string]string{"shop_web": updDigest('b')})),
 		cookie: instanceAdmin.cookie, csrf: instanceAdmin.csrf,
 	})
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("bulk update: %d %s", rec.Code, rec.Body)
 	}
 	ans := answerOf[bulkAnswer](t, rec)

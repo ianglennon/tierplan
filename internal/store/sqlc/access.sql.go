@@ -34,12 +34,14 @@ func (q *Queries) ConsumeUserLink(ctx context.Context, arg ConsumeUserLinkParams
 }
 
 const countActiveInstanceAdmins = `-- name: CountActiveInstanceAdmins :one
-SELECT COUNT(*) FROM users WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL
+SELECT COUNT(*) FROM users WHERE instance_admin = 1 AND disabled = 0 AND deleted_at IS NULL AND kind = 'user'
 `
 
 // How many instance admins can still sign in. Counted after a change inside the
 // same write transaction, it is what keeps an installation from locking itself
-// out (D-02).
+// out (D-02). Only people count: a service account is never an instance admin,
+// and a row forced to be one must not make the last human admin look
+// replaceable (Phase 42 D-08).
 func (q *Queries) CountActiveInstanceAdmins(ctx context.Context) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countActiveInstanceAdmins)
 	var count int64
@@ -97,7 +99,7 @@ func (q *Queries) DeleteUserMemberships(ctx context.Context, userID string) (int
 }
 
 const getUserByUsernameAny = `-- name: GetUserByUsernameAny :one
-SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at FROM users WHERE username = ?
+SELECT id, username, password_hash, created_at, updated_at, password_changed_at, failed_count, locked_until, disabled, instance_admin, display_name, email, deleted_at, last_login_at, kind, description, created_by FROM users WHERE username = ?
 `
 
 // Finds a username whether the user is live or a tombstone (deleted_at set). A
@@ -120,6 +122,9 @@ func (q *Queries) GetUserByUsernameAny(ctx context.Context, username string) (Us
 		&i.Email,
 		&i.DeletedAt,
 		&i.LastLoginAt,
+		&i.Kind,
+		&i.Description,
+		&i.CreatedBy,
 	)
 	return i, err
 }
@@ -127,7 +132,7 @@ func (q *Queries) GetUserByUsernameAny(ctx context.Context, username string) (Us
 const getUserDetail = `-- name: GetUserDetail :one
 SELECT u.id, u.username, u.display_name, u.email, u.instance_admin, u.disabled,
        u.locked_until, u.password_hash, u.last_login_at, u.created_at, u.updated_at,
-       u.deleted_at, l.expires_at AS link_expires_at,
+       u.deleted_at, u.kind, l.expires_at AS link_expires_at,
        (SELECT COUNT(*) FROM team_members m WHERE m.user_id = u.id) AS team_count
 FROM users u
 LEFT JOIN user_links l ON l.user_id = u.id
@@ -147,6 +152,7 @@ type GetUserDetailRow struct {
 	CreatedAt     int64
 	UpdatedAt     int64
 	DeletedAt     sql.NullInt64
+	Kind          string
 	LinkExpiresAt sql.NullInt64
 	TeamCount     int64
 }
@@ -170,6 +176,7 @@ func (q *Queries) GetUserDetail(ctx context.Context, id string) (GetUserDetailRo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.Kind,
 		&i.LinkExpiresAt,
 		&i.TeamCount,
 	)
@@ -177,7 +184,7 @@ func (q *Queries) GetUserDetail(ctx context.Context, id string) (GetUserDetailRo
 }
 
 const getUserLinkByHash = `-- name: GetUserLinkByHash :one
-SELECT l.user_id, l.kind, l.expires_at, u.username, u.disabled, u.deleted_at
+SELECT l.user_id, l.kind, l.expires_at, u.username, u.disabled, u.deleted_at, u.kind AS user_kind
 FROM user_links l
 JOIN users u ON u.id = l.user_id
 WHERE l.token_hash = ? AND l.expires_at > ?
@@ -195,11 +202,13 @@ type GetUserLinkByHashRow struct {
 	Username  string
 	Disabled  int64
 	DeletedAt sql.NullInt64
+	UserKind  string
 }
 
 // A link that has not expired, with the state of the user it belongs to. The
 // caller refuses a disabled or deleted user with the same answer as an unknown
-// link.
+// link. user_kind is the user's kind, so a link that somehow names a service
+// account is refused too (Phase 42 D-10).
 func (q *Queries) GetUserLinkByHash(ctx context.Context, arg GetUserLinkByHashParams) (GetUserLinkByHashRow, error) {
 	row := q.db.QueryRowContext(ctx, getUserLinkByHash, arg.TokenHash, arg.ExpiresAt)
 	var i GetUserLinkByHashRow
@@ -210,6 +219,7 @@ func (q *Queries) GetUserLinkByHash(ctx context.Context, arg GetUserLinkByHashPa
 		&i.Username,
 		&i.Disabled,
 		&i.DeletedAt,
+		&i.UserKind,
 	)
 	return i, err
 }
@@ -321,7 +331,7 @@ SELECT u.id, u.username, u.display_name, u.email, u.instance_admin, u.disabled,
        (SELECT COUNT(*) FROM team_members m WHERE m.user_id = u.id) AS team_count
 FROM users u
 LEFT JOIN user_links l ON l.user_id = u.id
-WHERE u.deleted_at IS NULL
+WHERE u.deleted_at IS NULL AND u.kind = 'user'
 ORDER BY u.username
 `
 
@@ -341,7 +351,8 @@ type ListUsersForAdminRow struct {
 
 // Every user who is not deleted, for the admin's users table, with the expiry of
 // the invite link they hold (NULL when none) and how many teams they belong to.
-// The status is worked out in Go so the precedence lives in one place.
+// The status is worked out in Go so the precedence lives in one place. People
+// only: a service account has its own list (Phase 42 D-16).
 func (q *Queries) ListUsersForAdmin(ctx context.Context) ([]ListUsersForAdminRow, error) {
 	rows, err := q.db.QueryContext(ctx, listUsersForAdmin)
 	if err != nil {

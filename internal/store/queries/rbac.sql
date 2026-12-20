@@ -12,8 +12,9 @@ ON CONFLICT (assignment_id, permission) DO NOTHING;
 
 -- name: GetUserAccessFlags :one
 -- What decides whether a user may act at all, and as whom: the instance flag,
--- the disabled switch and the tombstone.
-SELECT instance_admin, disabled, deleted_at FROM users WHERE id = ?;
+-- the disabled switch and the tombstone, plus the kind so a caller can tell a
+-- service account from a person (Phase 42 D-06).
+SELECT instance_admin, disabled, deleted_at, kind FROM users WHERE id = ?;
 
 -- name: ListUserAssignments :many
 -- Every assignment that reaches a user: the ones made to the user and the ones

@@ -257,6 +257,9 @@ var Tables = map[string]Class{
 	// A join token never travels: a restored server is enrolled into with a new token, as for agents.
 	"ingress_join_tokens": Excluded,
 	"backup_runs":         Excluded,
+	// API tokens never travel: a restored instance starts with none (CP-9).
+	"api_tokens":     Excluded,
+	"api_token_envs": Excluded,
 
 	// Bookkeeping written by the export and restore code itself.
 	"app_meta":         Special, // instance identity and the audit-prune anchor; carried by hand
