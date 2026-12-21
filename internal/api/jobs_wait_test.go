@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -358,6 +359,25 @@ func TestJobWaitRecheck(t *testing.T) {
 		ended(t, rec, http.StatusUnauthorized, "invalid_token")
 		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
 			t.Errorf("WWW-Authenticate = %q, want the bearer challenge", got)
+		}
+	})
+
+	// A recheck that could not look the token up is not a revoked token: the script is told to try again, not that its credential
+	// ended (DEBT-06, D-17). The job is not handed over either way (T-47-16).
+	t.Run("credential lookup failed", func(t *testing.T) {
+		t.Parallel()
+		f, _, id := open(t, "user:id-operator-1")
+		_, secret := mintToken(t, f.authFixture, "operator-1", nil)
+		ch := sendWait(t, f, bearerReq(secret, "/api/jobs/"+id+"?wait=true&timeout=50"))
+		waitHeld(t, f, 1)
+		// The token's recheck query now fails with an error that is not sql.ErrNoRows.
+		if _, err := f.st.Write.Exec(`ALTER TABLE api_tokens RENAME TO api_tokens_gone`); err != nil {
+			t.Fatal(err)
+		}
+		rec := testsupport.Await(t, "the wait whose credential could not be checked", ch)
+		ended(t, rec, http.StatusServiceUnavailable, "jobs_unavailable")
+		if got := rec.Header().Get("Retry-After"); got != httpx.JobRetryAfter {
+			t.Errorf("Retry-After = %q, want %q", got, httpx.JobRetryAfter)
 		}
 	})
 

@@ -131,23 +131,35 @@ func EnvFrom(ctx context.Context) *Env {
 // fails closed. On a context that did not come through Guarded it is true,
 // because there is nothing to re-check.
 func StillAuthorized(ctx context.Context) bool {
-	fn, ok := ctx.Value(recheckKey{}).(func(context.Context) bool)
+	ok, err := StillAuthorizedErr(ctx)
+	return ok && err == nil
+}
+
+// StillAuthorizedErr makes the same checks as StillAuthorized, but a failed lookup is
+// returned as an error instead of counting as false, for a caller that must tell
+// "no longer authorised" (false, nil) apart from "could not check" (false, err):
+// the job wait, which answers a retryable 503 for the second and the credential's
+// own refusal for the first. It is (true, nil) on a context that did not come
+// through Guarded.
+func StillAuthorizedErr(ctx context.Context) (bool, error) {
+	fn, ok := ctx.Value(recheckKey{}).(func(context.Context) (bool, error))
 	if !ok {
-		return true
+		return true, nil
 	}
 	return fn(ctx)
 }
 
 // recheck builds the closure Guarded stores for StillAuthorized: the same checks
 // authorize makes, in the same order (session, token, visibility, environment,
-// then permission), for this principal, requirement, method and environment.
-func (r *Router) recheck(route, method string, p *rbac.Principal, need rbac.Requirement, envID string) func(context.Context) bool {
-	return func(ctx context.Context) bool {
-		deny := func(why string, err error) bool {
+// then permission), for this principal, requirement, method and environment. A
+// plain denial returns (false, nil); a lookup that failed returns (false, err).
+func (r *Router) recheck(route, method string, p *rbac.Principal, need rbac.Requirement, envID string) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		deny := func(why string, err error) (bool, error) {
 			if err != nil {
 				r.opts.Logger.Warn("a long-lived stream is no longer authorised", "route", route, "why", why, "error", err)
 			}
-			return false
+			return false, err
 		}
 		rc, canRecheck := r.opts.Authenticator.(SessionRechecker)
 		// A token's revocation and expiry are only seen through Recheck, so a
@@ -189,7 +201,7 @@ func (r *Router) recheck(route, method string, p *rbac.Principal, need rbac.Requ
 		if d.Err != nil || !d.Allowed {
 			return deny("permission", d.Err)
 		}
-		return true
+		return true, nil
 	}
 }
 
