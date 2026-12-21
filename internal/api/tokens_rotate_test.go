@@ -289,6 +289,38 @@ func TestTokenRotateAPI(t *testing.T) {
 		refusal(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`), http.StatusTooManyRequests, "rate_limited")
 	})
 
+	// Leaving expiresAt out keeps the stored expiry, and one that has passed is refused. That refusal
+	// comes before the password too, so a wrong password on such a request costs nothing (D-16).
+	t.Run("an expired token with expiresAt omitted spends no password attempt", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		body, err := json.Marshal(map[string]any{
+			"name": "ci", "mode": "write", "currentPassword": goodPassword,
+			"expiresAt": f.clk.now().Add(time.Hour).Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := created(t, f, cookie, csrf, string(body))
+		withLimiter(f, 2)
+		// Age the row rather than the shared fake clock: the token expired an hour ago.
+		if _, err := f.st.Write.Exec(`UPDATE api_tokens SET expires_at = expires_at - ?`, int64(2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		for _, pw := range []string{"wrong-password-1", "wrong-password-2", goodPassword} {
+			refusal(t, f.rotateToken(t, cookie, csrf, old.Token.ID, fmt.Sprintf(`{"currentPassword":%q}`, pw)),
+				http.StatusUnprocessableEntity, "invalid_token_expiry")
+		}
+		if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
+			t.Errorf("audit rows = %+v, want none: a refused request writes no password attempt", rows)
+		}
+		// The budget is whole: two correct attempts go through and only the third is limited.
+		rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
+		rotated(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`))
+		refusal(t, f.rotateToken(t, cookie, csrf, old.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`), http.StatusTooManyRequests, "rate_limited")
+	})
+
 	t.Run("writes off", func(t *testing.T) {
 		t.Parallel()
 		f := newAuthFixture(t, config.Config{})

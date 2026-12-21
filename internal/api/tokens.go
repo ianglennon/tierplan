@@ -372,7 +372,7 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 			"While API tokens are off: 409 api_tokens_disabled. An unknown, revoked or another user's token: 404 token_not_found. " +
 			"A revived token whose name a live token has: 409 token_name_taken; over the limit: 409 token_limit. An expiry that is not in the " +
 			"future: 422 invalid_token_expiry, checked before the password, so it spends no password attempt. Leaving expiresAt out keeps the current expiry, " +
-			"unless it has already passed (422 invalid_token_expiry). Audited as token.rotated. Session only: a token is refused with session_required.",
+			"unless it has already passed (422 invalid_token_expiry, also checked before the password). Audited as token.rotated. Session only: a token is refused with session_required.",
 		Tags: []string{"account"},
 	}, rbac.SelfServiceSessionOnly, func(ctx context.Context, in *RotateMyTokenInput) (*RotatedMyTokenOutput, error) {
 		p, err := self(ctx)
@@ -401,9 +401,10 @@ func registerTokens(r *httpx.Router, d AccessDeps) {
 					"Write tokens are turned off, so a token that can write can't be rotated now.")
 			}
 			// The expiry is checked before the password, so a request that is going to fail anyway does not
-			// spend one of the attempts the password change shares (IN-04). The token was found above, for
-			// its owner only, so this tells a caller nothing new.
-			if err := d.Access.ValidateRotateToken(input); err != nil {
+			// spend one of the attempts the password change shares (IN-04). A request that keeps the stored
+			// expiry is checked against the stored row, so an expired token is refused here too (D-16). The
+			// token was found above, for its owner only, so this tells a caller nothing new.
+			if err := d.Access.ValidateRotateTokenFor(ctx, p.ID, in.ID, input); err != nil {
 				return nil, tokenError(d, "rotate token", err)
 			}
 			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent, nil); err != nil {
