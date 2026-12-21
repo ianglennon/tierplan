@@ -985,6 +985,133 @@ func TestStillAuthorizedMirrorsTheVisibilityFirstOrder(t *testing.T) {
 	}
 }
 
+// failingEnvs is an EnvResolver whose lookup fails with err, as a database error would, when err is set.
+type failingEnvs struct {
+	fakeEnvs
+	err error
+}
+
+func (f *failingEnvs) Resolve(ctx context.Context, id string) (Env, error) {
+	if f.err != nil {
+		return Env{}, f.err
+	}
+	return f.fakeEnvs.Resolve(ctx, id)
+}
+
+// TestStillAuthorizedErrTellsALookupFailureFromADenial pins the two outcomes of a recheck apart (DEBT-06, D-17): a principal that
+// is no longer authorised is (false, nil), a lookup that failed is (false, err), and StillAuthorized, which the long-lived
+// streams call, is false for both, so a stream still fails closed.
+func TestStillAuthorizedErrTellsALookupFailureFromADenial(t *testing.T) {
+	storeDown := errors.New("session store down")
+	envDown := errors.New("environment store down")
+	closeRead := func(t *testing.T, f *fixture) {
+		t.Helper()
+		if err := f.s.Read.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const envRoute, instRoute = "/api/env/{envId}/probe", "/api/probe-instance"
+	cases := []struct {
+		name    string
+		route   string
+		user    string
+		change  func(t *testing.T, f *fixture, ra *recheckAuth, envs *failingEnvs)
+		wantOK  bool
+		wantErr error
+	}{
+		{name: "everything is still allowed", route: envRoute, user: "admin-user", wantOK: true,
+			change: func(*testing.T, *fixture, *recheckAuth, *failingEnvs) {}},
+		{name: "the session recheck says it is no longer valid", route: envRoute, user: "admin-user",
+			change: func(_ *testing.T, _ *fixture, ra *recheckAuth, _ *failingEnvs) { ra.set(true, nil) }},
+		{name: "the session recheck returns an error", route: envRoute, user: "admin-user", wantErr: storeDown,
+			change: func(_ *testing.T, _ *fixture, ra *recheckAuth, _ *failingEnvs) { ra.set(false, storeDown) }},
+		{name: "the environment is gone", route: envRoute, user: "admin-user",
+			change: func(_ *testing.T, _ *fixture, _ *recheckAuth, envs *failingEnvs) { delete(envs.fakeEnvs, "env-on") }},
+		{name: "the environment is disabled", route: envRoute, user: "admin-user",
+			change: func(_ *testing.T, _ *fixture, _ *recheckAuth, envs *failingEnvs) {
+				envs.fakeEnvs["env-on"] = Env{ID: "env-on", Name: "On", Enabled: false}
+			}},
+		{name: "the environment lookup fails", route: envRoute, user: "viewer", wantErr: envDown,
+			change: func(_ *testing.T, _ *fixture, _ *recheckAuth, envs *failingEnvs) { envs.err = envDown }},
+		{name: "the visibility lookup fails", route: envRoute, user: "viewer", wantErr: errAny,
+			change: func(t *testing.T, f *fixture, _ *recheckAuth, _ *failingEnvs) { closeRead(t, f) }},
+		{name: "the grant on the environment is removed", route: envRoute, user: "viewer",
+			change: func(t *testing.T, f *fixture, _ *recheckAuth, _ *failingEnvs) {
+				if _, err := f.s.Write.Exec(`DELETE FROM role_assignments WHERE principal_id = 'viewer'`); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "the permission check fails", route: instRoute, user: "admin-user", wantErr: errAny,
+			change: func(t *testing.T, f *fixture, _ *recheckAuth, _ *failingEnvs) { closeRead(t, f) }},
+		{name: "the permission check denies without an error", route: instRoute, user: "admin-user",
+			change: func(t *testing.T, f *fixture, _ *recheckAuth, _ *failingEnvs) {
+				if _, err := f.s.Write.Exec(`UPDATE users SET instance_admin = 0 WHERE id = 'admin-user'`); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ra := &recheckAuth{}
+			envs := &failingEnvs{fakeEnvs: fakeEnvs{"env-on": {ID: "env-on", Name: "On", Enabled: true}}}
+			f := newFixture(t, func(o *Options) { o.Authenticator = ra; o.EnvResolver = envs })
+			f.addUser(t, "viewer")
+			f.grant(t, "viewer", "viewer", "env-on")
+			var okBefore, okAfter, strictBefore, strictAfter bool
+			var errBefore, errAfter error
+			probe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				strictBefore, errBefore = StillAuthorizedErr(r.Context())
+				okBefore = StillAuthorized(r.Context())
+				c.change(t, f, ra, envs)
+				strictAfter, errAfter = StillAuthorizedErr(r.Context())
+				okAfter = StillAuthorized(r.Context())
+				_, _ = w.Write([]byte("ok"))
+			})
+			f.r.Guarded(http.MethodGet, c.route, rbac.Require(probePerm(c.route)), probe)
+			path := "/api/probe-instance"
+			if c.route == envRoute {
+				path = "/api/env/env-on/probe"
+			}
+			if rec := do(f.r.Handler(), http.MethodGet, path, as(c.user)); rec.Code != http.StatusOK {
+				t.Fatalf("probe = %d, want 200: %s", rec.Code, rec.Body)
+			}
+			if !strictBefore || errBefore != nil || !okBefore {
+				t.Fatalf("before the change: StillAuthorizedErr = (%v, %v), StillAuthorized = %v, want (true, nil) and true", strictBefore, errBefore, okBefore)
+			}
+			if strictAfter != c.wantOK {
+				t.Errorf("StillAuthorizedErr ok = %v, want %v", strictAfter, c.wantOK)
+			}
+			switch {
+			case c.wantErr == nil && errAfter != nil:
+				t.Errorf("StillAuthorizedErr error = %v, want nil for a plain denial", errAfter)
+			case c.wantErr == errAny && errAfter == nil:
+				t.Errorf("StillAuthorizedErr error = nil, want the lookup error")
+			case c.wantErr != nil && c.wantErr != errAny && !errors.Is(errAfter, c.wantErr):
+				t.Errorf("StillAuthorizedErr error = %v, want %v", errAfter, c.wantErr)
+			}
+			// The streams' answer: true only when the principal is authorised and nothing failed.
+			if want := c.wantOK && errAfter == nil; okAfter != want {
+				t.Errorf("StillAuthorized = %v, want %v", okAfter, want)
+			}
+		})
+	}
+
+	if ok, err := StillAuthorizedErr(context.Background()); !ok || err != nil {
+		t.Fatalf("StillAuthorizedErr on a context that did not come through Guarded = (%v, %v), want (true, nil)", ok, err)
+	}
+}
+
+// errAny stands for "some lookup error", for a row that cannot name the error a closed database returns.
+var errAny = errors.New("any lookup error")
+
+// probePerm is the permission of the probe route a StillAuthorizedErr row uses.
+func probePerm(route string) rbac.Perm {
+	if route == "/api/probe-instance" {
+		return rbac.PermAuditRead
+	}
+	return rbac.PermContainersRead
+}
+
 func TestStillAuthorizedIsTrueForAnInstanceAdminOnAnExistingEnabledEnvironment(t *testing.T) {
 	f := newFixture(t, nil)
 	var got bool
