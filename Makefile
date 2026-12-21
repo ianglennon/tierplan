@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -248,18 +248,20 @@ test-summary:
 # real tierplan-ingress image the same way (23-16), so that is built first too.
 # The virtual IP tests run the keepalived image (26-01), built first as well. The scan tests
 # run the real scanner image (tierplan-scanner:dev, 30-23), so that is built first too.
+# TIERPLAN_TEST_REQUIRE_IMAGES=1 makes a test fail when an image it needs is missing. A
+# plain `go test` skips it and names the target that builds the image.
 #
 # Only the packages whose tests change under the tag run (D-05 shuffles them):
 # scripts/tagged-packages.sh derives the list, so a newly tagged package is never
 # missed, and an empty list fails the target. Every other internal package is the
 # unit suite, which `make test` already ran. $(shell) expands inside the recipe
 # only, so no other target pays for `go list`.
-test-int: agent-image ingress-image keepalived-image scanner-image
+test-int: agent-image agent-release-images ingress-image keepalived-image scanner-image
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh integration)"; \
 	if [ -z "$$pkgs" ]; then echo "test-int: no package has integration-tagged tests" >&2; exit 1; fi; \
 	echo "test-int: $$pkgs"; \
 	mkdir -p $(TEST_RESULTS); rm -f $(TEST_RESULTS)/integration.json; \
-	$(GOTESTSUM) --format pkgname --jsonfile $(TEST_RESULTS)/integration.json -- -tags=integration -race -count=1 -shuffle=on -timeout 70m $$pkgs
+	TIERPLAN_TEST_REQUIRE_IMAGES=1 $(GOTESTSUM) --format pkgname --jsonfile $(TEST_RESULTS)/integration.json -- -tags=integration -race -count=1 -shuffle=on -timeout 70m $$pkgs
 
 # The multi-node suite (D-57, D-58), build tag `swarm`: real agents in a dind swarm
 # of 3 managers and 1 worker, for the engine TIERPLAN_TEST_ENGINE names (default
@@ -269,12 +271,12 @@ test-int: agent-image ingress-image keepalived-image scanner-image
 # swarm-tagged package (internal/agents) runs, derived like test-int's list. One
 # engine takes about 55 minutes on the dev host, so the 80 minute timeout (CI allows
 # 90 for the job, D-22) is a margin, not a target.
-test-swarm: agent-image ingress-image keepalived-image scanner-image
+test-swarm: agent-image agent-release-images ingress-image keepalived-image scanner-image
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh swarm)"; \
 	if [ -z "$$pkgs" ]; then echo "test-swarm: no package has swarm-tagged tests" >&2; exit 1; fi; \
 	echo "test-swarm: $$pkgs"; \
 	mkdir -p $(TEST_RESULTS); rm -f $(TEST_RESULTS)/swarm.json; \
-	$(GOTESTSUM) --format pkgname --jsonfile $(TEST_RESULTS)/swarm.json -- -tags=swarm -race -count=1 -shuffle=on -timeout 80m $$pkgs
+	TIERPLAN_TEST_REQUIRE_IMAGES=1 $(GOTESTSUM) --format pkgname --jsonfile $(TEST_RESULTS)/swarm.json -- -tags=swarm -race -count=1 -shuffle=on -timeout 80m $$pkgs
 
 smoke:
 	scripts/smoke.sh
@@ -484,8 +486,7 @@ image-smoke:
 # tierplan-agent:dev) and loaded into the local engine. The context is laid out as goreleaser lays it
 # out: $TARGETPLATFORM/tierplan-agent plus agent/image/state/ plus LICENSE and NOTICE. The binary is a
 # plain build (version "dev"); set AGENT_VERSION=v0.1.0 to stamp one. The
-# self-update tests build two, make agent-image AGENT_VERSION=v0.2.0
-# AGENT_TAG=tierplan-agent:v0.2.0 and the same for v0.2.1. Needs Docker with buildx.
+# self-update tests need two such images, which agent-release-images builds. Needs Docker with buildx.
 AGENT_ARCH ?= $(shell go env GOARCH)
 AGENT_CTX := .devdata/agent-image
 AGENT_VERSION_PKG := github.com/ianglennon/tierplan/agent/internal/version
@@ -499,6 +500,15 @@ agent-image:
 		-ldflags "-s -w $(if $(AGENT_VERSION),-X $(AGENT_VERSION_PKG).Version=$(AGENT_VERSION))" \
 		-o $(CURDIR)/$(AGENT_CTX)/linux/$(AGENT_ARCH)/tierplan-agent ./cmd/tierplan-agent
 	docker buildx build --platform linux/$(AGENT_ARCH) -f agent/Dockerfile -t $(AGENT_TAG) --load $(AGENT_CTX)
+
+# The two agent images the self-update tests move between (internal/agents), built from
+# this tree with a release version stamped in: an update from the first to the second.
+# One after the other, and after agent-image, because all of them use AGENT_CTX.
+AGENT_TEST_RELEASES := v0.2.0 v0.2.1
+agent-release-images: agent-image
+	@set -e; for v in $(AGENT_TEST_RELEASES); do \
+		$(MAKE) --no-print-directory agent-image AGENT_TAG=tierplan-agent:$$v AGENT_VERSION=$$v; \
+	done
 
 # Runs tierplan-agent:dev with the documented hardening flags: UID 1000, no
 # root capability left, no-new-privileges (also without the security option, as

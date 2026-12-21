@@ -48,26 +48,20 @@ func hostClient(t testing.TB) *client.Client {
 // LoadAgentImage streams `docker save tierplan-agent:dev` from this machine's
 // engine into `docker load` on every node and tags it
 // ghcr.io/ianglennon/tierplan-agent:edge, the image a development server's
-// install commands name. When the image does not exist the test is skipped with
-// the command that builds it.
+// install commands name. RequireLocalImage says what happens when it does not exist.
 func LoadAgentImage(t testing.TB, nodes ...*Node) {
 	t.Helper()
-	if _, err := hostClient(t).ImageInspect(context.Background(), LocalAgentImage); err != nil {
-		t.Skipf("the agent image %s is not on this machine's engine (%v): run `make agent-image` first", LocalAgentImage, err)
-	}
+	RequireLocalImage(context.Background(), t, hostClient(t), LocalAgentImage, "make agent-image")
 	loadImage(t, LocalAgentImage, ReleaseAgentImage, nodes)
 }
 
-// LoadAgentImageAs is LoadAgentImage for an image built under another tag (make
-// agent-image AGENT_VERSION=v0.2.1 AGENT_TAG=tierplan-agent:v0.2.1): it copies src
+// LoadAgentImageAs is LoadAgentImage for an image built under another tag (`make
+// agent-release-images` builds tierplan-agent:v0.2.0 and :v0.2.1): it copies src
 // into every node and tags it as target, the name an install command or an update
-// of that version uses. The test is skipped, with the command that builds src, when
-// this machine's engine does not have it.
+// of that version uses.
 func LoadAgentImageAs(t testing.TB, src, target string, nodes ...*Node) {
 	t.Helper()
-	if _, err := hostClient(t).ImageInspect(context.Background(), src); err != nil {
-		t.Skipf("the agent image %s is not on this machine's engine (%v): run `make agent-image AGENT_TAG=%s AGENT_VERSION=<version>` first", src, err, src)
-	}
+	RequireLocalImage(context.Background(), t, hostClient(t), src, "make agent-release-images")
 	loadImage(t, src, target, nodes)
 }
 

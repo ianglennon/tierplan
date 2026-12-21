@@ -37,13 +37,10 @@ const (
 
 // LoadScannerImage streams `docker save tierplan-scanner:dev` from this machine's
 // engine into `docker load` on every node, with no retag: the agent is told to run
-// that name. When the image does not exist the test is skipped with the command
-// that builds it.
+// that name. RequireLocalImage says what happens when the image does not exist.
 func LoadScannerImage(t testing.TB, nodes ...*Node) {
 	t.Helper()
-	if _, err := hostClient(t).ImageInspect(context.Background(), LocalScannerImage); err != nil {
-		t.Skipf("the scanner image %s is not on this machine's engine (%v): run `make scanner-image` first", LocalScannerImage, err)
-	}
+	RequireLocalImage(context.Background(), t, hostClient(t), LocalScannerImage, "make scanner-image")
 	loadImage(t, LocalScannerImage, "", nodes)
 }
 

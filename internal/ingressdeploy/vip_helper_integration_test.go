@@ -104,9 +104,7 @@ func vhHostClient(t testing.TB) *client.Client {
 func newVIPHelperRig(t *testing.T) *vipHelperRig {
 	t.Helper()
 	host := vhHostClient(t)
-	if _, err := host.ImageInspect(testsupport.Context(t), vhImage); err != nil {
-		t.Skipf("the keepalived image %s is not on this machine's engine (%v): run `make keepalived-image` first", vhImage, err)
-	}
+	dockertest.RequireLocalImage(testsupport.Context(t), t, host, vhImage, "make keepalived-image")
 	sw := dockertest.StartSwarm(t, dockertest.EngineFromEnv(), 1, 2)
 	dockertest.LoadImage(t, vhImage, sw.Nodes()...)
 	dockertest.LoadImage(t, traefiktest.WhoamiImage, sw.Nodes()...)

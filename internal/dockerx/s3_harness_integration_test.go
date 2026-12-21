@@ -138,9 +138,7 @@ func s3HostClient(t testing.TB) *client.Client {
 func newS3Swarm(t *testing.T) *s3Rig {
 	t.Helper()
 	host := s3HostClient(t)
-	if _, err := host.ImageInspect(testsupport.Context(t), s3Image); err != nil {
-		t.Skipf("the keepalived image %s is not on this machine's engine (%v): run `make keepalived-image` first", s3Image, err)
-	}
+	dockertest.RequireLocalImage(testsupport.Context(t), t, host, s3Image, "make keepalived-image")
 	sw := dockertest.StartSwarm(t, dockertest.EngineFromEnv(), 1, 2)
 	dockertest.LoadImage(t, s3Image, sw.Nodes()...)
 	dockertest.LoadImage(t, traefiktest.WhoamiImage, sw.Nodes()...)
