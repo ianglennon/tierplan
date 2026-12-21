@@ -6,6 +6,7 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -530,6 +531,72 @@ func TestServiceAccountWriteTokenAsksTheAdminsPassword(t *testing.T) {
 		}
 		if rec := f.createSAToken(t, cookie, csrf, id, writeBody("three", goodPassword)); rec.Code != http.StatusTooManyRequests {
 			t.Fatalf("third valid write create = %d %s, want 429", rec.Code, rec.Body)
+		}
+	})
+
+	// Leaving expiresAt out keeps the stored expiry, and one that has passed is refused before the
+	// password is looked at, so the admin's wrong password costs nothing (D-16).
+	t.Run("an expired token with expiresAt omitted spends no password attempt", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		id := f.addServiceAccount(t, "deploy-bot", "")
+		body, err := json.Marshal(map[string]any{
+			"name": "ci", "mode": "write", "currentPassword": goodPassword,
+			"expiresAt": f.clk.now().Add(time.Hour).Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := f.mustCreateSAToken(t, cookie, csrf, id, string(body))
+		withLimiter(f, 2)
+		// Age the row rather than the shared fake clock: the token expired an hour ago.
+		if _, err := f.st.Write.Exec(`UPDATE api_tokens SET expires_at = expires_at - ?`, int64(2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		for _, pw := range []string{"wrong-password-1", "wrong-password-2", goodPassword} {
+			rec := f.rotateSAToken(t, cookie, csrf, id, live.Token.ID, fmt.Sprintf(`{"currentPassword":%q}`, pw))
+			if rec.Code != http.StatusUnprocessableEntity || problemType(t, rec) != "invalid_token_expiry" {
+				t.Fatalf("expired keep-expiry rotation with %q = %d %s, want 422 invalid_token_expiry", pw, rec.Code, rec.Body)
+			}
+		}
+		if rows := f.audits(t, "token.rotated"); len(rows) != 0 {
+			t.Errorf("token.rotated rows = %+v, want none: a refused request writes no password attempt", rows)
+		}
+		// The budget is whole: two correct attempts go through and only the third is limited.
+		for i := range 2 {
+			if rec := f.rotateSAToken(t, cookie, csrf, id, live.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`); rec.Code != http.StatusOK {
+				t.Fatalf("correct rotation %d = %d %s, want 200 (budget untouched)", i+1, rec.Code, rec.Body)
+			}
+		}
+		if rec := f.rotateSAToken(t, cookie, csrf, id, live.Token.ID, `{"expiresAt":null,"currentPassword":"`+goodPassword+`"}`); rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("third correct rotation = %d %s, want 429", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("a live token with expiresAt omitted rotates and keeps its expiry", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		id := f.addServiceAccount(t, "deploy-bot", "")
+		body, err := json.Marshal(map[string]any{
+			"name": "ci", "mode": "write", "currentPassword": goodPassword,
+			"expiresAt": f.clk.now().Add(time.Hour).Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		live := f.mustCreateSAToken(t, cookie, csrf, id, string(body))
+		rec := f.rotateSAToken(t, cookie, csrf, id, live.Token.ID, `{"currentPassword":"`+goodPassword+`"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("live keep-expiry rotation = %d %s, want 200", rec.Code, rec.Body)
+		}
+		var out tokenRotatedResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if live.Token.ExpiresAt == nil || out.Token.ExpiresAt == nil || *out.Token.ExpiresAt != *live.Token.ExpiresAt {
+			t.Errorf("kept expiry = %v, want %v", out.Token.ExpiresAt, live.Token.ExpiresAt)
 		}
 	})
 
