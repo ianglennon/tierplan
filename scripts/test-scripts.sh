@@ -714,6 +714,56 @@ expect_out "swarm-shards-check-pattern-space says why" "contains a quote or a sp
 expect fail "swarm-shards-check-unknown-option" scripts/swarm-shards.sh check --nope
 expect pass "swarm-shards-check-repository" scripts/swarm-shards.sh check
 expect_out "swarm-shards-check-repository counts the shards" "shared 1 test, rest "
+expect_out "swarm-shards-check-repository counts the CI legs" "4 CI legs in 2 jobs"
+
+# The CI half of the guard (47-03, D-04 amended): the jobs that run make test-swarm are held
+# to the script's names, the engines, the runner hosts and the order of the jobs. The list
+# file keeps these cases off the compiler.
+sl="--list-file ${sw}/list-ok.txt"
+# shellcheck disable=SC2086 # sl is two words on purpose
+expect pass "swarm-shards-ci-ok" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-ok.yml"
+expect_out "swarm-shards-ci-ok counts the legs and jobs" "4 CI legs in 2 jobs"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-missing-shard" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-missing-shard.yml"
+expect_out "swarm-shards-ci-missing-shard names the engine" "engine 24"
+expect_out "swarm-shards-ci-missing-shard names the shard" "shard rest"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-shared-host" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-shared-host.yml"
+expect_out "swarm-shards-ci-shared-host names both VMs" "bp-a and bp-c"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-unknown-shard" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-unknown-shard.yml"
+expect_out "swarm-shards-ci-unknown-shard names the shard" "everything"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-no-swarm-job" scripts/swarm-shards.sh check ${sl} --workflow scripts/testdata/timeouts/ci-ok.yml
+expect_out "swarm-shards-ci-no-swarm-job says so" "no swarm matrix was found"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-missing-workflow" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/no-such-workflow.yml"
+sed 's/ SWARM_SHARD=[$]{{ matrix.shard }}//' "${sw}/ci-ok.yml" >"${scratch}/ci-no-shard-flag.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-no-shard-flag" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-no-shard-flag.yml"
+expect_out "swarm-shards-ci-no-shard-flag says the run step does not pass the shard" "the run step does not pass the shard"
+sed 's/shard: rest/shard: shared/' "${sw}/ci-ok.yml" >"${scratch}/ci-all-shared.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-two-jobs-one-shard" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-all-shared.yml"
+expect_out "swarm-shards-ci-two-jobs-one-shard names shared as run by two jobs" "shard shared is run by two CI jobs"
+expect_out "swarm-shards-ci-two-jobs-one-shard names rest as run by none" "shard rest is run by no CI job"
+sed '0,/shard: rest/s//shard: shared/' "${sw}/ci-ok.yml" >"${scratch}/ci-mixed-shards.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-mixed-shards" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-mixed-shards.yml"
+expect_out "swarm-shards-ci-mixed-shards says a job names two shards" "swarm-rest's legs name more than one shard"
+sed 's/needs: \[changes, swarm\]/needs: [changes]/' "${sw}/ci-ok.yml" >"${scratch}/ci-no-needs.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-no-needs" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-no-needs.yml"
+expect_out "swarm-shards-ci-no-needs names both jobs" "swarm-rest does not list swarm in its needs"
+# a needs written over several lines is not read, so the guard fails rather than passes
+sed 's/needs: \[changes, swarm\]/needs:\n      - swarm/' "${sw}/ci-ok.yml" >"${scratch}/ci-needs-block.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-needs-block" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-needs-block.yml"
+# a VM the runner-host table does not know
+sed 's/vm: bp-b/vm: bp-z/' "${sw}/ci-ok.yml" >"${scratch}/ci-unknown-vm.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-unknown-vm" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-unknown-vm.yml"
+expect_out "swarm-shards-ci-unknown-vm names the VM" "bp-z"
 
 # --- Timeout margins (06.1-10, D-22): go test -timeout sits 10 minutes under the job ---
 expect pass "timeouts-ok" scripts/timeouts-check.sh scripts/testdata/timeouts/ci-ok.yml scripts/testdata/timeouts/Makefile

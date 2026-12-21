@@ -1,0 +1,37 @@
+# Fixture for scripts/swarm-shards.sh check: shared on bp-a and bp-b, then rest on the same VMs after it; the guard passes it.
+name: fixture
+on: push
+jobs:
+  swarm:
+    needs: changes
+    runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 24
+            shard: shared
+            vm: bp-a
+          - engine: 29
+            shard: shared
+            vm: bp-b
+    steps:
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}
+
+  swarm-rest:
+    needs: [changes, swarm]
+    runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 24
+            shard: rest
+            vm: bp-a
+          - engine: 29
+            shard: rest
+            vm: bp-b
+    steps:
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}

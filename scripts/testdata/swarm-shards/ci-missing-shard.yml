@@ -1,0 +1,34 @@
+# Fixture for scripts/swarm-shards.sh check: swarm-rest has only the Engine 29 leg, so Engine 24 has no rest leg.
+name: fixture
+on: push
+jobs:
+  swarm:
+    needs: changes
+    runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 24
+            shard: shared
+            vm: bp-a
+          - engine: 29
+            shard: shared
+            vm: bp-b
+    steps:
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}
+
+  swarm-rest:
+    needs: [changes, swarm]
+    runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 29
+            shard: rest
+            vm: bp-b
+    steps:
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}

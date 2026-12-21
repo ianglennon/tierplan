@@ -1,0 +1,37 @@
+# Fixture for scripts/swarm-shards.sh check: swarm-rest names a shard the script does not define (everything).
+name: fixture
+on: push
+jobs:
+  swarm:
+    needs: changes
+    runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 24
+            shard: shared
+            vm: bp-a
+          - engine: 29
+            shard: shared
+            vm: bp-b
+    steps:
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}
+
+  swarm-rest:
+    needs: [changes, swarm]
+    runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 24
+            shard: everything
+            vm: bp-a
+          - engine: 29
+            shard: everything
+            vm: bp-b
+    steps:
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}
