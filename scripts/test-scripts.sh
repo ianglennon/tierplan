@@ -652,6 +652,49 @@ expect pass "test-swarm-images" mk test-swarm
 expect_out "test-swarm builds the older agent release" "-t tierplan-agent:v0.2.0"
 expect_out "test-swarm builds the newer agent release" "-t tierplan-agent:v0.2.1"
 expect_out "test-swarm fails on a missing image" "TIERPLAN_TEST_REQUIRE_IMAGES=1"
+# Phase 47 (D-02, D-05, D-07): SWARM_SHARD picks a shard; every plan keeps the literal -timeout 80m.
+expect_out "test-swarm whole keeps the timeout" "-timeout 80m"
+expect_out "test-swarm whole writes swarm.json" "swarm.json"
+for flag in "-run=" "-skip="; do
+  if grep -qF -- "${flag}" <<<"${LAST_OUT}"; then
+    echo "SCRIPT TEST FAIL: test-swarm-whole must pass no ${flag} flag"
+    failures=$((failures + 1))
+  fi
+done
+expect pass "test-swarm-shard-shared" mk test-swarm SWARM_SHARD=shared
+expect_out "test-swarm shared selects the shared test" "-run=^TestSwarmShared\$"
+expect_out "test-swarm shared writes its own file" "swarm-shared.json"
+expect_out "test-swarm shared keeps the timeout" "-timeout 80m"
+expect pass "test-swarm-shard-rest" mk test-swarm SWARM_SHARD=rest
+expect_out "test-swarm rest skips the shared test" "-skip=^TestSwarmShared\$"
+expect_out "test-swarm rest writes its own file" "swarm-rest.json"
+expect_out "test-swarm rest keeps the timeout" "-timeout 80m"
+expect_out "test-swarm rest passes the flag inside single quotes" "'-skip=^TestSwarmShared\$'"
+expect fail "test-swarm-shard-unknown" mk test-swarm SWARM_SHARD=nope
+expect_out "test-swarm-shard-unknown names the variable" "unknown SWARM_SHARD"
+expect fail "test-swarm-shard-two-words" mk test-swarm SWARM_SHARD="shared rest"
+expect fail "test-swarm-shard-pattern-char" mk test-swarm SWARM_SHARD=%
+
+# --- Swarm shards (Phase 47, D-04): the script that defines them ---
+expect pass "swarm-shards-names" scripts/swarm-shards.sh names
+expect_out "swarm-shards-names lists shared" "shared"
+expect_out "swarm-shards-names lists rest" "rest"
+expect pass "swarm-shards-flags-shared" scripts/swarm-shards.sh flags shared
+expect_out "swarm-shards-flags-shared selects the test" "-run=^TestSwarmShared\$"
+expect pass "swarm-shards-flags-rest" scripts/swarm-shards.sh flags rest
+expect_out "swarm-shards-flags-rest skips the test" "-skip=^TestSwarmShared\$"
+expect fail "swarm-shards-flags-unknown" scripts/swarm-shards.sh flags nope
+expect_out "swarm-shards-flags-unknown says so" "unknown shard"
+expect fail "swarm-shards-flags-empty" scripts/swarm-shards.sh flags ""
+expect fail "swarm-shards-no-argument" scripts/swarm-shards.sh
+for bad in nope ""; do
+  scripts/swarm-shards.sh flags "${bad}" >/dev/null 2>&1
+  rc=$?
+  if [ "${rc}" -ne 2 ]; then
+    echo "SCRIPT TEST FAIL: swarm-shards-flags-exit-2 for '${bad}' (got ${rc})"
+    failures=$((failures + 1))
+  fi
+done
 
 # --- Timeout margins (06.1-10, D-22): go test -timeout sits 10 minutes under the job ---
 expect pass "timeouts-ok" scripts/timeouts-check.sh scripts/testdata/timeouts/ci-ok.yml scripts/testdata/timeouts/Makefile
