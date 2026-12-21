@@ -21,7 +21,7 @@ import (
 // These tests judge the committed openapi.json, not the in-memory document, so
 // they check what is published. Each operation says in two keys what the
 // request gate does with a token: security (which credentials are accepted) and
-// x-tierplan-token (the least token access: read, write, session-only or
+// x-tierplan-token (the least token access: read, write, never, session-only or
 // public). The tests send no credential, a read token and a write token to the
 // operation through the real policy middleware and fail when an answer
 // disagrees with what the document says.
@@ -100,7 +100,7 @@ func pinnedSecurity(word string) ([]map[string][]string, bool) {
 	switch word {
 	case "read", "write":
 		return []map[string][]string{{"bearerAuth": {}}, {"sessionCookie": {}}}, true
-	case "session-only":
+	case "never", "session-only":
 		return []map[string][]string{{"sessionCookie": {}}}, true
 	case "public":
 		return []map[string][]string{}, true
@@ -125,7 +125,7 @@ func compareOperationToGate(op docOperation, none, read, write gateAnswer) []str
 	word := *op.Token
 	want, known := pinnedSecurity(word)
 	if !known {
-		add("x-tierplan-token is %q, want read, write, session-only or public", word)
+		add("x-tierplan-token is %q, want read, write, never, session-only or public", word)
 		return diffs
 	}
 	switch {
@@ -157,13 +157,22 @@ func compareOperationToGate(op docOperation, none, read, write gateAnswer) []str
 		if refusal(write) {
 			add("published write: a write token was refused (%s)", write)
 		}
+	case "never":
+		if !none.policyRefusedUnauthenticated() {
+			add("published never: no credential answered %s, want the policy's 401", none)
+		}
+		for name, a := range map[string]gateAnswer{"read": read, "write": write} {
+			if a.Problem != rbac.TokenNotPermitted {
+				add("published never: a %s token answered %s, want %s", name, a, rbac.TokenNotPermitted)
+			}
+		}
 	case "session-only":
 		if !none.policyRefusedUnauthenticated() {
 			add("published session-only: no credential answered %s, want the policy's 401", none)
 		}
 		for name, a := range map[string]gateAnswer{"read": read, "write": write} {
-			if a.Problem != rbac.TokenSessionRequired && a.Problem != rbac.TokenNotPermitted {
-				add("published session-only: a %s token answered %s, want session_required or token_not_permitted", name, a)
+			if a.Problem != rbac.TokenSessionRequired {
+				add("published session-only: a %s token answered %s, want %s", name, a, rbac.TokenSessionRequired)
 			}
 		}
 	case "public":
@@ -234,11 +243,12 @@ func (p *gateProbe) judge(op docOperation) []string {
 	return compareOperationToGate(op, none, read, write)
 }
 
-// namedOperations are four operations, one of each kind, whose published word is
+// namedOperations are five operations, one of each kind, whose published word is
 // written out here, so the walk is also anchored to words a person chose.
 var namedOperations = map[string]string{
 	"GET /api/fleet/summary":                         "read",
 	"POST /api/env/{envId}/stacks/{stackId}/deploys": "write",
+	"GET /api/audit":                                 "never",
 	"GET /api/me/tokens":                             "session-only",
 	"GET /api/version":                               "public",
 }
@@ -286,8 +296,8 @@ func TestOpenAPITokenClassMatchesGate(t *testing.T) {
 		t.Errorf("found %d of the %d named operations in openapi.json", seenNamed, len(namedOperations))
 	}
 	// The totals change with every new route, so they are logged and not pinned.
-	t.Logf("%d operations: read %d, write %d, session-only %d, public %d",
-		len(ops), counts["read"], counts["write"], counts["session-only"], counts["public"])
+	t.Logf("%d operations: read %d, write %d, never %d, session-only %d, public %d",
+		len(ops), counts["read"], counts["write"], counts["never"], counts["session-only"], counts["public"])
 }
 
 // TestOpenAPITokenClassCheckBites feeds the comparison wrong documents and
@@ -306,6 +316,7 @@ func TestOpenAPITokenClassCheckBites(t *testing.T) {
 	passes := gateAnswer{Status: http.StatusForbidden}
 	readOnly := gateAnswer{Status: http.StatusForbidden, Problem: rbac.TokenReadOnly}
 	sessionRequired := gateAnswer{Status: http.StatusForbidden, Problem: rbac.TokenSessionRequired}
+	notPermitted := gateAnswer{Status: http.StatusForbidden, Problem: rbac.TokenNotPermitted}
 	open := gateAnswer{Status: http.StatusOK}
 	opWith := func(word string, security *[]map[string][]string) docOperation {
 		return docOperation{Method: "GET", Path: "/api/x", Security: security, Token: str(word)}
@@ -315,6 +326,7 @@ func TestOpenAPITokenClassCheckBites(t *testing.T) {
 	readRoute := [3]gateAnswer{unauthenticated, passes, passes}
 	writeRoute := [3]gateAnswer{unauthenticated, readOnly, passes}
 	sessionRoute := [3]gateAnswer{unauthenticated, sessionRequired, sessionRequired}
+	neverRoute := [3]gateAnswer{unauthenticated, notPermitted, notPermitted}
 	publicRoute := [3]gateAnswer{open, open, open}
 
 	right := []struct {
@@ -324,6 +336,7 @@ func TestOpenAPITokenClassCheckBites(t *testing.T) {
 	}{
 		{"read", opWith("read", sec("bearerAuth", "sessionCookie")), readRoute},
 		{"write", opWith("write", sec("bearerAuth", "sessionCookie")), writeRoute},
+		{"never", opWith("never", sec("sessionCookie")), neverRoute},
 		{"session-only", opWith("session-only", sec("sessionCookie")), sessionRoute},
 		{"public", opWith("public", sec()), publicRoute},
 	}
@@ -343,6 +356,10 @@ func TestOpenAPITokenClassCheckBites(t *testing.T) {
 		{"a session-only route published as read", opWith("read", sec("bearerAuth", "sessionCookie")), sessionRoute},
 		{"a session-only route published as write", opWith("write", sec("bearerAuth", "sessionCookie")), sessionRoute},
 		{"a read route published as session-only", opWith("session-only", sec("sessionCookie")), readRoute},
+		{"a never route published as session-only", opWith("session-only", sec("sessionCookie")), neverRoute},
+		{"a session-only route published as never", opWith("never", sec("sessionCookie")), sessionRoute},
+		{"a never route published as read", opWith("read", sec("bearerAuth", "sessionCookie")), neverRoute},
+		{"a never route that offers a bearer", opWith("never", sec("bearerAuth", "sessionCookie")), neverRoute},
 		{"a public route published as read", opWith("read", sec("bearerAuth", "sessionCookie")), publicRoute},
 		{"a read route published as public", opWith("public", sec()), readRoute},
 		{"a public route with the security key missing", opWith("public", nil), publicRoute},
@@ -413,7 +430,8 @@ func TestOpenAPITokenClassMatchesTheHandTable(t *testing.T) {
 
 // expectedWord is the published word the hand-written verdicts give a route of
 // class called with method: public for a public route, read when a read token
-// gets through, write when only a write token does, session-only otherwise.
+// gets through, write when only a write token does, never when a write token is
+// refused with token_not_permitted, session-only otherwise.
 func expectedWord(class rbac.RouteClass, method string) string {
 	switch {
 	case class == rbac.RouteClassPublic:
@@ -422,6 +440,9 @@ func expectedWord(class rbac.RouteClass, method string) string {
 		return "read"
 	case servertest.ExpectedTokenVerdict(class, method, rbac.TokenModeWrite, true) == "":
 		return "write"
+	}
+	if servertest.ExpectedTokenVerdict(class, method, rbac.TokenModeWrite, true) == rbac.TokenNotPermitted {
+		return "never"
 	}
 	return "session-only"
 }
@@ -498,6 +519,6 @@ func TestOpenAPIListsEveryTypedRoute(t *testing.T) {
 		}
 		t.Errorf("%s is a route record that is not in openapi.json, not Exempt and not in the guarded list", k)
 	}
-	t.Logf("%d operations: read %d, write %d, session-only %d, public %d; %d guarded",
-		len(inDocument), counts["read"], counts["write"], counts["session-only"], counts["public"], len(guarded))
+	t.Logf("%d operations: read %d, write %d, never %d, session-only %d, public %d; %d guarded",
+		len(inDocument), counts["read"], counts["write"], counts["never"], counts["session-only"], counts["public"], len(guarded))
 }

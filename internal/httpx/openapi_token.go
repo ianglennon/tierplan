@@ -17,9 +17,11 @@ import (
 // computes them from the function the request gate itself uses, so a route cannot
 // state its own and a change of a route's class changes what is published.
 //
-// The extension and its four values are read by scripts and client generators.
-// Renaming it or changing a value breaks them without any error, so they are
-// fixed from v0.4.0 on.
+// The extension and its five values are read by scripts and client generators.
+// Renaming it or changing a value breaks them without any error. The first four
+// were fixed in v0.4.0; never was split out of session-only in 0.5.0, so a
+// script that read session-only as "no token" must accept both. The five values
+// are fixed from 0.5.0 on.
 
 // TokenExtension is the operation key that states the least token access a route
 // accepts.
@@ -33,8 +35,13 @@ const (
 	// reads but is called with a method other than GET or HEAD (a preview or a
 	// check) is write, because a read-only token is refused there.
 	TokenAccessWrite = "write"
-	// TokenAccessSessionOnly means no token works: the route needs a signed-in
-	// session.
+	// TokenAccessNever means no token works: the route's permission is closed to
+	// tokens, so any token is refused with token_not_permitted. Before 0.5.0 these
+	// routes were published as session-only.
+	TokenAccessNever = "never"
+	// TokenAccessSessionOnly means no token works: the route acts on the signed-in
+	// person's own account or session, so any token is refused with
+	// session_required.
 	TokenAccessSessionOnly = "session-only"
 	// TokenAccessPublic means no credential is needed.
 	TokenAccessPublic = "public"
@@ -81,8 +88,9 @@ func securitySchemes() map[string]*huma.SecurityScheme {
 // token verdict function twice, with a read scope and then a write scope, the
 // same two questions docs/token-routes.md asks: a Public route is public; one a
 // read scope passes is read; one only a write scope passes is write; every other
-// route, which refuses both, is session-only. An error is a requirement the
-// registry cannot class.
+// route refuses both, and is never when the write scope is refused with
+// token_not_permitted and session-only when it is refused with session_required.
+// An error is a requirement the registry cannot class.
 func tokenAccess(req rbac.Requirement, method string) (string, error) {
 	if req.Public {
 		return TokenAccessPublic, nil
@@ -94,18 +102,21 @@ func tokenAccess(req rbac.Requirement, method string) (string, error) {
 	readSafe := req.Token == rbac.RouteTokenReadSafe
 	readScope := &rbac.TokenScope{ID: "doc", Mode: rbac.TokenModeRead, EnvScope: rbac.TokenEnvsAll}
 	writeScope := &rbac.TokenScope{ID: "doc", Mode: rbac.TokenModeWrite, EnvScope: rbac.TokenEnvsAll}
-	switch {
-	case rbac.TokenVerdict(class, readSafe, method, readScope) == "":
+	if rbac.TokenVerdict(class, readSafe, method, readScope) == "" {
 		return TokenAccessRead, nil
-	case rbac.TokenVerdict(class, readSafe, method, writeScope) == "":
+	}
+	switch rbac.TokenVerdict(class, readSafe, method, writeScope) {
+	case "":
 		return TokenAccessWrite, nil
+	case rbac.TokenNotPermitted:
+		return TokenAccessNever, nil
 	}
 	return TokenAccessSessionOnly, nil
 }
 
 // securityFor is the security list of an operation of the given access (D-02):
 // bearer first, then session, for a route a token can use; the session alone for
-// a session-only route; and a non-nil empty list for a public one, because a nil
+// a never or session-only route; and a non-nil empty list for a public one, because a nil
 // list is left out of the JSON and an empty one says "no credential".
 func securityFor(access string) []map[string][]string {
 	// Each requirement's value is a non-nil empty slice: a nil one is written as null.
@@ -114,7 +125,7 @@ func securityFor(access string) []map[string][]string {
 	switch access {
 	case TokenAccessRead, TokenAccessWrite:
 		return []map[string][]string{bearer, session}
-	case TokenAccessSessionOnly:
+	case TokenAccessNever, TokenAccessSessionOnly:
 		return []map[string][]string{session}
 	}
 	return []map[string][]string{}
