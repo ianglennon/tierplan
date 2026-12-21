@@ -187,8 +187,10 @@ now, so if your access shrinks or grows, so does the token's. A read-only token 
 change or delete anything. A read-and-write token can do what you can do on the routes open to
 tokens, such as scaling a service or starting a deploy of a stack that already exists. Some things
 are never open to a token, even a read-and-write one: the audit log, container logs and shells,
-everything that handles secrets, creating a stack or a git sync (so a token cannot set up
-something that outlives it), and changing any setting. The list of what a token can reach is in
+revealing a secret's value, creating a stack or a git sync (so a token cannot set up something
+that TierPlan keeps running after it), and changing any setting. A read-and-write token can
+create, rotate and delete swarm secrets and configs where you can, because that sets a value and
+never shows one. The list of what a token can reach is in
 [token-routes.md](token-routes.md).
 
 **Create one** from the user menu: **API tokens**, then **Create token**. Give it a name you will
