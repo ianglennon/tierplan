@@ -231,7 +231,7 @@ The source code, version and commit are linked from **Settings > About**, togeth
 - [docs/services.md](docs/services.md): swarm services, nodes, secrets and configs, service logs and stats, restart loops, and why TierPlan cannot change a service with host access unless the host allows it.
 - [docs/ingress.md](docs/ingress.md): ingress on a swarm: switching it on and off, what that creates, what refuses the switch, how existing stacks join, and the proxy's access log.
 - [docs/access.md](docs/access.md): instance admins, roles, teams, invite and reset links, sessions, API tokens and service accounts as people and admins use them.
-- [docs/api.md](docs/api.md): calling TierPlan from a script: sending a token, a deploy example that waits for the result, the errors by code and the limits. Every release from v0.4.0 on carries the API reference as the file `tierplan-api-reference.html`.
+- [docs/api.md](docs/api.md): calling TierPlan from a script: sending a token, a deploy example that waits for the result, the errors by code and the limits. Every release from v0.4.0 on carries the API reference as the file `tierplan-api-reference.html`; [the API reference](docs/api.md#the-api-reference) gives its download address.
 - [docs/homepage.md](docs/homepage.md): a Homepage widget that shows four counts from TierPlan, with a read-only token kept in a Docker secret.
 - [docs/permissions.md](docs/permissions.md): what each role may do, generated from the code.
 - [docs/backup.md](docs/backup.md): backups, the three ways to restore, agents after a restore and rotating the master key.

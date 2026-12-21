@@ -274,6 +274,13 @@ A [service account](access.md#service-accounts) is an identity for a script, not
 
 ## The API reference
 
-Every release from v0.4.0 on carries the file `tierplan-api-reference.html`: one self-contained page that loads nothing from another site, with each route's parameters, answers and token class. Open it in a browser, or from a release's page. It is made from `openapi.json`, which is the same description the server is built from, and it has the title of its version. Its links to these pages open the newest version of them, which may describe a later TierPlan than yours: the same pages at your version are in the repository under its release tag.
+Every release from v0.4.0 on carries the file `tierplan-api-reference.html`: one self-contained page that loads nothing from another site, with each route's parameters, answers and token class. It is attached to the release, not published as a web page, so GitHub downloads it rather than showing it: save it and open the saved file in a browser.
+
+- The newest release's page: <https://github.com/ianglennon/tierplan/releases/latest/download/tierplan-api-reference.html>
+- One version's page: `https://github.com/ianglennon/tierplan/releases/download/vX.Y.Z/tierplan-api-reference.html`, for example [v0.4.0](https://github.com/ianglennon/tierplan/releases/download/v0.4.0/tierplan-api-reference.html). Use the one for the version you run.
+- Its licence notices sit beside it as `tierplan-api-reference-licences.txt`, under the same address with that file name. The page also holds them, in "Licence notices" at its foot.
+- Both files are listed in the release's `checksums.txt`, which is signed.
+
+It is made from `openapi.json`, which is the same description the server is built from, and it has the title of its version. Its links to these pages open the newest version of them, which may describe a later TierPlan than yours: the same pages at your version are in the repository under its release tag.
 
 It holds the routes TierPlan describes as typed operations, with the token class of each. It does not hold the event and log streams, the browser shell, the downloads or the health checks: [token-routes.md](token-routes.md) lists those. TierPlan does not serve the file itself.
