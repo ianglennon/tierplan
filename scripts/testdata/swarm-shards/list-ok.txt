@@ -1,0 +1,4 @@
+# Fixture for swarm-shards.sh check: a healthy list, TestSwarmShared in shared and two tests in rest.
+TestSwarmShared
+TestSwarmQuorumLoss
+TestHelloSkips

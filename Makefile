@@ -453,6 +453,7 @@ lint:
 	scripts/scanner-pin-check.sh
 	scripts/go-toolchain-check.sh
 	scripts/timeouts-check.sh
+	scripts/swarm-shards.sh check
 	scripts/no-retries-check.sh
 	scripts/poll-check.sh
 	scripts/quarantine-check.sh

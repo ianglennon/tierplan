@@ -1,0 +1,1 @@
+# Fixture for swarm-shards.sh check: the tagged package lists no test.

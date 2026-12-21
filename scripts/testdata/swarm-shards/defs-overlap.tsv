@@ -1,0 +1,3 @@
+# Fixture for swarm-shards.sh check: shared and failover both select TestSwarmShared (name TAB pattern).
+shared	^TestSwarmShared$
+failover	^TestSwarm(Shared|ManagerFailover)$

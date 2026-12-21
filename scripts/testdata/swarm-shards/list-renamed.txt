@@ -1,0 +1,3 @@
+# Fixture for swarm-shards.sh check: TestSwarmShared was renamed, so the shared shard selects nothing.
+TestSwarmSharedSuite
+TestSwarmQuorumLoss

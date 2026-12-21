@@ -696,6 +696,25 @@ for bad in nope ""; do
   fi
 done
 
+# The guard (D-04): each way a test can fall out of a shard has a fixture.
+sw=scripts/testdata/swarm-shards
+expect pass "swarm-shards-check-ok" scripts/swarm-shards.sh check --list-file "${sw}/list-ok.txt"
+expect_out "swarm-shards-check-ok counts the shards" "shared 1 test"
+expect fail "swarm-shards-check-renamed" scripts/swarm-shards.sh check --list-file "${sw}/list-renamed.txt"
+expect_out "swarm-shards-check-renamed says a shard selects nothing" "selects no test"
+expect fail "swarm-shards-check-rest-empty" scripts/swarm-shards.sh check --list-file "${sw}/list-only-shared.txt"
+expect_out "swarm-shards-check-rest-empty names rest" "rest is empty"
+expect fail "swarm-shards-check-empty-list" scripts/swarm-shards.sh check --list-file "${sw}/list-empty.txt"
+expect_out "swarm-shards-check-empty-list says so" "lists no test"
+expect fail "swarm-shards-check-overlap" scripts/swarm-shards.sh check --list-file "${sw}/list-ok.txt" --defs "${sw}/defs-overlap.tsv"
+expect_out "swarm-shards-check-overlap names both shards" "shared failover"
+printf 'shared\t^Test Swarm Shared$\n' >"${scratch}/defs-space.tsv"
+expect fail "swarm-shards-check-pattern-space" scripts/swarm-shards.sh check --list-file "${sw}/list-ok.txt" --defs "${scratch}/defs-space.tsv"
+expect_out "swarm-shards-check-pattern-space says why" "contains a quote or a space"
+expect fail "swarm-shards-check-unknown-option" scripts/swarm-shards.sh check --nope
+expect pass "swarm-shards-check-repository" scripts/swarm-shards.sh check
+expect_out "swarm-shards-check-repository counts the shards" "shared 1 test, rest "
+
 # --- Timeout margins (06.1-10, D-22): go test -timeout sits 10 minutes under the job ---
 expect pass "timeouts-ok" scripts/timeouts-check.sh scripts/testdata/timeouts/ci-ok.yml scripts/testdata/timeouts/Makefile
 expect fail "timeouts-thin" scripts/timeouts-check.sh scripts/testdata/timeouts/ci-thin.yml scripts/testdata/timeouts/Makefile

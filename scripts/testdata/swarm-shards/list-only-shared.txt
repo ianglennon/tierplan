@@ -1,0 +1,2 @@
+# Fixture for swarm-shards.sh check: only TestSwarmShared exists, so rest is empty.
+TestSwarmShared

@@ -167,7 +167,7 @@ cmd_check() {
   done
 
   while IFS= read -r t; do
-    local in=()
+    local owners=()
     for i in "${!shard_names[@]}"; do
       if printf '%s\n' "${members[$i]}" | grep -qxF -- "${t}"; then owners+=("${shard_names[$i]}"); fi
     done
