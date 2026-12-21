@@ -266,7 +266,7 @@ Also:
 
 ## What a token can never do
 
-Some things are never open to a token, even a read and write one: the audit log, container logs and shells, everything that handles secrets, creating a stack or a git sync (so a token cannot set up something that outlives it), and changing any setting. A route like that answers `403 token_not_permitted`. The pages of your own account, your sessions, users and service accounts answer `403 session_required`, because they are for a person who signed in. [token-routes.md](token-routes.md) lists every route and its class, and [API tokens](access.md#api-tokens) explains why.
+Some things are never open to a token, even a read and write one: the audit log, container logs and shells, revealing a secret's value, creating a stack or a git sync (so a token cannot set up something that TierPlan keeps running after it), and changing any setting. A read and write token can create, rotate and delete swarm secrets and configs where its owner can, because that sets a value and never shows one. A route like that answers `403 token_not_permitted`. The pages of your own account, your sessions, users and service accounts answer `403 session_required`, because they are for a person who signed in. [token-routes.md](token-routes.md) lists every route and its class, and [API tokens](access.md#api-tokens) explains why.
 
 ## Service accounts
 
