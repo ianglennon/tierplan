@@ -201,6 +201,15 @@ type NodeLists interface {
 // told to wait, with the rate_limited code it already retries (nodeNotInSwarmRefusal).
 const nodeNotInSwarmRetryAfter = 15 * time.Second
 
+// nodeUnconfirmedRetryAfter is how long an agent is told to wait after the first hello that
+// reports no swarm node (D-09). It follows nodeNotInSwarmRetryAfter, the precedent for a
+// rate_limited refusal that every shipped agent retries on and keeps its identity through.
+const nodeUnconfirmedRetryAfter = 15 * time.Second
+
+// nodeUnconfirmedDetail is what an agent is told after its first hello that reported no swarm
+// node. It names nothing the agent sent.
+const nodeUnconfirmedDetail = "the server could not confirm this agent's swarm node; the agent will try again"
+
 // nodeNotInSwarmSince is the first agent release that knows node_not_in_swarm and retries on
 // it. An agent before it does not, and would exit at its first enrolment on that code.
 var nodeNotInSwarmSince = [3]int{0, 1, 1}
@@ -239,6 +248,11 @@ type Service struct {
 
 	// unknown is the agents refused unknown_agent lately (D-31).
 	unknown *UnknownAgents
+
+	// strikes is the swarm-role agents whose last judged hello reported no swarm node (D-10).
+	// It is kept in memory only: a server restart can delay a revoke, never cause one.
+	strikeMu sync.Mutex
+	strikes  map[string]struct{}
 }
 
 // NewService returns the service. now defaults to time.Now.
@@ -246,7 +260,28 @@ func NewService(st *store.Store, v *vault.Vault, w *audit.Writer, now func() tim
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{st: st, v: v, aud: w, now: now, seen: map[string]time.Time{}, unknown: NewUnknownAgents()}
+	return &Service{st: st, v: v, aud: w, now: now, seen: map[string]time.Time{}, unknown: NewUnknownAgents(), strikes: map[string]struct{}{}}
+}
+
+// strikeOrTake is the one atomic step of the two-strike rule (D-10): when agentID has no strike
+// it sets one and reports false; when it has one it removes it and reports true, which means
+// this is the second judged hello in a row.
+func (s *Service) strikeOrTake(agentID string) (second bool) {
+	s.strikeMu.Lock()
+	defer s.strikeMu.Unlock()
+	if _, ok := s.strikes[agentID]; ok {
+		delete(s.strikes, agentID)
+		return true
+	}
+	s.strikes[agentID] = struct{}{}
+	return false
+}
+
+// clearStrike forgets agentID's strike, if it has one.
+func (s *Service) clearStrike(agentID string) {
+	s.strikeMu.Lock()
+	delete(s.strikes, agentID)
+	s.strikeMu.Unlock()
 }
 
 // Unknown is the list of agents refused unknown_agent, which the Settings page and

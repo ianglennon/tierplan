@@ -58,7 +58,10 @@ func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Age
 	reported := ""
 	switch {
 	case f.Swarm == nil:
-		// The node is no longer in a swarm: reported stays empty and it is a mismatch.
+		// The node reports no swarm: the first such hello is a strike, the second revokes.
+		if refusal := s.firstStrike(row, envID, stored); refusal != nil {
+			return refusal
+		}
 	case f.Swarm.State == "active":
 		reported = f.Swarm.NodeID
 		if reported != "" && reported == stored {
@@ -68,11 +71,27 @@ func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Age
 		return nil
 	}
 
+	s.clearStrike(row.ID)
 	err := s.revokeNodeChanged(ctx, envID, row, stored, reported)
 	if err != nil && !errors.Is(err, ErrAlreadyRevoked) {
 		return fmt.Errorf("revoke the agent whose node changed: %w", err)
 	}
 	return &tunnel.Refusal{Code: wire.ReasonRevoked, Detail: nodeChangedDetail, AuditReason: wire.ReasonRevoked}
+}
+
+// firstStrike gives the first hello that reports no swarm node a quiet, short refusal and keeps the
+// row (D-08, D-09). It returns nil when the agent already had a strike, which the caller then
+// revokes for; that call took the strike.
+func (s *Service) firstStrike(row sqlc.Agent, envID, stored string) *tunnel.Refusal {
+	if s.strikeOrTake(row.ID) {
+		return nil
+	}
+	slog.Warn("an agent reported no swarm node; it is asked to try again before it is revoked",
+		"agent", row.ID, "env", envID, "stored_node", stored, "reason", "no swarm reported")
+	return &tunnel.Refusal{
+		Code: wire.RefuseRateLimited, Detail: nodeUnconfirmedDetail, AuditReason: "node_unconfirmed",
+		RetryAfter: nodeUnconfirmedRetryAfter, Quiet: true,
+	}
 }
 
 // revokeNodeChanged revokes row for reason node_changed as the reaper's principal does an

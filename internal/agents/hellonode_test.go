@@ -93,12 +93,26 @@ func TestHelloRevokesAnAgentWhoseNodeChanged(t *testing.T) {
 	}
 }
 
-func TestHelloRevokesWhenTheSwarmIsGone(t *testing.T) {
+func TestHelloRevokesWhenTheSwarmIsGoneOnTheSecondHelloInARow(t *testing.T) {
 	r, m, _, _ := nodeRig(t)
 
+	// The first hello of a node that reports no swarm is told to wait: quietly, with the row kept.
 	_, err := r.helloWith(m, standalone("ENG:W1", "wrk-1"))
-	if re := refusal(t, err); re.Code != wire.ReasonRevoked {
-		t.Fatalf("refusal = %+v, want revoked", re)
+	re := refusal(t, err)
+	if re.Code != wire.RefuseRateLimited || re.RetryAfter != 15*time.Second || !re.Quiet {
+		t.Fatalf("first refusal = %+v, want a quiet rate_limited with a 15 s wait", re)
+	}
+	if a := r.agentRow(t, m.id); a.status != "active" {
+		t.Fatalf("row = %+v after the first hello, want active", a)
+	}
+	if n := len(nodeChangedEntries(t, r, m.id)); n != 0 {
+		t.Fatalf("%d agent.auto_revoked entries after the first hello, want none", n)
+	}
+
+	// The second, in a row, revokes.
+	_, err = r.helloWith(m, standalone("ENG:W1", "wrk-1"))
+	if re := refusal(t, err); re.Code != wire.ReasonRevoked || re.Quiet {
+		t.Fatalf("second refusal = %+v, want revoked and not quiet", re)
 	}
 	entries := nodeChangedEntries(t, r, m.id)
 	if len(entries) != 1 || entries[0]["stored_node"] != "n1" || entries[0]["reported_node"] != "" {
