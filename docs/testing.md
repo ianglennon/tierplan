@@ -216,6 +216,18 @@ Each swarm test needs a real swarm of dind nodes, and starting one costs about h
 - The cases run in a shuffled order that follows `-shuffle`; the log names the seed, and `TIERPLAN_SWARM_SHARED_SEED=<seed>` replays it. Run one case with `-run 'TestSwarmShared/Networks$'`.
 - A case that leaves something `Reset` does not know about makes the next case start a fresh swarm: that is safe but slow, so teach `Reset` about it.
 
+### Shards
+
+One swarm leg took 62 to 78 CI minutes against an 80-minute `go test` limit, so the suite is split into shards, each with its own limit and its own JSON file:
+
+- The suite is split by top-level test name into `shared` (`TestSwarmShared` alone, whose subtests share one swarm and are never split) and `rest` (every other swarm-tagged test). `scripts/swarm-shards.sh` is the one definition: `names` lists the shards, `flags SHARD` prints the `go test` flag that selects one, and `check` is the guard. `rest` is the complement of the explicit shards, so a new swarm test runs in `rest` unless a shard pattern claims it.
+- `make test-swarm SWARM_SHARD=shared` or `SWARM_SHARD=rest` runs one shard and writes `.devdata/test/swarm-SHARD.json`. With no `SWARM_SHARD` the whole suite runs and writes `swarm.json`, as before.
+- `make lint` runs `scripts/swarm-shards.sh check`. It fails on a swarm test in no shard or in two, on a shard that selects nothing, and on CI jobs whose shards differ from the script's, that miss a shard on an engine, that do not pass `SWARM_SHARD=${{ matrix.shard }}`, or that could run two swarm legs on one physical host.
+- CI runs two jobs. `swarm` runs `shared` on Engine 24 (`bp-a`) and Engine 29 (`bp-b`) at the same time. `swarm-rest`, which needs `swarm`, then runs `rest` on the same two VMs. `bp-a` shares a physical host with `bp-c`, and `bp-b` with `bp-d`, so this puts one swarm leg on each host at a time. The aim is headroom against each limit, not a shorter run: the total wall time is about what one leg took before. Both jobs keep `go test -timeout 80m` and a 90-minute job limit.
+- `swarm-rest` runs even when `swarm` failed, so both shards report. A run that is cancelled stops it, and a docs-only change skips it.
+- Each leg uploads its JSON on every outcome as `go-test-json-swarm-ENGINE-SHARD` (kept 7 days), so `scripts/test-timings.sh` over those files gives each leg's time.
+- A release needs both shards green on both engines (see [release-checklist.md](release-checklist.md)).
+
 ### The network and address-space cases
 
 Phase 10 adds four cases to `sharedSwarmCases`, so they share the one swarm and each gets its own TierPlan:
