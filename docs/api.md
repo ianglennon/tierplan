@@ -49,7 +49,7 @@ A token is **read-only** or **read and write**. You choose when you make it, and
 - A **read and write** token can also call the routes that change things and are open to tokens, such as scaling a service or starting a deploy of a stack that already exists.
 - A few calls that change nothing need a read and write token as well, because they are sent with `POST`: the previews and checks, such as the subnet check of an environment.
 
-Each route's operation in [the API reference](#the-api-reference) says which token it takes in the field `x-tierplan-token`: `read` (a read-only token is enough), `write` (only a read and write token), `session-only` (no token, sign-in only) or `public` (no credential at all). [token-routes.md](token-routes.md) lists every route with its class. The routes that this page uses:
+Each route's operation in [the API reference](#the-api-reference) says which token it takes in the field `x-tierplan-token`: `read` (a read-only token is enough), `write` (only a read and write token), `never` (no token, because the route's permission is closed to tokens: a token is refused with `token_not_permitted`), `session-only` (no token, because the route acts on your own account or session: a token is refused with `session_required`) or `public` (no credential at all). In 0.5.0 the operations that no token may call because their permission is closed to tokens changed from `session-only` to `never`. Before 0.5.0 they were labelled `session-only`, so a script that read `session-only` as "no token" should accept both. [token-routes.md](token-routes.md) lists every route with its class. The routes that this page uses:
 
 | Route | Token it needs |
 |---|---|

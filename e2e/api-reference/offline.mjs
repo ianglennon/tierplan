@@ -29,7 +29,7 @@ import { chromium } from "@playwright/test";
 
 const LOCAL_SCHEMES = new Set(["file:", "blob:", "data:", "about:"]);
 const LOGO_URL = "https://cdn.redoc.ly/redoc/logo-mini-full.svg";
-const TOKEN_LABEL = /tierplan-token:\s*(read|write|session-only|public)/;
+const TOKEN_LABEL = /tierplan-token:\s*(read|write|never|session-only|public)/;
 const DEADLINE_MS = 30_000;
 
 const target = process.argv[2];
