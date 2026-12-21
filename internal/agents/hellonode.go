@@ -28,21 +28,28 @@ const nodeChangedDetail = "this agent's identity was used from another swarm nod
 // compare. Call it only after authn.Verify and CheckClock have passed, so that nobody without
 // the agent's key can cause a revoke.
 //
-// The rule, in order (D-08a):
+// The rule, in order (D-08a, D-08 to D-11 of phase 47):
 //   - a standalone row, or a hello whose engine did not answer, is not checked: a Docker
 //     restart must never revoke an agent;
 //   - a row with no stored node ID is never refused; an active swarm whose node ID a fresh
 //     node list holds is bound to it (backfillNodeID, D-08). Such a row is one enrolled before
 //     node IDs were stored, or one whose environment adopted a re-initialised swarm's cluster
 //     (AdoptCluster);
-//   - a reported swarm that is absent (the node left it) is a mismatch;
-//   - a reported swarm that is active is a mismatch when its node ID is empty or differs;
-//   - any other state (pending, locked, error, or one not known) is not checked, and the next
-//     hello is.
+//   - a reported swarm that is active with the stored node ID matches: it clears the agent's
+//     strike and is accepted;
+//   - a reported swarm that is active with another, non-empty node ID is a copied identity: it
+//     revokes on this hello, with or without a strike pending, and never gets a grace hello;
+//   - a reported swarm that is absent (the node left it, or its engine is between swarms), or
+//     active with an empty node ID, is a strike. The first is refused with a quiet,
+//     short rate_limited and the row stays active (firstStrike); the second such checked hello
+//     in a row revokes. The strike lives in memory on the Service, keyed by agent ID, so a
+//     restart can only delay a revoke;
+//   - any other state (pending, locked, error, or one not known) is not checked and, like the
+//     skips above, neither adds nor clears a strike; the next hello is checked.
 //
-// A mismatch revokes the row (reason node_changed, one security-tagged audit entry) and is
-// answered with wire.ReasonRevoked, which every shipped agent handles (D-09). A row another
-// hello revoked first is answered the same way, with one audit entry in all.
+// A revoke is reason node_changed with one security-tagged audit entry, and is answered with
+// wire.ReasonRevoked, which every shipped agent handles (D-09). A row another hello revoked
+// first is answered the same way, with one audit entry in all.
 func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Agent, f wire.Facts) error {
 	if (row.Role != "manager" && row.Role != "worker") || !f.EngineReachable {
 		return nil
