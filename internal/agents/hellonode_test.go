@@ -120,16 +120,158 @@ func TestHelloRevokesWhenTheSwarmIsGoneOnTheSecondHelloInARow(t *testing.T) {
 	}
 }
 
-func TestHelloRevokesAnActiveSwarmWithNoNodeID(t *testing.T) {
+func TestHelloRevokesAnActiveSwarmWithNoNodeIDOnTheSecondHelloInARow(t *testing.T) {
 	r, m, _, _ := nodeRig(t)
 
 	_, err := r.helloWith(m, worker("ENG:W1", "", "wrk-1"))
+	if re := refusal(t, err); re.Code != wire.RefuseRateLimited || !re.Quiet {
+		t.Fatalf("first refusal = %+v, want a quiet rate_limited", re)
+	}
+	if a := r.agentRow(t, m.id); a.status != "active" {
+		t.Fatalf("row = %+v after the first hello, want active", a)
+	}
+	_, err = r.helloWith(m, worker("ENG:W1", "", "wrk-1"))
 	if re := refusal(t, err); re.Code != wire.ReasonRevoked {
-		t.Fatalf("refusal = %+v, want revoked", re)
+		t.Fatalf("second refusal = %+v, want revoked", re)
 	}
 	entries := nodeChangedEntries(t, r, m.id)
 	if len(entries) != 1 || entries[0]["stored_node"] != "n1" || entries[0]["reported_node"] != "" {
 		t.Fatalf("entries = %v, want one with stored n1 and no reported node", entries)
+	}
+}
+
+// helloCode is the refusal code of a hello's answer, "" for one that was accepted.
+func helloCode(t *testing.T, r *rig, m member, f wire.Facts) string {
+	t.Helper()
+	_, err := r.helloWith(m, f)
+	if err == nil {
+		return ""
+	}
+	return refusal(t, err).Code
+}
+
+// The rule table of D-08 and D-10: what a run of hellos of one agent is answered with, and how many
+// agent.auto_revoked entries it leaves.
+func TestHelloTwoStrikeRuleTable(t *testing.T) {
+	const wait, revoked = wire.RefuseRateLimited, wire.ReasonRevoked
+	unreachable := standalone("ENG:W1", "wrk-1")
+	unreachable.EngineReachable = false
+	nilSwarm := standalone("ENG:W1", "wrk-1")
+	noID := worker("ENG:W1", "", "wrk-1")
+	match := worker("ENG:W1", "n1", "wrk-1")
+	other := worker("ENG:W1", "n2", "wrk-1")
+
+	for _, tc := range []struct {
+		name    string
+		hellos  []wire.Facts
+		want    []string
+		entries int
+	}{
+		{"a first nil is a strike", []wire.Facts{nilSwarm}, []string{wait}, 0},
+		{"a second nil in a row revokes", []wire.Facts{nilSwarm, nilSwarm}, []string{wait, revoked}, 1},
+		{"a match between two nils resets the count", []wire.Facts{nilSwarm, match, nilSwarm}, []string{wait, "", wait}, 0},
+		{"a match resets the count, so the fourth hello is the second strike", []wire.Facts{nilSwarm, match, nilSwarm, nilSwarm}, []string{wait, "", wait, revoked}, 1},
+		{"an empty node ID then a nil is two strikes", []wire.Facts{noID, nilSwarm}, []string{wait, revoked}, 1},
+		{"a nil then an empty node ID is two strikes", []wire.Facts{nilSwarm, noID}, []string{wait, revoked}, 1},
+		{"an unreachable engine leaves the strike", []wire.Facts{nilSwarm, unreachable, nilSwarm}, []string{wait, "", revoked}, 1},
+		{"a pending swarm leaves the strike", []wire.Facts{nilSwarm, swarmFacts("pending", "n2"), nilSwarm}, []string{wait, "", revoked}, 1},
+		{"a locked swarm leaves the strike", []wire.Facts{nilSwarm, swarmFacts("locked", ""), nilSwarm}, []string{wait, "", revoked}, 1},
+		{"an error state leaves the strike", []wire.Facts{nilSwarm, swarmFacts("error", "n2"), nilSwarm}, []string{wait, "", revoked}, 1},
+		{"an unknown state leaves the strike", []wire.Facts{nilSwarm, swarmFacts("quantum", "n2"), nilSwarm}, []string{wait, "", revoked}, 1},
+		{"a skipped hello does not add a strike", []wire.Facts{unreachable, swarmFacts("pending", "n2"), nilSwarm}, []string{"", "", wait}, 0},
+		{"another node revokes on the first hello", []wire.Facts{other}, []string{revoked}, 1},
+		{"another node revokes at once with a strike pending", []wire.Facts{nilSwarm, other}, []string{wait, revoked}, 1},
+		{"another node revokes at once with an empty-ID strike pending", []wire.Facts{noID, other}, []string{wait, revoked}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, m, _, _ := nodeRig(t)
+			for i, f := range tc.hellos {
+				if got := helloCode(t, r, m, f); got != tc.want[i] {
+					t.Fatalf("hello %d answered %q, want %q", i+1, got, tc.want[i])
+				}
+			}
+			if n := len(nodeChangedEntries(t, r, m.id)); n != tc.entries {
+				t.Fatalf("%d agent.auto_revoked entries, want %d", n, tc.entries)
+			}
+		})
+	}
+}
+
+// A different node ID never gets a grace hello: it revokes on the first hello of a fresh agent, and a
+// strike that had been set is not what spares it.
+func TestHelloAnotherNodeIDIsNeverGivenAStrike(t *testing.T) {
+	r, m, _, _ := nodeRig(t)
+	if got := helloCode(t, r, m, worker("ENG:W1", "n2", "wrk-1")); got != wire.ReasonRevoked {
+		t.Fatalf("first hello of another node answered %q, want revoked", got)
+	}
+	r2, m2, _, _ := nodeRig(t)
+	if got := helloCode(t, r2, m2, standalone("ENG:W1", "wrk-1")); got != wire.RefuseRateLimited {
+		t.Fatalf("a nil hello answered %q, want rate_limited", got)
+	}
+	if got := helloCode(t, r2, m2, worker("ENG:W1", "n2", "wrk-1")); got != wire.ReasonRevoked {
+		t.Fatalf("another node with a strike pending answered %q, want revoked", got)
+	}
+	if a := r2.agentRow(t, m2.id); a.reason != "node_changed" {
+		t.Fatalf("row = %+v, want node_changed", a)
+	}
+}
+
+// A row with no stored node ID is never struck: its nil hellos are accepted as they always were, and a
+// matching hello still backfills the ID.
+func TestHelloNoStoredNodeIsNeverStruck(t *testing.T) {
+	r, m, _, envID := nodeRig(t)
+	clearNodeID(t, r, m.id)
+	for i := range 3 {
+		if got := helloCode(t, r, m, standalone("ENG:W1", "wrk-1")); got != "" {
+			t.Fatalf("nil hello %d answered %q, want accepted", i+1, got)
+		}
+	}
+	listing(r, envID, "n1")
+	if got := helloCode(t, r, m, swarmFacts("active", "n1")); got != "" {
+		t.Fatalf("backfilling hello answered %q, want accepted", got)
+	}
+	if got := storedNodeID(t, r, m.id); got != "n1" {
+		t.Fatalf("stored node = %q, want n1", got)
+	}
+	if n := len(nodeChangedEntries(t, r, m.id)); n != 0 {
+		t.Fatalf("%d agent.auto_revoked entries, want none", n)
+	}
+}
+
+// Two nil hellos at once on a fresh agent are the first and second strike in some order: one is told to wait,
+// the other revokes, and the row has one audit entry in all.
+func TestHelloNilRaceRevokesOnce(t *testing.T) {
+	r, m, _, envID := nodeRig(t)
+	row, err := r.st.RQ.GetAgent(r.ctx, m.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = r.svc.CheckHelloNode(r.ctx, envID, row, standalone("ENG:W1", "wrk-1"))
+		}()
+	}
+	wg.Wait()
+	var waits, revokes int
+	for i, err := range errs {
+		switch re := refusal(t, err); re.Code {
+		case wire.RefuseRateLimited:
+			waits++
+		case wire.ReasonRevoked:
+			revokes++
+		default:
+			t.Errorf("check %d: %+v, want rate_limited or revoked", i, re)
+		}
+	}
+	if waits != 1 || revokes != 1 {
+		t.Fatalf("%d waits and %d revokes, want one of each", waits, revokes)
+	}
+	if n := len(nodeChangedEntries(t, r, m.id)); n != 1 {
+		t.Fatalf("%d agent.auto_revoked entries, want 1", n)
 	}
 }
 

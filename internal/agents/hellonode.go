@@ -64,9 +64,18 @@ func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Age
 		}
 	case f.Swarm.State == "active":
 		reported = f.Swarm.NodeID
-		if reported != "" && reported == stored {
+		switch {
+		case reported == stored:
+			// A match clears the count (stored is not empty here).
+			s.clearStrike(row.ID)
 			return nil
+		case reported == "":
+			// An active swarm that names no node is judged like an absent one.
+			if refusal := s.firstStrike(row, envID, stored); refusal != nil {
+				return refusal
+			}
 		}
+		// Any other node ID is a copied identity on another node: no grace hello.
 	default:
 		return nil
 	}
