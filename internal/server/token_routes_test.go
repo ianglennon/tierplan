@@ -149,6 +149,7 @@ func renderTokenRoutes(t *testing.T, routes []httpx.RouteRecord, reg rbac.Regist
 	b.WriteString("A route's permission gives its class, as listed in [permissions.md](permissions.md); ")
 	b.WriteString("a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. ")
 	b.WriteString("The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. ")
+	b.WriteString("OpenAPI's `x-tierplan-token` gives the least token a route accepts, so a read-class route called with a method other than GET or HEAD, such as a preview or a check sent with POST, is write there, because a read token is refused on it. ")
 	b.WriteString("Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. ")
 	b.WriteString("The page is generated from the router by `make gen`; do not edit it by hand.\n\n")
 	fmt.Fprintf(&b, "%d routes by effective class: %s.\n\n", len(routes), strings.Join(countParts, ", "))

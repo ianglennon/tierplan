@@ -4,7 +4,7 @@
 
 # Token classes of every route
 
-This page lists every route the server registers and what an API token scope meets on it. A route's permission gives its class, as listed in [permissions.md](permissions.md); a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. The page is generated from the router by `make gen`; do not edit it by hand.
+This page lists every route the server registers and what an API token scope meets on it. A route's permission gives its class, as listed in [permissions.md](permissions.md); a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. OpenAPI's `x-tierplan-token` gives the least token a route accepts, so a read-class route called with a method other than GET or HEAD, such as a preview or a check sent with POST, is write there, because a read token is refused on it. Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. The page is generated from the router by `make gen`; do not edit it by hand.
 
 466 routes by effective class: read 126, write 71, never 213, session-only 38, public 11, exempt 7.
 
