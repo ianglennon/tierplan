@@ -275,12 +275,15 @@ snapshot:
 # Release notes grouped by Conventional Commit type (D-73). goreleaser matches
 # each group's regexp against the commit subject alone, never "sha subject", and
 # takes a commit into the first group that matches, in the order listed here.
+# Every subject starting "Merge " is a merge (pull requests, branches, remote-tracking
+# branches and forward merges such as "Merge main into gsd/..."), which Conventional
+# Commits never produce, so the notes leave them all out (D-18).
 changelog:
   use: git
   sort: asc
   filters:
     exclude:
-      - '^Merge (pull request|branch|remote-tracking branch) '
+      - '^Merge '
   groups:
     - title: Breaking changes
       regexp: '^[a-z]+(\([^)]*\))?!:'

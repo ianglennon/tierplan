@@ -2034,6 +2034,58 @@ expect_out "api-embed-check-policy-outside-section says so" "no Content-Security
 sed 's/"disableTelemetry":true/"disableTelemetry":false/' "${emb}/page.html" >"${emb}/page-telemetry.html"
 expect fail "api-embed-check-telemetry-outside-section" "${check}" "${emb}/page-telemetry.html"
 
+# The release notes leave out every merge subject and keep every Conventional Commit (D-18). The
+# patterns are read from .goreleaser.yaml, not copied, so a changed filter changes this proof.
+changelog_excludes="$(awk '
+  /^changelog:/ { inblock = 1; next }
+  inblock && /^[^[:space:]#]/ { inblock = 0 }
+  inblock && /^[[:space:]]+exclude:/ { inexclude = 1; next }
+  inblock && inexclude && /^[[:space:]]+- / {
+    sub(/^[[:space:]]+- /, ""); gsub(/^['"'"'"]|['"'"'"]$/, ""); print; next
+  }
+  inblock && inexclude && !/^[[:space:]]*$/ { inexclude = 0 }
+' .goreleaser.yaml)"
+if [ -z "${changelog_excludes}" ]; then
+  echo "SCRIPT TEST FAIL: changelog-exclude-extracted (no exclude pattern under changelog.filters in .goreleaser.yaml)"
+  failures=$((failures + 1))
+else
+  changelog_dropped() {
+    local pattern
+    while IFS= read -r pattern; do
+      if printf '%s\n' "$1" | grep -Eq -- "${pattern}"; then return 0; fi
+    done <<<"${changelog_excludes}"
+    return 1
+  }
+  while IFS= read -r subject; do
+    if changelog_dropped "${subject}"; then echo "ok changelog-drops: ${subject}"; else
+      echo "SCRIPT TEST FAIL: changelog-drops (a merge subject is kept): ${subject}"
+      failures=$((failures + 1))
+    fi
+  done <<'SUBJECTS'
+Merge pull request #95 from ianglennon/docs/token-secrets-wording
+Merge branch 'main' into gsd/phase-47-tech-debt-swarm-ci-headroom
+Merge remote-tracking branch 'origin/main'
+Merge main into gsd/v0.4.0-api-access-via-api-keys
+SUBJECTS
+  while IFS= read -r subject; do
+    if changelog_dropped "${subject}"; then
+      echo "SCRIPT TEST FAIL: changelog-keeps (a real subject is dropped): ${subject}"
+      failures=$((failures + 1))
+    else echo "ok changelog-keeps: ${subject}"; fi
+  done <<'SUBJECTS'
+feat(tokens): rotate a write token
+fix: merge conflict in the stack editor
+chore: Merge docs into one page
+Merged-by notes for the release
+merge: lower-case subject
+SUBJECTS
+fi
+changelog_block="$(awk '/^changelog:/ {b=1; print; next} b && /^[^[:space:]#]/ {b=0} b' .goreleaser.yaml)"
+if ! grep -qE '^[[:space:]]+sort: asc' <<<"${changelog_block}"; then
+  echo "SCRIPT TEST FAIL: changelog-sort-asc (sort: asc is missing from the changelog block of .goreleaser.yaml)"
+  failures=$((failures + 1))
+fi
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1
