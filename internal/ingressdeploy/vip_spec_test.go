@@ -181,6 +181,12 @@ func TestKeepalivedImage(t *testing.T) {
 		"0.1.1": "ghcr.io/ianglennon/tierplan-keepalived:0.1.1",
 		"dev":   "ghcr.io/ianglennon/tierplan-keepalived:edge",
 		"":      "ghcr.io/ianglennon/tierplan-keepalived:edge",
+		// A snapshot build (the :edge images from main CI) has no tag of its own (D-20).
+		"v0.4.1-snapshot-ef9ac287": "ghcr.io/ianglennon/tierplan-keepalived:edge",
+		"0.4.1-snapshot-ef9ac287":  "ghcr.io/ianglennon/tierplan-keepalived:edge",
+		"v0.4.1-snapshot.1":        "ghcr.io/ianglennon/tierplan-keepalived:edge",
+		"v0.4.1-snapshot":          "ghcr.io/ianglennon/tierplan-keepalived:edge",
+		"v0.4.0":                   "ghcr.io/ianglennon/tierplan-keepalived:0.4.0",
 	} {
 		if got := ingressdeploy.KeepalivedImage(in); got != want {
 			t.Errorf("KeepalivedImage(%q) = %q, want %q", in, got, want)

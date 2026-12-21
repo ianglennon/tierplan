@@ -487,20 +487,20 @@ release-check:
 	$(GORELEASER) build --snapshot --clean --single-target --id tierplan --output bin/tierplan-release
 	@v="$$(bin/tierplan-release version)"; echo "$$v"; \
 	case "$$v" in \
-	  v[0-9]*) ;; \
-	  *) echo "release-check: the release binary reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
+	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
+	  *) echo "release-check: the release binary reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
 	$(GORELEASER) build --snapshot --clean --single-target --id tierplan-agent --output bin/tierplan-agent-release
 	@v="$$(bin/tierplan-agent-release --version)"; echo "$$v"; \
 	case "$$v" in \
-	  v[0-9]*) ;; \
-	  *) echo "release-check: the release agent reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
+	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
+	  *) echo "release-check: the release agent reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
 	$(GORELEASER) build --snapshot --clean --single-target --id tierplan-ingress --output bin/tierplan-ingress-release
 	@v="$$(bin/tierplan-ingress-release --version)"; echo "$$v"; \
 	case "$$v" in \
-	  v[0-9]*) ;; \
-	  *) echo "release-check: the release ingress binary reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
+	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
+	  *) echo "release-check: the release ingress binary reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
 	$(GORELEASER) release --snapshot --clean --skip=docker,sbom,sign
 	scripts/release-reference-check.sh dist build/api
