@@ -162,6 +162,8 @@ type Server struct {
 	tunnel *tunnel.Hub
 	// scanSrc is where the tunnel hub, the mirror's scheduler and the bell read an environment's scan setting.
 	scanSrc tunnel.ScanSettingSource
+	// scans is the scan service with its loops; the images routes are told what it is exporting.
+	scans   *vulnScan
 	agents  *agents.Service
 	updater *agents.Updater
 	router  *httpx.Router
@@ -1710,6 +1712,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		resolver:   resolver,
 		tunnel:     tunnelHub,
 		scanSrc:    scanSrc,
+		scans:      vulnScanSvc,
 		vulnDB:     vdb,
 		agents:     agentSvc,
 		updater:    updater,
