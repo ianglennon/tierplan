@@ -242,6 +242,24 @@ func TestHelloStrikeWindow(t *testing.T) {
 	}
 }
 
+// A strike is forgotten when its agent is revoked, by an administrator or by any other retire, so the map
+// holds entries only for agents that can still say hello.
+func TestRevokeForgetsTheAgentsStrike(t *testing.T) {
+	r, m, _, envID := nodeRig(t)
+	if got := helloCode(t, r, m, standalone("ENG:W1", "wrk-1")); got != wire.RefuseRateLimited {
+		t.Fatalf("first hello answered %q, want rate_limited", got)
+	}
+	if n := r.svc.Strikes(); n != 1 {
+		t.Fatalf("%d strikes after the first hello, want 1", n)
+	}
+	if err := r.svc.Revoke(r.ctx, ops, envID, m.id, "decommissioned", "", ""); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if n := r.svc.Strikes(); n != 0 {
+		t.Fatalf("%d strikes after an admin revoke, want none", n)
+	}
+}
+
 // A different node ID never gets a grace hello: it revokes on the first hello of a fresh agent, and a
 // strike that had been set is not what spares it.
 func TestHelloAnotherNodeIDIsNeverGivenAStrike(t *testing.T) {

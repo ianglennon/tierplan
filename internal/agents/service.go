@@ -1007,6 +1007,10 @@ func (s *Service) afterRevoke(envID string, agentIDs ...string) {
 		delete(s.seen, id)
 	}
 	s.seenMu.Unlock()
+	// A revoked agent has no use for a pending strike (D-10).
+	for _, id := range agentIDs {
+		s.clearStrike(id)
+	}
 	// After the commit, so the hub's check of the agent's status sees the revoke.
 	if s.kicker != nil {
 		for _, id := range agentIDs {
