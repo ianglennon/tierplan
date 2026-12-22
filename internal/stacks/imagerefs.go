@@ -84,8 +84,12 @@ func (w imageScalars) certain(n *yaml.Node, depth int) bool {
 		return true
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		key, val := n.Content[i].Value, n.Content[i+1]
-		if (key == "image" || (w.mounted && key == "source")) && !w.whole(val) {
+		key, val := resolveAlias(n.Content[i]), n.Content[i+1]
+		// A key can be written as an alias too, and one that cannot be followed is refused.
+		if key == nil {
+			return false
+		}
+		if (key.Value == "image" || (w.mounted && key.Value == "source")) && !w.whole(val) {
 			return false
 		}
 		if !w.certain(val, depth+1) {
@@ -98,13 +102,7 @@ func (w imageScalars) certain(n *yaml.Node, depth int) bool {
 // whole reports whether the scalar n names, through its aliases, comes out of interpolation with every plain variable
 // set and not empty. A value with no "$" is what it says. It substitutes as Load does.
 func (w imageScalars) whole(n *yaml.Node) bool {
-	for range maxRefDepth {
-		if n == nil || n.Kind != yaml.AliasNode {
-			break
-		}
-		n = n.Alias
-	}
-	if n == nil || n.Kind == yaml.AliasNode {
+	if n = resolveAlias(n); n == nil {
 		return false
 	}
 	if n.Kind != yaml.ScalarNode || !strings.Contains(n.Value, "$") {
@@ -116,4 +114,15 @@ func (w imageScalars) whole(n *yaml.Node) bool {
 		return v, ok
 	})
 	return err == nil && len(unset.sorted()) == 0 && strings.TrimSpace(out) != ""
+}
+
+// resolveAlias is the node n stands for, through its aliases, and nil when there is none to reach.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for range maxRefDepth {
+		if n == nil || n.Kind != yaml.AliasNode {
+			return n
+		}
+		n = n.Alias
+	}
+	return nil
 }

@@ -166,6 +166,7 @@ func TestImageFactsNeverGuesses(t *testing.T) {
 		// With a build beside it the file loads with no image at all, which only the written value gives away.
 		"built":       "services:\n  web:\n    build: .\n    image: ${A:-}" + sure,
 		"builtnested": "services:\n  web:\n    build: .\n    image: ${A:-${B}}" + sure,
+		"aliasedkey":  "x-key: &key image\nservices:\n  web:\n    build: .\n    *key : ${A:-}" + sure,
 	}
 	f := newRepo(t)
 	facts := stackops.ImageFacts{Repo: f.repo}
