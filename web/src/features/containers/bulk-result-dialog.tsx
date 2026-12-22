@@ -92,7 +92,8 @@ export function BulkResultDialog({
   const agentOld = report?.rows.some((r) => r.code === "agent_policy_denied") ?? false;
   // What every column but the first takes when the dialog is stacked.
   const column = stacked && "max-md:hidden";
-  const under = "mt-0.5 block font-sans wrap-anywhere md:hidden";
+  // The first cell breaks a name anywhere, which the sentences under it must not inherit.
+  const under = "mt-0.5 block font-sans [word-break:normal] wrap-anywhere md:hidden";
   return (
     <Dialog open={report !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent showCloseButton={false} className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">

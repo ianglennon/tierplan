@@ -176,8 +176,12 @@ describe("BulkResultDialog on a narrow screen", () => {
     }
     expect(classes(headers()[0] as Element)).not.toContain("max-md:hidden");
     expect(linesOf(cellsOf("web")[0])).toEqual(["node-1 · Failed", "It's running now"]);
-    const first = cellsOf("web")[0]?.querySelector("span.md\\:hidden");
+    const [first, reason] = [...(cellsOf("web")[0]?.querySelectorAll("span.md\\:hidden") ?? [])];
     expect(classes(first as Element)).toContain("text-destructive");
+    // The cell breaks a name anywhere; a sentence under it breaks between words.
+    expect(classes(reason as Element)).toEqual(
+      expect.arrayContaining(["[word-break:normal]", "wrap-anywhere"]),
+    );
   });
 
   it("leaves out a node and a reason a row does not have", async () => {
