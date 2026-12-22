@@ -54,6 +54,20 @@ import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
 
+// The keep count is one of two numbers that decide which exited task containers stay. The block that
+// explains both is in the task history card, under this heading.
+const RULE_HEADING_ID = "task-history-rule";
+
+// Runs on a press of the link to that heading. The browser scrolls to the anchor by itself once the
+// press is over; focus follows it, so it lands on the heading even when the address already named it.
+function focusRuleHeading() {
+  setTimeout(() => {
+    const heading = document.getElementById(RULE_HEADING_ID);
+    heading?.scrollIntoView({ block: "start" });
+    heading?.focus({ preventScroll: true });
+  }, 0);
+}
+
 type Failure =
   | { kind: "conflict"; by: string }
   | { kind: "schedule"; problem: ScheduleProblem }
@@ -311,7 +325,20 @@ export function PolicyCard({ envId, envName, swarm, nodeCount, firstRunDone }: P
                 id={`${id}-keep-row`}
                 label={keepLabel}
                 labelFor={controlId("keepN")}
-                helper={t("janitorPolicy.rows.keep.helper", { default: data.defaults.keepN })}
+                helper={
+                  <>
+                    {t("janitorPolicy.rows.keep.helper", { default: data.defaults.keepN })}
+                    {swarm ? (
+                      <a
+                        href={`#${RULE_HEADING_ID}`}
+                        className="mt-1 flex w-fit items-center rounded-sm text-accent-ink underline underline-offset-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+                        onClick={focusRuleHeading}
+                      >
+                        {t("janitorPolicy.rows.keep.historyLink")}
+                      </a>
+                    ) : null}
+                  </>
+                }
                 overridden={view.keepN.overridden}
                 field={keepLabel}
                 onReset={() => reset("keepN")}

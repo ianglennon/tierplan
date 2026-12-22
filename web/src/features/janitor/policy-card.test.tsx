@@ -3,6 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  createBrowserHistory,
   createMemoryHistory,
   createRootRoute,
   createRoute,
@@ -656,5 +657,95 @@ describe("PolicyLeaveGuard", () => {
     void router.navigate({ to: "/registries" });
     await waitFor(() => expect(router.state.location.pathname).toBe("/registries"));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
+describe("PolicyHistoryLink", () => {
+  const LINK = "How this works with Docker's task history limit";
+  const RULE = "Which exited task containers stay";
+
+  let history: ReturnType<typeof createBrowserHistory> | undefined;
+
+  afterEach(() => {
+    history?.destroy();
+    history = undefined;
+    window.history.replaceState(null, "", "/");
+    vi.restoreAllMocks();
+  });
+
+  // The card with the heading its link points at, on the browser's own address, so that the router
+  // sees the hash change and the leave guard has its chance to ask.
+  function mountBesideRule() {
+    window.history.replaceState(null, "", "/policy");
+    history = createBrowserHistory();
+    const root = createRootRoute();
+    const router = createRouter({
+      routeTree: root.addChildren([
+        createRoute({
+          getParentRoute: () => root,
+          path: "/policy",
+          component: () => (
+            <>
+              <PolicyCard envId={ENV} envName="Prod" swarm nodeCount={2} />
+              <h3 id="task-history-rule" tabIndex={-1}>
+                {RULE}
+              </h3>
+            </>
+          ),
+        }),
+      ]),
+      history,
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <RouterProvider router={router} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    return router;
+  }
+
+  const link = () => screen.findByRole("link", { name: LINK });
+  const heading = () => screen.getByRole("heading", { name: RULE });
+
+  it("links the keep count to the explanation on a swarm and moves there", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    const router = mountBesideRule();
+    const anchor = await link();
+    expect(anchor.getAttribute("href")).toBe("#task-history-rule");
+    // The field is still described by the helper the link sits under.
+    const described = (await keepField()).getAttribute("aria-describedby")?.split(" ")[0] ?? "";
+    expect(document.getElementById(described)?.contains(anchor)).toBe(true);
+    expect(document.getElementById(described)?.textContent).toMatch(/^Per service slot/);
+
+    fireEvent.click(anchor);
+    await waitFor(() => expect(document.activeElement).toBe(heading()));
+    expect(scrolled.mock.contexts).toContain(heading());
+    await waitFor(() => expect(router.state.location.hash).toBe("task-history-rule"));
+
+    // Pressed again while the address already names the heading, it goes there again.
+    (await keepField()).focus();
+    expect(document.activeElement).not.toBe(heading());
+    fireEvent.click(anchor);
+    await waitFor(() => expect(document.activeElement).toBe(heading()));
+  });
+
+  it("asks nothing about unsaved edits and keeps them", async () => {
+    const router = mountBesideRule();
+    type(await keepField(), "5");
+    fireEvent.click(await link());
+    await waitFor(() => expect(router.state.location.hash).toBe("task-history-rule"));
+    await waitFor(() => expect(document.activeElement).toBe(heading()));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect((await keepField()) as HTMLInputElement).toHaveProperty("value", "5");
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(saves).toHaveLength(0);
+  });
+
+  it("has no link on a standalone host", async () => {
+    mount({ swarm: false });
+    await screen.findByRole("spinbutton", { name: "Exited containers to keep" });
+    expect(screen.queryByRole("link", { name: LINK })).toBeNull();
   });
 });
