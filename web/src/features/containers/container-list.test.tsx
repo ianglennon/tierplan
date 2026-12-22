@@ -1333,6 +1333,30 @@ describe("container list: every bulk action", () => {
     expect(actionPosts).toEqual([]);
   });
 
+  it("opens the results of a bulk Remove by itself when a sent container was skipped", async () => {
+    actionAnswer = (req) =>
+      Response.json({
+        results: req.body.targets.map((t) => ({
+          nodeId: "n1",
+          id: t.id,
+          name: t.id.replace("id-", ""),
+          result: "skipped",
+          code: "cannot_tell",
+        })),
+      });
+    await mountFlat();
+    fireEvent.click(box("shop-db"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove 1 container" }));
+    const results = await screen.findByRole("dialog", { name: "Remove results" });
+    // On a narrow screen the row is one column: the name, the node and result, the reason.
+    const cell = (within(results).getAllByRole("row")[1] as HTMLTableRowElement).cells[0];
+    expect(cell?.textContent).toContain("node-1 · Skipped");
+    expect(cell?.textContent).toContain(
+      "TierPlan couldn't check whether it can go, so it was kept. Try again.",
+    );
+  });
+
   it("opens the results from a partial toast, with the agent update notice for an agent that refused", async () => {
     actionAnswer = (req) =>
       Response.json({
@@ -1359,7 +1383,8 @@ describe("container list: every bulk action", () => {
       within(results)
         .getAllByRole("row")
         .slice(1)
-        .map((r) => (r as HTMLTableRowElement).cells[0]?.textContent),
+        // The name alone: the cell also holds the lines a narrow screen shows under it.
+        .map((r) => (r as HTMLTableRowElement).cells[0]?.childNodes[0]?.textContent),
     ).toEqual(["loose", "shop-web"]);
   });
 });

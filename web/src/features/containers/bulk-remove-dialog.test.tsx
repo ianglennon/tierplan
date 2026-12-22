@@ -434,3 +434,118 @@ describe("the other bulk actions", () => {
     expect(body()).not.toHaveProperty("bulkId");
   });
 });
+
+describe("bulk Remove: the results", () => {
+  type Outcome = { result: "done" | "failed" | "skipped"; code?: string; detail?: string };
+
+  // Answers each target as its name says, done unless told.
+  const answering = (by: Record<string, Outcome>) => (req: Sent) =>
+    Response.json({
+      bulkId: req.body?.bulkId,
+      results: (req.body?.targets ?? []).map((t) => {
+        const name = t.id.replace("id-", "");
+        return { nodeId: "n1", id: t.id, name, ...(by[name] ?? { result: "done" }) };
+      }),
+    });
+
+  const many = (n: number) => Array.from({ length: n }, (_, i) => row(`c${i}`));
+
+  async function remove(rows: ContainerRow[]) {
+    mount(rows);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Remove / }));
+  }
+
+  const results = () => screen.findByRole("dialog", { name: "Remove results" });
+  const resultRows = (dialog: HTMLElement) =>
+    within(dialog)
+      .getAllByRole("row")
+      .slice(1)
+      .map((r) => {
+        const cells = [...(r as HTMLTableRowElement).cells];
+        // The name without the lines that stand under it on a narrow screen.
+        return [cells[0]?.childNodes[0]?.textContent, cells[2]?.textContent, cells[3]?.textContent];
+      });
+  const toastType = (text: string) =>
+    screen.getByText(text).closest("[data-sonner-toast]")?.getAttribute("data-type");
+
+  it("says 'Removed 12 containers.' with no Details when all went", async () => {
+    await remove(many(12));
+    expect(await screen.findByText("Removed 12 containers.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Details" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Remove results" })).toBeNull();
+  });
+
+  it("offers Details for rows that were never sent, and does not open them itself", async () => {
+    await remove([...many(10), row("kept", { kept: true }), row("mine", { selfKind: "agent" })]);
+    expect(await screen.findByText("Removed 10 containers. 2 skipped")).toBeTruthy();
+    expect(toastType("Removed 10 containers. 2 skipped")).toBe("success");
+    expect(screen.queryByRole("dialog", { name: "Remove results" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Details" }));
+    expect(resultRows(await results()).slice(10)).toEqual([
+      [
+        "kept",
+        "Skipped",
+        "Kept by the tierplan.keep label or from the Janitor page. You can still remove it on its own.",
+      ],
+      ["mine", "Skipped", "One of TierPlan's own containers. It isn't removed in bulk."],
+    ]);
+  });
+
+  it("reads a container that started in between as Skipped, and opens the results by itself", async () => {
+    answer = answering({
+      b: { result: "failed", code: "container_running", detail: "engine says no" },
+    });
+    await remove([row("a"), row("b"), row("kept", { kept: true })]);
+    const dialog = await results();
+    expect(resultRows(dialog)).toEqual([
+      ["a", "Done", "\u2014"],
+      ["b", "Skipped", "It's running now, so it was left alone."],
+      [
+        "kept",
+        "Skipped",
+        "Kept by the tierplan.keep label or from the Janitor page. You can still remove it on its own.",
+      ],
+    ]);
+    expect(dialog.textContent).not.toContain("engine says no");
+    expect(dialog.textContent).not.toContain("Force");
+    expect(screen.getByText("Removed 1 container. 2 skipped")).toBeTruthy();
+    expect(toastType("Removed 1 container. 2 skipped")).toBe("success");
+  });
+
+  it("words every code the server can answer, and never its own detail", async () => {
+    const codes = ["own_container", "kept", "stack_stopped", "update_in_progress", "cannot_tell"];
+    answer = answering(
+      Object.fromEntries(
+        codes.map((code) => [code, { result: "skipped", code, detail: "engine says no" }]),
+      ),
+    );
+    await remove(codes.map((code) => row(code, { project: "shop", tierplanStackId: "s" })));
+    const dialog = await results();
+    expect(resultRows(dialog).map((r) => r[2])).toEqual([
+      "One of TierPlan's own containers. It isn't removed in bulk.",
+      "Kept by the tierplan.keep label or from the Janitor page. You can still remove it on its own.",
+      "Stack shop is stopped and Start needs this container.",
+      "It's part of an image update that hasn't finished. Try again when the update finishes.",
+      "TierPlan couldn't check whether it can go, so it was kept. Try again.",
+    ]);
+    expect(dialog.textContent).not.toContain("engine says no");
+    expect(screen.getByText("Nothing was removed. 5 containers were skipped.")).toBeTruthy();
+  });
+
+  it("says one container was skipped when nothing went", async () => {
+    answer = answering({ a: { result: "skipped", code: "kept" } });
+    await remove([row("a")]);
+    expect(await screen.findByText("Nothing was removed. 1 container was skipped.")).toBeTruthy();
+    expect(toastType("Nothing was removed. 1 container was skipped.")).toBe("success");
+  });
+
+  it("counts failed and skipped apart, in an error toast, and opens the results", async () => {
+    answer = answering({ c0: { result: "failed", code: "action_failed", detail: "disk full" } });
+    await remove([...many(10), row("k", { kept: true }), row("s", { stackStopped: true })]);
+    const dialog = await results();
+    expect(resultRows(dialog)[0]).toEqual(["c0", "Failed", "disk full"]);
+    expect(screen.getByText("Removed 9, 1 failed, 2 skipped")).toBeTruthy();
+    expect(toastType("Removed 9, 1 failed, 2 skipped")).toBe("error");
+  });
+});

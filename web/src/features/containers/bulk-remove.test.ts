@@ -4,7 +4,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContainerRow } from "@/api/resources";
-import { deployStacks, isSent, removeDetail, removeNote } from "@/features/containers/bulk-remove";
+import {
+  deployStacks,
+  isSent,
+  removeDetail,
+  removeNote,
+  removeReason,
+  skipReason,
+} from "@/features/containers/bulk-remove";
 import i18n from "@/i18n";
 
 // What useT does: the namespace is the key's first segment.
@@ -130,5 +137,57 @@ describe("deployStacks", () => {
       row({ project: "old", stackStopped: true }),
     ];
     expect(deployStacks(rows)).toEqual(["shop", "wiki"]);
+  });
+});
+
+const OWN = "One of TierPlan's own containers. It isn't removed in bulk.";
+const HELPER = "TierPlan's update helper. It isn't removed in bulk.";
+const KEPT =
+  "Kept by the tierplan.keep label or from the Janitor page. You can still remove it on its own.";
+const STOPPED = "Stack shop is stopped and Start needs this container.";
+
+describe("removeReason", () => {
+  const shop = row({ project: "shop", tierplanStackId: "s1" });
+
+  it.each([
+    ["own_container", OWN],
+    ["kept", KEPT],
+    ["stack_stopped", STOPPED],
+    [
+      "update_in_progress",
+      "It's part of an image update that hasn't finished. Try again when the update finishes.",
+    ],
+    ["container_running", "It's running now, so it was left alone."],
+    ["cannot_tell", "TierPlan couldn't check whether it can go, so it was kept. Try again."],
+  ] as const)("words %s", (code, want) => {
+    expect(removeReason(t, shop, code)).toBe(want);
+  });
+
+  it("words own_container as the update helper's when the row is the helper", () => {
+    expect(removeReason(t, row({ selfKind: "update_helper" }), "own_container")).toBe(HELPER);
+  });
+
+  it.each(["node_unreachable", "not_found", "action_failed", undefined] as const)(
+    "leaves %s to the words every action shares",
+    (code) => {
+      expect(removeReason(t, shop, code)).toBeUndefined();
+    },
+  );
+});
+
+describe("skipReason", () => {
+  it.each<[string, Partial<ContainerRow>, string]>([
+    ["TierPlan's own", { selfKind: "scanner" }, OWN],
+    ["the update helper", { selfKind: "update_helper" }, HELPER],
+    ["a kept one", { kept: true }, KEPT],
+    ["a stopped stack's", { project: "shop", stackStopped: true }, STOPPED],
+    ["one being removed", { state: "removing" }, "It's already being removed."],
+    [
+      "the ingress proxy",
+      { ingressOwned: true },
+      "TierPlan's ingress proxy for this host. Switch ingress off to remove it.",
+    ],
+  ])("words %s", (_, extra, want) => {
+    expect(skipReason(t, row(extra))).toBe(want);
   });
 });

@@ -479,6 +479,27 @@ describe("ActionDialog remove", () => {
     expect(await screen.findByText("Removed 2 containers.")).toBeTruthy();
   });
 
+  it("still says to tick Force when a single remove finds the container running", async () => {
+    answer = (req) =>
+      Response.json({
+        results: [
+          {
+            nodeId: "n1",
+            id: req.body?.targets[0]?.id,
+            name: "web",
+            result: "failed",
+            code: "container_running",
+          },
+        ],
+      });
+    mount([row("web", { state: "exited" })], { verb: "remove" });
+    const dialog = await dialogOf("Remove web?");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove container" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "web is running. Tick Force to remove it.",
+    );
+  });
+
   it("does not skip any container: every state can be removed", async () => {
     mount([row("a", { state: "exited" }), row("b", { state: "dead" })], { verb: "remove" });
     const dialog = await dialogOf("Remove 2 containers?");

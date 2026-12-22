@@ -49,6 +49,8 @@
       },
       "partial": "{{verb}} {{done}}, {{failed}} failed",
       "skipped": "{{count}} skipped",
+      "nothingRemoved_one": "Nothing was removed. {{count}} container was skipped.",
+      "nothingRemoved_other": "Nothing was removed. {{count}} containers were skipped.",
       "failedMany_one": "Couldn't {{verb}} {{count}} container. {{reason}}",
       "failedMany_other": "Couldn't {{verb}} {{count}} containers. {{reason}}",
       "killed": "Killed {{name}}.",
@@ -77,7 +79,17 @@
       "lost": "The connection dropped before TierPlan answered. The list shows whether it happened.",
       "confirmation": "Type the container's name to confirm this.",
       "host_read_only": "This host is read-only. Changes are turned off on the host itself, so TierPlan can only read from it.",
-      "container_running": "{{name}} is running. Tick Force to remove it."
+      "container_running": "{{name}} is running. Tick Force to remove it.",
+      "bulkRemove": {
+        "own_container": "One of TierPlan's own containers. It isn't removed in bulk.",
+        "update_helper": "TierPlan's update helper. It isn't removed in bulk.",
+        "kept": "Kept by the tierplan.keep label or from the Janitor page. You can still remove it on its own.",
+        "stack_stopped": "Stack {{name}} is stopped and Start needs this container.",
+        "update_in_progress": "It's part of an image update that hasn't finished. Try again when the update finishes.",
+        "container_running": "It's running now, so it was left alone.",
+        "cannot_tell": "TierPlan couldn't check whether it can go, so it was kept. Try again.",
+        "removing": "It's already being removed."
+      }
     },
     "agentUpdate": {
       "title": "This host's agent needs an update",

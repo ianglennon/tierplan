@@ -31,7 +31,14 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import { deployStacks, isSent, removeDetail, removeNote } from "@/features/containers/bulk-remove";
+import {
+  deployStacks,
+  isSent,
+  removeDetail,
+  removeNote,
+  removeReason,
+  skipReason,
+} from "@/features/containers/bulk-remove";
 import type { BulkReport, BulkReportRow } from "@/features/containers/bulk-result-dialog";
 import { eligibleFor, needsForce, ownKind } from "@/features/containers/eligibility";
 import {
@@ -43,7 +50,13 @@ import {
 import { TargetList } from "@/features/resources/target-list";
 import { useNeeds } from "@/hooks/use-needs";
 import { keyExists, useT } from "@/i18n/use-t";
-import { toastError, toastErrorWithAction, toastInfo, toastSuccess } from "@/lib/toast";
+import {
+  toastError,
+  toastErrorWithAction,
+  toastInfo,
+  toastSuccess,
+  toastSuccessWithAction,
+} from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
@@ -181,7 +194,8 @@ export function useBulkRunner(envId: string) {
 
 // reportOf lines the results up with the rows that were asked about, in the
 // order they were chosen. A row that could not take the action was never sent
-// and reads as skipped.
+// and reads as skipped. A bulk Remove has its own words for why a container
+// stayed, and one that had started in the meantime was left alone, not failed.
 export function reportOf(
   t: Translate,
   verb: PendingVerb,
@@ -202,7 +216,7 @@ export function reportOf(
           name: r.name,
           node: r.node,
           result: "skipped",
-          reason: t("actions.targets.skipped"),
+          reason: verb === "remove" ? skipReason(t, r) : t("actions.targets.skipped"),
         };
       }
       const result = answered.get(r);
@@ -214,11 +228,14 @@ export function reportOf(
           reason: t("actions.refusal.generic"),
         };
       }
+      const own = verb === "remove" ? removeReason(t, r, result.code) : undefined;
+      const outcome =
+        verb === "remove" && result.code === "container_running" ? "skipped" : result.result;
       return {
         name: r.name,
         node: r.node,
-        result: result.result,
-        reason: result.result === "done" ? "" : reasonOf(t, r, result),
+        result: outcome,
+        reason: outcome === "done" ? "" : (own ?? reasonOf(t, r, result)),
         code: result.code,
       };
     }),
@@ -227,7 +244,8 @@ export function reportOf(
 
 // toastBulk sums a bulk up in one toast: "Stopped 28 containers.", with
 // "2 skipped" after it, or when some failed "Stopped 28, 2 failed, 2 skipped"
-// with a Details button that opens the results.
+// with a Details button that opens the results. A bulk Remove offers Details
+// for anything left behind, skipped too, and says so when nothing went.
 export function toastBulk(
   t: Translate,
   report: BulkReport,
@@ -237,23 +255,32 @@ export function toastBulk(
   const done = count("done");
   const failed = count("failed");
   const skipped = count("skipped");
+  const removing = report.verb === "remove";
   const tail = skipped > 0 ? t("actions.toast.skipped", { count: skipped }) : "";
-  if (failed === 0) {
-    toastSuccess(
-      [t(`actions.toast.bulk.${report.verb}`, { count: done }), tail].filter(Boolean).join(" "),
-    );
-    return;
-  }
-  const message = [
-    t("actions.toast.partial", { verb: t(`actions.past.${report.verb}`), done, failed }),
-    tail,
-  ]
-    .filter(Boolean)
-    .join(", ");
-  if (onDetails) {
-    toastErrorWithAction(message, t("actions.toast.details"), () => onDetails(report));
+  let message: string;
+  if (failed > 0) {
+    message = [
+      t("actions.toast.partial", { verb: t(`actions.past.${report.verb}`), done, failed }),
+      tail,
+    ]
+      .filter(Boolean)
+      .join(", ");
+  } else if (removing && done === 0 && skipped > 0) {
+    message = t("actions.toast.nothingRemoved", { count: skipped });
   } else {
+    message = [t(`actions.toast.bulk.${report.verb}`, { count: done }), tail]
+      .filter(Boolean)
+      .join(" ");
+  }
+  const details =
+    onDetails && (failed > 0 || (removing && skipped > 0)) ? () => onDetails(report) : undefined;
+  if (details) {
+    const withAction = failed > 0 ? toastErrorWithAction : toastSuccessWithAction;
+    withAction(message, t("actions.toast.details"), details);
+  } else if (failed > 0) {
     toastError(message);
+  } else {
+    toastSuccess(message);
   }
 }
 
@@ -441,11 +468,16 @@ export function ActionDialog({
         );
         return;
       }
-      toastBulk(t, reportOf(t, verb, rows, targets, results), onDetails);
+      const report = reportOf(t, verb, rows, targets, results);
+      toastBulk(t, report, onDetails);
       reset();
       onClose();
       onClosed?.();
       onDone?.();
+      // A container that was sent and is still there has to be read, not found: the results
+      // open by themselves. One that was never sent was said before the person confirmed.
+      const left = rows.some((r, i) => targets.includes(r) && report.rows[i]?.result !== "done");
+      if (bulkRemove && left) onDetails?.(report);
     } catch (err) {
       if (isLostAnswer(err)) {
         // Nothing in the dialog can say more than the list will: it closes, and a

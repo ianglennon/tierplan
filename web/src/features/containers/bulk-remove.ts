@@ -66,3 +66,44 @@ export function removeDetail(t: Translate, row: ContainerRow): string {
 export function deployStacks(rows: readonly ContainerRow[]): string[] {
   return [...new Set(rows.filter((r) => r.stackNeedsDeploy).map(stackName))];
 }
+
+// removeReason words why a bulk remove left a container where it is, from the server's code.
+// The server's own detail is never shown for these. A code every action shares answers
+// undefined.
+export function removeReason(
+  t: Translate,
+  row: ContainerRow,
+  code: string | undefined,
+): string | undefined {
+  switch (code) {
+    case "own_container":
+      return t(
+        row.selfKind === "update_helper"
+          ? "actions.refusal.bulkRemove.update_helper"
+          : "actions.refusal.bulkRemove.own_container",
+      );
+    case "stack_stopped":
+      return t("actions.refusal.bulkRemove.stack_stopped", { name: stackName(row) });
+    case "kept":
+    case "update_in_progress":
+    case "container_running":
+    case "cannot_tell":
+      return t(`actions.refusal.bulkRemove.${code}`);
+    default:
+      return undefined;
+  }
+}
+
+// skipReason is the same for a container the page left out of the request.
+export function skipReason(t: Translate, row: ContainerRow): string {
+  if (readOnlyIngress(row)) return t("containers.readOnlyIngress");
+  const code =
+    ownKind(row) !== ""
+      ? "own_container"
+      : row.state === "removing"
+        ? undefined
+        : row.kept
+          ? "kept"
+          : "stack_stopped";
+  return removeReason(t, row, code) ?? t("actions.refusal.bulkRemove.removing");
+}

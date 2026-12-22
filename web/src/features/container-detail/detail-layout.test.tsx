@@ -571,6 +571,34 @@ describe("the header actions follow the state", () => {
   });
 });
 
+describe("Remove of a container of a TierPlan stack", () => {
+  const ofShop = { state: "exited" as const, project: "shop", tierplanStackId: "s1" };
+
+  async function openRemove() {
+    renderAt();
+    await openMore();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove…" }));
+    return screen.findByRole("alertdialog", { name: "Remove web?" });
+  }
+
+  it("says Start fails without it when the stack is stopped", async () => {
+    answer = () => Response.json(detail({ ...ofShop, stackStopped: true }));
+    const dialog = await openRemove();
+    expect(dialog.textContent).toContain(
+      "Stack shop is stopped. Start fails without this container, so deploy the stack instead.",
+    );
+  });
+
+  it("says the stack needs a Deploy when it is not stopped", async () => {
+    answer = () => Response.json(detail({ ...ofShop, stackNeedsDeploy: true }));
+    const dialog = await openRemove();
+    expect(dialog.textContent).toContain(
+      "After this, stack shop needs a Deploy. Start can't bring back a removed container.",
+    );
+    expect(dialog.textContent).not.toContain("The next deploy will recreate it.");
+  });
+});
+
 describe("the Update button (12-21)", () => {
   const A = `sha256:${"a".repeat(64)}`;
   const B = `sha256:${"b".repeat(64)}`;

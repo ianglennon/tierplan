@@ -54,6 +54,10 @@ export function rowOf(d: ContainerDetail): ContainerRow {
     stack: d.stack,
     tierplanStackId: d.tierplanStackId,
     service: d.service,
+    // What Remove warns of (D-21). The detail says nothing of a keep, which a single remove
+    // does not heed.
+    stackStopped: d.stackStopped,
+    stackNeedsDeploy: d.stackNeedsDeploy,
   };
 }
 

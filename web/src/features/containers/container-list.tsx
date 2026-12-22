@@ -947,7 +947,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         onDone={clearSelection}
         onDetails={setReport}
       />
-      <BulkResultDialog envId={envId} report={report} onClose={() => setReport(null)} />
+      <BulkResultDialog envId={envId} report={report} stacked onClose={() => setReport(null)} />
       <ResourceTable
         resource="containers"
         columns={columns}
