@@ -996,6 +996,10 @@ expect_out "ci-gate-two-commits says why" "not of one head commit"
 jq '(.[1].jobs[] | select(.name == "test") | .completed_at) = "2026-10-16T21:40:00Z"' "${gate}/five-green.json" >"${scratch}/gate-slow-unit.json"
 expect pass "ci-gate-d18-is-a-warning" scripts/ci-gate.sh --from-file "${scratch}/gate-slow-unit.json"
 expect_out "ci-gate-d18 names the attempt" "D-18 not met in attempt 2"
+# IN-03: the swarm-rest legs (the longer of the two swarm shards) are Docker-backed legs too.
+jq '(.[1].jobs) += [(.[1].jobs[] | select(.name == "swarm (29, bp-b)") | .name = "swarm-rest (29, rest, bp-b)" | .completed_at = "2026-10-16T21:40:00Z")]' "${gate}/five-green.json" >"${scratch}/gate-swarm-rest.json"
+expect pass "ci-gate-d18-counts-swarm-rest" scripts/ci-gate.sh --from-file "${scratch}/gate-swarm-rest.json"
+expect_out "ci-gate-d18 names the swarm-rest leg as the longest" "attempt 2: longest unit job test 9.5 min, longest Docker-backed leg swarm-rest (29, rest, bp-b) 40 min"
 expect fail "ci-gate-bad-run-id" scripts/ci-gate.sh 'abc;rm'
 expect fail "ci-gate-no-arguments" scripts/ci-gate.sh
 
