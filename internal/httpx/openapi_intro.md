@@ -24,10 +24,11 @@ Every operation carries the field `x-tierplan-token`. Its value is the least a c
 |---|---|
 | **read** | A read-only token is enough. |
 | **write** | Only a read and write token works. |
-| **session-only** | No token works. |
+| **never** | No token works, because the operation's permission is closed to tokens. A token is refused with `token_not_permitted`. |
+| **session-only** | No token works, because the operation acts on the signed-in person's own account or session. A token is refused with `session_required`. |
 | **public** | No credential is needed. |
 
-A `session-only` call needs a person who has signed in, in the browser. A few calls that change nothing, such as previews and checks, are `write`, because they are sent with `POST` and a read-only token is refused there.
+A `never` or `session-only` call needs a person who has signed in, in the browser. Before 0.5.0 the `never` operations were labelled `session-only`, so a script that read `session-only` as "no token" should accept both. A few calls that change nothing, such as previews and checks, are `write`, because they are sent with `POST` and a read-only token is refused there.
 
 The value says what the route accepts. The owner of the token must also hold the permission the operation needs, on the environment it names, or the answer is `403`.
 

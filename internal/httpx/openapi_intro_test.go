@@ -41,6 +41,7 @@ func introFindings(text string) []string {
 		{"the extension", TokenExtension},
 		{"the read value", "| **" + TokenAccessRead + "** |"},
 		{"the write value", "| **" + TokenAccessWrite + "** |"},
+		{"the never value", "| **" + TokenAccessNever + "** |"},
 		{"the session-only value", "| **" + TokenAccessSessionOnly + "** |"},
 		{"the public value", "| **" + TokenAccessPublic + "** |"},
 		{"the CSRF header", "X-CSRF-Token"},
@@ -81,7 +82,7 @@ func introFindings(text string) []string {
 }
 
 // TestOpenAPIIntroSaysWhatAReaderNeeds holds the embedded introduction to D-12 and D-06: it names both
-// schemes, the extension and its four values, the CSRF header, both links and what is not in the
+// schemes, the extension and its five values, the CSRF header, both links and what is not in the
 // document, and it holds no token and no host of a real installation.
 func TestOpenAPIIntroSaysWhatAReaderNeeds(t *testing.T) {
 	if len(openapiIntro) < 800 {
@@ -108,7 +109,7 @@ func TestOpenAPIIntroIsInTheDocument(t *testing.T) {
 	}
 }
 
-// TestOpenAPIIntroCheckBites feeds the check thirteen damaged texts and expects each one to be reported, and
+// TestOpenAPIIntroCheckBites feeds the check fourteen damaged texts and expects each one to be reported, and
 // the good one to be reported clean, so the check cannot pass by finding nothing.
 func TestOpenAPIIntroCheckBites(t *testing.T) {
 	if got := introFindings(openapiIntro); len(got) != 0 {
@@ -119,6 +120,7 @@ func TestOpenAPIIntroCheckBites(t *testing.T) {
 		"session scheme gone":       strings.ReplaceAll(openapiIntro, SchemeSession, "scheme"),
 		"extension gone":            strings.ReplaceAll(openapiIntro, TokenExtension, "field"),
 		"public value gone":         strings.ReplaceAll(openapiIntro, "| **"+TokenAccessPublic+"** |", "| open |"),
+		"never value gone":          strings.ReplaceAll(openapiIntro, "| **"+TokenAccessNever+"** |", "| nothing |"),
 		"session-only value gone":   strings.ReplaceAll(openapiIntro, "| **"+TokenAccessSessionOnly+"** |", "| none |"),
 		"csrf header gone":          strings.ReplaceAll(openapiIntro, "X-CSRF-Token", "a header"),
 		"guide link gone":           strings.ReplaceAll(openapiIntro, introAPIGuide, "docs/api.md"),

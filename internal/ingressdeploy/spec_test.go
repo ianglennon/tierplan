@@ -432,9 +432,16 @@ func TestSecretName(t *testing.T) {
 // TestIngressImage proves the proxy image follows the server's version through the agent's tag rule.
 func TestIngressImage(t *testing.T) {
 	for server, want := range map[string]string{
-		"v1.2.3":          ingressdeploy.ImageRepository + ":1.2.3",
 		"1.2.3-rc.1+meta": ingressdeploy.ImageRepository + ":1.2.3-rc.1",
 		"dev":             ingressdeploy.ImageRepository + ":edge",
+		"":                ingressdeploy.ImageRepository + ":edge",
+		"v1.2.3":          ingressdeploy.ImageRepository + ":1.2.3",
+		// A snapshot build (the :edge images from main CI) has no tag of its own (D-20).
+		"v0.4.1-snapshot-ef9ac287": ingressdeploy.ImageRepository + ":edge",
+		"0.4.1-snapshot-ef9ac287":  ingressdeploy.ImageRepository + ":edge",
+		"v0.4.1-snapshot.1":        ingressdeploy.ImageRepository + ":edge",
+		"v0.4.1-snapshot":          ingressdeploy.ImageRepository + ":edge",
+		"v0.4.0":                   ingressdeploy.ImageRepository + ":0.4.0",
 	} {
 		if got := ingressdeploy.IngressImage(server); got != want {
 			t.Errorf("IngressImage(%q) = %q, want %q", server, got, want)

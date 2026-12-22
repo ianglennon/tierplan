@@ -268,15 +268,47 @@ test-int: agent-image agent-release-images ingress-image keepalived-image scanne
 # 29). Needs Docker it can reach, with buildx for the agent image; the virtual IP
 # case (Phase 26) also needs the ingress and keepalived images, so they are built
 # first and the case loads them into the nodes. Only the
-# swarm-tagged package (internal/agents) runs, derived like test-int's list. One
-# engine takes about 55 minutes on the dev host, so the 80 minute timeout (CI allows
-# 90 for the job, D-22) is a margin, not a target.
+# swarm-tagged package (internal/agents) runs, derived like test-int's list. The
+# suite took 3565 s on the dev host (TestSwarmShared 2138 s of it) and 62 to 78
+# minutes per CI leg, so CI runs it as shards (Phase 47). SWARM_SHARD picks one
+# (D-05): shared (TestSwarmShared alone) or rest (every other test); the names and
+# patterns live in scripts/swarm-shards.sh and nowhere else. With none the whole
+# suite runs, as on the dev host, into swarm.json; a shard writes swarm-<shard>.json,
+# which make test-summary reads like any other. The 80 minute go test limit (D-07,
+# the literal below, which scripts/timeouts-check.sh reads) and CI's 90 minute job
+# are unchanged, whatever the shard.
+#
+# SWARM_SHARD is checked here, when make reads the file, so a bad value stops make
+# before any image prerequisite runs. The names come from the script (no user input
+# reaches that shell); the value must be exactly one of them. $(filter) takes the
+# names as its patterns, so a value with a % or a quote is not one. The flag is
+# wrapped in single quotes, so the recipe shell never reads a |, ( ), or $ in a
+# pattern; a simply expanded variable is not expanded again in the recipe, so the
+# trailing $ of a pattern reaches the shell as is.
+SWARM_SHARD ?=
+SWARM_JSON := swarm.json
+SWARM_SHARD_FLAG :=
+ifneq ($(SWARM_SHARD),)
+SWARM_SHARD_NAMES := $(shell scripts/swarm-shards.sh names)
+ifneq ($(words $(SWARM_SHARD)),1)
+$(error test-swarm: unknown SWARM_SHARD '$(SWARM_SHARD)': give one shard, one of: $(SWARM_SHARD_NAMES))
+endif
+ifeq ($(filter $(SWARM_SHARD_NAMES),$(SWARM_SHARD)),)
+$(error test-swarm: unknown SWARM_SHARD '$(SWARM_SHARD)': the shards are: $(SWARM_SHARD_NAMES))
+endif
+SWARM_FLAGS := $(shell scripts/swarm-shards.sh flags $(SWARM_SHARD))
+ifeq ($(SWARM_FLAGS),)
+$(error test-swarm: scripts/swarm-shards.sh flags $(SWARM_SHARD) printed nothing)
+endif
+SWARM_JSON := swarm-$(SWARM_SHARD).json
+SWARM_SHARD_FLAG := '$(SWARM_FLAGS)'
+endif
 test-swarm: agent-image agent-release-images ingress-image keepalived-image scanner-image
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh swarm)"; \
 	if [ -z "$$pkgs" ]; then echo "test-swarm: no package has swarm-tagged tests" >&2; exit 1; fi; \
-	echo "test-swarm: $$pkgs"; \
-	mkdir -p $(TEST_RESULTS); rm -f $(TEST_RESULTS)/swarm.json; \
-	TIERPLAN_TEST_REQUIRE_IMAGES=1 $(GOTESTSUM) --format pkgname --jsonfile $(TEST_RESULTS)/swarm.json -- -tags=swarm -race -count=1 -shuffle=on -timeout 80m $$pkgs
+	echo "test-swarm: shard $(if $(SWARM_SHARD),$(SWARM_SHARD),all): $$pkgs"; \
+	mkdir -p $(TEST_RESULTS); rm -f $(TEST_RESULTS)/$(SWARM_JSON); \
+	TIERPLAN_TEST_REQUIRE_IMAGES=1 $(GOTESTSUM) --format pkgname --jsonfile $(TEST_RESULTS)/$(SWARM_JSON) -- -tags=swarm -race -count=1 -shuffle=on -timeout 80m $(SWARM_SHARD_FLAG) $$pkgs
 
 smoke:
 	scripts/smoke.sh
@@ -421,6 +453,7 @@ lint:
 	scripts/scanner-pin-check.sh
 	scripts/go-toolchain-check.sh
 	scripts/timeouts-check.sh
+	scripts/swarm-shards.sh check
 	scripts/no-retries-check.sh
 	scripts/poll-check.sh
 	scripts/quarantine-check.sh
@@ -454,20 +487,20 @@ release-check:
 	$(GORELEASER) build --snapshot --clean --single-target --id tierplan --output bin/tierplan-release
 	@v="$$(bin/tierplan-release version)"; echo "$$v"; \
 	case "$$v" in \
-	  v[0-9]*) ;; \
-	  *) echo "release-check: the release binary reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
+	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
+	  *) echo "release-check: the release binary reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
 	$(GORELEASER) build --snapshot --clean --single-target --id tierplan-agent --output bin/tierplan-agent-release
 	@v="$$(bin/tierplan-agent-release --version)"; echo "$$v"; \
 	case "$$v" in \
-	  v[0-9]*) ;; \
-	  *) echo "release-check: the release agent reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
+	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
+	  *) echo "release-check: the release agent reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
 	$(GORELEASER) build --snapshot --clean --single-target --id tierplan-ingress --output bin/tierplan-ingress-release
 	@v="$$(bin/tierplan-ingress-release --version)"; echo "$$v"; \
 	case "$$v" in \
-	  v[0-9]*) ;; \
-	  *) echo "release-check: the release ingress binary reports '$$v', expected a version that starts with v and a number" >&2; exit 1 ;; \
+	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
+	  *) echo "release-check: the release ingress binary reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
 	$(GORELEASER) release --snapshot --clean --skip=docker,sbom,sign
 	scripts/release-reference-check.sh dist build/api

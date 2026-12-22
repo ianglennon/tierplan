@@ -123,13 +123,17 @@ func (h *Hub) handshake(ctx context.Context, c *websocket.Conn, r *http.Request,
 	if err != nil {
 		var re *RefuseError
 		if errors.As(err, &re) {
-			h.log.Info("agent handshake refused", "ip", ip, "mode", clip(a.Mode, 16), "code", re.Code, "reason", re.AuditReason)
-			// Told before the agent is, so whoever watches has the event by the time
-			// the agent can try again.
-			if h.notifier != nil {
-				h.notifier.AgentRefused(refusalEnv(a), re.Code, clip(a.Mode, 16), clip(a.Facts.Hostname, maxAuditNode), ip)
+			h.log.Info("agent handshake refused", "ip", ip, "mode", clip(a.Mode, 16), "code", re.Code, "reason", re.AuditReason, "quiet", re.Quiet)
+			// A quiet refusal is expected to clear on the agent's next try: nobody is told and nothing is
+			// recorded for it (D-09).
+			if !re.Quiet {
+				// Told before the agent is, so whoever watches has the event by the time
+				// the agent can try again.
+				if h.notifier != nil {
+					h.notifier.AgentRefused(refusalEnv(a), re.Code, clip(a.Mode, 16), clip(a.Facts.Hostname, maxAuditNode), ip)
+				}
+				h.recordRefusal(ctx, ip, re.Code, a.Mode, a.Facts.Hostname, re.AuditReason)
 			}
-			h.recordRefusal(ctx, ip, re.Code, a.Mode, a.Facts.Hostname, re.AuditReason)
 			h.refuseAfter(ctx, c, re.Code, re.Detail, re.RetryAfter)
 		} else {
 			h.log.Error("agent handshake failed", "ip", ip, "mode", clip(a.Mode, 16), "error", err)

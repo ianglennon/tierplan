@@ -652,6 +652,118 @@ expect pass "test-swarm-images" mk test-swarm
 expect_out "test-swarm builds the older agent release" "-t tierplan-agent:v0.2.0"
 expect_out "test-swarm builds the newer agent release" "-t tierplan-agent:v0.2.1"
 expect_out "test-swarm fails on a missing image" "TIERPLAN_TEST_REQUIRE_IMAGES=1"
+# Phase 47 (D-02, D-05, D-07): SWARM_SHARD picks a shard; every plan keeps the literal -timeout 80m.
+expect_out "test-swarm whole keeps the timeout" "-timeout 80m"
+expect_out "test-swarm whole writes swarm.json" "swarm.json"
+for flag in "-run=" "-skip="; do
+  if grep -qF -- "${flag}" <<<"${LAST_OUT}"; then
+    echo "SCRIPT TEST FAIL: test-swarm-whole must pass no ${flag} flag"
+    failures=$((failures + 1))
+  fi
+done
+expect pass "test-swarm-shard-shared" mk test-swarm SWARM_SHARD=shared
+expect_out "test-swarm shared selects the shared test" "-run=^TestSwarmShared\$"
+expect_out "test-swarm shared writes its own file" "swarm-shared.json"
+expect_out "test-swarm shared keeps the timeout" "-timeout 80m"
+expect pass "test-swarm-shard-rest" mk test-swarm SWARM_SHARD=rest
+expect_out "test-swarm rest skips the shared test" "-skip=^TestSwarmShared\$"
+expect_out "test-swarm rest writes its own file" "swarm-rest.json"
+expect_out "test-swarm rest keeps the timeout" "-timeout 80m"
+expect_out "test-swarm rest passes the flag inside single quotes" "'-skip=^TestSwarmShared\$'"
+expect fail "test-swarm-shard-unknown" mk test-swarm SWARM_SHARD=nope
+expect_out "test-swarm-shard-unknown names the variable" "unknown SWARM_SHARD"
+expect fail "test-swarm-shard-two-words" mk test-swarm SWARM_SHARD="shared rest"
+expect fail "test-swarm-shard-pattern-char" mk test-swarm SWARM_SHARD=%
+
+# --- Swarm shards (Phase 47, D-04): the script that defines them ---
+expect pass "swarm-shards-names" scripts/swarm-shards.sh names
+expect_out "swarm-shards-names lists shared" "shared"
+expect_out "swarm-shards-names lists rest" "rest"
+expect pass "swarm-shards-flags-shared" scripts/swarm-shards.sh flags shared
+expect_out "swarm-shards-flags-shared selects the test" "-run=^TestSwarmShared\$"
+expect pass "swarm-shards-flags-rest" scripts/swarm-shards.sh flags rest
+expect_out "swarm-shards-flags-rest skips the test" "-skip=^TestSwarmShared\$"
+expect fail "swarm-shards-flags-unknown" scripts/swarm-shards.sh flags nope
+expect_out "swarm-shards-flags-unknown says so" "unknown shard"
+expect fail "swarm-shards-flags-empty" scripts/swarm-shards.sh flags ""
+expect fail "swarm-shards-no-argument" scripts/swarm-shards.sh
+for bad in nope ""; do
+  scripts/swarm-shards.sh flags "${bad}" >/dev/null 2>&1
+  rc=$?
+  if [ "${rc}" -ne 2 ]; then
+    echo "SCRIPT TEST FAIL: swarm-shards-flags-exit-2 for '${bad}' (got ${rc})"
+    failures=$((failures + 1))
+  fi
+done
+
+# The guard (D-04): each way a test can fall out of a shard has a fixture.
+sw=scripts/testdata/swarm-shards
+expect pass "swarm-shards-check-ok" scripts/swarm-shards.sh check --list-file "${sw}/list-ok.txt"
+expect_out "swarm-shards-check-ok counts the shards" "shared 1 test"
+expect fail "swarm-shards-check-renamed" scripts/swarm-shards.sh check --list-file "${sw}/list-renamed.txt"
+expect_out "swarm-shards-check-renamed says a shard selects nothing" "selects no test"
+expect fail "swarm-shards-check-rest-empty" scripts/swarm-shards.sh check --list-file "${sw}/list-only-shared.txt"
+expect_out "swarm-shards-check-rest-empty names rest" "rest is empty"
+expect fail "swarm-shards-check-empty-list" scripts/swarm-shards.sh check --list-file "${sw}/list-empty.txt"
+expect_out "swarm-shards-check-empty-list says so" "lists no test"
+expect fail "swarm-shards-check-overlap" scripts/swarm-shards.sh check --list-file "${sw}/list-ok.txt" --defs "${sw}/defs-overlap.tsv"
+expect_out "swarm-shards-check-overlap names both shards" "shared failover"
+printf 'shared\t^Test Swarm Shared$\n' >"${scratch}/defs-space.tsv"
+expect fail "swarm-shards-check-pattern-space" scripts/swarm-shards.sh check --list-file "${sw}/list-ok.txt" --defs "${scratch}/defs-space.tsv"
+expect_out "swarm-shards-check-pattern-space says why" "contains a quote or a space"
+expect fail "swarm-shards-check-unknown-option" scripts/swarm-shards.sh check --nope
+expect pass "swarm-shards-check-repository" scripts/swarm-shards.sh check
+expect_out "swarm-shards-check-repository counts the shards" "shared 1 test, rest "
+expect_out "swarm-shards-check-repository counts the CI legs" "4 CI legs in 2 jobs"
+
+# The CI half of the guard (47-03, D-04 amended): the jobs that run make test-swarm are held
+# to the script's names, the engines, the runner hosts and the order of the jobs. The list
+# file keeps these cases off the compiler.
+sl="--list-file ${sw}/list-ok.txt"
+# shellcheck disable=SC2086 # sl is two words on purpose
+expect pass "swarm-shards-ci-ok" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-ok.yml"
+expect_out "swarm-shards-ci-ok counts the legs and jobs" "4 CI legs in 2 jobs"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-missing-shard" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-missing-shard.yml"
+expect_out "swarm-shards-ci-missing-shard names the engine" "engine 24"
+expect_out "swarm-shards-ci-missing-shard names the shard" "shard rest"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-shared-host" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-shared-host.yml"
+expect_out "swarm-shards-ci-shared-host names both VMs" "bp-a and bp-c"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-unknown-shard" scripts/swarm-shards.sh check ${sl} --workflow "${sw}/ci-unknown-shard.yml"
+expect_out "swarm-shards-ci-unknown-shard names the shard" "everything"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-no-swarm-job" scripts/swarm-shards.sh check ${sl} --workflow scripts/testdata/timeouts/ci-ok.yml
+expect_out "swarm-shards-ci-no-swarm-job says so" "no swarm matrix was found"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-missing-workflow" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/no-such-workflow.yml"
+sed 's/ SWARM_SHARD=[$]{{ matrix.shard }}//' "${sw}/ci-ok.yml" >"${scratch}/ci-no-shard-flag.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-no-shard-flag" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-no-shard-flag.yml"
+expect_out "swarm-shards-ci-no-shard-flag says the run step does not pass the shard" "the run step does not pass the shard"
+sed 's/shard: rest/shard: shared/' "${sw}/ci-ok.yml" >"${scratch}/ci-all-shared.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-two-jobs-one-shard" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-all-shared.yml"
+expect_out "swarm-shards-ci-two-jobs-one-shard names shared as run by two jobs" "shard shared is run by two CI jobs"
+expect_out "swarm-shards-ci-two-jobs-one-shard names rest as run by none" "shard rest is run by no CI job"
+sed '0,/shard: rest/s//shard: shared/' "${sw}/ci-ok.yml" >"${scratch}/ci-mixed-shards.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-mixed-shards" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-mixed-shards.yml"
+expect_out "swarm-shards-ci-mixed-shards says a job names two shards" "swarm-rest's legs name more than one shard"
+sed 's/needs: \[changes, swarm\]/needs: [changes]/' "${sw}/ci-ok.yml" >"${scratch}/ci-no-needs.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-no-needs" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-no-needs.yml"
+expect_out "swarm-shards-ci-no-needs names both jobs" "swarm-rest does not list swarm in its needs"
+# a needs written over several lines is not read, so the guard fails rather than passes
+sed 's/needs: \[changes, swarm\]/needs:\n      - swarm/' "${sw}/ci-ok.yml" >"${scratch}/ci-needs-block.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-needs-block" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-needs-block.yml"
+# a VM the runner-host table does not know
+sed 's/vm: bp-b/vm: bp-z/' "${sw}/ci-ok.yml" >"${scratch}/ci-unknown-vm.yml"
+# shellcheck disable=SC2086
+expect fail "swarm-shards-ci-unknown-vm" scripts/swarm-shards.sh check ${sl} --workflow "${scratch}/ci-unknown-vm.yml"
+expect_out "swarm-shards-ci-unknown-vm names the VM" "bp-z"
 
 # --- Timeout margins (06.1-10, D-22): go test -timeout sits 10 minutes under the job ---
 expect pass "timeouts-ok" scripts/timeouts-check.sh scripts/testdata/timeouts/ci-ok.yml scripts/testdata/timeouts/Makefile
@@ -884,6 +996,10 @@ expect_out "ci-gate-two-commits says why" "not of one head commit"
 jq '(.[1].jobs[] | select(.name == "test") | .completed_at) = "2026-10-16T21:40:00Z"' "${gate}/five-green.json" >"${scratch}/gate-slow-unit.json"
 expect pass "ci-gate-d18-is-a-warning" scripts/ci-gate.sh --from-file "${scratch}/gate-slow-unit.json"
 expect_out "ci-gate-d18 names the attempt" "D-18 not met in attempt 2"
+# IN-03: the swarm-rest legs (the longer of the two swarm shards) are Docker-backed legs too.
+jq '(.[1].jobs) += [(.[1].jobs[] | select(.name == "swarm (29, bp-b)") | .name = "swarm-rest (29, rest, bp-b)" | .completed_at = "2026-10-16T21:40:00Z")]' "${gate}/five-green.json" >"${scratch}/gate-swarm-rest.json"
+expect pass "ci-gate-d18-counts-swarm-rest" scripts/ci-gate.sh --from-file "${scratch}/gate-swarm-rest.json"
+expect_out "ci-gate-d18 names the swarm-rest leg as the longest" "attempt 2: longest unit job test 9.5 min, longest Docker-backed leg swarm-rest (29, rest, bp-b) 40 min"
 expect fail "ci-gate-bad-run-id" scripts/ci-gate.sh 'abc;rm'
 expect fail "ci-gate-no-arguments" scripts/ci-gate.sh
 
@@ -1921,6 +2037,58 @@ expect fail "api-embed-check-policy-outside-section" "${check}" "${emb}/page-nop
 expect_out "api-embed-check-policy-outside-section says so" "no Content-Security-Policy"
 sed 's/"disableTelemetry":true/"disableTelemetry":false/' "${emb}/page.html" >"${emb}/page-telemetry.html"
 expect fail "api-embed-check-telemetry-outside-section" "${check}" "${emb}/page-telemetry.html"
+
+# The release notes leave out every merge subject and keep every Conventional Commit (D-18). The
+# patterns are read from .goreleaser.yaml, not copied, so a changed filter changes this proof.
+changelog_excludes="$(awk '
+  /^changelog:/ { inblock = 1; next }
+  inblock && /^[^[:space:]#]/ { inblock = 0 }
+  inblock && /^[[:space:]]+exclude:/ { inexclude = 1; next }
+  inblock && inexclude && /^[[:space:]]+- / {
+    sub(/^[[:space:]]+- /, ""); gsub(/^['"'"'"]|['"'"'"]$/, ""); print; next
+  }
+  inblock && inexclude && !/^[[:space:]]*$/ { inexclude = 0 }
+' .goreleaser.yaml)"
+if [ -z "${changelog_excludes}" ]; then
+  echo "SCRIPT TEST FAIL: changelog-exclude-extracted (no exclude pattern under changelog.filters in .goreleaser.yaml)"
+  failures=$((failures + 1))
+else
+  changelog_dropped() {
+    local pattern
+    while IFS= read -r pattern; do
+      if printf '%s\n' "$1" | grep -Eq -- "${pattern}"; then return 0; fi
+    done <<<"${changelog_excludes}"
+    return 1
+  }
+  while IFS= read -r subject; do
+    if changelog_dropped "${subject}"; then echo "ok changelog-drops: ${subject}"; else
+      echo "SCRIPT TEST FAIL: changelog-drops (a merge subject is kept): ${subject}"
+      failures=$((failures + 1))
+    fi
+  done <<'SUBJECTS'
+Merge pull request #95 from ianglennon/docs/token-secrets-wording
+Merge branch 'main' into gsd/phase-47-tech-debt-swarm-ci-headroom
+Merge remote-tracking branch 'origin/main'
+Merge main into gsd/v0.4.0-api-access-via-api-keys
+SUBJECTS
+  while IFS= read -r subject; do
+    if changelog_dropped "${subject}"; then
+      echo "SCRIPT TEST FAIL: changelog-keeps (a real subject is dropped): ${subject}"
+      failures=$((failures + 1))
+    else echo "ok changelog-keeps: ${subject}"; fi
+  done <<'SUBJECTS'
+feat(tokens): rotate a write token
+fix: merge conflict in the stack editor
+chore: Merge docs into one page
+Merged-by notes for the release
+merge: lower-case subject
+SUBJECTS
+fi
+changelog_block="$(awk '/^changelog:/ {b=1; print; next} b && /^[^[:space:]#]/ {b=0} b' .goreleaser.yaml)"
+if ! grep -qE '^[[:space:]]+sort: asc' <<<"${changelog_block}"; then
+  echo "SCRIPT TEST FAIL: changelog-sort-asc (sort: asc is missing from the changelog block of .goreleaser.yaml)"
+  failures=$((failures + 1))
+fi
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"

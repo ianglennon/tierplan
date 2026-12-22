@@ -33,12 +33,12 @@ func TestOpenAPITokenAccessByClass(t *testing.T) {
 		{"read-class perm with DELETE", rbac.Require(rbac.PermEnvironmentsRead), http.MethodDelete, TokenAccessWrite},
 		{"write-class perm with GET", rbac.Require(rbac.PermImagesPull), http.MethodGet, TokenAccessWrite},
 		{"write-class perm with POST", rbac.Require(rbac.PermImagesPull), http.MethodPost, TokenAccessWrite},
-		{"never-class perm", rbac.Require(rbac.PermUsersManage), http.MethodGet, TokenAccessSessionOnly},
-		{"never by name", rbac.Require(rbac.PermEnvironmentsAccess), http.MethodGet, TokenAccessSessionOnly},
+		{"never-class perm", rbac.Require(rbac.PermUsersManage), http.MethodGet, TokenAccessNever},
+		{"never by name", rbac.Require(rbac.PermEnvironmentsAccess), http.MethodGet, TokenAccessNever},
 		{"self-service read with GET", rbac.SelfServiceRead, http.MethodGet, TokenAccessRead},
 		{"self-service write", rbac.SelfServiceWrite, http.MethodPost, TokenAccessWrite},
 		{"self-service session-only", rbac.SelfServiceSessionOnly, http.MethodPost, TokenAccessSessionOnly},
-		{"self-service never", rbac.SelfService.NeverForTokens("test"), http.MethodGet, TokenAccessSessionOnly},
+		{"self-service never", rbac.SelfService.NeverForTokens("test"), http.MethodGet, TokenAccessNever},
 		{"perm made session-only", rbac.Require(rbac.PermEnvironmentsRead).SessionOnlyForTokens("test"), http.MethodGet, TokenAccessSessionOnly},
 	}
 	for _, row := range rows {
@@ -111,6 +111,7 @@ func TestOpenAPIRegisterPublishesSecurityAndWord(t *testing.T) {
 	}{
 		{"read", http.MethodGet, "/api/env/{envId}/x", rbac.Require(rbac.PermEnvironmentsRead), "read", `[{"bearerAuth":[]},{"sessionCookie":[]}]`},
 		{"read-class POST", http.MethodPost, "/api/env/{envId}/x", rbac.Require(rbac.PermEnvironmentsRead), "write", `[{"bearerAuth":[]},{"sessionCookie":[]}]`},
+		{"never", http.MethodGet, "/api/x", rbac.Require(rbac.PermUsersManage), "never", `[{"sessionCookie":[]}]`},
 		{"session-only", http.MethodPost, "/api/x", rbac.SelfServiceSessionOnly, "session-only", `[{"sessionCookie":[]}]`},
 		{"public", http.MethodGet, "/api/x", rbac.Public, "public", `[]`},
 	}

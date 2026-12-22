@@ -109,7 +109,7 @@ fi
 jq -r "${MINUTES}"'
   .[] | .attempt as $a
   | ([.jobs[] | select(.name | test("^(test|web|lint)$")) | {name, m: minutes}] | sort_by(.m) | last) as $u
-  | ([.jobs[] | select(.name | test("^((integration|swarm) \\(|e2e)")) | {name, m: minutes}] | sort_by(.m) | last) as $d
+  | ([.jobs[] | select(.name | test("^((integration|swarm|swarm-rest) \\(|e2e)")) | {name, m: minutes}] | sort_by(.m) | last) as $d
   | if $u == null or $d == null then "attempt \($a): D-18 cannot be judged (no unit job or no Docker-backed job)"
     else "attempt \($a): longest unit job \($u.name) \($u.m) min, longest Docker-backed leg \($d.name) \($d.m) min"
          + (if $u.m > $d.m then "\nD-18 not met in attempt \($a)" else "" end) end' <<<"${window}" | sed 's/^/ci-gate: /'

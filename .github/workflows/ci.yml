@@ -87,8 +87,9 @@ env:
 # looks at the newest main run of a commit that changed code (for example
 # `gh run list --workflow CI --branch main --limit 5 --json headSha,conclusion` and
 # `scripts/ci-changes.sh <sha>~1 <sha>`).
-# Every upload below runs on `failure() || cancelled()`, so a job ended by its timeout
-# still leaves its evidence.
+# Every upload below runs on `failure() || cancelled()`, except the swarm and swarm-rest
+# uploads, which run on `always()` so every leg's JSON gives its shard's time; either way a
+# job ended by its timeout still leaves its evidence.
 concurrency:
   group: tierplan-self-hosted-runners
   cancel-in-progress: false
@@ -527,13 +528,24 @@ jobs:
   # pull request. Unlike the integration job there is no dind service: every test
   # starts its own swarm of dind nodes (3 managers and a worker) on a network of
   # its own, so the in-process TierPlan is reachable from them, and loads the agent,
-  # ingress and keepalived images built here. A leg runs the swarm-tagged internal/agents suite only
-  # (make test-swarm, shuffled); go test allows 80 minutes and the job 90, so a
+  # ingress and keepalived images built here. A leg runs the swarm-tagged internal/agents
+  # suite only (make test-swarm, shuffled); go test allows 80 minutes and the job 90, so a
   # hang ends in Go's goroutine dump and not in a silent kill (D-22).
+  #
+  # Phase 47: the suite is split by top-level test name into shards that
+  # scripts/swarm-shards.sh defines (shared is TestSwarmShared alone; rest is every other
+  # swarm-tagged test), and make lint holds the swarm and swarm-rest jobs to that script.
+  # Each leg runs four dind nodes (6 to 8 GB) on a VM of its own. bp-a with bp-c and bp-b
+  # with bp-d share a physical host, and two swarm legs at once on one host contend for CPU
+  # and IO, so this job runs shared on bp-a and bp-b at once (one leg per host) and the
+  # swarm-rest job runs rest on the same two VMs after it. The aim is timeout headroom per
+  # shard, not a shorter run: the total wall time is about what one leg took before. The
+  # suite as one leg took 62 to 78 CI minutes against the 80-minute go test limit, and the
+  # limits are unchanged. The JSON is uploaded on every outcome, so scripts/test-timings.sh
+  # can read each leg's time.
   swarm:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # Each leg runs four dind nodes (6-8 GB), so the two legs go to different VMs.
     runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
     # 80 and 90 since Phase 12: the suite takes about 55 minutes on the dev host, too close
     # to the old 60-minute go test limit. It was 60 and 70 since CI run 39125458463, when the
@@ -544,8 +556,10 @@ jobs:
       matrix:
         include:
           - engine: 24
+            shard: shared
             vm: bp-a
           - engine: 29
+            shard: shared
             vm: bp-b
     env:
       TIERPLAN_TEST_ENGINE: ${{ matrix.engine }}
@@ -584,17 +598,91 @@ jobs:
           key: scanner-source-${{ hashFiles('scripts/scanner-source.sh') }}
       - name: Build the scanner image
         run: make scanner-image
-      - run: make test-swarm
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}
       # D-21: the failing and hung tests, their packages and the shuffle seed.
       - name: Name the failing tests
         if: always()
         run: make test-summary
       - name: Upload the test results
-        if: failure() || cancelled()
+        if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: go-test-json-swarm-${{ matrix.engine }}
-          path: .devdata/test/*.json
+          name: go-test-json-swarm-${{ matrix.engine }}-${{ matrix.shard }}
+          path: .devdata/test/swarm-${{ matrix.shard }}.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The rest shard (every swarm-tagged test but TestSwarmShared) on the same two VMs as swarm,
+  # after both of its legs have ended, so no physical host runs two swarm legs at once. It
+  # runs even when swarm failed (!cancelled() in place of the implicit success()), so one red
+  # shard never hides the other's result; a cancelled run still stops it, and a docs-only
+  # change skips it as it skips swarm. Its steps are swarm's: the image builds find the
+  # layers swarm just built on the same VM, so they are quick, and a rest leg never depends on
+  # what happened to be left there. checkout keeps its default clean, which removes swarm's
+  # .devdata JSON before this leg starts, so make test-summary reads only this leg's file.
+  swarm-rest:
+    needs: [changes, swarm]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    runs-on: [self-hosted, linux, x64, "${{ matrix.vm }}"]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 24
+            shard: rest
+            vm: bp-a
+          - engine: 29
+            shard: rest
+            vm: bp-b
+    env:
+      TIERPLAN_TEST_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # D-23: prints the free disk and docker system df, and fails naming the
+      # filesystem when the workspace or Docker has less than TIERPLAN_CI_MIN_FREE_GB
+      # (default 20) free.
+      - name: Check the free disk
+        run: make ci-preflight
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          # The runner VMs keep Go caches between runs; restoring the action cache
+          # over them while another job on the VM builds corrupts them.
+          cache: false
+      # The virtual IP case of the shared suite (26-32) switches ingress and the virtual IP on
+      # through real agents, so the proxy and keepalived images are built on the runner first and
+      # the case loads them into its dind nodes. make test-swarm builds all three images itself
+      # (they are its prerequisites); building them here puts the build in its own step and reuses
+      # the keepalived source tarball cache of the integration job (D-26, A-09).
+      - name: Cache the keepalived source tarball
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/keepalived
+          key: keepalived-source-${{ hashFiles('scripts/keepalived-source.sh') }}
+      - name: Build the ingress and keepalived images
+        run: make ingress-image keepalived-image
+      # The scanner image for the scan runtime case of the shared suite (D-14): cosign verifies the
+      # signed Trivy checksums file, and the release tarballs are cached as in the integration job.
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Cache the Trivy release tarballs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/scanner
+          key: scanner-source-${{ hashFiles('scripts/scanner-source.sh') }}
+      - name: Build the scanner image
+        run: make scanner-image
+      - run: make test-swarm SWARM_SHARD=${{ matrix.shard }}
+      # D-21: the failing and hung tests, their packages and the shuffle seed.
+      - name: Name the failing tests
+        if: always()
+        run: make test-summary
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: go-test-json-swarm-${{ matrix.engine }}-${{ matrix.shard }}
+          path: .devdata/test/swarm-${{ matrix.shard }}.json
           retention-days: 7
           if-no-files-found: ignore
 
@@ -836,7 +924,7 @@ jobs:
   # for a pull request, so fork code never gets the package or id-token
   # permissions. It waits for every gate that runs on a push: the offline scan
   # tests (D-22), the licence and SPDX gates, the integration matrix and e2e
-  # must block a public image (D-70, D-74), and so must the upgrade proof (D-34) and the swarm legs: the
+  # must block a public image (D-70, D-74), and so must the upgrade proof (D-34) and the swarm legs of both swarm jobs (swarm and swarm-rest): the
   # multi-node suite is deterministic now (Phase 6.1), so a red swarm leg is a
   # real defect and must not publish :edge (D-23). dco runs only for pull
   # requests, so it cannot be needed here. On a docs-only push (changes says code=false) the
@@ -848,7 +936,7 @@ jobs:
   # :edge pushed but unsigned (WR-11).
   edge:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.code == 'true'
-    needs: [changes, lint, test, offline, web, gen-check, licences, spdx, build, integration, swarm, release-check, e2e, proxy-smoke, upgrade]
+    needs: [changes, lint, test, offline, web, gen-check, licences, spdx, build, integration, swarm, swarm-rest, release-check, e2e, proxy-smoke, upgrade]
     concurrency:
       group: edge-publish
       cancel-in-progress: false

@@ -47,6 +47,10 @@ type RefuseError struct {
 	Detail      string
 	AuditReason string
 	RetryAfter  time.Duration
+	// Quiet marks a refusal the server expects to clear on the agent's next try. It is still
+	// logged and still sent to the agent with its RetryAfter, but the hub tells no Notifier
+	// and records no audit entry for it (D-09).
+	Quiet bool
 }
 
 func (e *RefuseError) Error() string {

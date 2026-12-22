@@ -302,17 +302,25 @@ func TestTokenGateRecheckRefusesATokenTheRouteRefuses(t *testing.T) {
 		p := &rbac.Principal{Type: rbac.PrincipalUser, ID: "admin-user", Name: "admin-user",
 			Token: &rbac.TokenScope{ID: "tok", Mode: rbac.TokenModeRead, EnvScope: rbac.TokenEnvsAll}}
 		ctx := context.Background()
-		if !r.recheck("GET /api/env/{envId}/x", http.MethodGet, p, need, "env-on")(ctx) {
+		if !recheckBool(r.recheck("GET /api/env/{envId}/x", http.MethodGet, p, need, "env-on"))(ctx) {
 			t.Fatal("a read scope on a Read GET route is refused at recheck")
 		}
-		if r.recheck("POST /api/env/{envId}/x", http.MethodPost, p, need, "env-on")(ctx) {
+		if recheckBool(r.recheck("POST /api/env/{envId}/x", http.MethodPost, p, need, "env-on"))(ctx) {
 			t.Fatal("a read scope on a Read POST route is still authorised at recheck")
 		}
 		p.Token.Mode = rbac.TokenModeWrite
-		if !r.recheck("POST /api/env/{envId}/x", http.MethodPost, p, need, "env-on")(ctx) {
+		if !recheckBool(r.recheck("POST /api/env/{envId}/x", http.MethodPost, p, need, "env-on"))(ctx) {
 			t.Fatal("a read-write scope on a Read POST route is refused at recheck")
 		}
 	})
+}
+
+// recheckBool reads a recheck closure the way StillAuthorized does: false on a denial and on a failed lookup.
+func recheckBool(fn func(context.Context) (bool, error)) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		ok, err := fn(ctx)
+		return ok && err == nil
+	}
 }
 
 // TestTokenRecheckFailsClosedWithoutARechecker (review WR-03): a token's
@@ -335,14 +343,14 @@ func TestTokenRecheckFailsClosedWithoutARechecker(t *testing.T) {
 		t.Run(mode.String()+" scope", func(t *testing.T) {
 			p := &rbac.Principal{Type: rbac.PrincipalUser, ID: "admin-user", Name: "admin-user",
 				Token: &rbac.TokenScope{ID: "tok", Mode: mode, EnvScope: rbac.TokenEnvsAll}}
-			if New(opts(fakeAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on")(ctx) {
+			if recheckBool(New(opts(fakeAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on"))(ctx) {
 				t.Fatal("a token is still authorised on an Authenticator that cannot recheck")
 			}
-			if !New(opts(&recheckAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on")(ctx) {
+			if !recheckBool(New(opts(&recheckAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on"))(ctx) {
 				t.Fatal("a token is refused on an Authenticator that can recheck")
 			}
 			p.Token = nil
-			if !New(opts(fakeAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on")(ctx) {
+			if !recheckBool(New(opts(fakeAuth{})).recheck("GET /api/env/{envId}/stream", http.MethodGet, p, need, "env-on"))(ctx) {
 				t.Fatal("a session is refused on an Authenticator that cannot recheck")
 			}
 		})
@@ -433,8 +441,8 @@ func TestTokenWritesOff(t *testing.T) {
 		p := &rbac.Principal{Type: rbac.PrincipalUser, ID: "operator", Name: "operator",
 			Token: &rbac.TokenScope{ID: "tok", Mode: rbac.TokenModeWrite, EnvScope: rbac.TokenEnvsAll}}
 		ctx := context.Background()
-		write := r.recheck("POST /api/env/{envId}/control", http.MethodPost, p, rbac.Require(rbac.PermContainersControl), "env-on")
-		read := r.recheck("GET /api/env/{envId}/stream", http.MethodGet, p, rbac.Require(rbac.PermEnvironmentsRead), "env-on")
+		write := recheckBool(r.recheck("POST /api/env/{envId}/control", http.MethodPost, p, rbac.Require(rbac.PermContainersControl), "env-on"))
+		read := recheckBool(r.recheck("GET /api/env/{envId}/stream", http.MethodGet, p, rbac.Require(rbac.PermEnvironmentsRead), "env-on"))
 		for _, step := range []struct {
 			name       string
 			writes     bool

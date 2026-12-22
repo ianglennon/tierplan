@@ -195,7 +195,8 @@ func registerServiceAccountTokens(r *httpx.Router, d AccessDeps) {
 			"switch on (409 api_writes_disabled); a read token never asks. While API tokens are off: 409 api_tokens_disabled. " +
 			"A disabled account: 409 service_account_disabled. A person's ID or an unknown one: 404 service_account_not_found. " +
 			"An unknown, revoked or another owner's token: 404 token_not_found. An expiry that is not in the future: 422 " +
-			"invalid_token_expiry, checked before the password. Audited as token.rotated with owner_kind service. " +
+			"invalid_token_expiry, checked before the password. Leaving expiresAt out keeps the current expiry, unless it has " +
+			"already passed (422 invalid_token_expiry, also checked before the password). Audited as token.rotated with owner_kind service. " +
 			"Instance admins only, and never with a token.",
 		Tags: []string{"service-accounts"},
 	}, manage, func(ctx context.Context, in *RotateServiceAccountTokenInput) (*RotatedMyTokenOutput, error) {
@@ -231,7 +232,9 @@ func registerServiceAccountTokens(r *httpx.Router, d AccessDeps) {
 				return nil, httpx.Problem(http.StatusConflict, rbac.TokenWritesDisabled,
 					"Write tokens are turned off, so a token that can write can't be rotated now.")
 			}
-			if err := d.Access.ValidateRotateToken(input); err != nil {
+			// The expiry is checked before the password, against the stored row when the request keeps it, so
+			// a request that is going to fail anyway spends none of the admin's attempts (IN-04, D-16).
+			if err := d.Access.ValidateRotateTokenFor(ctx, a.ID, in.TokenID, input); err != nil {
 				return nil, serviceAccountTokenError(d, "rotate service account token", err)
 			}
 			if err := checkTokenPassword(ctx, d, p, in.Body.CurrentPassword, audit.ActionTokenRotated, in.UserAgent, serviceOwnerDetails(a.ID)); err != nil {

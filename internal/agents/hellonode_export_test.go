@@ -15,3 +15,10 @@ import (
 func (s *Service) CheckHelloNode(ctx context.Context, envID string, row sqlc.Agent, f wire.Facts) error {
 	return s.checkHelloNode(ctx, envID, row, f)
 }
+
+// Strikes is how many agents have a pending strike.
+func (s *Service) Strikes() int {
+	s.strikeMu.Lock()
+	defer s.strikeMu.Unlock()
+	return len(s.strikes)
+}

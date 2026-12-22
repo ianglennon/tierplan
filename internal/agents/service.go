@@ -201,6 +201,22 @@ type NodeLists interface {
 // told to wait, with the rate_limited code it already retries (nodeNotInSwarmRefusal).
 const nodeNotInSwarmRetryAfter = 15 * time.Second
 
+// nodeUnconfirmedRetryAfter is how long an agent is told to wait after the first hello that
+// reports no swarm node (D-09). It follows nodeNotInSwarmRetryAfter, the precedent for a
+// rate_limited refusal that every shipped agent retries on and keeps its identity through.
+const nodeUnconfirmedRetryAfter = 15 * time.Second
+
+// strikeWindow is how long a first strike stays pending (D-10). The agent retries a rate_limited
+// refusal after nodeUnconfirmedRetryAfter (15 s), so a genuine second hello lands well inside
+// it; a strike older than this is treated as absent, and the hello that finds it is a new first
+// strike. There is no minimum spacing: two hellos racing on one agent are still a first and a
+// second strike, so one waits and one revokes.
+const strikeWindow = 5 * time.Minute
+
+// nodeUnconfirmedDetail is what an agent is told after its first hello that reported no swarm
+// node. It names nothing the agent sent.
+const nodeUnconfirmedDetail = "the server could not confirm this agent's swarm node; the agent will try again"
+
 // nodeNotInSwarmSince is the first agent release that knows node_not_in_swarm and retries on
 // it. An agent before it does not, and would exit at its first enrolment on that code.
 var nodeNotInSwarmSince = [3]int{0, 1, 1}
@@ -239,6 +255,12 @@ type Service struct {
 
 	// unknown is the agents refused unknown_agent lately (D-31).
 	unknown *UnknownAgents
+
+	// strikes is the swarm-role agents whose last judged hello reported no swarm node (D-10),
+	// with the time of that hello; one older than strikeWindow counts as absent. It is kept in
+	// memory only: a server restart can delay a revoke, never cause one.
+	strikeMu sync.Mutex
+	strikes  map[string]time.Time
 }
 
 // NewService returns the service. now defaults to time.Now.
@@ -246,7 +268,41 @@ func NewService(st *store.Store, v *vault.Vault, w *audit.Writer, now func() tim
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{st: st, v: v, aud: w, now: now, seen: map[string]time.Time{}, unknown: NewUnknownAgents()}
+	return &Service{st: st, v: v, aud: w, now: now, seen: map[string]time.Time{}, unknown: NewUnknownAgents(), strikes: map[string]time.Time{}}
+}
+
+// strikeOrTake is the one atomic step of the two-strike rule (D-10): when agentID has no strike,
+// or one older than strikeWindow, it sets one (as of now) and reports false; when it has a
+// strike inside the window it removes it and reports true, which means this is the second
+// judged hello in a row.
+func (s *Service) strikeOrTake(agentID string) (second bool) {
+	now := s.now()
+	s.strikeMu.Lock()
+	defer s.strikeMu.Unlock()
+	if at, ok := s.strikes[agentID]; ok {
+		delete(s.strikes, agentID)
+		if now.Sub(at) <= strikeWindow {
+			return true
+		}
+	}
+	s.strikes[agentID] = now
+	return false
+}
+
+// restoreStrike puts agentID's strike back, as of now, after a second strike took it and the
+// revoke it called for failed, so the agent's next hello tries the revoke again.
+func (s *Service) restoreStrike(agentID string) {
+	now := s.now()
+	s.strikeMu.Lock()
+	s.strikes[agentID] = now
+	s.strikeMu.Unlock()
+}
+
+// clearStrike forgets agentID's strike, if it has one.
+func (s *Service) clearStrike(agentID string) {
+	s.strikeMu.Lock()
+	delete(s.strikes, agentID)
+	s.strikeMu.Unlock()
 }
 
 // Unknown is the list of agents refused unknown_agent, which the Settings page and
@@ -960,6 +1016,10 @@ func (s *Service) afterRevoke(envID string, agentIDs ...string) {
 		delete(s.seen, id)
 	}
 	s.seenMu.Unlock()
+	// A revoked agent has no use for a pending strike (D-10).
+	for _, id := range agentIDs {
+		s.clearStrike(id)
+	}
 	// After the commit, so the hub's check of the agent's status sees the revoke.
 	if s.kicker != nil {
 		for _, id := range agentIDs {

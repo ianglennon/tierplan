@@ -29,7 +29,7 @@ var (
 	errWaitStopping   = errors.New("api: the server is stopping")
 	errWaitCredential = errors.New("api: the credential of the wait is no longer valid")
 	errWaitHidden     = errors.New("api: the job is no longer visible to the caller")
-	// errWaitUnavailable is a recheck whose lookup failed: the job may well still be there, so the wait answers 503, not the
+	// errWaitUnavailable is a recheck whose lookup failed (the credential or the job's visibility): the job may well still be there, so the wait answers 503, not the
 	// 404 that says it is gone (review WR-01).
 	errWaitUnavailable = errors.New("api: the job's visibility could not be checked")
 )
@@ -177,9 +177,16 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 }
 
 // recheckWait is one tick: it returns why the wait must end, or nil. The credential is checked as a stream's heartbeat checks
-// it, then the caller's sight of the job.
+// it, then the caller's sight of the job. A credential that is no longer valid ends the wait as the credential's own refusal; a
+// lookup that failed ends it as errWaitUnavailable, a retryable 503, because the server could not tell and the script's
+// credential may well be fine (DEBT-06, D-17).
 func recheckWait(ctx context.Context, d JobsDeps, p *rbac.Principal, id string) error {
-	if !httpx.StillAuthorized(ctx) {
+	ok, err := httpx.StillAuthorizedErr(ctx)
+	if err != nil {
+		// Not logged here: the recheck itself has logged the failed lookup, once, with the error.
+		return errWaitUnavailable
+	}
+	if !ok {
 		return errWaitCredential
 	}
 	cur, ok := d.Hub.Get(id)

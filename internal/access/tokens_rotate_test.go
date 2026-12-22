@@ -415,6 +415,34 @@ func TestRotateToken(t *testing.T) {
 		}
 	})
 
+	// ValidateRotateTokenFor lets a handler refuse before the password is asked (D-16).
+	t.Run("validate for a known token", func(t *testing.T) {
+		f := setup(t)
+		live, _ := create(t, f, access.CreateTokenInput{Name: "live", ExpiresAt: at(24 * time.Hour)})
+		never, _ := create(t, f, access.CreateTokenInput{Name: "never"})
+		short, _ := create(t, f, access.CreateTokenInput{Name: "short", ExpiresAt: at(time.Hour)})
+		keep := access.RotateTokenInput{KeepExpiry: true}
+		check := func(name, owner, id string, in access.RotateTokenInput, want error) {
+			t.Helper()
+			if err := f.svc.ValidateRotateTokenFor(f.ctx, owner, id, in); !errors.Is(err, want) {
+				t.Errorf("%s: err = %v, want %v", name, err, want)
+			}
+		}
+		check("live, keep", "alice", live.ID, keep, nil)
+		check("never, keep", "alice", never.ID, keep, nil)
+		check("unknown, keep", "alice", "no-such-token", keep, access.ErrTokenNotFound)
+		check("other owner, keep", "bob", live.ID, keep, access.ErrTokenNotFound)
+		check("explicit past expiry", "alice", live.ID, access.RotateTokenInput{ExpiresAt: at(-time.Hour)}, access.ErrTokenExpiry)
+		check("explicit future expiry", "alice", short.ID, access.RotateTokenInput{ExpiresAt: at(time.Hour)}, nil)
+		f.clk.t = testNow.Add(2 * time.Hour)
+		check("passed, keep", "alice", short.ID, keep, access.ErrTokenExpiry)
+		check("passed, new expiry", "alice", short.ID, access.RotateTokenInput{ExpiresAt: at(3 * time.Hour)}, nil)
+		check("live after the clock moved, keep", "alice", live.ID, keep, nil)
+		if n := f.count(t, `SELECT COUNT(*) FROM audit_log WHERE action = 'token.rotated'`); n != 0 {
+			t.Errorf("token.rotated rows = %d, want 0: validating writes nothing", n)
+		}
+	})
+
 	t.Run("audit", func(t *testing.T) {
 		f := setup(t)
 		info, oldSecret := create(t, f, access.CreateTokenInput{Name: "deployer", Mode: "write", EnvScope: "listed", EnvIDs: []string{"env-b", "env-a"}})

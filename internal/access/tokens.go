@@ -331,6 +331,27 @@ func (s *Service) ValidateRotateToken(in RotateTokenInput) error {
 	return err
 }
 
+// ValidateRotateTokenFor is ValidateRotateToken for a known token: when the request keeps the current
+// expiry, the stored expiry must not have passed, the same answer RotateToken gives, so a handler can
+// refuse before it asks for a password (D-16). A token that is unknown, revoked or another owner's is
+// ErrTokenNotFound. When the request carries a new expiry the row is not read.
+func (s *Service) ValidateRotateTokenFor(ctx context.Context, ownerID, tokenID string, in RotateTokenInput) error {
+	if !in.KeepExpiry {
+		return s.ValidateRotateToken(in)
+	}
+	row, err := s.Store.RQ.GetOwnerAPITokenForRotate(ctx, sqlc.GetOwnerAPITokenForRotateParams{ID: tokenID, OwnerID: ownerID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTokenNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("access: read token: %w", err)
+	}
+	if row.ExpiresAt.Valid && s.now().UnixNano() >= row.ExpiresAt.Int64 {
+		return ErrTokenExpiry
+	}
+	return nil
+}
+
 // tokenModeOf is the stored mode for a requested one: empty means read (D-01).
 func tokenModeOf(mode string) (string, error) {
 	switch mode {

@@ -260,6 +260,8 @@ func TestInstallCommandAgentImageTagFollowsTheServer(t *testing.T) {
 		"v0.2.0-rc.1":    "ghcr.io/ianglennon/tierplan-agent:0.2.0-rc.1",
 		"v1.10.3":        "ghcr.io/ianglennon/tierplan-agent:1.10.3",
 		"v0.2.0+build.5": "ghcr.io/ianglennon/tierplan-agent:0.2.0",
+		// Build metadata on a snapshot version changes nothing: still :edge (D-20).
+		"v0.4.1-snapshot-ef9ac287+meta": "ghcr.io/ianglennon/tierplan-agent:edge",
 		// A goreleaser snapshot (the :edge images from main CI) has no tag of its own.
 		"v0.2.2-snapshot-e03d9e87b":    "ghcr.io/ianglennon/tierplan-agent:edge",
 		"0.2.2-snapshot-e03d9e87b":     "ghcr.io/ianglennon/tierplan-agent:edge",
@@ -281,6 +283,54 @@ func TestInstallCommandAgentImageTagFollowsTheServer(t *testing.T) {
 	}
 	if got := mustBuild(t, agents.InstallParams{Token: goldenToken, Endpoint: goldenEndpoint, ServerVersion: "dev (abc123)", Generation: 1, EnvID: goldenEnvID}).Image; !strings.HasSuffix(got, ":edge") {
 		t.Errorf("a dev server's install image = %q, want the edge tag", got)
+	}
+}
+
+// TestInstallTextsOfASnapshotServerNameTheEdgeImage proves a snapshot server (the version main CI's
+// :edge images carry) puts :edge in every text an admin can copy: no tag is ever published for a
+// snapshot, so a text naming one would pull nothing (D-20, T-47-18).
+func TestInstallTextsOfASnapshotServerNameTheEdgeImage(t *testing.T) {
+	const server = "v0.4.1-snapshot-ef9ac287"
+	const edge = "ghcr.io/ianglennon/tierplan-agent:edge"
+	p := agents.InstallParams{Token: goldenToken, Endpoint: goldenEndpoint, Pin: goldenPin, ServerVersion: server, Generation: 1, EnvID: goldenEnvID}
+	in := mustBuild(t, p)
+	if in.Image != edge {
+		t.Errorf("Install.Image = %q, want %q", in.Image, edge)
+	}
+	for name, text := range allInstallText(in) {
+		if strings.Contains(text, "snapshot") {
+			t.Errorf("%s contains the word snapshot:\n%s", name, text)
+		}
+	}
+	// The texts that start the agent name the image; the cleanup and rotate texts may not.
+	for _, name := range []string{"swarm command", "standalone command", "swarm stack file", "standalone compose"} {
+		if text := allInstallText(in)[name]; !strings.Contains(text, edge) {
+			t.Errorf("%s does not name %s:\n%s", name, edge, text)
+		}
+	}
+	image := agents.AgentImage(server)
+	if image != edge {
+		t.Fatalf("AgentImage(%q) = %q, want %q", server, image, edge)
+	}
+	for _, envType := range []string{"swarm", "standalone"} {
+		cmd := agents.ManualUpdateCommand(envType, image, p)
+		if !strings.Contains(cmd, edge) || strings.Contains(cmd, "snapshot") {
+			t.Errorf("ManualUpdateCommand(%s) = %q, want it to name %s and not say snapshot", envType, cmd, edge)
+		}
+		mount := agents.HostRouteMountCommand(envType, p)
+		if strings.Contains(mount, "snapshot") {
+			t.Errorf("HostRouteMountCommand(%s) says snapshot: %q", envType, mount)
+		}
+		if envType == "standalone" && !strings.Contains(mount, edge) {
+			t.Errorf("HostRouteMountCommand(standalone) = %q, want it to name %s", mount, edge)
+		}
+		hint := agents.UpdateHint(true, envType, p)
+		if !strings.Contains(hint, edge) || strings.Contains(hint, "snapshot") {
+			t.Errorf("UpdateHint(too old, %s) = %q, want it to name %s and not say snapshot", envType, hint, edge)
+		}
+		if got := agents.UpdateHint(false, envType, p); got != "" {
+			t.Errorf("UpdateHint(too new, %s) = %q, want empty", envType, got)
+		}
 	}
 }
 
