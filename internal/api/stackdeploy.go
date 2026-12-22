@@ -1450,7 +1450,8 @@ func servicesProblem(e *stackops.ServicesInvalidError) error {
 
 // holderSentence says what holds an environment's operation lock, without a stop: a stack operation
 // names its stack, the janitor's clean-up (which names none) says the janitor is cleaning the
-// environment, and an ingress job says TierPlan is changing ingress there.
+// environment, an ingress job says TierPlan is changing ingress there, and a bulk delete of unused
+// images says they are being deleted there.
 func holderSentence(envName string, h stackops.Holder) string {
 	if h.Kind == stackops.HolderKindJanitor {
 		return "The janitor is cleaning " + envName
@@ -1464,13 +1465,17 @@ func holderSentence(envName string, h stackops.Holder) string {
 	if h.Kind == stackops.HolderKindIngress {
 		return "TierPlan is changing ingress on " + envName
 	}
+	if h.Kind == stackops.HolderKindImageDelete {
+		return "Unused images are being deleted on " + envName
+	}
 	return "Another stack operation is running on " + envName + ": " + h.StackName
 }
 
 // operationLocked is the 409 for an operation asked for while another holds the environment: it names
 // the stack, the job and when it started, so the page can say who to wait for and open it. The
 // janitor's hold names no stack: it names its kind and the run, and says the janitor is cleaning the
-// environment. An image update's hold, and a Services-page create or edit's, names its kind, the workload and the job.
+// environment. An image update's hold, and a Services-page create or edit's, names its kind, the workload and the job. A bulk
+// delete of unused images is a request and not a job: its hold names its kind only.
 func operationLocked(envName string, h stackops.Holder) error {
 	started := rfc3339(h.Started)
 	details := []*huma.ErrorDetail{
@@ -1491,6 +1496,12 @@ func operationLocked(envName string, h stackops.Holder) error {
 		details = []*huma.ErrorDetail{
 			{Location: "kind", Message: h.Kind},
 			{Location: "job", Message: h.JobID},
+			{Location: "started", Message: started},
+		}
+	}
+	if h.Kind == stackops.HolderKindImageDelete {
+		details = []*huma.ErrorDetail{
+			{Location: "kind", Message: h.Kind},
 			{Location: "started", Message: started},
 		}
 	}

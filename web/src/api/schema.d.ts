@@ -17596,10 +17596,10 @@ export interface components {
             /** @description The job that runs the operation: open its console at .../stacks/{stackId}/deploys/{jobId}. Empty for the instant between the lock being taken and the job starting */
             jobId: string;
             /**
-             * @description What the operation is. janitor is the janitor cleaning the environment and runId names the run. service_write is a create or an edit from the Services page, image_update an image update of one workload, and ingress a change of the environment's ingress. None of these four is on a stack, so stackId and stackName are empty, and the job's console is not a stack deploy's
+             * @description What the operation is. janitor is the janitor cleaning the environment and runId names the run. service_write is a create or an edit from the Services page, image_update an image update of one workload, ingress a change of the environment's ingress, and image_delete a bulk delete of unused images, which is a request and has no job, so jobId is empty. None of these five is on a stack, so stackId and stackName are empty, and the job's console is not a stack deploy's
              * @enum {string}
              */
-            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor" | "service_write" | "image_update" | "ingress";
+            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor" | "service_write" | "image_update" | "ingress" | "image_delete";
             /** @description Left out unless the kind is janitor: the janitor run that holds the lock, which GET .../janitor/runs/{runId} reads */
             runId?: string;
             /** @description The stack the running operation is on */
@@ -19319,10 +19319,10 @@ export interface components {
             /** @description Who started it, as a name; for an automatic deploy a system name */
             by: string;
             /**
-             * @description What holds the lock: git_deploy (a stack's automatic deploy from git), deploy (any other stack operation that deploys, stops, starts or removes), rollback, janitor, update (an image update, or a stack's Update images), ingress (TierPlan is switching an environment's ingress on or changing it), or service (a create or an edit on the Services page that the scan gate checks; workload names the service)
+             * @description What holds the lock: git_deploy (a stack's automatic deploy from git), deploy (any other stack operation that deploys, stops, starts or removes), rollback, janitor, update (an image update, or a stack's Update images), ingress (TierPlan is switching an environment's ingress on or changing it), service (a create or an edit on the Services page that the scan gate checks; workload names the service), or image_delete (unused images are being deleted in bulk)
              * @enum {string}
              */
-            kind: "git_deploy" | "deploy" | "rollback" | "janitor" | "update" | "ingress" | "service";
+            kind: "git_deploy" | "deploy" | "rollback" | "janitor" | "update" | "ingress" | "service" | "image_delete";
             /** @description Left out unless set: the stack a stack operation is on */
             stack?: string;
             /**

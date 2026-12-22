@@ -313,19 +313,20 @@ func changedPlatforms(w Workload, c *Check, run map[string]string) (names []stri
 
 // The kinds of operation that can hold an environment's lock, in the words the badge uses.
 const (
-	HolderGitDeploy = "git_deploy"
-	HolderDeploy    = "deploy"
-	HolderRollback  = "rollback"
-	HolderJanitor   = "janitor"
-	HolderUpdate    = "update"
-	HolderIngress   = "ingress"
-	HolderService   = "service"
+	HolderGitDeploy   = "git_deploy"
+	HolderDeploy      = "deploy"
+	HolderRollback    = "rollback"
+	HolderJanitor     = "janitor"
+	HolderUpdate      = "update"
+	HolderIngress     = "ingress"
+	HolderService     = "service"
+	HolderImageDelete = "image_delete"
 )
 
-// HolderKind says which of the seven kinds of operation holds the lock with that holder: an ingress job, a janitor run, a roll back (or the
-// restore that is one), an image update (a plain one, or a stack's Update images), a create or an edit on the Services page, an
-// automatic deploy from git (a deploy that a system principal of git started) and, for every other stack operation (a deploy, a stop,
-// a start, a removal, an adoption), deploy.
+// HolderKind says which of the eight kinds of operation holds the lock with that holder: an ingress job, a janitor run, a bulk
+// delete of unused images, a roll back (or the restore that is one), an image update (a plain one, or a stack's Update images),
+// a create or an edit on the Services page, an automatic deploy from git (a deploy that a system principal of git started)
+// and, for every other stack operation (a deploy, a stop, a start, a removal, an adoption), deploy.
 func HolderKind(h stackops.Holder) string {
 	switch {
 	case h.Kind == stackops.HolderKindIngress:
@@ -334,6 +335,8 @@ func HolderKind(h stackops.Holder) string {
 		return HolderService
 	case h.Kind == stackops.HolderKindJanitor:
 		return HolderJanitor
+	case h.Kind == stackops.HolderKindImageDelete:
+		return HolderImageDelete
 	case h.Kind == "rollback", h.Kind == "restore":
 		return HolderRollback
 	case h.Kind == stackops.HolderKindImageUpdate, h.Kind == "update":
