@@ -57,7 +57,8 @@
         "agent": "TierPlan agent",
         "ingress": "TierPlan ingress",
         "ingress_vip": "TierPlan ingress",
-        "scanner": "TierPlan scanner"
+        "scanner": "TierPlan scanner",
+        "update_helper": "TierPlan update helper"
       },
       "ports": {
         "more": "+{{count}}"

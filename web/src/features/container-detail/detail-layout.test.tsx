@@ -300,6 +300,34 @@ describe("the page frame", () => {
       targets: [{ nodeId: "n1", id: "web-id" }],
     });
   });
+
+  it("marks the update helper with the badge, and its Stop says what it can leave unfinished", async () => {
+    const name = "tierplan-update-helper-7f3a";
+    answer = () => Response.json(detail({ name, selfKind: "update_helper" }));
+    renderAt();
+    await screen.findByRole("heading", { name });
+    expect(screen.getByText("TierPlan update helper")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const dialog = await screen.findByRole("alertdialog", { name: `Stop ${name}?` });
+    expect(dialog.textContent).toContain(
+      "This is TierPlan's update helper on node-1. Stopping it can leave a TierPlan update unfinished.",
+    );
+    const confirm = within(dialog).getByRole("button", { name: "Stop update helper" });
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
+    expect(posts()).toEqual([]);
+    fireEvent.change(within(dialog).getByLabelText(`Type ${name} to confirm`), {
+      target: { value: name },
+    });
+    expect(confirm.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(confirm);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0]?.body).toMatchObject({
+      action: "stop",
+      confirm: name,
+      targets: [{ nodeId: "n1", id: "web-id" }],
+    });
+  });
 });
 
 describe("the header shows the container's update state (12-08)", () => {

@@ -37,8 +37,9 @@ export function appliesTo(verb: Verb, row: Pick<ContainerRow, "state">): boolean
 }
 
 // OwnKind names one of TierPlan's own containers: the server it runs in, an agent, a task of its
-// ingress proxy or its virtual IP service, or the vulnerability scanner. It is the server's selfKind
-// without the empty value, so a new kind the server adds reaches every surface from this one place.
+// ingress proxy or its virtual IP service, the vulnerability scanner, or the update helper. It is the
+// server's selfKind without the empty value, so a new kind the server adds reaches every surface from
+// this one place.
 export type OwnKind = Exclude<ContainerRow["selfKind"], "">;
 
 // ownKind says whether a container is one TierPlan itself depends on, and which. Acting on one asks

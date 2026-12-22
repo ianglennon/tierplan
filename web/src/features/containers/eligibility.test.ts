@@ -20,7 +20,7 @@ const STATES: State[] = [
 const subject = (
   state: State,
   extra: {
-    selfKind?: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner";
+    selfKind?: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner" | "update_helper";
     isSelf?: boolean;
   } = {},
 ) => ({
@@ -81,8 +81,9 @@ describe("eligibleFor", () => {
     const ingress = subject("running", { selfKind: "ingress" });
     const keepalived = subject("running", { selfKind: "ingress_vip" });
     const scanner = subject("running", { selfKind: "scanner" });
+    const helper = subject("running", { selfKind: "update_helper" });
     const legacy = subject("running", { isSelf: true });
-    for (const own of [server, agent, ingress, keepalived, scanner, legacy]) {
+    for (const own of [server, agent, ingress, keepalived, scanner, helper, legacy]) {
       expect(eligibleFor("stop", own)).toBe(true);
       expect(eligibleFor("stop", own, { bulk: true })).toBe(false);
       expect(eligibleFor("remove", own, { bulk: true })).toBe(false);
@@ -98,6 +99,7 @@ describe("ownKind", () => {
     expect(ownKind({ selfKind: "ingress", isSelf: false })).toBe("ingress");
     expect(ownKind({ selfKind: "ingress_vip", isSelf: false })).toBe("ingress_vip");
     expect(ownKind({ selfKind: "scanner", isSelf: false })).toBe("scanner");
+    expect(ownKind({ selfKind: "update_helper", isSelf: false })).toBe("update_helper");
     expect(ownKind({ selfKind: "", isSelf: true })).toBe("server");
     expect(ownKind({ selfKind: "", isSelf: false })).toBe("");
   });
