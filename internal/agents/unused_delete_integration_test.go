@@ -141,3 +141,93 @@ func TestUnusedDeleteThroughAnAgent(t *testing.T) {
 		t.Errorf("the free image is still listed by the engine: %v", ids)
 	}
 }
+
+// TestUnusedDeleteOfAnImageAnotherIsBuiltOn: both image stores keep an image another is built on when
+// its names are taken off (plan 48-17). Through a real agent the answer says the names went and the
+// image stayed, the audit says untagged and not removed, and the image built on it is untouched.
+func TestUnusedDeleteOfAnImageAnotherIsBuiltOn(t *testing.T) {
+	host := dockertest.StartHost(t, "")
+	dockertest.LoadAgentImage(t, host)
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, host)
+	dumpOnFailure(t, host)
+	clock := &shiftedClock{}
+	srv := servertest.Start(t, servertest.Options{Host: host.Gateway, JanitorClock: clock})
+
+	env := srv.CreateAgentEnvironment("")
+	sh(t, host, env.Install.Standalone.Command)
+	srv.WaitOnline(env.ID, 60*time.Second)
+	t.Logf("image store: %s", strings.TrimSpace(sh(t, host, "docker info --format '{{.ServerVersion}} {{.DriverStatus}}'")))
+
+	idOf := func(ref string) string {
+		return strings.TrimSpace(sh(t, host, "docker image inspect -f '{{.Id}}' "+ref))
+	}
+	sh(t, host, "docker run --name b1 "+dockertest.ServiceTestImage+" sh -c 'echo base > /v' && docker commit b1 base:1 && docker rm b1")
+	sh(t, host, "docker create --name k1 base:1 true && docker commit k1 child:1 && docker rm k1")
+	base, child := idOf("base:1"), idOf("child:1")
+
+	var nodeID string
+	srv.WaitFor("the base image to be listed", time.Minute, func() (bool, string) {
+		code, body := srv.Do(http.MethodGet, "/api/env/"+env.ID+"/images?view=node", nil)
+		var list struct {
+			Items []struct {
+				ID     string `json:"id"`
+				NodeID string `json:"nodeId"`
+			} `json:"items"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &list) != nil {
+			return false, string(body)
+		}
+		for _, it := range list.Items {
+			if it.ID == base {
+				nodeID = it.NodeID
+			}
+		}
+		return nodeID != "", string(body)
+	})
+
+	clock.by.Store(int64(2 * time.Hour))
+	type result struct {
+		Result string `json:"result"`
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	remove := func() (int, result, string) {
+		t.Helper()
+		code, body := srv.Do(http.MethodPost, "/api/env/"+env.ID+"/images/remove",
+			map[string]any{"scope": "unused", "targets": []map[string]string{{"nodeId": nodeID, "imageId": base}}})
+		var got struct {
+			Results []result `json:"results"`
+		}
+		if code != http.StatusOK || json.Unmarshal(body, &got) != nil || len(got.Results) != 1 {
+			return code, result{}, string(body)
+		}
+		return code, got.Results[0], string(body)
+	}
+	code, r, body := remove()
+	t.Logf("the base image: %d %s", code, body)
+	if r.Result != "failed" || r.Code != "action_failed" || !strings.Contains(r.Detail, "were removed, but the engine kept the image") {
+		t.Fatalf("the base image: %d %+v, want its names removed and the image kept", code, r)
+	}
+
+	// On the engine: the name is gone, the image and the one built on it are not.
+	if _, err := host.Sh(execCtx(t, time.Minute), "docker image inspect base:1"); err == nil {
+		t.Error("base:1 is still a name")
+	}
+	if idOf(base) != base || idOf("child:1") != child {
+		t.Error("an image was removed")
+	}
+	if rows := srv.AuditRows(audit.ActionImageUntagged); len(rows) != 1 || rows[0].TargetID != base || rows[0].Details["code"] != "action_failed" {
+		t.Errorf("image.untagged rows = %+v, want one for the base image", rows)
+	}
+	if rows := srv.AuditRows(audit.ActionImageRemoved); len(rows) != 0 {
+		t.Errorf("image.removed rows = %+v, want none", rows)
+	}
+
+	// What asking again answers differs between the stores, so it is recorded. Either way the image
+	// built on it stays.
+	code, _, body = remove()
+	t.Logf("asked again: %d %s", code, body)
+	if idOf("child:1") != child {
+		t.Error("asking again removed the image built on it")
+	}
+}

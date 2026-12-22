@@ -295,6 +295,109 @@ func TestUnusedDeleteKeepsAnImageThatGainsAName(t *testing.T) {
 	}
 }
 
+// An engine keeps an image another is built on once its names are gone. The answer says the names
+// went and the image stayed, and the audit says untagged, not removed.
+func TestUnusedDeleteOfAnImageTheEngineKeepsSaysTheNamesWent(t *testing.T) {
+	t.Parallel()
+	cfg := unusedEngine()
+	cfg.Images = slices.Clone(cfg.Images)
+	cfg.Images[0].KeepUnnamed = true
+	f, e := unusedEnv(t, cfg)
+	post := f.imageDeleter(t, e, "ops", "operator")
+
+	got := removedBody(t, post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree)), 1)
+	r := got.Results[0]
+	if r.Result != "failed" || r.Code != "action_failed" || r.Detail != "The names of app:1 were removed, but the engine kept the image, as it does when another image is built on it." {
+		t.Fatalf("result = %+v", r)
+	}
+	rows := f.imageAudits(t)
+	if len(rows) != 1 || rows[0].Action != audit.ActionImageUntagged || rows[0].Result != string(audit.ResultFailure) || rows[0].Details["code"] != "action_failed" {
+		t.Fatalf("audit rows = %+v, want one failed image.untagged", rows)
+	}
+	for _, w := range imageWrites(f.fake) {
+		if strings.Contains(w, unFree) {
+			t.Errorf("the image was deleted by ID: %s", w)
+		}
+	}
+}
+
+// A name that moves to another image after the copy was judged is left there. When that leaves the
+// judged image with no name it was not removed, and only what was taken off it is audited.
+func TestUnusedDeleteLeavesANameThatMoved(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		tags   []string
+		moved  string
+		detail string
+		writes []string
+		rows   int
+		// atFirstUntag moves the name as the first name is being taken off, not before it.
+		atFirstUntag bool
+	}{
+		{
+			name: "its only name", tags: []string{"app:1"}, moved: "app:1",
+			detail: "app:1 moved to another image since it was checked, so it was left there. The image that had it was not removed and now has no name.",
+		},
+		{
+			name: "its other name, as the first is taken off", tags: []string{"app:1", "app:2"}, moved: "app:2", atFirstUntag: true,
+			detail: "app:2 moved to another image since it was checked, so it was left there. The image that had it was not removed and now has no name.",
+			writes: []string{"app:1"}, rows: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := dockertest.FakeConfig{Hostname: "node-1", Version: "29.1.0", Images: []dockertest.FakeImage{
+				{ID: unFree, RepoTags: tc.tags, Created: 40},
+				{ID: unUsed, RepoTags: []string{"redis:8"}, Created: 30},
+			}}
+			f, e := unusedEnv(t, cfg)
+			post := f.imageDeleter(t, e, "ops", "operator")
+			cfg = tagged(f, cfg, 2*time.Hour)
+			var read, done atomic.Bool
+			move := func() {
+				if !done.CompareAndSwap(false, true) {
+					return
+				}
+				moved := cfg
+				moved.FailRead, moved.OnWrite = nil, nil
+				moved.Images = slices.Clone(cfg.Images)
+				moved.Images[0].RepoTags = slices.DeleteFunc(slices.Clone(tc.tags), func(n string) bool { return n == tc.moved })
+				moved.Images[1].RepoTags = []string{"redis:8", tc.moved}
+				f.fake.Reconfigure(moved)
+			}
+			if tc.atFirstUntag {
+				cfg.OnWrite = func(string) { move() }
+			} else {
+				// The containers read that follows the read of the image: after the names were read
+				// and before the first of them is taken off.
+				cfg.FailRead = func(path string) string {
+					switch {
+					case path == "/images/"+unFree+"/json":
+						read.Store(true)
+					case path == "/containers/json" && read.Load():
+						move()
+					}
+					return ""
+				}
+			}
+			f.fake.Reconfigure(cfg)
+
+			got := removedBody(t, post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree)), 1)
+			if r := got.Results[0]; r.Result != "failed" || r.Code != "action_failed" || r.Detail != tc.detail {
+				t.Fatalf("result = %+v, want %q", r, tc.detail)
+			}
+			if names := deletedNames(f.fake); !slices.Equal(names, tc.writes) {
+				t.Fatalf("deletes = %v, want %v", names, tc.writes)
+			}
+			rows := f.imageAudits(t)
+			if len(rows) != tc.rows || (tc.rows == 1 && rows[0].Action != audit.ActionImageUntagged) {
+				t.Fatalf("audit rows = %+v, want %d image.untagged", rows, tc.rows)
+			}
+		})
+	}
+}
+
 // A container that starts after the copy was judged makes the engine refuse.
 func TestUnusedDeleteAnEngineRefusalIsInUse(t *testing.T) {
 	t.Parallel()

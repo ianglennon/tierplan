@@ -426,6 +426,12 @@ type ImageNamesResult struct {
 	Left []string
 }
 
+// ErrImageKeptUnnamed is wrapped by the error of ImageRemoveNames when the image has no name left
+// and the engine still has it, so it was not removed. Both image stores keep an image this way when
+// another image is built on it (measured on engines 24 and 29), and a name that moved away before
+// its untag leaves one too.
+var ErrImageKeptUnnamed = errors.New("the image has no name left and the engine still has it")
+
 // noneMarker is what every one of the engine's words for no name contains: <none>, <none>:<none>
 // and <none>@<none>.
 const noneMarker = "<none>"
@@ -453,7 +459,8 @@ func realNames(tags, digests []string) []string {
 // again at the end, the image is read: gone is Gone, and a name that is not in names, added since
 // the caller looked, stops the removal and is answered in Left. An image that was given names is
 // never deleted by ID, not even when no name is left, because a delete by ID also removes a name
-// added a moment earlier; an engine that keeps such an image is an error.
+// added a moment earlier; an engine that keeps such an image is an error that wraps
+// ErrImageKeptUnnamed.
 //
 // With no names, the image is deleted by ID only when the engine still reports no name for it;
 // otherwise the names it has now are answered in Left and nothing is sent.
@@ -555,9 +562,9 @@ func (c *Client) ImageRemoveNames(ctx context.Context, id string, names []string
 	case len(has) > 0:
 		res.Left = has
 	case len(res.Moved) > 0:
-		return res, fmt.Errorf("remove image on %s: a name moved to another image, so the image has no name left and was kept", c.t.Describe())
+		return res, fmt.Errorf("remove image on %s: a name moved to another image: %w", c.t.Describe(), ErrImageKeptUnnamed)
 	default:
-		return res, fmt.Errorf("remove image on %s: the engine took the names off and kept the image", c.t.Describe())
+		return res, fmt.Errorf("remove image on %s: %w", c.t.Describe(), ErrImageKeptUnnamed)
 	}
 	return res, nil
 }

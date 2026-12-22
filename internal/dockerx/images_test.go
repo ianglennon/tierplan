@@ -551,7 +551,7 @@ func TestImageRemoveNamesRefusesAnImageAContainerUsesWithNoWrite(t *testing.T) {
 func TestImageRemoveNamesNeverDeletesByIDAnImageTheEngineKept(t *testing.T) {
 	fake, c := removeFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA, RepoTags: []string{"a:1", "a:2"}, KeepUnnamed: true}}})
 	res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1", "a:2"})
-	if err == nil || res.Gone || !slices.Equal(res.Untagged, []string{"a:1", "a:2"}) {
+	if !errors.Is(err, dockerx.ErrImageKeptUnnamed) || res.Gone || !slices.Equal(res.Untagged, []string{"a:1", "a:2"}) {
 		t.Fatalf("ImageRemoveNames = %+v, %v, want an error that says both names were taken off", res, err)
 	}
 	if got, want := fake.Writes(), untags("a:1", "a:2"); !slices.Equal(got, want) {
@@ -628,7 +628,7 @@ func TestImageRemoveNamesLeavesANameThatMovedToAnotherImage(t *testing.T) {
 		// image is left with no name, which is not a removal.
 		fake, c, _ := movingFake(t, []string{"a:1", "b:1"}, func(move func(string)) { move("b:1") })
 		res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1", "b:1"})
-		if err == nil || res.Gone || !slices.Equal(res.Untagged, []string{"a:1"}) || !slices.Equal(res.Moved, []string{"b:1"}) || len(res.Left) != 0 {
+		if !errors.Is(err, dockerx.ErrImageKeptUnnamed) || res.Gone || !slices.Equal(res.Untagged, []string{"a:1"}) || !slices.Equal(res.Moved, []string{"b:1"}) || len(res.Left) != 0 {
 			t.Errorf("result = %+v, %v, want a:1 taken off, b:1 moved and an error", res, err)
 		}
 		if got, want := fake.Writes(), untags("a:1"); !slices.Equal(got, want) {
@@ -640,7 +640,7 @@ func TestImageRemoveNamesLeavesANameThatMovedToAnotherImage(t *testing.T) {
 		fake, c, move := movingFake(t, []string{"a:1"}, nil)
 		move("a:1")
 		res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1"})
-		if err == nil || res.Gone || len(res.Untagged) != 0 || !slices.Equal(res.Moved, []string{"a:1"}) {
+		if !errors.Is(err, dockerx.ErrImageKeptUnnamed) || res.Gone || len(res.Untagged) != 0 || !slices.Equal(res.Moved, []string{"a:1"}) {
 			t.Errorf("result = %+v, %v, want a:1 moved, nothing taken off and an error", res, err)
 		}
 		if w := fake.Writes(); len(w) != 0 {

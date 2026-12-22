@@ -139,6 +139,10 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 		// engine refused the call.
 		out.skipped = true
 		return fail(codeImageInUse, out.ref+" is still in use, so it was not deleted.")
+	case errors.Is(err, dockerx.ErrImageKeptUnnamed):
+		// The image stays and has no name. What was taken off it, if anything, was an untag.
+		out.attempted, out.asRemove = touched, false
+		return fail(codeActionFailed, keptUnnamedDetail(out.ref, res.Moved))
 	case err != nil:
 		code, detail := imageRemoveError(out.ref, err)
 		out.attempted = touched || code != codeNotFound
@@ -150,6 +154,16 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 	}
 	out.removed = true
 	return out
+}
+
+// keptUnnamedDetail is the sentence of an image that has no name left and was not removed: a name
+// moved to another image before it could be taken off, or else the engine kept the image, which
+// both image stores do when another image is built on it.
+func keptUnnamedDetail(ref string, moved []string) string {
+	if len(moved) > 0 {
+		return clipDetail(joinMore(moved, maxNamedUsers) + " moved to another image since it was checked, so it was left there. The image that had it was not removed and now has no name.")
+	}
+	return clipDetail("The names of " + ref + " were removed, but the engine kept the image, as it does when another image is built on it.")
 }
 
 // heldDetail is the sentence of a target a guard held. It names containers, services and stacks, at

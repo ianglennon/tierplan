@@ -6,6 +6,7 @@ package dockerx_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -260,8 +262,9 @@ func TestImageRemoveNamesOnly(t *testing.T) {
 		}
 	})
 
+	registry := dockertest.StartRegistry(t, node, dockertest.RegistryOptions{})
+
 	t.Run("a digest-only image", func(t *testing.T) {
-		registry := dockertest.StartRegistry(t, node, dockertest.RegistryOptions{})
 		pinned := registry + "/pinned-" + suffix + ":1"
 		ownImage(t, ctx, raw, "pinned "+suffix, pinned)
 		sh(t, "docker push -q "+pinned)
@@ -341,12 +344,69 @@ func TestImageRemoveNamesOnly(t *testing.T) {
 					return
 				}
 				// The judged image has no name left and was not removed; it is never deleted by ID.
-				if err == nil || res.Gone {
+				if !errors.Is(err, dockerx.ErrImageKeptUnnamed) || res.Gone {
 					t.Errorf("ImageRemoveNames = %+v, %v, want an error for the image left with no name", res, err)
 				}
 				if d := detailOf(t, ctx, cli, judged); len(namesOf(d)) != 0 {
 					t.Errorf("the judged image has %v, want no name", namesOf(d))
 				}
+			})
+		}
+	})
+
+	// An engine does not delete an image another one is built on: the names go and the image stays.
+	// That has to be said as it is, and never finished off with a delete by ID.
+	t.Run("an image another is built on", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			// pushed gives the image a digest name from a registry beside its tag.
+			pushed bool
+		}{
+			{name: "committed"},
+			{name: "pushed", pushed: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo := "tp-base-" + suffix
+				if tc.pushed {
+					repo = registry + "/" + repo
+				}
+				id := ownImage(t, ctx, raw, "base "+tc.name+suffix, repo+":1")
+				if tc.pushed {
+					sh(t, "docker push -q "+repo+":1")
+				}
+				seed, err := raw.ContainerCreate(ctx, client.ContainerCreateOptions{
+					Config: &container.Config{Image: repo + ":1", Cmd: []string{"true"}},
+				})
+				if err != nil {
+					t.Fatalf("create from the base: %v", err)
+				}
+				child := "tp-child-" + tc.name + suffix + ":1"
+				built, err := raw.ContainerCommit(ctx, seed.ID, client.ContainerCommitOptions{Reference: child, Comment: "tierplan child " + suffix})
+				if err != nil {
+					t.Fatalf("commit the child: %v", err)
+				}
+				if _, err := raw.ContainerRemove(ctx, seed.ID, client.ContainerRemoveOptions{}); err != nil {
+					t.Fatalf("remove the seed container: %v", err)
+				}
+
+				read := namesOf(detailOf(t, ctx, cli, id))
+				res, err := cli.ImageRemoveNames(ctx, id, read)
+				t.Logf("ImageRemoveNames(%v) = %+v, %v", read, res, err)
+				if !errors.Is(err, dockerx.ErrImageKeptUnnamed) || res.Gone || !slices.Contains(res.Untagged, repo+":1") {
+					t.Errorf("ImageRemoveNames = %+v, %v, want the names taken off and the image kept", res, err)
+				}
+				if d := detailOf(t, ctx, cli, id); len(namesOf(d)) != 0 {
+					t.Errorf("the base image has %v, want no name", namesOf(d))
+				}
+				if d := detailOf(t, ctx, cli, child); d.ID != built.ID {
+					t.Errorf("the child is %s, want %s", d.ID, built.ID)
+				}
+				// The engine's own list, without all, is the Images page's.
+				list, err := raw.ImageList(ctx, client.ImageListOptions{})
+				if err != nil {
+					t.Fatalf("list images: %v", err)
+				}
+				t.Logf("the kept image is still in the engine's image list: %v", slices.ContainsFunc(list.Items, func(s image.Summary) bool { return s.ID == id }))
 			})
 		}
 	})
