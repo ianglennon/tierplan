@@ -271,7 +271,8 @@ export function DeleteImagesDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={change}>
-      <AlertDialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-140">
+      {/* The width needs the same variant as the component's own, or that one wins. */}
+      <AlertDialogContent className="max-h-[90svh] overflow-y-auto data-[size=default]:sm:max-w-140">
         <AlertDialogHeader>
           <AlertDialogTitle>
             {nothing ? t("images.bulk.nothingTitle") : t("images.bulk.title", { count })}
