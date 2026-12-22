@@ -55,7 +55,8 @@ type ImagesDeps struct {
 	// Without one such a delete is refused as an internal error: running unlocked would be unsafe.
 	Locks stackops.OperationLock
 	// Exporting is the scan service's set of the images being read out for a scan, which are in use.
-	// Nil means nothing is being scanned, as in a server that has no scan service.
+	// Nil means it is not wired: nobody can then say whether a scan is reading an image, so a bulk delete
+	// of unused images removes nothing.
 	Exporting janitor.ExportSet
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger

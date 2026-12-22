@@ -187,7 +187,7 @@ func TestJudgeUnusedOrder(t *testing.T) {
 			LastTagTime: recent,
 		},
 		h: ImageHolds{
-			Containers: []string{"web-1"}, ContainersUnread: true, Exporting: true,
+			Containers: []string{"web-1"}, ContainersUnread: true, Exporting: true, ExportingUnread: true,
 			Services: []ServiceImage{
 				{Name: "api", Image: "nginx:1.27"},
 				{Name: "job", Image: "redis:8", Previous: "nginx:1.27"},
@@ -211,6 +211,7 @@ func TestJudgeUnusedOrder(t *testing.T) {
 		{"a container and a scan", inUse(user(UserContainer, "web-1"), user(UserScan, "")), func() { j.h.Containers = nil }},
 		{"a scan", inUse(user(UserScan, "")), func() { j.h.Exporting = false }},
 		{"the containers unread", cannotTell(SourceContainers), func() { j.h.ContainersUnread = false }},
+		{"the exports unread", cannotTell(SourceRecords), func() { j.h.ExportingUnread = false }},
 		{"the services", inUse(user(UserService, "api"), user(UserPreviousService, "job")), func() { j.h.Services = nil }},
 		{"the services unread", cannotTell(SourceServices), func() { j.h.ServicesUnread = false }},
 		{"a stack that names it", byStack("shop"), func() { j.h.Stacks = j.h.Stacks[1:] }},
@@ -368,6 +369,7 @@ func TestJudgeUnusedNeverGuesses(t *testing.T) {
 		set  func(*judged)
 	}{
 		{"containers", func(j *judged) { j.h.ContainersUnread = true }},
+		{"exports", func(j *judged) { j.h.ExportingUnread = true }},
 		{"services", func(j *judged) { j.h.ServicesUnread = true }},
 		{"a stack", func(j *judged) { j.h.Stacks = append(j.h.Stacks, StackImages{Name: "blog", Unreadable: true}) }},
 		{"stacks", func(j *judged) { j.h.StacksUnread = true }},

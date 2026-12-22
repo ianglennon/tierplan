@@ -98,6 +98,9 @@ func buildUnusedFacts(ctx context.Context, d ImagesDeps, envID string, agg envs.
 	if f.servicesUnread {
 		unread(janitor.SourceServices, src.servicesError())
 	}
+	if f.exporting == nil {
+		unread(janitor.SourceRecords, errNotWired)
+	}
 
 	for _, s := range src.Services {
 		f.services = append(f.services, janitor.ServiceImage{Name: s.Name, Image: s.Image, Previous: s.PreviousImage})
@@ -174,8 +177,8 @@ func (f unusedFacts) holds(c janitor.ImageCopy, containers []string, containersU
 	c.FirstSeen = f.firstSeen[janitor.SeenImage{NodeID: c.NodeID, ImageID: c.ID}]
 	return c, janitor.ImageHolds{
 		Containers: containers, ContainersUnread: containersUnread,
-		Exporting: f.exporting != nil && f.exporting.Exporting(f.envID, c.NodeID, c.ID),
-		Services:  f.services, ServicesUnread: f.servicesUnread,
+		Exporting: f.exporting != nil && f.exporting.Exporting(f.envID, c.NodeID, c.ID), ExportingUnread: f.exporting == nil,
+		Services: f.services, ServicesUnread: f.servicesUnread,
 		Stacks: f.stacks, StacksUnread: f.stacksUnread,
 		Kept: janitor.IsKept(f.keeps, janitor.KindImage, c.NodeID, c.ID), KeepsUnread: f.keepsUnread,
 		FirstSeenUnread: f.firstSeenUnread, TagTimeUnread: tagTimeUnread,

@@ -206,7 +206,7 @@ type authFixture struct {
 	// stackLocks is the operation lock the stack routes and a StackDeployer share; stackDeps is what the routes
 	// were registered with (set by build), for a test that deploys without a request (plan 09-03).
 	stackLocks *stackops.Locks
-	// exporting is what the image routes are told the scan service is exporting; nil is nothing.
+	// exporting is what the image routes are told the scan service is exporting; nil is an empty set.
 	exporting janitor.ExportSet
 	// imagesDeps, when set, changes what the image routes are built with, so that a test can leave a
 	// source of the guards out.
@@ -680,7 +680,13 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Log: log,
 		})
 		api.RegisterVolumes(r, api.VolumesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SizesTimeout: f.volumeSizesTimeout, Log: log})
-		images := api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Store: f.st, StackImages: stackops.ImageFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}, Log: log}, Now: f.clk.now, Locks: f.stackLocks, Exporting: f.exporting, Log: log}
+		// A server always wires the scan service's set, so the fixture does too: an empty one unless a test
+		// sets its own. The routes take a set that is not wired as unread, and remove nothing.
+		exporting := f.exporting
+		if exporting == nil {
+			exporting = exports{}
+		}
+		images := api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Store: f.st, StackImages: stackops.ImageFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}, Log: log}, Now: f.clk.now, Locks: f.stackLocks, Exporting: exporting, Log: log}
 		if f.imagesDeps != nil {
 			f.imagesDeps(&images)
 		}

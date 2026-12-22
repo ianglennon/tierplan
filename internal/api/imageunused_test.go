@@ -239,6 +239,11 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 				f.imagesDeps = func(d *api.ImagesDeps) { d.StackImages = stackops.ImageFacts{} }
 				f.h = f.build(t)
 			}},
+		{name: "a scan's export set that is not wired", age: 2 * time.Hour, code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",
+			given: func(t *testing.T, f *envFix, e envBody) {
+				f.imagesDeps = func(d *api.ImagesDeps) { d.Exporting = nil }
+				f.h = f.build(t)
+			}},
 		{name: "keeps that cannot be read", age: 2 * time.Hour, code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",
 			given: func(t *testing.T, f *envFix, e envBody) { f.breakTable(t, "janitor_keeps") }},
 		{name: "no store", age: 2 * time.Hour, code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",

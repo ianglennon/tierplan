@@ -97,12 +97,14 @@ type ImageHolds struct {
 	// Containers are the names of the containers on the copy's node that were made from it.
 	Containers       []string
 	ContainersUnread bool
-	// Exporting says a vulnerability scan is reading the image out on that node.
-	Exporting      bool
-	Services       []ServiceImage
-	ServicesUnread bool
-	Stacks         []StackImages
-	StacksUnread   bool
+	// Exporting says a vulnerability scan is reading the image out on that node, ExportingUnread that
+	// nobody can say whether one is.
+	Exporting       bool
+	ExportingUnread bool
+	Services        []ServiceImage
+	ServicesUnread  bool
+	Stacks          []StackImages
+	StacksUnread    bool
 	// Kept says a person kept the image from the Janitor page.
 	Kept, KeepsUnread bool
 	FirstSeenUnread   bool
@@ -152,6 +154,9 @@ func JudgeUnused(c ImageCopy, h ImageHolds, now time.Time) (ImageBlock, bool) {
 	}
 	if h.ContainersUnread {
 		return ImageBlock{Code: UnusedCannotTell, Source: SourceContainers}, true
+	}
+	if h.ExportingUnread {
+		return ImageBlock{Code: UnusedCannotTell, Source: SourceRecords}, true
 	}
 
 	// 2. A swarm service: the current specs, then the previous ones.
