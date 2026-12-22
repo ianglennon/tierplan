@@ -35,6 +35,7 @@ export interface TaskHistoryExplanation {
   explanation: RuleSentence;
   // Set when the keep count is more than Docker keeps, and so is never reached.
   larger?: RuleSentence;
+  // What changes the answer. The grace period is among them only where it can.
   exceptions: RuleSentence[];
 }
 
@@ -42,13 +43,18 @@ function sentence(name: string, values?: Record<string, number>): RuleSentence {
   return values ? { key: `${KEY}.${name}`, values } : { key: `${KEY}.${name}` };
 }
 
-// The five things that change the answer, in the order grace, restarts, nodes, keep, removed
-// service.
-function exceptionsOf(graceHours?: number, ownNodes = 0): RuleSentence[] {
+// "Within the grace period, more can be present" holds only when it is the janitor that brings the
+// number down: it is on, and it keeps fewer than Docker does. Where Docker's limit binds (a limit of
+// 0 or 1, a keep count at or above what Docker keeps, the janitor off) a container goes with its
+// record whatever the grace period is, and the sentence would contradict the lead above it (D-25).
+function graceApplies(limit: number, { enabled, keepN }: SavedRulePolicy): boolean {
+  return enabled && (limit < 0 || keepN < Math.max(limit, 1) - 1);
+}
+
+// What changes the answer, in the order grace, restarts, nodes, keep, removed service.
+function exceptionsOf(grace: RuleSentence | undefined, ownNodes = 0): RuleSentence[] {
   return [
-    graceHours === undefined
-      ? sentence("exceptions.graceNoNumbers")
-      : sentence("exceptions.grace", { hours: graceHours }),
+    ...(grace ? [grace] : []),
     sentence("exceptions.restarts"),
     ownNodes > 0
       ? sentence("exceptions.nodesSet", { count: ownNodes })
@@ -106,14 +112,14 @@ export function explainTaskHistory({
     return {
       lead: sentence("noNumbers.lead"),
       explanation: sentence("noNumbers.explanation"),
-      exceptions: exceptionsOf(),
+      exceptions: exceptionsOf(sentence("exceptions.graceNoNumbers")),
     };
   }
   const sentences = policy.enabled
     ? janitorOn(limit, policy.keepN)
     : janitorOff(limit, policy.keepN);
-  return {
-    ...sentences,
-    exceptions: exceptionsOf(policy.graceHours, policy.nodesWithOwnSettings),
-  };
+  const grace = graceApplies(limit, policy)
+    ? sentence("exceptions.grace", { hours: policy.graceHours })
+    : undefined;
+  return { ...sentences, exceptions: exceptionsOf(grace, policy.nodesWithOwnSettings) };
 }

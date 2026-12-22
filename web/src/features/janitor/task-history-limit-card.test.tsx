@@ -397,7 +397,6 @@ describe("TaskHistoryRule", () => {
     policyAnswer = () =>
       Response.json(
         janitorPolicy({
-          graceHours: { value: 1, overridden: true },
           nodes: [
             {
               nodeId: "n1",
@@ -430,7 +429,20 @@ describe("TaskHistoryRule", () => {
       "Docker keeps 2 task records, counting the current one, so at most 1 old. The janitor keeps the newest 2. The smaller number wins.",
       "A keep count of 2 is more than Docker keeps. It has no effect unless the limit is raised to 3 or more.",
     ]);
-    expect(exceptions(block)).toContain("2 nodes use their own settings. See Nodes under Policy.");
+    // Docker's limit is what binds here, so nothing more can be present within the grace period.
+    expect(exceptions(block)).toEqual([
+      NO_NUMBER_EXCEPTIONS[1],
+      "2 nodes use their own settings. See Nodes under Policy.",
+      ...NO_NUMBER_EXCEPTIONS.slice(3),
+    ]);
+  });
+
+  it("words a grace period of one hour", async () => {
+    policyAnswer = () =>
+      Response.json(janitorPolicy({ graceHours: { value: 1, overridden: true } }));
+    mountCard();
+    const { block } = await sentences();
+    expect(exceptions(block)[0]).toBe("Within the grace period of 1 hour, more can be present.");
   });
 
   it("uses the saved limit while another number is typed in the field", async () => {

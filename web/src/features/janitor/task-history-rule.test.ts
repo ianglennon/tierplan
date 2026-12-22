@@ -135,7 +135,7 @@ describe("explainTaskHistory, without numbers", () => {
 });
 
 describe("explainTaskHistory, exceptions", () => {
-  it("lists the five in order", () => {
+  it("lists all five in order where the janitor keeps fewer than Docker", () => {
     expect(explain(5).exceptions).toEqual([
       { key: k("exceptions.grace"), values: { hours: 24 } },
       { key: k("exceptions.restarts") },
@@ -150,6 +150,33 @@ describe("explainTaskHistory, exceptions", () => {
       key: k("exceptions.grace"),
       values: { hours: graceHours },
     });
+  });
+
+  // "Within the grace period ..., more can be present" is true only when it is the janitor that
+  // brings the number down. Where Docker's limit does, nothing more can be present (D-25).
+  it.each([
+    ["a limit of 0", 0, {}],
+    ["a limit of 1", 1, {}],
+    ["a keep count equal to what Docker keeps", 3, {}],
+    ["a keep count above what Docker keeps", 2, {}],
+    ["the janitor off", 5, { enabled: false }],
+    ["the janitor off and every task kept", -1, { enabled: false }],
+  ])("leaves the grace exception out with %s", (_, limit, over) => {
+    expect(explain(limit, over).exceptions).toEqual([
+      { key: k("exceptions.restarts") },
+      { key: k("exceptions.nodes") },
+      { key: k("exceptions.keep") },
+      { key: k("exceptions.removedService") },
+    ]);
+  });
+
+  it.each([
+    ["the janitor keeps fewer than Docker", 4, {}],
+    ["the keep count is 0", 2, { keepN: 0 }],
+    ["Docker keeps every task", -1, {}],
+    ["Docker keeps every task and the keep count is 0", -1, { keepN: 0 }],
+  ])("keeps the grace exception when %s", (_, limit, over) => {
+    expect(explain(limit, over).exceptions[0]?.key).toBe(k("exceptions.grace"));
   });
 
   it.each([1, 3])("counts %i node(s) with their own settings", (count) => {
