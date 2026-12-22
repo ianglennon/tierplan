@@ -5,6 +5,8 @@ package api_test
 
 import (
 	"errors"
+	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -155,5 +157,64 @@ func TestJanitorImageGraceFromWhenItLostItsName(t *testing.T) {
 	}
 	if after := f.previewJanitor(t, e); len(after.Items) != 1 || after.Items[0].Ref != img.ID || after.Items[0].Class != "removable" {
 		t.Fatalf("preview items = %+v, want the image removable once seen dangling for 24 h", after.Items)
+	}
+}
+
+// A preview or a run is a read, and starts the first-seen clock of every image of the nodes that
+// reported (plan 48-08, D-04). A later read moves none, a node that did not report keeps its times,
+// and an image gone from a node that did loses its own.
+func TestJanitorReadStampsFirstSeen(t *testing.T) {
+	t.Parallel()
+	tagged, dangling, gone := imageIDOf("a"), imageIDOf("b"), imageIDOf("f")
+	f, e := dashEnv(t, janitorImageEngine(
+		dockertest.FakeImage{ID: tagged, RepoTags: []string{"app:1"}, Created: imageAge(72 * time.Hour)},
+		dockertest.FakeImage{ID: dangling, Created: imageAge(72 * time.Hour)},
+	))
+	f.firstSeen(t, e.ID, e.ID, gone, 5*time.Hour)
+	f.firstSeen(t, e.ID, "silent-node", tagged, 5*time.Hour)
+	t0 := f.clk.now()
+	want := map[janitor.SeenImage]time.Time{
+		{NodeID: e.ID, ImageID: tagged}:          t0,
+		{NodeID: e.ID, ImageID: dangling}:        t0,
+		{NodeID: "silent-node", ImageID: tagged}: t0.Add(-5 * time.Hour),
+	}
+	check := func(when string) {
+		t.Helper()
+		got, err := (janitor.FirstSeenStore{St: f.st}).List(testsupport.Context(t), e.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("%s: first seen = %v, want %v", when, got, want)
+		}
+		for img, at := range want {
+			if !got[img].Equal(at) {
+				t.Fatalf("%s: %v first seen %v, want %v", when, img, got[img], at)
+			}
+		}
+	}
+	f.previewJanitor(t, e)
+	check("after a preview")
+	f.clk.t = t0.Add(time.Hour)
+	f.previewJanitor(t, e)
+	check("after another an hour later")
+
+	// A clock that cannot be written changes nothing of what the janitor reads.
+	var log syncBuffer
+	eng := api.NewJanitorEngine(f.agg, nil, nil, janitor.KeepStore{St: f.st}, slog.New(slog.NewTextHandler(&log, nil)), api.WithEngineClock(f.clk.now))
+	before, err := eng.Snapshot(testsupport.Context(t), e.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.breakTable(t, "image_first_seen")
+	after, err := eng.Snapshot(testsupport.Context(t), e.ID)
+	if err != nil {
+		t.Fatalf("a snapshot with no first-seen table: %v", err)
+	}
+	if len(after.Images) != 2 || !reflect.DeepEqual(after.Images, before.Images) || !reflect.DeepEqual(after.Containers, before.Containers) {
+		t.Fatalf("images = %+v, want those of %+v", after.Images, before.Images)
+	}
+	if !strings.Contains(log.String(), "first seen") {
+		t.Fatalf("log = %q, want the failed stamp", log.String())
 	}
 }

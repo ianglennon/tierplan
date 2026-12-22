@@ -26,12 +26,15 @@ func (e *janitorEngine) RemoveImage(ctx context.Context, envID, nodeID, imageID 
 	if err := e.stillNotKept(ctx, envID, janitor.KindImage, nodeID, imageID); err != nil {
 		return err
 	}
-	d := ImagesDeps{Aggregator: e.agg, Clusters: e.clusters, Log: e.log}
+	d := ImagesDeps{Aggregator: e.agg, Clusters: e.clusters, Store: e.keeps.St, Log: e.log}
 	chk, err := readImageCheck(ctx, d, envID)
 	if err != nil {
 		return &janitor.CodedError{Code: janitor.CodeNodeUnreachable, Err: err}
 	}
 	out := runImageOp(ctx, d, envID, chk, imageOp{nodeID: nodeID, imageID: imageID, strictDangling: true})
+	if out.removed {
+		forgetImage(ctx, d, envID, nodeID, imageID)
+	}
 	switch out.code {
 	case "":
 		return nil

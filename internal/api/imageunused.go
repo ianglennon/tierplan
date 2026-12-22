@@ -183,6 +183,25 @@ func (f unusedFacts) holds(c janitor.ImageCopy, containers []string, containersU
 	}
 }
 
+// forgetImage drops when TierPlan first saw an image it has just removed from a node, so that the same
+// image pulled again starts a new hour (D-04).
+//
+// Stamp drops the times of images that are gone, but only when a read falls between the removal and the
+// next pull. The Images page reads its list again after a delete; a janitor run, an API client and a
+// deploy do not, and on the classic image store nothing else shows that the same image arrived anew, so
+// it would keep the old copy's age and could be deleted at once, which the hour is there to prevent.
+//
+// It is no part of deciding or removing (D-06): it runs once the outcome is fixed and changes a record
+// that only the rule for unused images reads. So it answers nothing, a failure is only logged, and a
+// client that has gone away does not stop it.
+func forgetImage(ctx context.Context, d ImagesDeps, envID, nodeID, imageID string) {
+	forgetCtx, cancel := doneActionAuditContext(ctx)
+	defer cancel()
+	if err := (janitor.FirstSeenStore{St: d.Store}).Forget(forgetCtx, envID, nodeID, imageID); err != nil {
+		d.Log.Warn("could not forget when a removed image was first seen", "environment", envID, "node", nodeID, "error", err)
+	}
+}
+
 // imageHeldError is what a closure of scope unused answers when a guard holds the image.
 type imageHeldError struct{ block janitor.ImageBlock }
 

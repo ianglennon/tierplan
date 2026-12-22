@@ -6,6 +6,7 @@ package api_test
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -834,4 +835,190 @@ func TestUnusedDeleteNeverShowsAStacksReference(t *testing.T) {
 	// A reference that does not parse makes its stack unreadable, and every image with it.
 	f.imageStack(t, e.ID, "broken", "services:\n  web:\n    image: ${PART}:1\n", stacks.Var{Name: "PART", Value: "NOT A NAME " + marker, Secret: true})
 	check("named_by_stack", "not_found")
+}
+
+// removalEngine has an image for each way TierPlan removes one, and one a stopped container uses.
+func removalEngine() dockertest.FakeConfig {
+	return dockertest.FakeConfig{
+		Hostname: "node-1", Version: "29.1.0",
+		Images: []dockertest.FakeImage{
+			{ID: unFree, RepoTags: []string{"app:1"}, Created: 40},
+			{ID: unUsed, RepoTags: []string{"redis:8"}, Created: 30},
+			{ID: unDangA, Created: 20},
+			{ID: unDangB, Created: 10},
+		},
+		Containers: []dockertest.FakeContainer{
+			{ID: "c-old", Names: []string{"/old-cache"}, Image: "redis:8", ImageID: unUsed, State: "exited"},
+		},
+	}
+}
+
+// removal is one way of removing an image, and what it answers as text.
+type removal struct {
+	name, image string
+	// janitor says it is the janitor's, which has no route.
+	janitor bool
+	run     func(t *testing.T, f *envFix, e envBody, post func(route, body string) *httptest.ResponseRecorder, image string, log *slog.Logger) string
+}
+
+func removals() []removal {
+	route := func(route string, body func(e envBody, image string) string) func(*testing.T, *envFix, envBody, func(string, string) *httptest.ResponseRecorder, string, *slog.Logger) string {
+		return func(t *testing.T, _ *envFix, e envBody, post func(string, string) *httptest.ResponseRecorder, image string, _ *slog.Logger) string {
+			rec := post(route, body(e, image))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", route, rec.Code, rec.Body)
+			}
+			return rec.Body.String()
+		}
+	}
+	names := map[string]string{unFree: "app:1", unUsed: "redis:8"}
+	return []removal{
+		{name: "a delete of unused images", image: unFree, run: route("remove", func(e envBody, image string) string {
+			return removeUnusedJSON("", e.ID, image)
+		})},
+		{name: "a single remove", image: unFree, run: route("remove", func(e envBody, image string) string {
+			return removeImagesJSON([2]string{e.ID, image})
+		})},
+		{name: "a delete of dangling images", image: unDangA, run: route("remove", func(e envBody, image string) string {
+			return fmt.Sprintf(`{"bulkId":%q,"targets":[{"nodeId":%q,"imageId":%q}]}`, unusedBulk, e.ID, image)
+		})},
+		{name: "an untag of the last name", image: unFree, run: route("untag", func(e envBody, image string) string {
+			return untagJSON(image, names[image], e.ID)
+		})},
+		{name: "the janitor's removal", image: unDangA, janitor: true, run: func(t *testing.T, f *envFix, e envBody, _ func(string, string) *httptest.ResponseRecorder, image string, log *slog.Logger) string {
+			eng := api.NewJanitorEngine(f.agg, f.clusters, nil, janitor.KeepStore{St: f.st}, log)
+			return fmt.Sprint(eng.RemoveImage(testsupport.Context(t), e.ID, e.ID, image))
+		}},
+	}
+}
+
+// firstSeenNodes are the nodes that have a first-seen time of the image.
+func (f *envFix) firstSeenNodes(t *testing.T, envID, imageID string) []string {
+	t.Helper()
+	seen, err := (janitor.FirstSeenStore{St: f.st}).List(testsupport.Context(t), envID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nodes []string
+	for img := range seen {
+		if img.ImageID == imageID {
+			nodes = append(nodes, img.NodeID)
+		}
+	}
+	slices.Sort(nodes)
+	return nodes
+}
+
+func TestOwnRemovalsForgetFirstSeen(t *testing.T) {
+	t.Parallel()
+	const other = "other-node"
+	for _, r := range removals() {
+		// used says the container is moved to the image being removed, so that it is refused.
+		for _, used := range []bool{false, true} {
+			name := r.name
+			if used {
+				name += " that is refused"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				cfg := removalEngine()
+				image := r.image
+				if used {
+					cfg.Containers[0].ImageID = image
+				}
+				f, e := unusedEnv(t, cfg)
+				post := f.imageDeleter(t, e, "ops", "operator")
+				f.firstSeen(t, e.ID, e.ID, image, 3*time.Hour)
+				f.firstSeen(t, e.ID, other, image, 3*time.Hour)
+				answer := r.run(t, f, e, post, image, slog.New(slog.DiscardHandler))
+				want := []string{other}
+				if used {
+					want = []string{e.ID, other}
+					slices.Sort(want)
+				}
+				if got := f.firstSeenNodes(t, e.ID, image); !slices.Equal(got, want) {
+					t.Fatalf("first seen on %v, want %v (answered %s)", got, want, answer)
+				}
+				if gone := len(imageWrites(f.fake)) != 0; gone == used {
+					t.Fatalf("writes = %v, answered %s", f.fake.Writes(), answer)
+				}
+			})
+		}
+	}
+	t.Run("an untag that leaves the image there", func(t *testing.T) {
+		t.Parallel()
+		f, e := unusedEnv(t, oneImage("app:1", "app:2"))
+		post := f.imageDeleter(t, e, "ops", "operator")
+		f.firstSeen(t, e.ID, e.ID, unFree, 3*time.Hour)
+		if rec := post("untag", untagJSON(unFree, "app:2", e.ID)); rec.Code != http.StatusOK || len(imageWrites(f.fake)) != 1 {
+			t.Fatalf("untag: %d %s", rec.Code, rec.Body)
+		}
+		if got := f.firstSeenNodes(t, e.ID, unFree); !slices.Equal(got, []string{e.ID}) {
+			t.Fatalf("first seen on %v, want it kept", got)
+		}
+	})
+}
+
+// An image TierPlan removed and pulled again waits its hour, also when nothing read the environment in
+// between. The engine here has no time of its own for it, as the classic store has none after a pull.
+func TestUnusedDeleteAfterARepull(t *testing.T) {
+	t.Parallel()
+	f, e := dashEnv(t, oneImage("app:1"))
+	post := f.imageDeleter(t, e, "ops", "operator")
+	f.previewJanitor(t, e)
+	f.clk.t = f.clk.t.Add(2 * time.Hour)
+	if r := removedBody(t, post("remove", removeUnusedJSON("", e.ID, unFree)), 1).Results[0]; r.Result != "done" {
+		t.Fatalf("an image the janitor saw two hours ago = %+v, want done", r)
+	}
+	f.fake.Restore(unFree)
+	f.clk.t = f.clk.t.Add(time.Minute)
+	if r := removedBody(t, post("remove", removeUnusedJSON("", e.ID, unFree)), 1).Results[0]; r.Code != "recently_pulled" {
+		t.Fatalf("the same image pulled again = %+v, want skipped recently_pulled", r)
+	}
+}
+
+// Forgetting a removed image's time is bookkeeping: whether it works, fails or has no store, each
+// removal answers, audits and writes to the engine the same.
+func TestForgetNeverChangesAnOutcome(t *testing.T) {
+	t.Parallel()
+	for _, r := range removals() {
+		if r.name == "a delete of unused images" {
+			// Without a store it removes nothing at all, which is its own guard.
+			continue
+		}
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			run := func(store string) (outcome, log string) {
+				f, e := unusedEnv(t, removalEngine())
+				if store == "none" {
+					f.imagesDeps = func(d *api.ImagesDeps) { d.Store = nil }
+					f.h = f.build(t)
+				}
+				post := f.imageDeleter(t, e, "ops", "operator")
+				f.firstSeen(t, e.ID, e.ID, r.image, 3*time.Hour)
+				if store == "broken" {
+					f.breakTable(t, "image_first_seen")
+				}
+				var engineLog syncBuffer
+				answer := r.run(t, f, e, post, r.image, slog.New(slog.NewTextHandler(&engineLog, nil)))
+				outcome = fmt.Sprintf("answer %s\naudit %v\nwrites %v", answer, f.imageAudits(t), imageWrites(f.fake))
+				return strings.ReplaceAll(outcome, e.ID, "ENV"), f.logs.String() + engineLog.String()
+			}
+			working, log := run("working")
+			if !strings.Contains(working, "DELETE /images/") || strings.Contains(log, "could not forget") {
+				t.Fatalf("with a working store: %s\nlog %s", working, log)
+			}
+			broken, log := run("broken")
+			if broken != working || !strings.Contains(log, "could not forget") {
+				t.Fatalf("with a broken store:\n%s\nwith a working one:\n%s\nlog %s", broken, working, log)
+			}
+			if r.janitor {
+				// The janitor's engine always has its store.
+				return
+			}
+			if none, _ := run("none"); none != working {
+				t.Fatalf("with no store:\n%s\nwith a working one:\n%s", none, working)
+			}
+		})
+	}
 }

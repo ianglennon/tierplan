@@ -496,6 +496,15 @@ func (f *Fake) serveImageRemove(w http.ResponseWriter, r *http.Request, p string
 	return true
 }
 
+// Restore brings back an image removed or untagged through the fake, under the names it is configured
+// with, as a new pull of it does.
+func (f *Fake) Restore(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.imgGone, id)
+	delete(f.imgUntagged, id)
+}
+
 // imageUsers are the IDs of the containers created from an image, or one stand-in for a
 // container that started in between when the image is in BusyImages.
 func (f *Fake) imageUsers(cfg FakeConfig, id string) []string {

@@ -329,6 +329,9 @@ func runImageOps(ctx context.Context, d ImagesDeps, p *rbac.Principal, envID, us
 			result = actionFailed
 		}
 		auditImageChange(ctx, d, p, envID, userAgent, bulkID, action, op.nodeID, op.imageID, out[i].ref, result, out[i].code)
+		if out[i].removed {
+			forgetImage(ctx, d, envID, op.nodeID, op.imageID)
+		}
 	}
 	return out
 }
