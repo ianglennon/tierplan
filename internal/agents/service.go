@@ -289,6 +289,15 @@ func (s *Service) strikeOrTake(agentID string) (second bool) {
 	return false
 }
 
+// restoreStrike puts agentID's strike back, as of now, after a second strike took it and the
+// revoke it called for failed, so the agent's next hello tries the revoke again.
+func (s *Service) restoreStrike(agentID string) {
+	now := s.now()
+	s.strikeMu.Lock()
+	s.strikes[agentID] = now
+	s.strikeMu.Unlock()
+}
+
 // clearStrike forgets agentID's strike, if it has one.
 func (s *Service) clearStrike(agentID string) {
 	s.strikeMu.Lock()

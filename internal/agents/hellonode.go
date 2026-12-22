@@ -64,12 +64,15 @@ func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Age
 		return nil
 	}
 	reported := ""
+	// second is true when this hello took a pending strike: the revoke below is the second strike's.
+	second := false
 	switch {
 	case f.Swarm == nil:
 		// The node reports no swarm: the first such hello is a strike, the second revokes.
 		if refusal := s.firstStrike(row, envID, stored); refusal != nil {
 			return refusal
 		}
+		second = true
 	case f.Swarm.State == "active":
 		reported = f.Swarm.NodeID
 		switch reported {
@@ -82,17 +85,24 @@ func (s *Service) checkHelloNode(ctx context.Context, envID string, row sqlc.Age
 			if refusal := s.firstStrike(row, envID, stored); refusal != nil {
 				return refusal
 			}
+			second = true
 		}
 		// Any other node ID is a copied identity on another node: no grace hello.
 	default:
 		return nil
 	}
 
-	s.clearStrike(row.ID)
 	err := s.revokeNodeChanged(ctx, envID, row, stored, reported)
 	if err != nil && !errors.Is(err, ErrAlreadyRevoked) {
+		// The strike is not spent until the revoke is: a second strike took it, so it goes back, and the
+		// agent's next hello tries the revoke again instead of starting the count over.
+		if second {
+			s.restoreStrike(row.ID)
+		}
 		return fmt.Errorf("revoke the agent whose node changed: %w", err)
 	}
+	// A revoke that committed cleared the strike in afterRevoke; a row another hello revoked first did not.
+	s.clearStrike(row.ID)
 	return &tunnel.Refusal{Code: wire.ReasonRevoked, Detail: nodeChangedDetail, AuditReason: wire.ReasonRevoked}
 }
 

@@ -260,6 +260,41 @@ func TestRevokeForgetsTheAgentsStrike(t *testing.T) {
 	}
 }
 
+// A revoke that fails does not spend the strike: the hello after it tries the revoke again, and is not
+// a new first strike that waits a full extra cycle.
+func TestHelloKeepsTheStrikeWhenTheRevokeFails(t *testing.T) {
+	r, m, _, _ := nodeRig(t)
+	nilSwarm := standalone("ENG:W1", "wrk-1")
+	if got := helloCode(t, r, m, nilSwarm); got != wire.RefuseRateLimited {
+		t.Fatalf("first hello answered %q, want rate_limited", got)
+	}
+
+	// Every update of the agent's status fails, as a database error would.
+	if _, err := r.st.Write.Exec(`CREATE TRIGGER fail_revoke BEFORE UPDATE OF status ON agents
+		BEGIN SELECT RAISE(ABORT, 'the database is unwell'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.helloWith(m, nilSwarm); err == nil || !strings.Contains(err.Error(), "revoke the agent whose node changed") {
+		t.Fatalf("second hello with a failing store: %v, want the revoke error", err)
+	}
+	if a := r.agentRow(t, m.id); a.status != "active" {
+		t.Fatalf("row = %+v after the failed revoke, want active", a)
+	}
+	if n := r.svc.Strikes(); n != 1 {
+		t.Fatalf("%d strikes after the failed revoke, want it put back", n)
+	}
+
+	if _, err := r.st.Write.Exec(`DROP TRIGGER fail_revoke`); err != nil {
+		t.Fatal(err)
+	}
+	if got := helloCode(t, r, m, nilSwarm); got != wire.ReasonRevoked {
+		t.Fatalf("hello after the store recovered answered %q, want revoked", got)
+	}
+	if n := len(nodeChangedEntries(t, r, m.id)); n != 1 {
+		t.Fatalf("%d agent.auto_revoked entries, want 1", n)
+	}
+}
+
 // A different node ID never gets a grace hello: it revokes on the first hello of a fresh agent, and a
 // strike that had been set is not what spares it.
 func TestHelloAnotherNodeIDIsNeverGivenAStrike(t *testing.T) {
