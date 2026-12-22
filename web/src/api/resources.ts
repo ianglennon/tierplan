@@ -120,22 +120,36 @@ export function containersQuery(envId: string, filters: ContainerFilters = {}) {
 }
 
 // What narrows the images list on the server, before its 500-row cap: the node, the search
-// text, whether only untagged images are wanted and whether the rows are merged over nodes
-// or one per node copy.
+// text, whether only untagged images or only unused ones are wanted (both keep the rows that
+// are either), and whether the rows are merged over nodes or one per node copy. offset skips
+// that many matches, to read the rows past the cap.
 export interface ImageFilters {
   node?: string;
   q?: string;
   dangling?: boolean;
+  unused?: boolean;
   view?: "merged" | "node";
+  offset?: number;
 }
 
 export function imagesQuery(envId: string, filters: ImageFilters = {}) {
-  const set: { node?: string; q?: string; dangling?: boolean; view?: "node" } = {};
+  const set: {
+    node?: string;
+    q?: string;
+    dangling?: boolean;
+    unused?: boolean;
+    view?: "node";
+    offset?: number;
+  } = {};
   if (filters.node) set.node = filters.node;
   if (filters.q) set.q = filters.q;
   if (filters.dangling) set.dangling = true;
+  if (filters.unused) set.unused = true;
   // Merged is the server's default and keeps the bare key.
   if (filters.view === "node") set.view = "node";
+  // An offset of 0 is sent too: a page read for "Select all" then has a key of its own, and a
+  // page that fails is not taken for the list failing.
+  if (filters.offset !== undefined) set.offset = filters.offset;
   const filtered = Object.keys(set).length > 0;
   return queryOptions({
     queryKey: filtered ? ([...listKey(envId, "images"), set] as const) : listKey(envId, "images"),

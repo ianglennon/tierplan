@@ -86,6 +86,9 @@ const list = (items: unknown[], extra: Record<string, unknown> = {}) => ({
   nodeCount: 1,
   notReporting: [],
   danglingCount: 0,
+  unusedCount: 0,
+  deletableCount: 0,
+  unreadableStacks: [],
   unfilteredTotal: items.length,
   ...extra,
 });
@@ -774,7 +777,15 @@ describe("ImageList bulk delete of dangling images", () => {
       image("a", { repoTags: ["nginx:1.27"] }),
       dangling("b"),
       dangling("c"),
-      dangling("d", { usedByContainers: 1, nodes: [holder("node-1-id", 1)] }),
+      dangling("d", {
+        usedByContainers: 1,
+        nodes: [
+          {
+            ...holder("node-1-id", 1),
+            blocked: { code: "image_in_use", users: [{ kind: "container", name: "web" }] },
+          },
+        ],
+      }),
       dangling("e"),
     ]);
   const boxOf = async (id: string) => {
@@ -782,36 +793,27 @@ describe("ImageList bulk delete of dangling images", () => {
     return within(r).getByRole("checkbox");
   };
 
-  it("adds a checkbox column whose header is named Select all dangling images", async () => {
+  it("adds a checkbox column whose header is named Select all unused images", async () => {
     body = bulkBody();
     mount();
     await boxOf("b");
-    expect(screen.getByRole("checkbox", { name: "Select all dangling images" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Select all unused images" })).toBeTruthy();
     expect(screen.getAllByRole("checkbox")).toHaveLength(6);
   });
 
-  it("lets only dangling, unused rows be ticked and says why on the others", async () => {
+  it("lets a row be ticked when a copy can go, tagged or not, and says why on the others", async () => {
     body = bulkBody();
     mount();
     const named = await boxOf("a");
     fireEvent.click(named);
-    expect(named.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect(named.getAttribute("aria-checked")).toBe("true"));
     const used = await boxOf("d");
     fireEvent.click(used);
     expect(used.getAttribute("aria-checked")).toBe("false");
-    fireEvent.focus(named);
-    expect(
-      (
-        await screen.findAllByText(
-          "Only dangling images can be deleted in bulk. Open an image to remove it.",
-        )
-      ).length,
-    ).toBeGreaterThan(0);
     fireEvent.focus(used);
-    expect((await screen.findAllByText("In use, so it can't be removed.")).length).toBeGreaterThan(
-      0,
-    );
-    expect(screen.queryByText(/selected/)).toBeNull();
+    expect(
+      (await screen.findAllByText("Used by container web. Remove the container first.")).length,
+    ).toBeGreaterThan(0);
   });
 
   it("shows the bulk bar with the count, Remove… and Clear selection once a row is ticked", async () => {
@@ -828,12 +830,12 @@ describe("ImageList bulk delete of dangling images", () => {
   it("makes the header checkbox tri-state over the selectable rows", async () => {
     body = bulkBody();
     mount();
-    const all = await screen.findByRole("checkbox", { name: "Select all dangling images" });
+    const all = await screen.findByRole("checkbox", { name: "Select all unused images" });
     fireEvent.click(await boxOf("b"));
     await waitFor(() => expect(all.getAttribute("aria-checked")).toBe("mixed"));
     fireEvent.click(all);
     await waitFor(() => expect(all.getAttribute("aria-checked")).toBe("true"));
-    expect(screen.getByText("3 selected")).toBeTruthy();
+    expect(screen.getByText("4 selected")).toBeTruthy();
     fireEvent.click(all);
     await waitFor(() => expect(all.getAttribute("aria-checked")).toBe("false"));
   });
@@ -932,7 +934,7 @@ describe("ImageList bulk delete of dangling images", () => {
     listAnswer = () => Response.json(body);
     mount();
     await boxOf("b");
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select all dangling images" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all unused images" }));
     const bar = await screen.findByRole("toolbar", { name: "Bulk actions" });
     listAnswer = () =>
       Response.json(list([...shown, dangling("f"), dangling("g")], { danglingCount: 4 }));

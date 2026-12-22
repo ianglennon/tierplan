@@ -156,7 +156,9 @@
       "filter": {
         "label": "Filter images",
         "dangling": "Dangling",
-        "danglingCount": "Dangling {{count, number}}"
+        "danglingCount": "Dangling {{count, number}}",
+        "unused": "Unused",
+        "unusedCount": "Unused {{count, number}}"
       },
       "view": {
         "label": "Group by node",
@@ -192,9 +194,24 @@
           "title": "No dangling images",
           "body": "Untagged images with nothing using them show up here."
         },
+        "unused": {
+          "title": "No unused images",
+          "body": "Only tagged images that can be deleted show here. One that a container, service or stack holds, that is kept, or that is too new isn't listed. Clear the filter to see why each one is held."
+        },
+        "both": {
+          "title": "No dangling or unused images"
+        },
         "node": "No images on {{node}}."
       },
-      "untagged": "Untagged"
+      "untagged": "Untagged",
+      "heldOn": "On {{node}}: {{reason}}",
+      "someCopies": "{{free, number}} of {{total, number}} can be deleted",
+      "notice": {
+        "stacks_one": "TierPlan can't work out which images stack {{name}} names, so it can't tell which images are unused. No image can be bulk-deleted until you fix it.",
+        "stacks_other": "TierPlan can't work out which images {{count, number}} stacks name ({{names}}), so it can't tell which images are unused. No image can be bulk-deleted until you fix them.",
+        "open": "Open stack {{name}}",
+        "services": "No swarm manager has answered, so TierPlan can't tell which images services use. No image can be bulk-deleted until one does."
+      }
     },
     "remove": {
       "action": "Remove…",
@@ -299,9 +316,7 @@
     },
     "bulk": {
       "remove": "Remove…",
-      "selectAll": "Select all dangling images",
-      "notDangling": "Only dangling images can be deleted in bulk. Open an image to remove it.",
-      "inUse": "In use, so it can't be removed.",
+      "selectAll": "Select all unused images",
       "title_one": "Delete {{count}} image?",
       "title_other": "Delete {{count}} images?",
       "body": "Dangling images have no name. Ones you built here can't be pulled again.",

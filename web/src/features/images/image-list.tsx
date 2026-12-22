@@ -40,8 +40,10 @@ import { MAX_QUERY } from "@/features/containers/list-search";
 import { PendingContext, usePendingRows } from "@/features/containers/pending";
 import { NodesBanner } from "@/features/environments/nodes-banner";
 import { DeleteImagesDialog, type DeleteImageTarget } from "@/features/images/delete-images-dialog";
+import { firstHeld, heldFull, heldShort } from "@/features/images/held-reason";
 import { ImageNodesCell } from "@/features/images/image-nodes-cell";
 import { inUseWhat } from "@/features/images/in-use";
+import { ImageListNotices } from "@/features/images/list-notices";
 import { RemoveImageDialog } from "@/features/images/remove-image-dialog";
 import { UntagDialog } from "@/features/images/untag-dialog";
 import { usedWhat } from "@/features/images/used-by";
@@ -75,16 +77,21 @@ import { formatBytes } from "@/lib/format";
 import { toastError } from "@/lib/toast";
 import { z } from "@/lib/zod-config";
 
-// The images route's search (UI-SPEC "Screens"): the node, the search text, the Dangling chip
-// and how a swarm's rows are grouped. A router reads `dangling=1` as the number 1, so both it
-// and the text are taken; every value that does not fit is dropped, not sent.
+// A chip that is on. A router reads `dangling=1` as the number 1, so both it and the text are
+// taken.
+const chipSchema = z
+  .union([z.literal(1), z.literal("1")])
+  .transform(() => 1 as const)
+  .optional()
+  .catch(undefined);
+
+// The images route's search (UI-SPEC "Screens"): the node, the search text, the Dangling and
+// Unused chips and how a swarm's rows are grouped. Every value that does not fit is dropped,
+// not sent.
 export const imageSearchSchema = nodeSearchSchema.extend({
   q: z.string().min(1).max(MAX_QUERY).optional().catch(undefined),
-  dangling: z
-    .union([z.literal(1), z.literal("1")])
-    .transform(() => 1 as const)
-    .optional()
-    .catch(undefined),
+  dangling: chipSchema,
+  unused: chipSchema,
   view: z
     .enum(["merged", "node"])
     .transform((v) => (v === "node" ? ("node" as const) : undefined))
@@ -108,19 +115,47 @@ const rowKeyOf = (i: ImageRow) => nodeRowKey(i.nodeId, i.id);
 const pendingFingerprint = (i: ImageRow) =>
   `${(i.nodes ?? []).map((n) => n.nodeId).join(",")}|${i.usedByContainers}|${i.usedByServices}`;
 
-// What the frozen list compares to see a row changed in place.
+// What the frozen list compares to see a row changed in place, the reason a copy is held
+// included.
 const fingerprintOf = (i: ImageRow) =>
   [
     (i.repoTags ?? []).join(","),
     i.size,
     i.usedByContainers,
     i.usedByServices,
-    (i.nodes ?? []).map((n) => `${n.nodeId}:${n.containers}`).join(","),
+    (i.nodes ?? []).map((n) => `${n.nodeId}:${n.containers}:${n.blocked?.code ?? ""}`).join(","),
   ].join("|");
 
-// Only a dangling image nothing uses can go in a bulk delete (D-17).
-const inUse = (i: ImageRow) => i.usedByContainers + i.usedByServices > 0;
-const selectable = (i: ImageRow) => i.dangling && !inUse(i);
+// A row can go in a bulk delete when at least one of its copies can, tagged or dangling (D-12).
+// Which copies those are is the server's word: it sends blocked on the ones it would keep.
+const selectable = (i: ImageRow) => (i.nodes ?? []).some((n) => !n.blocked);
+
+type Translate = ReturnType<typeof useT>;
+
+// Why a row that cannot be ticked is held, in full. When its nodes are held for different
+// reasons it says the first in D-01's order and on which node.
+function heldSentence(t: Translate, item: ImageRow): string | undefined {
+  const first = firstHeld(item);
+  if (!first) return undefined;
+  // The sentences without their node, which is what tells two reasons apart.
+  const reasons = new Set(
+    (item.nodes ?? []).map((n) => (n.blocked ? heldFull(t, n.blocked, "") : "")),
+  );
+  const reason = heldFull(t, first.held, first.node);
+  return reasons.size > 1 ? t("images.list.heldOn", { node: first.node, reason }) : reason;
+}
+
+// The short reason under Used by, of a row that cannot be ticked. Nothing when the first line
+// already counts the container or the service that holds it.
+function heldLine(t: Translate, item: ImageRow): string | undefined {
+  if (selectable(item)) return undefined;
+  const held = firstHeld(item)?.held;
+  if (!held) return undefined;
+  const kind = held.code === "image_in_use" ? held.users?.[0]?.kind : undefined;
+  if (kind === "container" && item.usedByContainers > 0) return undefined;
+  if (kind === "service" && item.usedByServices > 0) return undefined;
+  return heldShort(t, held);
+}
 
 // checkedOf is a checkbox's state from a selection's.
 function checkedOf(state: "checked" | "mixed" | "unchecked"): boolean | "indeterminate" {
@@ -357,8 +392,9 @@ interface ImageListProps {
 
 // ImageList is the images list of an environment. On a swarm it merges the node copies of an
 // image by its ID, with a Nodes cell that says where it is, or lists one row per node copy
-// (Group by node); the search, the Dangling chip and the node filter run on the server before
-// its 500-row cap, and each row says what uses the image (D-16, D-17, RES-09).
+// (Group by node); the search, the chips and the node filter run on the server before its
+// 500-row cap, and each row says what uses the image and, when a bulk delete would keep it, why
+// (D-12, D-13, RES-09).
 export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   const t = useT();
   const key = "dashboard.lists.images";
@@ -369,11 +405,13 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   const node = swarm ? search.node : undefined;
   const perNode = swarm && search.view === "node";
   const dangling = search.dangling !== undefined;
+  const unused = search.unused !== undefined;
   const query = useQuery({
     ...imagesQuery(envId, {
       node,
       q: search.q,
       dangling,
+      unused,
       view: perNode ? "node" : "merged",
     }),
     enabled: allowed,
@@ -386,8 +424,9 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   const { data: environments } = useQuery(environmentsQuery);
   const localHost = environments?.items?.find((e) => e.id === envId)?.kind === "local";
   const missing = t("dashboard.time.missing");
-  const filtered = Boolean(search.q) || dangling || node !== undefined;
-  const clearFilters = () => onSearchChange({ q: undefined, dangling: undefined, node: undefined });
+  const filtered = Boolean(search.q) || dangling || unused || node !== undefined;
+  const clearFilters = () =>
+    onSearchChange({ q: undefined, dangling: undefined, unused: undefined, node: undefined });
   const queryClient = useQueryClient();
   const view = perNode ? "node" : "merged";
   const remove = useNeeds("images.delete", envId);
@@ -406,7 +445,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
     });
   const chosen = useChosenKeys<string>();
   const sorted = useMemo(() => data?.items ?? [], [data]);
-  const resetKey = [envId, node, search.q, dangling, view].join("\u0000");
+  const resetKey = [envId, node, search.q, dangling, unused, view].join("\u0000");
   const frozen = useFrozenRows(sorted, {
     frozen: openRows.size > 0 || chosen[0].size > 0,
     getKey: rowKeyOf,
@@ -450,8 +489,10 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
     setLoadedAll(false);
   }, [resetKey]);
 
-  // Which rows can be chosen: dangling and unused, not gone, not waiting on a removal. The
-  // order a Shift range follows is the order on screen.
+  // Which rows can be chosen: one with a copy that can go, not gone, not waiting on a removal.
+  // A row already chosen stays chosen when its last free copy becomes held: the dialog then
+  // lists it as skipped and sends nothing for it. The order a Shift range follows is the order
+  // on screen.
   const byKey = useMemo(() => {
     const out = new Map(extra.map((r) => [rowKeyOf(r), r]));
     for (const r of shownRows) out.set(rowKeyOf(r), r);
@@ -464,7 +505,10 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
       isEligible: (key) => {
         const r = byKey.get(key);
         return (
-          r !== undefined && selectable(r) && !rowStates.get(key)?.removed && !pending.has(key)
+          r !== undefined &&
+          (selectable(r) || chosen[0].has(key)) &&
+          !rowStates.get(key)?.removed &&
+          !pending.has(key)
         );
       },
     },
@@ -499,14 +543,11 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
         shortId: r.shortId || r.id.replace(/^sha256:/, "").slice(0, 12),
         names: (r.repoTags ?? []).filter((tag) => !isNone(tag)),
         fingerprint: pendingFingerprint(r),
-        nodes:
-          (r.nodes ?? []).length > 0
-            ? (r.nodes ?? []).map((n) => ({
-                nodeId: n.nodeId,
-                name: n.name,
-                ...(n.blocked ? { blocked: n.blocked } : {}),
-              }))
-            : [{ nodeId: r.nodeId, name: r.node }],
+        nodes: (r.nodes ?? []).map((n) => ({
+          nodeId: n.nodeId,
+          name: n.name,
+          ...(n.blocked ? { blocked: n.blocked } : {}),
+        })),
       })),
     });
   }
@@ -536,14 +577,25 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
           id: "nodes",
           header: t("images.list.columns.nodes"),
           className: "w-36 min-w-36",
-          cell: (i) => (
-            <ImageNodesCell
-              item={i}
-              nodeRefs={data?.nodeRefs ?? []}
-              nodeCount={data?.nodeCount ?? 0}
-              notReporting={data?.notReporting}
-            />
-          ),
+          cell: (i) => {
+            const copies = i.nodes ?? [];
+            const free = copies.filter((n) => !n.blocked).length;
+            return (
+              <>
+                <ImageNodesCell
+                  item={i}
+                  nodeRefs={data?.nodeRefs ?? []}
+                  nodeCount={data?.nodeCount ?? 0}
+                  notReporting={data?.notReporting}
+                />
+                {free > 0 && free < copies.length ? (
+                  <span className="block text-xs text-muted-foreground">
+                    {t("images.list.someCopies", { free, total: copies.length })}
+                  </span>
+                ) : null}
+              </>
+            );
+          },
         };
 
   const columns: Column<ImageRow>[] = [
@@ -567,16 +619,30 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
       id: "usedBy",
       header: t("images.list.columns.usedBy"),
       className: "w-48 min-w-48",
-      cell: (i) =>
-        pending.has(rowKeyOf(i)) ? (
-          <span className="inline-flex items-center whitespace-nowrap" data-pending="remove">
-            <StatusDot state="reconnecting" label={t("actions.pending.remove")} />
-          </span>
-        ) : i.usedByContainers + i.usedByServices > 0 ? (
-          usedWhat(t, i.usedByContainers, i.usedByServices, swarm)
-        ) : (
-          <span className="text-muted-foreground">{t("images.notInUse")}</span>
-        ),
+      cell: (i) => {
+        if (pending.has(rowKeyOf(i))) {
+          return (
+            <span className="inline-flex items-center whitespace-nowrap" data-pending="remove">
+              <StatusDot state="reconnecting" label={t("actions.pending.remove")} />
+            </span>
+          );
+        }
+        const held = heldLine(t, i);
+        return (
+          <>
+            {i.usedByContainers + i.usedByServices > 0 ? (
+              usedWhat(t, i.usedByContainers, i.usedByServices, swarm)
+            ) : (
+              <span className="text-muted-foreground">{t("images.notInUse")}</span>
+            )}
+            {held ? (
+              <TruncatedText className="max-w-44 text-xs text-muted-foreground">
+                {held}
+              </TruncatedText>
+            ) : null}
+          </>
+        );
+      },
     },
     {
       id: "vulns",
@@ -633,7 +699,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   }
 
   const pull = <PullImageButton envId={envId} hostName={envName} swarm={swarm} />;
-  // The four empty states: none at all, the Dangling chip on, a search, and a node with none.
+  // The empty states: none at all, a chip or both on, a search, and a node with none.
   let empty: ReactNode;
   if (search.q) {
     empty = (
@@ -650,6 +716,22 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
             onClick={() => onSearchChange({ q: undefined })}
           >
             {t("images.list.empty.clearSearch")}
+          </Button>
+        </EmptyContent>
+      </Empty>
+    );
+  } else if (unused) {
+    empty = (
+      <Empty className="min-h-[30svh] border">
+        <EmptyHeader>
+          <EmptyTitle role="heading" aria-level={2} className="text-base">
+            {t(dangling ? "images.list.empty.both.title" : "images.list.empty.unused.title")}
+          </EmptyTitle>
+          <EmptyDescription>{t("images.list.empty.unused.body")}</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button variant="outline" className="max-md:h-11" onClick={clearFilters}>
+            {t("images.list.clearFilters")}
           </Button>
         </EmptyContent>
       </Empty>
@@ -727,20 +809,33 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
           size="sm"
           spacing={2}
           aria-label={t("images.list.filter.label")}
-          value={dangling ? ["dangling"] : []}
-          onValueChange={(v) =>
-            onSearchChange({ dangling: v.includes("dangling") ? 1 : undefined })
-          }
+          value={[...(dangling ? ["dangling"] : []), ...(unused ? ["unused"] : [])]}
+          onValueChange={(v) => {
+            // Only the chip that was pressed is written.
+            const patch: ImageSearchPatch = {};
+            if (v.includes("dangling") !== dangling) patch.dangling = dangling ? undefined : 1;
+            if (v.includes("unused") !== unused) patch.unused = unused ? undefined : 1;
+            onSearchChange(patch);
+          }}
           className={STATUS_CHIP_ROW}
         >
-          <ToggleGroupItem
-            value="dangling"
-            className="aria-checked:border-ring aria-checked:text-ring max-md:h-11"
-          >
-            {data
-              ? t("images.list.filter.danglingCount", { count: data.danglingCount })
-              : t("images.list.filter.dangling")}
-          </ToggleGroupItem>
+          {(
+            [
+              ["dangling", data?.danglingCount],
+              ["unused", data?.unusedCount],
+            ] as const
+          ).map(([chip, count]) => (
+            <ToggleGroupItem
+              key={chip}
+              value={chip}
+              // A group of many renders aria-pressed, not aria-checked.
+              className="aria-pressed:border-ring aria-pressed:text-ring max-md:h-11"
+            >
+              {count === undefined
+                ? t(`images.list.filter.${chip}`)
+                : t(`images.list.filter.${chip}Count`, { count })}
+            </ToggleGroupItem>
+          ))}
         </ToggleGroup>
         {swarm ? (
           <div className="flex items-center gap-2">
@@ -783,7 +878,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   );
 
   // The checkbox column. A row that cannot go in a bulk keeps a checkbox that cannot be ticked
-  // and says why (D-17, D-30).
+  // and says why (D-13); one already ticked can still be unticked.
   const select: TableSelect<ImageRow> = {
     header: (
       <SelectCheckbox
@@ -803,11 +898,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
           label={t("actions.select.row", { name: (i.repoTags ?? [])[0] ?? short })}
           disabled={waiting}
           reason={
-            waiting || selectable(i)
-              ? undefined
-              : i.dangling
-                ? t("images.bulk.inUse")
-                : t("images.bulk.notDangling")
+            waiting || selectable(i) || selection.isSelected(key) ? undefined : heldSentence(t, i)
           }
           onToggle={(shift) => selection.toggle(key, { shift })}
         />
@@ -880,6 +971,11 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
         banner={
           <>
             {swarm ? <NodesBanner notReporting={data?.notReporting} /> : null}
+            <ImageListNotices
+              envId={envId}
+              unreadableStacks={data?.unreadableStacks}
+              servicesUnread={data?.servicesUnread}
+            />
             {localHost ? <AgentNeededStrip envId={envId} /> : null}
             <ReadOnlyAlert envId={envId} />
           </>
