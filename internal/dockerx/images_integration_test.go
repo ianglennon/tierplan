@@ -220,6 +220,7 @@ func TestImageRemoveNamesOnly(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 	registry := dockertest.StartRegistry(t, node, dockertest.RegistryOptions{})
+	// bounded-context: the pushes and pulls inside go to the registry beside the engine and are a few MB.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	raw := node.Client(t)
