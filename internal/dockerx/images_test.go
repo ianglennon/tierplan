@@ -584,6 +584,117 @@ func TestImageDetailLastTagTime(t *testing.T) {
 	}
 }
 
+// A name can move to another image after the caller looked: a pull or a build on the host takes no
+// lock of TierPlan's. It is left with its new image.
+
+// movingFake is imgA under names, and imgB under keep:1. move gives name to imgB from the next
+// request on, as docker tag does.
+func movingFake(t *testing.T, names []string, onWrite func(move func(name string))) (*dockertest.Fake, *dockerx.Client, func(string)) {
+	t.Helper()
+	cfg := dockertest.FakeConfig{Images: []dockertest.FakeImage{
+		{ID: imgA, RepoTags: names},
+		{ID: imgB, RepoTags: []string{"keep:1"}},
+	}}
+	var fake *dockertest.Fake
+	move := func(name string) {
+		moved := cfg
+		moved.OnWrite = nil
+		moved.Images = []dockertest.FakeImage{
+			{ID: imgA, RepoTags: slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == name })},
+			{ID: imgB, RepoTags: []string{"keep:1", name}},
+		}
+		fake.Reconfigure(moved)
+	}
+	if onWrite != nil {
+		var once sync.Once
+		cfg.OnWrite = func(string) { once.Do(func() { onWrite(move) }) }
+	}
+	fake, c := removeFake(t, cfg)
+	return fake, c, move
+}
+
+// wantNewImage fails unless imgB still has keep:1 and the names that moved to it.
+func wantNewImage(t *testing.T, c *dockerx.Client, moved ...string) {
+	t.Helper()
+	want := append([]string{"keep:1"}, moved...)
+	if d, _, err := c.ImageDetail(context.Background(), imgB); err != nil || !slices.Equal(d.RepoTags, want) {
+		t.Errorf("the other image has %v (%v), want %v", d.RepoTags, err, want)
+	}
+}
+
+func TestImageRemoveNamesLeavesANameThatMovedToAnotherImage(t *testing.T) {
+	t.Run("between two untags", func(t *testing.T) {
+		// b:1 moves as a:1 is being taken off. It was the last name of the image judged, so that
+		// image is left with no name, which is not a removal.
+		fake, c, _ := movingFake(t, []string{"a:1", "b:1"}, func(move func(string)) { move("b:1") })
+		res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1", "b:1"})
+		if err == nil || res.Gone || !slices.Equal(res.Untagged, []string{"a:1"}) || !slices.Equal(res.Moved, []string{"b:1"}) || len(res.Left) != 0 {
+			t.Errorf("result = %+v, %v, want a:1 taken off, b:1 moved and an error", res, err)
+		}
+		if got, want := fake.Writes(), untags("a:1"); !slices.Equal(got, want) {
+			t.Errorf("writes = %v, want %v", got, want)
+		}
+		wantNewImage(t, c, "b:1")
+	})
+	t.Run("before the first untag, the only name", func(t *testing.T) {
+		fake, c, move := movingFake(t, []string{"a:1"}, nil)
+		move("a:1")
+		res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1"})
+		if err == nil || res.Gone || len(res.Untagged) != 0 || !slices.Equal(res.Moved, []string{"a:1"}) {
+			t.Errorf("result = %+v, %v, want a:1 moved, nothing taken off and an error", res, err)
+		}
+		if w := fake.Writes(); len(w) != 0 {
+			t.Errorf("writes = %v, want none", w)
+		}
+		wantNewImage(t, c, "a:1")
+	})
+	t.Run("the image goes with the names it still has", func(t *testing.T) {
+		fake, c, move := movingFake(t, []string{"a:1", "b:1"}, nil)
+		move("a:1")
+		res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1", "b:1"})
+		if err != nil || !res.Gone || !slices.Equal(res.Untagged, []string{"b:1"}) || !slices.Equal(res.Moved, []string{"a:1"}) {
+			t.Errorf("result = %+v, %v, want gone by b:1 with a:1 moved", res, err)
+		}
+		if got, want := fake.Writes(), untags("b:1"); !slices.Equal(got, want) {
+			t.Errorf("writes = %v, want %v", got, want)
+		}
+		wantNewImage(t, c, "a:1")
+	})
+	t.Run("a name nobody checked keeps the image", func(t *testing.T) {
+		cfg := dockertest.FakeConfig{Images: []dockertest.FakeImage{
+			{ID: imgA, RepoTags: []string{"c:1"}},
+			{ID: imgB, RepoTags: []string{"a:1"}},
+		}}
+		fake, c := removeFake(t, cfg)
+		res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1"})
+		if err != nil || res.Gone || len(res.Untagged) != 0 || !slices.Equal(res.Left, []string{"c:1"}) {
+			t.Errorf("result = %+v, %v, want c:1 left", res, err)
+		}
+		if w := fake.Writes(); len(w) != 0 {
+			t.Errorf("writes = %v, want none", w)
+		}
+	})
+}
+
+// A name whose image cannot be read is not taken off.
+func TestImageRemoveNamesStopsWhenItCannotSeeWhereANamePoints(t *testing.T) {
+	cfg := twoRepositories()
+	cfg.FailRead = func(path string) string {
+		if path == "/images/b:1/json" {
+			return "no answer"
+		}
+		return ""
+	}
+	fake, c := removeFake(t, cfg)
+	res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1", "b:1"})
+	if err == nil || res.Gone || !slices.Equal(res.Untagged, []string{"a:1"}) {
+		t.Fatalf("result = %+v, %v, want an error after a:1", res, err)
+	}
+	if got, want := fake.Writes(), untags("a:1"); !slices.Equal(got, want) {
+		t.Errorf("writes = %v, want %v", got, want)
+	}
+}
+
 // One image's identity, what the planner's hint is made of (plan 32-05, D-04, D-05).
 
 func TestImageIdentity(t *testing.T) {

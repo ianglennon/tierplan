@@ -299,6 +299,58 @@ func TestImageRemoveNamesOnly(t *testing.T) {
 		}
 	})
 
+	// A docker pull or build on the host takes no lock of TierPlan's, so a name can come to name
+	// another image after the names were read. It was that image's only name, so untagging it would
+	// delete the new image.
+	t.Run("a name moved to another image before the untag", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			// kept is a second name of the judged image, which does not move.
+			kept bool
+		}{
+			{name: "the only name"},
+			{name: "one of two names", kept: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mark := suffix
+				if tc.kept {
+					mark += "two"
+				}
+				moved := "tp-moved-" + mark + "/app:1"
+				judged := ownImage(t, ctx, raw, "judged "+mark, moved)
+				if tc.kept {
+					tagImage(t, ctx, raw, moved, "tp-stays-"+mark+"/app:1")
+				}
+				read := namesOf(detailOf(t, ctx, cli, judged))
+				newer := ownImage(t, ctx, raw, "newer "+mark, "")
+				tagImage(t, ctx, raw, newer, moved)
+
+				res, err := cli.ImageRemoveNames(ctx, judged, read)
+				t.Logf("ImageRemoveNames(%v) = %+v, %v", read, res, err)
+				if d, _, derr := cli.ImageDetail(ctx, moved); derr != nil || d.ID != newer {
+					t.Fatalf("the moved name was taken off the new image: ImageDetail(%s) = %q, %v, want %s", moved, d.ID, derr, newer)
+				}
+				if slices.Contains(res.Untagged, moved) || !slices.Contains(res.Moved, moved) {
+					t.Errorf("result = %+v, want %s moved and not untagged", res, moved)
+				}
+				if tc.kept {
+					if err != nil || !res.Gone {
+						t.Errorf("ImageRemoveNames = %+v, %v, want the judged image gone with its other name", res, err)
+					}
+					wantNoImage(t, ctx, cli, judged)
+					return
+				}
+				// The judged image has no name left and was not removed; it is never deleted by ID.
+				if err == nil || res.Gone {
+					t.Errorf("ImageRemoveNames = %+v, %v, want an error for the image left with no name", res, err)
+				}
+				if d := detailOf(t, ctx, cli, judged); len(namesOf(d)) != 0 {
+					t.Errorf("the judged image has %v, want no name", namesOf(d))
+				}
+			})
+		}
+	})
+
 	t.Run("an image with no name", func(t *testing.T) {
 		id := ownImage(t, ctx, raw, "nameless "+suffix, "")
 		if names := namesOf(detailOf(t, ctx, cli, id)); len(names) != 0 {

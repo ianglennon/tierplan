@@ -419,6 +419,9 @@ type ImageNamesResult struct {
 	Gone bool
 	// Untagged are the names taken off, in the order they were taken off.
 	Untagged []string
+	// Moved are names the caller gave that had come to name another image by the time they were
+	// about to be taken off. They were left where they are.
+	Moved []string
 	// Left are the names of an image that was not removed, as the engine reported them last.
 	Left []string
 }
@@ -444,7 +447,9 @@ func realNames(tags, digests []string) []string {
 //
 // With names, every name that is not a digest reference is untagged first, in the order given, and
 // then the digest references: on the containerd image store the removal of a digest reference takes
-// the repository's tags with it. A name the engine no longer has is skipped. After the tags, and
+// the repository's tags with it. A name the engine no longer has is skipped, and so is one that has
+// come to name another image since the caller looked, which is answered in Moved: untagging it would
+// take it off that image, and delete that image when it was its only name. After the tags, and
 // again at the end, the image is read: gone is Gone, and a name that is not in names, added since
 // the caller looked, stops the removal and is answered in Left. An image that was given names is
 // never deleted by ID, not even when no name is left, because a delete by ID also removes a name
@@ -499,7 +504,21 @@ func (c *Client) ImageRemoveNames(ctx context.Context, id string, names []string
 			if strings.Contains(name, "@") != digests {
 				continue
 			}
-			_, err := c.ImageUntag(ctx, name)
+			// The name is looked up right before it is taken off, because a docker pull or build on
+			// the host takes no lock of TierPlan's and can move it at any time. The engine has no
+			// conditional untag, so a name that moves between this look and the untag is not seen:
+			// that window is one request long and cannot be closed from here.
+			now, err := c.cur().ImageInspect(ctx, name)
+			switch {
+			case IsNotFound(err):
+				continue
+			case err != nil:
+				return fmt.Errorf("inspect image on %s: %w", c.t.Describe(), err)
+			case now.ID != id:
+				res.Moved = append(res.Moved, name)
+				continue
+			}
+			_, err = c.ImageUntag(ctx, name)
 			switch {
 			case err == nil:
 				res.Untagged = append(res.Untagged, name)
@@ -535,6 +554,8 @@ func (c *Client) ImageRemoveNames(ctx context.Context, id string, names []string
 		res.Gone = true
 	case len(has) > 0:
 		res.Left = has
+	case len(res.Moved) > 0:
+		return res, fmt.Errorf("remove image on %s: a name moved to another image, so the image has no name left and was kept", c.t.Describe())
 	default:
 		return res, fmt.Errorf("remove image on %s: the engine took the names off and kept the image", c.t.Describe())
 	}
