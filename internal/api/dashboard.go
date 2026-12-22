@@ -358,13 +358,20 @@ func clusterNode(rows []envs.NetworkRow) []string {
 
 // capRows converts at most maxListRows rows and reports the full total.
 func capRows[R, T any](rows []R, conv func(R) T) (items []T, total int, truncated bool) {
+	return pageRows(rows, 0, conv)
+}
+
+// pageRows converts at most maxListRows rows from offset on, reports the full total, and says
+// truncated when rows remain after those. An offset at or past the end gives none.
+func pageRows[R, T any](rows []R, offset int, conv func(R) T) (items []T, total int, truncated bool) {
 	total = len(rows)
-	n := min(total, maxListRows)
-	items = make([]T, 0, n)
-	for _, r := range rows[:n] {
+	start := min(max(offset, 0), total)
+	end := start + min(total-start, maxListRows)
+	items = make([]T, 0, end-start)
+	for _, r := range rows[start:end] {
 		items = append(items, conv(r))
 	}
-	return items, total, total > n
+	return items, total, end < total
 }
 
 // problemResponses documents the two problems on the OpenAPI operation, with

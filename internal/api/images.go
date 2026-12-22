@@ -78,13 +78,15 @@ type ImageDetailInput struct {
 	Node    string `query:"node" maxLength:"128" doc:"Read only this node: its nodeId, as the nodes of the detail answer name it. Left out, every reporting node that has the image is read (inspect and history read the first of them)"`
 }
 
-// ImageListInput is the images list: the node filter, the search, the Dangling filter and the
-// view.
+// ImageListInput is the images list: the node filter, the search, the Dangling and Unused filters,
+// the view and the page.
 type ImageListInput struct {
 	NodeFilterInput
 	Q        string `query:"q" maxLength:"128" doc:"Search: a case-insensitive substring of a tag (so of its repository too), or the start of the image ID, with or without sha256:. Applied before the 500-row cap"`
 	Dangling bool   `query:"dangling" doc:"True keeps only untagged images. Applied before the 500-row cap"`
 	View     string `query:"view" enum:"merged,node" default:"merged" doc:"merged: one row per image ID, with the nodes that hold it. node: one row per copy on a node. On a host with one node they are the same"`
+	Unused   bool   `query:"unused" doc:"True keeps only rows marked unused. With dangling also true, a row that is either is kept. Applied before the 500-row cap"`
+	Offset   int    `query:"offset" minimum:"0" default:"0" doc:"How many matching rows to skip, for a client that reads every match page by page. The order is stable while the images do not change"`
 }
 
 // ImageHolderBody is one node that holds an image, or one node of the environment.
@@ -124,20 +126,23 @@ type ImageItem struct {
 	UsedByContainers int               `json:"usedByContainers" doc:"Containers, running or not, created from this image ID on the nodes the row stands for. Counted from the containers TierPlan reads, never from the engine's own per-image count, which a list does not compute"`
 	UsedByServices   int               `json:"usedByServices" doc:"Swarm services whose spec names this image, by pinned digest else by repository and tag, even with no running task, as of the last cluster read. A service can run a task on any node, so it counts once for the image. Always 0 off a swarm"`
 	ReadOnly         bool              `json:"readOnly" doc:"True when the host of every node the row stands for is read-only, so no change to it will be accepted"`
+	Unused           bool              `json:"unused,omitempty" doc:"True when the image has a tag and a bulk delete with scope unused would remove at least one of the copies the row stands for. Left out unless true"`
 	Nodes            []ImageHolderBody `json:"nodes" doc:"The nodes that hold the image, by name, each with its container count: one in the per-node view, every holder in the merged one"`
 }
 
 // ImageListBody is a capped list of images.
 type ImageListBody struct {
-	Items           []ImageItem       `json:"items" doc:"At most 500 rows"`
+	Items           []ImageItem       `json:"items" doc:"At most 500 rows, from offset on"`
 	Total           int               `json:"total" doc:"How many match the search and the filters, whatever the cap"`
-	Truncated       bool              `json:"truncated" doc:"True when total is more than the rows returned"`
+	Truncated       bool              `json:"truncated" doc:"True when more rows match after this page"`
 	Nodes           []string          `json:"nodes" doc:"The nodes that answered, for the node filter"`
 	NodeRefs        []ImageHolderBody `json:"nodeRefs" doc:"The nodes that answered, by name, with their IDs, so a row can say which nodes lack the image"`
 	NodeCount       int               `json:"nodeCount" doc:"How many nodes the environment has: those that answered and those that did not"`
 	NotReporting    []string          `json:"notReporting" doc:"Nodes that should have answered and did not, so these rows are not the whole cluster"`
-	DanglingCount   int               `json:"danglingCount" doc:"How many rows of this view are untagged, after the node filter and before the search and the Dangling filter, so the chip never shrinks with what was typed"`
-	UnfilteredTotal int               `json:"unfilteredTotal" doc:"How many rows this view has before the search and the Dangling filter (after the node filter), so a page can say 3 of 600"`
+	DanglingCount   int               `json:"danglingCount" doc:"How many rows of this view are untagged, after the node filter and before the search and the filters, so the chip never shrinks with what was typed"`
+	UnusedCount     int               `json:"unusedCount" doc:"How many rows of this view are unused (tagged, with at least one copy a bulk delete with scope unused would remove), after the node filter and before the search and the filters"`
+	DeletableCount  int               `json:"deletableCount" doc:"How many of the rows that match the search and the filters have at least one copy a bulk delete with scope unused would remove, untagged images included, whatever the page"`
+	UnfilteredTotal int               `json:"unfilteredTotal" doc:"How many rows this view has before the search and the filters (after the node filter), so a page can say 3 of 600"`
 	ServicesUnread  bool              `json:"servicesUnread,omitempty" doc:"True when this is a swarm, or may be one, whose services could not be read, so no image can be told to be unused. Left out otherwise"`
 	// UnreadableStacks is never nil.
 	UnreadableStacks []UnreadableStackBody `json:"unreadableStacks" doc:"The environment's stacks whose images cannot be worked out, by name. While there is one, no image can be told to be unused"`
@@ -239,7 +244,7 @@ func RegisterImages(r *httpx.Router, d ImagesDeps) {
 		Summary: "List the images of an environment",
 		Description: "Newest first, ties by image ID. An untagged image is listed as <none> and marked dangling. " +
 			"view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. " +
-			"Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID) and only untagged images (dangling=1). The node, the search and the Dangling filter run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal and danglingCount the numbers before the search and the Dangling filter. " +
+			"Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID), only untagged images (dangling=1) and only unused ones (unused=1); both of the last two keep the rows that are either. The node, the search and the filters run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal, danglingCount and unusedCount the numbers before the search and the filters, and deletableCount how many of the matches a bulk delete of unused images would take something from. offset skips that many matching rows, so every match can be read page by page. " +
 			"Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). " +
 			"Each node's copy says in blocked why a bulk delete with scope unused would keep it, and has no blocked when the delete would remove it: what that delete would answer now, by the same rules (see POST images/remove). The delete checks again, so a row is advice and not a promise. " +
 			"servicesUnread and unreadableStacks say when a whole environment's images cannot be told to be unused. " +
@@ -418,8 +423,8 @@ func (g imageGroup) matches(q string) bool {
 }
 
 // listImages builds the images list from one snapshot: the node filter, the view, the search
-// and the Dangling filter run here, before the 500-row cap, and the usage comes from the
-// containers and service specs of the same read.
+// and the filters run here, before the 500-row cap, and the usage comes from the containers
+// and service specs of the same read.
 func listImages(ctx context.Context, d ImagesDeps, in *ImageListInput, agg envs.Aggregate) ImageListBody {
 	readOnly := map[string]bool{}
 	body := ImageListBody{
@@ -439,24 +444,41 @@ func listImages(ctx context.Context, d ImagesDeps, in *ImageListInput, agg envs.
 	body.ServicesUnread, body.UnreadableStacks = blocks.servicesUnread, blocks.unreadable
 	groups := groupImages(filterNode(agg.Images, in.Node, func(i envs.ImageRow) string { return i.Node }), in.View)
 	body.UnfilteredTotal = len(groups)
+	// deletable says that a copy the row stands for would be removed; a tagged row of which one
+	// would is unused.
+	deletable := func(g imageGroup) bool {
+		return slices.ContainsFunc(g.rows, func(r envs.ImageRow) bool {
+			_, held := blocks.blockOf(r.NodeID, r.ID)
+			return !held
+		})
+	}
+	unused := func(g imageGroup) bool { return len(g.tags) > 0 && deletable(g) }
 	for _, g := range groups {
 		if len(g.tags) == 0 {
 			body.DanglingCount++
+		}
+		if unused(g) {
+			body.UnusedCount++
 		}
 	}
 	q := strings.ToLower(strings.TrimSpace(in.Q))
 	shown := groups[:0:0]
 	for _, g := range groups {
-		if g.matches(q) && (!in.Dangling || len(g.tags) == 0) {
+		// With both filters on a row of either kind is shown.
+		kept := !in.Dangling && !in.Unused || in.Dangling && len(g.tags) == 0 || in.Unused && unused(g)
+		if kept && g.matches(q) {
 			shown = append(shown, g)
+			if deletable(g) {
+				body.DeletableCount++
+			}
 		}
 	}
-	body.Items, body.Total, body.Truncated = capRows(shown, func(g imageGroup) ImageItem {
+	body.Items, body.Total, body.Truncated = pageRows(shown, in.Offset, func(g imageGroup) ImageItem {
 		first := g.rows[0]
 		it := ImageItem{
 			ID: first.ID, ShortID: shortImageID(first.ID), RepoTags: g.tags, Dangling: len(g.tags) == 0,
 			Size: first.Size, Created: rfc3339(first.Created), UsedByServices: len(use.servicesOf(first.ImageRow)),
-			ReadOnly: true, Nodes: make([]ImageHolderBody, 0, len(g.rows)),
+			ReadOnly: true, Nodes: make([]ImageHolderBody, 0, len(g.rows)), Unused: unused(g),
 		}
 		if it.Dangling {
 			it.RepoTags = []string{"<none>"}

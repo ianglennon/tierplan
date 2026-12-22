@@ -1217,7 +1217,7 @@ export interface paths {
         };
         /**
          * List the images of an environment
-         * @description Newest first, ties by image ID. An untagged image is listed as <none> and marked dangling. view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID) and only untagged images (dangling=1). The node, the search and the Dangling filter run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal and danglingCount the numbers before the search and the Dangling filter. Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). Each node's copy says in blocked why a bulk delete with scope unused would keep it, and has no blocked when the delete would remove it: what that delete would answer now, by the same rules (see POST images/remove). The delete checks again, so a row is advice and not a promise. servicesUnread and unreadableStacks say when a whole environment's images cannot be told to be unused. Reading the list starts TierPlan's first-seen time of every image of every node that answered, which the grace of one hour is measured by where the engine has no tag time; to learn that time the server inspects the images nothing else holds, a few at once, and an image it has not reached is cannot_tell until a later read. 503 environment_offline (with the state, a reason code and since) when the environment cannot be read, 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied when the agent refuses a read by its own policy. Needs images.read (Viewer) on the environment. Reads are not audited.
+         * @description Newest first, ties by image ID. An untagged image is listed as <none> and marked dangling. view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID), only untagged images (dangling=1) and only unused ones (unused=1); both of the last two keep the rows that are either. The node, the search and the filters run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal, danglingCount and unusedCount the numbers before the search and the filters, and deletableCount how many of the matches a bulk delete of unused images would take something from. offset skips that many matching rows, so every match can be read page by page. Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). Each node's copy says in blocked why a bulk delete with scope unused would keep it, and has no blocked when the delete would remove it: what that delete would answer now, by the same rules (see POST images/remove). The delete checks again, so a row is advice and not a promise. servicesUnread and unreadableStacks say when a whole environment's images cannot be told to be unused. Reading the list starts TierPlan's first-seen time of every image of every node that answered, which the grace of one hour is measured by where the engine has no tag time; to learn that time the server inspects the images nothing else holds, a few at once, and an image it has not reached is cannot_tell until a later read. 503 environment_offline (with the state, a reason code and since) when the environment cannot be read, 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied when the agent refuses a read by its own policy. Needs images.read (Viewer) on the environment. Reads are not audited.
          */
         get: operations["listImages"];
         put?: never;
@@ -11305,6 +11305,8 @@ export interface components {
              * @description Size in bytes
              */
             size: number;
+            /** @description True when the image has a tag and a bulk delete with scope unused would remove at least one of the copies the row stands for. Left out unless true */
+            unused?: boolean;
             /**
              * Format: int64
              * @description Containers, running or not, created from this image ID on the nodes the row stands for. Counted from the containers TierPlan reads, never from the engine's own per-image count, which a list does not compute
@@ -11334,10 +11336,15 @@ export interface components {
         ImageListBody: {
             /**
              * Format: int64
-             * @description How many rows of this view are untagged, after the node filter and before the search and the Dangling filter, so the chip never shrinks with what was typed
+             * @description How many rows of this view are untagged, after the node filter and before the search and the filters, so the chip never shrinks with what was typed
              */
             danglingCount: number;
-            /** @description At most 500 rows */
+            /**
+             * Format: int64
+             * @description How many of the rows that match the search and the filters have at least one copy a bulk delete with scope unused would remove, untagged images included, whatever the page
+             */
+            deletableCount: number;
+            /** @description At most 500 rows, from offset on */
             items: components["schemas"]["ImageItem"][] | null;
             /**
              * Format: int64
@@ -11357,15 +11364,20 @@ export interface components {
              * @description How many match the search and the filters, whatever the cap
              */
             total: number;
-            /** @description True when total is more than the rows returned */
+            /** @description True when more rows match after this page */
             truncated: boolean;
             /**
              * Format: int64
-             * @description How many rows this view has before the search and the Dangling filter (after the node filter), so a page can say 3 of 600
+             * @description How many rows this view has before the search and the filters (after the node filter), so a page can say 3 of 600
              */
             unfilteredTotal: number;
             /** @description The environment's stacks whose images cannot be worked out, by name. While there is one, no image can be told to be unused */
             unreadableStacks: components["schemas"]["UnreadableStackBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many rows of this view are unused (tagged, with at least one copy a bulk delete with scope unused would remove), after the node filter and before the search and the filters
+             */
+            unusedCount: number;
         };
         ImageNameBody: {
             /**
@@ -24136,6 +24148,10 @@ export interface operations {
                 dangling?: boolean;
                 /** @description merged: one row per image ID, with the nodes that hold it. node: one row per copy on a node. On a host with one node they are the same */
                 view?: "merged" | "node";
+                /** @description True keeps only rows marked unused. With dangling also true, a row that is either is kept. Applied before the 500-row cap */
+                unused?: boolean;
+                /** @description How many matching rows to skip, for a client that reads every match page by page. The order is stable while the images do not change */
+                offset?: number;
             };
             header?: never;
             path: {
