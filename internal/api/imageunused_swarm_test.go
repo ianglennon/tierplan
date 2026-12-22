@@ -234,3 +234,32 @@ func TestUnusedDeleteReadsOncePerRequest(t *testing.T) {
 		t.Fatalf("service reads: %d for one target and %d for %d, want the same number", one, many, targets)
 	}
 }
+
+// A node whose connection is lost while the image is looked at was not heard from: the target fails as
+// any call to it would, and is not judged as an image that could not be read.
+func TestUnusedDeleteOnASwarmLosesANodeAtTheInspect(t *testing.T) {
+	t.Parallel()
+	s, cfgs := unusedSwarm(t, nil)
+	cfg := cfgs["wrk-1"]
+	var once sync.Once
+	cfg.FailRead = func(path string) string {
+		if path != "/images/"+rmFree+"/json" {
+			return ""
+		}
+		once.Do(func() {
+			// Gone before the answer can be sent.
+			s.srv.Hub.Kick(s.w.id, tunnel.DisconnectClosed)
+			if _, err := s.srv.Hub.AwaitSession(testsupport.Context(t), s.w.id, func(sess *tunnel.Session) bool { return sess == nil }); err != nil {
+				t.Errorf("the session never went: %v", err)
+			}
+		})
+		return "not delivered"
+	}
+	s.w.fake.Reconfigure(cfg)
+	if r := s.deleteUnused(t, [2]string{s.w.id, rmFree})[0]; r.Result != "failed" || r.Code == "cannot_tell" {
+		t.Fatalf("result = %+v, want a failed call", r)
+	}
+	if w := imageWrites(s.w.fake); len(w) != 0 {
+		t.Fatalf("writes = %v, want none", w)
+	}
+}
