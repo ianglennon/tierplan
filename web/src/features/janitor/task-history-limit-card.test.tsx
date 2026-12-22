@@ -357,7 +357,7 @@ async function sentences() {
 }
 
 const NO_NUMBERS = [
-  "Docker's limit and the janitor's keep count both decide this. The smaller number wins.",
+  "Docker's limit and the janitor's keep count both decide this. Whichever leaves fewer old containers wins.",
   "Docker keeps a set number of task records per slot (per node for a global service), counting the current one, and removes older ones with their containers. The janitor, when on, removes exited containers beyond its keep count once the grace period has passed.",
 ];
 
