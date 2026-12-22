@@ -61,8 +61,8 @@ interface Failure {
   agentPolicy: boolean;
 }
 
-// What the person is told about one target. In use, and a name found by the server, both mean
-// the target was left alone, so both are "skipped" and neither is an error (D-17).
+// What the person is told about one target. A target the server skipped, and one in use or found
+// to have a name, was left alone, so it is "skipped" and not an error (D-17).
 function outcomeOf(r: ImageRemoveResult | undefined): BulkReportRow["result"] {
   if (!r) return "failed";
   if (r.result === "done") return "done";
@@ -91,8 +91,9 @@ interface DanglingDeleteDialogProps {
 // DanglingDeleteDialog is "Delete {n} images?" (D-17): untagged images nothing uses, deleted
 // on one plain confirmation (no typed phrase: an image can be pulled again, and the body says
 // the ones built here cannot). The TargetList names every image and node. A copy something
-// uses is muted with "In use, skipped" and not sent; the server refuses a named or used one
-// whatever is sent (T-05-58). The send goes out in chunks of BULK_CHUNK (25) sharing one bulk ID
+// uses is muted with "In use, skipped" and not sent; the server judges every image again (scope
+// unused) and skips one that is used, kept or too new, whatever is sent. The send goes out in
+// chunks of BULK_CHUNK (25) sharing one bulk ID
 // (useRemoveImages does the chunking), and the report Details opens is the list's
 // BulkResultDialog. Focus starts on Cancel, the dialog cannot be dismissed while the
 // request is out, and a refusal of the whole request stays inside it. Otherwise it closes and
@@ -108,7 +109,9 @@ export function DanglingDeleteDialog({
   onDetails,
 }: DanglingDeleteDialogProps) {
   const t = useT();
-  const mutation = useRemoveImages(envId);
+  // Every bulk delete of this page asks the server to judge each image against what may still use
+  // it (D-14), dangling ones too: a stopped stack can need an image that has no tag.
+  const mutation = useRemoveImages(envId, "unused");
   const pendingApi = usePendingApi();
   const [error, setError] = useState<Failure | null>(null);
   // A second click can land before the pending state has rendered.
@@ -148,7 +151,8 @@ export function DanglingDeleteDialog({
         at += 1;
         const result = outcomeOf(r);
         let reason = "";
-        if (result === "skipped") reason = t("images.bulk.skippedNote");
+        // The server says why it left one alone.
+        if (result === "skipped") reason = r?.detail || t("images.bulk.skippedNote");
         else if (result === "failed") {
           reason = r
             ? reasonOf(t, c.label, c.node.name, r).message

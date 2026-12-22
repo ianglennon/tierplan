@@ -178,15 +178,24 @@ function refreshImages(queryClient: QueryClient, envId: string) {
   setTimeout(refresh, SETTLE_RECHECK_MS);
 }
 
+type ImageRemoveRequest = components["schemas"]["ImageRemoveRequest"];
+
+// What a remove may remove: "dangling", the server's default, or "unused", which judges every
+// target against what may still use it.
+export type ImageRemoveScope = ImageRemoveRequest["scope"];
+
 async function postRemove(
   envId: string,
   targets: ImageRemoveTarget[],
   bulkId: string | undefined,
+  scope: ImageRemoveScope | undefined,
 ): Promise<{ bulkId?: string; results: ImageRemoveResult[] }> {
   try {
     const res = await api.POST("/api/env/{envId}/images/remove", {
       params: { path: { envId } },
-      body: { targets, bulkId },
+      // The cast is for the generated type, which makes a field with a default required although
+      // the server takes a body without it. Without a scope none is sent.
+      body: { targets, bulkId, ...(scope ? { scope } : {}) } as ImageRemoveRequest,
     });
     if (!res.data) {
       const problem = readProblem(res.error, res.response);
@@ -208,13 +217,14 @@ async function postRemove(
 export async function removeImages(
   envId: string,
   targets: ImageRemoveTarget[],
+  scope?: ImageRemoveScope,
 ): Promise<ImageRemoveResults> {
   const results: ImageRemoveResults = [];
   let bulkId: string | undefined;
   for (let at = 0; at < targets.length; at += BULK_CHUNK) {
     const chunk = targets.slice(at, at + BULK_CHUNK);
     try {
-      const answer = await postRemove(envId, chunk, bulkId);
+      const answer = await postRemove(envId, chunk, bulkId, scope);
       bulkId ??= answer.bulkId;
       results.push(...answer.results);
     } catch (e) {
@@ -228,12 +238,12 @@ export async function removeImages(
   return results;
 }
 
-// useRemoveImages is the mutation behind the remove dialog. It does not retry, and reads the
-// lists again whatever the answer.
-export function useRemoveImages(envId: string) {
+// useRemoveImages is the mutation behind the remove and bulk delete dialogs. A scope, when given,
+// goes with every chunk. It does not retry, and reads the lists again whatever the answer.
+export function useRemoveImages(envId: string, scope?: ImageRemoveScope) {
   const queryClient = useQueryClient();
   return useMutation<ImageRemoveResults, ImageRemoveError, ImageRemoveTarget[]>({
-    mutationFn: (targets) => removeImages(envId, targets),
+    mutationFn: (targets) => removeImages(envId, targets, scope),
     retry: false,
     onSettled: () => refreshImages(queryClient, envId),
   });

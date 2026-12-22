@@ -26,6 +26,11 @@ const HolderKindServiceWrite = "service_write"
 // (Phase 24). Such a holder names no stack, and its Workload is "ingress".
 const HolderKindIngress = "ingress"
 
+// HolderKindImageDelete is the Kind of the Holder of a bulk delete of unused images (Phase 48), so that it never runs
+// between a deploy's or an update's pull and the container it creates. Such a holder names no stack, no workload and no
+// job: the delete is a request and not a job.
+const HolderKindImageDelete = "image_delete"
+
 // Holder is who holds an environment's operation lock: the stack, the job that runs the operation,
 // what it is (deploy, update, rollback, start, stop or remove), who started it and when.
 //

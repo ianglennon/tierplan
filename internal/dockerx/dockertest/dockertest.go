@@ -300,6 +300,11 @@ type FakeConfig struct {
 	// that serves the request. A test uses it to act while a deploy reads its networks back. It must not call the
 	// daemon's own client.
 	OnNetworkList func()
+	// FailRead, when set, is asked for every GET before it is answered, with the path without its
+	// version prefix: a non-empty text makes that read answer 500 with it, so a test can fail one
+	// image's inspect, or a node's container list at a chosen moment. It runs on the goroutine that
+	// serves the request and must not call the daemon's own client. Nil changes nothing.
+	FailRead func(path string) string
 	// ServiceLogs are the lines the tasks of each service wrote, by service ID, which
 	// /services/{id}/logs and /tasks/{id}/logs answer (fake_servicelogs.go).
 	ServiceLogs map[string][]FakeServiceLogLine
@@ -577,6 +582,9 @@ type FakeImage struct {
 	Size     int64
 	Created  int64
 	Labels   map[string]string
+	// LastTagTime is the inspect's Metadata.LastTagTime, when the engine last gave the image a
+	// name. Zero is answered as the zero time, as the classic image store answers after a pull.
+	LastTagTime time.Time
 	// RepoDigests are the repo@sha256 names of the image, shown by its inspect.
 	RepoDigests []string
 	// OS and Architecture default to linux and amd64 in the inspect; Variant is omitted
@@ -1055,6 +1063,13 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p = m[3]
+	}
+
+	if cfg.FailRead != nil && r.Method == http.MethodGet {
+		if msg := cfg.FailRead(p); msg != "" {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"message": msg})
+			return
+		}
 	}
 
 	// A write is answered by the first handler that claims it (fake_writes.go and

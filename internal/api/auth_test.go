@@ -206,7 +206,9 @@ type authFixture struct {
 	// stackLocks is the operation lock the stack routes and a StackDeployer share; stackDeps is what the routes
 	// were registered with (set by build), for a test that deploys without a request (plan 09-03).
 	stackLocks *stackops.Locks
-	stackDeps  api.StacksDeps
+	// exporting is what the image routes are told the scan service is exporting; nil is nothing.
+	exporting janitor.ExportSet
+	stackDeps api.StacksDeps
 	// stackBeforeJob is called in a deploy just before its job starts (plan 07-18).
 	stackBeforeJob func(context.Context)
 	// stackBeforeLock is called just before a stack operation takes the environment's lock, which is after the
@@ -675,7 +677,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Log: log,
 		})
 		api.RegisterVolumes(r, api.VolumesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SizesTimeout: f.volumeSizesTimeout, Log: log})
-		api.RegisterImages(r, api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Log: log})
+		api.RegisterImages(r, api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Store: f.st, Now: f.clk.now, Locks: f.stackLocks, Exporting: f.exporting, Log: log})
 		if f.jobHub == nil {
 			f.jobHub = jobs.New(jobs.Options{})
 			t.Cleanup(f.jobHub.Close)

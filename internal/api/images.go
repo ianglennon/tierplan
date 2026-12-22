@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -19,8 +20,11 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/redact"
+	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/store"
 )
 
 // problemImageNotFound is the problem type of an image page whose image no reporting node has.
@@ -39,8 +43,26 @@ type ImagesDeps struct {
 	Checker *rbac.Checker
 	// SelfContainerID marks TierPlan's own container, for the routes that act on images.
 	SelfContainerID string
+	// Store holds the stacks and the keeps a bulk delete of unused images is judged against. Without
+	// one neither can be read, so such a delete removes nothing.
+	Store *store.Store
+	// Now is the clock the grace of a recently pulled image is measured by; nil means time.Now.
+	Now func() time.Time
+	// Locks is the operation lock of the environments, which a bulk delete of unused images holds.
+	// Without one such a delete is refused as an internal error: running unlocked would be unsafe.
+	Locks stackops.OperationLock
+	// Exporting is the scan service's set of the images being read out for a scan, which are in use.
+	// Nil means nothing is being scanned, as in a server that has no scan service.
+	Exporting janitor.ExportSet
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
+}
+
+func (d ImagesDeps) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
 }
 
 // ImageDetailInput is the path and query of the image detail, inspect and history routes.

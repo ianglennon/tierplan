@@ -28,7 +28,7 @@ const ID = (n: number) => `sha256:${n.toString(16).padStart(64, "0")}`;
 interface Sent {
   method: string;
   path: string;
-  body?: { bulkId?: string; targets?: { nodeId: string; imageId: string }[] };
+  body?: { bulkId?: string; scope?: string; targets?: { nodeId: string; imageId: string }[] };
 }
 
 let sent: Sent[];
@@ -195,7 +195,30 @@ describe("DanglingDeleteDialog", () => {
     expect(removes()[0]?.body?.bulkId).toBeUndefined();
     expect(removes()[1]?.body?.bulkId).toBe("0198f8d0-4c2a-7000-8000-000000000001");
     expect(removes()[2]?.body?.bulkId).toBe("0198f8d0-4c2a-7000-8000-000000000001");
+    // Every chunk asks the server to judge what may still use each image.
+    expect(removes().map((r) => r.body?.scope)).toEqual(["unused", "unused", "unused"]);
     expect(await screen.findByText("Deleted 60 images.")).toBeTruthy();
+  });
+
+  it("counts a target the server skipped as skipped and shows the server's reason", async () => {
+    const detail = "app:1 is in use by container web, so it was not deleted.";
+    answer = (req) =>
+      Response.json({
+        results: (req.body?.targets ?? []).map((t, i) =>
+          i === 0
+            ? { ...t, result: "skipped", code: "image_in_use", detail }
+            : { ...t, result: "done" },
+        ),
+      });
+    mount(rowsOf(2));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete 2 images" }));
+    expect(await screen.findByText("Deleted 1, 1 skipped")).toBeTruthy();
+    expect(removes()[0]?.body?.scope).toBe("unused");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const results = await screen.findByRole("dialog", { name: "Delete results" });
+    expect(within(results).getAllByText("Skipped")).toHaveLength(1);
+    expect(within(results).getByText(detail)).toBeTruthy();
   });
 
   it("sums a partial result up as Removed 59, 1 failed and Details open the results", async () => {

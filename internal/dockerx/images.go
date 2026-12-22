@@ -242,7 +242,11 @@ type ImageDetail struct {
 	RepoTags, RepoDigests []string
 	Size                  int64
 	// Created is zero when the engine does not say.
-	Created                   time.Time
+	Created time.Time
+	// LastTagTime is when the engine last gave the image a name, by its own record of this host.
+	// It is zero when the engine does not say. The classic image store says nothing after a pull
+	// and after a load, only after a build and a tag, so zero does not mean the image is old.
+	LastTagTime               time.Time
 	OS, Architecture, Variant string
 	// Labels are never nil.
 	Labels map[string]string
@@ -274,6 +278,9 @@ func (c *Client) ImageDetail(ctx context.Context, id string) (ImageDetail, []byt
 	}
 	if t, err := time.Parse(time.RFC3339Nano, res.Created); err == nil && t.Year() > 1 {
 		d.Created = t
+	}
+	if t := res.Metadata.LastTagTime; !t.IsZero() && t.Year() > 1 {
+		d.LastTagTime = t
 	}
 	return d, raw.Bytes(), nil
 }
@@ -404,6 +411,134 @@ func (c *Client) ImageRemove(ctx context.Context, id string, names []string) err
 		return fmt.Errorf("remove image on %s: %w", c.t.Describe(), err)
 	}
 	return nil
+}
+
+// ImageNamesResult is what ImageRemoveNames did with one image.
+type ImageNamesResult struct {
+	// Gone says the engine no longer has the image.
+	Gone bool
+	// Untagged are the names taken off, in the order they were taken off.
+	Untagged []string
+	// Left are the names of an image that was not removed, as the engine reported them last.
+	Left []string
+}
+
+// noneMarker is what every one of the engine's words for no name contains: <none>, <none>:<none>
+// and <none>@<none>.
+const noneMarker = "<none>"
+
+// realNames are the names of an image that are names: not empty and not the engine's words for none.
+func realNames(tags, digests []string) []string {
+	var out []string
+	for _, n := range append(slices.Clone(tags), digests...) {
+		if n != "" && !strings.Contains(n, noneMarker) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// ImageRemoveNames removes the image id by the names the caller has checked, without force, and
+// never takes off a name the caller did not give. An image that a container uses is refused with a
+// conflict IsConflict reports before anything is sent, as ImageRemove refuses it.
+//
+// With names, every name that is not a digest reference is untagged first, in the order given, and
+// then the digest references: on the containerd image store the removal of a digest reference takes
+// the repository's tags with it. A name the engine no longer has is skipped. After the tags, and
+// again at the end, the image is read: gone is Gone, and a name that is not in names, added since
+// the caller looked, stops the removal and is answered in Left. An image that was given names is
+// never deleted by ID, not even when no name is left, because a delete by ID also removes a name
+// added a moment earlier; an engine that keeps such an image is an error.
+//
+// With no names, the image is deleted by ID only when the engine still reports no name for it;
+// otherwise the names it has now are answered in Left and nothing is sent.
+//
+// The result says what was taken off even when an error is answered.
+func (c *Client) ImageRemoveNames(ctx context.Context, id string, names []string) (ImageNamesResult, error) {
+	var res ImageNamesResult
+	users, err := c.ImageUsers(ctx, id)
+	if err != nil {
+		return res, err
+	}
+	if len(users) > 0 {
+		return res, fmt.Errorf("remove image on %s: %w", c.t.Describe(),
+			cerrdefs.ErrConflict.WithMessage("image is being used by container "+users[0]))
+	}
+	// look reads the image again: gone, or the names it has now.
+	look := func() (gone bool, has []string, err error) {
+		now, err := c.cur().ImageInspect(ctx, id)
+		if err != nil {
+			if IsNotFound(err) {
+				return true, nil, nil
+			}
+			return false, nil, fmt.Errorf("inspect image on %s: %w", c.t.Describe(), err)
+		}
+		return false, realNames(now.RepoTags, now.RepoDigests), nil
+	}
+
+	if len(names) == 0 {
+		gone, has, err := look()
+		switch {
+		case err != nil:
+			return res, err
+		case gone:
+			res.Gone = true
+		case len(has) > 0:
+			res.Left = has
+		default:
+			if _, err := c.cur().ImageRemove(ctx, id, client.ImageRemoveOptions{PruneChildren: true}); err != nil {
+				return res, fmt.Errorf("remove image on %s: %w", c.t.Describe(), err)
+			}
+			res.Gone = true
+		}
+		return res, nil
+	}
+
+	untag := func(digests bool) error {
+		for _, name := range names {
+			if strings.Contains(name, "@") != digests {
+				continue
+			}
+			_, err := c.ImageUntag(ctx, name)
+			switch {
+			case err == nil:
+				res.Untagged = append(res.Untagged, name)
+			case !IsNotFound(err):
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := untag(false); err != nil {
+		return res, err
+	}
+	gone, has, err := look()
+	switch {
+	case err != nil:
+		return res, err
+	case gone:
+		res.Gone = true
+		return res, nil
+	case slices.ContainsFunc(has, func(n string) bool { return !slices.Contains(names, n) }):
+		res.Left = has
+		return res, nil
+	}
+	if err := untag(true); err != nil {
+		return res, err
+	}
+	gone, has, err = look()
+	switch {
+	case err != nil:
+		return res, err
+	case gone:
+		res.Gone = true
+	case len(has) > 0:
+		res.Left = has
+	default:
+		return res, fmt.Errorf("remove image on %s: the engine took the names off and kept the image", c.t.Describe())
+	}
+	return res, nil
 }
 
 // ImageUsers names the containers on this node, running or not, that were created from the

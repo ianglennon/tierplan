@@ -108,6 +108,8 @@ func (f *Fake) serveImageInspect(w http.ResponseWriter, r *http.Request, p strin
 		"Os": os, "Architecture": arch, "Size": fi.Size,
 		"Config": config,
 		"RootFS": map[string]any{"Type": "layers", "Layers": layers},
+		// As a daemon does: the zero time when it has no record of a tag.
+		"Metadata": map[string]any{"LastTagTime": fi.LastTagTime.UTC().Format(time.RFC3339Nano)},
 	}
 	if fi.Variant != "" {
 		doc["Variant"] = fi.Variant
