@@ -206,6 +206,13 @@ const nodeNotInSwarmRetryAfter = 15 * time.Second
 // rate_limited refusal that every shipped agent retries on and keeps its identity through.
 const nodeUnconfirmedRetryAfter = 15 * time.Second
 
+// strikeWindow is how long a first strike stays pending (D-10). The agent retries a rate_limited
+// refusal after nodeUnconfirmedRetryAfter (15 s), so a genuine second hello lands well inside
+// it; a strike older than this is treated as absent, and the hello that finds it is a new first
+// strike. There is no minimum spacing: two hellos racing on one agent are still a first and a
+// second strike, so one waits and one revokes.
+const strikeWindow = 5 * time.Minute
+
 // nodeUnconfirmedDetail is what an agent is told after its first hello that reported no swarm
 // node. It names nothing the agent sent.
 const nodeUnconfirmedDetail = "the server could not confirm this agent's swarm node; the agent will try again"
@@ -249,10 +256,11 @@ type Service struct {
 	// unknown is the agents refused unknown_agent lately (D-31).
 	unknown *UnknownAgents
 
-	// strikes is the swarm-role agents whose last judged hello reported no swarm node (D-10).
-	// It is kept in memory only: a server restart can delay a revoke, never cause one.
+	// strikes is the swarm-role agents whose last judged hello reported no swarm node (D-10),
+	// with the time of that hello; one older than strikeWindow counts as absent. It is kept in
+	// memory only: a server restart can delay a revoke, never cause one.
 	strikeMu sync.Mutex
-	strikes  map[string]struct{}
+	strikes  map[string]time.Time
 }
 
 // NewService returns the service. now defaults to time.Now.
@@ -260,20 +268,24 @@ func NewService(st *store.Store, v *vault.Vault, w *audit.Writer, now func() tim
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{st: st, v: v, aud: w, now: now, seen: map[string]time.Time{}, unknown: NewUnknownAgents(), strikes: map[string]struct{}{}}
+	return &Service{st: st, v: v, aud: w, now: now, seen: map[string]time.Time{}, unknown: NewUnknownAgents(), strikes: map[string]time.Time{}}
 }
 
-// strikeOrTake is the one atomic step of the two-strike rule (D-10): when agentID has no strike
-// it sets one and reports false; when it has one it removes it and reports true, which means
-// this is the second judged hello in a row.
+// strikeOrTake is the one atomic step of the two-strike rule (D-10): when agentID has no strike,
+// or one older than strikeWindow, it sets one (as of now) and reports false; when it has a
+// strike inside the window it removes it and reports true, which means this is the second
+// judged hello in a row.
 func (s *Service) strikeOrTake(agentID string) (second bool) {
+	now := s.now()
 	s.strikeMu.Lock()
 	defer s.strikeMu.Unlock()
-	if _, ok := s.strikes[agentID]; ok {
+	if at, ok := s.strikes[agentID]; ok {
 		delete(s.strikes, agentID)
-		return true
+		if now.Sub(at) <= strikeWindow {
+			return true
+		}
 	}
-	s.strikes[agentID] = struct{}{}
+	s.strikes[agentID] = now
 	return false
 }
 

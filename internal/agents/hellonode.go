@@ -42,8 +42,9 @@ const nodeChangedDetail = "this agent's identity was used from another swarm nod
 //   - a reported swarm that is absent (the node left it, or its engine is between swarms), or
 //     active with an empty node ID, is a strike. The first is refused with a quiet,
 //     short rate_limited and the row stays active (firstStrike); the second such checked hello
-//     in a row revokes. The strike lives in memory on the Service, keyed by agent ID, so a
-//     restart can only delay a revoke;
+//     in a row, within strikeWindow (5 minutes) of the first, revokes; a strike older than that
+//     is treated as absent and the hello is a new first strike. The strike lives in memory on
+//     the Service, keyed by agent ID, so a restart can only delay a revoke;
 //   - any other state (pending, locked, error, or one not known) is not checked and, like the
 //     skips above, neither adds nor clears a strike; the next hello is checked.
 //

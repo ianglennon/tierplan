@@ -197,6 +197,51 @@ func TestHelloTwoStrikeRuleTable(t *testing.T) {
 	}
 }
 
+// The strike lives for five minutes (strikeWindow): a second judged hello inside the window revokes, one
+// after it is a new first strike. The agent retries a rate_limited refusal after 15 s, so a genuine second hello
+// lands well inside the window. There is no minimum spacing: two hellos at the same instant still revoke.
+func TestHelloStrikeWindow(t *testing.T) {
+	const wait, revoked = wire.RefuseRateLimited, wire.ReasonRevoked
+	nilSwarm := standalone("ENG:W1", "wrk-1")
+	match := worker("ENG:W1", "n1", "wrk-1")
+	type step struct {
+		after time.Duration // how far the clock moves before the hello
+		facts wire.Facts
+		want  string
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []step
+	}{
+		{"a second hello at the same instant revokes", []step{{0, nilSwarm, wait}, {0, nilSwarm, revoked}}},
+		{"a second hello after the agent's 15 s retry revokes", []step{{0, nilSwarm, wait}, {15 * time.Second, nilSwarm, revoked}}},
+		{"a second hello at the end of the window revokes", []step{{0, nilSwarm, wait}, {5 * time.Minute, nilSwarm, revoked}}},
+		{"a second hello after the window is a fresh wait, not a revoke", []step{{0, nilSwarm, wait}, {5*time.Minute + time.Second, nilSwarm, wait}}},
+		{"the fresh wait after an expired strike is a real first strike", []step{
+			{0, nilSwarm, wait}, {time.Hour, nilSwarm, wait}, {15 * time.Second, nilSwarm, revoked},
+		}},
+		{"a hello the check does not judge does not keep a strike alive", []step{
+			{0, nilSwarm, wait}, {4 * time.Minute, swarmFacts("pending", "n2"), ""}, {2 * time.Minute, nilSwarm, wait},
+		}},
+		{"a match inside the window still clears the strike", []step{
+			{0, nilSwarm, wait}, {time.Minute, match, ""}, {time.Minute, nilSwarm, wait},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, m, _, _ := nodeRig(t)
+			start := r.clock
+			var at time.Duration
+			for i, st := range tc.steps {
+				at += st.after
+				r.clock = start.Add(at)
+				if got := helloCode(t, r, m, st.facts); got != st.want {
+					t.Fatalf("hello %d (+%s) answered %q, want %q", i+1, at, got, st.want)
+				}
+			}
+		})
+	}
+}
+
 // A different node ID never gets a grace hello: it revokes on the first hello of a fresh agent, and a
 // strike that had been set is not what spares it.
 func TestHelloAnotherNodeIDIsNeverGivenAStrike(t *testing.T) {
