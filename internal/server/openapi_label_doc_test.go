@@ -316,7 +316,12 @@ func TestOpenAPITokenLabelsMatchTheDocBites(t *testing.T) {
 	}
 	failures := compareLabelsToDoc(before, realRows, guardedRoutes)
 	t.Logf("with %d never labels turned back into session-only: %d failure lines", turned, len(failures))
-	if len(failures) < 200 || len(failures) != turned {
-		t.Errorf("%d never labels turned back gave %d failure lines, want at least 200 and one for each", turned, len(failures))
+	// One failure per label turned back, however many there are in the committed document; none turned
+	// would pass vacuously, so it is a failure of its own.
+	if turned == 0 {
+		t.Error("the committed openapi.json has no never labels to turn back, so this proves nothing")
+	}
+	if len(failures) != turned {
+		t.Errorf("%d never labels turned back gave %d failure lines, want one for each", turned, len(failures))
 	}
 }
