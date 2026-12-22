@@ -219,6 +219,7 @@ func TestImageRemoveNamesOnly(t *testing.T) {
 		t.Fatalf("dockerx.New: %v", err)
 	}
 	t.Cleanup(func() { _ = cli.Close() })
+	registry := dockertest.StartRegistry(t, node, dockertest.RegistryOptions{})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	raw := node.Client(t)
@@ -261,8 +262,6 @@ func TestImageRemoveNamesOnly(t *testing.T) {
 			}
 		}
 	})
-
-	registry := dockertest.StartRegistry(t, node, dockertest.RegistryOptions{})
 
 	t.Run("a digest-only image", func(t *testing.T) {
 		pinned := registry + "/pinned-" + suffix + ":1"
