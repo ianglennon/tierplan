@@ -4,8 +4,12 @@
 package janitor
 
 import (
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stacks"
 )
 
@@ -182,4 +186,71 @@ func JudgeUnused(c ImageCopy, h ImageHolds, now time.Time) (ImageBlock, bool) {
 		return ImageBlock{Code: UnusedRecent, Until: since.Add(UnusedGrace)}, true
 	}
 	return ImageBlock{}, false
+}
+
+// shortImageRef is an image named by the start of its ID, as the engine takes it: at least the twelve
+// characters Docker shows. A full ID is ImageNamedBySpec's.
+var shortImageRef = regexp.MustCompile(`^(?:sha256:)?([0-9a-f]{12,63})$`)
+
+// DigestNames returns the normalised repository@digest of every name among names that carries a
+// digest, each once. names are an image's RepoTags and RepoDigests alike: the containerd image store
+// lists a digest name among the tags too. A caller builds ImageHolds.HeldDigests from the names of
+// every image of every node.
+func DigestNames(names []string) []string {
+	var out []string
+	for _, name := range names {
+		ref, err := registry.ParseRef(name)
+		if err != nil || ref.Digest == "" {
+			continue
+		}
+		if key := ref.Repo() + "@" + ref.Digest; !slices.Contains(out, key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// NamesImage reports whether ref, as a swarm service spec or a stack writes an image, names the copy
+// c:
+//
+//   - by the image's ID, in any form: the whole ID with or without sha256:, its first twelve
+//     characters or more, or any repository at that digest;
+//   - by repository and digest, when the copy carries that name;
+//   - by repository and tag, when ref has no digest, or when it has one that no copy anywhere holds.
+//
+// The last two are the digest-then-tag rule of the Images page's used-by counts, which are worked out
+// on their own and are not changed by this (D-02). heldDigests is DigestNames over every image of
+// every node. A nil one means no copy is known to hold the digest, so the tag counts, which protects
+// more.
+//
+// Names are compared as registry.ParseRef normalises them, so nginx and docker.io/library/nginx:latest
+// are one. A ref that does not parse names a copy only by an ID or by exactly the same text.
+func NamesImage(ref string, c ImageCopy, heldDigests map[string]bool) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return false
+	}
+	if c.ID != "" {
+		short := shortImageRef.FindStringSubmatch(ref)
+		if ImageNamedBySpec([]string{ref}, c.ID) || (short != nil && strings.HasPrefix(strings.TrimPrefix(c.ID, "sha256:"), short[1])) {
+			return true
+		}
+	}
+	names := slices.Concat(c.Tags, c.Digests)
+	spec, err := registry.ParseRef(ref)
+	if err != nil {
+		return !IsPlaceholder(ref) && slices.Contains(names, ref)
+	}
+	byTag := spec.Tag != ""
+	if spec.Digest != "" {
+		key := spec.Repo() + "@" + spec.Digest
+		if slices.Contains(DigestNames(names), key) {
+			return true
+		}
+		byTag = byTag && !heldDigests[key]
+	}
+	return byTag && slices.ContainsFunc(names, func(name string) bool {
+		have, err := registry.ParseRef(name)
+		return err == nil && have.Repo() == spec.Repo() && have.Tag == spec.Tag
+	})
 }
