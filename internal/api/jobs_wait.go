@@ -183,9 +183,7 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 func recheckWait(ctx context.Context, d JobsDeps, p *rbac.Principal, id string) error {
 	ok, err := httpx.StillAuthorizedErr(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
-			d.Log.Warn("a job wait could not re-check its credential", "job", id, "error", err)
-		}
+		// Not logged here: the recheck itself has logged the failed lookup, once, with the error.
 		return errWaitUnavailable
 	}
 	if !ok {

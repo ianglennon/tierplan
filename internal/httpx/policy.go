@@ -157,7 +157,8 @@ func (r *Router) recheck(route, method string, p *rbac.Principal, need rbac.Requ
 	return func(ctx context.Context) (bool, error) {
 		deny := func(why string, err error) (bool, error) {
 			if err != nil {
-				r.opts.Logger.Warn("a long-lived stream is no longer authorised", "route", route, "why", why, "error", err)
+				// The credential was not found unauthorised, only unchecked: the lookup failed.
+				r.opts.Logger.Warn("a long-lived stream's credential could not be re-checked", "route", route, "why", why, "error", err)
 			}
 			return false, err
 		}
