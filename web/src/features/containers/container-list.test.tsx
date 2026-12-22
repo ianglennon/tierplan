@@ -622,7 +622,9 @@ describe("container list: caption", () => {
     mount();
     await screen.findByText("shop-web");
     expect(
-      screen.getByText("Showing the first 500 of 612. Narrow the search to see the rest."),
+      screen.getByText(
+        "Showing the first 500 of 612. Narrow the search to see the rest. Select all stopped still covers every match.",
+      ),
     ).toBeTruthy();
     expect(screen.getByText("612 containers")).toBeTruthy();
   });

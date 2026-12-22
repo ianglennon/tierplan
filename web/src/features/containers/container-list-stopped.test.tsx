@@ -77,6 +77,10 @@ const stoppedOf = (rows: ContainerRow[]) =>
 
 // What the list matches for a request, before the page is cut.
 let matching: (url: URL) => ContainerRow[];
+// The server's stoppedCount, when a test wants another than the rows give.
+let stoppedCount: number | undefined;
+// Holds the list's own answer back.
+let listGate: Promise<void> | undefined;
 // What a page read (one that names an offset) answers, when a test wants something else.
 let pageAnswer:
   | ((offset: number, url: URL) => Response | Promise<Response> | undefined)
@@ -95,7 +99,7 @@ function pageOf(url: URL, offset: number) {
     total: all.length,
     truncated: offset + items.length < all.length,
     unfilteredTotal: all.length,
-    stoppedCount: stoppedOf(all),
+    stoppedCount: stoppedCount ?? stoppedOf(all),
     statusCounts: { running: 0, exited: 0, paused: 0, restarting: 0, unhealthy: 0 },
     nodes: [],
     notReporting: [],
@@ -104,6 +108,8 @@ function pageOf(url: URL, offset: number) {
 
 beforeEach(() => {
   matching = () => MATCHES;
+  stoppedCount = undefined;
+  listGate = undefined;
   pageAnswer = undefined;
   listUrls = [];
   pageReads = [];
@@ -148,6 +154,7 @@ beforeEach(() => {
         const at = url.searchParams.get("offset");
         if (at === null) {
           listUrls.push(url);
+          await listGate;
           return pageOf(url, 0);
         }
         pageReads.push(url);
@@ -177,7 +184,7 @@ function Harness({ initial }: { initial: ContainerSearch }) {
   );
 }
 
-async function mount(initial: ContainerSearch = { group: "none" }) {
+function draw(initial: ContainerSearch = { group: "none" }) {
   render(
     <QueryClientProvider client={client}>
       <TestRouter>
@@ -188,7 +195,12 @@ async function mount(initial: ContainerSearch = { group: "none" }) {
       </TestRouter>
     </QueryClientProvider>,
   );
-  await screen.findByText("job-06");
+}
+
+// Draws the list and waits for its rows, one of which is named by first.
+async function mount(initial?: ContainerSearch, first = "job-06") {
+  draw(initial);
+  await screen.findByText(first);
   await waitFor(() => expect(screen.getAllByRole("checkbox").length).toBeGreaterThan(0));
 }
 
@@ -200,10 +212,16 @@ const bar = () => screen.queryByRole("toolbar", { name: "Bulk actions" });
 const selected = (n: number) => screen.findByText(`${n} selected`);
 const failedToast = "Couldn't read every stopped container, so no more were selected. Try again.";
 
-// A response that is answered when the test says so.
-function deferred() {
-  let resolve: (r: Response) => void = () => {};
-  const promise = new Promise<Response>((r) => {
+const reasonShown = () =>
+  document.getElementById(button().getAttribute("aria-describedby") ?? "")?.textContent;
+const named = (name: string) => screen.findByRole("button", { name });
+const running = (n: number) =>
+  Array.from({ length: n }, (_, i) => row(`up-${two(i + 1)}`, { state: "running" }));
+
+// An answer that is given when the test says so.
+function deferred<T = Response>() {
+  let resolve: (r: T) => void = () => {};
+  const promise = new Promise<T>((r) => {
     resolve = r;
   });
   return { promise, resolve };
@@ -245,6 +263,23 @@ describe("container list: a selection that holds rows the list does not show", (
     await selected(56);
     expect(isOn("web")).toBe("true");
     expect(isOn("fresh")).toBe("true");
+  });
+
+  it("keeps a row ticked earlier and not shown, as it is now, when a second read finds it running", async () => {
+    await mount();
+    fireEvent.click(button());
+    await selected(54);
+    matching = () =>
+      MATCHES.map((r) => (r.name === "late-1" ? { ...r, state: "running" as const } : r));
+    fireEvent.click(box("job-06"));
+    await selected(53);
+    fireEvent.click(button());
+    await selected(54);
+    fireEvent.click(within(bar() as HTMLElement).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    const sent = posts.flatMap((p) => p.body.targets.map((t) => t.id));
+    expect(sent).toContain("id-late-2");
+    expect(sent).not.toContain("id-late-1");
   });
 
   it("selects the stopped rows of a folded group", async () => {
@@ -316,5 +351,135 @@ describe("container list: a selection that holds rows the list does not show", (
     expect(bar()).toBeNull();
     fireEvent.click(box("job-06"));
     expect(screen.getByText("1 selected")).toBeTruthy();
+  });
+});
+
+describe("container list: the Select all stopped button", () => {
+  it("shows no number and cannot be pressed while the list loads", async () => {
+    const gate = deferred<void>();
+    listGate = gate.promise;
+    draw();
+    const waiting = await named("Select all stopped");
+    expect(waiting.getAttribute("aria-disabled")).toBe("true");
+    expect(waiting.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(waiting);
+    expect(pageReads).toHaveLength(0);
+    gate.resolve();
+    await named("Select all stopped (54)");
+    expect(busy()).toBeNull();
+  });
+
+  it("shows no number while the rows of the last filter are still shown", async () => {
+    await mount();
+    await named("Select all stopped (54)");
+    const gate = deferred<void>();
+    listGate = gate.promise;
+    fireEvent.click(screen.getByRole("button", { name: "Updates available" }));
+    expect((await named("Select all stopped")).getAttribute("aria-disabled")).toBe("true");
+    gate.resolve();
+    await named("Select all stopped (54)");
+  });
+
+  it("says (0) and why when nothing is stopped", async () => {
+    matching = () => running(2);
+    await mount(undefined, "up-01");
+    await named("Select all stopped (0)");
+    expect(busy()).toBe("true");
+    expect(reasonShown()).toBe("There are no stopped containers here.");
+    fireEvent.click(button());
+    expect(pageReads).toHaveLength(0);
+  });
+
+  it("uses other words for none when a search is set", async () => {
+    matching = () => running(2);
+    await mount({ group: "none", q: "up" }, "up-01");
+    await named("Select all stopped (0)");
+    expect(busy()).toBe("true");
+    expect(reasonShown()).toBe("No stopped containers match these filters.");
+  });
+
+  it("groups the digits of the server's number and can be pressed", async () => {
+    stoppedCount = 1203;
+    await mount();
+    await named("Select all stopped (1,203)");
+    expect(busy()).toBeNull();
+  });
+
+  it("says Selecting… while it reads and ignores a second press", async () => {
+    const first = deferred();
+    pageAnswer = (offset) => (offset === 0 ? first.promise : undefined);
+    await mount();
+    fireEvent.click(await named("Select all stopped (54)"));
+    const reading = await named("Selecting…");
+    expect(reading.getAttribute("aria-disabled")).toBe("true");
+    expect(reading.querySelector('[data-slot="spinner"]')).not.toBeNull();
+    fireEvent.click(reading);
+    expect(pageReads).toHaveLength(1);
+    first.resolve(pageOf(pageReads[0] as URL, 0));
+    await selected(54);
+  });
+
+  it("says they are all selected until one is unticked, and keeps the focus", async () => {
+    await mount();
+    const press = await named("Select all stopped (54)");
+    press.focus();
+    fireEvent.click(press);
+    await selected(54);
+    await waitFor(() => expect(busy()).toBe("true"));
+    await waitFor(() => expect(button().textContent).toBe("Select all stopped (54)"));
+    expect(reasonShown()).toBe("All stopped containers are already selected.");
+    expect(document.activeElement).toBe(button());
+    fireEvent.click(box("job-06"));
+    await selected(53);
+    expect(busy()).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("says how many of the selected are not shown in the list", async () => {
+    await mount();
+    fireEvent.click(await named("Select all stopped (54)"));
+    expect(
+      await screen.findByText("Selected 54 stopped containers, including 6 not shown in the list."),
+    ).toBeTruthy();
+  });
+
+  it("says it for one", async () => {
+    matching = () => [...running(PAGE), row("late-1")];
+    await mount(undefined, "up-01");
+    fireEvent.click(await named("Select all stopped (1)"));
+    expect(
+      await screen.findByText("Selected 1 stopped container, including 1 not shown in the list."),
+    ).toBeTruthy();
+    await selected(1);
+  });
+
+  it("says nothing more when every selected row is shown", async () => {
+    matching = () => SHOWN;
+    const info = vi.spyOn(toast, "info");
+    await mount();
+    fireEvent.click(await named("Select all stopped (48)"));
+    await selected(48);
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it("can be used by a viewer, whose Remove keeps its reason", async () => {
+    role = "viewer";
+    await mount();
+    fireEvent.click(await named("Select all stopped (54)"));
+    await selected(54);
+    const remove = within(bar() as HTMLElement).getByRole("button", { name: "Remove…" });
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      document.getElementById(remove.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBeTruthy();
+  });
+
+  it("is named by the cap note as covering every match", async () => {
+    await mount();
+    expect(
+      screen.getByText(
+        "Showing the first 500 of 62. Narrow the search to see the rest. Select all stopped still covers every match.",
+      ),
+    ).toBeTruthy();
   });
 });

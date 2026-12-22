@@ -72,6 +72,7 @@ import {
   usePendingRows,
 } from "@/features/containers/pending";
 import { ContainerRowActions } from "@/features/containers/row-actions";
+import { SelectAllStopped } from "@/features/containers/select-all-stopped";
 import { SelfContainerBadge } from "@/features/containers/self-container-badge";
 import { NodesBanner } from "@/features/environments/nodes-banner";
 import { type BulkAction, BulkBar } from "@/features/resources/bulk-bar";
@@ -713,6 +714,13 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
   const canControl = useNeeds("containers.control", envId);
   const canRemove = useNeeds("containers.remove", envId);
 
+  async function pressSelectStopped() {
+    const got = await selectStopped();
+    if (got && got.hidden > 0) {
+      toastInfo(t("containers.list.stopped.hidden", { count: got.selected, hidden: got.hidden }));
+    }
+  }
+
   // The reason a bulk button cannot be used: the caller's role, or no chosen row
   // it applies to.
   function reasonFor(verb: Verb): string | undefined {
@@ -902,16 +910,14 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         >
           {t("updates.list.filter")}
         </Toggle>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="max-md:h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-          aria-disabled={selecting || undefined}
-          onClick={() => void selectStopped()}
-        >
-          {t("containers.list.stopped.label")}
-        </Button>
+        <SelectAllStopped
+          // The number for the last filter is not the number for this one.
+          count={data && !query.isPlaceholderData ? data.stoppedCount : undefined}
+          selected={selectedRows.filter(isStopped).length}
+          pending={selecting}
+          filtered={anyFilter}
+          onSelect={() => void pressSelectStopped()}
+        />
       </div>
     </div>
   );
