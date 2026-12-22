@@ -387,7 +387,7 @@ func heldDetail(node string, b janitor.ImageBlock) string {
 		for _, u := range b.Users {
 			names = append(names, u.Name)
 		}
-		return clipDetail("Can't tell: the compose file of stack " + joinMore(names, maxNamedUsers) + " can't be read. Fix it, then try again.")
+		return clipDetail("Can't tell: the images of stack " + joinMore(names, maxNamedUsers) + " can't be worked out. Fix it, then try again.")
 	}
 	return "TierPlan couldn't check whether it can go, so it was kept. Try again."
 }

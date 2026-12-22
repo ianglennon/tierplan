@@ -228,7 +228,7 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 			given: func(t *testing.T, f *envFix, e envBody) {
 				f.imageStack(t, e.ID, "shop", "services:\n  web:\n    image: nginx:1.27\n")
 			}},
-		{name: "a stack whose file is broken", age: 2 * time.Hour, code: "cannot_tell", detail: "the compose file of stack shop can't be read", source: "stack", users: []string{"stack:shop"},
+		{name: "a stack whose file is broken", age: 2 * time.Hour, code: "cannot_tell", detail: "the images of stack shop can't be worked out", source: "stack", users: []string{"stack:shop"},
 			given: func(t *testing.T, f *envFix, e envBody) {
 				f.imageStack(t, e.ID, "shop", "services: [\n")
 			}},

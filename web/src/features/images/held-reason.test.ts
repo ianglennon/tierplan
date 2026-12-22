@@ -133,13 +133,13 @@ const CASES: [string, Held, string, string][] = [
     "can't tell, a stack",
     { code: "cannot_tell", source: "stack", users: users("stack", "shop"), userCount: 1 },
     "Can't tell if it's used",
-    "Can't tell: the compose file of stack shop can't be read. Fix it, then try again.",
+    "Can't tell: the images of stack shop can't be worked out. Fix it, then try again.",
   ],
   [
     "can't tell, two stacks",
     { code: "cannot_tell", source: "stack", users: users("stack", "shop", "blog"), userCount: 2 },
     "Can't tell if it's used",
-    "Can't tell: the compose files of stack shop and 1 more can't be read. Fix them, then try again.",
+    "Can't tell: the images of stack shop and 1 more can't be worked out. Fix them, then try again.",
   ],
   [
     "can't tell, the services",
