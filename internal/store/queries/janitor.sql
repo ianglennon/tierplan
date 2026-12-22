@@ -225,3 +225,20 @@ ON CONFLICT (env_id, node_id, image_id) DO NOTHING;
 -- An image that is gone from its node, or has a name again: its clock stops.
 DELETE FROM image_dangling_seen
 WHERE env_id = ? AND node_id = ? AND image_id = ?;
+
+-- name: ListImageFirstSeen :many
+-- When TierPlan first saw each image of one environment on each node (Phase 48, D-04).
+SELECT node_id, image_id, first_seen_at FROM image_first_seen
+WHERE env_id = ?
+ORDER BY node_id, image_id;
+
+-- name: InsertImageFirstSeen :exec
+-- An image seen on a node for the first time: its clock starts, and one already running is kept.
+INSERT INTO image_first_seen (env_id, node_id, image_id, first_seen_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (env_id, node_id, image_id) DO NOTHING;
+
+-- name: DeleteImageFirstSeen :exec
+-- An image that is gone from its node: its time is forgotten, so one pulled again starts a new hour.
+DELETE FROM image_first_seen
+WHERE env_id = ? AND node_id = ? AND image_id = ?;

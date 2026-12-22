@@ -323,6 +323,13 @@ type ImageDanglingSeen struct {
 	FirstSeenAt int64
 }
 
+type ImageFirstSeen struct {
+	EnvID       string
+	NodeID      string
+	ImageID     string
+	FirstSeenAt int64
+}
+
 type ImageUpdateDefault struct {
 	ID             int64
 	Enabled        int64
