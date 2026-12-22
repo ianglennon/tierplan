@@ -355,6 +355,32 @@ describe("a deploy holds the environment", () => {
   });
 });
 
+describe("an operation that names no stack holds the environment", () => {
+  it.each([
+    ["image_delete", /^Unused images are being deleted on Prod, started/],
+    ["ingress", /^TierPlan is changing ingress on Prod, started/],
+  ])("words the %s hold without an empty stack name", async (kind, words) => {
+    previews = [preview({ items: [previewItem({ name: "web.1.aaa", ref: "c1" })] })];
+    runsAnswer = () =>
+      problem("operation_locked", 409, [
+        { location: "kind", message: kind },
+        { location: "started", message: new Date(Date.now() - 60_000).toISOString() },
+      ]);
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove 1 item" }));
+    const sheet = screen.getByRole("dialog");
+    expect((await within(sheet).findByText(words)).textContent).toMatch(words);
+    const reason = "Another operation is running on Prod. Try again when it finishes.";
+    expect(toasts.error).toHaveBeenCalledWith(reason);
+    const remove = within(sheet).getByRole("button", { name: "Remove 1 item" });
+    expect(remove.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      document.getElementById(remove.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toBe(reason);
+    expect(sheet.textContent).not.toMatch(/is deploying|A deploy is running|stack operation/);
+  });
+});
+
 describe("a user below Env Admin", () => {
   it("sees the preview but can't remove, and is told what it takes", async () => {
     me = makeMe({ envs: { [ENV]: "operator" } });

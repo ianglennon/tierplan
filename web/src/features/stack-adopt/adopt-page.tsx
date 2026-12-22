@@ -3,9 +3,10 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CircleX, Lock, SquareStack } from "lucide-react";
+import { CircleX, SquareStack } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { lockOfProblem } from "@/api/operation-lock";
 import {
   AdoptRequestError,
   adoptCheckQuery,
@@ -17,7 +18,6 @@ import {
 import type { StackVariable } from "@/api/stacks";
 import { isUnmanagedGone, managedStackIdOf, unmanagedStackQuery } from "@/api/unmanaged-stacks";
 import { NeedsTooltip } from "@/components/needs-tooltip";
-import { RelativeTime } from "@/components/relative-time";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,6 +44,7 @@ import {
   OrphanIdNote,
   PortainerAdvice,
 } from "@/features/stack-unmanaged/unmanaged-notes";
+import { OperationLockAlert } from "@/features/stacks/operation-lock-alert";
 import { useDocumentTitle } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -458,38 +459,11 @@ interface RefusalProps {
 // holds the environment.
 function Refusal({ err, envId, name, envName, onCheck }: RefusalProps) {
   const t = useT();
-  const link =
-    "rounded-sm text-accent-ink underline underline-offset-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
   const stackId = err.fieldOf("stackId");
 
   if (err.type === "operation_locked") {
-    const job = err.fieldOf("job");
-    const started = err.fieldOf("started");
-    return (
-      <Alert variant="warning" data-slot="operation-lock">
-        <Lock aria-hidden="true" />
-        <AlertDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-status-warning-text">
-          <span className="break-words">
-            {t("stackConverge.lock.before", { env: envName, stack: err.fieldOf("stack") })}{" "}
-            {started ? <RelativeTime value={started} /> : null}
-            {t("stackConverge.lock.after")}
-          </span>
-          {stackId && job ? (
-            <Link
-              to="/env/$envId/stacks/$stackId/deploys/$jobId"
-              params={{ envId, stackId, jobId: job }}
-              className={link}
-            >
-              {t("stackConverge.lock.openIt")}
-            </Link>
-          ) : stackId ? (
-            <Link to="/env/$envId/stacks/$stackId" params={{ envId, stackId }} className={link}>
-              {t("stackConverge.lock.openIt")}
-            </Link>
-          ) : null}
-        </AlertDescription>
-      </Alert>
-    );
+    const held = lockOfProblem((location) => err.fieldOf(location));
+    return <OperationLockAlert lock={held} envId={envId} envName={envName} />;
   }
 
   return (

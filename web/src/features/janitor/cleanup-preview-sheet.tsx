@@ -314,7 +314,9 @@ export function CleanupPreviewSheet({
   const lockReason = lock
     ? lock.kind === "janitor"
       ? t("janitor.refused.janitor", { env: envName })
-      : t("janitor.lock.waiting", { stack: lock.stackName })
+      : lock.stackName
+        ? t("janitor.lock.waiting", { stack: lock.stackName })
+        : t("janitor.lock.waitingOther", { env: envName })
     : undefined;
   const removeReason =
     permissionReason ??
@@ -360,7 +362,9 @@ export function CleanupPreviewSheet({
         toastError(
           held.kind === "janitor"
             ? t("janitor.refused.janitor", { env: envName })
-            : t("janitor.refused.deploy", { env: envName }),
+            : held.stackName
+              ? t("janitor.refused.deploy", { env: envName })
+              : t("janitor.lock.waitingOther", { env: envName }),
         );
       } else {
         toastError(t("janitor.refused.start.title"));

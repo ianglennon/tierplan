@@ -6,6 +6,7 @@ import { ArrowRight, CircleX, Lock, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { FLEET_BULK_MAX, type FleetSelected, useRunFleetUpdates } from "@/api/fleet";
+import { lockOfProblem } from "@/api/operation-lock";
 import {
   type MovedService,
   type UpdateHolder,
@@ -79,22 +80,20 @@ function lockOfPreview(lock: UpdatePreview["lock"]): LockView | undefined {
 
 // lockOfRefusal reads the holder a 409 operation_locked names (see the server's operationLocked).
 function lockOfRefusal(err: UpdateRequestError): LockView {
-  const kind = err.fieldOf("kind");
-  const stack = err.fieldOf("stack");
-  const workload = err.fieldOf("workload");
+  const held = lockOfProblem((location) => err.fieldOf(location));
   return {
     kind:
-      kind === "janitor"
-        ? "janitor"
-        : kind === "service_write"
+      held.kind === "janitor" || held.kind === "image_delete"
+        ? held.kind
+        : held.kind === "service_write"
           ? "service"
-          : kind === "update" || workload
+          : held.kind === "image_update" || held.workload
             ? "update"
             : "unknown",
-    stack: stack || undefined,
-    workload: workload || undefined,
-    started: err.fieldOf("started") || undefined,
-    jobId: err.fieldOf("job") || undefined,
+    stack: held.stackName || undefined,
+    workload: held.workload,
+    started: held.startedAt || undefined,
+    jobId: held.jobId || undefined,
   };
 }
 
@@ -106,13 +105,15 @@ function LockAlert({ lock, envId, envName }: { lock: LockView; envId: string; en
   const key =
     lock.kind === "janitor"
       ? "janitor"
-      : lock.kind === "service" && lock.workload
-        ? "service"
-        : lock.workload
-          ? "update"
-          : lock.stack
-            ? "stack"
-            : "other";
+      : lock.kind === "image_delete"
+        ? "imageDelete"
+        : lock.kind === "service" && lock.workload
+          ? "service"
+          : lock.workload
+            ? "update"
+            : lock.stack
+              ? "stack"
+              : "other";
   return (
     <Alert variant="warning" data-slot="operation-lock">
       <Lock aria-hidden="true" />

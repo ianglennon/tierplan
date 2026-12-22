@@ -12,6 +12,7 @@ import {
 import { useCallback, useEffect, useReducer, useState } from "react";
 
 import { api } from "@/api/client";
+import { lockOfProblem } from "@/api/operation-lock";
 import { type ProblemField, readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
 import type { StackJob } from "@/api/stacks";
@@ -669,7 +670,12 @@ export function useRunUpdate(envId: string) {
     },
     onError: (err) => {
       if (err.type === "operation_locked") {
-        toastError(t("updates.confirm.lockedToast", { environment: envName }));
+        const held = lockOfProblem((location) => err.fieldOf(location));
+        const key =
+          held.kind === "image_delete"
+            ? "updates.confirm.lockedToastImageDelete"
+            : "updates.confirm.lockedToast";
+        toastError(t(key, { environment: envName }));
       }
     },
     onSettled: () => refreshUpdates(queryClient, envId),

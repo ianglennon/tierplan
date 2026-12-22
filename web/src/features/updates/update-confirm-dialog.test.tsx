@@ -279,6 +279,54 @@ describe("UpdateConfirmDialog: what it shows", () => {
     expect(button.getAttribute("aria-disabled")).toBe("true");
   });
 
+  it("says unused images are being deleted, from the preview", async () => {
+    answerPreview = () =>
+      Response.json(
+        preview({ lock: { kind: "image_delete", by: "ada", started: new Date().toISOString() } }),
+      );
+    mount();
+    const alert = await screen.findByText(/Unused images are being deleted on Prod, started/);
+    expect(alert.textContent).toContain(
+      "Only one operation runs at a time. Try again when it finishes.",
+    );
+    expect(screen.queryByText(/Another stack operation/)).toBeNull();
+    expect((await commit()).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("says unused images are being deleted, from the 409 that refused the click", async () => {
+    answerRun = () => {
+      answerPreview = () =>
+        Response.json(
+          preview({ lock: { kind: "image_delete", by: "ana", started: new Date().toISOString() } }),
+        );
+      return Response.json(
+        {
+          type: "operation_locked",
+          status: 409,
+          title: "Conflict",
+          errors: [
+            { location: "kind", message: "image_delete" },
+            { location: "started", message: new Date().toISOString() },
+          ],
+        },
+        { status: 409 },
+      );
+    };
+    mount();
+    fireEvent.click(await commit());
+    const alert = await screen.findByText(/Unused images are being deleted on Prod, started/);
+    expect(alert.textContent).toContain(
+      "Only one operation runs at a time. Try again when it finishes.",
+    );
+    expect(
+      await screen.findByText(
+        "Unused images are being deleted on Prod. Try again when it finishes.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/A deploy is running/)).toBeNull();
+    expect(screen.queryByText(/Another stack operation/)).toBeNull();
+  });
+
   it("offers a retry when the preview cannot be read", async () => {
     answerPreview = () => Response.json({ status: 500, title: "x" }, { status: 500 });
     mount();
