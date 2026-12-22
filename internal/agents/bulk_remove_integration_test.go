@@ -208,13 +208,11 @@ func TestBulkRemoveLeavesAStoppedStackStartable(t *testing.T) {
 // only on record, with nothing holding the environment's lock, keeps its containers too (48-10): the
 // test writes that record itself, as a server that had just restarted would find it.
 //
-// The agent runs with TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES, which a host owner sets. Without it the
-// update cannot get this far: the engine reports its default masked and read-only paths for every
-// container, the update sends them with the replacement, and the agent's policy refuses a create that
-// names any (agent_host_policy). That is a defect of the image update of a plain container, older than
-// the bulk remove and recorded in the phase's deferred items; drop the setting here when it is fixed.
+// The agent has its default policy, which refuses a create that names masked or read-only paths. The
+// engine reports its default ones for every container, so the update must not send them; the replacement
+// then has the engine's defaults, as the old container had.
 func TestBulkRemoveSkipsAnUpdateInProgress(t *testing.T) {
-	f := startSAFixWith(t, dockertest.RegistryOptions{}, true)
+	f := startSAFix(t, dockertest.RegistryOptions{})
 	dockertest.ForwardRegistry(t, f.host)
 	addFixtureCredential(t, f.srv, f.registry, "tp")
 	image := f.registry + "/tp/web:1"
@@ -224,6 +222,14 @@ func TestBulkRemoveSkipsAnUpdateInProgress(t *testing.T) {
 	sh(t, f.host, "docker run -d --name web --stop-signal SIGKILL --health-cmd 'test -f /ready' --health-interval 1s --health-start-period 5m "+image)
 	sh(t, f.host, "docker exec web touch /ready")
 	oldID, _, _ := f.container(t, "web")
+	paths := func(id string) string {
+		t.Helper()
+		return sh(t, f.host, "docker inspect -f '{{json .HostConfig.MaskedPaths}} {{json .HostConfig.ReadonlyPaths}}' "+id)
+	}
+	oldPaths := paths(oldID)
+	if !strings.Contains(oldPaths, "/proc/kcore") || !strings.Contains(oldPaths, "/proc/sysrq-trigger") {
+		t.Fatalf("the engine reports %s, want its default masked and read-only paths", oldPaths)
+	}
 	// A second name of the first build in the same repository: on the containerd image store an image whose
 	// only tag moves away has no digest reference left either, and the check then cannot tell what web runs.
 	sh(t, f.host, "docker tag "+image+" "+f.registry+"/tp/web:kept")
@@ -309,6 +315,8 @@ func TestBulkRemoveSkipsAnUpdateInProgress(t *testing.T) {
 	}
 	if id, state, ok := f.container(t, "web"); !ok || id != newID || state != "running" {
 		t.Errorf("web after the update: %s %s %v, want %s running", id, state, ok, newID)
+	} else if got := paths(id); got != oldPaths {
+		t.Errorf("the replacement's masked and read-only paths = %s, want the engine's defaults %s", got, oldPaths)
 	}
 	if r := f.removeContainers(t, uuid.NewString(), nodeID, oldID)[0]; r.Code != "not_found" {
 		t.Errorf("the container that is gone: %+v, want not_found", r)
