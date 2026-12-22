@@ -1276,9 +1276,13 @@ describe("container list: every bulk action", () => {
     expect(confirm.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Force (stop if running)" }));
     fireEvent.click(confirm);
-    await waitFor(() => expect(actionPosts).toHaveLength(1));
-    expect(actionPosts[0]?.path).toBe(`/api/env/${ENV}/containers/remove`);
-    expect(actionPosts[0]?.body).toMatchObject({ force: true, removeVolumes: false });
+    await waitFor(() => expect(actionPosts).toHaveLength(2));
+    expect(actionPosts.map((p) => p.path)).toEqual(
+      Array(2).fill(`/api/env/${ENV}/containers/remove`),
+    );
+    // The stopped one goes without Force, the running one with it.
+    expect(actionPosts[0]?.body).toMatchObject({ force: false, removeVolumes: false });
+    expect(actionPosts[1]?.body).toMatchObject({ force: true, removeVolumes: false });
     expect(await screen.findByText("Removed 2 containers.")).toBeTruthy();
   });
 

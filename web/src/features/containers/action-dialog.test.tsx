@@ -475,7 +475,7 @@ describe("ActionDialog remove", () => {
     ).toBe("true");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Force (stop if running)" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove 2 containers" }));
-    await waitFor(() => expect(posts()).toHaveLength(1));
+    await waitFor(() => expect(posts()).toHaveLength(2));
     expect(await screen.findByText("Removed 2 containers.")).toBeTruthy();
   });
 

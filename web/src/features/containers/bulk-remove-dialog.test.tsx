@@ -323,8 +323,15 @@ describe("bulk Remove: Force", () => {
     fireEvent.click(forceBox(dialog) as HTMLElement);
     await waitFor(() => expect(confirm.getAttribute("aria-disabled")).not.toBe("true"));
     fireEvent.click(confirm);
-    await waitFor(() => expect(posts()).toHaveLength(1));
-    expect(body().force).toBe(true);
+    // Force is for the running one: "a" goes without it, so if it has started since it is refused.
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    const sent = posts().map((p) => p.body as NonNullable<Sent["body"]>);
+    expect(sent.map((b) => [b.force, b.targets.map((x: { id: string }) => x.id)])).toEqual([
+      [false, [row("a").id]],
+      [true, [running("b").id]],
+    ]);
+    expect(sent[0]?.bulkId).toMatch(UUID);
+    expect(sent[1]?.bulkId).toBe(sent[0]?.bulkId);
   });
 
   it("forgets a ticked Force once no container that is sent needs it", async () => {

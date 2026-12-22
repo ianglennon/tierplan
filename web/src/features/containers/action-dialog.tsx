@@ -180,6 +180,8 @@ export function useBulkRunner(envId: string) {
         body,
         targets: rows.map((r) => ({ nodeId: r.nodeId, id: r.id })),
         bulkId,
+        // A bulk remove forces only what was running when the person agreed to it.
+        forced: verb === "remove" && bulkId !== undefined ? rows.map(needsForce) : undefined,
       });
       // A container that was not done goes back to its real state at once.
       pend.release(keys.filter((_, i) => results[i]?.result !== "done"));

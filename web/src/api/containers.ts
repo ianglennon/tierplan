@@ -131,13 +131,40 @@ export type BulkResults = ContainerActionResult[] & { bulkId?: string };
 // the server holds to the bulk rules (D-22). The results are merged in the order
 // asked. If the first chunk is refused as a whole, that is thrown; if a later
 // one is, its targets are answered as failed and the earlier chunks stand.
+//
+// force is one flag for a whole request. forced says, target by target, which of them
+// a forced bulk remove means: the others go in requests of their own without it, so a
+// container that has started since the list was read is refused and not stopped (D-19).
 export function runBulk(
   envId: string,
   body: BulkBody,
   targets: ContainerActionTarget[],
   bulkId?: string,
+  forced?: readonly boolean[],
 ): Promise<BulkResults> {
-  return runChunks(envId, body, targets, bulkId);
+  return runChunks(envId, body, targets, bulkId, forced);
+}
+
+// chunksOf splits the targets into requests, each as the positions of its targets.
+function chunksOf(
+  body: BulkBody,
+  count: number,
+  forced: readonly boolean[] | undefined,
+): { body: BulkBody; at: number[] }[] {
+  const all = Array.from({ length: count }, (_, i) => i);
+  const groups =
+    body.kind === "remove" && body.force && forced
+      ? [
+          { body: { ...body, force: false }, at: all.filter((i) => !forced[i]) },
+          { body, at: all.filter((i) => forced[i]) },
+        ]
+      : [{ body, at: all }];
+  return groups.flatMap((g) =>
+    Array.from({ length: Math.ceil(g.at.length / BULK_CHUNK) }, (_, n) => ({
+      body: g.body,
+      at: g.at.slice(n * BULK_CHUNK, (n + 1) * BULK_CHUNK),
+    })),
+  );
 }
 
 async function runChunks(
@@ -145,27 +172,34 @@ async function runChunks(
   body: BulkBody,
   targets: ContainerActionTarget[],
   own: string | undefined,
+  forced: readonly boolean[] | undefined,
 ): Promise<BulkResults> {
   const results: BulkResults = [];
   let bulkId = own;
-  for (let at = 0; at < targets.length; at += BULK_CHUNK) {
-    const chunk = targets.slice(at, at + BULK_CHUNK);
+  let first = true;
+  for (const chunk of chunksOf(body, targets.length, forced)) {
+    const asked = chunk.at.map((i) => targets[i] as ContainerActionTarget);
     try {
-      const answer = await post(envId, body, chunk, bulkId);
+      const answer = await post(envId, chunk.body, asked, bulkId);
       bulkId ??= answer.bulkId;
-      results.push(...answer.results);
+      chunk.at.forEach((i, n) => {
+        const r = answer.results[n];
+        if (r) results[i] = r;
+      });
     } catch (e) {
-      if (at === 0) throw e;
-      for (const t of chunk) {
-        results.push({
+      if (first) throw e;
+      chunk.at.forEach((i, n) => {
+        const t = asked[n] as ContainerActionTarget;
+        results[i] = {
           nodeId: t.nodeId,
           id: t.id,
           name: t.id,
           result: "failed",
           code: "action_failed",
-        });
-      }
+        };
+      });
     }
+    first = false;
   }
   if (bulkId !== undefined) results.bulkId = bulkId;
   return results;
@@ -188,6 +222,8 @@ export interface BulkVariables {
   targets: ContainerActionTarget[];
   // The caller's own ID for the operation, for a bulk of any size.
   bulkId?: string;
+  // Which targets a forced bulk remove forces; see runBulk.
+  forced?: readonly boolean[];
 }
 
 // useBulkAction is the mutation behind the dialogs and the bulk bar. It does not
@@ -195,7 +231,8 @@ export interface BulkVariables {
 export function useBulkAction(envId: string) {
   const queryClient = useQueryClient();
   return useMutation<BulkResults, ActionRequestError, BulkVariables>({
-    mutationFn: ({ body, targets, bulkId }) => runBulk(envId, body, targets, bulkId),
+    mutationFn: ({ body, targets, bulkId, forced }) =>
+      runBulk(envId, body, targets, bulkId, forced),
     retry: false,
     onSettled: () => refreshAfter(queryClient, envId),
   });
