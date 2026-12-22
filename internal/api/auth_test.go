@@ -208,7 +208,10 @@ type authFixture struct {
 	stackLocks *stackops.Locks
 	// exporting is what the image routes are told the scan service is exporting; nil is nothing.
 	exporting janitor.ExportSet
-	stackDeps api.StacksDeps
+	// imagesDeps, when set, changes what the image routes are built with, so that a test can leave a
+	// source of the guards out.
+	imagesDeps func(*api.ImagesDeps)
+	stackDeps  api.StacksDeps
 	// stackBeforeJob is called in a deploy just before its job starts (plan 07-18).
 	stackBeforeJob func(context.Context)
 	// stackBeforeLock is called just before a stack operation takes the environment's lock, which is after the
@@ -677,7 +680,11 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Log: log,
 		})
 		api.RegisterVolumes(r, api.VolumesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SizesTimeout: f.volumeSizesTimeout, Log: log})
-		api.RegisterImages(r, api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Store: f.st, Now: f.clk.now, Locks: f.stackLocks, Exporting: f.exporting, Log: log})
+		images := api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Store: f.st, StackImages: stackops.ImageFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}, Log: log}, Now: f.clk.now, Locks: f.stackLocks, Exporting: f.exporting, Log: log}
+		if f.imagesDeps != nil {
+			f.imagesDeps(&images)
+		}
+		api.RegisterImages(r, images)
 		if f.jobHub == nil {
 			f.jobHub = jobs.New(jobs.Options{})
 			t.Cleanup(f.jobHub.Close)

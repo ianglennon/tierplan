@@ -1584,7 +1584,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Configs:          api.ConfigsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
 		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Log: log},
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
-		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
+		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, StackImages: stackops.ImageFacts{Repo: janitorFacts.Repo, Log: log}, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
 		Jobs:             api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled},
 		Stacks:           stacksDeps,

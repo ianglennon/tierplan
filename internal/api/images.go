@@ -43,9 +43,12 @@ type ImagesDeps struct {
 	Checker *rbac.Checker
 	// SelfContainerID marks TierPlan's own container, for the routes that act on images.
 	SelfContainerID string
-	// Store holds the stacks and the keeps a bulk delete of unused images is judged against. Without
-	// one neither can be read, so such a delete removes nothing.
+	// Store holds the keeps and the first-seen times a bulk delete of unused images is judged against.
+	// Without one neither can be read, so such a delete removes nothing.
 	Store *store.Store
+	// StackImages says which images the environment's stacks name. One that is not configured means
+	// the stacks are unread, so a bulk delete of unused images removes nothing.
+	StackImages stackops.ImageFacts
 	// Now is the clock the grace of a recently pulled image is measured by; nil means time.Now.
 	Now func() time.Time
 	// Locks is the operation lock of the environments, which a bulk delete of unused images holds.

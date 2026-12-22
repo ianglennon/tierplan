@@ -73,6 +73,11 @@ type ImageRemoveResult struct {
 	Result  string `json:"result" enum:"done,failed,skipped" doc:"done: the image and all its names are gone from the node. failed: it was refused or could not be sent; code says why. skipped: the image was left alone on purpose: it has a name and the request was a bulk delete of dangling images (code not_dangling), or the request has scope unused and something holds the image; code says what"`
 	Code    string `json:"code,omitempty" enum:"image_in_use,not_dangling,named_by_stack,kept,recently_pulled,cannot_tell,name_added,not_found,node_unreachable,host_read_only,agent_policy_denied,action_failed" doc:"Why a target failed or was skipped. not_dangling (with result skipped): the image has a name and the request was a bulk delete of dangling images; nothing was sent. image_in_use: a container on the node, running or not, or a swarm service spec references the image, or with scope unused a vulnerability scan is reading it; detail names up to 5 users. named_by_stack: scope unused only, a stack of the environment names the image. kept: scope unused only, the image is labelled tierplan.keep=true or was kept from the Janitor page. recently_pulled: scope unused only, the image was pulled or tagged less than an hour ago, or nobody can say when; detail says from when it can be deleted. cannot_tell: scope unused only, something that would say whether the image is used could not be read, so it was kept. name_added: scope unused only, the image was given a name while it was being removed, so it is kept under that name. not_found: the node has no such image, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm with scope dangling no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message"`
 	Detail  string `json:"detail,omitempty" doc:"A plain sentence, or for action_failed the engine's message, at most 300 characters"`
+	// The four below say what held a target of scope unused, for a client that words them itself (D-08).
+	Users     []ImageUserBody `json:"users,omitempty" doc:"Scope unused only: what uses the image, at most 5; userCount says how many there are. With code cannot_tell and source stack, the stacks whose images could not be read"`
+	UserCount int             `json:"userCount,omitempty" doc:"Scope unused only: how many users there are, which can be more than users lists"`
+	Source    string          `json:"source,omitempty" enum:"label,janitor,stack,services,containers,records" doc:"Scope unused only. With code kept: who said to keep the image, its tierplan.keep=true label (label), the Janitor page (janitor) or TierPlan's records (records). With code cannot_tell: what could not be read, the images of a stack (stack), the swarm's services (services), the node's containers (containers) or TierPlan's own records (records)"`
+	Until     string          `json:"until,omitempty" format:"date-time" doc:"Scope unused only, code recently_pulled: from when the image can be deleted, RFC 3339 in UTC. Absent when nobody can say"`
 }
 
 // ImageRemoveResponse is the per-target outcome, in request order.
@@ -159,7 +164,10 @@ func registerImageRemove(r *httpx.Router, d ImagesDeps) {
 			"The containers are read again from the node just before each removal and the service specs from a manager, and a container that starts between the check and the call makes the engine refuse and is answered image_in_use too. On a swarm whose services cannot be read nothing is removed and the target is node_unreachable. " +
 			"An image the node does not have is failed with code not_found and writes no audit row. One that fails never stops the others. " +
 			"With scope dangling, the default, a request that names more than one image, or sends a bulkId, is a bulk delete of dangling images: a target whose image has a name is skipped with code not_dangling, nothing is sent for it and it writes no audit row, whatever the browser sent. One image, on one or several nodes, is removed whatever its names. " +
-			"With scope unused every target, even a single one, is removed only when nothing is found to use it, judged again on its node just before the removal on the names and labels the engine reports then; a target that something holds is skipped with a code that says what and writes no audit row. An image that has names is removed by untagging the names that were checked, tags before digests, and goes with its last one: it is never deleted by ID, so a name added meanwhile keeps it (name_added), and what had been taken off it by then is audited as image.untagged. The request holds the environment's operation lock: while a deploy, an update, a janitor run or another such delete holds it, the whole request is refused with 409 operation_locked, nothing is read from a node, sent or audited, and it is never queued. A client that sends a long delete in several requests takes and frees the lock once per request. " +
+			"With scope unused every target, even a single one, is removed only when nothing is found to use it, judged again on its node just before the removal on the names and labels the engine reports then; a target that something holds is skipped with a code that says what and writes no audit row. " +
+			"What may hold an image, in the order that decides which is answered: a container on its node, running or not, or a vulnerability scan reading it; a swarm service, by its current spec or the one it would roll back to; a stack of the environment, by its draft, its latest good revision or that revision's pins; the tierplan.keep=true label or a keep from the Janitor page; and a grace of one hour since the image was pulled or tagged, or first seen by TierPlan where the engine has no such time. A delete never starts that clock. " +
+			"The services, stacks, keeps and first-seen times are read once per request; each image's names, labels and containers are read again on its node. A source that cannot be read keeps every image it could have held: cannot_tell, with the source. " +
+			"A skipped result names what held the image in users, userCount, source and until. An image that has names is removed by untagging the names that were checked, tags before digests, and goes with its last one: it is never deleted by ID, so a name added meanwhile keeps it (name_added), and what had been taken off it by then is audited as image.untagged. The request holds the environment's operation lock: while a deploy, an update, a janitor run or another such delete holds it, the whole request is refused with 409 operation_locked, nothing is read from a node, sent or audited, and it is never queued. A client that sends a long delete in several requests takes and frees the lock once per request. " +
 			"Needs images.delete (Operator) on the environment. " +
 			"With more than one target (or a bulkId sent) every audit row of the request carries the same bulk detail, a UUIDv7 the server makes when the client sends none, and the response returns it. " +
 			"Every attempt on an image the node has is audited as image.removed, failures included.",
@@ -216,7 +224,7 @@ func readImageCheck(ctx context.Context, d ImagesDeps, envID string) (imageCheck
 	if err != nil {
 		return imageCheck{}, snapshotProblem(d.Log, envID, err)
 	}
-	chk := imageCheck{agg: agg, swarm: agg.Target.Probe.Type == dockerx.TypeSwarmManager || agg.Target.Probe.Type == dockerx.TypeSwarmWorker}
+	chk := imageCheck{agg: agg, swarm: swarmAggregate(agg)}
 	var refs []dockerx.ServiceRef
 	if chk.swarm {
 		refs, chk.svcErr = liveServiceRefs(ctx, d, envID)
@@ -277,6 +285,9 @@ type imageOutcome struct {
 	removed, asRemove bool
 	// skipped says the image was left alone on purpose by a guard of scope unused.
 	skipped bool
+	// block is what held an image of scope unused: the guard's own, or the containers found when the
+	// engine refused.
+	block janitor.ImageBlock
 }
 
 // runImageOps does each op on its node, a few at once and at most perNodeCalls to one node,
@@ -506,6 +517,8 @@ func removeImages(ctx context.Context, d ImagesDeps, p *rbac.Principal, envID, e
 				results[i].Result = actionSkipped
 			}
 		}
+		results[i].Users, results[i].UserCount = userBodies(o.block.Users), len(o.block.Users)
+		results[i].Source, results[i].Until = o.block.Source, rfc3339(o.block.Until)
 	}
 	return &ImageRemoveOutput{CacheControl: "no-store", Body: ImageRemoveResponse{BulkID: bulkID, Results: results}}, nil
 }

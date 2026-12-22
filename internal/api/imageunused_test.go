@@ -15,15 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
-// Bulk delete of unused images, scope unused (plan 48-01, CLEAN-02, D-04 to D-10). Docker is a fake
+// Bulk delete of unused images, scope unused (plans 48-01 and 48-08, CLEAN-02, D-04 to D-10). Docker is a fake
 // daemon behind the real monitor, snapshot cache and aggregator; the router and policy are the real
 // ones, and the grace is measured by the fixture's clock.
 
@@ -171,12 +173,15 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 		given func(t *testing.T, f *envFix, e envBody)
 		// code is empty for a target that is removed; detail is a part of its sentence.
 		code, detail string
+		// users, source and until are what the result says held it, users written kind:name.
+		users         []string
+		source, until string
 	}{
-		{name: "a stopped container", age: 2 * time.Hour, code: "image_in_use", detail: "container old-cache",
+		{name: "a stopped container", age: 2 * time.Hour, code: "image_in_use", detail: "Used by container old-cache. Remove the container first.", users: []string{"container:old-cache"},
 			cfg: func(c *dockertest.FakeConfig) {
 				c.Containers = []dockertest.FakeContainer{{ID: "c-old", Names: []string{"/old-cache"}, Image: "app:1", ImageID: unFree, State: "exited"}}
 			}},
-		{name: "a scan's export", age: 2 * time.Hour, code: "image_in_use", detail: "a vulnerability scan",
+		{name: "a scan's export", age: 2 * time.Hour, code: "image_in_use", detail: "A vulnerability scan is reading it.", users: []string{"scan:"},
 			given: func(t *testing.T, f *envFix, e envBody) {
 				f.exporting = exports{e.ID, e.ID, unFree}
 				f.h = f.build(t)
@@ -186,7 +191,7 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 				f.exporting = exports{e.ID, "another-node", unFree}
 				f.h = f.build(t)
 			}},
-		{name: "a container list that fails inside the node call", age: 2 * time.Hour, code: "cannot_tell", detail: "containers",
+		{name: "a container list that fails inside the node call", age: 2 * time.Hour, code: "cannot_tell", detail: "couldn't read the containers on node-1", source: "containers",
 			cfg: func(c *dockertest.FakeConfig) {
 				// The list fails from the moment the image has been inspected, which is inside the call
 				// that would remove it.
@@ -201,9 +206,9 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 					return ""
 				}
 			}},
-		{name: "the keep label", age: 2 * time.Hour, code: "kept", detail: "tierplan.keep",
+		{name: "the keep label", age: 2 * time.Hour, code: "kept", detail: "tierplan.keep", source: "label",
 			cfg: func(c *dockertest.FakeConfig) { c.Images[0].Labels = map[string]string{"tierplan.keep": "true"} }},
-		{name: "a keep of the Janitor page", age: 2 * time.Hour, code: "kept", detail: "Janitor page",
+		{name: "a keep of the Janitor page", age: 2 * time.Hour, code: "kept", detail: "Janitor page", source: "janitor",
 			given: func(t *testing.T, f *envFix, e envBody) {
 				if _, err := f.st.Q.InsertJanitorKeep(testsupport.Context(t), sqlc.InsertJanitorKeepParams{
 					EnvID: e.ID, Kind: "image", NodeID: e.ID, Ref: unFree, Name: "app:1", KeptBy: "id-admin", KeptAt: f.clk.now().UnixNano(),
@@ -211,18 +216,47 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{name: "tagged 59m59s ago", age: time.Hour - time.Second, code: "recently_pulled", detail: "2026-01-01T00:00:01Z"},
+		{name: "tagged 59m59s ago", age: time.Hour - time.Second, code: "recently_pulled", detail: "Deletable after 2026-01-01T00:00:01Z.", until: "2026-01-01T00:00:01Z"},
 		{name: "tagged exactly 1 hour ago", age: time.Hour},
-		{name: "no tag time", code: "recently_pulled", detail: "Nobody can say"},
-		{name: "a stack in the environment", age: 2 * time.Hour, code: "cannot_tell", detail: "stack shop",
+		{name: "no tag time", code: "recently_pulled", detail: "TierPlan has only just seen it."},
+		{name: "a stack that names it", age: 2 * time.Hour, code: "named_by_stack", detail: "Stack shop names it.", users: []string{"stack:shop"},
 			given: func(t *testing.T, f *envFix, e envBody) {
-				_, _, err := stackops.Repo{Store: f.st, Vault: f.v}.CreateStack(testsupport.Context(t), e.ID, "shop", stacks.TargetStandalone, "ada",
-					stacks.WorkingCopy{Files: []stacks.File{{Path: stacks.ComposeFile, Content: []byte("services:\n  web:\n    image: nginx:1.27\n")}}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				f.imageStack(t, e.ID, "shop", "services:\n  web:\n    image: app:1\n")
 			}},
-		{name: "a swarm", age: 2 * time.Hour, code: "cannot_tell", detail: "services",
+		{name: "a stack that names another image", age: 2 * time.Hour,
+			given: func(t *testing.T, f *envFix, e envBody) {
+				f.imageStack(t, e.ID, "shop", "services:\n  web:\n    image: nginx:1.27\n")
+			}},
+		{name: "a stack whose file is broken", age: 2 * time.Hour, code: "cannot_tell", detail: "the compose file of stack shop can't be read", source: "stack", users: []string{"stack:shop"},
+			given: func(t *testing.T, f *envFix, e envBody) {
+				f.imageStack(t, e.ID, "shop", "services: [\n")
+			}},
+		{name: "a list of stacks that fails", age: 2 * time.Hour, code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",
+			given: func(t *testing.T, f *envFix, e envBody) { f.breakTable(t, "stacks") }},
+		{name: "stacks that are not wired", age: 2 * time.Hour, code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",
+			given: func(t *testing.T, f *envFix, e envBody) {
+				f.imagesDeps = func(d *api.ImagesDeps) { d.StackImages = stackops.ImageFacts{} }
+				f.h = f.build(t)
+			}},
+		{name: "keeps that cannot be read", age: 2 * time.Hour, code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",
+			given: func(t *testing.T, f *envFix, e envBody) { f.breakTable(t, "janitor_keeps") }},
+		{name: "no store", age: 2 * time.Hour, code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",
+			given: func(t *testing.T, f *envFix, e envBody) {
+				f.imagesDeps = func(d *api.ImagesDeps) { d.Store = nil }
+				f.h = f.build(t)
+			}},
+		{name: "first-seen times that cannot be read", code: "cannot_tell", detail: "TierPlan couldn't check", source: "records",
+			given: func(t *testing.T, f *envFix, e envBody) { f.breakTable(t, "image_first_seen") }},
+		// The engine's own time is enough where it has one.
+		{name: "first-seen times that cannot be read, with a tag time", age: 2 * time.Hour,
+			given: func(t *testing.T, f *envFix, e envBody) { f.breakTable(t, "image_first_seen") }},
+		{name: "first seen 59 minutes ago", code: "recently_pulled", detail: "Deletable after 2026-01-01T00:01:00Z.", until: "2026-01-01T00:01:00Z",
+			given: func(t *testing.T, f *envFix, e envBody) { f.firstSeen(t, e.ID, e.ID, unFree, 59*time.Minute) }},
+		{name: "first seen exactly 60 minutes ago",
+			given: func(t *testing.T, f *envFix, e envBody) { f.firstSeen(t, e.ID, e.ID, unFree, time.Hour) }},
+		{name: "first seen on another node only", code: "recently_pulled", detail: "only just seen",
+			given: func(t *testing.T, f *envFix, e envBody) { f.firstSeen(t, e.ID, "another-node", unFree, 2*time.Hour) }},
+		{name: "a swarm with no reader of its services", age: 2 * time.Hour, code: "cannot_tell", detail: "no swarm manager has answered", source: "services",
 			cfg: func(c *dockertest.FakeConfig) { c.SwarmState, c.SwarmControl, c.Nodes = "active", true, 1 }},
 	}
 	for _, tc := range cases {
@@ -242,8 +276,10 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 			post := f.imageDeleter(t, e, "ops", "operator")
 
 			// One target and no bulk ID: the guards do not depend on how many are asked for.
-			got := removedBody(t, post("remove", removeUnusedJSON("", e.ID, unFree)), 1)
+			rec := post("remove", removeUnusedJSON("", e.ID, unFree))
+			got := removedBody(t, rec, 1)
 			r := got.Results[0]
+			held := heldResults(t, rec.Body.Bytes())[0]
 			if tc.code == "" {
 				if r.Result != "done" || !slices.Equal(deletedNames(f.fake), []string{"app:1"}) {
 					t.Fatalf("result = %+v, writes = %v, want it removed by its name", r, f.fake.Writes())
@@ -258,6 +294,17 @@ func TestUnusedDeleteSkipsWhatAGuardHolds(t *testing.T) {
 			}
 			if rows := f.imageAudits(t); len(rows) != 0 {
 				t.Fatalf("audit rows = %+v, want none for a skipped target", rows)
+			}
+			if users := held.users(); !slices.Equal(users, tc.users) || held.UserCount != len(tc.users) || held.Source != tc.source || held.Until != tc.until {
+				t.Fatalf("result = %+v, want users %v, source %q and until %q", held, tc.users, tc.source, tc.until)
+			}
+			if tc.code != "recently_pulled" {
+				return
+			}
+			// Asking again changes nothing: a delete starts no clock (D-04).
+			again := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree)).Body.Bytes())[0]
+			if again.Code != held.Code || again.Until != held.Until || again.Detail != held.Detail {
+				t.Fatalf("asked again = %+v, first %+v", again, held)
 			}
 		})
 	}
@@ -406,7 +453,7 @@ func TestUnusedDeleteAnEngineRefusalIsInUse(t *testing.T) {
 	f, e := unusedEnv(t, cfg)
 	post := f.imageDeleter(t, e, "ops", "operator")
 	got := removedBody(t, post("remove", removeUnusedJSON("", e.ID, unDangA)), 1)
-	if r := got.Results[0]; r.Result != "skipped" || r.Code != "image_in_use" {
+	if r := got.Results[0]; r.Result != "skipped" || r.Code != "image_in_use" || !strings.Contains(r.Detail, "The engine still needs this image") {
 		t.Fatalf("result = %+v, want skipped image_in_use", r)
 	}
 	if w := imageWrites(f.fake); len(w) != 1 || forced(f.fake) {
@@ -542,4 +589,249 @@ func TestUnusedDeleteRefusesAnUnknownScope(t *testing.T) {
 	if w := imageWrites(f.fake); len(w) != 0 {
 		t.Fatalf("writes = %v, want none", w)
 	}
+}
+
+// heldResult is a result with the fields that say what held its image.
+type heldResult struct {
+	NodeID    string              `json:"nodeId"`
+	ImageID   string              `json:"imageId"`
+	Result    string              `json:"result"`
+	Code      string              `json:"code"`
+	Detail    string              `json:"detail"`
+	Users     []api.ImageUserBody `json:"users"`
+	UserCount int                 `json:"userCount"`
+	Source    string              `json:"source"`
+	Until     string              `json:"until"`
+}
+
+// users writes each user as kind:name.
+func (r heldResult) users() []string {
+	var out []string
+	for _, u := range r.Users {
+		out = append(out, u.Kind+":"+u.Name)
+	}
+	return out
+}
+
+func heldResults(t *testing.T, body []byte) []heldResult {
+	t.Helper()
+	var got struct {
+		Results []heldResult `json:"results"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil || len(got.Results) == 0 {
+		t.Fatalf("body = %s (%v)", body, err)
+	}
+	return got.Results
+}
+
+// imageStack saves a stack of one compose file, with the real vault, as the stack routes do.
+func (f *authFixture) imageStack(t *testing.T, envID, name, compose string, vars ...stacks.Var) {
+	t.Helper()
+	_, _, err := stackops.Repo{Store: f.st, Vault: f.v}.CreateStack(testsupport.Context(t), envID, name, stacks.TargetStandalone, "ada",
+		stacks.WorkingCopy{Files: []stacks.File{{Path: stacks.ComposeFile, Content: []byte(compose)}}, Vars: vars})
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+// breakTable takes a table away, so that reading it fails.
+func (f *authFixture) breakTable(t *testing.T, table string) {
+	t.Helper()
+	if _, err := f.st.Write.ExecContext(testsupport.Context(t), "ALTER TABLE "+table+" RENAME TO "+table+"_gone"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// firstSeen records that TierPlan first saw the image on the node ago before the fixture's clock.
+func (f *authFixture) firstSeen(t *testing.T, envID, nodeID, imageID string, ago time.Duration) {
+	t.Helper()
+	_, err := janitor.FirstSeenStore{St: f.st}.Stamp(testsupport.Context(t), envID, []janitor.SeenImage{{NodeID: nodeID, ImageID: imageID}}, nil, f.clk.now().Add(-ago))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// oneImage is an engine with one tagged image.
+func oneImage(tags ...string) dockertest.FakeConfig {
+	return dockertest.FakeConfig{
+		Hostname: "node-1", Version: "29.1.0",
+		Images: []dockertest.FakeImage{{ID: unFree, RepoTags: tags, Created: 40}},
+	}
+}
+
+func TestUnusedDeleteKeepsEveryNameOfAnImageAStackNames(t *testing.T) {
+	t.Parallel()
+	f, e := unusedEnv(t, oneImage("app:1", "app:2"))
+	f.imageStack(t, e.ID, "shop", "services:\n  web:\n    image: app:2\n")
+	post := f.imageDeleter(t, e, "ops", "operator")
+	rec := post("remove", removeUnusedJSON("", e.ID, unFree))
+	if r := heldResults(t, rec.Body.Bytes())[0]; r.Result != "skipped" || r.Code != "named_by_stack" {
+		t.Fatalf("result = %+v, want skipped named_by_stack", r)
+	}
+	if w := imageWrites(f.fake); len(w) != 0 {
+		t.Fatalf("writes = %v, want neither name taken off", w)
+	}
+}
+
+// A reference with a tag and a digest names the image that holds the digest, and another by its tag
+// only when no image holds it, so the digests of every image are looked at.
+func TestUnusedDeleteByTagOnlyWhereNoImageHoldsTheDigest(t *testing.T) {
+	t.Parallel()
+	cfg := dockertest.FakeConfig{Hostname: "node-1", Version: "29.1.0", Images: []dockertest.FakeImage{
+		{ID: unFree, RepoTags: []string{"app:1"}, Created: 40},
+		{ID: unUsed, RepoTags: []string{"other:1"}, RepoDigests: []string{unDigest}, Created: 30},
+	}}
+	f, e := unusedEnv(t, cfg)
+	f.imageStack(t, e.ID, "shop", "services:\n  web:\n    image: app:1@"+strings.TrimPrefix(unDigest, "app@")+"\n")
+	post := f.imageDeleter(t, e, "ops", "operator")
+	got := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree, unUsed)).Body.Bytes())
+	if got[0].Result != "done" || got[1].Code != "named_by_stack" {
+		t.Fatalf("results = %+v, want the tagged copy deleted and the one with the digest kept", got)
+	}
+}
+
+func TestUnusedDeleteCutsTheUsersAtFive(t *testing.T) {
+	t.Parallel()
+	cfg := oneImage("app:1")
+	for _, name := range []string{"c6", "c2", "c4", "c1", "c5", "c3"} {
+		cfg.Containers = append(cfg.Containers, dockertest.FakeContainer{ID: name, Names: []string{"/" + name}, Image: "app:1", ImageID: unFree, State: "exited"})
+	}
+	f, e := unusedEnv(t, cfg)
+	post := f.imageDeleter(t, e, "ops", "operator")
+	r := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree)).Body.Bytes())[0]
+	want := []string{"container:c1", "container:c2", "container:c3", "container:c4", "container:c5"}
+	if !slices.Equal(r.users(), want) || r.UserCount != 6 {
+		t.Fatalf("result = %+v, want five users of six", r)
+	}
+	if r.Detail != "Used by container c1, c2, c3, c4, c5 and 1 more. Remove them first." {
+		t.Fatalf("detail = %q", r.Detail)
+	}
+}
+
+// A name the image gains between the list and the call is checked against the stacks too.
+func TestUnusedDeleteJudgesANameGainedSinceTheList(t *testing.T) {
+	t.Parallel()
+	f, e := unusedEnv(t, oneImage("app:1"))
+	f.imageStack(t, e.ID, "shop", "services:\n  web:\n    image: nginx:1.27\n")
+	cfg := tagged(f, oneImage("app:1"), 2*time.Hour)
+	later := cfg.Images[0]
+	later.RepoTags = []string{"app:1", "nginx:1.27"}
+	cfg.InspectImages = map[string]dockertest.FakeImage{unFree: later}
+	f.fake.Reconfigure(cfg)
+	post := f.imageDeleter(t, e, "ops", "operator")
+	if r := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree)).Body.Bytes())[0]; r.Code != "named_by_stack" {
+		t.Fatalf("result = %+v, want skipped named_by_stack", r)
+	}
+	if w := imageWrites(f.fake); len(w) != 0 {
+		t.Fatalf("writes = %v, want none", w)
+	}
+}
+
+// An image that cannot be inspected is kept: the first guard that holds without the inspect gives
+// its reason, and otherwise nobody can tell.
+func TestUnusedDeleteWithAnInspectThatFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		cfg          func(*dockertest.FakeConfig)
+		code, source string
+	}{
+		{name: "nothing holds it", code: "cannot_tell", source: "records"},
+		{name: "a container uses it", code: "image_in_use", cfg: func(c *dockertest.FakeConfig) {
+			c.Containers = []dockertest.FakeContainer{{ID: "c-old", Names: []string{"/old-cache"}, Image: "app:1", ImageID: unFree, State: "exited"}}
+		}},
+		{name: "the row carries the keep label", code: "kept", source: "label", cfg: func(c *dockertest.FakeConfig) {
+			c.Images[0].Labels = map[string]string{"tierplan.keep": "true"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := oneImage("app:1")
+			if tc.cfg != nil {
+				tc.cfg(&cfg)
+			}
+			cfg.FailRead = func(path string) string {
+				if path == "/images/"+unFree+"/json" {
+					return "the inspect is down"
+				}
+				return ""
+			}
+			f, e := unusedEnv(t, cfg)
+			post := f.imageDeleter(t, e, "ops", "operator")
+			r := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree)).Body.Bytes())[0]
+			if r.Result != "skipped" || r.Code != tc.code || r.Source != tc.source {
+				t.Fatalf("result = %+v, want skipped %s from %q", r, tc.code, tc.source)
+			}
+			if w := imageWrites(f.fake); len(w) != 0 {
+				t.Fatalf("writes = %v, want none", w)
+			}
+		})
+	}
+}
+
+// The engine refuses because a container started: it is read again and named.
+func TestUnusedDeleteNamesTheContainerTheEngineRefusedFor(t *testing.T) {
+	t.Parallel()
+	cfg := oneImage("app:1")
+	cfg.BusyImages = []string{unFree}
+	f, e := unusedEnv(t, cfg)
+	post := f.imageDeleter(t, e, "ops", "operator")
+	cfg = tagged(f, cfg, 2*time.Hour)
+	var once sync.Once
+	cfg.OnWrite = func(string) {
+		once.Do(func() {
+			started := cfg
+			started.OnWrite = nil
+			started.Containers = []dockertest.FakeContainer{{ID: "c-new", Names: []string{"/late-web"}, Image: "app:1", ImageID: unFree, State: "running"}}
+			f.fake.Reconfigure(started)
+		})
+	}
+	f.fake.Reconfigure(cfg)
+	r := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree)).Body.Bytes())[0]
+	if r.Result != "skipped" || r.Code != "image_in_use" || !slices.Equal(r.users(), []string{"container:late-web"}) || r.UserCount != 1 ||
+		r.Detail != "Used by container late-web. Remove the container first." {
+		t.Fatalf("result = %+v", r)
+	}
+	if rows := f.imageAudits(t); len(rows) != 1 || rows[0].Details["code"] != "image_in_use" {
+		t.Fatalf("audit rows = %+v, want one for the attempt", rows)
+	}
+}
+
+// A stack's reference can hold the value of a variable. It reaches no answer, audit row or log line.
+func TestUnusedDeleteNeverShowsAStacksReference(t *testing.T) {
+	t.Parallel()
+	const marker = "tierplan-marker-7f3a"
+	cfg := dockertest.FakeConfig{Hostname: "node-1", Version: "29.1.0", Images: []dockertest.FakeImage{
+		{ID: unFree, RepoTags: []string{"registry.example/" + marker + "/app:1"}, Created: 40},
+		{ID: unUsed, RepoTags: []string{"redis:8"}, Created: 30},
+	}}
+	f, e := unusedEnv(t, cfg)
+	f.imageStack(t, e.ID, "shop", "services:\n  web:\n    image: registry.example/${PART}/app:1\n", stacks.Var{Name: "PART", Value: marker, Secret: true})
+	post := f.imageDeleter(t, e, "ops", "operator")
+
+	check := func(want ...string) {
+		t.Helper()
+		rec := post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree, unUsed))
+		got := heldResults(t, rec.Body.Bytes())
+		for i, r := range got {
+			if r.Code != want[i] {
+				t.Fatalf("result %d = %+v, want code %q", i, r, want[i])
+			}
+		}
+		if strings.Contains(rec.Body.String(), marker) {
+			t.Fatalf("the answer shows the value: %s", rec.Body)
+		}
+		for _, row := range f.imageAudits(t) {
+			if strings.Contains(fmt.Sprint(row), marker) {
+				t.Fatalf("an audit row shows the value: %+v", row)
+			}
+		}
+		if strings.Contains(f.logs.String(), marker) {
+			t.Fatalf("the log shows the value: %s", f.logs.String())
+		}
+	}
+	check("named_by_stack", "")
+	// A reference that does not parse makes its stack unreadable, and every image with it.
+	f.imageStack(t, e.ID, "broken", "services:\n  web:\n    image: ${PART}:1\n", stacks.Var{Name: "PART", Value: "NOT A NAME " + marker, Secret: true})
+	check("named_by_stack", "not_found")
 }

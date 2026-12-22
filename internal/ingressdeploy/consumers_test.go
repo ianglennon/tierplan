@@ -285,6 +285,29 @@ func proxyConsumerRows() []consumerRow {
 			item, listed = janitor.ClassifyImage(bare, false, janitor.ImageNamedBySpec(spec, bare.ID), true, w.policy, consumersNow)
 			leftAlone(t, "the proxy image, named by the service spec", item, listed)
 		}},
+		{name: "JudgeUnused", covers: []string{"JudgeUnused"}, run: func(t *testing.T, w consumerWorld) {
+			// The bulk delete of unused images, with the proxy's service and no container left.
+			copyOf := func(img janitor.Image) janitor.ImageCopy {
+				return janitor.ImageCopy{NodeID: img.NodeID, ID: img.ID, Tags: img.RepoTags, Digests: img.RepoDigests,
+					Labels: img.Labels, LastTagTime: consumersNow.Add(-2 * time.Hour)}
+			}
+			named := w.spec.TaskTemplate.ContainerSpec.Image
+			holds := janitor.ImageHolds{Services: []janitor.ServiceImage{{Name: w.spec.Name, Image: named}}}
+			if block, held := janitor.JudgeUnused(copyOf(w.danglingImage), holds, consumersNow); held {
+				t.Fatalf("control image: %+v, want unused: the fixture is not in scope of the judge", block)
+			}
+			// As the swarm pins it, for a node that holds the image by digest only.
+			pinned := janitor.ImageHolds{Services: []janitor.ServiceImage{{Name: w.spec.Name, Image: named + "@" + proxyImageID}}}
+			for what, tc := range map[string]struct {
+				image janitor.Image
+				holds janitor.ImageHolds
+			}{"tagged": {w.image, holds}, "by digest": {w.digestImage, pinned}} {
+				block, held := janitor.JudgeUnused(copyOf(tc.image), tc.holds, consumersNow)
+				if !held || block.Code != janitor.UnusedInUse {
+					t.Errorf("the proxy image, %s: %+v held %v, want it in use by the proxy's service", what, block, held)
+				}
+			}
+		}},
 		{name: "Build", covers: []string{"Build"}, run: func(t *testing.T, w consumerWorld) {
 			plan := janitor.Build(janitor.Input{
 				Snapshot: w.snapshot, Ends: w.ends,
@@ -470,6 +493,7 @@ func proxyConsumerRows() []consumerRow {
 // not consumers that could remove, claim or update them, each with the reason. A function that is neither a row
 // of the table nor here fails TestIngressConsumersAreAllClassified.
 var notConsumers = map[string]string{
+	"NamesImage":      "says whether a reference names an image copy it is given; it reads nothing and acts on nothing, and JudgeUnused, which asks it, is a row",
 	"KeepNodeKey":     "formats the node part of a keep row's key from a network row the caller already judged; it reads nothing and acts on nothing",
 	"PortainerMarked": "reads Portainer's marker labels to flag a group Discover has already built; it is a flag on a listed stack and the proxy carries none of those labels",
 }
@@ -492,7 +516,7 @@ const repoRoot = "../.."
 // map[string]string, makes an exported function a candidate consumer.
 var sensitiveTypes = map[string]bool{
 	"Snapshot": true, "Input": true, "Container": true, "ContainerInput": true, "ContainerRef": true, "NetworkRow": true,
-	"Image": true, "StackFact": true, "ServiceRow": true, "ContainerRow": true, "Held": true,
+	"Image": true, "ImageCopy": true, "StackFact": true, "ServiceRow": true, "ContainerRow": true, "Held": true,
 }
 
 // paramTypeName is the bare type name of a parameter's type, "map[string]string" for that map.
