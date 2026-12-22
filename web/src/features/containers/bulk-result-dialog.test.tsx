@@ -13,6 +13,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   type BulkReport,
   BulkResultDialog,
@@ -53,9 +54,19 @@ function report(bulkId: string | undefined): BulkReport {
   };
 }
 
-async function mount(r: BulkReport, labels?: BulkResultLabels) {
+async function mount(r: BulkReport, labels?: BulkResultLabels, stacked?: boolean) {
   const root = createRootRoute({
-    component: () => <BulkResultDialog envId={ENV} report={r} labels={labels} onClose={() => {}} />,
+    component: () => (
+      <TooltipProvider>
+        <BulkResultDialog
+          envId={ENV}
+          report={r}
+          labels={labels}
+          stacked={stacked}
+          onClose={() => {}}
+        />
+      </TooltipProvider>
+    ),
   });
   const audit = createRoute({ getParentRoute: () => root, path: "/audit", component: () => null });
   const router = createRouter({
@@ -124,5 +135,68 @@ describe("BulkResultDialog column labels", () => {
     expect(screen.getByRole("dialog", { name: "Scale results" })).toBeTruthy();
     expect(screen.getByText("Not enough room")).toBeTruthy();
     expect(screen.getByText("web")).toBeTruthy();
+  });
+});
+
+describe("BulkResultDialog on a narrow screen", () => {
+  const PINNED = `registry.example.com/shop/api@sha256:${"a".repeat(64)}`;
+  const rows: BulkReport["rows"] = [
+    { name: "web", node: "node-1", result: "failed", reason: "It's running now" },
+    { name: PINNED, node: "", result: "done", reason: "" },
+  ];
+  const classes = (el: Element) => el.getAttribute("class")?.split(" ") ?? [];
+  const headers = () => screen.getAllByRole("columnheader");
+  // The cells of the row whose first cell starts with the name.
+  const cellsOf = (name: string) => [
+    ...(screen.getAllByText(name)[0]?.closest("tr")?.querySelectorAll("td") ?? []),
+  ];
+  const linesOf = (cell: Element | undefined) =>
+    [...(cell?.querySelectorAll("span.md\\:hidden") ?? [])].map((s) => s.textContent);
+
+  it("leaves a dialog that did not ask for it as it was", async () => {
+    me = makeMe({ instanceAdmin: true });
+    await mount({ verb: "remove", bulkId: BULK, rows });
+    for (const el of [...headers(), ...cellsOf("web"), ...cellsOf(PINNED)]) {
+      expect(el.getAttribute("class")).not.toContain("max-md:");
+    }
+    expect(cellsOf("web").map((c) => c.textContent)).toEqual([
+      "web",
+      "node-1",
+      "Failed",
+      "It's running now",
+    ]);
+    expect(cellsOf(PINNED)[0]?.querySelector('[data-slot="tooltip-trigger"]')).toBeNull();
+  });
+
+  it("reads the name, the node with the result, and the reason in one column", async () => {
+    me = makeMe({ instanceAdmin: true });
+    await mount({ verb: "remove", bulkId: BULK, rows }, undefined, true);
+    for (const el of [...headers().slice(1), ...cellsOf("web").slice(1)]) {
+      expect(classes(el)).toContain("max-md:hidden");
+    }
+    expect(classes(headers()[0] as Element)).not.toContain("max-md:hidden");
+    expect(linesOf(cellsOf("web")[0])).toEqual(["node-1 · Failed", "It's running now"]);
+    const first = cellsOf("web")[0]?.querySelector("span.md\\:hidden");
+    expect(classes(first as Element)).toContain("text-destructive");
+  });
+
+  it("leaves out a node and a reason a row does not have", async () => {
+    me = makeMe({ instanceAdmin: true });
+    await mount({ verb: "remove", bulkId: BULK, rows }, undefined, true);
+    expect(linesOf(cellsOf(PINNED)[0])).toEqual(["Done"]);
+  });
+
+  it("has no node in the line of a bulk without nodes", async () => {
+    me = makeMe({ instanceAdmin: true });
+    await mount({ verb: "remove", bulkId: BULK, rows }, { node: null }, true);
+    expect(linesOf(cellsOf("web")[0])).toEqual(["Failed", "It's running now"]);
+  });
+
+  it("cuts a name with a digest, with the whole name in a tooltip", async () => {
+    me = makeMe({ instanceAdmin: true });
+    await mount({ verb: "remove", bulkId: BULK, rows }, undefined, true);
+    const pinned = screen.getByText(PINNED);
+    expect(classes(pinned)).toContain("truncate");
+    expect(pinned.getAttribute("data-slot")).toBe("tooltip-trigger");
   });
 });

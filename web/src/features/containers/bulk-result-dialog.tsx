@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { PendingVerb } from "@/features/containers/pending";
+import { TruncatedText } from "@/features/resources/resource-table";
 import { useCanReadAudit } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
@@ -61,13 +62,21 @@ interface BulkResultDialogProps {
   // Open while there is a report.
   report: BulkReport | null;
   labels?: BulkResultLabels | undefined;
+  // Under 768px a row is one column: the name, "{node} · {result}" and the reason.
+  stacked?: boolean | undefined;
   onClose: () => void;
 }
 
 // BulkResultDialog is "Stop results": a table of Container, Node, Result and
 // Reason for a bulk that partly failed, opened from the toast's Details. Names
 // and reasons are text only; the table is keyboard navigable by being a table.
-export function BulkResultDialog({ envId, report, labels, onClose }: BulkResultDialogProps) {
+export function BulkResultDialog({
+  envId,
+  report,
+  labels,
+  stacked = false,
+  onClose,
+}: BulkResultDialogProps) {
   const t = useT();
   const canReadAudit = useCanReadAudit();
   const missing = t("dashboard.time.missing");
@@ -81,6 +90,9 @@ export function BulkResultDialog({ envId, report, labels, onClose }: BulkResultD
       verb: report ? t(`actions.results.verb.${report.verb}`) : "",
     });
   const agentOld = report?.rows.some((r) => r.code === "agent_policy_denied") ?? false;
+  // What every column but the first takes when the dialog is stacked.
+  const column = stacked && "max-md:hidden";
+  const under = "mt-0.5 block font-sans wrap-anywhere md:hidden";
   return (
     <Dialog open={report !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent showCloseButton={false} className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
@@ -93,8 +105,12 @@ export function BulkResultDialog({ envId, report, labels, onClose }: BulkResultD
           <table className="w-full text-sm">
             <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">
               <tr>
-                {columns.map((c) => (
-                  <th key={c} scope="col" className="px-2 py-1 text-start font-semibold">
+                {columns.map((c, i) => (
+                  <th
+                    key={c}
+                    scope="col"
+                    className={cn("px-2 py-1 text-start font-semibold", i > 0 && column)}
+                  >
                     {c === "container"
                       ? (labels?.target ?? report?.itemLabel ?? t("actions.results.container"))
                       : c === "node" && labels?.node
@@ -105,29 +121,46 @@ export function BulkResultDialog({ envId, report, labels, onClose }: BulkResultD
               </tr>
             </thead>
             <tbody>
-              {(report?.rows ?? []).map((r, i) => (
-                <tr
-                  // The same name can be on two nodes.
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a static list with no identity beyond its place
-                  key={i}
-                  className={cn(
-                    "border-t align-top",
-                    r.result === "skipped" && "text-muted-foreground",
-                  )}
-                >
-                  <td className="px-2 py-1 font-mono text-xs break-all">{r.name}</td>
-                  {showNode ? <td className="px-2 py-1 break-words">{r.node}</td> : null}
-                  <td
+              {(report?.rows ?? []).map((r, i) => {
+                const result = report?.resultLabels?.[r.result] ?? t(`actions.results.${r.result}`);
+                const failed = r.result === "failed" && "text-destructive";
+                return (
+                  <tr
+                    // The same name can be on two nodes.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: a static list with no identity beyond its place
+                    key={i}
                     className={cn(
-                      "px-2 py-1 whitespace-nowrap",
-                      r.result === "failed" && "text-destructive",
+                      "border-t align-top",
+                      r.result === "skipped" && "text-muted-foreground",
                     )}
                   >
-                    {report?.resultLabels?.[r.result] ?? t(`actions.results.${r.result}`)}
-                  </td>
-                  <td className="px-2 py-1 break-words">{r.reason || missing}</td>
-                </tr>
-              ))}
+                    <td className="px-2 py-1 font-mono text-xs break-all">
+                      {stacked && r.name.includes("@sha256:") ? (
+                        <TruncatedText mono className="max-w-56">
+                          {r.name}
+                        </TruncatedText>
+                      ) : (
+                        r.name
+                      )}
+                      {stacked ? (
+                        <>
+                          <span className={cn(under, failed)}>
+                            {showNode && r.node
+                              ? t("actions.results.nodeResult", { node: r.node, result })
+                              : result}
+                          </span>
+                          {r.reason ? <span className={under}>{r.reason}</span> : null}
+                        </>
+                      ) : null}
+                    </td>
+                    {showNode ? (
+                      <td className={cn("px-2 py-1 break-words", column)}>{r.node}</td>
+                    ) : null}
+                    <td className={cn("px-2 py-1 whitespace-nowrap", failed, column)}>{result}</td>
+                    <td className={cn("px-2 py-1 break-words", column)}>{r.reason || missing}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
