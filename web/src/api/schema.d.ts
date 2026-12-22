@@ -1217,7 +1217,7 @@ export interface paths {
         };
         /**
          * List the images of an environment
-         * @description Newest first, ties by image ID. An untagged image is listed as <none> and marked dangling. view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID) and only untagged images (dangling=1). The node, the search and the Dangling filter run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal and danglingCount the numbers before the search and the Dangling filter. Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). 503 environment_offline (with the state, a reason code and since) when the environment cannot be read, 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied when the agent refuses a read by its own policy. Needs images.read (Viewer) on the environment. Reads are not audited.
+         * @description Newest first, ties by image ID. An untagged image is listed as <none> and marked dangling. view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID) and only untagged images (dangling=1). The node, the search and the Dangling filter run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal and danglingCount the numbers before the search and the Dangling filter. Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). Each node's copy says in blocked why a bulk delete with scope unused would keep it, and has no blocked when the delete would remove it: what that delete would answer now, by the same rules (see POST images/remove). The delete checks again, so a row is advice and not a promise. servicesUnread and unreadableStacks say when a whole environment's images cannot be told to be unused. Reading the list starts TierPlan's first-seen time of every image of every node that answered, which the grace of one hour is measured by where the engine has no tag time; to learn that time the server inspects the images nothing else holds, a few at once, and an image it has not reached is cannot_tell until a later read. 503 environment_offline (with the state, a reason code and since) when the environment cannot be read, 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied when the agent refuses a read by its own policy. Needs images.read (Viewer) on the environment. Reads are not audited.
          */
         get: operations["listImages"];
         put?: never;
@@ -11197,6 +11197,30 @@ export interface components {
             /** @description True when the certificate chain verifies against the system roots for the public URL's host now */
             verified: boolean;
         };
+        ImageBlockBody: {
+            /**
+             * @description image_in_use: a container, a swarm service or a scan uses it. named_by_stack: a stack of the environment names it. kept: a label or a person says to keep it. recently_pulled: it arrived less than an hour ago, or nobody can say when. cannot_tell: something that would say whether it is used could not be read
+             * @enum {string}
+             */
+            code: "image_in_use" | "named_by_stack" | "kept" | "recently_pulled" | "cannot_tell";
+            /**
+             * @description With code kept: who said to keep the image, its tierplan.keep=true label (label), the Janitor page (janitor) or TierPlan's records (records). With code cannot_tell: what could not be read, the images of a stack (stack), the swarm's services (services), the node's containers (containers) or TierPlan's own records (records)
+             * @enum {string}
+             */
+            source?: "label" | "janitor" | "stack" | "services" | "containers" | "records";
+            /**
+             * Format: date-time
+             * @description Code recently_pulled: from when the image can be deleted, RFC 3339 in UTC. Absent when nobody can say
+             */
+            until?: string;
+            /**
+             * Format: int64
+             * @description How many users there are, which can be more than users lists
+             */
+            userCount?: number;
+            /** @description What uses the image, at most 5; userCount says how many there are. With code cannot_tell and source stack, the stacks whose images could not be read */
+            users?: components["schemas"]["ImageUserBody"][] | null;
+        };
         ImageDetailBody: {
             /** @description The CPU architecture the image is built for */
             architecture: string;
@@ -11237,6 +11261,8 @@ export interface components {
             masked?: boolean;
         };
         ImageHolderBody: {
+            /** @description Why this node's copy would be kept by a bulk delete with scope unused. Left out when it would be removed, and in nodeRefs */
+            blocked?: components["schemas"]["ImageBlockBody"];
             /**
              * Format: int64
              * @description Containers on this node, running or not, created from the image; 0 in nodeRefs
@@ -11324,6 +11350,8 @@ export interface components {
             nodes: string[] | null;
             /** @description Nodes that should have answered and did not, so these rows are not the whole cluster */
             notReporting: string[] | null;
+            /** @description True when this is a swarm, or may be one, whose services could not be read, so no image can be told to be unused. Left out otherwise */
+            servicesUnread?: boolean;
             /**
              * Format: int64
              * @description How many match the search and the filters, whatever the cap
@@ -11336,6 +11364,8 @@ export interface components {
              * @description How many rows this view has before the search and the Dangling filter (after the node filter), so a page can say 3 of 600
              */
             unfilteredTotal: number;
+            /** @description The environment's stacks whose images cannot be worked out, by name. While there is one, no image can be told to be unused */
+            unreadableStacks: components["schemas"]["UnreadableStackBody"][] | null;
         };
         ImageNameBody: {
             /**
@@ -19207,6 +19237,12 @@ export interface components {
             target: "swarm" | "standalone";
             /** @description Left out when update checks are not available or no service is judged: the states of the stack's services rolled up, as on the stack lists */
             update?: components["schemas"]["StackUpdateBody"];
+        };
+        UnreadableStackBody: {
+            /** @description The stack's ID */
+            id: string;
+            /** @description The stack's name */
+            name: string;
         };
         UpdateAPITokenSettingsInputBody: {
             /** @description True to let API tokens work, false to refuse every token */

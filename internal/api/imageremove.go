@@ -520,8 +520,9 @@ func removeImages(ctx context.Context, d ImagesDeps, p *rbac.Principal, envID, e
 				results[i].Result = actionSkipped
 			}
 		}
-		results[i].Users, results[i].UserCount = userBodies(o.block.Users), len(o.block.Users)
-		results[i].Source, results[i].Until = o.block.Source, rfc3339(o.block.Until)
+		block := blockBody(o.block)
+		results[i].Users, results[i].UserCount = block.Users, block.UserCount
+		results[i].Source, results[i].Until = block.Source, block.Until
 	}
 	return &ImageRemoveOutput{CacheControl: "no-store", Body: ImageRemoveResponse{BulkID: bulkID, Results: results}}, nil
 }

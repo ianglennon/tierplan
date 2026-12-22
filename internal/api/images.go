@@ -60,6 +60,8 @@ type ImagesDeps struct {
 	Exporting janitor.ExportSet
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
+	// tagTimes keeps the engines' tag times the images list has read. RegisterImages makes it.
+	tagTimes *tagTimes
 }
 
 func (d ImagesDeps) now() time.Time {
@@ -90,6 +92,23 @@ type ImageHolderBody struct {
 	NodeID     string `json:"nodeId" doc:"The ID of the node"`
 	Name       string `json:"name" doc:"The display name of the node"`
 	Containers int    `json:"containers" doc:"Containers on this node, running or not, created from the image; 0 in nodeRefs"`
+	// Blocked is set only on the copies of a row, never in nodeRefs.
+	Blocked *ImageBlockBody `json:"blocked,omitempty" doc:"Why this node's copy would be kept by a bulk delete with scope unused. Left out when it would be removed, and in nodeRefs"`
+}
+
+// ImageBlockBody is why a bulk delete of unused images would keep one node's copy of an image.
+type ImageBlockBody struct {
+	Code      string          `json:"code" enum:"image_in_use,named_by_stack,kept,recently_pulled,cannot_tell" doc:"image_in_use: a container, a swarm service or a scan uses it. named_by_stack: a stack of the environment names it. kept: a label or a person says to keep it. recently_pulled: it arrived less than an hour ago, or nobody can say when. cannot_tell: something that would say whether it is used could not be read"`
+	Users     []ImageUserBody `json:"users,omitempty" doc:"What uses the image, at most 5; userCount says how many there are. With code cannot_tell and source stack, the stacks whose images could not be read"`
+	UserCount int             `json:"userCount,omitempty" doc:"How many users there are, which can be more than users lists"`
+	Source    string          `json:"source,omitempty" enum:"label,janitor,stack,services,containers,records" doc:"With code kept: who said to keep the image, its tierplan.keep=true label (label), the Janitor page (janitor) or TierPlan's records (records). With code cannot_tell: what could not be read, the images of a stack (stack), the swarm's services (services), the node's containers (containers) or TierPlan's own records (records)"`
+	Until     string          `json:"until,omitempty" format:"date-time" doc:"Code recently_pulled: from when the image can be deleted, RFC 3339 in UTC. Absent when nobody can say"`
+}
+
+// UnreadableStackBody is a stack whose images cannot be told, which keeps every image it could name.
+type UnreadableStackBody struct {
+	ID   string `json:"id" doc:"The stack's ID"`
+	Name string `json:"name" doc:"The stack's name"`
 }
 
 // ImageItem is one row of the images list. It carries no labels, variables or mounts.
@@ -119,6 +138,9 @@ type ImageListBody struct {
 	NotReporting    []string          `json:"notReporting" doc:"Nodes that should have answered and did not, so these rows are not the whole cluster"`
 	DanglingCount   int               `json:"danglingCount" doc:"How many rows of this view are untagged, after the node filter and before the search and the Dangling filter, so the chip never shrinks with what was typed"`
 	UnfilteredTotal int               `json:"unfilteredTotal" doc:"How many rows this view has before the search and the Dangling filter (after the node filter), so a page can say 3 of 600"`
+	ServicesUnread  bool              `json:"servicesUnread,omitempty" doc:"True when this is a swarm, or may be one, whose services could not be read, so no image can be told to be unused. Left out otherwise"`
+	// UnreadableStacks is never nil.
+	UnreadableStacks []UnreadableStackBody `json:"unreadableStacks" doc:"The environment's stacks whose images cannot be worked out, by name. While there is one, no image can be told to be unused"`
 }
 
 // ImageListOutput wraps ImageListBody for huma.
@@ -209,6 +231,7 @@ func RegisterImages(r *httpx.Router, d ImagesDeps) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
+	d.tagTimes = newTagTimes(tagTimeEntries)
 	problems := problemResponses(r)
 	registerImageRemove(r, d)
 	httpx.Register(r, huma.Operation{
@@ -218,6 +241,9 @@ func RegisterImages(r *httpx.Router, d ImagesDeps) {
 			"view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. " +
 			"Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID) and only untagged images (dangling=1). The node, the search and the Dangling filter run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal and danglingCount the numbers before the search and the Dangling filter. " +
 			"Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). " +
+			"Each node's copy says in blocked why a bulk delete with scope unused would keep it, and has no blocked when the delete would remove it: what that delete would answer now, by the same rules (see POST images/remove). The delete checks again, so a row is advice and not a promise. " +
+			"servicesUnread and unreadableStacks say when a whole environment's images cannot be told to be unused. " +
+			"Reading the list starts TierPlan's first-seen time of every image of every node that answered, which the grace of one hour is measured by where the engine has no tag time; to learn that time the server inspects the images nothing else holds, a few at once, and an image it has not reached is cannot_tell until a later read. " +
 			"503 environment_offline (with the state, a reason code and since) when the environment cannot be read, 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied when the agent refuses a read by its own policy. " +
 			"Needs images.read (Viewer) on the environment. Reads are not audited.",
 		Tags: []string{"environments"}, Responses: maps.Clone(problems),
@@ -408,6 +434,9 @@ func listImages(ctx context.Context, d ImagesDeps, in *ImageListInput, agg envs.
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.NodeID, b.NodeID))
 	})
 	use := imageUsageOf(ctx, d.Clusters, in.EnvID, agg)
+	// Over the whole aggregate, before the node filter, the search and the chips.
+	blocks := blocksOf(ctx, d, in.EnvID, agg)
+	body.ServicesUnread, body.UnreadableStacks = blocks.servicesUnread, blocks.unreadable
 	groups := groupImages(filterNode(agg.Images, in.Node, func(i envs.ImageRow) string { return i.Node }), in.View)
 	body.UnfilteredTotal = len(groups)
 	for _, g := range groups {
@@ -436,7 +465,7 @@ func listImages(ctx context.Context, d ImagesDeps, in *ImageListInput, agg envs.
 			n := len(use.containersOf(r.NodeID, r.ID))
 			it.UsedByContainers += n
 			it.ReadOnly = it.ReadOnly && readOnly[r.NodeID]
-			it.Nodes = append(it.Nodes, ImageHolderBody{NodeID: r.NodeID, Name: r.Node, Containers: n})
+			it.Nodes = append(it.Nodes, ImageHolderBody{NodeID: r.NodeID, Name: r.Node, Containers: n, Blocked: blocks.body(r.NodeID, r.ID)})
 		}
 		if len(g.rows) == 1 {
 			it.Node, it.NodeID = first.Node, first.NodeID

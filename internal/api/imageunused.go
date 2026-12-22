@@ -340,6 +340,12 @@ func keptUnnamedDetail(ref string, moved []string) string {
 	return clipDetail("The names of " + ref + " were removed, but the engine kept the image, as it does when another image is built on it.")
 }
 
+// blockBody is a block as the list and a result of the delete carry it, so the two cannot word one
+// differently.
+func blockBody(b janitor.ImageBlock) ImageBlockBody {
+	return ImageBlockBody{Code: b.Code, Users: userBodies(b.Users), UserCount: len(b.Users), Source: b.Source, Until: rfc3339(b.Until)}
+}
+
 // userBodies is the users of a result, at most maxNamedUsers of them; userCount says how many there
 // are.
 func userBodies(users []janitor.ImageUser) []ImageUserBody {
