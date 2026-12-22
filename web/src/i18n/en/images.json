@@ -205,6 +205,7 @@
       },
       "untagged": "Untagged",
       "heldOn": "On {{node}}: {{reason}}",
+      "cap": "Showing the first 500 of {{total, number}}. Narrow the search to see the rest. Select all still covers every match.",
       "someCopies": "{{free, number}} of {{total, number}} can be deleted",
       "notice": {
         "stacks_one": "TierPlan can't work out which images stack {{name}} names, so it can't tell which images are unused. No image can be bulk-deleted until you fix it.",
@@ -353,7 +354,7 @@
       "changes_one": "{{count}} change waiting",
       "changes_other": "{{count}} changes waiting",
       "showChanges": "Show changes",
-      "selectEvery": "Couldn't read the dangling images. Try again.",
+      "selectEvery": "Couldn't read every image, so no more were selected. Try again.",
       "results": {
         "title": "Delete results",
         "image": "Image"

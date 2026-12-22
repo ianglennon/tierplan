@@ -73,6 +73,7 @@ import { VulnImageCell } from "@/features/vulns/vuln-cells";
 import { usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
+import { everyPage } from "@/lib/every-page";
 import { formatBytes } from "@/lib/format";
 import { toastError } from "@/lib/toast";
 import { z } from "@/lib/zod-config";
@@ -476,17 +477,16 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
     announcement,
   } = usePendingRows(shownRows, { getKey: rowKeyOf, fingerprint: pendingFingerprint });
 
-  // The dangling images of the view that the list does not show, read when "Select all" is
-  // asked for (the list is capped at 500 rows, and the Dangling chip may be off).
+  // The rows "Select all" read that the list does not show, past its 500-row cap or waiting
+  // behind the pill. They belong to the filters they were read with.
   const [extra, setExtra] = useState<ImageRow[]>([]);
-  const [loadedAll, setLoadedAll] = useState(false);
-  const [loadingAll, setLoadingAll] = useState(false);
-  const wantEvery = useRef(false);
+  // The keys that read found, chosen once the selection knows their rows.
+  const wanted = useRef<string[]>([]);
   useEffect(() => {
     // A different list: what was read for the last one is no longer its.
     void resetKey;
-    setExtra([]);
-    setLoadedAll(false);
+    wanted.current = [];
+    setExtra((prev) => (prev.length > 0 ? [] : prev));
   }, [resetKey]);
 
   // Which rows can be chosen: one with a copy that can go, not gone, not waiting on a removal.
@@ -516,12 +516,25 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   );
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
-  // The rows read for "Select all" are chosen once they are known to the selection.
   useEffect(() => {
-    if (!wantEvery.current || extra.length === 0) return;
-    wantEvery.current = false;
-    selectionRef.current.selectEvery(extra.map(rowKeyOf));
+    if (extra.length === 0 && wanted.current.length === 0) return;
+    selectionRef.current.selectEvery(wanted.current);
+    wanted.current = [];
   }, [extra]);
+
+  // What the read below needs to know about the list as it is when the answer arrives, not as
+  // it was when "Select all" was pressed.
+  const latest = useRef({ resetKey, shownRows, rowStates, pending });
+  latest.current = { resetKey, shownRows, rowStates, pending };
+  const unmounted = useRef(false);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+    };
+  }, []);
+  const reading = useRef(false);
+  const [loadingAll, setLoadingAll] = useState(false);
 
   const [dialog, setDialog] = useState<{ rows: DeleteImageTarget[]; open: boolean }>({
     rows: [],
@@ -531,9 +544,12 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   const clearSelection = () => {
     selection.clear();
     setExtra([]);
-    setLoadedAll(false);
   };
-  const selectedRows = [...byKey.values()].filter((r) => selection.isSelected(rowKeyOf(r)));
+  // The chosen rows: those on screen in their order, then those the list does not show.
+  const shownKeys = new Set(orderedKeys);
+  const selectedRows = [...shownRows, ...extra.filter((r) => !shownKeys.has(rowKeyOf(r)))].filter(
+    (r) => selection.isSelected(rowKeyOf(r)),
+  );
   function startDelete() {
     setDialog({
       open: true,
@@ -551,19 +567,40 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
       })),
     });
   }
+  // selectEvery adds every row that matches the filters and has a copy that can go to the
+  // selection, the ones the list does not show included (D-12). It reads every page first, one
+  // at a time, and chooses nothing from a read that did not finish.
   async function selectEvery() {
+    if (reading.current) return;
+    reading.current = true;
     setLoadingAll(true);
+    const stale = () => unmounted.current || latest.current.resetKey !== resetKey;
     try {
-      const all = await queryClient.fetchQuery({
-        ...imagesQuery(envId, { node, dangling: true, view }),
-        staleTime: 0,
-      });
-      wantEvery.current = true;
-      setExtra(all.items ?? []);
-      setLoadedAll(true);
+      const all = await everyPage(async (offset) => {
+        // No further pages of a list nobody is looking at.
+        if (stale()) throw new Error("the list changed");
+        return queryClient.fetchQuery({
+          ...imagesQuery(envId, { node, q: search.q, dangling, unused, view, offset }),
+          staleTime: 0,
+          gcTime: 0,
+          retry: false,
+        });
+      }, rowKeyOf);
+      if (stale()) return;
+      const now = latest.current;
+      const keys = all
+        .filter(selectable)
+        .map(rowKeyOf)
+        .filter((k) => !now.rowStates.get(k)?.removed && !now.pending.has(k));
+      const shown = new Set(now.shownRows.map(rowKeyOf));
+      // What was chosen before stays chosen, so its row is kept too when it is not shown.
+      const keep = new Set([...selectionRef.current.selected, ...keys]);
+      wanted.current = keys;
+      setExtra(all.filter((r) => keep.has(rowKeyOf(r)) && !shown.has(rowKeyOf(r))));
     } catch {
-      toastError(t("images.bulk.selectEvery"));
+      if (!stale()) toastError(t("images.bulk.selectEvery"));
     } finally {
+      reading.current = false;
       setLoadingAll(false);
     }
   }
@@ -911,10 +948,8 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   const bulkReason = remove.reason ?? (readOnlyAll ? t("pulls.readOnly.reason") : undefined);
   const moreExist =
     data !== undefined &&
-    !loadedAll &&
     selection.allState === "checked" &&
-    selection.selected.size > 0 &&
-    data.danglingCount > selection.selected.size;
+    data.deletableCount > selection.selected.size;
 
   if (!allowed) return <NoPermission />;
   return (
@@ -940,6 +975,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
         resource="images"
         columns={columns}
         query={tableQuery}
+        capNote={data ? t("images.list.cap", { total: data.total }) : undefined}
         rowStates={rowStates}
         select={select}
         bulkBar={
@@ -956,9 +992,14 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
                 },
               ]}
               onClear={clearSelection}
+              // Stays while the pages are read, so it keeps the focus it was pressed with.
               selectAll={
-                moreExist && !loadingAll
-                  ? { count: data.danglingCount, onSelect: () => void selectEvery() }
+                data !== undefined && (moreExist || loadingAll)
+                  ? {
+                      count: data.deletableCount,
+                      pending: loadingAll,
+                      onSelect: () => void selectEvery(),
+                    }
                   : undefined
               }
             />

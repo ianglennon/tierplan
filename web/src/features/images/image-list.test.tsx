@@ -928,19 +928,19 @@ describe("ImageList bulk delete of dangling images", () => {
     expect(await screen.findByText("f".repeat(12))).toBeTruthy();
   });
 
-  it("offers Select all {n} once every visible row is selected and more dangling images exist", async () => {
+  it("offers Select all {n} once every visible row is selected and more can be deleted", async () => {
     const shown = [dangling("b"), dangling("c")];
-    body = list(shown, { danglingCount: 4, total: 2, unfilteredTotal: 2, truncated: true });
+    body = list(shown, { deletableCount: 4, total: 4, unfilteredTotal: 4, truncated: true });
     listAnswer = () => Response.json(body);
     mount();
     await boxOf("b");
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all unused images" }));
     const bar = await screen.findByRole("toolbar", { name: "Bulk actions" });
     listAnswer = () =>
-      Response.json(list([...shown, dangling("f"), dangling("g")], { danglingCount: 4 }));
+      Response.json(list([...shown, dangling("f"), dangling("g")], { deletableCount: 4 }));
     fireEvent.click(within(bar).getByRole("button", { name: "Select all 4" }));
     expect(await screen.findByText("4 selected")).toBeTruthy();
-    expect(urls.some((u) => u.includes("dangling=true"))).toBe(true);
+    expect(urls.some((u) => u.includes("offset=0"))).toBe(true);
     expect(screen.queryByRole("button", { name: "Select all 4" })).toBeNull();
   });
 

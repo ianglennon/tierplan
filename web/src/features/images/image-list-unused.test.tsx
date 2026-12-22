@@ -585,3 +585,197 @@ describe("ImageList for a viewer", () => {
     await waitFor(() => expect(remove().getAttribute("aria-disabled")).toBeNull());
   });
 });
+
+// A server with more rows than one answer holds: it answers size of them from offset on, as the
+// real one does past its 500. The list's own read sends no offset; a page read for Select all does.
+function paged(
+  items: readonly ReturnType<typeof image>[],
+  size: number,
+  extra: Record<string, unknown> = {},
+) {
+  const deletable = items.filter((i) => i.nodes.some((n) => !n.blocked)).length;
+  return (url: URL) => {
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const page = items.slice(offset, offset + size);
+    return Response.json(
+      list(page, {
+        total: items.length,
+        unfilteredTotal: items.length,
+        truncated: offset + page.length < items.length,
+        deletableCount: deletable,
+        unusedCount: deletable,
+        ...extra,
+      }),
+    );
+  };
+}
+
+const rows = (count: number) => Array.from({ length: count }, (_, i) => image(i + 1));
+const heldImage = (n: number) => image(n, { unused: false, nodes: [node("node-1", byStack)] });
+
+// The offsets the pages for Select all were asked at, in order.
+const offsets = () =>
+  urls
+    .map((u) => new URL(u, "http://tierplan.test"))
+    .filter((u) => u.searchParams.has("offset"))
+    .map((u) => Number(u.searchParams.get("offset")));
+
+async function selectShown() {
+  await screen.findByText("app-1:1");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select all unused images" }));
+  return screen.findByRole("toolbar", { name: "Bulk actions" });
+}
+
+describe("ImageList Select all past the rows shown", () => {
+  const FAILED = "Couldn't read every image, so no more were selected. Try again.";
+
+  // A gate on one page, so what happens while it is out can be looked at.
+  function holding(at: number, answer: (url: URL) => Response) {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    listAnswer = async (url) => {
+      if (url.searchParams.get("offset") === String(at)) await gate;
+      return answer(url);
+    };
+    return () => release();
+  }
+
+  it("reads 1,203 rows in three pages with the filters, and deletes rows not on screen", async () => {
+    search = { unused: 1, q: "app" };
+    listAnswer = paged(rows(1203), 500);
+    mount();
+    const bar = await selectShown();
+    expect(within(bar).getByText("500 selected")).toBeTruthy();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 1,203" }));
+    expect(await screen.findByText("1,203 selected")).toBeTruthy();
+    expect(offsets()).toEqual([0, 500, 1000]);
+    for (const u of urls.filter((u) => u.includes("offset="))) {
+      expect(u).toContain("unused=true");
+      expect(u).toContain("q=app");
+    }
+    expect(screen.queryByRole("button", { name: /^Select all \d/ })).toBeNull();
+    expect(screen.queryByText("app-1203:1")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Delete 1203 images?")).toBeTruthy();
+    expect(within(dialog).getByText("app-1203:1")).toBeTruthy();
+  }, 120_000);
+
+  it("selects no held row it read, and keeps what was ticked before", async () => {
+    listAnswer = paged([image(1), image(2), image(3), heldImage(4), image(5), heldImage(6)], 2);
+    mount();
+    const bar = await selectShown();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 4" }));
+    expect(await screen.findByText("4 selected")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Select all \d/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    for (const name of ["app-1:1", "app-2:1", "app-3:1", "app-5:1"]) {
+      expect(within(dialog).getByText(name)).toBeTruthy();
+    }
+    expect(within(dialog).queryByText("app-4:1")).toBeNull();
+    expect(within(dialog).queryByText("app-6:1")).toBeNull();
+  });
+
+  it("drops the rows it read for the last filter when the filter changes", async () => {
+    const other = paged([image(100)], 2);
+    const all = paged(rows(6), 2);
+    listAnswer = (url) => (url.searchParams.has("q") ? other(url) : all(url));
+    const view = mount();
+    const bar = await selectShown();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 6" }));
+    expect(await screen.findByText("6 selected")).toBeTruthy();
+    search = { q: "other" };
+    view.rerender(ui());
+    await screen.findByText("app-100:1");
+    await waitFor(() => expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).toBeNull());
+  });
+
+  it("keeps a row ticked earlier and not shown that a second read finds held", async () => {
+    listAnswer = paged(rows(6), 2);
+    mount();
+    const bar = await selectShown();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 6" }));
+    expect(await screen.findByText("6 selected")).toBeTruthy();
+    // Row 5, which is not shown, becomes held, and two rows arrive.
+    const after = rows(8).map((r, i) => (i === 4 ? heldImage(5) : r));
+    listAnswer = paged(after, 2);
+    await refetch();
+    fireEvent.click(await screen.findByRole("button", { name: "Select all 7" }));
+    expect(await screen.findByText("8 selected")).toBeTruthy();
+  });
+
+  it("says Selecting… while it reads, and ignores a second press", async () => {
+    const release = holding(2, paged(rows(6), 2));
+    mount();
+    const bar = await selectShown();
+    const button = within(bar).getByRole("button", { name: "Select all 6" });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button.textContent).toBe("Selecting…"));
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.isConnected).toBe(true);
+    expect(document.activeElement).toBe(button);
+    await waitFor(() => expect(offsets()).toEqual([0, 2]));
+    fireEvent.click(button);
+    release();
+    expect(await screen.findByText("6 selected")).toBeTruthy();
+    expect(offsets()).toEqual([0, 2, 4]);
+  });
+
+  it("selects nothing more when the third page fails, and says so", async () => {
+    // The app's client retries a query once: a page read for Select all is not retried.
+    client.setDefaultOptions({ queries: { retry: 1, retryDelay: 0 } });
+    const answer = paged(rows(6), 2);
+    listAnswer = (url) =>
+      url.searchParams.get("offset") === "4" ? Response.json({}, { status: 500 }) : answer(url);
+    mount();
+    const bar = await selectShown();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 6" }));
+    expect(await screen.findByText(FAILED)).toBeTruthy();
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    expect(offsets()).toEqual([0, 2, 4]);
+    // The list itself is as it was, and the offer stands.
+    expect(screen.queryByText("Couldn't load images.")).toBeNull();
+    const again = within(bar).getByRole("button", { name: "Select all 6" });
+    expect(again.getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it.each([
+    ["a middle page", 2, [0, 2]],
+    ["the last page", 4, [0, 2, 4]],
+  ])("drops the answer when the filter changes while %s is out", async (_, at, asked) => {
+    const other = paged([image(100), image(101)], 2);
+    const all = paged(rows(6), 2);
+    const release = holding(at, (url) => (url.searchParams.has("q") ? other(url) : all(url)));
+    const view = mount();
+    const bar = await selectShown();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 6" }));
+    await waitFor(() => expect(offsets()).toEqual(asked));
+    search = { q: "other" };
+    view.rerender(ui());
+    await screen.findByText("app-100:1");
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).toBeNull();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    // No page of a list nobody is looking at is asked for.
+    expect(offsets()).toEqual(asked);
+  });
+});
+
+describe("ImageList cap note", () => {
+  it("says Select all still covers every match past 500 rows", async () => {
+    listAnswer = paged(rows(3), 2, { total: 1203 });
+    mount();
+    expect(
+      await screen.findByText(
+        "Showing the first 500 of 1,203. Narrow the search to see the rest. Select all still covers every match.",
+      ),
+    ).toBeTruthy();
+  });
+});
