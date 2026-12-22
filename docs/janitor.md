@@ -71,7 +71,7 @@ The janitor decides this on the server, from a fresh read of every node. The pag
 
 **No catch-up.** If the server was down at the scheduled time, the run is not made up when it comes back. The next run is at the next slot. A run that was in progress when the server stopped is marked failed with the reason that the server restarted.
 
-**Waiting for a deploy.** A scheduled run that finds the environment's lock held by a deploy waits up to 10 minutes for it. If the lock is still held it ends as skipped with the reason "deploy in progress" and tries again at the next slot. Clean now, which a person starts, is refused at once with "operation locked" instead of waiting.
+**Waiting for a deploy.** A scheduled run that finds the environment's lock held by a deploy waits up to 10 minutes for it. If the lock is still held it ends as skipped with the reason "deploy in progress" and tries again at the next slot. A [bulk delete of unused images](containers.md#images-deleting-in-bulk) takes the same lock, and a run that waits behind one the whole 10 minutes ends with the same reason. Clean now, which a person starts, is refused at once with "operation locked" instead of waiting.
 
 ## Policy levels
 
