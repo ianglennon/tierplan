@@ -71,6 +71,7 @@ var sharedSwarmCases = []struct {
 	{"StatsFromWorker", sharedStatsFromWorker},
 	{"SubnetOverlap", sharedSubnetOverlap},
 	{"UninstallOnRemove", sharedUninstallOnRemove},
+	{"UnusedImages", sharedUnusedImages},
 	{"VirtualIP", sharedVirtualIP},
 	{"Volumes", sharedVolumes},
 	{"WorkerScan", sharedWorkerScan},
@@ -86,6 +87,11 @@ var sharedCaseOptions = map[string]func(*servertest.Options){
 	"Janitor": func(o *servertest.Options) {
 		o.JanitorClock = func() *janitorShift { c := &janitorShift{}; c.by.Store(int64(janitorSwarmShift)); return c }()
 		o.AddressSpaceClock = func() time.Time { return time.Now().Add(janitorSwarmShift) }
+	},
+	// UnusedImages moves the janitor's clock itself, past the hour after a pull, once its images are listed.
+	"UnusedImages": func(o *servertest.Options) {
+		unusedShift.by.Store(0)
+		o.JanitorClock = unusedShift
 	},
 	// WorkerScan scans on a real worker, so scanning is on for the environment.
 	"WorkerScan": func(o *servertest.Options) { o.ScanSetting = swarmScanOn{} },
