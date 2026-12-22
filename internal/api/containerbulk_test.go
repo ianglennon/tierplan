@@ -4,6 +4,7 @@
 package api_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,10 +14,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -428,6 +432,197 @@ func TestBulkRemoveDuringAnImageUpdate(t *testing.T) {
 		wantOutcomes(t, got, "skipped/update_in_progress")
 		f.wantRemoved(t)
 	})
+}
+
+// unfinishedRun records an image update of the environment that has not ended, as the server has one from before it
+// touches an engine until it ends, and after a restart until recovery has dealt with it.
+func (f *envFix) unfinishedRun(t *testing.T, e envBody, run updates.Run) string {
+	t.Helper()
+	id, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.ID, run.EnvID, run.Actor = id.String(), e.ID, "user:id-admin"
+	if run.State == "" {
+		run.State = updates.RunRunning
+	}
+	if err := (updates.RunStore{Q: f.st.Q, W: f.st.Write, Now: f.clk.now}).Insert(testsupport.Context(t), run); err != nil {
+		t.Fatal(err)
+	}
+	return run.ID
+}
+
+func (f *envFix) finishRun(t *testing.T, id string, state updates.RunState) {
+	t.Helper()
+	ok, err := (updates.RunStore{Q: f.st.Q, W: f.st.Write, Now: f.clk.now}).Finish(testsupport.Context(t), id, state, "", 0, 0)
+	if err != nil || !ok {
+		t.Fatalf("finish run %s: %v, %v", id, ok, err)
+	}
+}
+
+// An update the store still has as unfinished counts as one that holds the lock: after a restart nothing holds the
+// lock until recovery takes the run up, and the replaced container is still its way back.
+func TestBulkRemoveWithAnUnfinishedImageUpdate(t *testing.T) {
+	t.Parallel()
+	// Each container is held by one thing the run says about itself, and by nothing else.
+	engine := func() dockertest.FakeConfig {
+		return hostEngine(
+			exited("u-old", "web-tierplan-old-"+oldShort, nil),
+			exited("u-new", "web-tierplan-new-"+oldShort, nil),
+			exited("u-named", "web", nil),
+			exited("u-replaced", "renamed-by-somebody", nil),
+			exited("u-workload", "renamed-too", nil),
+			exited("u-other", "other", nil),
+		)
+	}
+	ids := []string{"u-old", "u-new", "u-named", "u-replaced", "u-workload", "u-other"}
+	run := updates.Run{Kind: "container", Workload: "web", WorkloadID: "u-workload", OldContainer: "u-replaced"}
+	held := []string{
+		"skipped/update_in_progress", "skipped/update_in_progress", "skipped/update_in_progress",
+		"skipped/update_in_progress", "skipped/update_in_progress", "done/",
+	}
+
+	for _, state := range []updates.RunState{updates.RunRunning, updates.RunQueued} {
+		t.Run(string(state)+", and nothing holds the lock", func(t *testing.T) {
+			t.Parallel()
+			f, e := dashEnv(t, engine())
+			r := run
+			r.State = state
+			f.unfinishedRun(t, e, r)
+			got, _ := f.outcomes(t, e, removeJSON(false, false, targetsOn(e, ids)...))
+			wantOutcomes(t, got, held...)
+			f.wantRemoved(t, "u-other")
+		})
+	}
+
+	// Only a container update's workload ID is a container: a service's or a stack's is not.
+	t.Run("the workload ID of another kind of update", func(t *testing.T) {
+		t.Parallel()
+		f, e := dashEnv(t, hostEngine(exited("an-id", "a", nil), exited("b", "b", nil)))
+		f.unfinishedRun(t, e, updates.Run{Kind: "service", Workload: "api", WorkloadID: "an-id"})
+		got, _ := f.outcomes(t, e, removeJSON(false, false, targetsOn(e, []string{"an-id", "b"})...))
+		wantOutcomes(t, got, "done/", "done/")
+	})
+
+	for _, state := range []updates.RunState{updates.RunDone, updates.RunFailed, updates.RunRolledBack, updates.RunRollbackFailed} {
+		t.Run("the run once it is "+string(state), func(t *testing.T) {
+			t.Parallel()
+			f, e := dashEnv(t, engine())
+			f.finishRun(t, f.unfinishedRun(t, e, run), state)
+			got, _ := f.outcomes(t, e, removeJSON(false, false, targetsOn(e, ids)...))
+			wantOutcomes(t, got, "done/", "done/", "done/", "done/", "done/", "done/")
+			f.wantRemoved(t, ids...)
+		})
+	}
+
+	t.Run("on its own", func(t *testing.T) {
+		t.Parallel()
+		f, e := dashEnv(t, engine())
+		f.unfinishedRun(t, e, run)
+		got, _ := f.outcomes(t, e, bulkRemoveBody(e, "", "u-old"))
+		wantOutcomes(t, got, "done/")
+	})
+
+	// An update of several workloads names no container with the lock, and has stopped the original before it renames
+	// it. Each workload has its own run, which names it from the moment it is queued.
+	t.Run("an update of several workloads, before a rename", func(t *testing.T) {
+		t.Parallel()
+		f, e := dashEnv(t, hostEngine(exited("u-web", "web", nil), exited("u-db", "db", nil), exited("u-other", "other", nil)))
+		f.unfinishedRun(t, e, updates.Run{Kind: "container", Workload: "web", WorkloadID: "u-web", OldContainer: "u-web", BulkID: bulkRemoveID})
+		f.unfinishedRun(t, e, updates.Run{Kind: "container", Workload: "db", State: updates.RunQueued, BulkID: bulkRemoveID})
+		f.holdLock(t, e, stackops.Holder{Kind: stackops.HolderKindImageUpdate, Workload: "2 workloads"})
+		got, _ := f.outcomes(t, e, removeJSON(false, false, targetsOn(e, []string{"u-web", "u-db", "u-other"})...))
+		wantOutcomes(t, got, "skipped/update_in_progress", "skipped/update_in_progress", "done/")
+		f.wantRemoved(t, "u-other")
+	})
+
+	// The run is recorded after the request has begun: the engine's inspect of the container is where that happens here.
+	t.Run("an update that starts during the request", func(t *testing.T) {
+		t.Parallel()
+		var f *envFix
+		var e envBody
+		var once sync.Once
+		var recorded atomic.Bool
+		cfg := engine()
+		cfg.FailRead = func(path string) string {
+			if strings.HasSuffix(path, "/containers/u-old/json") {
+				once.Do(func() {
+					recorded.Store(f.st.Q.InsertImageUpdateRun(context.Background(), sqlc.InsertImageUpdateRunParams{
+						ID: "run-mid-request", EnvID: e.ID, Kind: "container", Workload: "web", Items: "[]",
+						State: string(updates.RunRunning), StartedAt: 1,
+					}) == nil)
+				})
+			}
+			return ""
+		}
+		f, e = dashEnv(t, cfg)
+		got, _ := f.outcomes(t, e, bulkRemoveBody(e, bulkRemoveID, "u-old"))
+		if !recorded.Load() {
+			t.Fatal("the run was not recorded during the inspect")
+		}
+		wantOutcomes(t, got, "skipped/update_in_progress")
+		f.wantRemoved(t)
+	})
+
+	// What held when the request began still holds: the run ends while the container is being looked at.
+	t.Run("an update that ends during the request", func(t *testing.T) {
+		t.Parallel()
+		var f *envFix
+		var id string
+		var once sync.Once
+		var finished atomic.Bool
+		cfg := engine()
+		cfg.FailRead = func(path string) string {
+			if strings.HasSuffix(path, "/containers/u-old/json") {
+				once.Do(func() {
+					ok, err := (updates.RunStore{Q: f.st.Q, W: f.st.Write}).Finish(context.Background(), id, updates.RunDone, "", 0, 0)
+					finished.Store(ok && err == nil)
+				})
+			}
+			return ""
+		}
+		var e envBody
+		f, e = dashEnv(t, cfg)
+		id = f.unfinishedRun(t, e, run)
+		got, _ := f.outcomes(t, e, bulkRemoveBody(e, bulkRemoveID, "u-old"))
+		if !finished.Load() {
+			t.Fatal("the run was not finished during the inspect")
+		}
+		wantOutcomes(t, got, "skipped/update_in_progress")
+		f.wantRemoved(t)
+	})
+
+	t.Run("the runs cannot be read", func(t *testing.T) {
+		t.Parallel()
+		f, e := dashEnv(t, hostEngine(
+			exited(helperID, helperName, helperLabels()),
+			exited("kept-label", "labelled", map[string]string{stacks.LabelKeep: "true"}),
+			exited("u-old", "web-tierplan-old-"+oldShort, nil),
+			exited("a", "a", nil),
+		))
+		f.breakTable(t, "image_update_runs")
+		all := []string{helperID, "kept-label", "u-old", "a"}
+		got, _ := f.outcomes(t, e, removeJSON(false, false, targetsOn(e, all)...))
+		wantOutcomes(t, got, "skipped/own_container", "skipped/kept", "skipped/cannot_tell", "skipped/cannot_tell")
+		f.wantRemoved(t)
+
+		// What the lock alone says is still said.
+		f.holdLock(t, e, stackops.Holder{Kind: stackops.HolderKindImageUpdate, Workload: "web"})
+		got, _ = f.outcomes(t, e, bulkRemoveBody(e, bulkRemoveID, "u-old"))
+		wantOutcomes(t, got, "skipped/update_in_progress")
+
+		got, _ = f.outcomes(t, e, bulkRemoveBody(e, "", "a"))
+		wantOutcomes(t, got, "done/")
+	})
+}
+
+// targetsOn names the containers of e as removeJSON takes them.
+func targetsOn(e envBody, ids []string) [][2]string {
+	out := make([][2]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, [2]string{e.ID, id})
+	}
+	return out
 }
 
 func TestBulkRemoveWhenNothingCanBeRead(t *testing.T) {

@@ -19,7 +19,7 @@ import (
 
 // What a bulk remove of containers leaves alone (Phase 48, CLEAN-03). "Select all stopped" points one request at every
 // stopped container, and a stopped container is not always rubbish: a person can have kept it, a stopped stack can need
-// it to start again, and a running image update keeps the replaced one as its way back. TierPlan's own containers are
+// it to start again, and an image update that has not ended keeps the replaced one as its way back. TierPlan's own containers are
 // held back before any of these, by the switch every write to a container goes through (actOnOne). A remove of one
 // container on its own is judged by none of this.
 
@@ -49,8 +49,11 @@ type bulkFacts struct {
 	// containers again, so no start needs them.
 	stacks       map[string]bulkStack
 	stacksUnread bool
-	// holders are who held the environment's operation lock when the request began and when the container was looked at.
-	holders []stackops.Holder
+	// holders are who held the environment's operation lock, and runs the image updates the store had as unfinished,
+	// when the request began and when the container was looked at.
+	holders    []stackops.Holder
+	runs       []updates.Run
+	runsUnread bool
 }
 
 // readBulkFacts reads the keeps and the stacks of an environment, once for a request. A store that is not wired holds
@@ -87,16 +90,33 @@ func readBulkFacts(ctx context.Context, st *store.Store, envID string, log *slog
 	return f
 }
 
-// holding is f with whoever holds the environment's operation lock now added to it. The lock is only read, never taken:
-// a remove waits for nothing and holds nothing up (D-19).
-func (f bulkFacts) holding(locks stackops.OperationLock, envID string) bulkFacts {
-	if locks == nil {
+// updating is f with the image updates of the environment as they are now added to it: whoever holds the operation
+// lock, and the runs the store has as queued or running. The lock alone is not enough, since it is held in memory only:
+// after a restart nothing holds it until recovery takes an interrupted run up, and that run's containers are still its
+// way back. The lock is only read, never taken: a remove waits for nothing and holds nothing up (D-19).
+func (f bulkFacts) updating(ctx context.Context, d ContainersDeps, envID string) bulkFacts {
+	// The slices are clipped before they grow, so that targets judged side by side never write into one another's.
+	if d.Locks != nil {
+		if h, ok := d.Locks.Held(envID); ok {
+			f.holders = append(slices.Clip(f.holders), h)
+		}
+	}
+	// A read that failed is not tried again for the request: the answer is cannot_tell already, and it is logged.
+	if f.runsUnread {
 		return f
 	}
-	if h, ok := locks.Held(envID); ok {
-		// Clipped, so that targets judged side by side never write into one another's holders.
-		f.holders = append(slices.Clip(f.holders), h)
+	if d.Store == nil {
+		f.runsUnread = true
+		return f
 	}
+	runs, err := (updates.RunStore{Q: d.Store.RQ}).Running(ctx, envID)
+	if err != nil {
+		d.Log.Warn("a source of the bulk remove rules could not be read",
+			"environment", envID, "source", "image updates", "error", err)
+		f.runsUnread = true
+		return f
+	}
+	f.runs = append(slices.Clip(f.runs), runs...)
 	return f
 }
 
@@ -125,8 +145,8 @@ func (f bulkFacts) rowFlags(nodeID, id string, labels map[string]string) (kept, 
 }
 
 // bulkSkip says whether a bulk remove leaves the container alone, and why. The rules are read in this order and the
-// first that holds names the reason: kept (D-22), stack_stopped (D-21), update_in_progress (D-19). What the keeps or
-// the stacks would have said, when they could not be read, is cannot_tell at its place in that order.
+// first that holds names the reason: kept (D-22), stack_stopped (D-21), update_in_progress (D-19). What the keeps, the
+// stacks or the update runs would have said, when they could not be read, is cannot_tell at its place in that order.
 func bulkSkip(f bulkFacts, nodeID string, own dockerx.ContainerOwnership) (code, detail string, skip bool) {
 	switch {
 	case own.Labels[stacks.LabelKeep] == "true":
@@ -142,22 +162,35 @@ func bulkSkip(f bulkFacts, nodeID string, own dockerx.ContainerOwnership) (code,
 	if name, s, ok := f.standaloneStack(own.Labels); ok && s.stopped {
 		return codeStackStopped, "Stack " + name + " is stopped and Start needs this container.", true
 	}
-	if slices.ContainsFunc(f.holders, func(h stackops.Holder) bool { return partOfUpdate(h, own.Name) }) {
+	if slices.ContainsFunc(f.holders, func(h stackops.Holder) bool { return heldByLock(h, own.Name) }) ||
+		slices.ContainsFunc(f.runs, func(r updates.Run) bool { return heldByRun(r, own) }) {
 		return codeUpdateInProgress, updateInProgressDetail, true
+	}
+	if f.runsUnread {
+		return codeCannotTell, cannotTellDetail, true
 	}
 	return "", "", false
 }
 
-// partOfUpdate reports whether the holder of the lock is an image update that the container of this name can be part of:
-// the replaced container, which is the update's way back, the replacement, or the container the holder names, which is
-// the one the update has stopped and is about to rename. An update of several workloads names none, so only the two
-// marked names are seen while one of them runs.
-func partOfUpdate(h stackops.Holder, name string) bool {
-	if h.Kind != stackops.HolderKindImageUpdate {
-		return false
-	}
+// ofSwap reports whether a container of this name can be part of an update of the workload: one of the two marked
+// names of a swap, the old container that is the way back and the replacement, or the workload's own name, which the
+// container still has while the update has stopped it and not yet renamed it.
+func ofSwap(name, workload string) bool {
 	return strings.Contains(name, updates.OldNameMark) || strings.Contains(name, updates.NewNameMark) ||
-		(name != "" && name == h.Workload)
+		(name != "" && name == workload)
+}
+
+// heldByLock reports whether the holder of the lock is an image update the container of this name can be part of. An
+// update of several workloads names none, so the lock alone shows only the two marked names while one of them runs.
+func heldByLock(h stackops.Holder, name string) bool {
+	return h.Kind == stackops.HolderKindImageUpdate && ofSwap(name, h.Workload)
+}
+
+// heldByRun reports whether the container can be part of an unfinished image update: by its name, or by its ID, which
+// the run records before it stops the container. Only a container update's workload ID is a container's. An update of
+// several workloads has a run for each, which names its workload from the moment it is queued.
+func heldByRun(r updates.Run, own dockerx.ContainerOwnership) bool {
+	return ofSwap(own.Name, r.Workload) || own.ID == r.OldContainer || (r.Kind == containerTargetType && own.ID == r.WorkloadID)
 }
 
 // runsNow reads the container once more and reports whether it runs. A read that fails says no, so that the engine's
