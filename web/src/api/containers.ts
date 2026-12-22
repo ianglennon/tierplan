@@ -5,7 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import { readProblem } from "@/api/problem";
-import { listKey } from "@/api/resources";
+import { type ContainerFilters, ContainersLoadError, listKey } from "@/api/resources";
 import type { components } from "@/api/schema";
 
 export type ContainerActionResult = components["schemas"]["ContainerActionResult"];
@@ -78,6 +78,31 @@ async function post(
     // A network failure has no status.
     throw e instanceof ActionRequestError ? e : new ActionRequestError(0);
   }
+}
+
+// readContainersPage reads one page of the filtered list, from the offset on. Select all
+// stopped reads every page with it (D-12), so it is not cached: what is selected is what the
+// server says now.
+export async function readContainersPage(envId: string, filters: ContainerFilters, offset: number) {
+  const { node, q, status, updates } = filters;
+  const { data, error, response } = await api.GET("/api/env/{envId}/containers", {
+    params: {
+      path: { envId },
+      // A filter that is not set is left out of the query.
+      query: {
+        node: node || undefined,
+        q: q || undefined,
+        status: status || undefined,
+        updates,
+        offset,
+      },
+    },
+  });
+  if (!data) {
+    const problem = readProblem(error, response);
+    throw new ContainersLoadError(problem.status, problem.type);
+  }
+  return data;
 }
 
 // postContainerAction asks for one action on up to 25 containers and returns

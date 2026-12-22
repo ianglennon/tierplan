@@ -6,7 +6,13 @@ import { Link } from "@tanstack/react-router";
 import { ChevronsDownUp, ChevronsUpDown, Search, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
-import { type ContainerRow, containersQuery, isUpdateChecksUnavailable } from "@/api/resources";
+import { readContainersPage } from "@/api/containers";
+import {
+  type ContainerFilters,
+  type ContainerRow,
+  containersQuery,
+  isUpdateChecksUnavailable,
+} from "@/api/resources";
 import { NewItemsPill } from "@/components/new-items-pill";
 import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
@@ -40,7 +46,12 @@ import {
 } from "@/features/containers/action-dialog";
 import { type BulkReport, BulkResultDialog } from "@/features/containers/bulk-result-dialog";
 import { ContainerStateCell } from "@/features/containers/container-state-cell";
-import { eligibleFor, ownKind, type Verb } from "@/features/containers/eligibility";
+import {
+  eligibleFor,
+  ownKind,
+  readOnlyIngress,
+  type Verb,
+} from "@/features/containers/eligibility";
 import { groupContainers, sortContainers } from "@/features/containers/group";
 import {
   type ContainerSearch,
@@ -89,6 +100,7 @@ import { UpdateBadge } from "@/features/updates/update-badge";
 import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
+import { everyPage } from "@/lib/every-page";
 import { toastError, toastInfo } from "@/lib/toast";
 
 // How long the box waits after the last key before the search goes into the URL
@@ -200,6 +212,10 @@ const statId = (c: ContainerRow) => `${c.nodeId}|${c.id}`;
 const fingerprintOf = (c: ContainerRow) =>
   [c.state, c.status, c.health, c.image, (c.ports ?? []).join(","), c.update?.state].join("|");
 
+// What "Select all stopped" means by stopped (D-18): a created container is not, because a
+// deploy may be about to start it.
+const isStopped = (c: ContainerRow) => c.state === "exited" || c.state === "dead";
+
 // PortsCell shows the first two published ports and "+n" for the rest, whose
 // tooltip lists them all. A container with none shows a dash. The services list uses it too.
 export function PortsCell({ ports, missing }: { ports: string[] | null; missing: string }) {
@@ -253,14 +269,13 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
 
   const node = swarm ? search.node : undefined;
   const runner = useBulkRunner(envId);
-  const query = useQuery(
-    containersQuery(envId, {
-      node,
-      q: search.q,
-      status: search.status,
-      updates: search.updates,
-    }),
-  );
+  const filters: ContainerFilters = {
+    node,
+    q: search.q,
+    status: search.status,
+    updates: search.updates,
+  };
+  const query = useQuery(containersQuery(envId, filters));
   const data = query.data;
 
   // Grouping by node means nothing on a standalone host, which has one.
@@ -360,10 +375,27 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
     [shownRows, by, t, envId],
   );
 
+  // The rows "Select all stopped" read that the list does not show, past its 500-row cap or
+  // waiting behind the pill. They belong to the filters they were read with.
+  const filterKey = [envId, node, search.q, search.status, search.updates].join("\u0000");
+  const [extra, setExtra] = useState<ContainerRow[]>([]);
+  // The keys that read found, chosen once the selection knows their rows.
+  const wanted = useRef<string[]>([]);
+  useEffect(() => {
+    // A different list: what was read for the last one is no longer its.
+    void filterKey;
+    wanted.current = [];
+    setExtra((prev) => (prev.length > 0 ? [] : prev));
+  }, [filterKey]);
+
   // Which rows can be chosen: not TierPlan's own, not gone, not waiting on an
-  // action (D-05, D-12). The order a Shift range follows is the order on screen,
-  // folded groups left out.
-  const byKey = useMemo(() => new Map(shownRows.map((r) => [rowKeyOf(r), r])), [shownRows]);
+  // action (D-05, D-12). A row on screen wins over the same row read for the button. The
+  // order a Shift range follows is the order on screen, folded groups left out.
+  const byKey = useMemo(() => {
+    const out = new Map(extra.map((r) => [rowKeyOf(r), r]));
+    for (const r of shownRows) out.set(rowKeyOf(r), r);
+    return out;
+  }, [shownRows, extra]);
   const orderedKeys = useMemo(
     () =>
       baseGroups
@@ -383,6 +415,67 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
     },
     chosen,
   );
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  useEffect(() => {
+    if (extra.length === 0 && wanted.current.length === 0) return;
+    selectionRef.current.selectEvery(wanted.current);
+    wanted.current = [];
+  }, [extra]);
+  const clearSelection = () => {
+    selection.clear();
+    setExtra([]);
+  };
+
+  // What the read below needs to know about the list as it is when the answer arrives, not as
+  // it was when the button was pressed.
+  const latest = useRef({ filterKey, shownRows, rowStates, pending });
+  latest.current = { filterKey, shownRows, rowStates, pending };
+  const unmounted = useRef(false);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+    };
+  }, []);
+  const reading = useRef(false);
+  const [selecting, setSelecting] = useState(false);
+
+  // selectStopped adds every stopped container that matches the filters to the selection,
+  // the ones the list does not show included (D-12, D-18). It reads every page first and
+  // chooses nothing from a read that did not finish. It answers how many stopped containers
+  // are now selected and how many of those are not on screen, or nothing when it chose none:
+  // a read already out, a failed one, or filters that changed on the way.
+  async function selectStopped(): Promise<{ selected: number; hidden: number } | undefined> {
+    if (reading.current) return;
+    reading.current = true;
+    setSelecting(true);
+    const stale = () => unmounted.current || latest.current.filterKey !== filterKey;
+    try {
+      const all = await everyPage(async (offset) => {
+        // No further pages of a list nobody is looking at.
+        if (stale()) throw new Error("the list changed");
+        return readContainersPage(envId, filters, offset);
+      }, rowKeyOf);
+      if (stale()) return;
+      const now = latest.current;
+      const keys = all
+        .filter((r) => isStopped(r) && ownKind(r) === "" && !readOnlyIngress(r))
+        .map(rowKeyOf)
+        .filter((k) => !now.rowStates.get(k)?.removed && !now.pending.has(k));
+      const shown = new Set(now.shownRows.map(rowKeyOf));
+      // What was chosen before stays chosen, so its row is kept too when it is not shown.
+      const keep = new Set([...selectionRef.current.selected, ...keys]);
+      wanted.current = keys;
+      setExtra(all.filter((r) => keep.has(rowKeyOf(r)) && !shown.has(rowKeyOf(r))));
+      return { selected: keys.length, hidden: keys.filter((k) => !shown.has(k)).length };
+    } catch {
+      if (!stale()) toastError(t("containers.list.stopped.failed"));
+    } finally {
+      reading.current = false;
+      setSelecting(false);
+    }
+  }
 
   // Live stats (D-31): one stream for the running rows on screen and in a group that is open,
   // no more than the server takes. A container is named by its node and its ID.
@@ -609,10 +702,14 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         />
       );
     },
-    onEscape: selection.selected.size > 0 ? selection.clear : undefined,
+    onEscape: selection.selected.size > 0 ? clearSelection : undefined,
   };
 
-  const selectedRows = shownRows.filter((r) => selection.isSelected(rowKeyOf(r)));
+  // The chosen rows: those on screen in their order, then those the list does not show.
+  const shownKeys = new Set(shownRows.map(rowKeyOf));
+  const selectedRows = [...shownRows, ...extra.filter((r) => !shownKeys.has(rowKeyOf(r)))].filter(
+    (r) => selection.isSelected(rowKeyOf(r)),
+  );
   const canControl = useNeeds("containers.control", envId);
   const canRemove = useNeeds("containers.remove", envId);
 
@@ -636,7 +733,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
     try {
       const results = await runner.run(verb, targets);
       toastBulk(t, reportOf(t, verb, selectedRows, targets, results), setReport);
-      selection.clear();
+      clearSelection();
     } catch (err) {
       if (isLostAnswer(err)) {
         toastInfo(
@@ -805,6 +902,16 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         >
           {t("updates.list.filter")}
         </Toggle>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-md:h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          aria-disabled={selecting || undefined}
+          onClick={() => void selectStopped()}
+        >
+          {t("containers.list.stopped.label")}
+        </Button>
       </div>
     </div>
   );
@@ -823,7 +930,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         swarm={swarm}
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
-        onDone={selection.clear}
+        onDone={clearSelection}
         onDetails={setReport}
       />
       <BulkResultDialog envId={envId} report={report} onClose={() => setReport(null)} />
@@ -863,7 +970,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         select={select}
         bulkBar={
           selection.selected.size > 0 ? (
-            <BulkBar count={selection.selected.size} actions={actions} onClear={selection.clear} />
+            <BulkBar count={selection.selected.size} actions={actions} onClear={clearSelection} />
           ) : undefined
         }
       />

@@ -4,7 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
-import { ActionRequestError, runBulk } from "@/api/containers";
+import { ActionRequestError, readContainersPage, runBulk } from "@/api/containers";
+import { ContainersLoadError } from "@/api/resources";
 
 interface Sent {
   path: string;
@@ -96,5 +97,54 @@ describe("runBulk", () => {
     expect(results).toHaveLength(30);
     expect(results.slice(0, 25).every((r) => r.result === "done")).toBe(true);
     expect(results.slice(25).every((r) => r.result === "failed")).toBe(true);
+  });
+});
+
+describe("readContainersPage", () => {
+  let asked: URL[];
+  let respond: () => Response;
+
+  beforeEach(() => {
+    asked = [];
+    respond = () => Response.json({ items: [], truncated: false });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (req: Request) => {
+        asked.push(new URL(req.url));
+        return respond();
+      }),
+    );
+  });
+
+  it("asks for the page at the offset with the filters it was given", async () => {
+    await readContainersPage(
+      "e1",
+      { node: "n two", q: "shop", status: "exited,running", updates: "available" },
+      500,
+    );
+    expect(asked[0]?.pathname).toBe("/api/env/e1/containers");
+    expect(Object.fromEntries(asked[0]?.searchParams ?? [])).toEqual({
+      node: "n two",
+      q: "shop",
+      status: "exited,running",
+      updates: "available",
+      offset: "500",
+    });
+  });
+
+  it("leaves out the filters that are not set", async () => {
+    await readContainersPage("e1", { q: "" }, 0);
+    expect(Object.fromEntries(asked[0]?.searchParams ?? [])).toEqual({ offset: "0" });
+  });
+
+  it("throws ContainersLoadError, with the problem's type, when refused", async () => {
+    respond = () =>
+      Response.json(
+        { type: "update_checks_unavailable", title: "x", status: 503 },
+        { status: 503 },
+      );
+    const read = readContainersPage("e1", {}, 500);
+    await expect(read).rejects.toBeInstanceOf(ContainersLoadError);
+    await expect(read).rejects.toMatchObject({ status: 503, type: "update_checks_unavailable" });
   });
 });

@@ -27,6 +27,10 @@
       "collapseAll": "Collapse all groups",
       "expandAll": "Expand all groups",
       "clearFilters": "Clear filters",
+      "stopped": {
+        "label": "Select all stopped",
+        "failed": "Couldn't read every stopped container, so no more were selected. Try again."
+      },
       "status": {
         "label": "Filter by status",
         "running": "Running",
