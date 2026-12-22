@@ -40,7 +40,11 @@ let changes: ImageSearchPatch[];
 let body: Record<string, unknown>;
 let listAnswer: () => Response | Promise<Response>;
 let readOnlyNodes: boolean;
-let posts: { bulkId?: string; targets: { nodeId: string; imageId: string }[] }[];
+let posts: {
+  bulkId?: string;
+  scope?: string;
+  targets: { nodeId: string; imageId: string }[];
+}[];
 let removeAnswer: (call: number) => Response;
 // The environment's kind the list answers, a gate that holds the environments read, the images the
 // vulnerability list holds, how that is answered and how often it was asked.
@@ -654,7 +658,10 @@ describe("ImageList states", () => {
   it("warns that the host is read-only above the table", async () => {
     readOnlyNodes = true;
     mount();
-    expect(await screen.findByText(/This host is read-only/)).toBeTruthy();
+    // The alert's own sentence: the Pull button says a shorter one about the same host.
+    expect(
+      await screen.findByText(/This host is read-only\. Changes are turned off on the host itself/),
+    ).toBeTruthy();
   });
 
   it("needs images.read", async () => {
@@ -849,14 +856,43 @@ describe("ImageList bulk delete of dangling images", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Delete 2 images?")).toBeTruthy();
+    // The engine's "<none>" is not a name: nothing to type, and the short IDs name the rows.
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).queryByText("<none>")).toBeNull();
+    expect(within(dialog).getByText("b".repeat(12))).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete 2 images" }));
     expect(await screen.findByText("Deleted 2 images.")).toBeTruthy();
     expect(posts).toHaveLength(1);
+    expect(posts[0]?.scope).toBe("unused");
+    expect(posts[0]?.bulkId).toMatch(/^[0-9a-f-]{36}$/);
     expect(posts[0]?.targets).toEqual([
       { nodeId: "node-1-id", imageId: ID("b") },
       { nodeId: "node-1-id", imageId: ID("c") },
     ]);
     await waitFor(() => expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).toBeNull());
+  });
+
+  it("does not send a copy the list says is held, and lists it in stacked results", async () => {
+    body = list([
+      dangling("b", {
+        nodes: [
+          holder("node-1-id"),
+          { ...holder("node-2-id"), blocked: { code: "kept", source: "label" } },
+        ],
+      }),
+    ]);
+    mount();
+    fireEvent.click(await boxOf("b"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Delete 1 image?")).toBeTruthy();
+    expect(within(dialog).getAllByText("Skipped: kept").length).toBeGreaterThan(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete 1 image" }));
+    expect(await screen.findByText("Deleted 1, 1 skipped")).toBeTruthy();
+    expect(posts.map((p) => p.targets)).toEqual([[{ nodeId: "node-1-id", imageId: ID("b") }]]);
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const results = await screen.findByRole("dialog", { name: "Delete results" });
+    expect(within(results).getByText("node-2 · Skipped")).toBeTruthy();
   });
 
   it("marks the targeted rows Removing… with their checkbox and menu disabled until the list changes", async () => {

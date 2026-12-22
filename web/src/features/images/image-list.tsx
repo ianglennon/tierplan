@@ -39,10 +39,7 @@ import { SearchBox } from "@/features/containers/container-list";
 import { MAX_QUERY } from "@/features/containers/list-search";
 import { PendingContext, usePendingRows } from "@/features/containers/pending";
 import { NodesBanner } from "@/features/environments/nodes-banner";
-import {
-  DanglingDeleteDialog,
-  type DanglingTarget,
-} from "@/features/images/dangling-delete-dialog";
+import { DeleteImagesDialog, type DeleteImageTarget } from "@/features/images/delete-images-dialog";
 import { ImageNodesCell } from "@/features/images/image-nodes-cell";
 import { inUseWhat } from "@/features/images/in-use";
 import { RemoveImageDialog } from "@/features/images/remove-image-dialog";
@@ -482,7 +479,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
     selectionRef.current.selectEvery(extra.map(rowKeyOf));
   }, [extra]);
 
-  const [dialog, setDialog] = useState<{ rows: DanglingTarget[]; open: boolean }>({
+  const [dialog, setDialog] = useState<{ rows: DeleteImageTarget[]; open: boolean }>({
     rows: [],
     open: false,
   });
@@ -500,13 +497,14 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
         rowKey: rowKeyOf(r),
         imageId: r.id,
         shortId: r.shortId || r.id.replace(/^sha256:/, "").slice(0, 12),
+        names: (r.repoTags ?? []).filter((tag) => !isNone(tag)),
         fingerprint: pendingFingerprint(r),
         nodes:
           (r.nodes ?? []).length > 0
             ? (r.nodes ?? []).map((n) => ({
                 nodeId: n.nodeId,
                 name: n.name,
-                inUse: n.containers > 0,
+                ...(n.blocked ? { blocked: n.blocked } : {}),
               }))
             : [{ nodeId: r.nodeId, name: r.node }],
       })),
@@ -836,7 +834,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
           : null}
       </div>
       {remove.allowed ? (
-        <DanglingDeleteDialog
+        <DeleteImagesDialog
           envId={envId}
           rows={dialog.rows}
           swarm={swarm}
@@ -846,7 +844,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
           onDetails={setReport}
         />
       ) : null}
-      <BulkResultDialog envId={envId} report={report} onClose={() => setReport(null)} />
+      <BulkResultDialog envId={envId} report={report} stacked onClose={() => setReport(null)} />
       <ResourceTable
         resource="images"
         columns={columns}

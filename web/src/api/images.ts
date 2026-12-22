@@ -6,7 +6,7 @@ import { type QueryClient, queryOptions, useMutation, useQueryClient } from "@ta
 import { api } from "@/api/client";
 import { DETAIL_REFETCH_MS, detailRetry } from "@/api/container-detail";
 import { BULK_CHUNK } from "@/api/containers";
-import { readProblem } from "@/api/problem";
+import { type ProblemField, readProblem } from "@/api/problem";
 import { listKey } from "@/api/resources";
 import type { components } from "@/api/schema";
 
@@ -143,10 +143,14 @@ export type ImageRemoveTarget = components["schemas"]["ImageRemoveTarget"];
 export type ImageRemoveResult = components["schemas"]["ImageRemoveResult"];
 export type ImageRemoveCode = NonNullable<ImageRemoveResult["code"]>;
 
-// The results of a remove, one per target in the order asked. bulkId is the ID the server
-// grouped the audit rows of the operation under, when it made one: a single target with none
-// sent has no bulk.
-export type ImageRemoveResults = ImageRemoveResult[] & { bulkId?: string };
+// One target's answer. locked is the client's own: the target went in a later chunk that the
+// server refused because another operation holds the environment, so nothing was done to it.
+export type ImageRemoveAnswer = ImageRemoveResult & { locked?: boolean };
+
+// The results of a remove, one per target in the order asked. bulkId is the ID the audit rows
+// of the operation are grouped under: the one sent, or the one the server made. A single target
+// with none sent has no bulk.
+export type ImageRemoveResults = ImageRemoveAnswer[] & { bulkId?: string };
 
 // ImageRemoveError is a remove or an untag the server refused as a whole (permission lost, a
 // server fault) or that got no answer. An image that failed is not this; it is a result. The
@@ -155,11 +159,22 @@ export class ImageRemoveError extends Error {
   readonly status: number;
   // The problem type the server named (forbidden, agent_policy_denied, image_not_found ...).
   readonly type?: string;
-  constructor(status: number, type?: string) {
+  readonly fields: ProblemField[];
+  constructor(status: number, type?: string, fields: ProblemField[] = []) {
     super(`POST images remove failed (${status})`);
     this.name = "ImageRemoveError";
     this.status = status;
     this.type = type;
+    this.fields = fields;
+  }
+
+  // fieldOf is what the problem named at a location, empty when it named none.
+  fieldOf(location: string): string {
+    return this.fields.find((f) => f.location === location)?.message ?? "";
+  }
+
+  get operationLocked(): boolean {
+    return this.status === 409 && this.type === "operation_locked";
   }
 }
 
@@ -199,7 +214,7 @@ async function postRemove(
     });
     if (!res.data) {
       const problem = readProblem(res.error, res.response);
-      throw new ImageRemoveError(problem.status, problem.type);
+      throw new ImageRemoveError(problem.status, problem.type, problem.fields);
     }
     return { bulkId: res.data.bulkId, results: res.data.results ?? [] };
   } catch (e) {
@@ -208,42 +223,64 @@ async function postRemove(
   }
 }
 
+export interface ImageRemoveOptions {
+  // Sent with every chunk. Without one none is sent.
+  scope?: ImageRemoveScope | undefined;
+  // The caller's own ID for the whole operation, on every chunk, the first included, also for
+  // one target. Without one the later chunks carry the ID the first one was answered with.
+  bulkId?: string | undefined;
+  // Called after each chunk with how many targets are answered so far.
+  onProgress?: ((done: number) => void) | undefined;
+}
+
 // removeImages removes any number of image copies. The server takes 25 at a time, so a longer
-// list goes out in chunks one after the other, every chunk after the first carrying the bulk ID
-// the first one was answered with, so all the audit rows of one operation share it. The results
-// are merged in the order asked. If the first chunk is refused as a whole, that is thrown; if a
-// later one is, its targets are answered as failed and the earlier chunks stand. It never
-// retries: a remove whose answer was lost may have happened (P2 D-42).
+// list goes out in chunks one after the other, all under one bulk ID, so all the audit rows of
+// one operation share it. The results are merged in the order asked. If the first chunk is
+// refused as a whole, that is thrown; if a later one is, its targets are answered as failed and
+// the earlier chunks stand, and one refused by the environment's operation lock says so in
+// locked: each chunk takes the lock on its own. It never retries: a remove whose answer was
+// lost may have happened (P2 D-42).
 export async function removeImages(
   envId: string,
   targets: ImageRemoveTarget[],
-  scope?: ImageRemoveScope,
+  options: ImageRemoveOptions = {},
 ): Promise<ImageRemoveResults> {
   const results: ImageRemoveResults = [];
-  let bulkId: string | undefined;
+  let { bulkId } = options;
   for (let at = 0; at < targets.length; at += BULK_CHUNK) {
     const chunk = targets.slice(at, at + BULK_CHUNK);
     try {
-      const answer = await postRemove(envId, chunk, bulkId, scope);
+      const answer = await postRemove(envId, chunk, bulkId, options.scope);
       bulkId ??= answer.bulkId;
       results.push(...answer.results);
     } catch (e) {
       if (at === 0) throw e;
+      const locked = e instanceof ImageRemoveError && e.operationLocked;
       for (const t of chunk) {
-        results.push({ ...t, result: "failed", code: "action_failed" });
+        results.push({ ...t, result: "failed", code: "action_failed", ...(locked && { locked }) });
       }
     }
+    options.onProgress?.(at + chunk.length);
   }
   if (bulkId !== undefined) results.bulkId = bulkId;
   return results;
 }
 
+// What useRemoveImages is asked to remove: the targets, or the targets with the bulk's own ID
+// and what to tell as the chunks are answered.
+export type ImageRemoveVariables =
+  | ImageRemoveTarget[]
+  | ({ targets: ImageRemoveTarget[] } & Pick<ImageRemoveOptions, "bulkId" | "onProgress">);
+
 // useRemoveImages is the mutation behind the remove and bulk delete dialogs. A scope, when given,
 // goes with every chunk. It does not retry, and reads the lists again whatever the answer.
 export function useRemoveImages(envId: string, scope?: ImageRemoveScope) {
   const queryClient = useQueryClient();
-  return useMutation<ImageRemoveResults, ImageRemoveError, ImageRemoveTarget[]>({
-    mutationFn: (targets) => removeImages(envId, targets, scope),
+  return useMutation<ImageRemoveResults, ImageRemoveError, ImageRemoveVariables>({
+    mutationFn: (variables) => {
+      const { targets, ...options } = Array.isArray(variables) ? { targets: variables } : variables;
+      return removeImages(envId, targets, { ...options, scope });
+    },
     retry: false,
     onSettled: () => refreshImages(queryClient, envId),
   });
