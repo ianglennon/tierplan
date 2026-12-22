@@ -49,6 +49,8 @@ and they are not an upgrade tool: see [upgrade.md](upgrade.md) for that.
   instance reads *unknown* until it is checked again, which happens on its next poll or when you press **Check now**.
 - **`image_dangling_seen`**, when the janitor first saw each image without a name. It is derived from what the engines
   show, so a restored instance starts every dangling image's grace period again, which can only delay a removal.
+- **`image_first_seen`**, when TierPlan first saw each image on each node. It is derived, so after a restore every image
+  waits up to an hour before it can be bulk-deleted as unused, unless the engine itself knows when it was tagged.
 - **scan results and findings** (`vuln_results`, `vuln_findings`, `vuln_inventories`, `vuln_aliases` and `vuln_failures`).
   They are rebuilt by scanning after a restore, so every image reads *not scanned* until its environment is scanned again,
   and the policy above decides what that raises.
