@@ -521,7 +521,7 @@ func (r *Recovery) recoverContainer(ctx context.Context, run Run) tried {
 	if len(short) > shortIDLen {
 		short = short[:shortIDLen]
 	}
-	tempName := run.Workload + "-tierplan-new-" + short
+	tempName := run.Workload + NewNameMark + short
 	sc, haveOld := containerSceneOf(snap, run, tempName)
 	if !haveOld {
 		if len(snap.NotReporting) > 0 {
@@ -569,8 +569,8 @@ func (r *Recovery) restoreContainer(ctx context.Context, rep *jobs.Reporter, run
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
 	defer cancel()
 	name := run.Workload
-	short := strings.TrimPrefix(tempName, name+"-tierplan-new-")
-	oldName := name + "-tierplan-old-" + short
+	short := strings.TrimPrefix(tempName, name+NewNameMark)
+	oldName := name + OldNameMark + short
 
 	fail := func(what string, err error) {
 		r.log().Error("an interrupted container update could not be rolled back", "run", run.ID, "container", name, "step", what, "error", err)

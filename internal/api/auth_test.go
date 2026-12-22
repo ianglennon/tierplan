@@ -588,7 +588,11 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		})
 	}
 	if f.envSvc != nil && f.agg != nil {
-		api.RegisterContainers(r, api.ContainersDeps{Aggregator: f.agg, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Clusters: f.clusters, Store: f.st, Updates: updateSvc, Log: log})
+		// As on a real server, the bulk rules of a remove read the lock the stack routes and the janitor share.
+		if f.stackLocks == nil {
+			f.stackLocks = stackops.NewLocks()
+		}
+		api.RegisterContainers(r, api.ContainersDeps{Aggregator: f.agg, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Clusters: f.clusters, Store: f.st, Updates: updateSvc, Locks: f.stackLocks, Log: log})
 		// The address reader of a real server. A fixture of one standalone engine has no cluster
 		// reader; the reader needs one to tell a swarm from a host, so it gets a bare one.
 		addrClusters := f.clusters
@@ -610,9 +614,6 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterAddressSpace(r, api.AddressSpaceDeps{
 			AddressSpaces: addressSpaces, Aggregator: f.agg, Clusters: addrClusters, Store: f.st, Audit: f.aud, Checker: checker, HostRoutes: hostRoutes, Now: f.clk.now, Log: log,
 		})
-		if f.stackLocks == nil {
-			f.stackLocks = stackops.NewLocks()
-		}
 		if f.jobHub == nil {
 			f.jobHub = jobs.New(jobs.Options{})
 			t.Cleanup(f.jobHub.Close)

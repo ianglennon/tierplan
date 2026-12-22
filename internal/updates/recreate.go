@@ -20,6 +20,14 @@ import (
 // hostname and as its automatic network alias.
 const shortIDLen = 12
 
+// OldNameMark and NewNameMark are in the names the update of a container gives the two containers of the swap, each
+// followed by the replaced container's short ID: the old one, which is kept as the way back, and the replacement. A
+// bulk remove of containers leaves both alone while an update runs (Phase 48, D-19).
+const (
+	OldNameMark = "-tierplan-old-"
+	NewNameMark = "-tierplan-new-"
+)
+
 // RecreateSpec derives the create document of a plain container's replacement from the inspect
 // of the container it replaces, with only Config.Image changed (D-07). It is pure: it reads
 // its arguments and nothing else, and it never modifies old.

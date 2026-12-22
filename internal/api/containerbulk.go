@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+
+	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/janitor"
+	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/internal/store"
+	"github.com/ianglennon/tierplan/internal/updates"
+)
+
+// What a bulk remove of containers leaves alone (Phase 48, CLEAN-03). "Select all stopped" points one request at every
+// stopped container, and a stopped container is not always rubbish: a person can have kept it, a stopped stack can need
+// it to start again, and a running image update keeps the replaced one as its way back. TierPlan's own containers are
+// held back before any of these, by the switch every write to a container goes through (actOnOne). A remove of one
+// container on its own is judged by none of this.
+
+const (
+	codeKept             = "kept"
+	codeStackStopped     = "stack_stopped"
+	codeUpdateInProgress = "update_in_progress"
+	codeCannotTell       = "cannot_tell"
+
+	keptDetail             = "Kept by the tierplan.keep label or from the Janitor page. You can still remove it on its own."
+	updateInProgressDetail = "It's part of an image update that is running. Try again when the update finishes."
+	cannotTellDetail       = "TierPlan couldn't check whether it can go, so it was kept. Try again."
+)
+
+// bulkStack is a standalone TierPlan stack as the rules read it: what is its own, and whether a person stopped it.
+type bulkStack struct {
+	ownership stackops.Ownership
+	stopped   bool
+}
+
+// bulkFacts is what the rules judge a container against, read once for a request. What could not be read is marked,
+// never taken as empty: an unread source keeps the container (D-05).
+type bulkFacts struct {
+	keeps       map[janitor.KeepKey]bool
+	keepsUnread bool
+	// stacks are the environment's standalone TierPlan stacks by name. A swarm stack is left out: swarm makes its task
+	// containers again, so no start needs them.
+	stacks       map[string]bulkStack
+	stacksUnread bool
+	// holders are who held the environment's operation lock when the request began and when the container was looked at.
+	holders []stackops.Holder
+}
+
+// readBulkFacts reads the keeps and the stacks of an environment. A store that is not wired holds nothing that can be
+// read, so both are unread. Each failure is logged once.
+func readBulkFacts(ctx context.Context, st *store.Store, envID string, log *slog.Logger) bulkFacts {
+	if log == nil {
+		log = slog.Default()
+	}
+	f := bulkFacts{stacks: map[string]bulkStack{}}
+	unread := func(source string, err error) {
+		log.Warn("a source could not be read, so a bulk remove keeps what it could hold",
+			"environment", envID, "source", source, "error", err)
+	}
+	if st == nil {
+		f.keepsUnread, f.stacksUnread = true, true
+		unread("store", errNotWired)
+		return f
+	}
+	var err error
+	if f.keeps, err = (janitor.KeepStore{St: st}).List(ctx, envID); err != nil {
+		f.keepsUnread = true
+		unread("keeps", err)
+	}
+	list, err := stackops.Repo{Store: st}.Stacks(ctx, envID)
+	if err != nil {
+		f.stacksUnread = true
+		unread("stacks", err)
+	}
+	for _, s := range list {
+		if s.Target == stacks.TargetStandalone {
+			f.stacks[s.Name] = bulkStack{ownership: stackops.OwnershipOf(s), stopped: s.Stopped}
+		}
+	}
+	return f
+}
+
+// holding is f with whoever holds the environment's operation lock now added to it. The lock is only read, never taken:
+// a remove waits for nothing and holds nothing up (D-19).
+func (f bulkFacts) holding(locks stackops.OperationLock, envID string) bulkFacts {
+	if locks == nil {
+		return f
+	}
+	if h, ok := locks.Held(envID); ok {
+		// Clipped, so that targets judged side by side never write into one another's holders.
+		f.holders = append(slices.Clip(f.holders), h)
+	}
+	return f
+}
+
+// standaloneStack is the standalone TierPlan stack a container is confirmed as part of, from its compose project and
+// the stack's own ID: a label anybody can set is not enough (T-07-146). A swarm task container is part of none here.
+func (f bulkFacts) standaloneStack(labels map[string]string) (string, bulkStack, bool) {
+	name := labels[labelProject]
+	s, ok := f.stacks[name]
+	if !ok || labels[swarmServiceIDLabel] != "" || !s.ownership.Claims(name, labels[stacks.LabelStackID]) {
+		return "", bulkStack{}, false
+	}
+	return name, s, true
+}
+
+// bulkSkip says whether a bulk remove leaves the container alone, and why. The rules are read in this order and the
+// first that holds names the reason: kept (D-22), stack_stopped (D-21), update_in_progress (D-19). What the keeps or
+// the stacks would have said, when they could not be read, is cannot_tell at its place in that order.
+func bulkSkip(f bulkFacts, nodeID string, own dockerx.ContainerOwnership) (code, detail string, skip bool) {
+	switch {
+	case own.Labels[stacks.LabelKeep] == "true":
+		return codeKept, keptDetail, true
+	case f.keepsUnread:
+		return codeCannotTell, cannotTellDetail, true
+	case janitor.IsKept(f.keeps, janitor.KindContainer, nodeID, own.ID):
+		return codeKept, keptDetail, true
+	case f.stacksUnread:
+		return codeCannotTell, cannotTellDetail, true
+	}
+	// Start cannot make a removed container again, so a stopped stack keeps its own.
+	if name, s, ok := f.standaloneStack(own.Labels); ok && s.stopped {
+		return codeStackStopped, "Stack " + name + " is stopped and Start needs this container.", true
+	}
+	if slices.ContainsFunc(f.holders, func(h stackops.Holder) bool { return partOfUpdate(h, own.Name) }) {
+		return codeUpdateInProgress, updateInProgressDetail, true
+	}
+	return "", "", false
+}
+
+// partOfUpdate reports whether the holder of the lock is an image update that the container of this name can be part of:
+// the replaced container, which is the update's way back, the replacement, or the container the holder names, which is
+// the one the update has stopped and is about to rename. An update of several workloads names none, so only the two
+// marked names are seen while one of them runs.
+func partOfUpdate(h stackops.Holder, name string) bool {
+	if h.Kind != stackops.HolderKindImageUpdate {
+		return false
+	}
+	return strings.Contains(name, updates.OldNameMark) || strings.Contains(name, updates.NewNameMark) ||
+		(name != "" && name == h.Workload)
+}
+
+// runsNow reads the container once more and reports whether it runs. A read that fails says no, so that the engine's
+// refusal is answered as it came.
+func runsNow(ctx context.Context, d ContainersDeps, envID, nodeID, id string) bool {
+	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
+	defer cancel()
+	var own dockerx.ContainerOwnership
+	err := d.Aggregator.OnNode(ctx, envID, nodeID, func(c *dockerx.Client) error {
+		var e error
+		own, e = c.ContainerOwnership(ctx, id)
+		return e
+	})
+	return err == nil && own.Running
+}

@@ -335,7 +335,7 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 	if len(short) > shortIDLen {
 		short = short[:shortIDLen]
 	}
-	tempName, oldName := name+"-tierplan-new-"+short, name+"-tierplan-old-"+short
+	tempName, oldName := name+NewNameMark+short, name+OldNameMark+short
 
 	// The replacement is created beside the old container, which keeps running: a refusal here changes nothing.
 	var newID string

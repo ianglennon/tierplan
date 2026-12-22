@@ -30,6 +30,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/redact"
+	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/updates"
@@ -40,7 +41,7 @@ import (
 const (
 	actionDone    = "done"
 	actionFailed  = "failed"
-	actionSkipped = "skipped" // a target the request did not act on and did not fail: TierPlan's own container in a bulk
+	actionSkipped = "skipped" // a target the request did not act on and did not fail: one a bulk leaves alone
 
 	codeOwnContainer     = "own_container"
 	codeNodeUnreachable  = "node_unreachable"
@@ -68,6 +69,8 @@ const (
 	defaultStopTimeout = 10 // seconds, the engine's own default
 	// actionAuditTimeout bounds the write of one audit row for an action already done.
 	actionAuditTimeout = 10 * time.Second
+
+	containerRunningMessage = "The container is running. Stop it first, or remove it with force."
 
 	problemOptionsSingleOnly = "options_single_only"
 	problemNodeRequired      = "node_required"
@@ -112,6 +115,9 @@ type ContainersDeps struct {
 	// Updates judges the image of a container. Nil means update checks are not wired and the detail
 	// carries no update object.
 	Updates *updates.Service
+	// Locks says who holds an environment's operation lock, so that a bulk remove leaves a running image update's
+	// containers. It is only read (Held), never taken. Nil means nothing holds it.
+	Locks stackops.OperationLock
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }
@@ -135,8 +141,8 @@ type ContainerActionRequest struct {
 
 // ContainerRemoveRequest is the body of POST /api/env/{envId}/containers/remove.
 type ContainerRemoveRequest struct {
-	BulkID        string                  `json:"bulkId,omitempty" format:"uuid" doc:"Groups the audit rows of one bulk request, as for the actions route"`
-	Confirm       string                  `json:"confirm,omitempty" maxLength:"256" doc:"The container's name, typed. Needed to remove TierPlan's own server or an agent container, which only a single-target request may do (else 422 confirmation_required); with more than one target it is refused 422 options_single_only"`
+	BulkID        string                  `json:"bulkId,omitempty" format:"uuid" doc:"Groups the audit rows of one bulk request, as for the actions route. Sending one makes the request a bulk even with one target, so send it with every chunk of a longer delete, the last one included: a bulk skips what it must not remove (see the result code)"`
+	Confirm       string                  `json:"confirm,omitempty" maxLength:"256" doc:"The container's name, typed. Needed to remove TierPlan's own server or an agent container, which only a single-target request may do (else 422 confirmation_required); in a bulk, which is a request with more than one target or a bulkId, it is refused 422 options_single_only"`
 	Force         bool                    `json:"force" doc:"Remove a running container too. Without it a running container is refused with container_running"`
 	RemoveVolumes bool                    `json:"removeVolumes" doc:"Also remove the container's anonymous volumes; named volumes are never removed. Needs the delete volumes permission on top of containers.remove"`
 	Targets       []ContainerActionTarget `json:"targets" minItems:"1" maxItems:"25" doc:"The containers to remove, at most 25. Each is answered separately; one that fails never stops the others"`
@@ -167,8 +173,8 @@ type ContainerActionResult struct {
 	NodeID string `json:"nodeId" doc:"The node ID the request named"`
 	ID     string `json:"id" doc:"The container ID or name the request named"`
 	Name   string `json:"name" doc:"The container name when the engine could be asked; otherwise the ID or name the request named"`
-	Result string `json:"result" enum:"done,failed,skipped" doc:"done: the engine accepted the action. failed: it was refused or could not be sent; code says why. skipped: not acted on because it is one of TierPlan's own containers in a bulk"`
-	Code   string `json:"code,omitempty" enum:"own_container,ingress_owned,node_unreachable,not_found,host_read_only,agent_policy_denied,container_running,connection_lost,action_failed" doc:"Why a target failed. ingress_owned: the container is TierPlan's standalone ingress proxy, which only switching ingress off removes; with result failed for a single target and skipped in a bulk, and nothing is sent. own_container (with result skipped): TierPlan's own server, an agent container, the update helper, or a task container of the ingress proxy or the virtual IP service, in a request with more than one target, which is never acted on in a bulk; one is acted on alone with its name typed. connection_lost (with result done): the call to one of TierPlan's own containers ended because the connection dropped, which is what stopping it does; the action is taken as accepted, so refresh to see. node_unreachable: the node is not a connected node of this environment, or its engine did not answer; nothing was sent. not_found: the engine has no such container. container_running: a remove of a running container without force; nothing was sent. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent, so TierPlan refused before sending anything. agent_policy_denied: the node's agent refused the call by its own policy, which is what an agent older than this server does for a call it does not know. action_failed: the engine refused it; detail has its message"`
+	Result string `json:"result" enum:"done,failed,skipped" doc:"done: the engine accepted the action. failed: it was refused or could not be sent; code says why. skipped: not acted on, in a bulk only, and nothing was sent for it: one of TierPlan's own containers, the standalone ingress proxy, or, for the remove route, a container a bulk remove leaves alone (code kept, stack_stopped, update_in_progress or cannot_tell)"`
+	Code   string `json:"code,omitempty" enum:"own_container,ingress_owned,node_unreachable,not_found,host_read_only,agent_policy_denied,container_running,connection_lost,action_failed,kept,stack_stopped,update_in_progress,cannot_tell" doc:"Why a target failed or was skipped. ingress_owned: the container is TierPlan's standalone ingress proxy, which only switching ingress off removes; with result failed for a single target and skipped in a bulk, and nothing is sent. own_container (with result skipped): TierPlan's own server, an agent container, the update helper, or a task container of the ingress proxy or the virtual IP service, in a bulk, which never acts on one; one is acted on alone with its name typed. connection_lost (with result done): the call to one of TierPlan's own containers ended because the connection dropped, which is what stopping it does; the action is taken as accepted, so refresh to see. node_unreachable: the node is not a connected node of this environment, or its engine did not answer; nothing was sent. not_found: the engine has no such container. container_running: a remove of a running container without force; nothing was sent. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent, so TierPlan refused before sending anything. agent_policy_denied: the node's agent refused the call by its own policy, which is what an agent older than this server does for a call it does not know. action_failed: the engine refused it; detail has its message. kept (with result skipped, remove route, bulk only): the container is labelled tierplan.keep=true or was kept from the Janitor page. stack_stopped (with result skipped, remove route, bulk only): it belongs to a standalone TierPlan stack that is stopped, whose start needs it; detail names the stack. update_in_progress (with result skipped, remove route, bulk only): an image update is running on the environment and the container is one it works on, which includes the one it keeps as its way back. cannot_tell (with result skipped, remove route, bulk only): the keeps or the stacks could not be read, so it was kept"`
 	Detail string `json:"detail,omitempty" doc:"The engine's message for action_failed, at most 300 characters; for the other codes a plain sentence"`
 }
 
@@ -450,8 +456,14 @@ func RegisterContainers(r *httpx.Router, d ContainersDeps) {
 			"A running container is refused with container_running unless force is true, and nothing is sent for it. " +
 			"Named volumes are never removed. removeVolumes also removes the container's anonymous volumes, and needs the delete volumes permission on top of containers.remove: " +
 			"a caller without it is refused 403 before any call and the refusal is audited as permission.denied. " +
-			"TierPlan's own server container, any agent container and the update helper are protected: to remove one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); " +
-			"in a request with more than one target such a container is skipped with code own_container and never acted on. Start and unpause need no confirm. " +
+			"A request is a bulk when it has more than one target or a bulkId, and confirm is then refused 422 options_single_only. A client that sends one target with a bulkId gets the bulk rules. " +
+			"TierPlan's own server container, any agent container and the update helper are protected: to remove one, send a single-target request with no bulkId whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); " +
+			"in a bulk such a container is skipped with code own_container and never acted on. " +
+			"A bulk also leaves what must not go with the rest, each answered skipped with the first of these that holds: own_container; " +
+			"kept (the label tierplan.keep=true, or kept from the Janitor page); stack_stopped (a container of a standalone TierPlan stack that is marked stopped, because a start cannot make it again; never a swarm task container); " +
+			"update_in_progress (while an image update holds the environment's operation lock: the containers named with -tierplan-old- or -tierplan-new-, and the one the update names). " +
+			"When the keeps or the stacks cannot be read, what they would have decided is skipped with cannot_tell. Removing one container on its own is judged by none of these three. " +
+			"The remove reads that lock and never takes it, so it is not refused while something else runs. " +
 			"An action on one of them is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call is answered done with code connection_lost and audited as stage connection_lost with result success. " +
 			"Each target is audited as container.removed with its force and volumes choices. " +
 			"Needs containers.remove (Operator) on the environment.",
@@ -467,7 +479,9 @@ func RegisterContainers(r *httpx.Router, d ContainersDeps) {
 					return nil, err
 				}
 			}
-			single := len(in.Body.Targets) == 1
+			// A bulk is more than one target, or a bulkId: the last chunk of a longer delete can be one container, and is
+			// judged like the rest (D-22).
+			single := len(in.Body.Targets) == 1 && in.Body.BulkID == ""
 			if in.Body.Confirm != "" && !single {
 				return nil, httpx.Problem(http.StatusUnprocessableEntity, problemOptionsSingleOnly,
 					"a typed name confirms one container at a time; TierPlan's own containers are never acted on in a bulk")
@@ -481,6 +495,10 @@ func RegisterContainers(r *httpx.Router, d ContainersDeps) {
 				remove: true, rm: dockerx.RemoveOptions{Force: in.Body.Force, Volumes: in.Body.RemoveVolumes},
 				single: single, confirm: in.Body.Confirm,
 				initiate: initiator(ctx, d, p, env.ID, in.UserAgent, audit.ActionContainerRemoved, bulkID, extra),
+			}
+			if !single {
+				facts := readBulkFacts(ctx, d.Store, env.ID, d.Log).holding(d.Locks, env.ID)
+				op.bulk = &facts
 			}
 			results := runTargets(ctx, in.Body.Targets, func(ctx context.Context, t ContainerActionTarget) ContainerActionResult {
 				return actOnOne(ctx, d, isSelf, env.ID, t, op)
@@ -660,10 +678,13 @@ type containerOp struct {
 	opts   dockerx.ActionOptions
 	remove bool
 	rm     dockerx.RemoveOptions
-	// single is true for a request with exactly one target, the only kind that may act on
-	// one of TierPlan's own containers; confirm is the name typed for it.
+	// single is true for a request that is not a bulk, the only kind that may act on one of
+	// TierPlan's own containers; confirm is the name typed for it. An action is single with
+	// exactly one target, a remove with one target and no bulkId.
 	single  bool
 	confirm string
+	// bulk is what a bulk remove judges each container against; nil for every other request.
+	bulk *bulkFacts
 	// initiate records the audit row written before a call to one of TierPlan's own
 	// containers.
 	initiate func(t ContainerActionTarget, name, own string) error
@@ -950,8 +971,16 @@ func actOnOne(ctx context.Context, d ContainersDeps, isSelf func(string) bool, e
 		}
 		recorded = true
 	}
+	// The own-container switch has let this target through. The lock is read again here, after the inspect: an update
+	// that took it since the request began may already have renamed the container it keeps as its way back.
+	if op.bulk != nil {
+		if code, detail, skip := bulkSkip(op.bulk.holding(d.Locks, envID), t.NodeID, own); skip {
+			res.Result, res.Code, res.Detail = actionSkipped, code, detail
+			return res
+		}
+	}
 	if op.remove && own.Running && !op.rm.Force {
-		return fail(codeContainerRunning, "The container is running. Stop it first, or remove it with force.")
+		return fail(codeContainerRunning, containerRunningMessage)
 	}
 
 	// A write is sent once. If its answer is lost the outcome is unknown, and the
@@ -981,6 +1010,11 @@ func actOnOne(ctx context.Context, d ContainersDeps, isSelf func(string) bool, e
 			res.stage, res.Result, res.Code = stageConnectionLost, actionDone, codeConnectionLost
 			res.Detail = "The connection ended while the action ran, which is what it does to TierPlan's own container. Refresh to see the outcome."
 			return res
+		}
+		// A container that started after the check above is refused by the engine, which is the same answer as the
+		// check's own (D-19). Force is never added.
+		if op.remove && !op.rm.Force && dockerx.IsConflict(err) && runsNow(ctx, d, envID, t.NodeID, own.ID) {
+			return fail(codeContainerRunning, containerRunningMessage)
 		}
 		return failCall(err)
 	}
