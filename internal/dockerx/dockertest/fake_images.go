@@ -487,7 +487,7 @@ func (f *Fake) serveImageRemove(w http.ResponseWriter, r *http.Request, p string
 		f.imgUntagged[fi.ID][normaliseImage(n)] = true
 		resp = append(resp, map[string]string{"Untagged": n})
 	}
-	if byID || len(names) <= 1 {
+	if byID || (len(names) <= 1 && !fi.KeepUnnamed) {
 		f.imgGone[fi.ID] = true
 		resp = append(resp, map[string]string{"Deleted": fi.ID})
 	}

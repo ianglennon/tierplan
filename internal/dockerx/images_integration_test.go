@@ -8,6 +8,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,4 +142,198 @@ func TestImageRemoveAndUntag(t *testing.T) {
 	if err := cli.ImageRemove(ctx, id, nil); !dockerx.IsNotFound(err) {
 		t.Fatalf("a second ImageRemove = %v, want not found", err)
 	}
+}
+
+// ownImage makes an image of the test's own on the node by committing a container of busybox, which
+// gives it the name ref, or no name when ref is empty, and answers its ID. mark keeps every image
+// apart from the others.
+func ownImage(t *testing.T, ctx context.Context, raw *client.Client, mark, ref string) string {
+	t.Helper()
+	seed, err := raw.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config: &container.Config{Image: dockertest.ServiceTestImage, Cmd: []string{"true"}},
+	})
+	if err != nil {
+		t.Fatalf("create the seed container: %v", err)
+	}
+	res, err := raw.ContainerCommit(ctx, seed.ID, client.ContainerCommitOptions{Reference: ref, Comment: "tierplan test " + mark})
+	if err != nil {
+		t.Fatalf("commit %q: %v", ref, err)
+	}
+	if _, err := raw.ContainerRemove(ctx, seed.ID, client.ContainerRemoveOptions{}); err != nil {
+		t.Fatalf("remove the seed container: %v", err)
+	}
+	return res.ID
+}
+
+// tagImage gives the image source the name target, moving it when another image has it.
+func tagImage(t *testing.T, ctx context.Context, raw *client.Client, source, target string) {
+	t.Helper()
+	if _, err := raw.ImageTag(ctx, client.ImageTagOptions{Source: source, Target: target}); err != nil {
+		t.Fatalf("tag %s as %s: %v", source, target, err)
+	}
+}
+
+// detailOf reads an image the test expects to be there.
+func detailOf(t *testing.T, ctx context.Context, cli *dockerx.Client, ref string) dockerx.ImageDetail {
+	t.Helper()
+	d, _, err := cli.ImageDetail(ctx, ref)
+	if err != nil {
+		t.Fatalf("ImageDetail(%s): %v", ref, err)
+	}
+	return d
+}
+
+// namesOf are the names of an image as a caller of ImageRemoveNames gives them: its tags and digest
+// references, each once (the containerd image store lists a digest reference as a tag too).
+func namesOf(d dockerx.ImageDetail) []string {
+	var names []string
+	for _, n := range append(slices.Clone(d.RepoTags), d.RepoDigests...) {
+		if !strings.Contains(n, "<none>") && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// wantNoImage fails unless the engine has nothing under ref.
+func wantNoImage(t *testing.T, ctx context.Context, cli *dockerx.Client, ref string) {
+	t.Helper()
+	if d, _, err := cli.ImageDetail(ctx, ref); !dockerx.IsNotFound(err) {
+		t.Errorf("ImageDetail(%s) = tags %v digests %v, %v, want not found", ref, d.RepoTags, d.RepoDigests, err)
+	}
+}
+
+// TestImageRemoveNamesOnly proves against the engine TIERPLAN_TEST_ENGINE names what removing an image
+// by its names does on that engine's image store (29 is containerd's, 24 the classic one; plan 48-17,
+// D-06): an image goes with its last name and with no delete by ID, a name the caller did not give
+// stays with its image, and an image a container uses keeps every name. It also records what the
+// engine says of an image pulled by digest and of the time it was last tagged (D-04). It runs on a
+// node of its own, because it needs a registry the engine trusts.
+func TestImageRemoveNamesOnly(t *testing.T) {
+	node := dockertest.StartHost(t, "")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, node)
+	cli, err := dockerx.New(dockertest.TCPTransportFor(node.Host()))
+	if err != nil {
+		t.Fatalf("dockerx.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	raw := node.Client(t)
+	sh := func(t *testing.T, line string) string {
+		t.Helper()
+		out, err := node.Sh(ctx, line)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", line, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	t.Logf("engine and image store: %s", sh(t, "docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'"))
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+
+	// gone removes the image by the names it has and expects it to be gone, with no name left.
+	gone := func(t *testing.T, id string, names []string) dockerx.ImageNamesResult {
+		t.Helper()
+		res, err := cli.ImageRemoveNames(ctx, id, names)
+		t.Logf("ImageRemoveNames(%v) = %+v, %v", names, res, err)
+		if err != nil || !res.Gone || len(res.Left) != 0 {
+			t.Fatalf("ImageRemoveNames = %+v, %v, want the image gone", res, err)
+		}
+		wantNoImage(t, ctx, cli, id)
+		for _, name := range names {
+			wantNoImage(t, ctx, cli, name)
+		}
+		return res
+	}
+
+	t.Run("two repositories and three tags", func(t *testing.T) {
+		tags := []string{"tp-rmn-" + suffix + "/one:1", "tp-rmn-" + suffix + "/one:2", "tp-rmn-" + suffix + "/two:1"}
+		id := ownImage(t, ctx, raw, "multi "+suffix, tags[0])
+		for _, tag := range tags[1:] {
+			tagImage(t, ctx, raw, tags[0], tag)
+		}
+		res := gone(t, id, namesOf(detailOf(t, ctx, cli, id)))
+		for _, tag := range tags {
+			if !slices.Contains(res.Untagged, tag) {
+				t.Errorf("Untagged = %v, want %s in it", res.Untagged, tag)
+			}
+		}
+	})
+
+	t.Run("a digest-only image", func(t *testing.T) {
+		registry := dockertest.StartRegistry(t, node, dockertest.RegistryOptions{})
+		pinned := registry + "/pinned-" + suffix + ":1"
+		ownImage(t, ctx, raw, "pinned "+suffix, pinned)
+		sh(t, "docker push -q "+pinned)
+		digestRef := sh(t, "docker inspect -f '{{index .RepoDigests 0}}' "+pinned)
+		sh(t, "docker rmi "+pinned)
+		// What a pull leaves as the time of the last tag is recorded, not asserted: the two stores differ.
+		sh(t, "docker pull -q "+pinned)
+		byTag := detailOf(t, ctx, cli, pinned)
+		t.Logf("after a pull by tag: LastTagTime %v", byTag.LastTagTime)
+		sh(t, "docker rmi "+pinned)
+		sh(t, "docker pull -q "+digestRef)
+		d := detailOf(t, ctx, cli, digestRef)
+		t.Logf("after a pull by digest: tags %q digests %q LastTagTime %v", d.RepoTags, d.RepoDigests, d.LastTagTime)
+		res := gone(t, d.ID, namesOf(d))
+		if !slices.Equal(res.Untagged, []string{digestRef}) {
+			t.Errorf("Untagged = %v, want just %s", res.Untagged, digestRef)
+		}
+	})
+
+	t.Run("a name added since the names were read", func(t *testing.T) {
+		repo := "tp-late-" + suffix + "/app"
+		id := ownImage(t, ctx, raw, "late "+suffix, repo+":1")
+		read := namesOf(detailOf(t, ctx, cli, id))
+		tagImage(t, ctx, raw, repo+":1", repo+":2")
+		res, err := cli.ImageRemoveNames(ctx, id, read)
+		t.Logf("ImageRemoveNames(%v) = %+v, %v", read, res, err)
+		if d, _, derr := cli.ImageDetail(ctx, repo+":2"); derr != nil || d.ID != id {
+			t.Fatalf("the late name was removed: ImageDetail(%s:2) = %s, %v, want %s", repo, d.ID, derr, id)
+		}
+		if err != nil || res.Gone || !slices.Contains(res.Left, repo+":2") {
+			t.Errorf("ImageRemoveNames = %+v, %v, want the image kept with %s:2 left", res, err, repo)
+		}
+		if slices.Contains(res.Untagged, repo+":2") {
+			t.Errorf("Untagged = %v, want the late name not in it", res.Untagged)
+		}
+	})
+
+	t.Run("an image with no name", func(t *testing.T) {
+		id := ownImage(t, ctx, raw, "nameless "+suffix, "")
+		if names := namesOf(detailOf(t, ctx, cli, id)); len(names) != 0 {
+			t.Fatalf("a commit with no name has %v", names)
+		}
+		gone(t, id, nil)
+	})
+
+	t.Run("an image a created container uses", func(t *testing.T) {
+		repo := "tp-used-" + suffix + "/app"
+		id := ownImage(t, ctx, raw, "used "+suffix, repo+":1")
+		tagImage(t, ctx, raw, repo+":1", repo+":2")
+		if _, err := raw.ContainerCreate(ctx, client.ContainerCreateOptions{
+			Config: &container.Config{Image: repo + ":1", Cmd: []string{"true"}},
+		}); err != nil {
+			t.Fatalf("create the container: %v", err)
+		}
+		before := namesOf(detailOf(t, ctx, cli, id))
+		res, err := cli.ImageRemoveNames(ctx, id, before)
+		if !dockerx.IsConflict(err) || res.Gone || len(res.Untagged) != 0 {
+			t.Fatalf("ImageRemoveNames = %+v, %v, want a conflict with nothing taken off", res, err)
+		}
+		if after := namesOf(detailOf(t, ctx, cli, id)); !slices.Equal(before, after) {
+			t.Errorf("a refused remove changed the names: %v, now %v", before, after)
+		}
+	})
+
+	t.Run("the time of the last tag", func(t *testing.T) {
+		id := ownImage(t, ctx, raw, "tagtime "+suffix, "")
+		t.Logf("after a commit with no name: LastTagTime %v", detailOf(t, ctx, cli, id).LastTagTime)
+		tagImage(t, ctx, raw, id, "tp-time-"+suffix+"/app:1")
+		d := detailOf(t, ctx, cli, id)
+		t.Logf("after docker tag: LastTagTime %v", d.LastTagTime)
+		if d.LastTagTime.IsZero() {
+			t.Error("LastTagTime is zero after docker tag")
+		}
+	})
 }

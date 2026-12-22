@@ -8,7 +8,9 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -390,6 +392,195 @@ func TestImageUsersNamesTheContainersCreatedFromTheImageWhetherTheyRunOrNot(t *t
 	none, err := c.ImageUsers(context.Background(), "sha256:"+strings.Repeat("9", 64))
 	if err != nil || none == nil || len(none) != 0 {
 		t.Fatalf("ImageUsers of an unused image = %v, %v, want an empty list", none, err)
+	}
+}
+
+// Removing by name (plan 48-17, D-06): only the names the caller checked are taken off.
+
+// namedDigest is the digest name of imgA in the tests of ImageRemoveNames.
+var namedDigest = "a@sha256:" + strings.Repeat("c", 64)
+
+func twoRepositories() dockertest.FakeConfig {
+	return dockertest.FakeConfig{Images: []dockertest.FakeImage{
+		{ID: imgA, RepoTags: []string{"a:1", "b:1"}, RepoDigests: []string{namedDigest}},
+		{ID: imgB, RepoTags: []string{"keep:1"}},
+	}}
+}
+
+// untags are the writes that take the names off, as the fake records them: nothing by ID, no query.
+func untags(names ...string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = "DELETE /images/" + n
+	}
+	return out
+}
+
+func TestImageRemoveNamesUntagsTagsThenDigestsAndTheImageGoes(t *testing.T) {
+	fake, c := removeFake(t, twoRepositories())
+	// The digest is given first: the tags are still taken off before it.
+	res, err := c.ImageRemoveNames(context.Background(), imgA, []string{namedDigest, "a:1", "b:1"})
+	if err != nil {
+		t.Fatalf("ImageRemoveNames: %v", err)
+	}
+	order := []string{"a:1", "b:1", namedDigest}
+	if !res.Gone || !slices.Equal(res.Untagged, order) || len(res.Left) != 0 {
+		t.Errorf("result = %+v, want gone with %v untagged", res, order)
+	}
+	// The whole list of writes: no delete by ID and no force.
+	if got := fake.Writes(); !slices.Equal(got, untags(order...)) {
+		t.Errorf("writes = %v, want %v", got, untags(order...))
+	}
+	if _, _, err := c.ImageDetail(context.Background(), imgA); !dockerx.IsNotFound(err) {
+		t.Errorf("the image is still there: %v", err)
+	}
+	if _, _, err := c.ImageDetail(context.Background(), imgB); err != nil {
+		t.Errorf("another image went with it: %v", err)
+	}
+}
+
+func TestImageRemoveNamesKeepsANameAddedSinceTheCallerLooked(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		digests []string
+	}{
+		{name: "tags only"},
+		{name: "with a digest name", digests: []string{namedDigest}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := twoRepositories()
+			cfg.Images[0].RepoDigests = tc.digests
+			var fake *dockertest.Fake
+			var once sync.Once
+			cfg.OnWrite = func(string) {
+				once.Do(func() {
+					// c:1 is given to the image as the first untag arrives.
+					late := cfg
+					late.OnWrite = nil
+					late.Images = slices.Clone(cfg.Images)
+					late.Images[0].RepoTags = []string{"a:1", "b:1", "c:1"}
+					fake.Reconfigure(late)
+				})
+			}
+			fake, c := removeFake(t, cfg)
+
+			res, err := c.ImageRemoveNames(context.Background(), imgA, append([]string{"a:1", "b:1"}, tc.digests...))
+			if err != nil {
+				t.Fatalf("ImageRemoveNames: %v", err)
+			}
+			// Left is every name the image still has: the new one, and the digest, which was not touched.
+			left := append([]string{"c:1"}, tc.digests...)
+			if res.Gone || !slices.Equal(res.Left, left) || !slices.Equal(res.Untagged, []string{"a:1", "b:1"}) {
+				t.Errorf("result = %+v, want %v left", res, left)
+			}
+			if got, want := fake.Writes(), untags("a:1", "b:1"); !slices.Equal(got, want) {
+				t.Errorf("writes = %v, want %v", got, want)
+			}
+			d, _, err := c.ImageDetail(context.Background(), imgA)
+			if err != nil || !slices.Equal(d.RepoTags, []string{"c:1"}) || !slices.Equal(d.RepoDigests, append([]string{}, tc.digests...)) {
+				t.Errorf("the image has %v %v (%v), want c:1 and %v", d.RepoTags, d.RepoDigests, err, tc.digests)
+			}
+		})
+	}
+}
+
+func TestImageRemoveNamesAnImageWithNoNameIsDeletedByID(t *testing.T) {
+	for name, img := range map[string]dockertest.FakeImage{
+		"no names":                {ID: imgA},
+		"the engine's none words": {ID: imgA, RepoTags: []string{"<none>:<none>"}, RepoDigests: []string{"<none>@<none>"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake, c := removeFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{img}})
+			res, err := c.ImageRemoveNames(context.Background(), imgA, nil)
+			if err != nil || !res.Gone || len(res.Untagged) != 0 || len(res.Left) != 0 {
+				t.Fatalf("ImageRemoveNames = %+v, %v, want gone", res, err)
+			}
+			if got, want := fake.Writes(), []string{"DELETE /images/" + imgA}; !slices.Equal(got, want) {
+				t.Errorf("writes = %v, want one delete by ID", got)
+			}
+		})
+	}
+}
+
+func TestImageRemoveNamesWritesNothingWhenANamelessImageHasAName(t *testing.T) {
+	fake, c := removeFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA, RepoTags: []string{"new:1"}}}})
+	res, err := c.ImageRemoveNames(context.Background(), imgA, nil)
+	if err != nil || res.Gone || !slices.Equal(res.Left, []string{"new:1"}) {
+		t.Fatalf("ImageRemoveNames = %+v, %v, want new:1 left", res, err)
+	}
+	if w := fake.Writes(); len(w) != 0 {
+		t.Errorf("writes = %v, want none", w)
+	}
+}
+
+func TestImageRemoveNamesADigestOnlyImageGoesByItsDigestName(t *testing.T) {
+	fake, c := removeFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA, RepoDigests: []string{namedDigest}}}})
+	res, err := c.ImageRemoveNames(context.Background(), imgA, []string{namedDigest})
+	if err != nil || !res.Gone || !slices.Equal(res.Untagged, []string{namedDigest}) {
+		t.Fatalf("ImageRemoveNames = %+v, %v, want gone by the digest name", res, err)
+	}
+	if got, want := fake.Writes(), untags(namedDigest); !slices.Equal(got, want) {
+		t.Errorf("writes = %v, want %v", got, want)
+	}
+}
+
+func TestImageRemoveNamesSkipsANameTheEngineNoLongerHas(t *testing.T) {
+	fake, c := removeFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA, RepoTags: []string{"a:1"}}}})
+	res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"gone:1", "a:1"})
+	if err != nil || !res.Gone || !slices.Equal(res.Untagged, []string{"a:1"}) {
+		t.Fatalf("ImageRemoveNames = %+v, %v, want gone with only a:1 untagged", res, err)
+	}
+	if slices.Contains(fake.Writes(), "DELETE /images/"+imgA) {
+		t.Errorf("writes = %v, want no delete by ID", fake.Writes())
+	}
+}
+
+func TestImageRemoveNamesRefusesAnImageAContainerUsesWithNoWrite(t *testing.T) {
+	cfg := twoRepositories()
+	cfg.Containers = []dockertest.FakeContainer{{ID: "c1", Names: []string{"/made"}, ImageID: imgA, State: "created"}}
+	fake, c := removeFake(t, cfg)
+	res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1", "b:1", namedDigest})
+	if !dockerx.IsConflict(err) || res.Gone || len(res.Untagged) != 0 {
+		t.Fatalf("ImageRemoveNames = %+v, %v, want a conflict", res, err)
+	}
+	if w := fake.Writes(); len(w) != 0 {
+		t.Errorf("writes = %v, want none", w)
+	}
+}
+
+func TestImageRemoveNamesNeverDeletesByIDAnImageTheEngineKept(t *testing.T) {
+	fake, c := removeFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA, RepoTags: []string{"a:1", "a:2"}, KeepUnnamed: true}}})
+	res, err := c.ImageRemoveNames(context.Background(), imgA, []string{"a:1", "a:2"})
+	if err == nil || res.Gone || !slices.Equal(res.Untagged, []string{"a:1", "a:2"}) {
+		t.Fatalf("ImageRemoveNames = %+v, %v, want an error that says both names were taken off", res, err)
+	}
+	if got, want := fake.Writes(), untags("a:1", "a:2"); !slices.Equal(got, want) {
+		t.Errorf("writes = %v, want only %v", got, want)
+	}
+	if d, _, err := c.ImageDetail(context.Background(), imgA); err != nil || len(d.RepoTags) != 0 {
+		t.Errorf("ImageDetail = %+v, %v, want the image with no name", d, err)
+	}
+}
+
+func TestImageDetailLastTagTime(t *testing.T) {
+	tagged := time.Date(2026, 12, 1, 10, 30, 0, 5, time.UTC)
+	for name, tc := range map[string]struct {
+		engine, want time.Time
+	}{
+		"set":    {engine: tagged, want: tagged},
+		"zero":   {},
+		"year 1": {engine: time.Date(1, time.June, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, c := removeFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{ID: imgA, LastTagTime: tc.engine}}})
+			d, _, err := c.ImageDetail(context.Background(), imgA)
+			if err != nil {
+				t.Fatalf("ImageDetail: %v", err)
+			}
+			if !d.LastTagTime.Equal(tc.want) || d.LastTagTime.IsZero() != tc.want.IsZero() {
+				t.Errorf("LastTagTime = %v, want %v", d.LastTagTime, tc.want)
+			}
+		})
 	}
 }
 

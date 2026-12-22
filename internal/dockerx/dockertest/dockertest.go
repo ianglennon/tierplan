@@ -587,6 +587,9 @@ type FakeImage struct {
 	LastTagTime time.Time
 	// RepoDigests are the repo@sha256 names of the image, shown by its inspect.
 	RepoDigests []string
+	// KeepUnnamed makes the engine keep the image when its last name is untagged, answering only
+	// "Untagged", as a real engine does with an image that another image is built on.
+	KeepUnnamed bool
 	// OS and Architecture default to linux and amd64 in the inspect; Variant is omitted
 	// when empty.
 	OS, Architecture, Variant string
