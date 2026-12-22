@@ -26,7 +26,8 @@
       "stopped": "Stopped {{name}}.",
       "failed": "Couldn't {{verb}} {{name}}. {{reason}}",
       "lost": "The connection dropped before TierPlan answered the request to {{verb}} {{name}}. The list shows whether it happened.",
-      "lostMany": "The connection dropped before TierPlan answered the request to {{verb}} {{count}} containers. The list shows what happened.",
+      "lostMany_one": "The connection dropped before TierPlan answered the request to {{verb}} {{count}} container. The list shows what happened.",
+      "lostMany_other": "The connection dropped before TierPlan answered the request to {{verb}} {{count}} containers. The list shows what happened.",
       "restarted": "Restarted {{name}}.",
       "paused": "Paused {{name}}.",
       "unpaused": "Unpaused {{name}}.",
@@ -48,7 +49,8 @@
       },
       "partial": "{{verb}} {{done}}, {{failed}} failed",
       "skipped": "{{count}} skipped",
-      "failedMany": "Couldn't {{verb}} {{count}} containers. {{reason}}",
+      "failedMany_one": "Couldn't {{verb}} {{count}} container. {{reason}}",
+      "failedMany_other": "Couldn't {{verb}} {{count}} containers. {{reason}}",
       "killed": "Killed {{name}}.",
       "removed": "Removed {{name}}.",
       "details": "Details"
@@ -150,7 +152,16 @@
       "note": "Note",
       "task": "Task of service {{service}}",
       "project": "Part of project {{project}}",
-      "skipped": "Not running, skipped"
+      "skipped": "Not running, skipped",
+      "stackDetail": "Stack {{name}}",
+      "projectDetail": "Project {{name}}",
+      "detail": "{{group}} · {{status}}",
+      "needsForce": "Running. Needs Force.",
+      "skipOwn": "Skipped: TierPlan's own",
+      "skipHelper": "Skipped: update helper",
+      "skipKept": "Skipped: kept",
+      "skipStackStopped": "Skipped: stack is stopped",
+      "skipRemoving": "Skipped: already being removed"
     },
     "dialog": {
       "cancel": "Cancel"
@@ -170,6 +181,12 @@
       "titleBulk_one": "Remove {{count}} container?",
       "titleBulk_other": "Remove {{count}} containers?",
       "body": "The container is deleted. Its image and its named volumes stay.",
+      "bodyKept_one": "The container and its logs are deleted. Its image and volumes are kept.",
+      "bodyKept_other": "The containers and their logs are deleted. Their images and volumes are kept.",
+      "bodyVolumes_one": "The container, its logs and its anonymous volumes are deleted. Its image and named volumes are kept.",
+      "bodyVolumes_other": "The containers, their logs and their anonymous volumes are deleted. Their images and named volumes are kept.",
+      "nothingTitle": "Nothing to remove",
+      "nothingBody": "None of the selected containers can be removed in bulk. Each one says why below.",
       "confirm": "Remove container",
       "confirmBulk_one": "Remove {{count}} container",
       "confirmBulk_other": "Remove {{count}} containers",
@@ -208,7 +225,10 @@
       "tasks_other": "{{count}} of these are tasks of swarm services. Swarm will replace them.",
       "project": "Part of project {{project}}. The next deploy will recreate it.",
       "projects_one": "{{count}} of these belongs to a project. The next deploy will recreate it.",
-      "projects_other": "{{count}} of these belong to projects. The next deploy will recreate them."
+      "projects_other": "{{count}} of these belong to projects. The next deploy will recreate them.",
+      "needsDeploy_one": "After this, stack {{name}} needs a Deploy. Start can't bring back a removed container.",
+      "needsDeploy_other": "After this, {{count}} stacks need a Deploy ({{names}}). Start can't bring back a removed container.",
+      "stackStopped": "Stack {{name}} is stopped. Start fails without this container, so deploy the stack instead."
     },
     "own": {
       "server": "This is TierPlan's own container. {{gerund}} it cuts TierPlan off from this host, and you can't start it again from here.",

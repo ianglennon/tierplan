@@ -63,6 +63,24 @@ describe("runBulk", () => {
     expect(sent[0]?.body.bulkId).toBeUndefined();
   });
 
+  it("puts a bulk ID it is given on every chunk, the first included", async () => {
+    const own = "018f0000-0000-7000-8000-0000000000aa";
+    const results = await runBulk(
+      "e1",
+      { kind: "remove", force: false, removeVolumes: false },
+      targets(30),
+      own,
+    );
+    expect(sent.map((s) => s.body.bulkId)).toEqual([own, own]);
+    expect(results.bulkId).toBe(own);
+  });
+
+  it("sends a bulk ID it is given with a single target", async () => {
+    const own = "018f0000-0000-7000-8000-0000000000aa";
+    await runBulk("e1", { kind: "remove", force: false, removeVolumes: false }, targets(1), own);
+    expect(sent[0]?.body.bulkId).toBe(own);
+  });
+
   it("sends a remove to the remove route with its options", async () => {
     await runBulk("e1", { kind: "remove", force: true, removeVolumes: false }, targets(2));
     expect(sent[0]?.path).toBe("/api/env/e1/containers/remove");

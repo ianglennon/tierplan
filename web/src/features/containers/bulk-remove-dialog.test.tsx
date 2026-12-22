@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { setCsrfToken } from "@/api/client";
+import { environmentsQuery } from "@/api/environments";
+import type { ContainerRow } from "@/api/resources";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ActionDialog } from "@/features/containers/action-dialog";
+import { type BulkReport, BulkResultDialog } from "@/features/containers/bulk-result-dialog";
+import { type PendingApi, PendingContext } from "@/features/containers/pending";
+import "@/i18n";
+import { makeMe } from "@/test-me";
+
+// The bulk Remove of containers: what goes, what stays and why, and what a stack will need
+// afterwards (D-19 to D-22).
+
+const ENV = "e1";
+
+function row(name: string, extra: Partial<ContainerRow> = {}): ContainerRow {
+  return {
+    node: "node-1",
+    nodeId: "n1",
+    id: `id-${name}`,
+    name,
+    state: "exited",
+    status: "Exited (0) 3 days ago",
+    image: "nginx:1.27",
+    created: "2026-10-01T10:00:00Z",
+    ports: [],
+    isSelf: false,
+    ingressOwned: false,
+    project: "",
+    stack: "",
+    tierplanStackId: "",
+    service: "",
+    health: "none",
+    selfKind: "",
+    readOnly: false,
+    ...extra,
+  };
+}
+
+const running = (name: string, extra: Partial<ContainerRow> = {}) =>
+  row(name, { state: "running", status: "Up 2 hours", ...extra });
+
+// A container of a standalone TierPlan stack that is not stopped.
+const ofStack = (name: string, project: string, extra: Partial<ContainerRow> = {}) =>
+  row(name, { project, tierplanStackId: `s-${project}`, stackNeedsDeploy: true, ...extra });
+
+interface Sent {
+  path: string;
+  body?: { targets: { nodeId: string; id: string }[]; [k: string]: unknown };
+}
+
+let sent: Sent[];
+let answer: (req: Sent) => Response | Promise<Response>;
+let client: QueryClient;
+
+const api: PendingApi = { mark: () => {}, release: () => {} };
+
+const allDone = (req: Sent) =>
+  Response.json({
+    bulkId: req.body?.bulkId,
+    results: (req.body?.targets ?? []).map((t) => ({
+      nodeId: "n1",
+      id: t.id,
+      name: t.id.replace("id-", ""),
+      result: "done",
+    })),
+  });
+
+beforeEach(() => {
+  sent = [];
+  answer = allDone;
+  client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(environmentsQuery.queryKey, { items: [] } as never);
+  client.setQueryData(["me"], makeMe({ envs: { [ENV]: "operator" } }));
+  setCsrfToken(null);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (req: Request) => {
+      const entry: Sent = {
+        path: new URL(req.url).pathname,
+        body: req.method === "POST" ? await req.clone().json() : undefined,
+      };
+      sent.push(entry);
+      if (entry.path.startsWith(`/api/env/${ENV}/containers/`) && req.method === "POST")
+        return answer(entry);
+      return Response.json({}, { status: 404 });
+    }),
+  );
+});
+
+afterEach(() => {
+  toast.dismiss();
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  client.clear();
+});
+
+const posts = () => sent.filter((s) => s.path.includes("/containers/") && s.body !== undefined);
+const body = () => posts()[0]?.body as NonNullable<Sent["body"]>;
+const ids = () => posts().flatMap((p) => p.body?.targets.map((t) => t.id) ?? []);
+
+type Props = Partial<Parameters<typeof ActionDialog>[0]>;
+
+function mount(rows: ContainerRow[], props: Props = {}) {
+  const onClose = vi.fn();
+  const onDone = vi.fn();
+  function Host({ rows, props }: { rows: ContainerRow[]; props: Props }) {
+    const [report, setReport] = useState<BulkReport | null>(null);
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          reopen
+        </button>
+        <ActionDialog
+          envId={ENV}
+          verb="remove"
+          bulk
+          rows={rows}
+          open={open}
+          onClose={() => {
+            setOpen(false);
+            onClose();
+          }}
+          onDone={onDone}
+          onDetails={setReport}
+          {...props}
+        />
+        <BulkResultDialog envId={ENV} report={report} stacked onClose={() => setReport(null)} />
+      </>
+    );
+  }
+  const tree = (rows: ContainerRow[], props: Props) => (
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        <PendingContext.Provider value={api}>
+          <Host rows={rows} props={props} />
+        </PendingContext.Provider>
+        <Toaster />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+  const view = render(tree(rows, props));
+  return { onClose, onDone, change: (next: ContainerRow[]) => view.rerender(tree(next, props)) };
+}
+
+const dialogOf = (name: string) => screen.findByRole("alertdialog", { name });
+const press = (dialog: HTMLElement, name: string) =>
+  fireEvent.click(within(dialog).getByRole("button", { name }));
+const forceBox = (dialog: HTMLElement) =>
+  within(dialog).queryByRole("checkbox", { name: "Force (stop if running)" });
+const volumesBox = (dialog: HTMLElement) =>
+  within(dialog).queryByRole("checkbox", { name: "Also remove anonymous volumes" });
+const listRows = (dialog: HTMLElement) => within(dialog).getAllByRole("row").slice(1);
+// The first cell without the node and note that stand under the name on a narrow screen.
+const lines = (r: HTMLElement) =>
+  [...(r as HTMLTableRowElement).cells].map((c) =>
+    [...c.childNodes]
+      .filter((n) => !(n instanceof HTMLElement && n.className.includes("md:hidden")))
+      .map((n) => n.textContent),
+  );
+const warnings = (dialog: HTMLElement) =>
+  within(dialog)
+    .queryAllByRole("note")
+    .map((n) => n.textContent);
+
+const KEPT_ONE = "The container and its logs are deleted. Its image and volumes are kept.";
+const KEPT_MANY = "The containers and their logs are deleted. Their images and volumes are kept.";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+describe("bulk Remove: stopped containers", () => {
+  it("asks 'Remove 3 containers?', keeps volumes, draws no Force and sends force false with its own bulkId", async () => {
+    const { onDone } = mount([row("a"), row("b"), row("c", { state: "dead", status: "Dead" })]);
+    const dialog = await dialogOf("Remove 3 containers?");
+    expect(dialog.textContent).toContain(KEPT_MANY);
+    expect(forceBox(dialog)).toBeNull();
+    expect(volumesBox(dialog)?.getAttribute("aria-checked")).toBe("false");
+    press(dialog, "Remove 3 containers");
+    expect(await screen.findByText("Removed 3 containers.")).toBeTruthy();
+    expect(posts()).toHaveLength(1);
+    expect(body().force).toBe(false);
+    expect(body().removeVolumes).toBe(false);
+    expect(body().bulkId).toMatch(UUID);
+    expect(ids()).toEqual(["id-a", "id-b", "id-c"]);
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends 60 containers in three requests that carry the same bulkId from the first", async () => {
+    mount(Array.from({ length: 60 }, (_, i) => row(`c${i}`)));
+    press(await dialogOf("Remove 60 containers?"), "Remove 60 containers");
+    await waitFor(() => expect(posts()).toHaveLength(3));
+    const bulkIds = posts().map((p) => p.body?.bulkId);
+    expect(bulkIds[0]).toMatch(UUID);
+    expect(new Set(bulkIds).size).toBe(1);
+    expect(ids()).toHaveLength(60);
+  });
+
+  it("makes a new bulkId for the next operation", async () => {
+    mount([row("a")]);
+    press(await dialogOf("Remove 1 container?"), "Remove 1 container");
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    fireEvent.click(await screen.findByRole("button", { name: "reopen" }));
+    press(await dialogOf("Remove 1 container?"), "Remove 1 container");
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect(posts()[1]?.body?.bulkId).not.toBe(posts()[0]?.body?.bulkId);
+  });
+
+  it("is a bulk with one container: the list, the one form and a bulkId", async () => {
+    mount([row("a")]);
+    const dialog = await dialogOf("Remove 1 container?");
+    expect(dialog.textContent).toContain(KEPT_ONE);
+    expect(listRows(dialog)).toHaveLength(1);
+    press(dialog, "Remove 1 container");
+    expect(await screen.findByText("Removed 1 container.")).toBeTruthy();
+    expect(body().bulkId).toMatch(UUID);
+  });
+
+  it("stays a single remove without bulk: its own dialog and no bulkId", async () => {
+    mount([row("a")], { bulk: false });
+    const dialog = await dialogOf("Remove a?");
+    expect(within(dialog).queryByRole("table")).toBeNull();
+    expect(forceBox(dialog)).not.toBeNull();
+    press(dialog, "Remove container");
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(body()).not.toHaveProperty("bulkId");
+  });
+
+  it("lists each container with its stack or project and Docker's status text", async () => {
+    mount(
+      [
+        ofStack("shop-web", "shop", { status: "Exited (137) 2 hours ago" }),
+        row("blog-web", { project: "blog" }),
+        row("loose", { state: "dead", status: "Dead" }),
+      ],
+      { swarm: true },
+    );
+    const dialog = await dialogOf("Remove 3 containers?");
+    expect(listRows(dialog).map((r) => lines(r))).toEqual([
+      [["shop-web", "Stack shop · Exited (137) 2 hours ago"], ["node-1"], []],
+      [["blog-web", "Project blog · Exited (0) 3 days ago"], ["node-1"], []],
+      [["loose", "Dead"], ["node-1"], []],
+    ]);
+  });
+});
+
+describe("bulk Remove: what is left out", () => {
+  const skipped = [
+    row("kept", { kept: true }),
+    row("halted", { project: "old", tierplanStackId: "s-old", stackStopped: true }),
+    row("going", { state: "removing", status: "Removal In Progress" }),
+    row("helper", { selfKind: "update_helper" }),
+    running("agent", { selfKind: "agent" }),
+  ];
+  const notes = [
+    "Skipped: kept",
+    "Skipped: stack is stopped",
+    "Skipped: already being removed",
+    "Skipped: update helper",
+    "Skipped: TierPlan's own",
+  ];
+
+  it("shows each muted with its note, and neither counts nor sends it", async () => {
+    mount([row("a"), ...skipped]);
+    const dialog = await dialogOf("Remove 1 container?");
+    const rest = listRows(dialog).slice(1);
+    expect(rest.map((r) => r.hasAttribute("data-skipped"))).toEqual(notes.map(() => true));
+    expect(rest.map((r) => (r as HTMLTableRowElement).cells[1]?.textContent)).toEqual(notes);
+    // A running one that is not sent asks for no Force.
+    expect(forceBox(dialog)).toBeNull();
+    press(dialog, "Remove 1 container");
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(ids()).toEqual(["id-a"]);
+  });
+
+  it("says 'Nothing to remove', gives the reasons and has no confirm button when nothing can go", async () => {
+    mount(skipped);
+    const dialog = await dialogOf("Nothing to remove");
+    expect(dialog.textContent).toContain(
+      "None of the selected containers can be removed in bulk. Each one says why below.",
+    );
+    for (const note of notes) expect(dialog.textContent).toContain(note);
+    expect(
+      within(dialog)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Cancel"]);
+    expect(forceBox(dialog)).toBeNull();
+    expect(volumesBox(dialog)).toBeNull();
+  });
+
+  it("never turns a selection of one kept container into a single remove", async () => {
+    mount([row("kept", { kept: true })]);
+    const dialog = await dialogOf("Nothing to remove");
+    expect(within(dialog).queryByRole("button", { name: /^Remove/ })).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+});
+
+describe("bulk Remove: Force", () => {
+  it("is drawn for a running container, and the button waits for it", async () => {
+    mount([row("a"), running("b")]);
+    const dialog = await dialogOf("Remove 2 containers?");
+    expect((listRows(dialog)[1] as HTMLTableRowElement).cells[1]?.textContent).toBe(
+      "Running. Needs Force.",
+    );
+    const confirm = within(dialog).getByRole("button", { name: "Remove 2 containers" });
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(confirm);
+    expect(posts()).toEqual([]);
+    fireEvent.click(forceBox(dialog) as HTMLElement);
+    await waitFor(() => expect(confirm.getAttribute("aria-disabled")).not.toBe("true"));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(body().force).toBe(true);
+  });
+
+  it("forgets a ticked Force once no container that is sent needs it", async () => {
+    const { change } = mount([row("a"), running("b")]);
+    const dialog = await dialogOf("Remove 2 containers?");
+    fireEvent.click(forceBox(dialog) as HTMLElement);
+    change([row("a")]);
+    await dialogOf("Remove 1 container?");
+    expect(forceBox(dialog)).toBeNull();
+    press(dialog, "Remove 1 container");
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(body().force).toBe(false);
+  });
+
+  it("is off again, with the volumes box, after the dialog was closed", async () => {
+    mount([row("a"), running("b")]);
+    let dialog = await dialogOf("Remove 2 containers?");
+    fireEvent.click(forceBox(dialog) as HTMLElement);
+    fireEvent.click(volumesBox(dialog) as HTMLElement);
+    press(dialog, "Cancel");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "reopen" }));
+    dialog = await dialogOf("Remove 2 containers?");
+    expect(forceBox(dialog)?.getAttribute("aria-checked")).toBe("false");
+    expect(volumesBox(dialog)?.getAttribute("aria-checked")).toBe("false");
+  });
+});
+
+describe("bulk Remove: volumes", () => {
+  beforeEach(() => {
+    client.setQueryData(
+      ["me"],
+      makeMe({ envs: { [ENV]: "operator" }, extras: { [ENV]: ["volumes.delete"] } }),
+    );
+  });
+
+  it.each([
+    [
+      [row("a")],
+      "Remove 1 container?",
+      "The container, its logs and its anonymous volumes are deleted. Its image and named volumes are kept.",
+    ],
+    [
+      [row("a"), row("b")],
+      "Remove 2 containers?",
+      "The containers, their logs and their anonymous volumes are deleted. Their images and named volumes are kept.",
+    ],
+  ])("says what goes when anonymous volumes are ticked (%#)", async (rows, title, text) => {
+    mount(rows);
+    const dialog = await dialogOf(title);
+    fireEvent.click(volumesBox(dialog) as HTMLElement);
+    await waitFor(() => expect(dialog.textContent).toContain(text));
+    expect(dialog.textContent).not.toContain("and volumes are kept");
+  });
+});
+
+describe("bulk Remove: what a stack needs afterwards", () => {
+  const several =
+    "After this, 2 stacks need a Deploy (shop, blog). Start can't bring back a removed container.";
+
+  it("names every stack that needs a Deploy and does not count its containers as projects", async () => {
+    mount([ofStack("s1", "shop"), ofStack("s2", "shop"), ofStack("b1", "blog")]);
+    expect(warnings(await dialogOf("Remove 3 containers?"))).toEqual([several]);
+  });
+
+  it("has the one-stack sentence, and still warns of the other projects", async () => {
+    mount([ofStack("s1", "shop"), row("w", { project: "wiki" })]);
+    expect(warnings(await dialogOf("Remove 2 containers?"))).toEqual([
+      "After this, stack shop needs a Deploy. Start can't bring back a removed container.",
+      "1 of these belongs to a project. The next deploy will recreate it.",
+    ]);
+  });
+
+  it("does not warn for a container that stays", async () => {
+    mount([row("a"), ofStack("s1", "shop", { kept: true })]);
+    expect(warnings(await dialogOf("Remove 1 container?"))).toEqual([]);
+  });
+
+  it("warns a single remove too, in place of the project warning", async () => {
+    mount([ofStack("s1", "shop")], { bulk: false });
+    expect(warnings(await dialogOf("Remove s1?"))).toEqual([
+      "After this, stack shop needs a Deploy. Start can't bring back a removed container.",
+    ]);
+  });
+
+  it("warns a single remove that Start fails when the stack is stopped", async () => {
+    mount([row("s1", { project: "shop", tierplanStackId: "s", stackStopped: true })], {
+      bulk: false,
+    });
+    expect(warnings(await dialogOf("Remove s1?"))).toEqual([
+      "Part of project shop. The next deploy will recreate it.",
+      "Stack shop is stopped. Start fails without this container, so deploy the stack instead.",
+    ]);
+  });
+});
+
+describe("the other bulk actions", () => {
+  it("keep their list and their warnings, with no bulkId of their own", async () => {
+    mount([running("s1", { project: "shop", tierplanStackId: "s", stackNeedsDeploy: true })], {
+      verb: "stop",
+    });
+    const dialog = await dialogOf("Stop 1 container?");
+    expect(lines(listRows(dialog)[0] as HTMLElement)).toEqual([["s1"], ["Part of project shop"]]);
+    expect(warnings(dialog)).toEqual(["Part of project shop. The next deploy will recreate it."]);
+    press(dialog, "Stop 1 container");
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(body()).not.toHaveProperty("bulkId");
+  });
+});

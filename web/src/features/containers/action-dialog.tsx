@@ -31,6 +31,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+import { deployStacks, isSent, removeDetail, removeNote } from "@/features/containers/bulk-remove";
 import type { BulkReport, BulkReportRow } from "@/features/containers/bulk-result-dialog";
 import { eligibleFor, needsForce, ownKind } from "@/features/containers/eligibility";
 import {
@@ -151,6 +152,7 @@ export function useBulkRunner(envId: string) {
     verb: PendingVerb,
     rows: readonly ContainerRow[],
     extra: Record<string, unknown> = {},
+    bulkId?: string,
   ): Promise<BulkResults> {
     const keys = rows.map(pendingKey);
     pend.mark(
@@ -164,6 +166,7 @@ export function useBulkRunner(envId: string) {
       const results = await mutation.mutateAsync({
         body,
         targets: rows.map((r) => ({ nodeId: r.nodeId, id: r.id })),
+        bulkId,
       });
       // A container that was not done goes back to its real state at once.
       pend.release(keys.filter((_, i) => results[i]?.result !== "done"));
@@ -271,6 +274,8 @@ interface ActionDialogProps {
   rows: readonly ContainerRow[];
   // On a swarm the target list says which node each one is on.
   swarm?: boolean;
+  // Makes a bulk of one row, as the bulk bar does (D-22). More than one row is a bulk anyway.
+  bulk?: boolean;
   open: boolean;
   onClose: () => void;
   // Called when the dialog has closed on its own account (an action that
@@ -297,6 +302,7 @@ export function ActionDialog({
   verb,
   rows,
   swarm = false,
+  bulk: fromBar = false,
   open,
   onClose,
   onClosed,
@@ -323,21 +329,33 @@ export function ActionDialog({
   const inFlight = useRef(false);
   const pending = runner.isPending;
 
-  const bulk = rows.length > 1;
+  const bulk = fromBar || rows.length > 1;
+  // The bulk Remove leaves more alone than the other actions, and says more about each row.
+  const bulkRemove = bulk && verb === "remove";
   const first = rows[0];
   const name = first?.name ?? "";
   const own = !bulk && first !== undefined ? ownKind(first) : "";
   // In a bulk, the rows the action does not apply to are left out of the request
   // and the count. One chosen alone is always sent: the server has the last word.
-  const targets = bulk ? rows.filter((r) => eligibleFor(verb, r, { bulk: true })) : rows;
+  const targets = bulk
+    ? rows.filter((r) => (bulkRemove ? isSent(r) : eligibleFor(verb, r, { bulk: true })))
+    : rows;
   const count = targets.length;
+  const nothingToRemove = bulkRemove && count === 0;
 
-  const forceMissing = verb === "remove" && !force && targets.some(needsForce);
+  const forceNeeded = targets.some(needsForce);
+  // A bulk draws Force only for a container that needs it, and a tick does not outlast the
+  // last one that did: with stopped containers only, force is false (D-19).
+  if (force && bulkRemove && !forceNeeded) setForce(false);
+  const forceMissing = verb === "remove" && !force && forceNeeded;
   const nameMissing = own !== "" && !matchesName(typed, name);
   const blocked = pending || forceMissing || nameMissing;
 
   const tasks = targets.filter((r) => r.service);
-  const projects = targets.filter((r) => r.project);
+  // A container whose stack will need a deploy is warned of as that, not as part of a project.
+  const deploy = verb === "remove" ? deployStacks(targets) : [];
+  const projects = targets.filter((r) => r.project && !(verb === "remove" && r.stackNeedsDeploy));
+  const stopped = !bulk && verb === "remove" && first?.stackStopped ? first : undefined;
 
   // The options of a single stop or kill, empty meaning the container's own.
   function optionsOf(): Record<string, unknown> | string {
@@ -398,7 +416,12 @@ export function ActionDialog({
     }
     if (own !== "") extra.confirm = name;
     try {
-      const results = await runner.run(verb, targets, extra);
+      const results = await runner.run(
+        verb,
+        targets,
+        extra,
+        bulkRemove ? crypto.randomUUID() : undefined,
+      );
       if (!bulk) {
         const result = results[0];
         if (result?.result === "done") {
@@ -448,21 +471,31 @@ export function ActionDialog({
     if (next) return;
     setError(null);
     setFieldError(null);
+    // Both boxes are off whenever the dialog opens (D-20).
+    setForce(false);
+    setRemoveVolumes(false);
     onClose();
   }
 
-  const title = bulk
-    ? t(`actions.${verb}.titleBulk`, { count })
-    : t(`actions.${verb}.title`, { name });
-  const body = bulk
-    ? verb === "stop"
-      ? t("actions.stop.bodyBulk")
-      : t(`actions.${verb}.body`)
-    : verb === "stop"
-      ? seconds === undefined
-        ? t("actions.stop.bodyOwn")
-        : t("actions.stop.body", { seconds })
-      : t(`actions.${verb}.body`);
+  const title = nothingToRemove
+    ? t("actions.remove.nothingTitle")
+    : bulk
+      ? t(`actions.${verb}.titleBulk`, { count })
+      : t(`actions.${verb}.title`, { name });
+  const withVolumes = removeVolumes && volumesNeed.allowed;
+  const body = bulkRemove
+    ? nothingToRemove
+      ? t("actions.remove.nothingBody")
+      : t(withVolumes ? "actions.remove.bodyVolumes" : "actions.remove.bodyKept", { count })
+    : bulk
+      ? verb === "stop"
+        ? t("actions.stop.bodyBulk")
+        : t(`actions.${verb}.body`)
+      : verb === "stop"
+        ? seconds === undefined
+          ? t("actions.stop.bodyOwn")
+          : t("actions.stop.body", { seconds })
+        : t(`actions.${verb}.body`);
   const confirmLabel =
     own !== ""
       ? t(`actions.own.confirm.${own}.${verb}`)
@@ -522,6 +555,18 @@ export function ActionDialog({
             </AlertDescription>
           </Alert>
         ) : null}
+        {deploy.length > 0 ? (
+          <Alert variant="warning" role="note">
+            <TriangleAlert aria-hidden="true" />
+            <AlertDescription className="text-foreground break-words">
+              {t("actions.warn.needsDeploy", {
+                count: deploy.length,
+                name: deploy[0],
+                names: deploy.join(", "),
+              })}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {projects.length > 0 ? (
           <Alert variant="warning" role="note">
             <TriangleAlert aria-hidden="true" />
@@ -533,34 +578,52 @@ export function ActionDialog({
           </Alert>
         ) : null}
 
+        {stopped ? (
+          <Alert variant="warning" role="note">
+            <TriangleAlert aria-hidden="true" />
+            <AlertDescription className="text-foreground break-words">
+              {t("actions.warn.stackStopped", { name: stopped.stack || stopped.project })}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {bulk ? (
           <TargetList
             swarm={swarm}
+            stacked={bulkRemove}
             rows={rows.map((r) => {
               const skipped = !targets.includes(r);
-              return { name: r.name, node: r.node, note: noteOf(t, r, skipped), skipped };
+              return {
+                name: r.name,
+                node: r.node,
+                detail: bulkRemove ? removeDetail(t, r) : undefined,
+                note: bulkRemove ? removeNote(t, r) : noteOf(t, r, skipped),
+                skipped,
+              };
             })}
           />
         ) : null}
 
-        {verb === "remove" ? (
+        {verb === "remove" && !nothingToRemove ? (
           <div className="flex flex-col gap-3">
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id={forceId}
-                checked={force}
-                disabled={pending}
-                aria-describedby={`${forceId}-help`}
-                onCheckedChange={(c) => setForce(c === true)}
-                className="mt-0.5 max-md:size-5"
-              />
-              <div className="flex flex-col gap-0.5">
-                <Label htmlFor={forceId}>{t("actions.remove.force")}</Label>
-                <p id={`${forceId}-help`} className="text-xs text-muted-foreground">
-                  {t("actions.remove.forceHelp")}
-                </p>
+            {!bulk || forceNeeded ? (
+              <div className="flex items-start gap-2">
+                <Checkbox
+                  id={forceId}
+                  checked={force}
+                  disabled={pending}
+                  aria-describedby={`${forceId}-help`}
+                  onCheckedChange={(c) => setForce(c === true)}
+                  className="mt-0.5 max-md:size-5"
+                />
+                <div className="flex flex-col gap-0.5">
+                  <Label htmlFor={forceId}>{t("actions.remove.force")}</Label>
+                  <p id={`${forceId}-help`} className="text-xs text-muted-foreground">
+                    {t("actions.remove.forceHelp")}
+                  </p>
+                </div>
               </div>
-            </div>
+            ) : null}
             <div className="flex items-start gap-2">
               <NeedsTooltip
                 reason={
@@ -684,28 +747,30 @@ export function ActionDialog({
           <AlertDialogCancel className={TOUCH_HEIGHT}>
             {t("actions.dialog.cancel")}
           </AlertDialogCancel>
-          <Button
-            type="button"
-            aria-disabled={blocked}
-            aria-describedby={describedBy}
-            className={cn(
-              TOUCH_HEIGHT,
-              destructive && DESTRUCTIVE,
-              "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-            )}
-            onClick={() => {
-              if (!blocked) void confirm();
-            }}
-          >
-            {pending ? (
-              <>
-                <Spinner aria-hidden="true" />
-                {t(`actions.${verb}.pending`)}
-              </>
-            ) : (
-              confirmLabel
-            )}
-          </Button>
+          {nothingToRemove ? null : (
+            <Button
+              type="button"
+              aria-disabled={blocked}
+              aria-describedby={describedBy}
+              className={cn(
+                TOUCH_HEIGHT,
+                destructive && DESTRUCTIVE,
+                "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+              )}
+              onClick={() => {
+                if (!blocked) void confirm();
+              }}
+            >
+              {pending ? (
+                <>
+                  <Spinner aria-hidden="true" />
+                  {t(`actions.${verb}.pending`)}
+                </>
+              ) : (
+                confirmLabel
+              )}
+            </Button>
+          )}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

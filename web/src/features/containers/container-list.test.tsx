@@ -1282,6 +1282,57 @@ describe("container list: every bulk action", () => {
     expect(await screen.findByText("Removed 2 containers.")).toBeTruthy();
   });
 
+  it("opens the bulk Remove for one chosen container and sends a bulk ID of its own", async () => {
+    await mountFlat();
+    fireEvent.click(box("shop-db"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove 1 container?" });
+    expect(within(dialog).getAllByRole("row")).toHaveLength(2);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove 1 container" }));
+    await waitFor(() => expect(actionPosts).toHaveLength(1));
+    expect(actionPosts[0]?.body).toMatchObject({ force: false, bulkId: expect.any(String) });
+  });
+
+  it("keeps the row menu's Remove a single one, with no bulk ID", async () => {
+    await mountFlat();
+    await openRowMenu("shop-db");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove shop-db?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove container" }));
+    await waitFor(() => expect(actionPosts).toHaveLength(1));
+    expect(actionPosts[0]?.body).not.toHaveProperty("bulkId");
+  });
+
+  it("makes Remove… unavailable when every chosen container is on a read-only host", async () => {
+    answer = () =>
+      Response.json(body([row("a", { readOnly: true }), row("b", { readOnly: true }), row("c")]));
+    mount({ group: "none" });
+    await screen.findByRole("checkbox", { name: "Select a" });
+    fireEvent.click(box("a"));
+    fireEvent.click(box("b"));
+    const remove = () => screen.getByRole("button", { name: "Remove…" });
+    expect(remove().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(remove());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getAllByText("This host is read-only (set on the host)").length).toBeGreaterThan(
+      0,
+    );
+    // One chosen row that can be written to is enough.
+    fireEvent.click(box("c"));
+    expect(remove().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("opens the Remove dialog for a selection nothing can be removed from, which gives the reasons", async () => {
+    answer = () => Response.json(body([row("a", { state: "exited", kept: true })]));
+    mount({ group: "none" });
+    await screen.findByRole("checkbox", { name: "Select a" });
+    fireEvent.click(box("a"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Nothing to remove" });
+    expect(dialog.textContent).toContain("Skipped: kept");
+    expect(actionPosts).toEqual([]);
+  });
+
   it("opens the results from a partial toast, with the agent update notice for an agent that refused", async () => {
     actionAnswer = (req) =>
       Response.json({

@@ -126,24 +126,28 @@ export type BulkResults = ContainerActionResult[] & { bulkId?: string };
 // takes 25 at a time, so a longer list goes out in chunks one after the other
 // (the node and overall limits are the server's), and every chunk after the
 // first carries the bulk ID the first one was answered with, so all the audit
-// rows of one operation share it (D-14). The results are merged in the order
+// rows of one operation share it (D-14). A bulk ID given goes on every chunk,
+// the first included: it is what makes a remove of one container a bulk, which
+// the server holds to the bulk rules (D-22). The results are merged in the order
 // asked. If the first chunk is refused as a whole, that is thrown; if a later
 // one is, its targets are answered as failed and the earlier chunks stand.
 export function runBulk(
   envId: string,
   body: BulkBody,
   targets: ContainerActionTarget[],
+  bulkId?: string,
 ): Promise<BulkResults> {
-  return runChunks(envId, body, targets);
+  return runChunks(envId, body, targets, bulkId);
 }
 
 async function runChunks(
   envId: string,
   body: BulkBody,
   targets: ContainerActionTarget[],
+  own: string | undefined,
 ): Promise<BulkResults> {
   const results: BulkResults = [];
-  let bulkId: string | undefined;
+  let bulkId = own;
   for (let at = 0; at < targets.length; at += BULK_CHUNK) {
     const chunk = targets.slice(at, at + BULK_CHUNK);
     try {
@@ -182,6 +186,8 @@ function refreshAfter(queryClient: ReturnType<typeof useQueryClient>, envId: str
 export interface BulkVariables {
   body: BulkBody;
   targets: ContainerActionTarget[];
+  // The caller's own ID for the operation, for a bulk of any size.
+  bulkId?: string;
 }
 
 // useBulkAction is the mutation behind the dialogs and the bulk bar. It does not
@@ -189,7 +195,7 @@ export interface BulkVariables {
 export function useBulkAction(envId: string) {
   const queryClient = useQueryClient();
   return useMutation<BulkResults, ActionRequestError, BulkVariables>({
-    mutationFn: ({ body, targets }) => runBulk(envId, body, targets),
+    mutationFn: ({ body, targets, bulkId }) => runBulk(envId, body, targets, bulkId),
     retry: false,
     onSettled: () => refreshAfter(queryClient, envId),
   });

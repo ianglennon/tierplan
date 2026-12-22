@@ -726,6 +726,13 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
   function reasonFor(verb: Verb): string | undefined {
     const need = verb === "remove" ? canRemove : canControl;
     if (!need.allowed) return need.reason ?? t("needs.role.operator");
+    // Remove opens even when nothing chosen can go, because the dialog is where the reasons
+    // are. Only a read-only host leaves nothing to say there.
+    if (verb === "remove") {
+      return selectedRows.length > 0 && selectedRows.every((r) => r.readOnly)
+        ? t("actions.readOnlyHost")
+        : undefined;
+    }
     if (!selectedRows.some((r) => eligibleFor(verb, r, { bulk: true })))
       return t("actions.bulk.none", { verb: t(`actions.bulk.can.${verb}`) });
     return undefined;
@@ -934,6 +941,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         verb={dialog.verb}
         rows={dialog.rows}
         swarm={swarm}
+        bulk
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         onDone={clearSelection}
