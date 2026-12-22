@@ -172,7 +172,7 @@ func RegisterShells(r *httpx.Router, d ShellsDeps) {
 			"The session is single use and bound to the caller and the caller's sign-in; the upgrade is accepted only from the instance's public origin. " +
 			"The container lives on one node, named by nodeId, with the same rules and problems as the container detail route (422 node_required, 404 container_not_found, 503 node_unavailable). " +
 			"422 invalid_shell when a custom command cannot be read. Refused before any exec is made: 429 shell_limit_reached when the caller already holds as many shells as the instance allows (the limit is the errors entry located at limit), " +
-			"409 host_read_only on a read-only host, 409 own_container for TierPlan's own server, an agent's container, an ingress proxy task or a task of the virtual IP service, and 409 ingress_owned for TierPlan's standalone ingress proxy container, even when it is stopped (each decided from a fresh inspect), 409 container_not_running, " +
+			"409 host_read_only on a read-only host, 409 own_container for TierPlan's own server, an agent's container, an ingress proxy task, a task of the virtual IP service or the update helper, and 409 ingress_owned for TierPlan's standalone ingress proxy container, even when it is stopped (each decided from a fresh inspect), 409 container_not_running, " +
 			"502 agent_policy_denied when the node's agent is too old to run an exec, 409 no_shell when the engine cannot find the command, " +
 			"503 stream_busy when the host's agent serves as many logs and shells as it can. " +
 			"What is typed and printed is never recorded: the start is audited as shell.opened and the end as shell.closed. " +
@@ -288,6 +288,11 @@ func openShell(ctx context.Context, d ShellsDeps, in *ShellOpenInput) (*ShellOpe
 	// no shell either; the refusal says why before an exec is tried.
 	if isScanner(own.Name, own.Labels) {
 		return nil, httpx.Problem(http.StatusConflict, codeOwnContainer, "TierPlan doesn't open shells in its scanner.")
+	}
+	// The update helper is TierPlan's own too, by its name prefix and its label together (D-23): it is in the middle
+	// of an update of TierPlan. A user's container that only copies the label opens a shell as any other does.
+	if isUpdateHelper(own.Name, own.Labels) {
+		return nil, httpx.Problem(http.StatusConflict, codeOwnContainer, "TierPlan doesn't open shells in its update helper.")
 	}
 	// The standalone proxy has no orchestrator, so every write to it is refused, a shell included: its
 	// writable layer holds the join token file (D-09, D-24).

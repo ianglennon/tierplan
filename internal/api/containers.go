@@ -85,6 +85,7 @@ const (
 	ownIngress          = "ingress"
 	ownVIP              = "ingress_vip"
 	ownScanner          = "scanner"
+	ownUpdateHelper     = "update_helper"
 
 	// A bulk runs at most perNodeCalls calls at once on one node and bulkParallel
 	// targets at once overall, so 25 targets cannot flood one engine (T-04-25).
@@ -167,7 +168,7 @@ type ContainerActionResult struct {
 	ID     string `json:"id" doc:"The container ID or name the request named"`
 	Name   string `json:"name" doc:"The container name when the engine could be asked; otherwise the ID or name the request named"`
 	Result string `json:"result" enum:"done,failed,skipped" doc:"done: the engine accepted the action. failed: it was refused or could not be sent; code says why. skipped: not acted on because it is one of TierPlan's own containers in a bulk"`
-	Code   string `json:"code,omitempty" enum:"own_container,ingress_owned,node_unreachable,not_found,host_read_only,agent_policy_denied,container_running,connection_lost,action_failed" doc:"Why a target failed. ingress_owned: the container is TierPlan's standalone ingress proxy, which only switching ingress off removes; with result failed for a single target and skipped in a bulk, and nothing is sent. own_container (with result skipped): TierPlan's own server, an agent container, or a task container of the ingress proxy or the virtual IP service, in a request with more than one target, which is never acted on in a bulk; one is acted on alone with its name typed. connection_lost (with result done): the call to one of TierPlan's own containers ended because the connection dropped, which is what stopping it does; the action is taken as accepted, so refresh to see. node_unreachable: the node is not a connected node of this environment, or its engine did not answer; nothing was sent. not_found: the engine has no such container. container_running: a remove of a running container without force; nothing was sent. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent, so TierPlan refused before sending anything. agent_policy_denied: the node's agent refused the call by its own policy, which is what an agent older than this server does for a call it does not know. action_failed: the engine refused it; detail has its message"`
+	Code   string `json:"code,omitempty" enum:"own_container,ingress_owned,node_unreachable,not_found,host_read_only,agent_policy_denied,container_running,connection_lost,action_failed" doc:"Why a target failed. ingress_owned: the container is TierPlan's standalone ingress proxy, which only switching ingress off removes; with result failed for a single target and skipped in a bulk, and nothing is sent. own_container (with result skipped): TierPlan's own server, an agent container, the update helper, or a task container of the ingress proxy or the virtual IP service, in a request with more than one target, which is never acted on in a bulk; one is acted on alone with its name typed. connection_lost (with result done): the call to one of TierPlan's own containers ended because the connection dropped, which is what stopping it does; the action is taken as accepted, so refresh to see. node_unreachable: the node is not a connected node of this environment, or its engine did not answer; nothing was sent. not_found: the engine has no such container. container_running: a remove of a running container without force; nothing was sent. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent, so TierPlan refused before sending anything. agent_policy_denied: the node's agent refused the call by its own policy, which is what an agent older than this server does for a call it does not know. action_failed: the engine refused it; detail has its message"`
 	Detail string `json:"detail,omitempty" doc:"The engine's message for action_failed, at most 300 characters; for the other codes a plain sentence"`
 }
 
@@ -266,7 +267,7 @@ type ContainerDetailBody struct {
 	Masked    bool                   `json:"masked" doc:"True when any value was withheld from env, logConfig.options, command or entrypoint"`
 
 	IsSelf          bool   `json:"isSelf" doc:"True for the container TierPlan itself runs in"`
-	SelfKind        string `json:"selfKind" enum:",server,agent,ingress,ingress_vip,scanner" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise"`
+	SelfKind        string `json:"selfKind" enum:",server,agent,ingress,ingress_vip,scanner,update_helper" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), update_helper for the update helper TierPlan starts to finish an update (the name prefix tierplan-update-helper- and the role label tierplan.role=update-helper together; either alone is a user's own container), empty otherwise"`
 	IngressOwned    bool   `json:"ingressOwned" doc:"True for TierPlan's standalone ingress proxy container: read-only, every write is refused with ingress_owned. Switch ingress off to remove it"`
 	Project         string `json:"project" doc:"The compose project (com.docker.compose.project); empty when the container has none"`
 	Stack           string `json:"stack" doc:"The swarm stack namespace (com.docker.stack.namespace); empty when the container has none"`
@@ -393,7 +394,7 @@ func RegisterContainers(r *httpx.Router, d ContainersDeps) {
 			"A target is routed by node ID, never by display name. A target that fails never stops the others, and nothing is retried. " +
 			"At most 4 calls run at once on one node and 16 targets at once overall. " +
 			"With more than one target (or a bulkId sent) every audit row of the request carries the same bulk detail, a UUIDv7 the server makes when the client sends none, and the response returns it. " +
-			"TierPlan's own server container and any agent container are protected: to stop, kill, restart or pause one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); " +
+			"TierPlan's own server container, any agent container and the update helper are protected: to stop, kill, restart or pause one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); " +
 			"in a request with more than one target such a container is skipped with code own_container and never acted on. Start and unpause need no confirm. " +
 			"An action on one of them is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call is answered done with code connection_lost and audited as stage connection_lost with result success. " +
 			"A node whose agent runs read-only (TIERPLAN_AGENT_READ_ONLY) is refused with host_read_only before any call; an agent that refuses by its own policy, such as one older than the server, is agent_policy_denied. " +
@@ -449,7 +450,7 @@ func RegisterContainers(r *httpx.Router, d ContainersDeps) {
 			"A running container is refused with container_running unless force is true, and nothing is sent for it. " +
 			"Named volumes are never removed. removeVolumes also removes the container's anonymous volumes, and needs the delete volumes permission on top of containers.remove: " +
 			"a caller without it is refused 403 before any call and the refusal is audited as permission.denied. " +
-			"TierPlan's own server container and any agent container are protected: to remove one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); " +
+			"TierPlan's own server container, any agent container and the update helper are protected: to remove one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); " +
 			"in a request with more than one target such a container is skipped with code own_container and never acted on. Start and unpause need no confirm. " +
 			"An action on one of them is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call is answered done with code connection_lost and audited as stage connection_lost with result success. " +
 			"Each target is audited as container.removed with its force and volumes choices. " +
@@ -925,6 +926,10 @@ func actOnOne(ctx context.Context, d ContainersDeps, isSelf func(string) bool, e
 		// Not refused: the agent starts the scanner again for the next scan (D-20). It gets the same care, a
 		// typed name for a single action and a skip in a bulk, from this fresh inspect and not from the list.
 		res.own = ownScanner
+	case isUpdateHelper(own.Name, own.Labels):
+		// Not acted on in passing: the helper is finishing an update of TierPlan (D-23). It gets the same care, a
+		// typed name for a single action and a skip in a bulk, from this fresh inspect and not from the list.
+		res.own = ownUpdateHelper
 	}
 	recorded := false // the initiated row of an action on an own container is written
 	if res.own != "" && op.disruptive() {

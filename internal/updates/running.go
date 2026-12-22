@@ -13,6 +13,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // Workload is one thing an image runs in: a swarm service now, a standalone container later. It is
@@ -208,10 +209,14 @@ func isImageID(s string) bool {
 // an image ID, so the tag moved. It gives the reference when no label does, and the digest when the store
 // dropped the image.
 func needsImageText(c envs.ContainerRow) bool {
-	return isImageID(c.Image) && !isAgent(c) && !isIngress(c)
+	return isImageID(c.Image) && !isAgent(c) && !isIngress(c) && !isUpdateHelper(c)
 }
 
 func isAgent(c envs.ContainerRow) bool { return c.Labels[labelAgent] == "true" }
+
+// isUpdateHelper says whether c is TierPlan's update helper, by its name prefix and its role label together (D-23):
+// its image follows the server's own update. The label alone is a user's to set and leaves nothing out.
+func isUpdateHelper(c envs.ContainerRow) bool { return updatehelper.Is(c.Name, c.Labels) }
 
 // isIngress says whether c carries the ingress component label, which is enough to leave it out (D-28): the proxy's image
 // follows the server.
@@ -230,7 +235,8 @@ func ImageTextWanted(agg envs.Aggregate) []string {
 }
 
 // ContainerWorkloads turns the containers of an aggregate into workloads, each with its own node's view
-// of its image (D-02, RESEARCH Pitfall 1). The TierPlan agent's containers are not workloads.
+// of its image (D-02, RESEARCH Pitfall 1). The containers of the TierPlan agent and of the ingress proxy and the
+// virtual IP service (the component label), and the update helper, are not workloads.
 //
 // The reference of a container is the label tierplan.stack.image when a stack wrote one, else the image
 // text of the list row, else, when that is an image ID, text(container ID) from an inspect. A container
@@ -252,7 +258,7 @@ func ContainerWorkloads(agg envs.Aggregate, text func(containerID string) (strin
 	}
 	var out []Workload
 	for _, c := range agg.Containers {
-		if isAgent(c) || isIngress(c) {
+		if isAgent(c) || isIngress(c) || isUpdateHelper(c) {
 			continue
 		}
 		w := Workload{

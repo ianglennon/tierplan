@@ -20,7 +20,9 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/updates"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // The update of a plain container (plan 12-20, IMG-06, D-07, D-12, D-13, T-12-56, T-12-57, T-12-58). Docker is a fake engine behind the
@@ -489,7 +491,9 @@ func TestContainerRefusals(t *testing.T) {
 	task := label(appContainer("running"), "task", map[string]string{"com.docker.swarm.service.id": "svc1"})
 	compose := label(appContainer("running"), "compose", map[string]string{"com.docker.compose.project": "shop", "com.docker.compose.service": "web"})
 	managed := label(appContainer("running"), "managed", map[string]string{"com.docker.compose.project": "solo", "com.docker.compose.service": "web", "tierplan.stack.id": "stack-1"})
-	r := containerRig(t, nil, self, task, compose, managed)
+	role := map[string]string{scanwire.RoleLabel: updatehelper.Role}
+	helper := label(appContainer("running"), updatehelper.NamePrefix+"7f3a", role)
+	r := containerRig(t, nil, self, task, compose, managed, helper)
 	r.applier.SelfContainerID = self.ID[:12]
 	r.applier.ManagedStack = func(_ context.Context, _, id string) (bool, error) { return id == "stack-1", nil }
 	r.offer("app", dg('b'))
@@ -506,6 +510,10 @@ func TestContainerRefusals(t *testing.T) {
 	}
 	if _, err := r.applier.Start(testsupport.Context(t), r.containerRequest("nobody", "")); !errors.Is(err, updates.ErrWorkloadGone) {
 		t.Errorf("Start(nobody) = %v, want ErrWorkloadGone", err)
+	}
+	// The update helper is not a workload, so an update asked for it finds nothing to update (D-23).
+	if _, err := r.applier.Start(testsupport.Context(t), r.containerRequest(updatehelper.NamePrefix+"7f3a", "")); !errors.Is(err, updates.ErrWorkloadGone) {
+		t.Errorf("Start(update helper) = %v, want ErrWorkloadGone", err)
 	}
 	if got := writeKinds(r.fake.Writes()); len(got) != 0 {
 		t.Errorf("the engine was asked %v after refusals, want nothing", got)
