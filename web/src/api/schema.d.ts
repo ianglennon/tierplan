@@ -789,7 +789,7 @@ export interface paths {
         };
         /**
          * List the containers of an environment
-         * @description Every container, stopped ones included, by name. On a swarm: those of every node that answered, each with its node, so a name used on two nodes is two rows; the nodes that did not answer are named in notReporting. Read-only rows: no variables or mounts, and of the labels only the compose project, stack and service. Optionally only one node's (node) and a search (q) and a status filter (status). Both run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal the number before the search and the filter, and statusCounts the chip numbers, counted before them too. Each row carries its health, selfKind (server, agent, ingress and so on for TierPlan's own containers, update_helper for the update helper) and readOnly (its host refuses changes), and its update object (what is known about its image, from the stored checks; updates=available keeps only the containers with an update available, before the cap). 503 environment_offline (with the state, a reason code and since) when the environment cannot be read: no agent has enrolled, the server is waiting for its agents, they are all revoked or offline, or the swarm was re-initialised; 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied (the detail names the endpoint) when the agent refuses a read by its own policy.
+         * @description Every container, stopped ones included, by name. On a swarm: those of every node that answered, each with its node, so a name used on two nodes is two rows; the nodes that did not answer are named in notReporting. Read-only rows: no variables or mounts, and of the labels only the compose project, stack and service. Optionally only one node's (node) and a search (q) and a status filter (status). Both run on the server before the 500-row cap, so at most 500 rows come back after them, from offset on, with total the number that matched, stoppedCount the number of those that are stopped and not TierPlan's own, unfilteredTotal the number before the search and the filter, and statusCounts the chip numbers, counted before them too. Each row carries its health, selfKind (server, agent, ingress and so on for TierPlan's own containers, update_helper for the update helper) and readOnly (its host refuses changes), and its update object (what is known about its image, from the stored checks; updates=available keeps only the containers with an update available, before the cap). kept, stackStopped and stackNeedsDeploy, each left out unless true, say what a bulk remove would leave alone and which stacks would need a deploy afterwards. 503 environment_offline (with the state, a reason code and since) when the environment cannot be read: no agent has enrolled, the server is waiting for its agents, they are all revoked or offline, or the swarm was re-initialised; 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied (the detail names the endpoint) when the agent refuses a read by its own policy.
          */
         get: operations["listContainers"];
         put?: never;
@@ -8415,6 +8415,10 @@ export interface components {
             service: string;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the container has none */
             stack: string;
+            /** @description The container belongs to a standalone TierPlan stack that is not stopped: once it is removed the stack needs a deploy, a start cannot make it again. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read */
+            stackNeedsDeploy?: boolean;
+            /** @description The container belongs to a standalone TierPlan stack that is marked stopped, whose start needs it. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again */
+            stackStopped?: boolean;
             /**
              * Format: date-time
              * @description When it last started; absent when it never did
@@ -8462,6 +8466,8 @@ export interface components {
             ingressOwned: boolean;
             /** @description True for the container TierPlan itself runs in (D-27) */
             isSelf: boolean;
+            /** @description The container is labelled tierplan.keep=true or was kept from the Janitor page, so a bulk remove skips it. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again */
+            kept?: boolean;
             /** @description The container name without the leading slash */
             name: string;
             /** @description The node the container runs on */
@@ -8485,6 +8491,10 @@ export interface components {
             service: string;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the container has none */
             stack: string;
+            /** @description The container belongs to a standalone TierPlan stack that is not stopped: once it is removed the stack needs a deploy, a start cannot make it again. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read */
+            stackNeedsDeploy?: boolean;
+            /** @description The container belongs to a standalone TierPlan stack that is marked stopped, whose start needs it, so a bulk remove skips it. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again */
+            stackStopped?: boolean;
             /**
              * @description The container state
              * @enum {string}
@@ -8508,10 +8518,15 @@ export interface components {
             statusCounts: components["schemas"]["StatusCountsBody"];
             /**
              * Format: int64
+             * @description How many of the matching containers are stopped, which is state exited or dead, and are not TierPlan's own (selfKind empty): counted after the node filter, the search, the status and updates filters and before the cap. created is left out, because a deploy may be about to start such a container
+             */
+            stoppedCount: number;
+            /**
+             * Format: int64
              * @description How many match the search, whatever the cap
              */
             total: number;
-            /** @description True when total is more than the rows returned */
+            /** @description True when more rows match after this page */
             truncated: boolean;
             /**
              * Format: int64
@@ -23119,6 +23134,8 @@ export interface operations {
             query?: {
                 /** @description Only the rows of this node, matched exactly against the node names the list reports. A name that is not one of them gives an empty list */
                 node?: string;
+                /** @description How many matching rows to pass over, in the list's order, after every filter. Read 0, 500, 1000 and so on to get every match while the containers do not change */
+                offset?: number;
                 /** @description Search: a case-insensitive substring of the name, image, compose project, stack, service or any label key or value. Applied before the 500-row cap */
                 q?: string;
                 /** @description Only containers with one of these statuses, comma separated: running, exited, paused, restarting or unhealthy (a health, not a state). Applied before the 500-row cap; any other value is refused 422 invalid_status */

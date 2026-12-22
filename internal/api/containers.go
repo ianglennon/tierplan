@@ -279,6 +279,9 @@ type ContainerDetailBody struct {
 	Stack           string `json:"stack" doc:"The swarm stack namespace (com.docker.stack.namespace); empty when the container has none"`
 	Service         string `json:"service" doc:"The swarm service name (com.docker.swarm.service.name); empty when the container has none"`
 	TierPlanStackID string `json:"tierplanStackId" doc:"The ID of the TierPlan stack the container belongs to: set only when this environment holds a stack with that ID under the stack or project name the container carries (tierplan.stack.id). Empty for a stack or project TierPlan does not manage"`
+	// The two flags of the containers list, for the remove dialog the detail page opens.
+	StackStopped     bool `json:"stackStopped,omitempty" doc:"The container belongs to a standalone TierPlan stack that is marked stopped, whose start needs it. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again"`
+	StackNeedsDeploy bool `json:"stackNeedsDeploy,omitempty" doc:"The container belongs to a standalone TierPlan stack that is not stopped: once it is removed the stack needs a deploy, a start cannot make it again. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read"`
 
 	RestartLoop *ContainerRestartLoopBody `json:"restartLoop,omitempty" doc:"Present while the container is in a restart loop: it died with a non-zero exit code the environment's threshold of times inside its window. Absent otherwise"`
 	Muted       bool                      `json:"muted" doc:"True when a user muted the container's restart-loop alerts, whether or not it is in a loop now. The mute is keyed by node and name"`
@@ -349,6 +352,7 @@ func RegisterContainers(r *httpx.Router, d ContainersDeps) {
 			reveal := redact.CanReveal(ctx, d.Checker, p, env.ID)
 			body := containerDetailBody(detail, nodeID, node, isSelf(detail.ID), reveal)
 			body.TierPlanStackID = loadStackIDs(ctx, d.Store, env.ID, d.Log).confirmedFor(containerStack(detail.Labels), detail.Labels)
+			_, body.StackStopped, body.StackNeedsDeploy = readBulkFacts(ctx, d.Store, env.ID, d.Log).rowFlags(nodeID, detail.ID, detail.Labels)
 			loops, muted := containerLoopsOf(d.Clusters, env.ID)
 			key := envs.ContainerLoopKey(nodeID, detail.Name)
 			if l, flagged := loops[key]; flagged {

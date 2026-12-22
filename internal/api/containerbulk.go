@@ -53,15 +53,15 @@ type bulkFacts struct {
 	holders []stackops.Holder
 }
 
-// readBulkFacts reads the keeps and the stacks of an environment. A store that is not wired holds nothing that can be
-// read, so both are unread. Each failure is logged once.
+// readBulkFacts reads the keeps and the stacks of an environment, once for a request. A store that is not wired holds
+// nothing that can be read, so both are unread. Each failure is logged once.
 func readBulkFacts(ctx context.Context, st *store.Store, envID string, log *slog.Logger) bulkFacts {
 	if log == nil {
 		log = slog.Default()
 	}
 	f := bulkFacts{stacks: map[string]bulkStack{}}
 	unread := func(source string, err error) {
-		log.Warn("a source could not be read, so a bulk remove keeps what it could hold",
+		log.Warn("a source of the bulk remove rules could not be read",
 			"environment", envID, "source", source, "error", err)
 	}
 	if st == nil {
@@ -109,6 +109,19 @@ func (f bulkFacts) standaloneStack(labels map[string]string) (string, bulkStack,
 		return "", bulkStack{}, false
 	}
 	return name, s, true
+}
+
+// rowFlags is what the containers list and the detail say of a container, so that the page can word a remove before it
+// is sent: it is kept, it belongs to a standalone TierPlan stack that is stopped, or to one that is not, which after
+// the remove needs a deploy and not a start (D-21). They only word it: a bulk remove reads everything again and decides
+// for itself. All three are false when the keeps or the stacks could not be read.
+func (f bulkFacts) rowFlags(nodeID, id string, labels map[string]string) (kept, stackStopped, stackNeedsDeploy bool) {
+	if f.keepsUnread || f.stacksUnread {
+		return false, false, false
+	}
+	kept = labels[stacks.LabelKeep] == "true" || janitor.IsKept(f.keeps, janitor.KindContainer, nodeID, id)
+	_, s, ok := f.standaloneStack(labels)
+	return kept, ok && s.stopped, ok && !s.stopped
 }
 
 // bulkSkip says whether a bulk remove leaves the container alone, and why. The rules are read in this order and the

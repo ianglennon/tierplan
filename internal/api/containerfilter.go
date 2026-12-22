@@ -36,6 +36,9 @@ const (
 	statusUnhealthy  = "unhealthy"
 )
 
+// stateDead is the state of a container the engine could not remove whole. No chip counts it.
+const stateDead = "dead"
+
 // containerStatuses are the values status= takes.
 var containerStatuses = []string{statusRunning, statusExited, statusPaused, statusRestarting, statusUnhealthy}
 
@@ -101,6 +104,18 @@ func statusCounts(rows []envs.ContainerRow) StatusCountsBody {
 		}
 	}
 	return c
+}
+
+// countStopped is how many of the rows are stopped and not TierPlan's own, the number "Select all stopped" shows.
+// Stopped is exited or dead. A created container is left out: a deploy may be about to start it (D-18).
+func countStopped(rows []envs.ContainerRow, isSelf func(string) bool) int {
+	n := 0
+	for _, r := range rows {
+		if (r.State == statusExited || r.State == stateDead) && selfKindOf(isSelf(r.ID), r.Name, r.Labels) == "" {
+			n++
+		}
+	}
+	return n
 }
 
 // selfKindOf says whether a container is TierPlan's own server ("server"), one of
