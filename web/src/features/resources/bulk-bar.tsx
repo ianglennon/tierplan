@@ -11,6 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Spinner } from "@/components/ui/spinner";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -33,8 +34,9 @@ interface BulkBarProps {
   count: number;
   actions: readonly BulkAction[];
   onClear: () => void;
-  // Offered when every visible eligible row is selected and more exist.
-  selectAll?: { count: number; onSelect: () => void };
+  // Offered when every visible eligible row is selected and more exist. pending is set while
+  // the rows are being read, page by page (D-12): the button says so and ignores a press.
+  selectAll?: { count: number; onSelect: () => void; pending?: boolean };
 }
 
 // How many buttons stay in the bar under 768px before the rest go in a menu.
@@ -109,10 +111,21 @@ export function BulkBar({ count, actions, onClear, selectAll }: BulkBarProps) {
             type="button"
             variant="ghost"
             size="sm"
-            className="max-md:h-11"
-            onClick={selectAll.onSelect}
+            className="max-md:h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            // Not disabled: the button keeps its place in the tab order, and the focus.
+            aria-disabled={selectAll.pending || undefined}
+            onClick={() => {
+              if (!selectAll.pending) selectAll.onSelect();
+            }}
           >
-            {t("actions.bulk.selectAll", { count: selectAll.count })}
+            {selectAll.pending ? (
+              <>
+                <Spinner aria-hidden="true" />
+                {t("actions.bulk.selecting")}
+              </>
+            ) : (
+              t("actions.bulk.selectAll", { count: selectAll.count })
+            )}
           </Button>
         ) : null}
         <Button type="button" variant="ghost" size="sm" className="max-md:h-11" onClick={onClear}>
