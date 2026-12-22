@@ -43,6 +43,9 @@ let puts: Record<string, unknown>[];
 // What the stubbed server answers instead of the usual, when a test needs it to.
 let readAnswer: (() => Response) | undefined;
 let putAnswer: (() => Response) | undefined;
+let policyAnswer: (() => Response | Promise<Response>) | undefined;
+// Every request that was not a read.
+let writes: string[];
 let envBody: Record<string, unknown>;
 let client: QueryClient;
 
@@ -54,6 +57,8 @@ beforeEach(() => {
   puts = [];
   readAnswer = undefined;
   putAnswer = undefined;
+  policyAnswer = undefined;
+  writes = [];
   envBody = { id: ENV, name: "Prod", envType: "swarm", nodes: { ready: 2, total: 2 } };
   toasts.success.mockReset();
   toasts.error.mockReset();
@@ -63,6 +68,7 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (req: Request) => {
       const url = new URL(req.url);
+      if (req.method !== "GET") writes.push(`${req.method} ${url.pathname}`);
       if (url.pathname === "/api/me") return Response.json(me);
       if (url.pathname === "/api/environments") return Response.json({ items: [envBody] });
       if (url.pathname === `/api/env/${ENV}/janitor/task-history` && req.method === "GET") {
@@ -80,7 +86,9 @@ beforeEach(() => {
         return Response.json({ changed, limit, dockerDefault: 5, keepsAll: false });
       }
       if (url.pathname === `/api/env/${ENV}/janitor`) return Response.json(janitorStatus());
-      if (url.pathname === `/api/env/${ENV}/janitor/policy`) return Response.json(janitorPolicy());
+      if (url.pathname === `/api/env/${ENV}/janitor/policy`) {
+        return policyAnswer ? policyAnswer() : Response.json(janitorPolicy());
+      }
       if (url.pathname === `/api/env/${ENV}/janitor/runs`) {
         return Response.json({ runs: [], total: 0 });
       }
@@ -323,5 +331,171 @@ describe("TaskHistoryStandaloneHidden", () => {
     const ids = Array.from(document.querySelectorAll("section[id]")).map((s) => s.id);
     expect(ids.indexOf("policy")).toBeLessThan(ids.indexOf("task-history"));
     expect(ids.indexOf("task-history")).toBeLessThan(ids.indexOf("history"));
+  });
+});
+
+const RULE_HEADING = "Which exited task containers stay";
+
+// The block's own element, under the heading the policy card links to.
+async function rule() {
+  const heading = await screen.findByRole("heading", { level: 3, name: RULE_HEADING });
+  return { heading, block: heading.parentElement as HTMLElement };
+}
+
+// The lead, the explanation and the "keep count is larger" sentence, then the exceptions.
+const paragraphs = (block: HTMLElement) =>
+  Array.from(block.querySelectorAll("p"), (p) => p.textContent);
+const exceptions = (block: HTMLElement) =>
+  Array.from(block.querySelectorAll("li"), (li) => li.textContent);
+const skeletons = (block: HTMLElement) => block.querySelectorAll('[data-slot="skeleton"]');
+
+// Waits for both reads: until then the block is two skeletons.
+async function sentences() {
+  const found = await rule();
+  await waitFor(() => expect(found.block.querySelector("p")).not.toBeNull());
+  return found;
+}
+
+const NO_NUMBERS = [
+  "Docker's limit and the janitor's keep count both decide this. The smaller number wins.",
+  "Docker keeps a set number of task records per slot (per node for a global service), counting the current one, and removes older ones with their containers. The janitor, when on, removes exited containers beyond its keep count once the grace period has passed.",
+];
+
+const NO_NUMBER_EXCEPTIONS = [
+  "Within the grace period, more can be present.",
+  "A service with a restart max_attempts keeps max_attempts + 1 records, whatever the limit is, even -1.",
+  "A node can set its own keep count or be switched off, under Policy.",
+  "The label tierplan.keep=true and Keep stop only the janitor. Docker still removes a container when it removes its task record.",
+  "A removed service's containers go, whatever either number says.",
+];
+
+describe("TaskHistoryRule", () => {
+  it("explains a limit of 5 and a keep count of 2 with the saved numbers, and changes nothing", async () => {
+    mountCard();
+    const { heading, block } = await sentences();
+    expect(heading.id).toBe("task-history-rule");
+    expect(heading.getAttribute("tabindex")).toBe("-1");
+    expect(paragraphs(block)).toEqual([
+      "Up to 2 exited task containers stay per slot (per node for a global service).",
+      "Docker keeps 5 task records, counting the current one, so at most 4 old. The janitor keeps the newest 2. The smaller number wins.",
+    ]);
+    expect(exceptions(block)).toEqual([
+      "Within the grace period of 24 hours, more can be present.",
+      ...NO_NUMBER_EXCEPTIONS.slice(1),
+    ]);
+    expect(Array.from(block.querySelectorAll("code"), (c) => c.textContent)).toEqual([
+      "max_attempts",
+      "max_attempts",
+      "tierplan.keep=true",
+    ]);
+    expect(block.querySelector("button, a, input")).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("counts the current task, warns about a larger keep count and counts the nodes", async () => {
+    limit = 2;
+    policyAnswer = () =>
+      Response.json(
+        janitorPolicy({
+          graceHours: { value: 1, overridden: true },
+          nodes: [
+            {
+              nodeId: "n1",
+              name: "node-1",
+              reporting: true,
+              enabled: { value: true, overridden: false },
+              keepN: { value: 9, overridden: true },
+            },
+            {
+              nodeId: "n2",
+              name: "node-2",
+              reporting: true,
+              enabled: { value: false, overridden: true },
+              keepN: { value: 2, overridden: false },
+            },
+            {
+              nodeId: "n3",
+              name: "node-3",
+              reporting: true,
+              enabled: { value: true, overridden: false },
+              keepN: { value: 2, overridden: false },
+            },
+          ],
+        }),
+      );
+    mountCard();
+    const { block } = await sentences();
+    expect(paragraphs(block)).toEqual([
+      "Up to 1 exited task container stays per slot (per node for a global service).",
+      "Docker keeps 2 task records, counting the current one, so at most 1 old. The janitor keeps the newest 2. The smaller number wins.",
+      "A keep count of 2 is more than Docker keeps. It has no effect unless the limit is raised to 3 or more.",
+    ]);
+    expect(exceptions(block)).toContain("2 nodes use their own settings. See Nodes under Policy.");
+  });
+
+  it("uses the saved limit while another number is typed in the field", async () => {
+    mountCard();
+    const { block } = await sentences();
+    type(await field(), "100");
+    expect(paragraphs(block)[1]).toMatch(/^Docker keeps 5 task records/);
+    expect(writes).toEqual([]);
+  });
+
+  it("explains a swarm that keeps every task", async () => {
+    limit = -1;
+    mountCard();
+    const { block } = await sentences();
+    expect(paragraphs(block)).toEqual([
+      "Up to 2 exited task containers stay per slot (per node for a global service).",
+      "Docker keeps every task record (the limit is -1), so only the janitor's keep count applies.",
+    ]);
+  });
+
+  it("leaves only Docker's limit when the janitor is off", async () => {
+    policyAnswer = () =>
+      Response.json(janitorPolicy({ enabled: { value: false, overridden: true } }));
+    mountCard();
+    const { block } = await sentences();
+    expect(paragraphs(block)).toEqual([
+      "The janitor is off here, so only Docker's limit applies.",
+      "Up to 4 old task containers stay per slot. Clean now still keeps the newest 2.",
+    ]);
+  });
+
+  it.each([
+    ["no manager is connected", () => (readAnswer = () => problem("no_manager", 503))],
+    ["the limit cannot be read", () => (readAnswer = () => problem("internal", 500))],
+    ["the policy cannot be read", () => (policyAnswer = () => problem("internal", 500))],
+  ])("explains the rule without numbers when %s", async (_, arrange) => {
+    arrange();
+    me = makeMe({ envs: { [ENV]: "viewer" } });
+    mountCard();
+    const { block } = await sentences();
+    expect(paragraphs(block)).toEqual(NO_NUMBERS);
+    expect(exceptions(block)).toEqual(NO_NUMBER_EXCEPTIONS);
+    // The only digits are the ones the rule itself has.
+    expect(block.textContent?.replace("+ 1 records", "").replace("-1", "")).not.toMatch(/\d/);
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    [
+      "limit",
+      () => {
+        const fetched = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+        vi.mocked(fetch).mockImplementation((req, init) =>
+          (req as Request).url.endsWith("/task-history")
+            ? new Promise<Response>(() => {})
+            : fetched(req, init),
+        );
+      },
+    ],
+    ["policy", () => (policyAnswer = () => new Promise<Response>(() => {}))],
+  ])("shows two skeleton lines while the %s is being read", async (_, arrange) => {
+    arrange();
+    mountCard();
+    const { block } = await rule();
+    expect(skeletons(block)).toHaveLength(2);
+    expect(block.querySelector("p, li")).toBeNull();
   });
 });
