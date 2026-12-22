@@ -22,7 +22,7 @@ import (
 //  2. a swarm service spec anywhere in the cluster names it, the current or the previous spec, by
 //     tag, by digest or by ID;
 //  3. a stack of the environment names it;
-//  4. it is labelled tierplan.keep=true, or was kept from the Janitor page;
+//  4. it is labelled tierplan.keep=true, was kept from the Janitor page, or is held for a rollback;
 //  5. it was pulled or tagged less than UnusedGrace ago, or nobody can say when it was.
 //
 // Something that could not be read holds the image too: it is never taken for unused (D-05).
@@ -107,10 +107,11 @@ type ImageHolds struct {
 	Kept, KeepsUnread bool
 	FirstSeenUnread   bool
 	TagTimeUnread     bool
-	// HeldDigests are the repository@digest names any image of any node carries, which decides
-	// whether a reference with a tag and a digest is matched by the tag as well.
+	// HeldDigests are the repository@digest names any image of any node carries (DigestNames), which
+	// decides whether a reference with a tag and a digest is matched by the tag as well.
 	HeldDigests map[string]bool
-	// Held are the rollback images Phases 52 to 55 will protect. It is empty until then.
+	// Held are references to the rollback images Phases 52 to 55 will protect, matched as a spec's
+	// are. It is empty until then.
 	Held []string
 }
 
@@ -134,14 +135,15 @@ type ImageBlock struct {
 // JudgeUnused says what holds the image copy c at now, by the rules above, and whether anything
 // does. A false answer is the only one that lets the copy be deleted.
 //
-// At one rule, something found wins over something unread. Services and stacks are not yet matched
-// against the copy's names: a caller says they are unread, or gives each stack as Unreadable.
+// At one rule, something found wins over something unread, and an unread source answers there: no
+// later rule answers in its place. References are matched by NamesImage. The block carries every user
+// of the rule that answered, by name within a kind and each once; a caller that shows fewer cuts the
+// list itself.
 func JudgeUnused(c ImageCopy, h ImageHolds, now time.Time) (ImageBlock, bool) {
+	names := func(ref string) bool { return NamesImage(ref, c, h.HeldDigests) }
+
 	// 1. A container on the node, or a scan.
-	var users []ImageUser
-	for _, name := range h.Containers {
-		users = append(users, ImageUser{Kind: UserContainer, Name: name})
-	}
+	users := usersOf(UserContainer, h.Containers)
 	if h.Exporting {
 		users = append(users, ImageUser{Kind: UserScan})
 	}
@@ -151,30 +153,61 @@ func JudgeUnused(c ImageCopy, h ImageHolds, now time.Time) (ImageBlock, bool) {
 	if h.ContainersUnread {
 		return ImageBlock{Code: UnusedCannotTell, Source: SourceContainers}, true
 	}
-	// 2. A swarm service.
+
+	// 2. A swarm service: the current specs, then the previous ones.
+	var current, previous []string
+	for _, s := range h.Services {
+		switch {
+		case names(s.Image):
+			current = append(current, s.Name)
+		case names(s.Previous):
+			previous = append(previous, s.Name)
+		}
+	}
+	previous = slices.DeleteFunc(previous, func(name string) bool { return slices.Contains(current, name) })
+	if users = append(usersOf(UserService, current), usersOf(UserPreviousService, previous)...); len(users) > 0 {
+		return ImageBlock{Code: UnusedInUse, Users: users}, true
+	}
 	if h.ServicesUnread {
 		return ImageBlock{Code: UnusedCannotTell, Source: SourceServices}, true
 	}
+
 	// 3. A stack.
-	if h.StacksUnread {
-		return ImageBlock{Code: UnusedCannotTell, Source: SourceRecords}, true
-	}
+	var naming, unreadable []string
 	for _, s := range h.Stacks {
+		if slices.ContainsFunc(s.Images, names) {
+			naming = append(naming, s.Name)
+		}
 		if s.Unreadable {
-			return ImageBlock{Code: UnusedCannotTell, Source: SourceStack, Users: []ImageUser{{Kind: UserStack, Name: s.Name}}}, true
+			unreadable = append(unreadable, s.Name)
 		}
 	}
+	switch {
+	case len(naming) > 0:
+		return ImageBlock{Code: UnusedNamedByStack, Users: usersOf(UserStack, naming)}, true
+	case len(unreadable) > 0:
+		return ImageBlock{Code: UnusedCannotTell, Source: SourceStack, Users: usersOf(UserStack, unreadable)}, true
+	case h.StacksUnread:
+		return ImageBlock{Code: UnusedCannotTell, Source: SourceRecords}, true
+	}
+
 	// 4. Kept.
 	switch {
 	case c.Labels[stacks.LabelKeep] == "true":
 		return ImageBlock{Code: UnusedKept, Source: SourceLabel}, true
 	case h.Kept:
 		return ImageBlock{Code: UnusedKept, Source: SourceJanitor}, true
+	case slices.ContainsFunc(h.Held, names):
+		return ImageBlock{Code: UnusedKept, Source: SourceRecords}, true
 	case h.KeepsUnread:
 		return ImageBlock{Code: UnusedCannotTell, Source: SourceRecords}, true
 	}
+
 	// 5. The grace. The engine's own record of the last tag is the better one; without it, when
 	// TierPlan first saw the image. Never when it was built, which says nothing about this host.
+	if h.TagTimeUnread || (c.LastTagTime.IsZero() && h.FirstSeenUnread) {
+		return ImageBlock{Code: UnusedCannotTell, Source: SourceRecords}, true
+	}
 	since := c.LastTagTime
 	if since.IsZero() {
 		since = c.FirstSeen
@@ -186,6 +219,15 @@ func JudgeUnused(c ImageCopy, h ImageHolds, now time.Time) (ImageBlock, bool) {
 		return ImageBlock{Code: UnusedRecent, Until: since.Add(UnusedGrace)}, true
 	}
 	return ImageBlock{}, false
+}
+
+// usersOf is the users of one kind, by name and each once; nil for none.
+func usersOf(kind string, names []string) []ImageUser {
+	var users []ImageUser
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
+		users = append(users, ImageUser{Kind: kind, Name: name})
+	}
+	return users
 }
 
 // shortImageRef is an image named by the start of its ID, as the engine takes it: at least the twelve
