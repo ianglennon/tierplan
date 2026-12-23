@@ -428,17 +428,42 @@ describe("bulk Remove: what a stack needs afterwards", () => {
   });
 });
 
-describe("the other bulk actions", () => {
-  it("keep their list and their warnings, with no bulkId of their own", async () => {
-    mount([running("s1", { project: "shop", tierplanStackId: "s", stackNeedsDeploy: true })], {
-      verb: "stop",
-    });
-    const dialog = await dialogOf("Stop 1 container?");
-    expect(lines(listRows(dialog)[0] as HTMLElement)).toEqual([["s1"], ["Part of project shop"]]);
+describe("the other actions from the bulk bar", () => {
+  const one = () =>
+    running("s1", { project: "shop", tierplanStackId: "s", stackNeedsDeploy: true });
+
+  it.each([
+    ["stop", "Stop s1?", "Stop container"],
+    ["kill", "Kill s1?", "Kill container"],
+  ] as const)("are the single %s dialog for one container, with its options and no bulkId", async (...c) => {
+    const [verb, title, confirm] = c;
+    mount([one()], { verb });
+    const dialog = await dialogOf(title);
+    expect(within(dialog).queryByRole("table")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Advanced" })).toBeTruthy();
     expect(warnings(dialog)).toEqual(["Part of project shop. The next deploy will recreate it."]);
-    press(dialog, "Stop 1 container");
+    press(dialog, confirm);
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(body()).not.toHaveProperty("bulkId");
+  });
+
+  it("keep a failure of that one container inside the dialog", async () => {
+    answer = (req) =>
+      Response.json({
+        results: [{ nodeId: "n1", id: req.body?.targets[0]?.id, name: "s1", result: "failed" }],
+      });
+    mount([one()], { verb: "stop" });
+    const dialog = await dialogOf("Stop s1?");
+    press(dialog, "Stop container");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "Something went wrong on the server.",
+    );
+  });
+
+  it("keep their list and their warnings for two", async () => {
+    mount([one(), running("s2")], { verb: "stop" });
+    const dialog = await dialogOf("Stop 2 containers?");
+    expect(lines(listRows(dialog)[0] as HTMLElement)).toEqual([["s1"], ["Part of project shop"]]);
   });
 });
 

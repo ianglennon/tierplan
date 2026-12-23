@@ -411,6 +411,28 @@ describe("container list: a change to the selection while the pages are read", (
   });
 });
 
+describe("container list: an action of the bulk bar on one container", () => {
+  it.each([
+    ["Stop…", "Stop web?"],
+    ["Kill…", "Kill web?"],
+  ])("opens the single dialog from %s", async (action, title) => {
+    await mount();
+    fireEvent.click(box("web"));
+    fireEvent.click(within(bar() as HTMLElement).getByRole("button", { name: action }));
+    const dialog = await screen.findByRole("alertdialog", { name: title });
+    expect(within(dialog).getByRole("button", { name: "Advanced" })).toBeTruthy();
+    expect(within(dialog).queryByRole("table")).toBeNull();
+  });
+
+  it("opens the bulk layout from Remove…", async () => {
+    await mount();
+    fireEvent.click(box("job-06"));
+    fireEvent.click(within(bar() as HTMLElement).getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove 1 container?" });
+    expect(within(dialog).getByRole("table")).toBeTruthy();
+  });
+});
+
 describe("container list: the Select all stopped button", () => {
   it("shows no number and cannot be pressed while the list loads", async () => {
     const gate = deferred<void>();

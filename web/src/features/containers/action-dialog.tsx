@@ -337,7 +337,8 @@ interface ActionDialogProps {
   rows: readonly ContainerRow[];
   // On a swarm the target list says which node each one is on.
   swarm?: boolean;
-  // Makes a bulk of one row, as the bulk bar does (D-22). More than one row is a bulk anyway.
+  // Set by the bulk bar: its Remove is a bulk with one row too (D-22). Every other action on one
+  // row is the single dialog, and more than one row is a bulk anyway.
   bulk?: boolean;
   open: boolean;
   onClose: () => void;
@@ -395,7 +396,7 @@ export function ActionDialog({
   const inFlight = useRef(false);
   const pending = runner.isPending;
 
-  const bulk = fromBar || rows.length > 1;
+  const bulk = (fromBar && verb === "remove") || rows.length > 1;
   // The bulk Remove leaves more alone than the other actions, and says more about each row.
   const bulkRemove = bulk && verb === "remove";
   const first = rows[0];
