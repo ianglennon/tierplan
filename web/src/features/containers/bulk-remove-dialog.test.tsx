@@ -429,8 +429,7 @@ describe("bulk Remove: what a stack needs afterwards", () => {
 });
 
 describe("bulk Remove: task containers of swarm services", () => {
-  const task = (name: string, state: ContainerRow["state"]) =>
-    row(name, { state, service: "web" });
+  const task = (name: string, state: ContainerRow["state"]) => row(name, { state, service: "web" });
   const WARNING = "Swarm will replace";
 
   it("says nothing of replacing for tasks that are over", async () => {
@@ -502,7 +501,13 @@ describe("bulk Remove: while it is being sent", () => {
   });
 
   it.each([
-    ["a bulk Stop", { verb: "stop" as const }, many(2).map((r) => ({ ...r, state: "running" as const })), "Stop 2 containers?", "Stop 2 containers"],
+    [
+      "a bulk Stop",
+      { verb: "stop" as const },
+      many(2).map((r) => ({ ...r, state: "running" as const })),
+      "Stop 2 containers?",
+      "Stop 2 containers",
+    ],
     ["a single remove", { bulk: false }, [row("a")], "Remove a?", "Remove container"],
   ])("leaves %s as it was: it can be closed", async (...c) => {
     const [, props, rows, title, confirm] = c;
@@ -524,17 +529,20 @@ describe("the other actions from the bulk bar", () => {
   it.each([
     ["stop", "Stop s1?", "Stop container"],
     ["kill", "Kill s1?", "Kill container"],
-  ] as const)("are the single %s dialog for one container, with its options and no bulkId", async (...c) => {
-    const [verb, title, confirm] = c;
-    mount([one()], { verb });
-    const dialog = await dialogOf(title);
-    expect(within(dialog).queryByRole("table")).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Advanced" })).toBeTruthy();
-    expect(warnings(dialog)).toEqual(["Part of project shop. The next deploy will recreate it."]);
-    press(dialog, confirm);
-    await waitFor(() => expect(posts()).toHaveLength(1));
-    expect(body()).not.toHaveProperty("bulkId");
-  });
+  ] as const)(
+    "are the single %s dialog for one container, with its options and no bulkId",
+    async (...c) => {
+      const [verb, title, confirm] = c;
+      mount([one()], { verb });
+      const dialog = await dialogOf(title);
+      expect(within(dialog).queryByRole("table")).toBeNull();
+      expect(within(dialog).getByRole("button", { name: "Advanced" })).toBeTruthy();
+      expect(warnings(dialog)).toEqual(["Part of project shop. The next deploy will recreate it."]);
+      press(dialog, confirm);
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      expect(body()).not.toHaveProperty("bulkId");
+    },
+  );
 
   it("keep a failure of that one container inside the dialog", async () => {
     answer = (req) =>

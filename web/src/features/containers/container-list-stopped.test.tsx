@@ -412,8 +412,7 @@ describe("container list: a change to the selection while the pages are read", (
 });
 
 describe("container list: rows the list does not show are read again before Remove…", () => {
-  const AGAIN =
-    "Couldn't read the selected containers again, so nothing was opened. Try again.";
+  const AGAIN = "Couldn't read the selected containers again, so nothing was opened. Try again.";
   const removeButton = () =>
     within(bar() as HTMLElement).getByRole("button", { name: /^(Remove…|Reading…)$/ });
   const rowOf = (dialog: HTMLElement, name: string) =>
