@@ -123,7 +123,7 @@ func (s *Store) Started(ctx context.Context, job jobs.Job) error {
 	}
 	err = s.st.Q.InsertJob(ctx, sqlc.InsertJobParams{
 		ID: job.ID, Kind: job.Kind, EnvID: sql.NullString{String: job.EnvID, Valid: job.EnvID != ""}, Owner: job.Owner,
-		State: job.State, CreatedAt: job.CreatedAt.UnixNano(), FinishedAt: nullTime(job.FinishedAt), Items: items,
+		TokenID: job.TokenID, State: job.State, CreatedAt: job.CreatedAt.UnixNano(), FinishedAt: nullTime(job.FinishedAt), Items: items,
 		Shortened: flag(shortened),
 	})
 	if err != nil {
@@ -166,7 +166,7 @@ func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
 		return jobs.Job{}, false, err
 	}
 	job := jobs.Job{
-		ID: row.ID, Kind: row.Kind, EnvID: row.EnvID.String, Owner: row.Owner, State: row.State,
+		ID: row.ID, Kind: row.Kind, EnvID: row.EnvID.String, Owner: row.Owner, TokenID: row.TokenID, State: row.State,
 		CreatedAt: time.Unix(0, row.CreatedAt).UTC(), Items: make([]jobs.Item, 0, len(items)), Shortened: row.Shortened != 0,
 	}
 	if row.FinishedAt.Valid {

@@ -288,3 +288,36 @@ func TestRemovingAnEnvironmentTakesItsJobs(t *testing.T) {
 	}
 	get(t, s, "of-none")
 }
+
+// The row names the token that started the job, and the job read back from it does too; a start of the system names none
+// (D-02).
+func TestStartForTokenIsStored(t *testing.T) {
+	t.Parallel()
+	s, st := newStore(t)
+	h := jobs.New(jobs.Options{Store: s})
+	t.Cleanup(h.Close)
+	run := func(context.Context, *jobs.Reporter) {}
+	ctx := jobs.WithRequest(context.Background(), &jobs.Request{TokenID: "tok-1"})
+	byToken, err := h.StartFor(ctx, jobs.Spec{Kind: "pull", EnvID: "env-1", Owner: "user:a"}, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bySystem, err := h.Start(jobs.Spec{Kind: "pull", EnvID: "env-1", Owner: "system:x"}, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close returns once both ends are written, so what is read below is the row after its update.
+	h.Close()
+	for id, want := range map[string]string{byToken.ID: "tok-1", bySystem.ID: ""} {
+		var column string
+		if err := st.Read.QueryRow(`SELECT token_id FROM jobs WHERE id = ?`, id).Scan(&column); err != nil {
+			t.Fatal(err)
+		}
+		if column != want {
+			t.Errorf("token_id of the row = %q, want %q", column, want)
+		}
+		if got := get(t, s, id); got.TokenID != want || !got.Finished() {
+			t.Errorf("the job read back has token %q and state %q, want %q and ended", got.TokenID, got.State, want)
+		}
+	}
+}

@@ -93,6 +93,9 @@ const (
 var (
 	// ErrTooMany means the owner already has the most jobs running at once.
 	ErrTooMany = errors.New("jobs: too many running jobs")
+	// ErrTooManyForToken means the token that asked already has the most jobs one token may have running. It is an
+	// ErrTooMany too.
+	ErrTooManyForToken = fmt.Errorf("%w for this token", ErrTooMany)
 	// ErrNotFound means there is no job of that ID: it never existed, or it finished
 	// longer ago than the hub keeps it.
 	ErrNotFound = errors.New("jobs: no such job")
@@ -173,10 +176,12 @@ type Item struct {
 // Job is a job as a reader sees it. A Job returned by the hub is a copy: changing it
 // changes nothing in the hub.
 type Job struct {
-	ID         string            `json:"id"`
-	Kind       string            `json:"kind"`
-	EnvID      string            `json:"envId"`
-	Owner      string            `json:"owner"`
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	EnvID string `json:"envId"`
+	Owner string `json:"owner"`
+	// TokenID is the ID of the API token that started the job, empty when none did. No answer of any route shows it.
+	TokenID    string            `json:"-"`
 	Meta       map[string]string `json:"meta"`
 	State      string            `json:"state"`
 	CreatedAt  time.Time         `json:"createdAt"`
@@ -219,6 +224,9 @@ const (
 	DefaultMaxRetained = 200
 	// DefaultMaxRunningPerUser is the most jobs one owner may have running.
 	DefaultMaxRunningPerUser = 5
+	// DefaultMaxRunningPerToken is the most jobs one API token may have running. It is below the owner's, whose every job
+	// counts, a token's included, so that one token never takes all of its owner's slots (D-22).
+	DefaultMaxRunningPerToken = 3
 )
 
 // Options tune the hub. A zero field takes its default.
@@ -230,6 +238,8 @@ type Options struct {
 	MaxRetained int
 	// MaxRunningPerUser is the most jobs one owner may have running. Default DefaultMaxRunningPerUser (5).
 	MaxRunningPerUser int
+	// MaxRunningPerToken is the most jobs one API token may have running. Default DefaultMaxRunningPerToken (3).
+	MaxRunningPerToken int
 	// Coalesce is the shortest gap between two events of one item that Reporter.Update
 	// publishes; the latest state is always published once the gap has passed.
 	// Default 250 ms.
@@ -260,6 +270,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxRunningPerUser <= 0 {
 		o.MaxRunningPerUser = DefaultMaxRunningPerUser
+	}
+	if o.MaxRunningPerToken <= 0 {
+		o.MaxRunningPerToken = DefaultMaxRunningPerToken
 	}
 	if o.Coalesce <= 0 {
 		o.Coalesce = 250 * time.Millisecond
@@ -347,17 +360,32 @@ type sub struct {
 	closed bool
 }
 
-// Start registers the job and runs run on a goroutine of its own, with a context the hub
-// cancels on Cancel and Close. The job is returned as it stands before run starts. It is
-// ErrTooMany when the owner already has MaxRunningPerUser jobs running.
+// Start is StartFor for work the system starts on its own, which no person or token asked for: it is held by its owner's
+// cap alone. Work that a person or a token may ask for goes through StartFor.
+func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
+	return h.StartFor(context.Background(), spec, run)
+}
+
+// StartFor registers the job and runs run on a goroutine of its own, with a context the hub cancels on Cancel and Close.
+// The job is returned as it stands before run starts. It is ErrTooMany when the owner already has MaxRunningPerUser jobs
+// running, and ErrTooManyForToken when the token of the Request has MaxRunningPerToken running.
+//
+// Every start a person or a token may ask for goes through StartFor, with the request's context. ctx is only read for what
+// it carries, the Request set with WithRequest: run's context is made from the hub's own, so nothing of a request reaches a
+// run through it, and a client that leaves cannot cancel a job.
 //
 // run reports through r. When it returns, any item still waiting or running is ended
 // as cancelled (the context was cancelled) or failed with CodeInterrupted, so a job
 // always finishes. A job the stop of the server cut off ends interrupted instead (D-06).
 //
-// Options.Store is told of the start before run begins, so a slow Persister delays Start
+// Options.Store is told of the start before run begins, so a slow Persister delays the start
 // and its caller, though no other job. A start it cannot record is logged and the job runs.
-func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
+func (h *Hub) StartFor(ctx context.Context, spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
+	req := RequestFrom(ctx)
+	tokenID := ""
+	if req != nil {
+		tokenID = req.TokenID
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Job{}, fmt.Errorf("new job id: %w", err)
@@ -369,11 +397,23 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 	}
 	now := h.opt.Now()
 	h.sweepLocked(now)
-	running := 0
+	running, byToken := 0, 0
 	for _, e := range h.jobs {
-		if e.job.Owner == spec.Owner && !e.job.Finished() {
+		if e.job.Finished() {
+			continue
+		}
+		if e.job.Owner == spec.Owner {
 			running++
 		}
+		if tokenID != "" && e.job.TokenID == tokenID {
+			byToken++
+		}
+	}
+	// The token's cap is tested first, so a caller at both is told about its token's (D-24).
+	if tokenID != "" && byToken >= h.opt.MaxRunningPerToken {
+		h.mu.Unlock()
+		req.noteTokenCapped()
+		return Job{}, ErrTooManyForToken
 	}
 	if running >= h.opt.MaxRunningPerUser {
 		h.mu.Unlock()
@@ -381,10 +421,10 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 	}
 	for len(h.jobs) >= h.opt.MaxRetained && h.evictOldestFinishedLocked() {
 	}
-	ctx, cancel := context.WithCancel(h.ctx)
+	runCtx, cancel := context.WithCancel(h.ctx)
 	e := &entry{
 		job: Job{
-			ID: id.String(), Kind: spec.Kind, EnvID: spec.EnvID, Owner: spec.Owner,
+			ID: id.String(), Kind: spec.Kind, EnvID: spec.EnvID, Owner: spec.Owner, TokenID: tokenID,
 			Meta: maps.Clone(spec.Meta), State: JobRunning, CreatedAt: now,
 		},
 		cancel:  cancel,
@@ -409,6 +449,9 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 
 	// The start is recorded before the run begins, so a job's end is never written ahead of its start.
 	h.recordStart(copyJob(snap))
+	if req != nil {
+		req.noteStarted(snap.ID)
+	}
 	r := &Reporter{h: h, e: e}
 	go func() {
 		defer h.wg.Done()
@@ -421,9 +464,9 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 					slog.Error("a job panicked", "job", e.job.ID, "kind", e.job.Kind, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
 				}
 			}()
-			run(ctx, r)
+			run(runCtx, r)
 		}()
-		h.settle(e, ctx.Err() != nil)
+		h.settle(e, runCtx.Err() != nil)
 	}()
 	return snap, nil
 }

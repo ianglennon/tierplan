@@ -110,11 +110,17 @@ func TestJobRouteFollowsATokenDeployToTheEnd(t *testing.T) {
 // returns its ID. A spec with no items gets one, "i1".
 func startFinishedJob(t *testing.T, f *envFix, spec jobs.Spec, result map[string]string) string {
 	t.Helper()
+	return startFinishedJobFor(context.Background(), t, f, spec, result)
+}
+
+// startFinishedJobFor is startFinishedJob for the request ctx carries, if any.
+func startFinishedJobFor(ctx context.Context, t *testing.T, f *envFix, spec jobs.Spec, result map[string]string) string {
+	t.Helper()
 	if len(spec.Items) == 0 {
 		spec.Items = []jobs.ItemSpec{{ID: "i1", Label: "one"}}
 	}
 	id := spec.Items[0].ID
-	job, err := f.jobHub.Start(spec, func(_ context.Context, rep *jobs.Reporter) {
+	job, err := f.jobHub.StartFor(ctx, spec, func(_ context.Context, rep *jobs.Reporter) {
 		rep.Finish(id, jobs.ItemDone, "", "", result)
 	})
 	if err != nil {
@@ -141,13 +147,15 @@ func jsonObjectKeys(t *testing.T, raw []byte) []string {
 	return keys
 }
 
-// The body is a whitelist (D-10): a job's Meta, owner and output never leave the hub, whatever the kind. Every served kind is
-// started with a sentinel in its Meta and read back.
+// The body is a whitelist (D-10): a job's Meta, owner, token and output never leave the hub, whatever the kind. Every served
+// kind is started by a token with a sentinel in its Meta and read back.
 func TestJobBodyNeverCarriesMetaOrOwner(t *testing.T) {
 	t.Parallel()
 	f, e := stackEnv(t, nil)
 	const sentinel = "SENTINEL-request-data-9f3a"
 	const owner = "user:id-admin"
+	const tokenID = "SENTINEL-token-id-51c2"
+	asToken := jobs.WithRequest(context.Background(), &jobs.Request{TokenID: tokenID})
 	kinds := []string{
 		"pull", "stack_deploy", "stack_remove", "stack_stop", "stack_start", "service_write", updates.JobKind, vulnscan.JobKind,
 		janitor.JobKind, ingressdeploy.JobKindEnable, ingressdeploy.JobKindEnsure, ingresscert.JobKind,
@@ -155,14 +163,17 @@ func TestJobBodyNeverCarriesMetaOrOwner(t *testing.T) {
 	wantTop := []string{"createdAt", "envId", "finishedAt", "id", "items", "kind", "state"}
 	wantItem := []string{"code", "count", "current", "detail", "done", "id", "kind", "label", "message", "parent", "result", "state", "total", "unit"}
 	for _, kind := range kinds {
-		id := startFinishedJob(t, f, jobs.Spec{Kind: kind, EnvID: e.ID, Owner: owner, Meta: map[string]string{"request": sentinel, "hostname": sentinel}},
+		id := startFinishedJobFor(asToken, t, f, jobs.Spec{Kind: kind, EnvID: e.ID, Owner: owner, Meta: map[string]string{"request": sentinel, "hostname": sentinel}},
 			map[string]string{"digest": "sha256:abc"})
+		if job, ok := f.jobHub.Get(id); !ok || job.TokenID != tokenID {
+			t.Fatalf("%s: the hub's job names the token %q, want the one that started it", kind, job.TokenID)
+		}
 		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/jobs/" + id, cookie: f.cookie, csrf: f.csrf})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s, want 200", kind, rec.Code, rec.Body)
 		}
 		body := rec.Body.String()
-		for _, bad := range []string{sentinel, `"meta"`, `"owner"`, owner, `"output"`, `"subs"`} {
+		for _, bad := range []string{sentinel, `"meta"`, `"owner"`, owner, `"tokenId"`, tokenID, `"output"`, `"subs"`} {
 			if strings.Contains(body, bad) {
 				t.Errorf("%s: the body holds %q: %s", kind, bad, body)
 			}
