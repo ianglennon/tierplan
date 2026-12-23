@@ -1563,7 +1563,7 @@ export interface paths {
         put?: never;
         /**
          * Switch ingress off for a swarm or standalone environment
-         * @description Refused while routes are live; otherwise answers 202 with a job's ID at once. Every switch-off first releases TierPlan's own route when it is on in the environment (the first item, self_route; it ends self_route_release_failed with every later item not run when it fails, and ingress stays on). On a swarm the job then runs in this order: remove the virtual IP when the environment has one (its keepalived service, the wait for every node to release the address, its key secret and its row), which is the first item, virtual_ip, and ends vip_remove_failed with every later item not run when it fails, so the proxies are never removed under a running keepalived and ingress stays on; then stop serving routes (ingress is switched off and the proxies' sessions are closed), remove the proxy service and wait for its tasks to be gone, wipe the certificate cache volume on every node through that node's agent, remove the ingress network, remove the tierplan-self network unless TierPlan is still on it (self_network; a failure ends disable_self_network_failed), remove the join token secrets, disable the join token (its hash and audit stay) and remove the proxy node rows. A node whose agent is not connected, or whose volume could not be removed, is named in the volumes step's result and is wiped when its agent reconnects. Claims and certificates are not touched. Running it again after a failure finishes what is left. 409 ingress_routes_live while a claim with routes exists, listing each hostname and path with its stack in errors; 409 ingress_paused while a restore's pause stands; On a standalone host the job removes the proxy container, the ingress network, the tierplan-self network (after TierPlan's own container leaves it) and the cache volume through the host's one node; a network another container still uses fails the job, naming it. 409 ingress_host_unreachable on a standalone host whose agent is not connected; 409 ingress_foreign_container on a standalone host whose proxy project holds a container that is not the proxy; 409 operation_locked while another operation holds the environment. Nothing is written when it is refused. Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Refused while routes are live; otherwise answers 202 with a job's ID at once. Every switch-off first releases TierPlan's own route when it is on in the environment (the first item, self_route; it ends self_route_release_failed with every later item not run when it fails, and ingress stays on). On a swarm the job then runs in this order: remove the virtual IP when the environment has one (its keepalived service, the wait for every node to release the address, its key secret and its row), which is the first item, virtual_ip, and ends vip_remove_failed with every later item not run when it fails, so the proxies are never removed under a running keepalived and ingress stays on; then stop serving routes (ingress is switched off and the proxies' sessions are closed), remove the proxy service and wait for its tasks to be gone, wipe the certificate cache volume on every node through that node's agent, remove the ingress network, remove the tierplan-self network unless TierPlan is still on it (self_network; a failure ends disable_self_network_failed), remove the join token secrets, disable the join token (its hash and audit stay) and remove the proxy node rows. A node whose agent is not connected, or whose volume could not be removed, is named in the volumes step's result and is wiped when its agent reconnects. Claims and certificates are not touched. Running it again after a failure finishes what is left. 409 ingress_routes_live while a claim with routes exists, listing each hostname and path with its stack in errors; 409 ingress_paused while a restore's pause stands; On a standalone host the job removes the proxy container, the ingress network, the tierplan-self network (after TierPlan's own container leaves it) and the cache volume through the host's one node; a network another container still uses fails the job, naming it. 409 ingress_host_unreachable on a standalone host whose agent is not connected; 409 ingress_foreign_container on a standalone host whose proxy project holds a container that is not the proxy; 409 operation_locked while another operation holds the environment. Nothing is written when it is refused. Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         post: operations["disableIngress"];
         delete?: never;
@@ -1731,7 +1731,7 @@ export interface paths {
         put?: never;
         /**
          * Switch ingress on for a swarm or standalone environment
-         * @description Runs the preflight again, then, as a job answered with 202 and its ID at once, makes the join token's swarm secret, the ingress network and the global proxy service and switches ingress on. Existing stacks are not changed: a stack must be redeployed to be attached to the ingress network. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream; enrolment and readiness of the proxy nodes are read through the ingress status and the node list. On a standalone host the job makes the join token, brings up the compose project tierplan-ingress (one proxy container, a bridge network and the cache volume) through the host's one node and switches ingress on. 409 ingress_preflight_refused when the preflight refuses, with each finding's code and items in errors (ingress_host_unreachable on a standalone host whose agent is not connected); 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). Audited as ingress.enabled when the job switches it on. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Runs the preflight again, then, as a job answered with 202 and its ID at once, makes the join token's swarm secret, the ingress network and the global proxy service and switches ingress on. Existing stacks are not changed: a stack must be redeployed to be attached to the ingress network. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream; enrolment and readiness of the proxy nodes are read through the ingress status and the node list. On a standalone host the job makes the join token, brings up the compose project tierplan-ingress (one proxy container, a bridge network and the cache volume) through the host's one node and switches ingress on. 409 ingress_preflight_refused when the preflight refuses, with each finding's code and items in errors (ingress_host_unreachable on a standalone host whose agent is not connected); 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). Audited as ingress.enabled when the job switches it on. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         post: operations["enableIngress"];
         delete?: never;
@@ -1899,12 +1899,12 @@ export interface paths {
         put?: never;
         /**
          * Switch TierPlan's own route on
-         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job (ingress_self_route_enable) runs the preview's checks again as its first item, self_check, and a refusal ends it there with the refusing item's reason as the code (for example host_taken, vip_ingress_off, self_route_already_on or self_route_not_here) before anything is written. Otherwise self_claim stores the hostname for TierPlan with its audit entry (ingress.self_route_enabled), and self_network waits for the ingress to report the tierplan-self network. The job ends done once the claim is stored, even when the route is not served yet. Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 operation_locked while another operation holds the environment, naming it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job (ingress_self_route_enable) runs the preview's checks again as its first item, self_check, and a refusal ends it there with the refusing item's reason as the code (for example host_taken, vip_ingress_off, self_route_already_on or self_route_not_here) before anything is written. Otherwise self_claim stores the hostname for TierPlan with its audit entry (ingress.self_route_enabled), and self_network waits for the ingress to report the tierplan-self network. The job ends done once the claim is stored, even when the route is not served yet. Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 operation_locked while another operation holds the environment, naming it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         post: operations["enableIngressSelfRoute"];
         /**
          * Switch TierPlan's own route off
-         * @description Answers 202 with a job's ID at once. The job (ingress_self_route_disable) waits up to 30 seconds for the environment's operation lock, which a stack operation may hold, then releases the hostname, with the lock or without it, with its audit entry (ingress.self_route_disabled) as self_release, then reports from the ingress's next pass whether the tierplan-self network was removed or kept (self_network). No state of the route, the engine, the certificate or the environment stops it: TierPlan stays reachable on its direct address. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 self_route_not_on when TierPlan's own route is not on in this environment; another operation holding the environment never refuses it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Answers 202 with a job's ID at once. The job (ingress_self_route_disable) waits up to 30 seconds for the environment's operation lock, which a stack operation may hold, then releases the hostname, with the lock or without it, with its audit entry (ingress.self_route_disabled) as self_release, then reports from the ingress's next pass whether the tierplan-self network was removed or kept (self_network). No state of the route, the engine, the certificate or the environment stops it: TierPlan stays reachable on its direct address. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 self_route_not_on when TierPlan's own route is not on in this environment; another operation holding the environment never refuses it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         delete: operations["disableIngressSelfRoute"];
         options?: never;
@@ -1986,17 +1986,17 @@ export interface paths {
         get: operations["getIngressVIP"];
         /**
          * Change the address or the router ID of a swarm's virtual IP
-         * @description The body is the whole configuration, as the preview takes it: an address, and a router ID or none to derive it from the cluster ID again. Takes the environment's operation lock, runs every check of the preview again on the new request and answers 202 with a job's ID at once. The job updates the keepalived service, waits until every node runs it and only then stores the new address with its audit entry (ingress.vip_changed). A wait that runs out of time (10 minutes) or is cancelled ends its item failed or cancelled and the address is stored all the same, since swarm carries on; an update that swarm stopped or rolled back is not stored. The key and its secret are kept: a change never rotates them. An address change rolls one node at a time and a router ID change removes the service and creates it again, which the preview says first. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, as for the enable, and an address that is not an address with its prefix length (from /8 to /32) is 422 vip_address_invalid; a virtual IP whose switch-off failed part way is 409 vip_removal_pending, and switching it off again finishes the removal; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description The body is the whole configuration, as the preview takes it: an address, and a router ID or none to derive it from the cluster ID again. Takes the environment's operation lock, runs every check of the preview again on the new request and answers 202 with a job's ID at once. The job updates the keepalived service, waits until every node runs it and only then stores the new address with its audit entry (ingress.vip_changed). A wait that runs out of time (10 minutes) or is cancelled ends its item failed or cancelled and the address is stored all the same, since swarm carries on; an update that swarm stopped or rolled back is not stored. The key and its secret are kept: a change never rotates them. An address change rolls one node at a time and a router ID change removes the service and creates it again, which the preview says first. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, as for the enable, and an address that is not an address with its prefix length (from /8 to /32) is 422 vip_address_invalid; a virtual IP whose switch-off failed part way is 409 vip_removal_pending, and switching it off again finishes the removal; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         put: operations["changeIngressVIP"];
         /**
          * Switch the virtual IP on for a swarm
-         * @description Takes the environment's operation lock, runs every check of the preview again and answers 202 with a job's ID at once. The job makes the VRRP key, stores it as a swarm secret, creates the global keepalived service and stores the address with its audit entry (ingress.vip_enabled). Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, and each refusing finding in errors: vip_swarm_only, vip_ingress_off, ingress_paused, vip_already_enabled, vip_privileged_not_allowed (naming TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES=true, with each manager and its state in errors), vip_not_unicast, vip_is_network_or_broadcast, vip_outside_node_subnet, vip_is_node_address, vip_in_use_by_environment, vip_overlaps_docker, vip_router_id_in_use, vip_ipv6_unsupported and vip_name_taken. An address that is not an address with its prefix length, from /8 to /32, is 422 vip_address_invalid. 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. TierPlan never sets the privileged-services setting itself: every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Takes the environment's operation lock, runs every check of the preview again and answers 202 with a job's ID at once. The job makes the VRRP key, stores it as a swarm secret, creates the global keepalived service and stores the address with its audit entry (ingress.vip_enabled). Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, and each refusing finding in errors: vip_swarm_only, vip_ingress_off, ingress_paused, vip_already_enabled, vip_privileged_not_allowed (naming TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES=true, with each manager and its state in errors), vip_not_unicast, vip_is_network_or_broadcast, vip_outside_node_subnet, vip_is_node_address, vip_in_use_by_environment, vip_overlaps_docker, vip_router_id_in_use, vip_ipv6_unsupported and vip_name_taken. An address that is not an address with its prefix length, from /8 to /32, is 422 vip_address_invalid. 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. TierPlan never sets the privileged-services setting itself: every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         post: operations["enableIngressVIP"];
         /**
          * Switch a swarm's virtual IP off
-         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job removes the keepalived service, waits for every node to release the address, removes the key's swarm secret and deletes the stored row with its audit entry (ingress.vip_disabled). A step that fails leaves the row switched off and names what is left in the swarm; switching off again finishes it. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job removes the keepalived service, waits for every node to release the address, removes the key's swarm secret and deletes the stored row with its audit entry (ingress.vip_disabled). A step that fails leaves the row switched off and names what is left in the swarm; switching off again finishes it. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         delete: operations["disableIngressVIP"];
         options?: never;
@@ -11961,6 +11961,8 @@ export interface components {
             volumes: components["schemas"]["IngressDisableNodeBody"][] | null;
         };
         IngressDisableStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -12037,6 +12039,8 @@ export interface components {
             subnet?: string;
         };
         IngressEnableStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -12377,6 +12381,8 @@ export interface components {
             hostname: string;
         };
         IngressSelfRouteStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -12664,6 +12670,8 @@ export interface components {
             routerId?: number;
         };
         IngressVIPStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -24894,7 +24902,12 @@ export interface operations {
     };
     disableIngress: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -24904,6 +24917,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressDisableStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25265,7 +25288,12 @@ export interface operations {
     };
     enableIngress: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -25279,6 +25307,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressEnableStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25611,7 +25649,12 @@ export interface operations {
     };
     enableIngressSelfRoute: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -25625,6 +25668,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressSelfRouteStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25650,7 +25703,12 @@ export interface operations {
     };
     disableIngressSelfRoute: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -25660,6 +25718,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressSelfRouteStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25821,7 +25889,12 @@ export interface operations {
     };
     changeIngressVIP: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -25835,6 +25908,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25860,7 +25943,12 @@ export interface operations {
     };
     enableIngressVIP: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -25874,6 +25962,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25899,7 +25997,12 @@ export interface operations {
     };
     disableIngressVIP: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -25909,6 +26012,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {

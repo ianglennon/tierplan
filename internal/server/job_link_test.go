@@ -48,15 +48,8 @@ var jobStartNoWait = map[string]string{
 // jobStartToMove are the start routes that are not on the start helper yet, each with the plan of phase 49 that moves it.
 // The test fails for an entry whose route has moved, so the list can only shrink; plan 49-11 deletes it.
 var jobStartToMove = map[string]string{
-	"enableIngress":           "49-11",
-	"disableIngress":          "49-11",
-	"enableIngressVIP":        "49-11",
-	"changeIngressVIP":        "49-11",
-	"disableIngressVIP":       "49-11",
-	"enableIngressSelfRoute":  "49-11",
-	"disableIngressSelfRoute": "49-11",
-	"issueACMECertificate":    "49-11",
-	"renewACMECertificate":    "49-11",
+	"issueACMECertificate": "49-11",
+	"renewACMECertificate": "49-11",
 }
 
 // TestJobStartRoutesDocumentTheStatusLink walks every route the server registers and fails when a start

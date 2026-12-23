@@ -319,6 +319,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	starts := api.NewJobStarts(d.Jobs)
 	d.Pulls.Starts, d.Stacks.Starts, d.Updates.Starts = starts, starts, starts
 	d.VulnScan.Starts, d.Janitor.Starts, d.Services.Starts = starts, starts, starts
+	d.IngressDeploy.Starts = starts
 	api.RegisterSystem(r, d.System)
 	api.RegisterSetup(r, d.Setup)
 	api.RegisterAuth(r, d.Auth)

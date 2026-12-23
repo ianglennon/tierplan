@@ -157,6 +157,9 @@ type IngressDeployDeps struct {
 	MaxStreamsPerUser      int
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
+	// Starts is what the routes that start a job share with the other start routes: the wait slots and the job route's
+	// dependencies. Nil answers a wait with the plain 202.
+	Starts *JobStarts
 	// Routes are the stack routes' dependencies: the ingress status derives TierPlan's own route's state through them, by
 	// the same call as its row on the routes list, and reads the route's facts through Routes.SelfRoute (the Service when
 	// that is nil).
@@ -172,6 +175,18 @@ type IngressEnableRequest struct {
 type IngressEnableInput struct {
 	EnvironmentPathInput
 	Body *IngressEnableRequest
+}
+
+// IngressEnableStartInput is the input of the enable: the preview's, and the wait.
+type IngressEnableStartInput struct {
+	IngressEnableInput
+	JobStartParams
+}
+
+// IngressDisableStartInput is the input of the switch-off: the path, and the wait.
+type IngressDisableStartInput struct {
+	EnvironmentPathInput
+	JobStartParams
 }
 
 // IngressFindingBody is one thing the preflight found.
@@ -239,12 +254,14 @@ type IngressEnablePreviewOutput struct {
 // IngressEnableStartBody is the answer to the enable: the job that does it.
 type IngressEnableStartBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID string `json:"jobId" doc:"The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressEnableStartOutput wraps IngressEnableStartBody for huma.
 type IngressEnableStartOutput struct {
 	httpx.JobLocation
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressEnableStartBody
 }
@@ -289,12 +306,14 @@ type IngressDisablePreviewOutput struct {
 // IngressDisableStartBody is the answer to the switch-off: the job that does it.
 type IngressDisableStartBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID string `json:"jobId" doc:"The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressDisableStartOutput wraps IngressDisableStartBody for huma.
 type IngressDisableStartOutput struct {
 	httpx.JobLocation
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressDisableStartBody
 }
@@ -418,6 +437,9 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 			return operationLocked(name, locked.Holder)
 		case errors.Is(err, jobs.ErrTooMany):
 			return ingressTooManyJobs()
+		case errors.Is(err, jobs.ErrNotRecorded):
+			// The hub has logged it, and it is no fault of the ingress (D-08).
+			return jobNotRecorded()
 		case errors.Is(err, envs.ErrNotFound):
 			return httpx.Problem(http.StatusNotFound, problemEnvironmentNotFound, "environment not found")
 		}
@@ -460,7 +482,7 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 		return &IngressEnablePreviewOutput{CacheControl: "no-store", Body: body}, nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID:   "enableIngress",
 		Method:        http.MethodPost,
 		Path:          "/api/env/{envId}/ingress/enable",
@@ -475,7 +497,7 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 			"Audited as ingress.enabled when the job switches it on." +
 			" " + ingressJobCapNote,
 		Tags: []string{"ingress"},
-	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressEnableInput) (*IngressEnableStartOutput, error) {
+	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressEnableStartInput) (*IngressEnableStartOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -534,7 +556,7 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 		return &IngressDisablePreviewOutput{CacheControl: "no-store", Body: body}, nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID:   "disableIngress",
 		Method:        http.MethodPost,
 		Path:          "/api/env/{envId}/ingress/disable",
@@ -550,7 +572,7 @@ func RegisterIngressDeploy(r *httpx.Router, d IngressDeployDeps) {
 			"Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin)." +
 			" " + ingressJobCapNote,
 		Tags: []string{"ingress"},
-	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *EnvironmentPathInput) (*IngressDisableStartOutput, error) {
+	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressDisableStartInput) (*IngressDisableStartOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")

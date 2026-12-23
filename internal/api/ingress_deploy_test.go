@@ -102,6 +102,8 @@ type deployFix struct {
 	fake *dockertest.Fake
 	cli  *dockerx.Client
 	hub  *jobs.Hub
+	// record is what the hub writes its job rows to; a test sets record.fail to have the next start refused.
+	record *flakyRecord
 }
 
 // newDeployFix builds the fixture and the routes over one fake swarm whose ingress network holds 10.0.0.0/24.
@@ -135,11 +137,12 @@ func newDeployFixDeps(t *testing.T, standalone bool, config func(*dockertest.Fak
 		t.Fatalf("dockerx.New: %v", err)
 	}
 	t.Cleanup(func() { _ = cli.Close() })
-	hub := jobs.New(jobs.Options{})
+	record := &flakyRecord{}
+	hub := jobs.New(jobs.Options{Store: record})
 	t.Cleanup(hub.Close)
 	f.stackLocks = stackops.NewLocks()
 	f.ingressDeployJobs = hub
-	df := &deployFix{ingressFix: f, fake: fake, cli: cli, hub: hub}
+	df := &deployFix{ingressFix: f, fake: fake, cli: cli, hub: hub, record: record}
 	d := ingressdeploy.Deps{
 		Engine: deployEngine{cli: cli}, Envs: deployEnvs{standalone: standalone}, Store: f.ingressStore, Tokens: f.ingressNodes, NodeRows: f.ingressNodes, Nodes: f.ingressNodes,
 		Jobs: hub, Locks: f.stackLocks, Audit: f.aud, AddressSpaces: &deployAddressing{cli: cli},

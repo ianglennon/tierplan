@@ -843,9 +843,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	}
 	api.RegisterIngressNodes(r, nodesDeps)
 	// The status derives TierPlan's own route through the stack routes' deps, as on a server.
-	api.RegisterIngressDeploy(r, api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log, Routes: f.stackDeps})
-	api.RegisterIngressVIP(r, api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log})
-	api.RegisterIngressSelfRoute(r, api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log})
+	ingressStarts := api.NewJobStarts(f.jobsDeps(f.ingressDeployJobs, checker, log))
+	ingressDeploy := api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log, Starts: ingressStarts}
+	api.RegisterIngressVIP(r, ingressDeploy)
+	api.RegisterIngressSelfRoute(r, ingressDeploy)
+	ingressDeploy.Routes = f.stackDeps
+	api.RegisterIngressDeploy(r, ingressDeploy)
 	api.RegisterGit(r, gitDeps)
 	api.RegisterGitHooks(r, api.GitHookDeps{
 		Repo: stackops.Repo{Store: f.st, Vault: f.v, Now: f.clk.now}, Sync: gitDeps.Sync, Access: f.access, Audit: f.aud, Log: log, Now: f.clk.now,

@@ -64,6 +64,18 @@ type IngressSelfRouteOffInput struct {
 	UserAgent string `header:"User-Agent" hidden:"true"`
 }
 
+// IngressSelfRouteStartInput is the input of the switch-on: the preview's, and the wait.
+type IngressSelfRouteStartInput struct {
+	IngressSelfRouteInput
+	JobStartParams
+}
+
+// IngressSelfRouteOffStartInput is the input of the switch-off: the path, the user agent and the wait.
+type IngressSelfRouteOffStartInput struct {
+	IngressSelfRouteOffInput
+	JobStartParams
+}
+
 // IngressSelfSnippetBody is the next step that puts TierPlan's swarm service on the self network.
 type IngressSelfSnippetBody struct {
 	Kind string `json:"kind" enum:"stack_file,service_update" doc:"stack_file is lines to add to TierPlan's stack file; service_update is a docker service update command"`
@@ -95,12 +107,14 @@ type IngressSelfRoutePreviewOutput struct {
 // IngressSelfRouteStartBody is the answer to the switch-on and the switch-off: the job that does it.
 type IngressSelfRouteStartBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID string `json:"jobId" doc:"The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressSelfRouteStartOutput wraps IngressSelfRouteStartBody for huma.
 type IngressSelfRouteStartOutput struct {
 	httpx.JobLocation
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressSelfRouteStartBody
 }
@@ -152,6 +166,9 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 			return operationLocked(name, locked.Holder)
 		case errors.Is(err, jobs.ErrTooMany):
 			return ingressTooManyJobs()
+		case errors.Is(err, jobs.ErrNotRecorded):
+			// The hub has logged it, and it is no fault of the route (D-08).
+			return jobNotRecorded()
 		case errors.Is(err, ingressdeploy.ErrSelfRouteNotEnabled):
 			return httpx.Problem(http.StatusConflict, problemSelfRouteNotOn, selfRouteNotOnText)
 		case errors.Is(err, envs.ErrNotFound):
@@ -189,7 +206,7 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 		return &IngressSelfRoutePreviewOutput{CacheControl: "no-store", Body: ingressSelfRoutePreviewBody(pv)}, nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "enableIngressSelfRoute",
 		Method:      http.MethodPost,
 		Path:        selfRoutePath,
@@ -204,7 +221,7 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
 		Middlewares:   adminGate,
-	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressSelfRouteInput) (*IngressSelfRouteStartOutput, error) {
+	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressSelfRouteStartInput) (*IngressSelfRouteStartOutput, error) {
 		p, err := gate(ctx)
 		if err != nil {
 			return nil, err
@@ -241,7 +258,7 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 		return &IngressSelfRoutePreviewOutput{CacheControl: "no-store", Body: ingressSelfRoutePreviewBody(pv)}, nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "disableIngressSelfRoute",
 		Method:      http.MethodDelete,
 		Path:        selfRoutePath,
@@ -255,7 +272,7 @@ func RegisterIngressSelfRoute(r *httpx.Router, d IngressDeployDeps) {
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
 		Middlewares:   adminGate,
-	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressSelfRouteOffInput) (*IngressSelfRouteStartOutput, error) {
+	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressSelfRouteOffStartInput) (*IngressSelfRouteStartOutput, error) {
 		p, err := gate(ctx)
 		if err != nil {
 			return nil, err

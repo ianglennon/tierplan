@@ -35,6 +35,18 @@ type IngressVIPInput struct {
 	Body IngressVIPRequest
 }
 
+// IngressVIPStartInput is the input of the enable and the change: the preview's, and the wait.
+type IngressVIPStartInput struct {
+	IngressVIPInput
+	JobStartParams
+}
+
+// IngressVIPDisableStartInput is the input of the switch-off: the path, and the wait.
+type IngressVIPDisableStartInput struct {
+	EnvironmentPathInput
+	JobStartParams
+}
+
 // IngressVIPPreviewManagerBody is a manager's privileged-services opt-in as the preview shows it.
 type IngressVIPPreviewManagerBody struct {
 	IngressVIPManagerBody
@@ -68,12 +80,14 @@ type IngressVIPPreviewOutput struct {
 // IngressVIPStartBody is the answer to the enable, the change and the switch-off: the job that does it.
 type IngressVIPStartBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID string `json:"jobId" doc:"The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream"`
 }
 
 // IngressVIPStartOutput wraps IngressVIPStartBody for huma.
 type IngressVIPStartOutput struct {
 	httpx.JobLocation
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressVIPStartBody
 }
@@ -181,6 +195,9 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 			return operationLocked(name, locked.Holder)
 		case errors.Is(err, jobs.ErrTooMany):
 			return ingressTooManyJobs()
+		case errors.Is(err, jobs.ErrNotRecorded):
+			// The hub has logged it, and it is no fault of the virtual IP (D-08).
+			return jobNotRecorded()
 		case errors.Is(err, ingressdeploy.ErrVIPNotEnabled):
 			return httpx.Problem(http.StatusNotFound, problemVIPNotEnabled, vipNotEnabledText)
 		case errors.Is(err, envs.ErrNotFound):
@@ -234,7 +251,7 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 		return &IngressVIPPreviewOutput{CacheControl: "no-store", Body: ingressVIPPreviewBody(pv)}, nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "enableIngressVIP",
 		Method:      http.MethodPost,
 		Path:        "/api/env/{envId}/ingress/vip",
@@ -249,7 +266,7 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
-	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressVIPInput) (*IngressVIPStartOutput, error) {
+	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressVIPStartInput) (*IngressVIPStartOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -264,7 +281,7 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 		return &IngressVIPStartOutput{CacheControl: "no-store", Body: IngressVIPStartBody{JobID: id}}, nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "changeIngressVIP",
 		Method:      http.MethodPut,
 		Path:        "/api/env/{envId}/ingress/vip",
@@ -281,7 +298,7 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
-	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressVIPInput) (*IngressVIPStartOutput, error) {
+	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressVIPStartInput) (*IngressVIPStartOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
@@ -323,7 +340,7 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 		return &IngressVIPDisablePreviewOutput{CacheControl: "no-store", Body: body}, nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "disableIngressVIP",
 		Method:      http.MethodDelete,
 		Path:        "/api/env/{envId}/ingress/vip",
@@ -335,7 +352,7 @@ func registerIngressVIPWrites(r *httpx.Router, d IngressDeployDeps) {
 			" " + ingressJobCapNote,
 		DefaultStatus: http.StatusAccepted,
 		Tags:          []string{"ingress"},
-	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *EnvironmentPathInput) (*IngressVIPStartOutput, error) {
+	}, rbac.Require(rbac.PermIngressManage), func(ctx context.Context, in *IngressVIPDisableStartInput) (*IngressVIPStartOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
