@@ -6,14 +6,19 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
+	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -174,5 +179,75 @@ func TestJobSurvivesARestart(t *testing.T) {
 	}
 	if !slices.Equal(keys, []string{"serviceId"}) {
 		t.Errorf("a reader who did not start the service change reads the result keys %v, want serviceId only", keys)
+	}
+}
+
+// What was running when the process died reads interrupted on the next start, and takes none of its owner's slots (D-06,
+// D-07). The rows are written through the job store on a closed server's database, so no hub ever ended them: that is
+// what a crash leaves behind.
+func TestJobRunningAtACrashReadsInterrupted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir() + "/data"
+	first := serveOn(t, dir)
+	first.execSQL(`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at) VALUES ('env-j', 'agent', 'Jobs env', '', 1, 1, 1)`)
+	first.shutDown()
+
+	st, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := jobstore.New(st, nil, slog.New(slog.DiscardHandler))
+	const owner = "user:id-oldadmin"
+	var crashed []string
+	for i := range jobs.DefaultMaxRunningPerUser {
+		id := fmt.Sprintf("crashed-%d", i)
+		crashed = append(crashed, id)
+		if err := record.Started(ctx, jobs.Job{
+			ID: id, Kind: "pull", EnvID: "env-j", Owner: owner, State: jobs.JobRunning, CreatedAt: time.Now(),
+			Items: []jobs.Item{{ID: "n1", Label: "node one", State: jobs.ItemWaiting}, {ID: "n2", Label: "node two", State: jobs.ItemWaiting}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := startAgain(t, dir)
+	for _, id := range crashed {
+		code, body := second.readJob(id, second.cookie)
+		got := decodeJob(t, code, body)
+		if got.State != jobs.JobInterrupted || got.FinishedAt == "" || len(got.Items) != 2 {
+			t.Errorf("%s: %s, want interrupted with an end and both items", id, body)
+			continue
+		}
+		for _, it := range got.Items {
+			if it.State != jobs.ItemFailed || it.Code != jobs.CodeInterrupted {
+				t.Errorf("%s: item %s is %q %q, want failed interrupted", id, it.ID, it.State, it.Code)
+			}
+		}
+		if !strings.Contains(string(body), "How far it got is not known.") {
+			t.Errorf("%s: no item says how far it got is not known: %s", id, body)
+		}
+	}
+
+	// Caps are counted from the hub, so every slot is free: five start, and only the sixth is refused.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	parked := func(ctx context.Context, _ *jobs.Reporter) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	spec := jobs.Spec{Kind: "pull", EnvID: "env-j", Owner: owner, Items: []jobs.ItemSpec{{ID: "n1", Label: "node one"}}}
+	for i := range jobs.DefaultMaxRunningPerUser {
+		if _, err := second.srv.jobs.Start(spec, parked); err != nil {
+			t.Fatalf("start %d after the crash: %v", i+1, err)
+		}
+	}
+	if _, err := second.srv.jobs.Start(spec, parked); !errors.Is(err, jobs.ErrTooMany) {
+		t.Errorf("the sixth start = %v, want ErrTooMany", err)
 	}
 }

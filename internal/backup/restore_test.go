@@ -855,6 +855,13 @@ func TestRestoreDropsTokenRows(t *testing.T) {
 		if tokens, envs := tokenTableCounts(t, st); tokens != 0 || envs != 0 {
 			t.Fatalf("the restored database holds %d tokens and %d token environments, want none", tokens, envs)
 		}
+		var jobRows, keys int
+		if err := st.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM jobs), (SELECT COUNT(*) FROM idempotency_keys)`).Scan(&jobRows, &keys); err != nil {
+			t.Fatal(err)
+		}
+		if jobRows != 0 || keys != 0 {
+			t.Fatalf("the restored database holds %d jobs and %d idempotency keys, want none", jobRows, keys)
+		}
 		var users, envsN int
 		if err := st.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM users WHERE id = 'u-b'), (SELECT COUNT(*) FROM environments WHERE id = 'env-b')`).Scan(&users, &envsN); err != nil {
 			t.Fatal(err)
@@ -877,6 +884,14 @@ func TestRestoreDropsTokenRows(t *testing.T) {
 
 	t.Run("a file that holds token rows restores none", func(t *testing.T) {
 		check(t, buildOpts{tokenRows: true})
+	})
+	// The record of jobs and their idempotency keys never travels either (Phase 49, D-09), with the same second lock.
+	t.Run("a file that holds job rows and idempotency keys restores none", func(t *testing.T) {
+		check(t, buildOpts{afterRows: func(exec func(string, ...any)) {
+			exec(`INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, items) VALUES ('job-running', 'pull', 'env-b', 'user:u-b', '', 'running', 1, '[]')`)
+			exec(`INSERT INTO jobs (id, kind, owner, token_id, state, created_at, finished_at, items) VALUES ('job-done', 'acme', 'user:u-b', '', 'done', 1, 2, '[]')`)
+			exec(`INSERT INTO idempotency_keys (scope, key_hash, fingerprint, created_at) VALUES ('user:u-b', 'h', 'f', 1)`)
+		}})
 	})
 	t.Run("a file with no token rows restores as before", func(t *testing.T) {
 		check(t, buildOpts{})

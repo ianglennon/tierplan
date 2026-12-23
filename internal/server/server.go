@@ -795,6 +795,18 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		log.Warn("stack operations that were running when the server stopped were marked interrupted", "count", len(interrupted))
 	}
 
+	// A job still recorded as running belonged to a process that is gone as well. Before anything is served each is ended
+	// as interrupted, so none reads "running" for ever (D-06). The hub built below starts empty, so no slot is held for them.
+	jobStore := jobstore.New(st, nil, log)
+	cut, err := jobStore.MarkInterrupted(ctx)
+	if err != nil {
+		_ = st.Close()
+		return nil, restoredStateError{fmt.Errorf("mark interrupted jobs: %w", err)}
+	}
+	if cut > 0 {
+		log.Warn("jobs that were running when the server stopped were marked interrupted", "count", cut)
+	}
+
 	// The Compose SDK that deploys a standalone stack keeps process-wide state (its Docker CLI
 	// configuration directory and its logging), set once here and never per deploy. The directory is
 	// private to the SDK and always empty, under the data directory.
@@ -1155,7 +1167,6 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The job hub holds the long-running work in memory. The job store keeps the start and the end of each job, so how it
 	// went can be read after a restart (JOB-01); the audit log is still the durable record of who did what. Close ends every
 	// running job and records its end before the database closes (D-26).
-	jobStore := jobstore.New(st, nil, log)
 	jobHub := jobs.New(jobs.Options{Store: jobStore})
 	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
 	jobWaits := api.NewJobWaits(0)

@@ -412,6 +412,13 @@ func (s *Staged) rewrite(ctx context.Context, st *store.Store, export, target *v
 	if _, err := tx.ExecContext(ctx, "DELETE FROM api_tokens"); err != nil {
 		return fmt.Errorf("drop the restored API tokens: %w", err)
 	}
+	// The record of jobs and their idempotency keys do not travel either (Phase 49, D-09), with the same second lock.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM jobs"); err != nil {
+		return fmt.Errorf("drop the restored jobs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM idempotency_keys"); err != nil {
+		return fmt.Errorf("drop the restored idempotency keys: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("prepare the staged database: %w", err)
 	}

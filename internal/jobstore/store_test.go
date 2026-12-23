@@ -197,3 +197,94 @@ func TestNeitherMetaNorOutputNorSubItemsAreStored(t *testing.T) {
 		t.Errorf("the row does not hold the job's end: %s", all)
 	}
 }
+
+// running is a job as its start records it.
+func running(id, envID string, items ...jobs.Item) jobs.Job {
+	return jobs.Job{ID: id, Kind: "pull", EnvID: envID, Owner: "user:a", State: jobs.JobRunning, CreatedAt: clock.Add(-time.Hour), Items: items}
+}
+
+// A row still running when the server starts belongs to a process that is gone: it ends interrupted, at the time of the
+// start, with every item failed, and a second start finds nothing left to mark (D-06).
+func TestMarkInterruptedEndsTheRunningRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, st := newStore(t)
+	two := running("two-items", "env-1",
+		jobs.Item{ID: "i1", Label: "one", Kind: "step", State: jobs.ItemWaiting},
+		jobs.Item{ID: "i2", Label: "two", Parent: "i1", State: jobs.ItemWaiting})
+	for _, job := range []jobs.Job{two, running("no-items", "")} {
+		if err := s.Started(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended := []string{jobs.JobDone, jobs.JobPartial, jobs.JobFailed, jobs.JobCancelled, jobs.JobInterrupted}
+	before := map[string]jobs.Job{}
+	for _, state := range ended {
+		job := running("ended-"+state, "env-1", jobs.Item{ID: "i1", Label: "one", State: jobs.ItemWaiting})
+		if err := s.Started(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		job.State, job.FinishedAt = state, clock.Add(-time.Minute)
+		job.Items[0].State, job.Items[0].Message = jobs.ItemDone, "as it was"
+		if err := s.Ended(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		before[job.ID] = get(t, s, job.ID)
+	}
+
+	n, err := s.MarkInterrupted(ctx)
+	if err != nil || n != 2 {
+		t.Fatalf("MarkInterrupted = %d, %v; want 2", n, err)
+	}
+	got := get(t, s, "two-items")
+	if got.State != jobs.JobInterrupted || !got.FinishedAt.Equal(clock) {
+		t.Errorf("state %q, finished %s; want interrupted at %s", got.State, got.FinishedAt, clock)
+	}
+	if len(got.Items) != 2 || got.Items[0].Label != "one" || got.Items[0].Kind != "step" || got.Items[1].Parent != "i1" {
+		t.Fatalf("items = %+v, want both as they were started", got.Items)
+	}
+	for _, it := range got.Items {
+		if it.State != jobs.ItemFailed || it.Code != jobs.CodeInterrupted ||
+			it.Message != "TierPlan stopped before this job had ended. How far it got is not known." {
+			t.Errorf("item %s = %q %q %q, want failed, interrupted and the sentence", it.ID, it.State, it.Code, it.Message)
+		}
+	}
+	if got := get(t, s, "no-items"); got.State != jobs.JobInterrupted || got.Items == nil || len(got.Items) != 0 || got.FinishedAt.IsZero() {
+		t.Errorf("a job without items = %+v, want interrupted with an empty list and an end", got)
+	}
+	for id, want := range before {
+		if got := get(t, s, id); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s was rewritten: %+v, want %+v", id, got, want)
+		}
+	}
+	marked := columns(t, st)
+	if n, err := s.MarkInterrupted(ctx); err != nil || n != 0 {
+		t.Fatalf("a second MarkInterrupted = %d, %v; want 0", n, err)
+	}
+	if got := columns(t, st); !reflect.DeepEqual(got, marked) {
+		t.Errorf("a second MarkInterrupted changed rows: %v", got)
+	}
+}
+
+// Removing an environment takes its job rows with it and leaves a job of no environment (D-09). A job that ends after its
+// environment has gone writes nothing and is no error.
+func TestRemovingAnEnvironmentTakesItsJobs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, st := newStore(t)
+	for _, job := range []jobs.Job{running("of-env", "env-1"), running("of-none", "")} {
+		if err := s.Started(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(t, st, `DELETE FROM environments WHERE id = 'env-1'`)
+	late := running("of-env", "env-1")
+	late.State, late.FinishedAt = jobs.JobDone, clock
+	if err := s.Ended(ctx, late); err != nil {
+		t.Errorf("Ended after the environment has gone = %v, want no error", err)
+	}
+	if _, ok, err := s.Get(ctx, "of-env"); ok || err != nil {
+		t.Errorf("Get(of-env) = %v, %v; want the row gone", ok, err)
+	}
+	get(t, s, "of-none")
+}

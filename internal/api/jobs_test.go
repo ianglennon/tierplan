@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/ingresscert"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/janitor"
@@ -340,6 +341,48 @@ func TestJobRouteAnswers503WhenTheRecordCannotBeRead(t *testing.T) {
 	held := startFinishedJob(t, f, jobs.Spec{Kind: "pull", EnvID: e.ID, Owner: "user:id-admin"}, nil)
 	if rec := getJobAs(t, f, secret, held); rec.Code != http.StatusOK {
 		t.Fatalf("a job the hub holds: %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// The unified route answers for a job of an earlier run of the server from the record; the per-kind status routes are the
+// hub's alone and answer 404 for it, as they did before there was a record (D-10).
+func TestJobOfAnEarlierRunIsNotServedByThePerKindRoutes(t *testing.T) {
+	t.Parallel()
+	// Each route's own code proves that the route was reached and refused the job, and not that there is no such route.
+	routes := []struct{ kind, path, code string }{
+		{"pull", "/api/pulls/", "pull_not_found"},
+		{"service_write", "/api/env/{env}/service-jobs/", "service_job_not_found"},
+		{updates.JobKind, "/api/env/{env}/update-jobs/", "update_job_not_found"},
+		{vulnscan.JobKind, "/api/env/{env}/vulns/scan/jobs/", "vuln_scan_job_not_found"},
+	}
+	record := fakeRecord{jobs: map[string]jobs.Job{}}
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+	f, e := updateEnvTuned(t, heads, func(f *envFix) {
+		f.jobRecord = record
+		f.jobHub = jobs.New(jobs.Options{})
+		t.Cleanup(f.jobHub.Close)
+		f.vulnscan = &api.VulnScanDeps{Jobs: f.jobHub}
+	}, nil, plainService("web", 'a'))
+	_, secret := mintModeToken(t, f.authFixture, "admin", "read")
+	for _, r := range routes {
+		id := "earlier-" + r.kind
+		record.jobs[id] = jobs.Job{
+			ID: id, Kind: r.kind, EnvID: e.ID, Owner: "user:id-admin", State: jobs.JobDone,
+			CreatedAt: f.clk.t, FinishedAt: f.clk.t, Items: []jobs.Item{},
+		}
+		if rec := getJobAs(t, f, secret, id); rec.Code != http.StatusOK {
+			t.Errorf("%s on the unified route: %d %s, want 200", r.kind, rec.Code, rec.Body)
+		}
+		path := strings.Replace(r.path, "{env}", e.ID, 1) + id
+		rec := f.call(t, authReq{method: http.MethodGet, path: path, cookie: f.cookie, csrf: f.csrf})
+		if rec.Code != http.StatusNotFound || problemType(t, rec) != r.code {
+			t.Errorf("%s: GET %s = %d %s, want 404 %s", r.kind, path, rec.Code, rec.Body, r.code)
+		}
+	}
+	// A wait on an ended job answers at once, from the record too.
+	rec := f.bearerDo(t, secret, http.MethodGet, "/api/jobs/earlier-pull?wait=true", "")
+	if rec.Code != http.StatusOK || f.jobWaits.Held() != 0 {
+		t.Errorf("a wait on a recorded job: %d %s with %d waits held, want 200 and none", rec.Code, rec.Body, f.jobWaits.Held())
 	}
 }
 
