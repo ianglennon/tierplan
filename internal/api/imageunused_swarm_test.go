@@ -242,11 +242,13 @@ func TestUnusedDeleteOnASwarmLosesANodeAtTheInspect(t *testing.T) {
 	s, cfgs := unusedSwarm(t, nil)
 	cfg := cfgs["wrk-1"]
 	var once sync.Once
+	gone := make(chan struct{})
 	cfg.FailRead = func(path string) string {
 		if path != "/images/"+rmFree+"/json" {
 			return ""
 		}
 		once.Do(func() {
+			defer close(gone)
 			// Gone before the answer can be sent.
 			s.srv.Hub.Kick(s.w.id, tunnel.DisconnectClosed)
 			if _, err := s.srv.Hub.AwaitSession(testsupport.Context(t), s.w.id, func(sess *tunnel.Session) bool { return sess == nil }); err != nil {
@@ -256,7 +258,11 @@ func TestUnusedDeleteOnASwarmLosesANodeAtTheInspect(t *testing.T) {
 		return "not delivered"
 	}
 	s.w.fake.Reconfigure(cfg)
-	if r := s.deleteUnused(t, [2]string{s.w.id, rmFree})[0]; r.Result != "failed" || r.Code == "cannot_tell" {
+	r := s.deleteUnused(t, [2]string{s.w.id, rmFree})[0]
+	// The request fails as soon as the connection is cut, which can be before the hub has removed the session: the hook is
+	// still waiting for that then, on this test's context, so the test must not end first.
+	testsupport.Await(t, "the session to go", gone)
+	if r.Result != "failed" || r.Code == "cannot_tell" {
 		t.Fatalf("result = %+v, want a failed call", r)
 	}
 	if w := imageWrites(s.w.fake); len(w) != 0 {
