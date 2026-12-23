@@ -449,6 +449,17 @@ describe("DeleteImagesDialog", () => {
     expect(notice !== null).toBe(reason === "This host's agent needs an update");
   });
 
+  it("adds that names came off when none was deleted and a later chunk got no answer", async () => {
+    const stopped = { result: "skipped", code: "image_in_use", namesRemoved: 1 };
+    answer = (req, call) =>
+      call === 1 ? answered(req, () => stopped) : new Response(null, { status: 504 });
+    const dialog = await mount(rowsOf(30));
+    confirm(dialog, "Delete 30 images");
+    expect(
+      await screen.findByText("Deleted 0, 25 skipped, 5 with no answer. Some names were removed."),
+    ).toBeTruthy();
+  });
+
   it("says Nothing to have been deleted without a lock as an ordinary refusal", async () => {
     answer = () => Response.json({ title: "Forbidden", status: 403 }, { status: 403 });
     const dialog = await mount(rowsOf(2));
