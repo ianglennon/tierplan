@@ -77,6 +77,7 @@ type RemoveStackRequest struct {
 type RemoveStackInput struct {
 	StackPathInput
 	JobStartParams
+	IdempotencyParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      RemoveStackRequest
 }
@@ -91,6 +92,7 @@ type RemoveStackBody struct {
 // RemoveStackOutput wraps RemoveStackBody for huma.
 type RemoveStackOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         RemoveStackBody

@@ -87,6 +87,7 @@ type StackDeployRequest struct {
 type StackDeployInput struct {
 	StackPathInput
 	JobStartParams
+	IdempotencyParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      StackDeployRequest
 }
@@ -103,6 +104,7 @@ type StackRollbackRequest struct {
 type StackRollbackInput struct {
 	StackPathInput
 	JobStartParams
+	IdempotencyParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	// Body is a pointer so that it is optional: a roll back with no body restores the previous version.
 	Body *StackRollbackRequest
@@ -122,6 +124,7 @@ type StackDeployBody struct {
 // StackDeployOutput wraps StackDeployBody for huma.
 type StackDeployOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         StackDeployBody

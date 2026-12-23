@@ -39,6 +39,7 @@ const (
 type StackLifecycleInput struct {
 	StackPathInput
 	JobStartParams
+	IdempotencyParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 }
 
@@ -53,6 +54,7 @@ type StackLifecycleBody struct {
 // StackLifecycleOutput wraps StackLifecycleBody for huma.
 type StackLifecycleOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         StackLifecycleBody

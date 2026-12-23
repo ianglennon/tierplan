@@ -56,7 +56,6 @@ var jobStartKeyToMove = map[string]bool{
 	"applyServiceUpdate":      true,
 	"changeIngressVIP":        true,
 	"createService":           true,
-	"deployStack":             true,
 	"disableIngress":          true,
 	"disableIngressSelfRoute": true,
 	"disableIngressVIP":       true,
@@ -64,14 +63,9 @@ var jobStartKeyToMove = map[string]bool{
 	"enableIngressSelfRoute":  true,
 	"enableIngressVIP":        true,
 	"issueACMECertificate":    true,
-	"removeStack":             true,
 	"renewACMECertificate":    true,
-	"rollbackStack":           true,
-	"runImageUpdate":          true,
 	"startJanitorRun":         true,
-	"startStack":              true,
 	"startVulnScan":           true,
-	"stopStack":               true,
 	jobLinkFleet:              true,
 }
 
