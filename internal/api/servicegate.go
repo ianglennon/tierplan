@@ -217,6 +217,10 @@ func startServiceWrite(ctx context.Context, d ServicesDeps, p *rbac.Principal, e
 	case errors.Is(err, jobs.ErrTooMany):
 		run.end()
 		return "", httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+	case errors.Is(err, jobs.ErrNotRecorded):
+		// The hub has logged it. The start helper words the answer (D-08).
+		run.end()
+		return "", httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Service changes are not available right now.")
 	case err != nil:
 		run.end()
 		d.Log.Error("could not start the job of a service write", "environment", envID, "service", w.name, "error", err)

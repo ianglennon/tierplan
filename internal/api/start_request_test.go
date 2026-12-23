@@ -154,7 +154,7 @@ func startRows() []startRow {
 // behindStartHelper names the rows whose route goes through registerStart. A plan that moves a route adds its row.
 var behindStartHelper = map[string]bool{
 	"pull": true, "deploy": true, "roll back": true, "stop": true, "start": true, "remove": true,
-	"image update": true, "image update of a stack": true,
+	"service create": true, "service apply": true, "image update": true, "image update of a stack": true,
 }
 
 // startCase is one way a row is sent: with a request put around the router or without.
@@ -303,6 +303,12 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 			}
 			if n := len(f.fake.ServiceUpdates()); n != 0 {
 				t.Errorf("%d service updates, want none", n)
+			}
+		},
+		"service create": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if writes := f.fake.Writes(); len(writes) != 0 {
+				t.Errorf("the engine was asked to write: %v, want nothing made", writes)
 			}
 		},
 		"service apply": func(t *testing.T, f *envFix, _ envBody) {

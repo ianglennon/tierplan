@@ -517,6 +517,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		if vs.Checker == nil {
 			vs.Checker = checker
 		}
+		vs.Starts = api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 		api.RegisterVulnScan(r, vs)
 	}
 	api.RegisterHTTPS(r, f.https)
@@ -632,11 +633,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			p, err := janitorPolicies.Effective(ctx, envID)
 			return p.Grace, err
 		})
+		starts := api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 		// The janitor asks the stack records which stacks and projects still exist, as the server does.
 		janitorFacts := stackops.NetFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}, Locks: f.stackLocks}
 		janitorDeps := api.JanitorDeps{
 			Aggregator: f.agg, Clusters: addrClusters, Store: f.st, Audit: f.aud, Checker: checker, Locks: f.stackLocks, Jobs: f.jobHub,
-			Clock: janitorClock, Now: f.clk.now, Log: log, Runs: janitorRuns, Policies: janitorPolicies, AddressSpaces: addressSpaces, StackFacts: janitorFacts,
+			Starts: starts, Clock: janitorClock, Now: f.clk.now, Log: log, Runs: janitorRuns, Policies: janitorPolicies, AddressSpaces: addressSpaces, StackFacts: janitorFacts,
 			JanitorFacts: stackops.JanitorFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}},
 			Runner: &janitor.Runner{
 				Engine: api.NewJanitorEngine(f.agg, addrClusters, janitorFacts, janitor.KeepStore{St: f.st}, log, api.WithStackDeclarations(stackops.JanitorFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}}), api.WithEngineClock(f.clk.now)), Locks: f.stackLocks, Jobs: f.jobHub, Clock: janitorClock, Store: janitorRuns, Audit: f.aud, Log: log, Retention: janitorPolicies.Retention, Nodes: janitorPolicies.Nodes,
@@ -655,7 +657,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterServices(r, api.ServicesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Resolver: registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			AddressSpaces: addressSpaces, Audit: f.aud, Checker: checker, Store: f.st, AllocationWait: atOnceWait(), Updates: updateSvc,
-			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Log: log,
+			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Log: log,
 		})
 		// Schedules are read in UTC so that a test's expected time does not depend on the zone of the machine.
 		var applier *updates.Applier
@@ -698,7 +700,6 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			f.jobHub = jobs.New(jobs.Options{})
 			t.Cleanup(f.jobHub.Close)
 		}
-		starts := api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 		api.RegisterPulls(r, api.PullsDeps{
 			Starts:     starts,
 			Aggregator: f.agg, Jobs: f.jobHub, Audit: f.aud, Checker: checker, Heartbeat: f.pullsHeartbeat,

@@ -47,12 +47,14 @@ type JanitorRunRequest struct {
 // JanitorRunInput is the request of the Clean now route.
 type JanitorRunInput struct {
 	EnvironmentPathInput
+	JobStartParams
 	Body JanitorRunRequest
 }
 
 // JanitorRunStartedBody is the answer of POST /api/env/{envId}/janitor/runs.
 type JanitorRunStartedBody struct {
 	httpx.JobLink
+	JobOutcome
 	RunID string `json:"runId" doc:"The ID of this run"`
 	JobID string `json:"jobId" doc:"The job that does the removing: follow it in the jobs list, one item for each removal"`
 }
@@ -60,6 +62,7 @@ type JanitorRunStartedBody struct {
 // JanitorRunStartedOutput wraps JanitorRunStartedBody for huma.
 type JanitorRunStartedOutput struct {
 	httpx.JobLocation
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         JanitorRunStartedBody
 }
@@ -124,7 +127,7 @@ type JanitorRunOutput struct {
 func registerJanitorRuns(r *httpx.Router, d JanitorDeps) {
 	registerJanitorRunRead(r, d)
 	registerJanitorRunList(r, d)
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "startJanitorRun", Method: http.MethodPost, Path: "/api/env/{envId}/janitor/runs",
 		Summary: "Clean the environment now",
 		Description: "Removes the items ticked in a preview, and answers 202 with the run and its job at once; the clean-up goes on if the browser closes. " +
@@ -136,7 +139,10 @@ func registerJanitorRuns(r *httpx.Router, d JanitorDeps) {
 			"Networks are removed after the containers, each judged again from a fresh read made then and removed by the very code the Address space page's delete uses: " +
 			"the network's whole inspect is saved in the audit log first, one remove is sent, and the audit rows carry the source janitor and the person who started the run. " +
 			"A network the engine says is in use is kept; one that is no longer orphaned or unused is left alone; while a node is not reporting no network is removed. " +
-			"The job has one item for each removal. Needs janitor.run (Env Admin) on the environment.",
+			"The job has one item for each removal. " +
+			"At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_jobs with Retry-After; the detail says when the limit is the token's). " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is removed. A start refused for either leaves no run that is going on; the history may show it as failed. " +
+			"Needs janitor.run (Env Admin) on the environment.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusAccepted, MaxBodyBytes: maxJanitorRunBody,
 	}, rbac.Requirement{Perm: rbac.PermJanitorRun, Scope: rbac.ScopeEnvironment},
 		func(ctx context.Context, in *JanitorRunInput) (*JanitorRunStartedOutput, error) {
@@ -159,6 +165,9 @@ func registerJanitorRuns(r *httpx.Router, d JanitorDeps) {
 				return nil, operationLocked(env.Name, locked.Holder)
 			case errors.Is(err, jobs.ErrTooMany):
 				return nil, httpx.TooManyJobs(problemTooManyJanitorRuns, "You already have 5 jobs running. Wait for one to finish.")
+			case errors.Is(err, jobs.ErrNotRecorded):
+				// The hub has logged it. The start helper words the answer (D-08).
+				return nil, httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Cleanup is not available right now.")
 			case err != nil:
 				d.log().Error("could not start a janitor run", "environment", env.ID, "error", err)
 				return nil, huma.Error500InternalServerError("internal error")
