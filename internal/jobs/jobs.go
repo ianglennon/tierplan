@@ -286,15 +286,29 @@ type Hub struct {
 	// stopBegun is set by BeginStop.
 	stopBegun bool
 	// ends are the ended jobs whose end the writer has still to record, oldest first. written is closed by the writer when it
-	// has emptied them, and is nil while no writer is at work.
+	// returns, having emptied them or given up, and is nil while no writer is at work.
 	ends    []endWrite
 	written chan struct{}
+	// hurry is closed once by Close, to end the writer's wait for its next try. quit ends with giveUp, when Close has waited
+	// long enough: it stops the writer and the write it is in.
+	hurry     chan struct{}
+	hurryOnce sync.Once
+	quit      context.Context
+	giveUp    context.CancelFunc
+	// after is time.After, the timer of the writer's waits and of the drain's limit, and logger is where the writer reports,
+	// slog.Default() when nil. Tests replace both.
+	after  func(time.Duration) <-chan time.Time
+	logger *slog.Logger
 }
 
 // New builds a hub.
 func New(o Options) *Hub {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &Hub{opt: o.withDefaults(), ctx: ctx, cancel: cancel, jobs: map[string]*entry{}}
+	quit, giveUp := context.WithCancel(context.Background())
+	return &Hub{
+		opt: o.withDefaults(), ctx: ctx, cancel: cancel, jobs: map[string]*entry{},
+		hurry: make(chan struct{}), quit: quit, giveUp: giveUp, after: time.After,
+	}
 }
 
 // entry is a job with its event ring and subscribers. Every field is guarded by Hub.mu.
@@ -935,8 +949,9 @@ func (h *Hub) Wait(ctx context.Context, id string) (Job, error) {
 
 // Close cancels every running job, which ends interrupted unless somebody had cancelled it
 // (D-06), waits for their runs to return, closes every
-// subscription and waits, for at most 5 seconds, until the end of each job has been
-// recorded. The hub starts nothing afterwards.
+// subscription and waits, for at most 5 seconds in all, until the end of each job has been
+// recorded. An end that could not be written by then is given up and counted in the log.
+// The hub starts nothing afterwards.
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
