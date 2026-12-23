@@ -752,7 +752,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		// The image update routes deploy a stack through the stack's own engine, so they hold the same deps and the same lock.
 		api.RegisterUpdates(r, api.UpdatesDeps{
 			Updates: updateSvc, Checker: checker, Store: f.st, Audit: f.aud, Policies: &updates.PolicyStore{Q: f.st.Q, W: f.st.Write},
-			Scheduler: &updates.Scheduler{Loc: time.UTC}, Applier: applier, Stacks: stackDeps, Now: f.clk.now, Log: log,
+			Scheduler: &updates.Scheduler{Loc: time.UTC}, Applier: applier, Stacks: stackDeps, Starts: starts, Now: f.clk.now, Log: log,
 		})
 		// A git stack with auto-deploy on deploys through the same deployer a background service would use.
 		gitDeps.Sync.SetDeployer(api.NewStackDeployer(stackDeps).GitDeployer())

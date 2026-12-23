@@ -20,7 +20,7 @@ import (
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
-// wait=true on the stack operations (plan 49-09, JOB-02: D-11 to D-13, D-41; D-08 and D-22 are in start_request_test.go and
+// wait=true on the stack operations and the image update (plan 49-09, JOB-02: D-11 to D-13, D-41; D-08 and D-22 are in start_request_test.go and
 // jobs_cap_test.go). A stack that must stay deploying has its service held in "preparing", and a removal that must stay
 // running has the Compose stand-in held, so no test depends on how fast a job is.
 
@@ -348,5 +348,46 @@ func TestStartWaitStackSystemDeployRunsUnrecorded(t *testing.T) {
 	}
 	if revs := f.revisions(t, st.ID); !slices.Equal([]string{revs[1].Outcome, revs[2].Outcome}, []string{"good", "good"}) {
 		t.Errorf("revisions = %+v, want the two system deploys good", revs)
+	}
+}
+
+// An image update of a plain service that waits answers with the ended update (D-11, D-12).
+func TestStartWaitImageUpdateAnswersTheFinishedJob(t *testing.T) {
+	t.Parallel()
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+	f, e := updateEnvOf(t, heads, nil, plainService("web", 'a'))
+	if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+		t.Fatalf("check now: %d %s", rec.code, rec.body)
+	}
+	op := f.caller(t, e, "operator-1", "operator")
+
+	rec := op.do(http.MethodPost, "updates/run"+waitQuery, updateRunBody("web", map[string]string{"web": updDigest('b')}))
+	a, job := assertStartWaited(t, op, rec, "image_update")
+	if job.State != jobs.JobDone {
+		t.Errorf("job.state = %q, want done: %s", job.State, a.Job)
+	}
+	assertNoLock(t, f, e.ID)
+	if n := f.jobWaits.Held(); n != 0 {
+		t.Errorf("Held() = %d, want 0", n)
+	}
+}
+
+// An update of a service of a stack TierPlan manages runs as the stack's deploy, so that is the job it waits for.
+func TestStartWaitStackImageUpdateAnswersTheFinishedDeploy(t *testing.T) {
+	t.Parallel()
+	s := newShop(t, "web", "api")
+	s.move(t, "web", 'b')
+
+	rec := s.operator.do(http.MethodPost, "updates/run"+waitQuery, stackRunBody("service", "shop_web", map[string]string{"shop_web": updDigest('b')}))
+	a, job := assertStartWaited(t, s.operator, rec, "stack_deploy")
+	if got := answerOf[stackRunAnswer](t, rec); got.StackID != s.st.ID {
+		t.Errorf("stackId = %q, want %q", got.StackID, s.st.ID)
+	}
+	if job.State != jobs.JobDone {
+		t.Errorf("job.state = %q, want done: %s", job.State, a.Job)
+	}
+	assertNoLock(t, s.f, s.e.ID)
+	if n := s.f.jobWaits.Held(); n != 0 {
+		t.Errorf("Held() = %d, want 0", n)
 	}
 }

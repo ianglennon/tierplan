@@ -48,7 +48,6 @@ var jobStartNoWait = map[string]string{
 // jobStartToMove are the start routes that are not on the start helper yet, each with the plan of phase 49 that moves it.
 // The test fails for an entry whose route has moved, so the list can only shrink; plan 49-11 deletes it.
 var jobStartToMove = map[string]string{
-	"runImageUpdate":          "49-09",
 	"startVulnScan":           "49-10",
 	"startJanitorRun":         "49-10",
 	"createService":           "49-10",

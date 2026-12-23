@@ -125,12 +125,36 @@ func startRows() []startRow {
 			})
 			return f, e, func() *httptest.ResponseRecorder { return op.apply("svc-api", body) }
 		}},
+		{"image update", func(t *testing.T, tune func(*envFix)) (*envFix, envBody, func() *httptest.ResponseRecorder) {
+			t.Helper()
+			heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+			f, e := updateEnvTuned(t, heads, tune, nil, plainService("web", 'a'))
+			if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+				t.Fatalf("check now: %d %s", rec.code, rec.body)
+			}
+			op := f.caller(t, e, "operator-1", "operator")
+			return f, e, func() *httptest.ResponseRecorder {
+				return op.do(http.MethodPost, "updates/run", updateRunBody("web", map[string]string{"web": updDigest('b')}))
+			}
+		}},
+		{"image update of a stack", func(t *testing.T, tune func(*envFix)) (*envFix, envBody, func() *httptest.ResponseRecorder) {
+			t.Helper()
+			if tune == nil {
+				tune = func(*envFix) {}
+			}
+			s := newShopWith(t, tune, "web", "api")
+			s.move(t, "web", 'b')
+			return s.f, s.e, func() *httptest.ResponseRecorder {
+				return s.operator.do(http.MethodPost, "updates/run", stackRunBody("service", "shop_web", map[string]string{"shop_web": updDigest('b')}))
+			}
+		}},
 	}
 }
 
 // behindStartHelper names the rows whose route goes through registerStart. A plan that moves a route adds its row.
 var behindStartHelper = map[string]bool{
 	"pull": true, "deploy": true, "roll back": true, "stop": true, "start": true, "remove": true,
+	"image update": true, "image update of a stack": true,
 }
 
 // startCase is one way a row is sent: with a request put around the router or without.
@@ -258,6 +282,27 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 			t.Helper()
 			if n := f.count(t, `SELECT COUNT(*) FROM stacks`); n != 1 {
 				t.Errorf("stacks = %d, want the one that was not removed", n)
+			}
+		},
+		"image update": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if n := f.count(t, `SELECT COUNT(*) FROM image_update_runs`); n != 0 {
+				t.Errorf("%d update runs are on record, want none", n)
+			}
+			if n := len(f.fake.ServiceUpdates()); n != 0 {
+				t.Errorf("%d service updates, want none", n)
+			}
+		},
+		"image update of a stack": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if n := f.count(t, `SELECT COUNT(*) FROM image_update_runs`); n != 0 {
+				t.Errorf("%d update runs are on record, want none", n)
+			}
+			if n := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision' AND outcome = ?`, stackops.OutcomePending); n != 0 {
+				t.Errorf("%d revisions read as still deploying, want none", n)
+			}
+			if n := len(f.fake.ServiceUpdates()); n != 0 {
+				t.Errorf("%d service updates, want none", n)
 			}
 		},
 		"service apply": func(t *testing.T, f *envFix, _ envBody) {

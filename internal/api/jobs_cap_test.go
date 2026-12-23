@@ -178,6 +178,21 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			f, e, _, st := deployedStack(t)
 			return f, e, removePath(st.ID), removeBody("capped", false)
 		}},
+		{"image update", "operator", "too_many_deploys", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+			f, e := updateEnvOf(t, heads, nil, plainService("web", 'a'))
+			if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+				t.Fatalf("check now: %d %s", rec.code, rec.body)
+			}
+			return f, e, "updates/run", updateRunBody("web", map[string]string{"web": updDigest('b')})
+		}},
+		{"image update of a stack", "operator", "too_many_deploys", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			s := newShop(t, "web", "api")
+			s.move(t, "web", 'b')
+			return s.f, s.e, "updates/run", stackRunBody("service", "shop_web", map[string]string{"shop_web": updDigest('b')})
+		}},
 	}
 	const user, owner = "capped-1", "user:id-capped-1"
 	for _, row := range rows {
@@ -188,8 +203,9 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			tokenID, secret := mintModeToken(t, f.authFixture, user, "write")
 			fillTokensCap(t, f.jobHub, e.ID, owner, tokenID)
 			before := len(f.allJobs())
-			left := func() [2]int {
-				return [2]int{f.count(t, `SELECT COUNT(*) FROM stack_deploys`), f.count(t, `SELECT COUNT(*) FROM audit_log`)}
+			left := func() [3]int {
+				return [3]int{f.count(t, `SELECT COUNT(*) FROM stack_deploys`), f.count(t, `SELECT COUNT(*) FROM audit_log`),
+					f.count(t, `SELECT COUNT(*) FROM image_update_runs`)}
 			}
 			recorded := left()
 
@@ -220,7 +236,7 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 				t.Errorf("%d revisions read as still deploying, want none", n)
 			}
 			if got := left(); got != recorded {
-				t.Errorf("deploy and audit rows went from %v to %v, want none for a refused start", recorded, got)
+				t.Errorf("deploy, audit and update run rows went from %v to %v, want none for a refused start", recorded, got)
 			}
 			if rec := session.do(http.MethodPost, path, body); rec.Code != http.StatusAccepted {
 				t.Errorf("the owner's own start: %d %s, want 202", rec.Code, rec.Body)

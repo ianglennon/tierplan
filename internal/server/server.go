@@ -317,7 +317,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 		d.Jobs.Waits = api.NewJobWaits(0)
 	}
 	starts := api.NewJobStarts(d.Jobs)
-	d.Pulls.Starts, d.Stacks.Starts = starts, starts
+	d.Pulls.Starts, d.Stacks.Starts, d.Updates.Starts = starts, starts, starts
 	api.RegisterSystem(r, d.System)
 	api.RegisterSetup(r, d.Setup)
 	api.RegisterAuth(r, d.Auth)
