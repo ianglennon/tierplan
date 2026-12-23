@@ -4,6 +4,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,10 +39,44 @@ const jobLinkMinChecked = 21
 // jobLinkFleet is the multi-job start route (D-22).
 const jobLinkFleet = "runFleetUpdates"
 
+// jobStartNoWait are the start routes that offer no wait=true, for good (D-14). Every other start route does.
+var jobStartNoWait = map[string]string{
+	"applyRestore": "a restore stops the server, so no wait could see it end",
+	jobLinkFleet:   "it starts several jobs, each with its own statusUrl",
+}
+
+// jobStartToMove are the start routes that are not on the start helper yet, each with the plan of phase 49 that moves it.
+// The test fails for an entry whose route has moved, so the list can only shrink; plan 49-11 deletes it.
+var jobStartToMove = map[string]string{
+	"deployStack":             "49-09",
+	"rollbackStack":           "49-09",
+	"stopStack":               "49-09",
+	"startStack":              "49-09",
+	"removeStack":             "49-09",
+	"runImageUpdate":          "49-09",
+	"startVulnScan":           "49-10",
+	"startJanitorRun":         "49-10",
+	"createService":           "49-10",
+	"applyServiceUpdate":      "49-10",
+	"enableIngress":           "49-11",
+	"disableIngress":          "49-11",
+	"enableIngressVIP":        "49-11",
+	"changeIngressVIP":        "49-11",
+	"disableIngressVIP":       "49-11",
+	"enableIngressSelfRoute":  "49-11",
+	"disableIngressSelfRoute": "49-11",
+	"issueACMECertificate":    "49-11",
+	"renewACMECertificate":    "49-11",
+}
+
 // TestJobStartRoutesDocumentTheStatusLink walks every route the server registers and fails when a start
 // route's 202 answer has a jobId in its body but no statusUrl in that body or no Location and Retry-After
 // on the response (D-03). It also pins D-24 (the not-served list), D-22 (the fleet route) and D-25 (the
 // statusUrl is optional on every start body).
+//
+// It also asks each start route for wait and timeout and for the 200 of a wait that saw the job end (D-32): the parameters
+// with their bounds, job and statusUrl in the body, and no Location or Retry-After. jobStartNoWait and jobStartToMove are
+// the only routes without them.
 func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	router := NewRouter(RouterDeps{})
 	oapi := router.API().OpenAPI()
@@ -59,6 +94,63 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	seenNotServed := map[string]bool{}
 	seenNotAJob := map[string]bool{}
 	seenFleet := false
+	seenNoWait := map[string]bool{}
+	seenToMove := map[string]bool{}
+
+	// checkWait holds one start route, found by its 202, to the two lists: what it lacks for a wait must be nothing, or it
+	// must be on one of them.
+	checkWait := func(name string, op *huma.Operation) {
+		var lacks []string
+		params := map[string]*huma.Param{}
+		for _, p := range op.Parameters {
+			if p.In == "query" {
+				params[p.Name] = p
+			}
+		}
+		if p := params["wait"]; p == nil || p.Schema == nil || p.Schema.Type != huma.TypeBoolean {
+			lacks = append(lacks, "the query parameter wait")
+		}
+		if p := params["timeout"]; p == nil || p.Schema == nil || p.Schema.Type != huma.TypeInteger {
+			lacks = append(lacks, "the query parameter timeout")
+		} else if sc := p.Schema; sc.Minimum == nil || *sc.Minimum != 1 || sc.Maximum == nil || *sc.Maximum != 50 || fmt.Sprint(sc.Default) != "30" {
+			lacks = append(lacks, "timeout bounded to 1 to 50 with the default 30")
+		}
+		var ended *huma.Schema
+		resp := op.Responses["200"]
+		if resp != nil && resp.Content["application/json"] != nil {
+			ended = resolve(resp.Content["application/json"].Schema)
+		}
+		if ended == nil || ended.Properties["job"] == nil || ended.Properties["statusUrl"] == nil {
+			lacks = append(lacks, "a 200 answer with job and statusUrl in its body")
+		} else {
+			if slices.Contains(ended.Required, "job") {
+				lacks = append(lacks, "job left optional")
+			}
+			if resp.Headers["Location"] != nil || resp.Headers["Retry-After"] != nil {
+				lacks = append(lacks, "a 200 answer without Location and Retry-After")
+			}
+		}
+		// A route on a list may have a 200 of its own, but neither of the parameters.
+		offers := params["wait"] != nil || params["timeout"] != nil
+
+		if _, ok := jobStartNoWait[op.OperationID]; ok {
+			seenNoWait[op.OperationID] = true
+			if offers {
+				t.Errorf("%s: it offers a wait and is on jobStartNoWait (D-14)", name)
+			}
+			return
+		}
+		if plan, ok := jobStartToMove[op.OperationID]; ok {
+			seenToMove[op.OperationID] = true
+			if offers {
+				t.Errorf("%s: it has a wait parameter now: delete %q (plan %s) from jobStartToMove", name, op.OperationID, plan)
+			}
+			return
+		}
+		if len(lacks) > 0 {
+			t.Errorf("%s: a start route without %s (D-11, D-32): register it with api.registerStart", name, strings.Join(lacks, ", "))
+		}
+	}
 
 	for _, rec := range router.Routes() {
 		if rec.Exempt {
@@ -106,6 +198,7 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 				if resp.Headers["Location"] != nil {
 					t.Errorf("%s %s: a Location header on a multi-job answer (D-22)", name, status)
 				}
+				checkWait(name, op)
 				t.Logf("checked %s %s: the multi-job answer", name, status)
 				continue
 			}
@@ -123,18 +216,17 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 				continue
 			}
 
-			// The 200 of a start that waited carries its job beside the jobId (D-12).
-			if status == "200" && body.Properties["job"] != nil && hasStatusURL {
-				continue
-			}
-
 			if status != "202" {
 				key := op.OperationID + " " + status
-				if _, ok := jobLinkNotAJob[key]; ok {
+				_, notAJob := jobLinkNotAJob[key]
+				if notAJob {
 					seenNotAJob[key] = true
-					continue
 				}
-				t.Errorf("%s %s: a jobId in a non-202 answer that is on neither the not-served list nor the non-job list", name, status)
+				// The 200 of a start that waited carries its job beside the jobId (D-12); checkWait holds it to the rest.
+				waited := status == "200" && body.Properties["job"] != nil
+				if !notAJob && !waited {
+					t.Errorf("%s %s: a jobId in a non-202 answer that is on neither the not-served list nor the non-job list", name, status)
+				}
 				continue
 			}
 
@@ -149,6 +241,7 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 			if resp.Headers["Retry-After"] == nil {
 				t.Errorf("%s %s: no Retry-After header on the response (D-03)", name, status)
 			}
+			checkWait(name, op)
 			checked++
 			t.Logf("checked %s %s", name, status)
 		}
@@ -162,6 +255,16 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	for key, why := range jobLinkNotAJob {
 		if !seenNotAJob[key] {
 			t.Errorf("the non-job list names %q (%s) but that response no longer exists with a jobId: remove or fix the entry", key, why)
+		}
+	}
+	for id, why := range jobStartNoWait {
+		if !seenNoWait[id] {
+			t.Errorf("jobStartNoWait names %s (%s) but it is no start route any more: remove or fix the entry", id, why)
+		}
+	}
+	for id, plan := range jobStartToMove {
+		if !seenToMove[id] {
+			t.Errorf("jobStartToMove names %s (plan %s) but it is no start route any more: remove or fix the entry", id, plan)
 		}
 	}
 	if !seenFleet {
