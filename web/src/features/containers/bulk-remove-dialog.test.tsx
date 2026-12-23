@@ -458,6 +458,65 @@ describe("bulk Remove: task containers of swarm services", () => {
   });
 });
 
+describe("bulk Remove: while it is being sent", () => {
+  // Every request waits for the test to answer it.
+  function holding() {
+    const held: (() => void)[] = [];
+    answer = (req) => new Promise<Response>((resolve) => held.push(() => resolve(allDone(req))));
+    return held;
+  }
+  const cancel = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Cancel" });
+  const many = (n: number) => Array.from({ length: n }, (_, i) => row(`c${i}`));
+
+  it("cannot be dismissed, and says that it is working", async () => {
+    const held = holding();
+    const { onClose } = mount(many(2));
+    const dialog = await dialogOf("Remove 2 containers?");
+    press(dialog, "Remove 2 containers");
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(await within(dialog).findByText("Removing…")).toBeTruthy();
+    expect(dialog.querySelector('[data-slot="spinner"]')).not.toBeNull();
+    expect(cancel(dialog).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(cancel(dialog));
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toBe(dialog);
+    held[0]?.();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it("counts up over more than one request", async () => {
+    const held = holding();
+    mount(many(60));
+    const dialog = await dialogOf("Remove 60 containers?");
+    press(dialog, "Remove 60 containers");
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(await within(dialog).findByText("Removing… 0 of 60")).toBeTruthy();
+    held[0]?.();
+    expect(await within(dialog).findByText("Removing… 25 of 60")).toBeTruthy();
+    await waitFor(() => expect(held).toHaveLength(2));
+    held[1]?.();
+    expect(await within(dialog).findByText("Removing… 50 of 60")).toBeTruthy();
+    await waitFor(() => expect(held).toHaveLength(3));
+    held[2]?.();
+  });
+
+  it.each([
+    ["a bulk Stop", { verb: "stop" as const }, many(2).map((r) => ({ ...r, state: "running" as const })), "Stop 2 containers?", "Stop 2 containers"],
+    ["a single remove", { bulk: false }, [row("a")], "Remove a?", "Remove container"],
+  ])("leaves %s as it was: it can be closed", async (...c) => {
+    const [, props, rows, title, confirm] = c;
+    holding();
+    const { onClose } = mount(rows, props);
+    const dialog = await dialogOf(title);
+    press(dialog, confirm);
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(cancel(dialog).hasAttribute("disabled")).toBe(false);
+    fireEvent.click(cancel(dialog));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the other actions from the bulk bar", () => {
   const one = () =>
     running("s1", { project: "shop", tierplanStackId: "s", stackNeedsDeploy: true });

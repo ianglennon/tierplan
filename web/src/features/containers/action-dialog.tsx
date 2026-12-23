@@ -6,6 +6,7 @@ import { useId, useRef, useState } from "react";
 
 import {
   ActionRequestError,
+  BULK_CHUNK,
   type BulkBody,
   type BulkResults,
   type ContainerActionAnswer,
@@ -189,6 +190,7 @@ export function useBulkRunner(envId: string) {
     rows: readonly ContainerRow[],
     extra: Record<string, unknown> = {},
     bulkId?: string,
+    onProgress?: (done: number) => void,
   ): Promise<BulkResults> {
     const keys = rows.map(pendingKey);
     pend.mark(
@@ -203,6 +205,7 @@ export function useBulkRunner(envId: string) {
         body,
         targets: rows.map((r) => ({ nodeId: r.nodeId, id: r.id })),
         bulkId,
+        ...(onProgress && { onProgress }),
         // A bulk remove forces only what was running when the person agreed to it.
         forced: verb === "remove" && bulkId !== undefined ? rows.map(needsForce) : undefined,
       });
@@ -389,6 +392,8 @@ export function ActionDialog({
   const [advanced, setAdvanced] = useState(false);
   const [timeout, setTimeoutText] = useState("");
   const [signal, setSignal] = useState("");
+  // How many of a bulk Remove are answered so far.
+  const [done, setDone] = useState(0);
   // Whether the dialog is still on screen when the answer arrives.
   const shown = useRef(open);
   shown.current = open;
@@ -479,6 +484,7 @@ export function ActionDialog({
     onConfirm?.();
     setError(null);
     setFieldError(null);
+    setDone(0);
     const extra: Record<string, unknown> = { ...options };
     if (verb === "remove") {
       extra.force = force;
@@ -491,6 +497,7 @@ export function ActionDialog({
         targets,
         extra,
         bulkRemove ? crypto.randomUUID() : undefined,
+        bulkRemove ? setDone : undefined,
       );
       if (!bulk) {
         const result = results[0];
@@ -542,8 +549,12 @@ export function ActionDialog({
     }
   }
 
+  // A bulk Remove that is out cannot be dismissed: the requests still to come are sent whether
+  // it is on screen or not, so closing it must not look like stopping them.
+  const held = bulkRemove && pending;
+
   function change(next: boolean) {
-    if (next) return;
+    if (next || held) return;
     setError(null);
     setFieldError(null);
     // Both boxes are off whenever the dialog opens (D-20).
@@ -819,7 +830,7 @@ export function ActionDialog({
 
         <AlertDialogFooter>
           {/* Radix focuses the Cancel button when the dialog opens. */}
-          <AlertDialogCancel className={TOUCH_HEIGHT}>
+          <AlertDialogCancel disabled={held} className={TOUCH_HEIGHT}>
             {t("actions.dialog.cancel")}
           </AlertDialogCancel>
           {nothingToRemove ? null : (
@@ -839,7 +850,9 @@ export function ActionDialog({
               {pending ? (
                 <>
                   <Spinner aria-hidden="true" />
-                  {t(`actions.${verb}.pending`)}
+                  {bulkRemove && count > BULK_CHUNK
+                    ? t("actions.remove.progress", { done, total: count })
+                    : t(`actions.${verb}.pending`)}
                 </>
               ) : (
                 confirmLabel

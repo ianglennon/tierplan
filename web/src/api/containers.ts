@@ -144,6 +144,8 @@ export type BulkResults = ContainerActionAnswer[] & { bulkId?: string };
 // one is, its targets are answered as failed, with what the request came to, and
 // the earlier chunks stand.
 //
+// onProgress is told, after each request, how many targets are answered so far.
+//
 // force is one flag for a whole request. forced says, target by target, which of them
 // a forced bulk remove means: the others go in requests of their own without it, so a
 // container that has started since the list was read is refused and not stopped (D-19).
@@ -153,8 +155,9 @@ export function runBulk(
   targets: ContainerActionTarget[],
   bulkId?: string,
   forced?: readonly boolean[],
+  onProgress?: (done: number) => void,
 ): Promise<BulkResults> {
-  return runChunks(envId, body, targets, bulkId, forced);
+  return runChunks(envId, body, targets, bulkId, forced, onProgress);
 }
 
 // chunksOf splits the targets into requests, each as the positions of its targets.
@@ -185,10 +188,12 @@ async function runChunks(
   targets: ContainerActionTarget[],
   own: string | undefined,
   forced: readonly boolean[] | undefined,
+  onProgress: ((done: number) => void) | undefined,
 ): Promise<BulkResults> {
   const results: BulkResults = [];
   let bulkId = own;
   let first = true;
+  let done = 0;
   for (const chunk of chunksOf(body, targets.length, forced)) {
     const asked = chunk.at.map((i) => targets[i] as ContainerActionTarget);
     try {
@@ -215,6 +220,8 @@ async function runChunks(
       });
     }
     first = false;
+    done += chunk.at.length;
+    onProgress?.(done);
   }
   if (bulkId !== undefined) results.bulkId = bulkId;
   return results;
@@ -239,6 +246,8 @@ export interface BulkVariables {
   bulkId?: string;
   // Which targets a forced bulk remove forces; see runBulk.
   forced?: readonly boolean[];
+  // Told after each request how many targets are answered.
+  onProgress?: (done: number) => void;
 }
 
 // useBulkAction is the mutation behind the dialogs and the bulk bar. It does not
@@ -246,8 +255,8 @@ export interface BulkVariables {
 export function useBulkAction(envId: string) {
   const queryClient = useQueryClient();
   return useMutation<BulkResults, ActionRequestError, BulkVariables>({
-    mutationFn: ({ body, targets, bulkId, forced }) =>
-      runBulk(envId, body, targets, bulkId, forced),
+    mutationFn: ({ body, targets, bulkId, forced, onProgress }) =>
+      runBulk(envId, body, targets, bulkId, forced, onProgress),
     retry: false,
     onSettled: () => refreshAfter(queryClient, envId),
   });

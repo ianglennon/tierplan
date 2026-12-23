@@ -211,6 +211,7 @@
       "force": "Force (stop if running)",
       "forceHelp": "Needed to remove a running container.",
       "volumes": "Also remove anonymous volumes",
+      "progress": "Removing… {{done}} of {{total}}",
       "volumesHelp": "Volumes Docker made for this container without a name. Named volumes are never removed.",
       "forceRequired": "Tick Force to remove a running container."
     },
