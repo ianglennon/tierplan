@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -117,13 +118,79 @@ func TestJobCapRetryAfter(t *testing.T) {
 	})
 }
 
-// tokenCapRow is one start route a token may call. setup builds what the route needs and returns the request that starts the
-// job. role is what the caller needs in the environment. records is how many audit rows a refused start leaves: a Clean now
-// is on record before its job is asked for, so a refused one is a run that failed, with its row.
+// tokenCapRow is one start route a token may call, as "METHOD /path". setup builds what the route needs and returns the
+// request that starts the job. role is what the caller needs in the environment. records is how many audit rows a refused
+// start leaves: a Clean now is on record before its job is asked for, so a refused one is a run that failed, with its row.
 type tokenCapRow struct {
-	name, role, problem string
-	records             int
-	setup               func(t *testing.T) capTarget
+	name, route, role, problem string
+	records                    int
+	setup                      func(t *testing.T) capTarget
+}
+
+// fleetRunRoute is the one start that answers about each workload instead of refusing the call: 200, with the workloads it
+// did not start in skipped, the row's problem being their reason.
+const fleetRunRoute = "POST /api/fleet/updates/run"
+
+// tokenStartRoutes are the routes that start a job and that a token with the write scope may call, read from the committed
+// documents: openapi.json for the 202 answers that carry a jobId or jobs, docs/token-routes.md for what a token meets there.
+// A cancel answers with the job's id too and starts nothing.
+func tokenStartRoutes(t *testing.T) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile("../../openapi.json")
+	if err != nil {
+		t.Fatalf("read openapi.json: %v", err)
+	}
+	type schema struct {
+		Ref        string                     `json:"$ref"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	var doc struct {
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Schemas map[string]schema `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode openapi.json: %v", err)
+	}
+	table, err := os.ReadFile("../../docs/token-routes.md")
+	if err != nil {
+		t.Fatalf("read docs/token-routes.md: %v", err)
+	}
+	writable := map[string]bool{}
+	for line := range strings.Lines(string(table)) {
+		// | Method | Path | Requirement | Permission class | Annotation | Effective class | ReadSafe | Read scope | Write scope |
+		if cells := strings.Split(line, "|"); len(cells) > 10 && strings.TrimSpace(cells[9]) == "allow" {
+			writable[strings.TrimSpace(cells[1])+" "+strings.TrimSpace(cells[2])] = true
+		}
+	}
+	routes := map[string]bool{}
+	for path, item := range doc.Paths {
+		for method, rawOp := range item {
+			var op struct {
+				Responses map[string]struct {
+					Content map[string]struct {
+						Schema schema `json:"schema"`
+					} `json:"content"`
+				} `json:"responses"`
+			}
+			route := strings.ToUpper(method) + " " + path
+			if !writable[route] || strings.HasSuffix(path, "/cancel") {
+				continue
+			}
+			if err := json.Unmarshal(rawOp, &op); err != nil {
+				t.Fatalf("decode %s: %v", route, err)
+			}
+			body := op.Responses["202"].Content["application/json"].Schema
+			if body.Ref != "" {
+				body = doc.Components.Schemas[body.Ref[strings.LastIndex(body.Ref, "/")+1:]]
+			}
+			if body.Properties["jobId"] != nil || body.Properties["jobs"] != nil {
+				routes[route] = true
+			}
+		}
+	}
+	return routes
 }
 
 // capTarget is a fixture and the request of one start: the hub its jobs run in, the environment the caller has a role in,
@@ -153,33 +220,33 @@ func deployedStack(t *testing.T) (*envFix, envBody, *roleCaller, stackAnswer) {
 }
 
 // Every start route a token may call has a row here: at its three running jobs the token is told that the limit is its own,
-// and its owner can still start work in the browser (D-22, D-24).
+// and its owner can still start work in the browser (D-22, D-24). A start route with no row fails the test.
 func TestTokenCapOnEveryStartRoute(t *testing.T) {
 	t.Parallel()
 	rows := []tokenCapRow{
-		{"pull", "operator", "too_many_pulls", 0, func(t *testing.T) capTarget {
+		{"pull", "POST /api/env/{envId}/images/pull", "operator", "too_many_pulls", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := waitingPullEnv(t, dockertest.FakeConfig{}, nil)
 			return envTarget(t, f, e, "images/pull", pullBusybox)
 		}},
-		{"deploy", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"deploy", "POST /api/env/{envId}/stacks/{stackId}/deploys", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := stackEnv(t, nil)
 			stackID, version := deployableStack(t, f, e)
 			return envTarget(t, f, e, "stacks/"+stackID+"/deploys", `{"draftVersion":`+itoaT(version)+`}`)
 		}},
-		{"roll back", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"roll back", "POST /api/env/{envId}/stacks/{stackId}/rollback", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, op, st := deployedStack(t)
 			f.deployGood(t, op, st.ID, composeWeb128)
 			return envTarget(t, f, e, rollbackPath(st.ID), "")
 		}},
-		{"stop", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"stop", "POST /api/env/{envId}/stacks/{stackId}/stop", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, _, st := deployedStack(t)
 			return envTarget(t, f, e, stopPath(st.ID), "")
 		}},
-		{"start", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"start", "POST /api/env/{envId}/stacks/{stackId}/start", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, op, st := deployedStack(t)
 			rec := op.do(http.MethodPost, stopPath(st.ID), "")
@@ -191,12 +258,12 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			}
 			return envTarget(t, f, e, startPath(st.ID), "")
 		}},
-		{"remove", "admin", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"remove", "POST /api/env/{envId}/stacks/{stackId}/remove", "admin", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, _, st := deployedStack(t)
 			return envTarget(t, f, e, removePath(st.ID), removeBody("capped", false))
 		}},
-		{"image update", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"image update", "POST /api/env/{envId}/updates/run", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
 			f, e := updateEnvOf(t, heads, nil, plainService("web", 'a'))
@@ -205,34 +272,60 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			}
 			return envTarget(t, f, e, "updates/run", updateRunBody("web", map[string]string{"web": updDigest('b')}))
 		}},
-		{"image update of a stack", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"image update of a stack", "POST /api/env/{envId}/updates/run", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			s := newShop(t, "web", "api")
 			s.move(t, "web", 'b')
 			return envTarget(t, s.f, s.e, "updates/run", stackRunBody("service", "shop_web", map[string]string{"shop_web": updDigest('b')}))
 		}},
-		{"scan", "operator", "too_many_scans", 0, func(t *testing.T) capTarget {
+		{"scan", "POST /api/env/{envId}/vulns/scan", "operator", "too_many_scans", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f := newScanJobsFix(t)
 			return capTarget{f: f.authFixture, hub: f.hub, envID: f.envA, path: "/api/env/" + f.envA + "/vulns/scan", body: `{"all":true}`}
 		}},
-		{"janitor run", "admin", "too_many_jobs", 1, func(t *testing.T) capTarget {
+		{"janitor run", "POST /api/env/{envId}/janitor/runs", "admin", "too_many_jobs", 1, func(t *testing.T) capTarget {
 			t.Helper()
 			sw := janitorSwarm(t, onWorker(exitedSlot(5)), nil)
 			_, preview := sw.previewJanitor(t)
 			return capTarget{f: sw.authFixture, hub: sw.jobHub, envID: sw.env.ID, path: "/api/env/" + sw.env.ID + "/janitor/runs", body: tick(preview.Items[0])}
 		}},
-		{"service create", "admin", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"service create", "POST /api/env/{envId}/services", "admin", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := gatedServiceEnv(t, stackopstest.NewFakeScanGate(), editableService(nil))
 			return envTarget(t, f, e, "services", chatBody(t, nil, nil))
 		}},
-		{"service apply", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"service apply", "POST /api/env/{envId}/services/{serviceId}/apply", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := gatedServiceEnv(t, stackopstest.NewFakeScanGate(), editableService(nil))
 			body := serviceImageChange(f.caller(t, e, "operator-1", "operator"))
 			return envTarget(t, f, e, "services/svc-api/apply", body)
 		}},
+		{"fleet update run", fleetRunRoute, "operator", "too_many_jobs", 0, func(t *testing.T) capTarget {
+			t.Helper()
+			heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+			f, e := updateEnvOf(t, heads, nil, plainService("web", 'a'))
+			if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+				t.Fatalf("check now: %d %s", rec.code, rec.body)
+			}
+			tg := envTarget(t, f, e, "", bulkBody(bulkItem(e.ID, "service", "web", nil)))
+			tg.path = "/api/fleet/updates/run"
+			return tg
+		}},
+	}
+	covered := map[string]bool{}
+	for _, row := range rows {
+		covered[row.route] = true
+	}
+	starts := tokenStartRoutes(t)
+	for route := range starts {
+		if !covered[route] {
+			t.Errorf("%s starts a job and a token may call it, and it has no row here", route)
+		}
+	}
+	for route := range covered {
+		if !starts[route] {
+			t.Errorf("the row for %s names no route that starts a job and that a token may call", route)
+		}
 	}
 	const user, owner = "capped-1", "user:id-capped-1"
 	for _, row := range rows {
@@ -253,10 +346,25 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			}
 			recorded := left()
 
-			// Waiting or not, the answer is the same, and a refused start keeps no wait slot.
-			for _, query := range []string{"", "?wait=true"} {
+			// Waiting or not, the answer is the same, and a refused start keeps no wait slot. The fleet run takes no wait.
+			queries := []string{"", "?wait=true"}
+			if row.route == fleetRunRoute {
+				queries = queries[:1]
+			}
+			for _, query := range queries {
 				rec := f.call(t, authReq{method: http.MethodPost, path: tg.path + query, body: tg.body,
 					headers: map[string]string{"Authorization": "Bearer " + secret}})
+				recorded[1] += row.records
+				if row.route == fleetRunRoute {
+					var ans bulkAnswer
+					if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
+						t.Fatal(err)
+					}
+					if rec.Code != http.StatusOK || len(ans.Jobs) != 0 || len(ans.Skipped) != 1 || ans.Skipped[0].Reason != row.problem {
+						t.Errorf("at the cap: %d %s, want 200 with the workload skipped %s", rec.Code, rec.Body, row.problem)
+					}
+					continue
+				}
 				assertRefusedAtCap(t, rec, row.problem)
 				var p struct{ Detail string }
 				if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
@@ -267,7 +375,6 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 						t.Errorf("%q: detail = %q, want it to say %q", query, p.Detail, want)
 					}
 				}
-				recorded[1] += row.records
 			}
 			if n := f.jobWaits.Held(); n != 0 {
 				t.Errorf("Held() = %d, want 0", n)

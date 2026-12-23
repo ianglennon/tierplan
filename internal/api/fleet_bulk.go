@@ -36,7 +36,8 @@ const (
 	bulkMoved          = updates.BulkMoved
 	bulkNotUpdatable   = updates.BulkNotUpdatable
 	bulkTooManyJobs    = "too_many_jobs"
-	bulkReasonsDocText = "no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running"
+	bulkNotRecorded    = "jobs_unavailable"
+	bulkReasonsDocText = "no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: TierPlan could not record the job, and nothing was started for that workload"
 )
 
 // FleetBulkItem names one workload and the environment it is in.
@@ -76,7 +77,7 @@ type FleetBulkRefused struct {
 	EnvID  string `json:"envId" doc:"The environment's ID"`
 	Kind   string `json:"kind" enum:"service,container" doc:"service or container"`
 	Name   string `json:"name" doc:"The workload's name"`
-	Reason string `json:"reason" enum:"no_permission,not_selectable,offline,locked,moved,not_updatable,too_many_jobs" doc:"Why it was not taken"`
+	Reason string `json:"reason" enum:"no_permission,not_selectable,offline,locked,moved,not_updatable,too_many_jobs,jobs_unavailable" doc:"Why it was not taken"`
 	Code   string `json:"code,omitempty" doc:"For not_updatable, why in TierPlan's words (agent, job_mode, managed_by_stack, pinned_in_file, compose_unmanaged, task_container, ambiguous_name, workload_gone and the like)"`
 }
 
@@ -161,6 +162,10 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 			"Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. " +
 			"While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. " +
 			"Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. " +
+			"At most 5 jobs of one user run at once, and at most 3 for one API token: a token's run starts jobs in at most three environments, one less for each job the token already has running, " +
+			"and the workloads of the other environments are too_many_jobs. Which environments are started is not promised. " +
+			"503 jobs_unavailable with Retry-After when no job started because one could not be recorded; when other environments did start, the workloads of those that could not be recorded are skipped jobs_unavailable. " +
+			"The route takes no wait: follow each job at its statusUrl. " +
 			"Open to every signed-in person; what they may update is judged for each workload. Reasons: " + bulkReasonsDocText + ".",
 		Tags: []string{"fleet"}, DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
@@ -254,6 +259,13 @@ func runFleetUpdates(ctx context.Context, d UpdatesDeps, p *rbac.Principal, in *
 	}
 	order, groups := groupByEnv(in.Body.Items, func(it FleetBulkItem) string { return it.EnvID })
 
+	// One request for all environments of the run, so the hub counts the jobs of a token across them (D-22, D-23).
+	q := &jobs.Request{}
+	if p.Token != nil {
+		q.TokenID = p.Token.ID
+	}
+	ctx = jobs.WithRequest(ctx, q)
+
 	results := make([]bulkEnvResult, len(order))
 	var g errgroup.Group
 	g.SetLimit(fleetParallel)
@@ -264,6 +276,11 @@ func runFleetUpdates(ctx context.Context, d UpdatesDeps, p *rbac.Principal, in *
 		})
 	}
 	_ = g.Wait()
+
+	// A run in which nothing was started because a job could not be recorded is no answer about the workloads (D-08).
+	if q.NotRecorded() && len(q.JobIDs()) == 0 {
+		return FleetBulkRunBody{}, jobsUnavailable(JobsDeps{}, nil)
+	}
 
 	body := FleetBulkRunBody{BulkID: bulkID.String(), Jobs: []FleetBulkJob{}, Skipped: []FleetBulkRefused{}}
 	for i, envID := range order {
@@ -350,6 +367,12 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 	case errors.Is(err, jobs.ErrTooMany):
 		for _, it := range taken {
 			refuse(FleetBulkItem{Kind: it.Kind, Name: it.Name}, bulkTooManyJobs, "")
+		}
+		return res
+	case errors.Is(err, jobs.ErrNotRecorded):
+		d.log().Warn("could not record a bulk image update, so it was not started", "environment", envID, "error", err)
+		for _, it := range taken {
+			refuse(FleetBulkItem{Kind: it.Kind, Name: it.Name}, bulkNotRecorded, "")
 		}
 		return res
 	case err != nil:
