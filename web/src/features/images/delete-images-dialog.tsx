@@ -199,6 +199,10 @@ export function DeleteImagesDialog({
         } else if (result === "failed") {
           reason = reasonOf(t, line.name, node.name, r).message;
         }
+        // An image that stayed can have lost names on the way: said beside it.
+        if (r?.namesRemoved) {
+          reason = `${reason} ${t("images.bulk.namesRemoved", { count: r.namesRemoved })}`;
+        }
         return { ...line, result, reason, code };
       }),
     };
@@ -226,13 +230,19 @@ export function DeleteImagesDialog({
     return t("images.bulk.partial", { done, failed });
   }
 
-  function sumUp(report: BulkReport) {
+  function sumUp(report: BulkReport, results: ImageRemoveResults) {
     const of = (result: BulkReportRow["result"]) =>
       report.rows.filter((r) => r.result === result).length;
     const failed = of("failed");
     const skipped = of("skipped");
     const unknown = of("unknown");
-    const message = messageOf(of("done"), failed, skipped, unknown);
+    let message = messageOf(of("done"), failed, skipped, unknown);
+    // With no image gone but names taken off, "nothing was deleted" would be untrue.
+    const namesOnly = of("done") === 0 && results.some((r) => r.namesRemoved);
+    if (namesOnly) {
+      message =
+        unknown > 0 ? `${message}. ${t("images.bulk.someNames")}` : t("images.bulk.namesOnly");
+    }
     // No answer is neither a success nor a failure: it has the neutral toast.
     const kind = failed > 0 ? "error" : unknown > 0 ? "info" : "success";
     if (!onDetails || failed + skipped + unknown === 0) {
@@ -278,7 +288,7 @@ export function DeleteImagesDialog({
       reset();
       onClose();
       onDone?.();
-      sumUp(reportOf(results));
+      sumUp(reportOf(results), results);
     } catch (e) {
       pendingApi.release(marks.map((m) => m.key));
       const err = e as ImageRemoveError;

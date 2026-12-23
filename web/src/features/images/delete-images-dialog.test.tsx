@@ -488,6 +488,39 @@ describe("DeleteImagesDialog", () => {
     expect(within(report).getAllByRole("row")).toHaveLength(3);
   });
 
+  // An image that was kept or failed can have lost some of its names first.
+  const stopped = { result: "skipped", code: "image_in_use", namesRemoved: 1 };
+  const gained = { result: "skipped", code: "name_added", namesRemoved: 2 };
+  const broke = { result: "failed", code: "node_unreachable", namesRemoved: 1 };
+  it.each([
+    ["skipped", [stopped, gained]],
+    ["failed", [broke, broke]],
+    ["both", [stopped, broke]],
+  ])("never says nothing was deleted when names came off (%s)", async (_, answers) => {
+    answer = (req) => answered(req, (i) => answers[i]);
+    const dialog = await mount(rowsOf(2));
+    confirm(dialog, "Delete 2 images");
+    expect(await screen.findByText("No image was deleted. Some names were removed.")).toBeTruthy();
+    expect(screen.queryByText(/Nothing was deleted|Couldn't delete/)).toBeNull();
+    expect(onDetails).toHaveBeenCalledTimes(1);
+  });
+
+  it("says beside each image how many of its names came off", async () => {
+    const answers = [stopped, gained, broke, undefined];
+    answer = (req) => answered(req, (i) => answers[i]);
+    const dialog = await mount(rowsOf(4));
+    confirm(dialog, "Delete 4 images");
+    expect(await screen.findByText("Deleted 1, 1 failed, 2 skipped")).toBeTruthy();
+    const report = await results();
+    for (const reason of [
+      "Something is using it, so it was kept. 1 of its names was removed.",
+      "It got a new name while being deleted, so it was kept. Some older names may already be gone. 2 of its names were removed.",
+      "node-1 isn't reachable right now. Try again when it's back. 1 of its names was removed.",
+    ]) {
+      expect(within(report).getByText(reason)).toBeTruthy();
+    }
+  });
+
   it("words every reason itself and leaves a failure to its own words", async () => {
     const answers = [
       { result: "skipped", code: "image_in_use", detail: "server sentence" },
