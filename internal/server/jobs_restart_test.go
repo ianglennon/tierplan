@@ -266,6 +266,55 @@ func TestJobRunningAtACrashReadsInterrupted(t *testing.T) {
 	}
 }
 
+// The token's cap is counted from the hub like the owner's (D-07): three rows of one token that were running when the
+// process died take none of its slots on the next start.
+func TestJobRunningAtACrashLeavesTheTokenItsSlots(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir() + "/data"
+	first := serveOn(t, dir)
+	first.execSQL(`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at) VALUES ('env-j', 'agent', 'Jobs env', '', 1, 1, 1)`)
+	first.shutDown()
+
+	st, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := jobstore.New(st, nil, slog.New(slog.DiscardHandler))
+	const owner, tokenID = "user:id-oldadmin", "tok-1"
+	for i := range jobs.DefaultMaxRunningPerToken {
+		if err := record.Started(ctx, jobs.Job{
+			ID: fmt.Sprintf("crashed-%d", i), Kind: "pull", EnvID: "env-j", Owner: owner, TokenID: tokenID,
+			State: jobs.JobRunning, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := startAgain(t, dir)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	parked := func(ctx context.Context, _ *jobs.Reporter) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	asToken := jobs.WithRequest(ctx, &jobs.Request{TokenID: tokenID})
+	spec := jobs.Spec{Kind: "pull", EnvID: "env-j", Owner: owner, Items: []jobs.ItemSpec{{ID: "n1", Label: "node one"}}}
+	for i := range jobs.DefaultMaxRunningPerToken {
+		if _, err := second.srv.jobs.StartFor(asToken, spec, parked); err != nil {
+			t.Fatalf("start %d of the token after the crash: %v", i+1, err)
+		}
+	}
+	if _, err := second.srv.jobs.StartFor(asToken, spec, parked); !errors.Is(err, jobs.ErrTooManyForToken) {
+		t.Errorf("the fourth start of the token = %v, want ErrTooManyForToken", err)
+	}
+}
+
 // A stop signal cuts off what is running, and the next start reads it as interrupted with what had finished left as it was
 // (D-06, D-43). One job here is ended by its manager, which ends on the signal context before anything closes the job hub,
 // as the certificate managers do; the other runs until the hub closes it.

@@ -96,6 +96,8 @@ var (
 	// ErrTooManyForToken means the token that asked already has the most jobs one token may have running. It is an
 	// ErrTooMany too.
 	ErrTooManyForToken = fmt.Errorf("%w for this token", ErrTooMany)
+	// ErrNotRecorded means a request asked for a job whose start could not be written, so it was not started (D-08).
+	ErrNotRecorded = errors.New("jobs: the job could not be recorded")
 	// ErrNotFound means there is no job of that ID: it never existed, or it finished
 	// longer ago than the hub keeps it.
 	ErrNotFound = errors.New("jobs: no such job")
@@ -305,6 +307,8 @@ type Hub struct {
 	// returns, having emptied them or given up, and is nil while no writer is at work.
 	ends    []endWrite
 	written chan struct{}
+	// startTimeout bounds the write of a job's start. It is persistTimeout; a test lowers or raises it.
+	startTimeout time.Duration
 	// hurry is closed once by Close, to end the writer's wait for its next try. quit ends with giveUp, when Close has waited
 	// long enough: it stops the writer and the write it is in.
 	hurry     chan struct{}
@@ -323,7 +327,7 @@ func New(o Options) *Hub {
 	quit, giveUp := context.WithCancel(context.Background())
 	return &Hub{
 		opt: o.withDefaults(), ctx: ctx, cancel: cancel, jobs: map[string]*entry{},
-		hurry: make(chan struct{}), quit: quit, giveUp: giveUp, after: time.After,
+		hurry: make(chan struct{}), quit: quit, giveUp: giveUp, after: time.After, startTimeout: persistTimeout,
 	}
 }
 
@@ -378,8 +382,10 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 // as cancelled (the context was cancelled) or failed with CodeInterrupted, so a job
 // always finishes. A job the stop of the server cut off ends interrupted instead (D-06).
 //
-// Options.Store is told of the start before run begins, so a slow Persister delays the start
-// and its caller, though no other job. A start it cannot record is logged and the job runs.
+// Options.Store is told of the start before run begins, so a slow Persister delays the start and its caller, though no
+// other job. The write has 5 seconds and does not end with ctx. Until it has returned the job is in the hub, holding its
+// slots, and can be read, watched and cancelled. A start it cannot record is refused when ctx carries a Request: it is
+// ErrNotRecorded, run is never called and the job is gone again. Without a Request the failure is logged and the job runs.
 func (h *Hub) StartFor(ctx context.Context, spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
 	req := RequestFrom(ctx)
 	tokenID := ""
@@ -448,7 +454,15 @@ func (h *Hub) StartFor(ctx context.Context, spec Spec, run func(ctx context.Cont
 	h.mu.Unlock()
 
 	// The start is recorded before the run begins, so a job's end is never written ahead of its start.
-	h.recordStart(copyJob(snap))
+	if err := h.recordStart(ctx, copyJob(snap)); err != nil {
+		if req != nil {
+			h.log().Error("could not record the start of a job, so it was not started", "job", snap.ID, "kind", snap.Kind, "error", err)
+			h.withdraw(e)
+			req.noteNotRecorded()
+			return Job{}, fmt.Errorf("%w: %w", ErrNotRecorded, err)
+		}
+		h.log().Error("could not record the start of a job", "job", snap.ID, "kind", snap.Kind, "error", err)
+	}
 	if req != nil {
 		req.noteStarted(snap.ID)
 	}
@@ -469,6 +483,20 @@ func (h *Hub) StartFor(ctx context.Context, spec Spec, run func(ctx context.Cont
 		h.settle(e, runCtx.Err() != nil)
 	}()
 	return snap, nil
+}
+
+// withdraw takes a job whose start was refused out of the hub again; its run has not begun and never will. Its slots are
+// free, whoever watches it or waits for it finds it gone, and Close no longer waits for it. It has not ended, so nothing
+// is written of its end.
+func (h *Hub) withdraw(e *entry) {
+	h.mu.Lock()
+	delete(h.jobs, e.job.ID)
+	for s := range e.subs {
+		closeSub(e, s)
+	}
+	h.mu.Unlock()
+	e.cancel()
+	h.wg.Done()
 }
 
 // Reporter publishes the progress of one job's items. It is safe to use from several

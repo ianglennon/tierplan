@@ -25,3 +25,6 @@ func (h *Hub) SetAfter(after func(time.Duration) <-chan time.Time) { h.after = a
 
 // SetLogger replaces the logger of the writer. Call it before the first job ends.
 func (h *Hub) SetLogger(l *slog.Logger) { h.logger = l }
+
+// SetStartTimeout replaces the bound of the write of a job's start. Call it before the first job starts.
+func (h *Hub) SetStartTimeout(d time.Duration) { h.startTimeout = d }

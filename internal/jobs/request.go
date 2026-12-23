@@ -22,6 +22,7 @@ type Request struct {
 
 	mu          sync.Mutex
 	tokenCapped bool
+	notRecorded bool
 	jobIDs      []string
 }
 
@@ -30,6 +31,13 @@ func (q *Request) TokenCapped() bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.tokenCapped
+}
+
+// NotRecorded reports whether a start of this request was refused because it could not be recorded (ErrNotRecorded).
+func (q *Request) NotRecorded() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.notRecorded
 }
 
 // JobIDs are the IDs of the jobs that were started for this request, in the order they started. A refused start adds none.
@@ -43,6 +51,12 @@ func (q *Request) noteTokenCapped() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.tokenCapped = true
+}
+
+func (q *Request) noteNotRecorded() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.notRecorded = true
 }
 
 func (q *Request) noteStarted(id string) {
