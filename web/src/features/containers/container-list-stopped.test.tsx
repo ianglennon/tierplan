@@ -623,6 +623,29 @@ describe("container list: the Select all stopped button", () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
+  it("does not open its tooltip by itself after a mouse press, only on hover and focus", async () => {
+    await mount();
+    const press = await named("Select all stopped (54)");
+    // A mouse press as a browser gives it: the button takes the focus while the pointer is down.
+    fireEvent.pointerDown(press);
+    act(() => press.focus());
+    fireEvent.pointerUp(press);
+    fireEvent.click(press);
+    await selected(54);
+    await waitFor(() => expect(busy()).toBe("true"));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    fireEvent.pointerMove(button());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "All stopped containers are already selected.",
+    );
+    fireEvent.keyDown(button(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    act(() => button().blur());
+    act(() => button().focus());
+    expect(await screen.findByRole("tooltip")).toBeTruthy();
+  });
+
   it("says how many of the selected are not shown in the list", async () => {
     await mount();
     fireEvent.click(await named("Select all stopped (54)"));

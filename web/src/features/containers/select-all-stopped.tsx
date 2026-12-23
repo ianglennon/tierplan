@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { useLayoutEffect, useRef } from "react";
-
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -43,19 +41,11 @@ export function SelectAllStopped({
     }
   }
 
-  // NeedsTooltip draws the button anew when a reason comes or goes, which would drop a keyboard
-  // user's focus after the very press that brought the reason.
-  const button = useRef<HTMLButtonElement>(null);
-  const focused = useRef(false);
-  focused.current = button.current !== null && document.activeElement === button.current;
-  useLayoutEffect(() => {
-    if (focused.current) button.current?.focus();
-  });
-
+  // Steady: the press itself brings a reason, and the button must keep the focus it was
+  // pressed with without its tooltip opening over the page.
   return (
-    <NeedsTooltip reason={reason}>
+    <NeedsTooltip reason={reason} steady>
       <Button
-        ref={button}
         type="button"
         variant="outline"
         size="sm"
