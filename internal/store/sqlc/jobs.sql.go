@@ -10,6 +10,59 @@ import (
 	"database/sql"
 )
 
+const deleteExpiredIdempotencyKeys = `-- name: DeleteExpiredIdempotencyKeys :execrows
+DELETE FROM idempotency_keys
+WHERE created_at < ?1
+`
+
+func (q *Queries) DeleteExpiredIdempotencyKeys(ctx context.Context, cutoff int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredIdempotencyKeys, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteJobsOverCount = `-- name: DeleteJobsOverCount :execrows
+DELETE FROM jobs
+WHERE jobs.state <> 'running' AND jobs.finished_at < ?1
+  AND jobs.id NOT IN (
+    SELECT newest.id FROM jobs AS newest
+    WHERE newest.state <> 'running'
+    ORDER BY newest.finished_at DESC, newest.id DESC
+    LIMIT ?2
+  )
+`
+
+type DeleteJobsOverCountParams struct {
+	Cutoff sql.NullInt64
+	Keep   int64
+}
+
+// The ended jobs that are not among the newest keep of them, of those that ended before the cutoff: a younger one is
+// counted and never removed. Of two that ended at the same moment the one with the higher ID counts as the newer.
+func (q *Queries) DeleteJobsOverCount(ctx context.Context, arg DeleteJobsOverCountParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteJobsOverCount, arg.Cutoff, arg.Keep)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteOldJobs = `-- name: DeleteOldJobs :execrows
+DELETE FROM jobs
+WHERE state <> 'running' AND finished_at < ?1
+`
+
+// The jobs that ended before the cutoff. A running job is never removed.
+func (q *Queries) DeleteOldJobs(ctx context.Context, cutoff sql.NullInt64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOldJobs, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const finishJob = `-- name: FinishJob :execrows
 UPDATE jobs SET state = ?, finished_at = ?, items = ?, shortened = ?
 WHERE id = ? AND finished_at IS NULL

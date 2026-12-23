@@ -806,6 +806,11 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	if cut > 0 {
 		log.Warn("jobs that were running when the server stopped were marked interrupted", "count", cut)
 	}
+	// What the record no longer keeps goes before it can be read. A table too large for a moment is not a reason to stay down,
+	// and the hourly run tries again.
+	if _, err := jobStore.Purge(ctx); err != nil {
+		log.Warn("could not remove old jobs", "error", err)
+	}
 
 	// The Compose SDK that deploys a standalone stack keeps process-wide state (its Docker CLI
 	// configuration directory and its logging), set once here and never per deploy. The directory is
@@ -1792,6 +1797,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	srv.background.Go(func() { backups.Run(bg) })
 	// Expired sessions are refused on lookup; this hourly sweep only keeps the table small.
 	srv.background.Go(func() { auth.RunSessionCleanup(bg, st, cfg.SessionIdleTimeout, nil) })
+	// The record of jobs was purged as the server was built; this keeps it within its limits.
+	srv.background.Go(func() { jobStore.RunPurge(bg) })
 	// Suppressed anonymous refusals are written every minute, and once more when
 	// bg ends, which is before Close shuts the database.
 	srv.background.Go(func() { anonAudit.Run(bg, time.Minute) })

@@ -22,3 +22,24 @@ WHERE id = ?;
 SELECT id, items, shortened
 FROM jobs
 WHERE finished_at IS NULL;
+
+-- name: DeleteOldJobs :execrows
+-- The jobs that ended before the cutoff. A running job is never removed.
+DELETE FROM jobs
+WHERE state <> 'running' AND finished_at < sqlc.arg(cutoff);
+
+-- name: DeleteJobsOverCount :execrows
+-- The ended jobs that are not among the newest keep of them, of those that ended before the cutoff: a younger one is
+-- counted and never removed. Of two that ended at the same moment the one with the higher ID counts as the newer.
+DELETE FROM jobs
+WHERE jobs.state <> 'running' AND jobs.finished_at < sqlc.arg(cutoff)
+  AND jobs.id NOT IN (
+    SELECT newest.id FROM jobs AS newest
+    WHERE newest.state <> 'running'
+    ORDER BY newest.finished_at DESC, newest.id DESC
+    LIMIT sqlc.arg(keep)
+  );
+
+-- name: DeleteExpiredIdempotencyKeys :execrows
+DELETE FROM idempotency_keys
+WHERE created_at < sqlc.arg(cutoff);

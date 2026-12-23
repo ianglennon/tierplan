@@ -328,3 +328,39 @@ func TestJobRunningAtACleanStopReadsInterrupted(t *testing.T) {
 		}
 	}
 }
+
+// A start purges what is older than the record keeps, before anything is served (D-04): a job that ended eight days ago is
+// no longer there, and one that ended six days ago still is.
+func TestOldJobIsGoneAfterAStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir() + "/data"
+	first := serveOn(t, dir)
+	first.execSQL(`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at) VALUES ('env-j', 'agent', 'Jobs env', '', 1, 1, 1)`)
+	first.shutDown()
+
+	st, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := jobstore.New(st, nil, slog.New(slog.DiscardHandler))
+	for id, days := range map[string]int{"eight-days": 8, "six-days": 6} {
+		at := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+		if err := record.Started(ctx, jobs.Job{
+			ID: id, Kind: "pull", EnvID: "env-j", Owner: "user:id-oldadmin", State: jobs.JobDone, CreatedAt: at, FinishedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := startAgain(t, dir)
+	code, body := second.readJob("eight-days", second.cookie)
+	if code != http.StatusNotFound || !strings.Contains(string(body), "job_not_found") {
+		t.Errorf("a job that ended eight days ago: %d %s, want 404 job_not_found", code, body)
+	}
+	code, body = second.readJob("six-days", second.cookie)
+	decodeJob(t, code, body)
+}

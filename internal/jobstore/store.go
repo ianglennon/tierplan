@@ -33,6 +33,8 @@ type Store struct {
 	st  *store.Store
 	now func() time.Time
 	log *slog.Logger
+	// ticks replaces the hourly ticker of RunPurge in a test; nil is the ticker.
+	ticks <-chan time.Time
 }
 
 var _ jobs.Persister = (*Store)(nil)
