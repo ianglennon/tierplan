@@ -513,7 +513,7 @@ func (m *Manager) RenewNow(ctx context.Context, actor string) (RunStart, error) 
 	if err := m.manualBlock(ctx, st); err != nil {
 		return RunStart{}, err
 	}
-	rs, err := m.startRun(runParams{
+	rs, err := m.startRun(ctx, runParams{
 		trigger: TriggerAdmin, actor: actor, challenge: m.challenge(st),
 		req: m.renewRequest(ctx, st, leaf),
 	})
@@ -1005,8 +1005,10 @@ type runParams struct {
 }
 
 // startRun starts the one background run. The caller has checked that none is active; the check is
-// repeated under the lock that records the new one.
-func (m *Manager) startRun(p runParams) (RunStart, error) {
+// repeated under the lock that records the new one. ctx says who asked: an admin's request carries a
+// jobs.Request, so its run is refused when it cannot be recorded; the scheduler's contexts carry none. The
+// run itself takes nothing of ctx.
+func (m *Manager) startRun(ctx context.Context, p runParams) (RunStart, error) {
 	owner := p.actor
 	if owner == "" {
 		owner = OwnerScheduler
@@ -1029,7 +1031,7 @@ func (m *Manager) startRun(p runParams) (RunStart, error) {
 	if p.trigger == TriggerAdmin {
 		hold = newRunHold()
 	}
-	job, err := m.d.Jobs.Start(jobs.Spec{
+	job, err := m.d.Jobs.StartFor(ctx, jobs.Spec{
 		Kind: JobKind, Owner: owner,
 		Meta:  map[string]string{"kind": p.req.Kind, "trigger": p.trigger, "challenge": p.challenge},
 		Items: itemsFor(p.challenge),

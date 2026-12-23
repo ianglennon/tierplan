@@ -52,7 +52,7 @@ func (m *Manager) issueLocked(ctx context.Context, st State, actor, trigger stri
 	if rs, reused, err := m.reuse(ctx, st, ns.Names); err != nil || reused {
 		return rs, err
 	}
-	return m.startRun(runParams{
+	return m.startRun(ctx, runParams{
 		trigger: trigger, actor: actor, challenge: m.challenge(st),
 		req:      OrderRequest{Kind: KindIssue, Names: slices.Clone(ns.Names), Profile: m.profile(st)},
 		register: reg, env: env,
