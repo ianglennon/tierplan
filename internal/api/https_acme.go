@@ -593,6 +593,9 @@ func acmeProblem(log *slog.Logger, what string, err error) error {
 		return fieldProblem(problemACMEChallengeUnknown, "body.challengeType", "The validation method must be http-01 or dns-01.")
 	case errors.Is(err, jobs.ErrTooMany):
 		return httpx.TooManyJobs(problemTooManyACMERuns, "You already have 5 jobs running. Wait for one to finish.")
+	case errors.Is(err, jobs.ErrNotRecorded):
+		// The hub has logged it, and it is no fault of Let's Encrypt (D-08).
+		return jobNotRecorded()
 	case errors.As(err, &resolverErr):
 		return fieldValueProblem(problemACMEDNSResolverBad, "body.resolvers", resolverDetail(resolverErr), resolverErr.Entry)
 	}

@@ -39,12 +39,14 @@ const (
 // already in place.
 type HTTPSACMERunStartBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID      string     `json:"jobId,omitempty" doc:"The run's job; follow it at statusUrl or on GET /api/https/acme/runs/{jobId}/stream. Left out when reused"`
 	Reused     bool       `json:"reused" doc:"True when the stored certificate already covers the names and is not yet due for renewal, so no order was placed"`
 	ValidUntil *time.Time `json:"validUntil,omitempty" doc:"When that certificate expires; set only when reused"`
 }
 
-// HTTPSACMERunStartOutput is the answer of issue and renew: 202 with a run, or 200 when reused.
+// HTTPSACMERunStartOutput is the answer of issue and renew: 202 with a run, or 200 when the certificate was reused or the run
+// that was waited for has ended.
 type HTTPSACMERunStartOutput struct {
 	httpx.JobLocation
 	Status       int
@@ -73,15 +75,16 @@ func runStartOutput(rs acme.RunStart) *HTTPSACMERunStartOutput {
 	return &HTTPSACMERunStartOutput{Status: http.StatusAccepted, CacheControl: "no-store", Body: HTTPSACMERunStartBody{JobID: rs.JobID}}
 }
 
-// acmeRunResponses are the answers of issue and renew beside the 202, which huma documents from the output: the 200 of a
-// reused certificate, and the default error, which huma leaves out once a second success answer is stated. huma writes
+// acmeRunResponses are the answers of issue and renew beside the 202, which huma documents from the output: the 200, which
+// a reused certificate and a waited run that ended share, and the default error, which huma leaves out once a second success answer is stated. huma writes
 // into the map, so each operation gets its own.
 func acmeRunResponses(r *httpx.Router) map[string]*huma.Response {
 	schemas := r.API().OpenAPI().Components.Schemas
 	return map[string]*huma.Response{
 		"200": {
-			Description: "The stored certificate already covers the names: no run was started",
-			Headers:     map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: huma.TypeString}}},
+			Description: "Either the stored certificate already covers the names, so no run was started and reused is true, or, with wait=true, " +
+				"the run ended in time and job holds it",
+			Headers: map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: huma.TypeString}}},
 			Content: map[string]*huma.MediaType{"application/json": {
 				Schema: schemas.Schema(reflect.TypeFor[HTTPSACMERunStartBody](), true, "HTTPSACMERunStartBody"),
 			}},
@@ -101,6 +104,12 @@ type HTTPSACMEActionInput struct {
 	UserAgent string `header:"User-Agent" hidden:"true"`
 }
 
+// HTTPSACMEStartInput is the input of issue and renew, which start a run: that of the other actions, and the wait.
+type HTTPSACMEStartInput struct {
+	HTTPSACMEActionInput
+	JobStartParams
+}
+
 // auditFailed answers a request whose audit row could not be written. The state change the request asked for may
 // already have happened (a run started, the pause lifted), which the 500 does not undo; the row is the record, so a
 // request that cannot be recorded is not reported as a clean success.
@@ -118,7 +127,7 @@ func registerHTTPSACMERuns(r *httpx.Router, d HTTPSDeps) {
 		problemTooManyACMERuns + " with a Retry-After header while you already have " + strconv.Itoa(jobs.DefaultMaxRunningPerUser) + " jobs running"
 	follow := "The job can be followed at statusUrl by a signed-in instance admin and on the run stream. "
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID:   "issueACMECertificate",
 		Method:        http.MethodPost,
 		Path:          "/api/https/acme/issue",
@@ -130,7 +139,7 @@ func registerHTTPSACMERuns(r *httpx.Router, d HTTPSDeps) {
 			"(and Let's Encrypt is served again if it had been stopped). 422 " + problemACMERefused + " lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; " +
 			"409 " + problemACMENoAccount + " before an account is registered; 409 " + problemACMELocked + " while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). " + problems + ". Needs settings.write.",
 		Tags: []string{"https"},
-	}, write, func(ctx context.Context, in *HTTPSACMEActionInput) (*HTTPSACMERunStartOutput, error) {
+	}, write, func(ctx context.Context, in *HTTPSACMEStartInput) (*HTTPSACMERunStartOutput, error) {
 		if d.ACME == nil {
 			return nil, acmeUnavailable()
 		}
@@ -149,7 +158,7 @@ func registerHTTPSACMERuns(r *httpx.Router, d HTTPSDeps) {
 		return runStartOutput(rs), nil
 	})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID:   "renewACMECertificate",
 		Method:        http.MethodPost,
 		Path:          "/api/https/acme/renew",
@@ -159,7 +168,7 @@ func registerHTTPSACMERuns(r *httpx.Router, d HTTPSDeps) {
 		Description: "Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id and its statusUrl. " + follow +
 			"409 " + problemACMENotActive + " when Let's Encrypt is not in use or there is no certificate; 409 " + problemACMENoAccount + " before an account is registered; 409 " + problemACMELocked + " while TIERPLAN_ACME=off fixes Let's Encrypt off. " + problems + ". Needs settings.write.",
 		Tags: []string{"https"},
-	}, write, func(ctx context.Context, in *HTTPSACMEActionInput) (*HTTPSACMERunStartOutput, error) {
+	}, write, func(ctx context.Context, in *HTTPSACMEStartInput) (*HTTPSACMERunStartOutput, error) {
 		if d.ACME == nil {
 			return nil, acmeUnavailable()
 		}

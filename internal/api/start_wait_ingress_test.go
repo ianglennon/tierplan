@@ -7,13 +7,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ianglennon/tierplan/internal/acme"
+	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/ingress"
@@ -22,8 +27,9 @@ import (
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
-// wait=true on the seven ingress starts (plan 49-11, JOB-02: D-11 to D-13, D-32). The deployer is the real one over the fake
-// swarm; the job route reads the same hub as the deployer, as on a server.
+// wait=true on the seven ingress starts and the two Let's Encrypt runs (plan 49-11, JOB-02 and JOB-05: D-11 to D-13, D-26,
+// D-27, D-32, D-39). The deployer and the certificate manager are the real ones over a fake swarm and a fake CA; the job
+// route reads the same hub as they do, as on a server.
 
 // ingressStart is one of the seven starts, set up to the request that starts its job.
 type ingressStart struct {
@@ -198,8 +204,15 @@ func TestStartWaitIngressAnswersTheFinishedJob(t *testing.T) {
 // holdWaitSlots takes all eight wait slots of the caller of s with waits on a job that does not end until the test does.
 func holdWaitSlots(t *testing.T, s ingressStart) {
 	t.Helper()
+	holdSlots(t, s.f.authFixture, s.f.hub, jobs.Spec{Kind: "pull", EnvID: s.f.envA, Owner: s.owner}, s.cred)
+}
+
+// holdSlots starts a job of spec on hub, which the job route reads, and opens eight waits of cred on it. The job ends with
+// the test.
+func holdSlots(t *testing.T, f *authFixture, hub *jobs.Hub, spec jobs.Spec, cred credentialUser) {
+	t.Helper()
 	end := make(chan struct{})
-	held, err := s.f.hub.Start(jobs.Spec{Kind: "pull", EnvID: s.f.envA, Owner: s.owner}, func(ctx context.Context, _ *jobs.Reporter) {
+	held, err := hub.Start(spec, func(ctx context.Context, _ *jobs.Reporter) {
 		select {
 		case <-end:
 		case <-ctx.Done():
@@ -211,7 +224,7 @@ func holdWaitSlots(t *testing.T, s ingressStart) {
 	done := make(chan struct{}, api.DefaultMaxWaits)
 	for range api.DefaultMaxWaits {
 		go func() {
-			s.f.do(t, s.f.h, authReq{method: http.MethodGet, path: "/api/jobs/" + held.ID + "?wait=true&timeout=50", cookie: s.cred.cookie, csrf: s.cred.csrf})
+			f.do(t, f.h, authReq{method: http.MethodGet, path: "/api/jobs/" + held.ID + "?wait=true&timeout=50", cookie: cred.cookie, csrf: cred.csrf})
 			done <- struct{}{}
 		}()
 	}
@@ -222,7 +235,7 @@ func holdWaitSlots(t *testing.T, s ingressStart) {
 		}
 	})
 	// testsupport: external, the handler opens each wait on the server's own goroutine and signals nothing
-	testsupport.WaitFor(t, "the waits to be open", func() bool { return s.f.jobWaits.Held() == api.DefaultMaxWaits })
+	testsupport.WaitFor(t, "the waits to be open", func() bool { return f.jobWaits.Held() == api.DefaultMaxWaits })
 }
 
 // With every wait slot held a waiting start is refused before the handler: no job, no lock, no write and no audit row (D-13).
@@ -355,6 +368,7 @@ func TestStartWaitIngressNotRecordedStartsNothing(t *testing.T) {
 var startRoutesWithAWait = []string{
 	"changeIngressVIP", "disableIngress", "disableIngressSelfRoute", "disableIngressVIP",
 	"enableIngress", "enableIngressSelfRoute", "enableIngressVIP",
+	"issueACMECertificate", "renewACMECertificate",
 }
 
 func TestStartWaitIngressAndCertificateParameters(t *testing.T) {
@@ -363,6 +377,7 @@ func TestStartWaitIngressAndCertificateParameters(t *testing.T) {
 	api.RegisterIngressDeploy(r, api.IngressDeployDeps{})
 	api.RegisterIngressSelfRoute(r, api.IngressDeployDeps{})
 	api.RegisterIngressVIP(r, api.IngressDeployDeps{})
+	api.RegisterHTTPS(r, api.HTTPSDeps{})
 
 	var waits, timeouts []string
 	for _, item := range r.API().OpenAPI().Paths {
@@ -394,5 +409,303 @@ func TestStartWaitIngressAndCertificateParameters(t *testing.T) {
 	slices.Sort(timeouts)
 	if !slices.Equal(waits, startRoutesWithAWait) || !slices.Equal(timeouts, startRoutesWithAWait) {
 		t.Errorf("wait on %v\ntimeout on %v\nwant both on %v", waits, timeouts, startRoutesWithAWait)
+	}
+}
+
+// acmeRunAnswer is the answer of issue and renew.
+type acmeRunAnswer struct {
+	StatusURL string          `json:"statusUrl"`
+	JobID     string          `json:"jobId"`
+	Reused    bool            `json:"reused"`
+	Job       json.RawMessage `json:"job"`
+}
+
+const (
+	acmeIssuePath = "/api/https/acme/issue"
+	acmeRenewPath = "/api/https/acme/renew"
+)
+
+// endedRun requires the 200 of a certificate run that was waited for, and returns the job, which is byte for byte what the
+// job route answers the same admin.
+func endedRun(t *testing.T, f *acmeFix, rec *httptest.ResponseRecorder) api.JobBody {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("waiting run: %d %s, want 200", rec.Code, rec.Body)
+	}
+	a := decodeBody[acmeRunAnswer](t, rec)
+	if a.JobID == "" || a.StatusURL != "/api/jobs/"+a.JobID || a.Job == nil || a.Reused {
+		t.Fatalf("the 200 = %s, want jobId, statusUrl and job", rec.Body)
+	}
+	for _, h := range []string{"Location", "Retry-After"} {
+		if _, ok := rec.Header()[h]; ok {
+			t.Errorf("header %s = %q, want none on a 200", h, rec.Header().Get(h))
+		}
+	}
+	read := f.get(t, a.StatusURL)
+	if want := string(bytes.TrimSpace(read.Body.Bytes())); read.Code != http.StatusOK || string(a.Job) != want {
+		t.Errorf("job = %s\nwant what the job route answers: %d %s", a.Job, read.Code, want)
+	}
+	var job api.JobBody
+	if err := json.Unmarshal(a.Job, &job); err != nil {
+		t.Fatalf("decode %s: %v", a.Job, err)
+	}
+	if job.ID != a.JobID || job.Kind != acme.JobKind || job.EnvID != "" {
+		t.Errorf("job = %s, want the run %s of the whole instance", a.Job, a.JobID)
+	}
+	return job
+}
+
+// sendRun sends an admin's start of a certificate run on its own goroutine.
+func sendRun(t *testing.T, f *acmeFix, path string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		ch <- f.do(t, f.h, authReq{method: http.MethodPost, path: path, cookie: f.cookie, csrf: f.csrf})
+	}()
+	return ch
+}
+
+// waitForRunWait blocks until the start's wait is open.
+func waitForRunWait(t *testing.T, f *acmeFix) {
+	t.Helper()
+	// testsupport: external, the handler opens the wait on the server's own goroutine and signals nothing
+	testsupport.WaitFor(t, "the wait to be open", func() bool { return f.jobWaits.Held() == 1 })
+}
+
+// An admin's issue and renewal answer with how the run ended when asked to wait: done, although the account step was
+// skipped, and the row of the request is written before the wait begins (D-27, D-39).
+func TestStartWaitACMEAnswersTheFinishedRun(t *testing.T) {
+	t.Parallel()
+	f := newACMEFix(t, acmeOpts{})
+	f.register(t, "")
+	release := f.fake.HoldFinalize()
+
+	ch := sendRun(t, f, acmeIssuePath+"?wait=true&timeout=50")
+	waitForRunWait(t, f)
+	requested := rowsOf(f.httpsRows(t), audit.ActionHTTPSIssueRequested)
+	if len(requested) != 1 || requested[0].Result != "success" {
+		t.Fatalf("while the request waits: %+v, want its one row of success", requested)
+	}
+	f.releaseFinalize(t, release)
+	job := endedRun(t, f, testsupport.Await(t, "the waiting issue's answer", ch))
+	if job.State != jobs.JobDone {
+		t.Errorf("job.state = %q, want done", job.State)
+	}
+	if len(job.Items) == 0 || job.Items[0].ID != "account" || job.Items[0].State != "skipped" {
+		t.Errorf("items = %+v, want the account step skipped", job.Items)
+	}
+
+	// The same ID on the run stream, and the request's row before the run's outcome.
+	c := openSSE(t, f.authFixture, "/api/https/acme/runs/"+job.ID+"/stream", f.cookie, "")
+	nextFrame(t, c) // the snapshot
+	if done := unmarshalFrame[api.HTTPSACMERunFrameBody](t, nextFrame(t, c).data); done.JobID != job.ID || done.State != job.State {
+		t.Errorf("the run stream ends with %+v, want job %s %s", done, job.ID, job.State)
+	}
+	outcome := rowsOf(f.httpsRows(t), audit.ActionHTTPSIssued)
+	if len(outcome) != 1 || outcome[0].Seq < requested[0].Seq {
+		t.Errorf("outcome rows = %+v, want one, written after the request's row %d", outcome, requested[0].Seq)
+	}
+
+	// A certificate that is already there is answered as it was, with or without a wait: no job.
+	for _, query := range []string{"", "?wait=true"} {
+		rec := f.send(t, http.MethodPost, acmeIssuePath+query, "")
+		a := decodeBody[acmeRunAnswer](t, rec)
+		if rec.Code != http.StatusOK || !a.Reused || a.JobID != "" || a.StatusURL != "" || a.Job != nil {
+			t.Errorf("%q with the certificate in place: %d %s, want 200 reused and no job", query, rec.Code, rec.Body)
+		}
+	}
+	if n := f.jobWaits.Held(); n != 0 {
+		t.Errorf("Held() = %d, want 0", n)
+	}
+
+	f.clock.Advance(time.Minute)
+	renewed := endedRun(t, f, testsupport.Await(t, "the waiting renewal's answer", sendRun(t, f, acmeRenewPath+"?wait=true&timeout=50")))
+	if renewed.State != jobs.JobDone || renewed.ID == job.ID {
+		t.Errorf("renewal = %+v, want another run, done", renewed)
+	}
+}
+
+// A run that fails is a 200 too (D-12).
+func TestStartWaitACMEAnswersAFailedRunWith200(t *testing.T) {
+	t.Parallel()
+	f := newACMEFix(t, acmeOpts{})
+	f.register(t, "")
+	f.fake.FailValidation("tierplan.example.com", acmetest.Problem{Type: "connection", Detail: "refused"})
+
+	job := endedRun(t, f, testsupport.Await(t, "the waiting issue's answer", sendRun(t, f, acmeIssuePath+"?wait=true&timeout=50")))
+	if job.State != jobs.JobFailed {
+		t.Errorf("job.state = %q, want failed", job.State)
+	}
+}
+
+// Time up is the usual 202 and the run goes on (D-12).
+func TestStartWaitACMETimesOutWith202(t *testing.T) {
+	t.Parallel()
+	f := newACMEFix(t, acmeOpts{})
+	f.register(t, "")
+	release := f.fake.HoldFinalize()
+
+	id := startRun(t, f.issue(t))
+	f.releaseFinalize(t, release)
+	f.awaitRun(t, id)
+
+	f.clock.Advance(time.Minute)
+	release = f.fake.HoldFinalize()
+	rec := f.send(t, http.MethodPost, acmeRenewPath+"?wait=true&timeout=1", "")
+	assertRunAccepted(t, rec)
+	id = startRun(t, rec)
+	if job, ok := f.hub.Get(id); !ok || job.Finished() {
+		t.Fatalf("the run = %+v (found %v), want it still going", job, ok)
+	}
+	f.releaseFinalize(t, release)
+	f.awaitRun(t, id)
+	if got := f.status(t).ACME.LastRun; got == nil || got.JobID != id || got.Outcome != "succeeded" {
+		t.Errorf("lastRun = %+v, want the run that succeeded", got)
+	}
+}
+
+// assertRunAccepted requires the plain 202 of a certificate run: its link and no job.
+func assertRunAccepted(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	id, _ := linkedRun(t, rec)
+	if a := decodeBody[acmeRunAnswer](t, rec); a.Job != nil || a.JobID != id {
+		t.Errorf("the 202 = %s, want the jobId and no job", rec.Body)
+	}
+}
+
+// Only an instance admin holds settings.write, so the one caller who started a run and may not read it is an admin who lost
+// the flag since. That caller gets the plain 202, which keeps the jobId: never the job and never 404 (D-26, D-41).
+func TestStartWaitACMEByAnAdminWhoLostTheFlag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// recheck is how often the open wait looks again; an hour leaves the run's end as the only thing that ends it.
+		recheck time.Duration
+		// runFirst lets the run end before the answer is awaited.
+		runFirst bool
+	}{
+		{"the recheck ends the wait while the run goes on", 10 * time.Millisecond, false},
+		{"the run ends first", time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newACMEFix(t, acmeOpts{})
+			f.register(t, "")
+			f.jobWaitRecheck = tc.recheck
+			f.h = f.build(t)
+			release := f.fake.HoldFinalize()
+
+			ch := sendRun(t, f, acmeIssuePath+"?wait=true&timeout=50")
+			waitForRunWait(t, f)
+			if _, err := f.st.Write.Exec(`UPDATE users SET instance_admin = 0 WHERE id = 'id-admin'`); err != nil {
+				t.Fatal(err)
+			}
+			if tc.runFirst {
+				f.releaseFinalize(t, release)
+			}
+			assertRunAccepted(t, testsupport.Await(t, "the waiting issue's answer", ch))
+			if !tc.runFirst {
+				f.releaseFinalize(t, release)
+			}
+			if n := f.jobWaits.Held(); n != 0 {
+				t.Errorf("Held() = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// With every wait slot held a waiting issue or renewal is refused before the handler: no run and no audit row (D-13).
+func TestStartWaitACMEWithEverySlotHeldStartsNothing(t *testing.T) {
+	t.Parallel()
+	f := newACMEFix(t, acmeOpts{})
+	f.issued(t)
+	holdSlots(t, f.authFixture, f.hub, jobs.Spec{Kind: acme.JobKind, Owner: "user:id-admin"}, credentialUser{f.cookie, f.csrf})
+	orders, rows, held := f.ordersSeen(), len(f.httpsRows(t)), len(f.hub.List(func(jobs.Job) bool { return true }))
+
+	for _, path := range []string{acmeIssuePath, acmeRenewPath} {
+		rec := f.send(t, http.MethodPost, path+"?wait=true", "")
+		if rec.Code != http.StatusTooManyRequests || problemType(t, rec) != "too_many_streams" || rec.Header().Get("Retry-After") == "" {
+			t.Errorf("%s with every slot held: %d %s, want 429 too_many_streams with Retry-After", path, rec.Code, rec.Body)
+		}
+	}
+	if n := f.ordersSeen(); n != orders {
+		t.Errorf("the CA saw %d orders, want %d", n, orders)
+	}
+	if n := len(f.httpsRows(t)); n != rows {
+		t.Errorf("%d audit rows, want %d", n, rows)
+	}
+	if n := len(f.hub.List(func(jobs.Job) bool { return true })); n != held {
+		t.Errorf("the hub holds %d jobs, want %d", n, held)
+	}
+}
+
+// An issue or a renewal whose job cannot be recorded is 503 jobs_unavailable with Retry-After, waiting or not: no run is
+// left open, the CA gets no order, the row of the request says why, and it is not logged as a Let's Encrypt failure (D-08).
+func TestStartWaitACMENotRecordedStartsNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path, action string
+		prepare            func(t *testing.T, f *acmeFix)
+	}{
+		{"issue", acmeIssuePath, audit.ActionHTTPSIssueRequested, func(t *testing.T, f *acmeFix) { f.register(t, "") }},
+		{"renew", acmeRenewPath, audit.ActionHTTPSRenewRequested, func(t *testing.T, f *acmeFix) {
+			f.issued(t)
+			f.clock.Advance(time.Minute)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record := &flakyRecord{}
+			f := newACMEFix(t, acmeOpts{record: record})
+			tc.prepare(t, f)
+			var logged bytes.Buffer
+			f.https.Log = slog.New(slog.NewJSONHandler(&logged, nil))
+			f.h = f.build(t)
+			orders, jobCount := f.ordersSeen(), len(f.hub.List(func(jobs.Job) bool { return true }))
+			before := f.status(t).ACME.LastRun
+			record.fail.Store(true)
+
+			for i, query := range []string{"", "?wait=true"} {
+				rec := f.send(t, http.MethodPost, tc.path+query, "")
+				if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") != "2" {
+					t.Fatalf("%q: %d %v %s, want 503 jobs_unavailable with Retry-After 2", query, rec.Code, rec.Header(), rec.Body)
+				}
+				if got := problemDetail(t, rec); got != notRecordedDetail {
+					t.Errorf("%q: detail = %q, want %q", query, got, notRecordedDetail)
+				}
+				if got := rec.Header().Get("Location"); got != "" {
+					t.Errorf("%q: Location = %q, want none", query, got)
+				}
+				var refused []httpsRow
+				for _, row := range rowsOf(f.httpsRows(t), tc.action) {
+					if row.Result == "failure" {
+						refused = append(refused, row)
+					}
+				}
+				if len(refused) != i+1 || refused[i].Reason != "jobs_unavailable" {
+					t.Errorf("%q: refusal rows = %+v, want %d with reason jobs_unavailable", query, refused, i+1)
+				}
+			}
+			if n := f.ordersSeen(); n != orders {
+				t.Errorf("the CA saw %d orders, want %d", n, orders)
+			}
+			if n := len(f.hub.List(func(jobs.Job) bool { return true })); n != jobCount {
+				t.Errorf("the hub holds %d jobs, want %d", n, jobCount)
+			}
+			got := f.status(t).ACME
+			if got.ActiveRun != nil || jsonText(t, got.LastRun) != jsonText(t, before) {
+				t.Errorf("a refused start left a run: active %+v last %+v", got.ActiveRun, got.LastRun)
+			}
+			if n := f.jobWaits.Held(); n != 0 {
+				t.Errorf("Held() = %d, want 0", n)
+			}
+			if strings.Contains(logged.String(), `"level":"ERROR"`) {
+				t.Errorf("a start that could not be recorded was logged as an error: %s", logged.String())
+			}
+
+			// Nothing is held: once the row can be written again the same request starts a run.
+			record.fail.Store(false)
+			f.awaitRun(t, startRun(t, f.send(t, http.MethodPost, tc.path, "")))
+		})
 	}
 }

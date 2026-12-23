@@ -79,6 +79,8 @@ type acmeOpts struct {
 	env config.ACMEEnv
 	// hstsOn is the manager's HSTS setting; nil is off.
 	hstsOn func() bool
+	// record is what the hub writes its job rows to; nil keeps the hub in memory only.
+	record jobs.Persister
 }
 
 // dnsDeps is d, or the zero value when a test gives none.
@@ -126,7 +128,7 @@ func newACMEFix(t *testing.T, o acmeOpts) *acmeFix {
 		dir.Overridden = false
 	}
 	f.dir = dir
-	f.hub = jobs.New(jobs.Options{Now: clock.Now})
+	f.hub = jobs.New(jobs.Options{Now: clock.Now, Store: o.record})
 	t.Cleanup(f.hub.Close)
 	// The unified job route reads the hub the runs are on, as the server wires it.
 	f.jobHub = f.hub

@@ -520,7 +520,9 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		vs.Starts = api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 		api.RegisterVulnScan(r, vs)
 	}
-	api.RegisterHTTPS(r, f.https)
+	httpsDeps := f.https
+	httpsDeps.Starts = api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
+	api.RegisterHTTPS(r, httpsDeps)
 	api.RegisterLocalHost(r, f.localHost)
 	api.RegisterEnvironments(r, api.EnvironmentsDeps{
 		Envs: f.envSvc, Agents: agents.NewService(f.st, f.v, f.aud, f.clk.now), Instance: f.inst,

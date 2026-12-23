@@ -5239,7 +5239,7 @@ export interface paths {
         put?: never;
         /**
          * Get a Let's Encrypt certificate for the public address
-         * @description Orders a certificate for the names the public address and the agent address say now, in the background. 202 with a job id and its statusUrl; The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered (and Let's Encrypt is served again if it had been stopped). 422 acme_refused lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write.
+         * @description Orders a certificate for the names the public address and the agent address say now, in the background. 202 with a job id and its statusUrl; The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered (and Let's Encrypt is served again if it had been stopped). 422 acme_refused lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         post: operations["issueACMECertificate"];
         delete?: never;
@@ -5279,7 +5279,7 @@ export interface paths {
         put?: never;
         /**
          * Renew the Let's Encrypt certificate now
-         * @description Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id and its statusUrl. The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 409 acme_not_active when Let's Encrypt is not in use or there is no certificate; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off. 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write.
+         * @description Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id and its statusUrl. The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 409 acme_not_active when Let's Encrypt is not in use or there is no certificate; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off. 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         post: operations["renewACMECertificate"];
         delete?: never;
@@ -10987,6 +10987,8 @@ export interface components {
             trigger: "admin" | "schedule" | "resume";
         };
         HTTPSACMERunStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The run's job; follow it at statusUrl or on GET /api/https/acme/runs/{jobId}/stream. Left out when reused */
             jobId?: string;
             /** @description True when the stored certificate already covers the names and is not yet due for renewal, so no order was placed */
@@ -33077,14 +33079,19 @@ export interface operations {
     };
     issueACMECertificate: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The stored certificate already covers the names: no run was started */
+            /** @description Either the stored certificate already covers the names, so no run was started and reused is true, or, with wait=true, the run ended in time and job holds it */
             200: {
                 headers: {
                     "Cache-Control"?: string;
@@ -33153,14 +33160,19 @@ export interface operations {
     };
     renewACMECertificate: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The stored certificate already covers the names: no run was started */
+            /** @description Either the stored certificate already covers the names, so no run was started and reused is true, or, with wait=true, the run ended in time and job holds it */
             200: {
                 headers: {
                     "Cache-Control"?: string;

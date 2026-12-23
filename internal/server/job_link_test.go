@@ -27,7 +27,7 @@ var jobLinkNotServed = map[string]string{
 // status. The key is "operationId status". The walk asserts nothing about their headers or statusUrl.
 var jobLinkNotAJob = map[string]string{
 	"createService 201":        "a service made at once, never a job: its runtime answer carries no jobId, so no link is sent; the link is asserted on its 202 (43-05)",
-	"issueACMECertificate 200": "the stored certificate already covers the names: no run, so the optional jobId is left out and no link is sent; the link is asserted on its 202 (49-03)",
+	"issueACMECertificate 200": "the stored certificate already covers the names: no run, so the optional jobId is left out and no link is sent; the link is asserted on its 202 (49-03). The same answer carries a waited run, which checkWait holds to the rest",
 	"renewACMECertificate 200": "the answer shared with issue for a reused certificate, which has no run; the link is asserted on its 202 (49-03)",
 }
 
@@ -45,21 +45,14 @@ var jobStartNoWait = map[string]string{
 	jobLinkFleet:   "it starts several jobs, each with its own statusUrl",
 }
 
-// jobStartToMove are the start routes that are not on the start helper yet, each with the plan of phase 49 that moves it.
-// The test fails for an entry whose route has moved, so the list can only shrink; plan 49-11 deletes it.
-var jobStartToMove = map[string]string{
-	"issueACMECertificate": "49-11",
-	"renewACMECertificate": "49-11",
-}
-
 // TestJobStartRoutesDocumentTheStatusLink walks every route the server registers and fails when a start
 // route's 202 answer has a jobId in its body but no statusUrl in that body or no Location and Retry-After
 // on the response (D-03). It also pins D-24 (the not-served list), D-22 (the fleet route) and D-25 (the
 // statusUrl is optional on every start body).
 //
 // It also asks each start route for wait and timeout and for the 200 of a wait that saw the job end (D-32): the parameters
-// with their bounds, job and statusUrl in the body, and no Location or Retry-After. jobStartNoWait and jobStartToMove are
-// the only routes without them.
+// with their bounds, job and statusUrl in the body, and no Location or Retry-After. The two routes of jobStartNoWait are the
+// only ones without them.
 func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	router := NewRouter(RouterDeps{})
 	oapi := router.API().OpenAPI()
@@ -78,10 +71,9 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	seenNotAJob := map[string]bool{}
 	seenFleet := false
 	seenNoWait := map[string]bool{}
-	seenToMove := map[string]bool{}
 
-	// checkWait holds one start route, found by its 202, to the two lists: what it lacks for a wait must be nothing, or it
-	// must be on one of them.
+	// checkWait holds one start route, found by its 202, to the list: what it lacks for a wait must be nothing, or it must
+	// be on it.
 	checkWait := func(name string, op *huma.Operation) {
 		var lacks []string
 		params := map[string]*huma.Param{}
@@ -113,20 +105,13 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 				lacks = append(lacks, "a 200 answer without Location and Retry-After")
 			}
 		}
-		// A route on a list may have a 200 of its own, but neither of the parameters.
+		// A route on the list may have a 200 of its own, but neither of the parameters.
 		offers := params["wait"] != nil || params["timeout"] != nil
 
 		if _, ok := jobStartNoWait[op.OperationID]; ok {
 			seenNoWait[op.OperationID] = true
 			if offers {
 				t.Errorf("%s: it offers a wait and is on jobStartNoWait (D-14)", name)
-			}
-			return
-		}
-		if plan, ok := jobStartToMove[op.OperationID]; ok {
-			seenToMove[op.OperationID] = true
-			if offers {
-				t.Errorf("%s: it has a wait parameter now: delete %q (plan %s) from jobStartToMove", name, op.OperationID, plan)
 			}
 			return
 		}
@@ -243,11 +228,6 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	for id, why := range jobStartNoWait {
 		if !seenNoWait[id] {
 			t.Errorf("jobStartNoWait names %s (%s) but it is no start route any more: remove or fix the entry", id, why)
-		}
-	}
-	for id, plan := range jobStartToMove {
-		if !seenToMove[id] {
-			t.Errorf("jobStartToMove names %s (plan %s) but it is no start route any more: remove or fix the entry", id, plan)
 		}
 	}
 	if !seenFleet {
