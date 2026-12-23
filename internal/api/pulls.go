@@ -588,7 +588,7 @@ func startPull(ctx context.Context, d PullsDeps, in *PullStartInput) (*PullStart
 		d: d, actor: p.AuditActor(), envID: env.ID, ref: ref, userAgent: in.UserAgent,
 		ip: httpx.ClientIP(ctx), nodes: nodes, audit: reqCtx, header: header, used: used,
 	}
-	job, err := d.Jobs.Start(spec, run.run)
+	job, err := d.Jobs.StartFor(ctx, spec, run.run)
 	if errors.Is(err, jobs.ErrTooMany) {
 		return nil, httpx.TooManyJobs(problemTooManyPulls, "You already have 5 pulls running. Wait for one to finish.")
 	}

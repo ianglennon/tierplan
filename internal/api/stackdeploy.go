@@ -1235,7 +1235,7 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 	if d.BeforeJob != nil {
 		d.BeforeJob(ctx)
 	}
-	job, err := d.Jobs.Start(spec, func(jctx context.Context, r *jobs.Reporter) {
+	job, err := d.Jobs.StartFor(ctx, spec, func(jctx context.Context, r *jobs.Reporter) {
 		// Declared first, so it runs last: the environment's lock is free by then, which is when the background
 		// drift check can look at the stack again (D-22). Whatever the operation was, and however it ended.
 		defer d.driftRecheck(l.env.ID, l.st.ID)

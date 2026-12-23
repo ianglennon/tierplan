@@ -205,7 +205,7 @@ func startServiceWrite(ctx context.Context, d ServicesDeps, p *rbac.Principal, e
 	if w.mode == serviceModeCreate {
 		verb = "Create"
 	}
-	job, err := d.Jobs.Start(jobs.Spec{
+	job, err := d.Jobs.StartFor(ctx, jobs.Spec{
 		Kind: serviceJobKind, EnvID: envID, Owner: stackJobOwner(p), Meta: meta,
 		Items: []jobs.ItemSpec{
 			{ID: itemServiceImage, Label: "Look up the image", Kind: stackops.KindStep},
