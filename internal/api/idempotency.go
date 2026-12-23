@@ -3,7 +3,8 @@
 
 // This file is what makes a start safe to send twice (JOB-03). A start route whose input embeds IdempotencyParams takes an
 // Idempotency-Key: the same request sent again is answered for the jobs the first one started, and starts nothing (D-17).
-// It is part of the helper in start.go, so it runs after the route's access checks, on every request.
+// It is part of the helper in start.go, so it runs after the route's access checks, on every request. The fleet update run,
+// whose answer names several jobs, is registered in fleet_bulk.go and shares these parts.
 //
 // Nothing here keeps a key or a request as it was sent: both are stored as HMAC-SHA-256 under a key that is not in the
 // database, since a body can hold a secret and a plain hash of a short secret can be guessed (D-21).
@@ -67,6 +68,7 @@ type JobReplay struct {
 
 // JobStartRef names one job and where to read it.
 type JobStartRef struct {
+	EnvID     string `json:"envId,omitempty" doc:"The environment's ID, in the answer to a repeat of a fleet update run; left out otherwise"`
 	JobID     string `json:"jobId" doc:"The job's ID"`
 	StatusURL string `json:"statusUrl" doc:"The job's status at GET /api/jobs/{jobId}"`
 }
@@ -76,7 +78,7 @@ type JobStartConflict struct {
 	huma.ErrorModel
 	JobID     string        `json:"jobId,omitempty" doc:"With job_running, the job the key started"`
 	StatusURL string        `json:"statusUrl,omitempty" doc:"With job_running, the job's status at GET /api/jobs/{jobId}"`
-	Jobs      []JobStartRef `json:"jobs,omitempty" doc:"With job_running, every job of a key that started several"`
+	Jobs      []JobStartRef `json:"jobs,omitempty" doc:"With job_running, every job of a fleet update run or of another key that started several; a fleet update run names the jobs of the environments you can see"`
 }
 
 // JobKeys keeps the idempotency keys of starts beside the recorded jobs. The record of jobs is one.
@@ -93,16 +95,20 @@ const jobStartKeyDescription = " With an Idempotency-Key header the same request
 	"While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. " +
 	"Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. " +
 	"If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. " +
-	"With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. " +
-	"A key already used for another request is 422 idempotency_key_mismatch. " +
+	"With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true." +
+	jobKeyOwnDescription
+
+// jobKeyOwnDescription is what holds of a key on every route that takes one.
+const jobKeyOwnDescription = " A key already used for another request is 422 idempotency_key_mismatch. " +
 	"A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. " +
 	"It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. " +
 	"A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid."
 
-// describeKeyed adds to op, after describeStart, what a route that takes a key answers: the replay header on the 200 of a
-// repeat, and the 409 and 422 of one.
-func describeKeyed(r *httpx.Router, op *huma.Operation) {
-	op.Description += jobStartKeyDescription
+// describeKeyed adds to op, after the route's own description and answers, what a route that takes a key answers: the
+// sentences in does, the replay header on the 200 of a repeat, and the 409 and 422 of one. ended says, after "a request with
+// an Idempotency-Key", when a repeat gets the 200.
+func describeKeyed(r *httpx.Router, op *huma.Operation, does, ended string) {
+	op.Description += does
 	schemas := r.API().OpenAPI().Components.Schemas
 	replayed := &huma.Param{Schema: &huma.Schema{Type: huma.TypeString, Description: "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise"}}
 	// declare makes the answer of that status carry the replay header, without touching what the caller of registerStart holds.
@@ -124,7 +130,7 @@ func describeKeyed(r *httpx.Router, op *huma.Operation) {
 		}
 		op.Responses[status] = &resp
 	}
-	declare("200", "Also a repeat of a request with an Idempotency-Key whose job has ended", nil)
+	declare("200", "Also a repeat of a request with an Idempotency-Key "+ended, nil)
 	declare("409", "Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs",
 		schemas.Schema(reflect.TypeFor[JobStartConflict](), true, "JobStartConflict"))
 	declare("422", "Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request",
@@ -345,6 +351,33 @@ func (s *JobStarts) claim(ctx context.Context, key *jobs.Key, slot *waitSlot) (r
 	}
 }
 
+// earlierStart makes this request the only one at work on its key and looks up what the key has started. With found the key
+// is free again, as nothing will be started for it. Without, it stays claimed until release, which the caller defers: of two
+// requests with one key only one starts (D-19). A nil key, of a request that sent none, finds nothing. release is never nil.
+func (s *JobStarts) earlierStart(ctx context.Context, key *jobs.Key, slot *waitSlot) (rec jobs.RecordedKey, found bool, release func(), err error) {
+	none := func() {}
+	if key == nil {
+		return rec, false, none, nil
+	}
+	unclaim, err := s.claim(ctx, key, slot)
+	if err != nil {
+		return rec, false, none, err
+	}
+	held := false
+	// Given back here on every path that will start nothing, a panic included.
+	defer func() {
+		if !held {
+			unclaim()
+		}
+	}()
+	rec, found, err = s.findKey(ctx, key)
+	if err != nil {
+		return rec, false, none, err
+	}
+	held = !found
+	return rec, found, unclaim, nil
+}
+
 // findKey is what was recorded of the key, and false when it has started nothing that is still remembered.
 func (s *JobStarts) findKey(ctx context.Context, key *jobs.Key) (jobs.RecordedKey, bool, error) {
 	rec, found, err := s.keys.FindKey(ctx, key.Scope, key.Hash, s.deps.Now())
@@ -355,14 +388,18 @@ func (s *JobStarts) findKey(ctx context.Context, key *jobs.Key) (jobs.RecordedKe
 	return rec, found, nil
 }
 
-// saveAnswer records the body of the first answer. The job has started, so a client that has left does not stop the write,
-// and a failure changes nothing for the caller: a repeat then answers for the job without the route's own fields (D-36).
-func (s *JobStarts) saveAnswer(ctx context.Context, key *jobs.Key, body any) {
+// saveAnswer records the body of the first answer to q, when q was sent with a key and started a job: only then is there a
+// key on record. The job has started, so a client that has left does not stop the write, and a failure changes nothing for
+// the caller: a repeat then answers for the job without the route's own fields (D-36).
+func (s *JobStarts) saveAnswer(ctx context.Context, q *jobs.Request, body any) {
+	if q.Key == nil || len(q.JobIDs()) == 0 {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
 	answer, err := json.Marshal(body)
 	if err == nil {
-		err = s.keys.SaveAnswer(ctx, key.Scope, key.Hash, answer)
+		err = s.keys.SaveAnswer(ctx, q.Key.Scope, q.Key.Hash, answer)
 	}
 	if err != nil {
 		s.deps.Log.Error("could not record the first answer of a start with an Idempotency-Key", "error", err)
@@ -401,8 +438,9 @@ func (s *JobStarts) jobsNow(ctx context.Context, recorded []jobs.Job) (all, runn
 
 // repeat judges a request whose key has already started something. It returns the jobs once every one of them has ended,
 // for the caller to answer 200 with the first answer. Otherwise it returns the answer: 422 for another request under the
-// key, 409 while a job runs, after waiting for it when asked. A repeat starts nothing and never answers 202 (D-17).
-func (s *JobStarts) repeat(ctx context.Context, r *httpx.Router, route string, p *rbac.Principal, key *jobs.Key, rec jobs.RecordedKey, params JobStartParams, slot *waitSlot) ([]jobs.Job, error) {
+// key, and, while a job runs, after waiting for it when asked, what stillRunning makes of all the jobs, which is the
+// route's 409. A repeat starts nothing and never answers 202 (D-17).
+func (s *JobStarts) repeat(ctx context.Context, r *httpx.Router, route string, p *rbac.Principal, key *jobs.Key, rec jobs.RecordedKey, params JobStartParams, slot *waitSlot, stillRunning func(all []jobs.Job) error) ([]jobs.Job, error) {
 	d := s.deps
 	if !hmac.Equal([]byte(rec.Fingerprint), []byte(key.Fingerprint)) {
 		return nil, huma.ErrorWithHeaders(httpx.Problem(http.StatusUnprocessableEntity, problemKeyMismatch,
@@ -431,7 +469,7 @@ func (s *JobStarts) repeat(ctx context.Context, r *httpx.Router, route string, p
 		}
 	}
 	if len(running) > 0 {
-		return nil, jobRunningConflict(r, all)
+		return nil, stillRunning(all)
 	}
 	return all, nil
 }
@@ -457,19 +495,26 @@ func replayHeaders() http.Header {
 
 // jobRunningConflict is the 409 of a repeat while a job of its key runs, which names every job of the key.
 func jobRunningConflict(r *httpx.Router, all []jobs.Job) error {
+	if len(all) == 1 {
+		return jobRunningProblem(all[0].ID, r.JobStatusURL(all[0].ID), nil)
+	}
+	var named []JobStartRef
+	for _, job := range all {
+		named = append(named, JobStartRef{JobID: job.ID, StatusURL: r.JobStatusURL(job.ID)})
+	}
+	return jobRunningProblem("", "", named)
+}
+
+// jobRunningProblem is the 409 job_running that names one job by jobID and statusURL, or the jobs in named.
+func jobRunningProblem(jobID, statusURL string, named []JobStartRef) error {
 	body := &JobStartConflict{ErrorModel: huma.ErrorModel{
 		Type: problemJobRunning, Title: http.StatusText(http.StatusConflict), Status: http.StatusConflict,
 		Detail: "The request with this Idempotency-Key has already started, and it still runs. Send it again later, or follow statusUrl.",
-	}}
+	}, JobID: jobID, StatusURL: statusURL, Jobs: named}
 	headers := replayHeaders()
 	headers.Set("Retry-After", httpx.JobRetryAfter)
-	if len(all) == 1 {
-		body.JobID, body.StatusURL = all[0].ID, r.JobStatusURL(all[0].ID)
-		headers.Set("Location", body.StatusURL)
-	} else {
-		for _, job := range all {
-			body.Jobs = append(body.Jobs, JobStartRef{JobID: job.ID, StatusURL: r.JobStatusURL(job.ID)})
-		}
+	if statusURL != "" {
+		headers.Set("Location", statusURL)
 	}
 	return huma.ErrorWithHeaders(body, headers)
 }

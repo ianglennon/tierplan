@@ -1051,15 +1051,28 @@ func (p *envRecord) Started(_ context.Context, j jobs.Job) error {
 
 func (p *envRecord) Ended(context.Context, jobs.Job) error { return nil }
 
-// tokenFleet is n environments with one workload each that has an update on offer: the local host with the container app, and
-// swarms reached through their agents with the service web. The host holds its pulls and each swarm its service writes until
-// the test ends, so a job that started stays running. tune sets a field of the fixture before its routes are built; nil changes nothing.
+// tokenFleet is heldFleet for a test that keeps every job running to its end.
 func tokenFleet(t *testing.T, n int, tune func(*envFix)) (f *agentFix, envIDs []string, items []map[string]any) {
 	t.Helper()
-	hold := make(chan struct{})
+	f, envIDs, items, _ = heldFleet(t, n, tune)
+	return f, envIDs, items
+}
+
+// heldFleet is n environments with one workload each that has an update on offer: the local host with the container app, and
+// swarms reached through their agents with the service web. The host holds its pulls and each swarm its service writes until
+// that environment is released or the test ends, so a job that started stays running. release[i] is for envIDs[i]. tune
+// sets a field of the fixture before its routes are built; nil changes nothing.
+func heldFleet(t *testing.T, n int, tune func(*envFix)) (f *agentFix, envIDs []string, items []map[string]any, release []func()) {
+	t.Helper()
+	holds := make([]chan struct{}, n)
+	for i := range holds {
+		ch := make(chan struct{})
+		holds[i] = ch
+		release = append(release, sync.OnceFunc(func() { close(ch) }))
+	}
 	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}, "team/app": {digest: updDigest('b')}})
 	host := containerEngine(plainContainer())
-	host.PullHold = hold
+	host.PullHold = holds[0]
 	f = newAgentFixHost(t, "unix://"+dockertest.NewFake(t, host).SocketPath())
 	f.clusters = envs.NewClusters(f.svc, f.snaps, envs.ClusterOptions{Now: f.clk.now})
 	f.svc.WithClusters(f.clusters)
@@ -1075,7 +1088,7 @@ func tokenFleet(t *testing.T, n int, tune func(*envFix)) (f *agentFix, envIDs []
 	items = []map[string]any{bulkItem(local.ID, "container", "app", nil)}
 
 	for i := 1; i < n; i++ {
-		num := strconv.Itoa(i)
+		num, hold := strconv.Itoa(i), holds[i]
 		env := f.srv.NewEnvironment(t, "Swarm "+num)
 		cfg := swarmManagerEngine(plainService("web", 'a'))
 		// Each swarm has a node and a cluster of its own, or the server takes it for one it already manages.
@@ -1102,8 +1115,12 @@ func tokenFleet(t *testing.T, n int, tune func(*envFix)) (f *agentFix, envIDs []
 		}
 	}
 	// Registered last, so it runs first: the held calls end before the engines are closed.
-	t.Cleanup(func() { close(hold) })
-	return f, envIDs, items
+	t.Cleanup(func() {
+		for _, let := range release {
+			let()
+		}
+	})
+	return f, envIDs, items, release
 }
 
 // operatorToken is a user who is Operator of every environment given, with a write token of theirs and their session.

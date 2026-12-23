@@ -50,12 +50,6 @@ var jobStartNoKey = map[string]string{
 	"applyRestore": "the restore restarts the server and replaces the database, the stored keys with it",
 }
 
-// jobStartKeyToMove are the starts that do not take the Idempotency-Key yet: plan 49-13 moves the fleet run, the last one.
-// It only shrinks: an entry whose route has the header fails the test.
-var jobStartKeyToMove = map[string]bool{
-	jobLinkFleet: true,
-}
-
 // TestJobStartRoutesDocumentTheStatusLink walks every route the server registers and fails when a start
 // route's 202 answer has a jobId in its body but no statusUrl in that body or no Location and Retry-After
 // on the response (D-03). It also pins D-24 (the not-served list), D-22 (the fleet route) and D-25 (the
@@ -65,8 +59,9 @@ var jobStartKeyToMove = map[string]bool{
 // with their bounds, job and statusUrl in the body, and no Location or Retry-After. The two routes of jobStartNoWait are the
 // only ones without them.
 //
-// And it asks each for the Idempotency-Key with what a repeat is answered (D-15, D-17): the header, the 409 and 422 and
-// Idempotency-Replayed on the answers. jobStartNoKey has none for good, jobStartKeyToMove none yet.
+// And it asks each for the Idempotency-Key with what a repeat is answered (D-15, D-17): the header as an optional one, the
+// 409 with jobId or jobs, the 422 and Idempotency-Replayed on the 200, 409 and 422. jobStartNoKey is the only route without
+// them, and no operation that is not a start documents the header.
 func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	router := NewRouter(RouterDeps{})
 	oapi := router.API().OpenAPI()
@@ -86,20 +81,26 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	seenFleet := false
 	seenNoWait := map[string]bool{}
 	seenNoKey := map[string]bool{}
+	seenStart := map[string]bool{}
 
-	// checkKey holds one start route to the key: what it lacks must be nothing, or it must be on one of the two lists.
-	checkKey := func(name string, op *huma.Operation) {
-		var header *huma.Param
+	// keyHeader is the Idempotency-Key header an operation documents, nil when it documents none.
+	keyHeader := func(op *huma.Operation) *huma.Param {
 		for _, p := range op.Parameters {
 			if p.In == "header" && p.Name == "Idempotency-Key" {
-				header = p
+				return p
 			}
 		}
-		_, never := jobStartNoKey[op.OperationID]
-		if never || jobStartKeyToMove[op.OperationID] {
+		return nil
+	}
+
+	// checkKey holds one start route to the key: what it lacks must be nothing, or it must be on jobStartNoKey.
+	checkKey := func(name string, op *huma.Operation) {
+		seenStart[op.OperationID] = true
+		header := keyHeader(op)
+		if _, never := jobStartNoKey[op.OperationID]; never {
 			seenNoKey[op.OperationID] = true
 			if header != nil {
-				t.Errorf("%s: it takes an Idempotency-Key and is on jobStartNoKey or jobStartKeyToMove: remove the entry (D-15)", name)
+				t.Errorf("%s: it takes an Idempotency-Key and is on jobStartNoKey: remove the entry (D-15)", name)
 			}
 			return
 		}
@@ -111,6 +112,13 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 			if resp := op.Responses[status]; resp == nil || resp.Headers["Idempotency-Replayed"] == nil {
 				lacks = append(lacks, "a "+status+" answer with Idempotency-Replayed")
 			}
+		}
+		var conflict *huma.Schema
+		if resp := op.Responses["409"]; resp != nil && resp.Content["application/problem+json"] != nil {
+			conflict = resolve(resp.Content["application/problem+json"].Schema)
+		}
+		if conflict == nil || conflict.Properties["jobId"] == nil || conflict.Properties["jobs"] == nil {
+			lacks = append(lacks, "a 409 whose body can name the job or the jobs")
 		}
 		if resp := op.Responses["202"]; resp != nil && resp.Headers["Idempotency-Replayed"] != nil {
 			lacks = append(lacks, "a 202 without Idempotency-Replayed, as a repeat never answers one")
@@ -285,9 +293,12 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 			t.Errorf("jobStartNoKey names %s (%s) but it is no start route any more: remove or fix the entry", id, why)
 		}
 	}
-	for id := range jobStartKeyToMove {
-		if !seenNoKey[id] {
-			t.Errorf("jobStartKeyToMove names %s but it is no start route any more: remove or fix the entry", id)
+	// The header means "this request is safe to send again", which holds of starts only.
+	for path, item := range oapi.Paths {
+		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete, http.MethodPatch, http.MethodHead, http.MethodOptions} {
+			if op := operationOf(item, method); op != nil && keyHeader(op) != nil && !seenStart[op.OperationID] {
+				t.Errorf("%s %s (%s): it documents the Idempotency-Key and is no start route (D-15)", method, path, op.OperationID)
+			}
 		}
 	}
 	if !seenFleet {

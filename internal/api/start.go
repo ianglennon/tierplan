@@ -212,7 +212,7 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 	shape := planStart(route, reflect.TypeFor[I](), reflect.TypeFor[O]())
 	describeStart(r, &op, shape.bodyType)
 	if shape.replay >= 0 {
-		describeKeyed(r, &op)
+		describeKeyed(r, &op, jobStartKeyDescription, "whose job has ended")
 		// Appended, so it runs after the policy, which httpx.Register puts in front.
 		op.Middlewares = append(op.Middlewares, captureStart)
 	}
@@ -232,25 +232,18 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 		if err != nil {
 			return nil, err
 		}
-		unclaim := func() {}
-		if key != nil {
-			if unclaim, err = starts.claim(ctx, key, slot); err != nil {
-				return nil, err
-			}
-			defer unclaim()
-			rec, found, err := starts.findKey(ctx, key)
+		rec, found, unclaim, err := starts.earlierStart(ctx, key, slot)
+		if err != nil {
+			return nil, err
+		}
+		defer unclaim()
+		if found {
+			conflict := func(all []jobs.Job) error { return jobRunningConflict(r, all) }
+			ended, err := starts.repeat(ctx, r, route, p, key, rec, params, slot, conflict)
 			if err != nil {
 				return nil, err
 			}
-			if found {
-				// Nothing will be started, so nothing is left to keep others from.
-				unclaim()
-				ended, err := starts.repeat(ctx, r, route, p, key, rec, params, slot)
-				if err != nil {
-					return nil, err
-				}
-				return replayed[O](ctx, starts, shape, p, rec, ended)
-			}
+			return replayed[O](ctx, starts, shape, p, rec, ended)
 		}
 
 		waits := false
@@ -281,9 +274,7 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 			status.SetInt(http.StatusAccepted)
 		}
 		id := body.Field(shape.jobID).String()
-		if key != nil && len(q.JobIDs()) > 0 {
-			starts.saveAnswer(ctx, key, body.Addr().Interface())
-		}
+		starts.saveAnswer(ctx, q, body.Addr().Interface())
 		// Given back before the wait, so that a repeat is told the job runs instead of waiting here.
 		unclaim()
 		if !waits || id == "" {

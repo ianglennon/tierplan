@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
@@ -26,6 +27,9 @@ import (
 // Updating and skipping many workloads across the fleet in one action (plan 12-30, ENV-10, IMG-06, D-10, D-11, D-14, D-15). The
 // request names the workloads and the environment of each; the server judges every one of them itself, for the caller and as it is
 // now, and a workload that fails any test is named in the answer and does not stop the others. One job runs for each environment.
+//
+// The run takes an Idempotency-Key, one for all its jobs (D-18). A repeat starts nothing, and since no policy of the route
+// names an environment, it is judged for each environment again: it says nothing of one the caller can no longer see.
 
 const (
 	// The reasons an item of a bulk request was not taken.
@@ -83,15 +87,17 @@ type FleetBulkRefused struct {
 
 // FleetBulkRunBody is the answer of POST /api/fleet/updates/run.
 type FleetBulkRunBody struct {
-	BulkID  string             `json:"bulkId" doc:"The ID that ties every audit entry of the selection together (detail bulk)"`
+	BulkID  string             `json:"bulkId" doc:"The ID that ties every audit entry of the selection together (detail bulk). Empty only in the answer to a repeat whose first answer TierPlan lost"`
 	Jobs    []FleetBulkJob     `json:"jobs" doc:"One job for each environment that had workloads to update"`
 	Skipped []FleetBulkRefused `json:"skipped" doc:"The workloads that were not taken, and why. Items the caller may not update in an environment they may not read are named no_permission, as an environment that does not exist is"`
 }
 
 // FleetBulkRunOutput wraps FleetBulkRunBody for huma: 202 when at least one job started, 200 when every workload was skipped (D-20).
 // Each job has its own statusUrl and the answer sends no Location, because several jobs have no single status URL (D-22).
+// A repeat of a request with an Idempotency-Key whose jobs have all ended is a 200 too, with the first answer (D-18).
 type FleetBulkRunOutput struct {
 	httpx.JobsRetryAfter
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         FleetBulkRunBody
@@ -99,6 +105,7 @@ type FleetBulkRunOutput struct {
 
 // FleetBulkRunInput is the request of POST /api/fleet/updates/run.
 type FleetBulkRunInput struct {
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      FleetBulkRunRequest
@@ -153,7 +160,7 @@ type bulkEnvResult struct {
 
 // registerFleetBulk registers the fleet's bulk update and bulk skip routes.
 func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
-	httpx.Register(r, huma.Operation{
+	registerFleetStart(r, d, huma.Operation{
 		OperationID: "runFleetUpdates", Method: http.MethodPost, Path: "/api/fleet/updates/run",
 		Summary: "Update the selected workloads across environments",
 		Description: "Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. " +
@@ -184,20 +191,6 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 				}},
 			},
 		},
-	}, rbac.SelfServiceWrite, func(ctx context.Context, in *FleetBulkRunInput) (*FleetBulkRunOutput, error) {
-		p := httpx.PrincipalFrom(ctx)
-		if p == nil {
-			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
-		}
-		body, err := runFleetUpdates(ctx, d, p, in)
-		if err != nil {
-			return nil, err
-		}
-		out := &FleetBulkRunOutput{Status: http.StatusAccepted, CacheControl: "no-store", Body: body}
-		if len(body.Jobs) == 0 {
-			out.Status = http.StatusOK
-		}
-		return out, nil
 	})
 	httpx.Register(r, huma.Operation{
 		OperationID: "skipFleetUpdates", Method: http.MethodPost, Path: "/api/fleet/updates/skip",
@@ -218,6 +211,166 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 		}
 		return &FleetBulkSkipOutput{CacheControl: "no-store", Body: body}, nil
 	})
+}
+
+// fleetKeyDescription is what the Idempotency-Key does on the fleet run, where one key covers a job in each environment.
+const fleetKeyDescription = " With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice: one key covers all jobs of the run. " +
+	"While any of them runs, a repeat answers 409 job_running with the envId, jobId and statusUrl of each in jobs, and Retry-After. " +
+	"Once all have ended, interrupted included, a repeat answers 200 with the first answer: the same jobs and the same skipped workloads. " +
+	"The selection is not judged again, so to try again, the skipped workloads too, use a new key. " +
+	"A repeat names only the environments you can see now: the jobs and the skipped workloads of the others are left out of it, those skipped as no_permission aside. " +
+	"If TierPlan lost the first answer, that 200 has the jobs with their environments, and an empty bulkId and skipped list. " +
+	"A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true." +
+	jobKeyOwnDescription
+
+// registerFleetStart registers the fleet run with its Idempotency-Key. It runs a keyed start in the order registerStart
+// does, without the wait, which the run does not offer (D-14).
+func registerFleetStart(r *httpx.Router, d UpdatesDeps, op huma.Operation) {
+	starts := d.Starts
+	if starts == nil {
+		starts = NewJobStarts(JobsDeps{})
+	}
+	route := op.Method + " " + op.Path
+	describeKeyed(r, &op, fleetKeyDescription, "whose jobs have all ended")
+	// Appended, so it runs after the policy, which httpx.Register puts in front.
+	op.Middlewares = append(op.Middlewares, captureStart)
+
+	httpx.Register(r, op, rbac.SelfServiceWrite, func(ctx context.Context, in *FleetBulkRunInput) (*FleetBulkRunOutput, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		slot := &waitSlot{waits: starts.deps.Waits, p: p}
+		defer slot.release()
+
+		key, err := starts.startKey(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		rec, found, unclaim, err := starts.earlierStart(ctx, key, slot)
+		if err != nil {
+			return nil, err
+		}
+		defer unclaim()
+		if found {
+			see := fleetSight(ctx, d, p)
+			conflict := func(all []jobs.Job) error { return fleetRunning(r, see, all) }
+			ended, err := starts.repeat(ctx, r, route, p, key, rec, JobStartParams{}, slot, conflict)
+			if err != nil {
+				return nil, err
+			}
+			return replayFleetRun(starts, see, rec, ended)
+		}
+		// Held only while waiting for another request with the same key.
+		slot.release()
+
+		// One request for all environments of the run, so the hub counts the jobs of a token across them (D-22, D-23) and
+		// records the one key with each of them.
+		q := &jobs.Request{Key: key}
+		if p.Token != nil {
+			q.TokenID = p.Token.ID
+		}
+		body, err := runFleetUpdates(ctx, d, p, q, in)
+		if err != nil {
+			return nil, err
+		}
+		starts.saveAnswer(ctx, q, &body)
+		out := &FleetBulkRunOutput{Status: http.StatusAccepted, CacheControl: "no-store", Body: body}
+		if len(body.Jobs) == 0 {
+			out.Status = http.StatusOK
+		}
+		return out, nil
+	})
+}
+
+// fleetSight reports, for a repeat of a fleet run, whether the caller can see an environment now: the test the run itself
+// makes before it says anything of one. It is stricter than the job route, which shows a session the jobs it started
+// wherever they were. A check that cannot be made is an error, so that nothing is told or left out on a guess.
+func fleetSight(ctx context.Context, d UpdatesDeps, p *rbac.Principal) func(envID string) (bool, error) {
+	var perEnv map[string][]rbac.Perm
+	seen := map[string]bool{}
+	return func(envID string) (bool, error) {
+		if v, ok := seen[envID]; ok {
+			return v, nil
+		}
+		if d.Checker == nil {
+			return false, keyUnchecked()
+		}
+		if perEnv == nil {
+			_, perms, err := d.Checker.EffectivePermissions(ctx, p)
+			if err != nil {
+				d.log().Warn("could not check the permissions for a repeated bulk update", "error", err)
+				return false, keyUnchecked()
+			}
+			perEnv = perms
+		}
+		_, readable, err := bulkEnv(ctx, d, perEnv, envID)
+		// A disabled environment is still listed to those who may read it.
+		if err != nil && !errors.Is(err, httpx.ErrEnvDisabled) {
+			d.log().Warn("could not resolve an environment of a repeated bulk update", "environment", envID, "error", err)
+			return false, keyUnchecked()
+		}
+		seen[envID] = readable
+		return readable, nil
+	}
+}
+
+// fleetRunning is the 409 of a repeated run while a job of it runs, one the caller cannot see included (D-18). It names the
+// jobs of the environments the caller can see.
+func fleetRunning(r *httpx.Router, see func(string) (bool, error), all []jobs.Job) error {
+	var named []JobStartRef
+	for _, job := range all {
+		ok, err := see(job.EnvID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			named = append(named, JobStartRef{EnvID: job.EnvID, JobID: job.ID, StatusURL: r.JobStatusURL(job.ID)})
+		}
+	}
+	return jobRunningProblem("", "", named)
+}
+
+// replayFleetRun is the 200 of a repeated run whose jobs have ended: the first answer, or without one the jobs on record
+// (D-36), less what is of an environment the caller can no longer see. A workload skipped as no_permission stays: that is
+// what a run tells someone who cannot see its environment, or names one that does not exist.
+func replayFleetRun(starts *JobStarts, see func(string) (bool, error), rec jobs.RecordedKey, ended []jobs.Job) (*FleetBulkRunOutput, error) {
+	var first FleetBulkRunBody
+	recorded := rec.Answer != nil
+	if recorded {
+		if err := json.Unmarshal(rec.Answer, &first); err != nil {
+			starts.deps.Log.Error("could not read the first answer of a start with an Idempotency-Key", "error", err)
+			first, recorded = FleetBulkRunBody{}, false
+		}
+	}
+	if !recorded {
+		for _, job := range ended {
+			first.Jobs = append(first.Jobs, FleetBulkJob{EnvID: job.EnvID, JobID: job.ID})
+		}
+	}
+	body := FleetBulkRunBody{BulkID: first.BulkID, Jobs: []FleetBulkJob{}, Skipped: []FleetBulkRefused{}}
+	for _, job := range first.Jobs {
+		ok, err := see(job.EnvID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			body.Jobs = append(body.Jobs, job)
+		}
+	}
+	for _, s := range first.Skipped {
+		ok := s.Reason == bulkNoPermission
+		if !ok {
+			var err error
+			if ok, err = see(s.EnvID); err != nil {
+				return nil, err
+			}
+		}
+		if ok {
+			body.Skipped = append(body.Skipped, s)
+		}
+	}
+	return &FleetBulkRunOutput{JobReplay: JobReplay{Replayed: "true"}, Status: http.StatusOK, CacheControl: "no-store", Body: body}, nil
 }
 
 // bulkEnv resolves an environment of a request, as a person may know it: one that does not exist, or that the caller may not read,
@@ -244,8 +397,8 @@ func (d UpdatesDeps) bulkReadiness() error {
 	return nil
 }
 
-// runFleetUpdates judges the items of a request and starts one bulk job for each environment that has some left.
-func runFleetUpdates(ctx context.Context, d UpdatesDeps, p *rbac.Principal, in *FleetBulkRunInput) (FleetBulkRunBody, error) {
+// runFleetUpdates judges the items of a request and starts one bulk job for each environment that has some left, each for q.
+func runFleetUpdates(ctx context.Context, d UpdatesDeps, p *rbac.Principal, q *jobs.Request, in *FleetBulkRunInput) (FleetBulkRunBody, error) {
 	if err := d.bulkReadiness(); err != nil {
 		return FleetBulkRunBody{}, err
 	}
@@ -259,11 +412,6 @@ func runFleetUpdates(ctx context.Context, d UpdatesDeps, p *rbac.Principal, in *
 	}
 	order, groups := groupByEnv(in.Body.Items, func(it FleetBulkItem) string { return it.EnvID })
 
-	// One request for all environments of the run, so the hub counts the jobs of a token across them (D-22, D-23).
-	q := &jobs.Request{}
-	if p.Token != nil {
-		q.TokenID = p.Token.ID
-	}
 	ctx = jobs.WithRequest(ctx, q)
 
 	results := make([]bulkEnvResult, len(order))

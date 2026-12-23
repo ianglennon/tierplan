@@ -4955,7 +4955,7 @@ export interface paths {
         put?: never;
         /**
          * Update the selected workloads across environments
-         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. At most 5 jobs of one user run at once, and at most 3 for one API token: a token's run starts jobs in at most three environments, one less for each job the token already has running, and the workloads of the other environments are too_many_jobs. Which environments are started is not promised. 503 jobs_unavailable with Retry-After when no job started because one could not be recorded; when other environments did start, the workloads of those that could not be recorded are skipped jobs_unavailable. The route takes no wait: follow each job at its statusUrl. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: TierPlan could not record the job, and nothing was started for that workload.
+         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. At most 5 jobs of one user run at once, and at most 3 for one API token: a token's run starts jobs in at most three environments, one less for each job the token already has running, and the workloads of the other environments are too_many_jobs. Which environments are started is not promised. 503 jobs_unavailable with Retry-After when no job started because one could not be recorded; when other environments did start, the workloads of those that could not be recorded are skipped jobs_unavailable. The route takes no wait: follow each job at its statusUrl. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: TierPlan could not record the job, and nothing was started for that workload. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice: one key covers all jobs of the run. While any of them runs, a repeat answers 409 job_running with the envId, jobId and statusUrl of each in jobs, and Retry-After. Once all have ended, interrupted included, a repeat answers 200 with the first answer: the same jobs and the same skipped workloads. The selection is not judged again, so to try again, the skipped workloads too, use a new key. A repeat names only the environments you can see now: the jobs and the skipped workloads of the others are left out of it, those skipped as no_permission aside. If TierPlan lost the first answer, that 200 has the jobs with their environments, and an empty bulkId and skipped list. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["runFleetUpdates"];
         delete?: never;
@@ -9694,7 +9694,7 @@ export interface components {
             reason: "no_permission" | "not_selectable" | "offline" | "locked" | "moved" | "not_updatable" | "too_many_jobs" | "jobs_unavailable";
         };
         FleetBulkRunBody: {
-            /** @description The ID that ties every audit entry of the selection together (detail bulk) */
+            /** @description The ID that ties every audit entry of the selection together (detail bulk). Empty only in the answer to a repeat whose first answer TierPlan lost */
             bulkId: string;
             /** @description One job for each environment that had workloads to update */
             jobs: components["schemas"]["FleetBulkJob"][] | null;
@@ -13559,7 +13559,7 @@ export interface components {
             instance?: string;
             /** @description With job_running, the job the key started */
             jobId?: string;
-            /** @description With job_running, every job of a key that started several */
+            /** @description With job_running, every job of a fleet update run or of another key that started several; a fleet update run names the jobs of the environments you can see */
             jobs?: components["schemas"]["JobStartRef"][] | null;
             /**
              * Format: int64
@@ -13583,6 +13583,8 @@ export interface components {
             type: string;
         };
         JobStartRef: {
+            /** @description The environment's ID, in the answer to a repeat of a fleet update run; left out otherwise */
+            envId?: string;
             /** @description The job's ID */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId} */
@@ -32920,7 +32922,10 @@ export interface operations {
     runFleetUpdates: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -32930,10 +32935,11 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Nothing was started: every workload is named in skipped */
+            /** @description Nothing was started: every workload is named in skipped. Also a repeat of a request with an Idempotency-Key whose jobs have all ended */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -32949,6 +32955,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetBulkRunBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
