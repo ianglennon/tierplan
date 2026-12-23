@@ -11444,6 +11444,11 @@ export interface components {
             detail?: string;
             /** @description The image ID the request named */
             imageId: string;
+            /**
+             * Format: int64
+             * @description Scope unused only: how many names were taken off an image that was not removed, because the removal stopped part way or the image was kept. Absent when no name was taken off, and when the image was removed
+             */
+            namesRemoved?: number;
             /** @description The node ID the request named */
             nodeId: string;
             /**

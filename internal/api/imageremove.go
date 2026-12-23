@@ -79,6 +79,8 @@ type ImageRemoveResult struct {
 	UserCount int             `json:"userCount,omitempty" doc:"Scope unused only: how many users there are, which can be more than users lists"`
 	Source    string          `json:"source,omitempty" enum:"label,janitor,stack,services,containers,records" doc:"Scope unused only. With code kept: who said to keep the image, its tierplan.keep=true label (label), the Janitor page (janitor) or TierPlan's records (records). With code cannot_tell: what could not be read, the images of a stack (stack), the swarm's services (services), the node's containers (containers) or TierPlan's own records (records)"`
 	Until     string          `json:"until,omitempty" format:"date-time" doc:"Scope unused only, code recently_pulled: from when the image can be deleted, RFC 3339 in UTC. Absent when nobody can say"`
+	// NamesRemoved tells apart an image that was left as it was from one that was left with fewer names.
+	NamesRemoved int `json:"namesRemoved,omitempty" minimum:"0" doc:"Scope unused only: how many names were taken off an image that was not removed, because the removal stopped part way or the image was kept. Absent when no name was taken off, and when the image was removed"`
 }
 
 // ImageRemoveResponse is the per-target outcome, in request order.
