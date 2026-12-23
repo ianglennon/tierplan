@@ -689,6 +689,10 @@ func TestRestoreApplyAnswersTheJobThatASignedInAdminReads(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("Cache-Control = %q", cc)
 	}
+	// The page does not show the ID, so the log names it (docs/backup.md).
+	if logs := f.logs.String(); !strings.Contains(logs, `"msg":"restore accepted, TierPlan restarts to swap the database in","job":"`+got.JobID+`"`) {
+		t.Errorf("the log does not name the job of the accepted restore: %s", logs)
+	}
 
 	job, ok := hub.Get(got.JobID)
 	if !ok {

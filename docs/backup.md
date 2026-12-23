@@ -179,6 +179,22 @@ restore works.
 If the public URL stored in the backup is not the address you are using, the summary says so.
 After signing in, check **Settings, General**, or set `TIERPLAN_PUBLIC_URL`.
 
+#### What became of a restore
+
+A restore from this page is a job, so you can ask afterwards how it ended. The answer to the restore carries the job's
+ID as `jobId`. The page does not show it, so take it from TierPlan's log, on the line `restore accepted`. After the
+restart, sign in as an instance admin of the instance that is now running, and in the same browser open
+`/api/jobs/<jobId>` under your TierPlan's address. Its `state` says:
+
+- `done`: the backup is in place.
+- `failed`, with the code `restore_rolled_back`: the restored database could not start, and TierPlan went back to the
+  snapshot.
+- `interrupted`: the restore may not have been applied, because TierPlan was stopped or the replacement itself failed.
+  Look at what is in TierPlan now, and at the log.
+
+It can be read for 7 days. An API token cannot read it. The setup wizard's restore and the command line make no job, and
+a restore started by an older version of TierPlan has none.
+
 ### 3. The command line, with TierPlan stopped
 
 Use this when TierPlan will not start, or you would rather not restore through the browser. It
@@ -239,6 +255,9 @@ dashboard that used a token now gets `401 invalid_token`, so create a new token 
 **API tokens** in their user menu, and an instance admin does it on a service account's page. Nothing has to be
 turned back on. A token that was revoked after the backup was taken stays dead, because the restore deletes every
 token.
+
+Job results and idempotency keys are not part of a backup either, so a restored instance starts with neither. The one
+result it gains is that of the restore itself, which is written as it starts.
 
 ### If you put back a copy of the data directory instead
 

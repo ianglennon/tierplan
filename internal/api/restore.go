@@ -768,6 +768,10 @@ func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source str
 		return "", a.restoreProblem("restart", backup.ErrRestoreBusy)
 	}
 	accepted = true
+	if jobID != "" {
+		// The Settings page does not show the ID, so the log is where an admin finds it after signing in again.
+		a.Log.Info("restore accepted, TierPlan restarts to swap the database in", "job", jobID)
+	}
 	return jobID, nil
 }
 
