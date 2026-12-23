@@ -47,6 +47,9 @@ const (
 	LabelAuditHMAC = "tierplan/audit-hmac/v1"
 	LabelVaultAEAD = "tierplan/vault-aead/v1"
 	LabelCSRF      = "tierplan/csrf/v1"
+	// The key under which an Idempotency-Key and its request are stored as HMACs. A rotation of the master key makes
+	// the keys stored under the old one unknown.
+	LabelIdempotencyHMAC = "tierplan/idempotency-hmac/v1"
 
 	// Sealing contexts that more than one package must agree on. The CA key
 	// context is followed by the environment ID, the registry credential one by

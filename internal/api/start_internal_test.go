@@ -28,6 +28,11 @@ import (
 
 type probeStartInput struct{ JobStartParams }
 
+type keyedStartInput struct {
+	JobStartParams
+	IdempotencyParams
+}
+
 type probeStartBody struct {
 	httpx.JobLink
 	JobOutcome
@@ -125,6 +130,7 @@ func TestStartWaitRefusesAShapeItCannotServe(t *testing.T) {
 		in, out reflect.Type
 		why     string
 	}{
+		"a key without the replay":     {reflect.TypeFor[keyedStartInput](), out, "api.JobReplay"},
 		"input without the parameters": {reflect.TypeFor[struct{}](), out, "JobStartParams"},
 		"output without the link":      {in, reflect.TypeFor[noLocation](), "httpx.JobLocation"},
 		"output without a status":      {in, reflect.TypeFor[noStatus](), "Status"},

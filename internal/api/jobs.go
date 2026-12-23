@@ -81,6 +81,11 @@ type JobsDeps struct {
 	recheck func(ctx context.Context, d JobsDeps, p *rbac.Principal, id string) error
 	// TokensEnabled reports whether API tokens are turned on, so a wait ended by the off switch answers 403. Nil means on.
 	TokensEnabled func() bool
+	// IdempotencySecret is the key under which a start's Idempotency-Key and request are stored as HMACs. With none, or
+	// with a Store that keeps no keys, a start that sends a key is 503 jobs_unavailable and starts nothing.
+	IdempotencySecret []byte
+	// Now is the clock a key's age is judged by. Nil means time.Now.
+	Now func() time.Time
 }
 
 // withDefaults is d with what was left out filled in, for the job route and the start routes alike.
@@ -93,6 +98,9 @@ func (d JobsDeps) withDefaults() JobsDeps {
 	}
 	if d.RecheckEvery <= 0 {
 		d.RecheckEvery = defaultJobWaitRecheck
+	}
+	if d.Now == nil {
+		d.Now = time.Now
 	}
 	return d
 }
