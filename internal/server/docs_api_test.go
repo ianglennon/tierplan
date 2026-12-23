@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -64,24 +65,27 @@ func apiExample(doc, marker string) (string, bool) {
 	return "", false
 }
 
-// apiStep is one answer of the stand-in server.
+// apiStep is one answer of the stand-in server. A step with drop set reads the request and closes the
+// connection without answering.
 type apiStep struct {
 	status     int
 	retryAfter string
 	body       string
+	drop       bool
 }
 
-// apiFake is a stand-in for TierPlan with the three routes the example calls. start and wait are answered in
-// order and the last one repeats.
+// apiFake is a stand-in for TierPlan with the two routes the example calls: the draft, and the start that
+// is sent again until the deploy has ended. start is answered in order and the last one repeats. Like
+// TierPlan it takes a repeat only when it is the request the key was first used for, so another key, other
+// bytes or other parameters are complaints.
 type apiFake struct {
 	prefix string // the base path TierPlan would be served under
 	draft  apiStep
 	start  []apiStep
-	wait   []apiStep
 
 	mu         sync.Mutex
 	nStart     int
-	nWait      int
+	key, body  string   // of the first start
 	seen       []string // "METHOD path" of each request
 	complaints []string // a request the example should never have made
 }
@@ -90,6 +94,41 @@ func (f *apiFake) next(steps []apiStep, n *int) apiStep {
 	s := steps[min(*n, len(steps)-1)]
 	*n++
 	return s
+}
+
+// checkStart complains about a start that is not the one request the example may send.
+func (f *apiFake) checkStart(r *http.Request) {
+	raw, err := io.ReadAll(r.Body)
+	var in struct {
+		DraftVersion int `json:"draftVersion"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &in)
+	}
+	if err != nil || in.DraftVersion != 3 {
+		f.complaints = append(f.complaints, fmt.Sprintf("the deploy named draft version %d (error %v), the draft is at 3", in.DraftVersion, err))
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		f.complaints = append(f.complaints, "the deploy was sent as "+ct)
+	}
+	if q := r.URL.Query(); q.Get("wait") != "true" || q.Get("timeout") != "30" {
+		f.complaints = append(f.complaints, "the deploy was not sent with wait=true and timeout=30: "+r.URL.RawQuery)
+	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 || keys[0] == "" {
+		f.complaints = append(f.complaints, fmt.Sprintf("a start with %d Idempotency-Key headers", len(keys)))
+		return
+	}
+	if f.key == "" {
+		f.key, f.body = keys[0], string(raw)
+		return
+	}
+	if keys[0] != f.key {
+		f.complaints = append(f.complaints, "a repeat with another key, which would start a second deploy")
+	}
+	if string(raw) != f.body {
+		f.complaints = append(f.complaints, "a repeat with other bytes: "+string(raw))
+	}
 }
 
 func (f *apiFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,24 +146,14 @@ func (f *apiFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == f.prefix+"/api/env/e1/stacks/s1/draft":
 		step = f.draft
 	case r.Method == http.MethodPost && r.URL.Path == f.prefix+"/api/env/e1/stacks/s1/deploys":
-		var in struct {
-			DraftVersion int `json:"draftVersion"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.DraftVersion != 3 {
-			f.complaints = append(f.complaints, fmt.Sprintf("the deploy named draft version %d (error %v), the draft is at 3", in.DraftVersion, err))
-		}
-		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-			f.complaints = append(f.complaints, "the deploy was sent as "+ct)
-		}
+		f.checkStart(r)
 		step = f.next(f.start, &f.nStart)
-	case r.Method == http.MethodGet && r.URL.Path == f.prefix+"/api/jobs/j1":
-		if r.URL.Query().Get("wait") != "true" {
-			f.complaints = append(f.complaints, "the status was asked for without wait=true")
-		}
-		step = f.next(f.wait, &f.nWait)
 	default:
 		f.complaints = append(f.complaints, "a request to a route the example does not use: "+r.Method+" "+r.URL.Path)
 		step = apiStep{status: http.StatusTeapot, body: `{}`}
+	}
+	if step.drop {
+		panic(http.ErrAbortHandler) // the server closes the connection and logs nothing
 	}
 	if step.retryAfter != "" {
 		w.Header().Set("Retry-After", step.retryAfter)
@@ -135,12 +164,15 @@ func (f *apiFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	apiDraftBody  = `{"version":3,"isDraft":true}`
-	apiJobStarted = `{"jobId":"j1","revision":4,"statusUrl":"%s/api/jobs/j1"}`
+	apiDraftBody = `{"version":3,"isDraft":true}`
+	// The 202 of a start, and the 200 of one that saw its deploy end, which holds the job.
+	apiJobStarted = `{"jobId":"j1","revision":4,"statusUrl":"/api/jobs/j1"}`
+	apiJobEnded   = `{"jobId":"j1","revision":4,"statusUrl":"/api/jobs/j1","job":%s}`
 	apiJobDone    = `{"id":"j1","kind":"stack.deploy","envId":"e1","state":"done","items":[{"id":"web","label":"web","state":"done"}]}`
 	apiJobFailed  = `{"id":"j1","kind":"stack.deploy","envId":"e1","state":"failed","items":[{"id":"web","label":"web","state":"failed","code":"image_not_found","message":"the image nginx:nope was not found"}]}`
-	apiJobRunning = `{"id":"j1","kind":"stack.deploy","envId":"e1","state":"running","items":[]}`
+	apiJobCutOff  = `{"id":"j1","kind":"stack.deploy","envId":"e1","state":"interrupted","items":[{"id":"web","label":"web","state":"failed","code":"interrupted","message":"TierPlan stopped before this job had ended."}]}`
 	apiProblem    = `{"type":"%s","title":"x","status":%d,"detail":"%s"}`
+	apiConflict   = `{"type":"job_running","title":"Conflict","status":409,"detail":"the job still runs","jobId":"j1","statusUrl":"/api/jobs/j1"}`
 )
 
 // TestDocsAPIJobExample runs the deploy example of docs/api.md with bash, curl and jq against a stand-in TLS
@@ -163,106 +195,117 @@ func TestDocsAPIJobExample(t *testing.T) {
 		prefix     string
 		draft      apiStep
 		start      []apiStep
-		wait       []apiStep
 		unset      string // a variable to leave out
-		wantExit   func(code int) bool
+		deployKey  string // DEPLOY_KEY, left out when empty
+		wantExit   int
 		wantStderr []string
 		wantStdout []string
 		wantSleeps []string
-		wantSeen   []string
+		wantStarts int // how often the start was sent
 	}
-	startOK := func(prefix string) apiStep {
-		return apiStep{status: 202, retryAfter: "2", body: fmt.Sprintf(apiJobStarted, prefix)}
-	}
-	zero := func(c int) bool { return c == 0 }
-	one := func(c int) bool { return c == 1 }
-	two := func(c int) bool { return c == 2 }
 	draftOK := apiStep{status: 200, body: apiDraftBody}
+	started := apiStep{status: 202, retryAfter: "3", body: apiJobStarted}
+	running := apiStep{status: 409, retryAfter: "2", body: apiConflict}
+	ended := func(job string) apiStep { return apiStep{status: 200, body: fmt.Sprintf(apiJobEnded, job)} }
+	problem := func(status int, retryAfter, code, detail string) apiStep {
+		return apiStep{status: status, retryAfter: retryAfter, body: fmt.Sprintf(apiProblem, code, status, detail)}
+	}
+	capped := problem(429, "7", "too_many_deploys", "5 jobs are running")
+	unavailable := problem(503, "5", "jobs_unavailable", "not now")
+	drop := apiStep{drop: true}
+	// refusedAtOnce is a case for an answer the script must not send again.
+	refusedAtOnce := func(status int, code, detail string) testCase {
+		return testCase{
+			name: fmt.Sprintf("%d %s ends the script at once", status, code), draft: draftOK,
+			start: []apiStep{problem(status, "", code, detail)}, wantExit: 1,
+			wantStderr: []string{"the deploy was refused", fmt.Sprintf("HTTP %d", status), code, detail},
+			wantStarts: 1,
+		}
+	}
 	cases := []testCase{
 		{
-			name: "done after a 429, a 202 and a 503", draft: draftOK,
-			start: []apiStep{
-				{status: 429, retryAfter: "7", body: fmt.Sprintf(apiProblem, "too_many_deploys", 429, "5 jobs are running")},
-				startOK(""),
-			},
-			wait: []apiStep{
-				{status: 202, retryAfter: "3", body: apiJobRunning},
-				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
-				{status: 200, body: apiJobDone},
-			},
-			wantExit:   zero,
-			wantStdout: []string{"deploy j1 started", "deploy j1 ended: done"},
-			wantSleeps: []string{"7", "3", "5"},
-			wantSeen: []string{
-				"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys", "POST /api/env/e1/stacks/s1/deploys",
-				"GET /api/jobs/j1", "GET /api/jobs/j1", "GET /api/jobs/j1",
-			},
+			name: "done at once", draft: draftOK, start: []apiStep{ended(apiJobDone)},
+			wantStdout: []string{"deploy j1 ended: done"}, wantStarts: 1,
 		},
 		{
-			name: "a final state failed", draft: draftOK,
-			start:      []apiStep{startOK("")},
-			wait:       []apiStep{{status: 200, body: apiJobFailed}},
-			wantExit:   one,
+			name: "done after a 429, a 202, a 409 job_running and a 503", draft: draftOK,
+			start:      []apiStep{capped, started, running, unavailable, ended(apiJobDone)},
+			wantStdout: []string{"deploy j1 is running", "deploy j1 ended: done"},
+			wantSleeps: []string{"7", "3", "2", "5"}, wantStarts: 5,
+		},
+		{
+			name: "a final state failed", draft: draftOK, start: []apiStep{ended(apiJobFailed)}, wantExit: 1,
 			wantStdout: []string{"deploy j1 ended: failed"},
-			wantStderr: []string{"image_not_found", "the image nginx:nope was not found"},
-			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys", "GET /api/jobs/j1"},
+			wantStderr: []string{"web: failed", "image_not_found", "the image nginx:nope was not found"}, wantStarts: 1,
 		},
 		{
-			name: "404 on the wait", draft: draftOK,
-			start:      []apiStep{startOK("")},
-			wait:       []apiStep{{status: 404, body: fmt.Sprintf(apiProblem, "job_not_found", 404, "gone")}},
-			wantExit:   one,
-			wantStderr: []string{"job j1"},
-			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys", "GET /api/jobs/j1"},
+			name: "a final state interrupted", draft: draftOK, start: []apiStep{started, ended(apiJobCutOff)}, wantExit: 1,
+			wantStdout: []string{"deploy j1 ended: interrupted"},
+			wantStderr: []string{"web: failed interrupted"},
+			wantSleeps: []string{"3"}, wantStarts: 2,
+		},
+		{
+			name: "the connection drops on the first try", draft: draftOK, start: []apiStep{drop, ended(apiJobDone)},
+			wantStdout: []string{"deploy j1 ended: done"},
+			wantSleeps: []string{"2"}, wantStarts: 2,
+		},
+		{
+			// A reverse proxy answers for a TierPlan it cannot reach, with a page that is not JSON.
+			name: "a proxy that cannot reach TierPlan", draft: draftOK,
+			start: []apiStep{
+				{status: 502, body: "<html>bad gateway</html>"}, {status: 504, body: "<html>timeout</html>"}, ended(apiJobDone),
+			},
+			wantStdout: []string{"deploy j1 ended: done"},
+			wantSleeps: []string{"2", "2"}, wantStarts: 3,
+		},
+		refusedAtOnce(409, "operation_locked", "another operation holds the environment"),
+		refusedAtOnce(422, "idempotency_key_mismatch", "this key was used for another request"),
+		refusedAtOnce(403, "token_read_only", "this token may only read"),
+		{
+			name: "a refusal while the deploy runs", draft: draftOK,
+			start:    []apiStep{started, problem(401, "", "invalid_token", "the token is not valid")},
+			wantExit: 1, wantStderr: []string{"HTTP 401", "invalid_token", "deploy j1 may still be running"},
+			wantSleeps: []string{"3"}, wantStarts: 2,
+		},
+		{
+			name: "a 429 that does not end", draft: draftOK, start: []apiStep{capped}, wantExit: 1,
+			wantStderr: []string{"gave up", "HTTP 429", "may still be running", "DEPLOY_KEY=my-key"}, deployKey: "my-key",
+			wantSleeps: slices.Repeat([]string{"7"}, 19), wantStarts: 20,
 		},
 		{
 			// One answer of 202 starts the count again, so the script gives up after 20 in a row and not 20 in all.
-			name: "a 503 that does not end", draft: draftOK,
-			start: []apiStep{startOK("")},
-			wait: []apiStep{
-				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
-				{status: 202, retryAfter: "3", body: apiJobRunning},
-				{status: 503, retryAfter: "5", body: fmt.Sprintf(apiProblem, "jobs_unavailable", 503, "not now")},
-			},
-			wantExit:   one,
-			wantStderr: []string{"gave up waiting for job j1", "HTTP 503", "may still be running"},
-			wantSleeps: append([]string{"5", "3"}, slices.Repeat([]string{"5"}, 19)...),
-			wantSeen: append([]string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys"},
-				slices.Repeat([]string{"GET /api/jobs/j1"}, 22)...),
+			name: "a 503 that does not end", draft: draftOK, start: []apiStep{unavailable, started, unavailable},
+			wantExit: 1, wantStderr: []string{"gave up", "HTTP 503", "may still be running"},
+			wantSleeps: append([]string{"5", "3"}, slices.Repeat([]string{"5"}, 19)...), wantStarts: 22,
 		},
 		{
-			name: "409 operation_locked on the start", draft: draftOK,
-			start:      []apiStep{{status: 409, body: fmt.Sprintf(apiProblem, "operation_locked", 409, "another operation holds the environment")}},
-			wantExit:   one,
-			wantStderr: []string{"operation_locked", "another operation holds the environment"},
-			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft", "POST /api/env/e1/stacks/s1/deploys"},
+			name: "no answer at all, without end", draft: draftOK, start: []apiStep{drop}, wantExit: 1,
+			wantStderr: []string{"gave up", "may still be running"},
+			wantSleeps: slices.Repeat([]string{"2"}, 19), wantStarts: 20,
 		},
 		{
-			name: "a base path", prefix: "/tierplan", draft: draftOK,
-			start:      []apiStep{startOK("/tierplan")},
-			wait:       []apiStep{{status: 200, body: apiJobDone}},
-			wantExit:   zero,
-			wantStdout: []string{"deploy j1 ended: done"},
-			wantSeen: []string{
-				"GET /tierplan/api/env/e1/stacks/s1/draft", "POST /tierplan/api/env/e1/stacks/s1/deploys", "GET /tierplan/api/jobs/j1",
-			},
+			name: "a key of the caller's own", deployKey: "ci-run-42", draft: draftOK,
+			start: []apiStep{started, ended(apiJobDone)}, wantStdout: []string{"deploy j1 ended: done"},
+			wantSleeps: []string{"3"}, wantStarts: 2,
+		},
+		{
+			name: "a base path", prefix: "/tierplan", draft: draftOK, start: []apiStep{ended(apiJobDone)},
+			wantStdout: []string{"deploy j1 ended: done"}, wantStarts: 1,
 		},
 		{
 			name: "a stack with no saved draft", draft: apiStep{status: 200, body: `{"version":0,"isDraft":false}`},
-			wantExit:   one,
-			wantStderr: []string{"no saved draft"},
-			wantSeen:   []string{"GET /api/env/e1/stacks/s1/draft"},
+			wantExit: 1, wantStderr: []string{"no saved draft"},
 		},
 		{
 			name: "a variable that is not set", unset: "STACK_ID",
-			wantExit:   two,
-			wantStderr: []string{"STACK_ID is not set"},
+			wantExit: 2, wantStderr: []string{"STACK_ID is not set"},
 		},
 	}
 
+	madeKey := regexp.MustCompile(`^deploy-[0-9a-f]{32}$`)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := &apiFake{prefix: tc.prefix, draft: tc.draft, start: tc.start, wait: tc.wait}
+			fake := &apiFake{prefix: tc.prefix, draft: tc.draft, start: tc.start}
 			srv := httptest.NewTLSServer(fake)
 			defer srv.Close()
 
@@ -295,6 +338,9 @@ func TestDocsAPIJobExample(t *testing.T) {
 				"TIERPLAN_TOKEN=" + apiTestToken,
 				"ENV_ID=e1", "STACK_ID=s1",
 			}
+			if tc.deployKey != "" {
+				env = append(env, "DEPLOY_KEY="+tc.deployKey)
+			}
 			if tc.unset != "" {
 				var kept []string
 				for _, e := range env {
@@ -321,8 +367,8 @@ func TestDocsAPIJobExample(t *testing.T) {
 			}
 			report := fmt.Sprintf("exit %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 
-			if !tc.wantExit(code) {
-				t.Errorf("unexpected exit code\n%s", report)
+			if code != tc.wantExit {
+				t.Errorf("want exit %d\n%s", tc.wantExit, report)
 			}
 			for _, w := range tc.wantStdout {
 				if !strings.Contains(stdout.String(), w) {
@@ -343,11 +389,22 @@ func TestDocsAPIJobExample(t *testing.T) {
 			for _, c := range fake.complaints {
 				t.Errorf("%s", c)
 			}
-			if tc.wantSeen != nil && strings.Join(fake.seen, "\n") != strings.Join(tc.wantSeen, "\n") {
-				t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(fake.seen, "\n"), strings.Join(tc.wantSeen, "\n"))
+			var want []string
+			if tc.unset == "" {
+				want = append(want, "GET "+tc.prefix+"/api/env/e1/stacks/s1/draft")
+				want = append(want, slices.Repeat([]string{"POST " + tc.prefix + "/api/env/e1/stacks/s1/deploys"}, tc.wantStarts)...)
 			}
-			if tc.wantSeen == nil && len(fake.seen) != 0 {
-				t.Errorf("no request was expected, got %v", fake.seen)
+			if strings.Join(fake.seen, "\n") != strings.Join(want, "\n") {
+				t.Errorf("requests:\n%s\nwant:\n%s\n%s", strings.Join(fake.seen, "\n"), strings.Join(want, "\n"), report)
+			}
+			switch {
+			case tc.wantStarts == 0:
+			case tc.deployKey != "":
+				if fake.key != tc.deployKey {
+					t.Errorf("the key was %q, want DEPLOY_KEY %q", fake.key, tc.deployKey)
+				}
+			case !madeKey.MatchString(fake.key):
+				t.Errorf("the made key is %q, want one of 32 random hex digits", fake.key)
 			}
 			var sleeps []string
 			if b, err := os.ReadFile(sleepLog); err == nil { //nolint:gosec // G304: a file of this test's own temporary folder
@@ -387,6 +444,10 @@ func apiLimitRows(t *testing.T) []guidePhrase {
 		{apiLimitsSection, fmt.Sprintf("%d failed attempts", bearerFailBurst)},
 		{apiLimitsSection, "then one more every " + guideWords(bearerFailEvery)},
 		{apiLimitsSection, fmt.Sprintf("At most %d jobs running at once", jobs.DefaultMaxRunningPerUser)},
+		{apiLimitsSection, fmt.Sprintf("At most %d of them for one API token", jobs.DefaultMaxRunningPerToken)},
+		// An Idempotency-Key's time is said twice too: among the limits and beside the script.
+		{apiLimitsSection, "known for " + guideWords(jobstore.KeyLifetime) + " from its first use"},
+		{apiDeploySection, "for " + guideWords(jobstore.KeyLifetime) + " from its first use"},
 		{apiLimitsSection, fmt.Sprintf("At most %d waits at once", api.DefaultMaxWaits)},
 		{apiLimitsSection, fmt.Sprintf("From %d to %d seconds", int(*timeout.Schema.Minimum), int(*timeout.Schema.Maximum))},
 		{apiLimitsSection, fmt.Sprintf("%d by default", int(def))},
@@ -394,6 +455,7 @@ func apiLimitRows(t *testing.T) []guidePhrase {
 		{apiLimitsSection, jobCountPhrase(jobstore.MaxEnded)},
 		{apiLimitsSection, jobFloorPhrase(jobstore.MinRetention)},
 		{apiLimitsSection, fmt.Sprintf("above %d KiB", jobstore.MaxItemsBytes>>10)},
+		{apiLimitsSection, "once the job has left memory, " + guideWords(jobs.DefaultRetention) + " after it ends"},
 		// What a 404 on a job means is said twice: among the limits and beside the deploy script.
 		{apiLimitsSection, "ended more than " + accessDays(jobstore.Retention) + " ago"},
 		{apiDeploySection, "ended more than " + accessDays(jobstore.Retention) + " ago"},

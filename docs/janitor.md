@@ -153,7 +153,7 @@ Every run, scheduled or started by a person, is recorded: how it started and who
 
 A run is kept for 90 days or until it is outside the newest 100 runs of its environment, whichever keeps more. An instance admin changes both numbers on the Settings page (7 to 3650 days, 10 to 1000 runs); lowering either asks first and says how many run records the save will delete. Old runs are removed when the server starts and after each run, along with their crash evidence. A server that stops mid-run leaves a run that is marked failed with the reason that the server restarted when it starts again.
 
-A run the hub refused because the admin already has the most jobs running is recorded as failed. A run's own page is the record: the Jobs list can show a run as failed or partial when the run record says completed, because a container that was in use or no longer stale counts as a skipped job there but as a safe result in the run.
+A scheduled run that was refused because the admin already has the most jobs running is recorded as failed. A **Clean now** that is refused, at a limit of running jobs (5 for one person, 3 for one API token) or because the job could not be recorded, is not kept in the history: whoever asked has the refusal as the answer. A run's own page is the record: the Jobs list can show a run as failed or partial when the run record says completed, because a container that was in use or no longer stale counts as a skipped job there but as a safe result in the run.
 
 ## Crash evidence
 

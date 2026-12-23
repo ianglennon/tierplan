@@ -74,12 +74,14 @@ When a token is about to expire or may have leaked, rotate it in TierPlan ([the 
 
 ## Start a deploy and wait for it
 
-This script starts a deploy of a stack that already exists, waits until the deploy has ended, and exits 0 only if it worked. It needs a **read and write** token, because starting a deploy changes things. It reads four variables, and stops with a message when one is missing:
+This script starts a deploy of a stack that already exists, waits until the deploy has ended, and exits 0 only if it worked. It needs a **read and write** token, because starting a deploy changes things. It does both with one request, which carries an `Idempotency-Key` and so is safe to send again: after a timeout or a lost connection it asks about the deploy it already started, and starts no second one. It reads four variables, and stops with a message when one is missing:
 
 - `TIERPLAN_URL`, the address of TierPlan, with its base path if you use one
 - `TIERPLAN_TOKEN`, the token
 - `ENV_ID`, the environment's ID
 - `STACK_ID`, the stack's ID
+
+A fifth, `DEPLOY_KEY`, is optional: your own name for this deploy. Without it the script makes a random one.
 
 You find the IDs with two read calls: `curl ... "$TIERPLAN_URL/api/environments" | jq '.items[] | {id, name}'` and `curl ... "$TIERPLAN_URL/api/env/$ENV_ID/stacks" | jq '.items[] | select(.managed) | {id, name}'`, sent with the same header as above. Only a stack that TierPlan manages has an ID to deploy.
 
@@ -97,17 +99,15 @@ for c in curl jq; do
 done
 
 BASE=${TIERPLAN_URL%/}
-# statusUrl already starts with TierPlan's base path, so it is joined to the scheme and host only.
-ORIGIN=$(printf '%s' "$BASE" | sed -E 's#^(https?://[^/]+).*#\1#')
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# call METHOD URL [JSON]: one request. It leaves the status code in $status, the headers in
-# $tmp/h and the body in $tmp/b. The token goes to curl on standard input, so it is in no
-# command line and no process list.
+# call METHOD URL [JSON [KEY]]: one request. It leaves the status code in $status (000 when
+# there was no answer), the headers in $tmp/h and the body in $tmp/b. The token goes to curl on
+# standard input, so it is in no command line and no process list.
 call() {
-  local method=$1 url=$2 data=${3:-}
+  local method=$1 url=$2 data=${3:-} key=${4:-}
   local args=(--silent --show-error --max-time 70 --request "$method"
     --dump-header "$tmp/h" --output "$tmp/b" --write-out '%{http_code}'
     -H @- -H 'Accept: application/json')
@@ -115,8 +115,11 @@ call() {
     printf '%s' "$data" >"$tmp/in"
     args+=(-H 'Content-Type: application/json' --data-binary @"$tmp/in")
   fi
+  [ -z "$key" ] || args+=(-H "Idempotency-Key: $key")
+  : >"$tmp/h"
+  : >"$tmp/b"
   status=$(printf '%s\n' "Authorization: Bearer $TIERPLAN_TOKEN" | curl "${args[@]}" "$url") ||
-    { echo "could not reach $url" >&2; exit 1; }
+    status=000
 }
 
 # retry_after: the seconds the server asked us to wait (2 when it did not say).
@@ -139,60 +142,55 @@ version=$(jq -r '.version' "$tmp/b")
 [ "$version" -ge 1 ] 2>/dev/null ||
   { echo "the stack has no saved draft: save one in TierPlan first" >&2; exit 1; }
 
-# 2. Start the deploy. 202 means it started, and the answer holds the address of its status.
-body=$(jq -n --argjson v "$version" '{draftVersion: $v}')
-started=
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  call POST "$BASE/api/env/$ENV_ID/stacks/$STACK_ID/deploys" "$body"
-  case $status in
-    202) started=yes; break ;;
-    429) pause=$(retry_after)
-         echo "too many jobs are running; trying again in ${pause}s" >&2
-         sleep "$pause" ;;
-    *)   echo "the deploy was refused: HTTP $status $(problem)" >&2; exit 1 ;;
-  esac
-done
-[ -n "$started" ] || { echo "the deploy did not start: still 429 after 10 tries" >&2; exit 1; }
-
-job_id=$(jq -r '.jobId' "$tmp/b")
-status_url=$(jq -r '.statusUrl // empty' "$tmp/b")
-[ -n "$status_url" ] || { echo "the answer has no statusUrl" >&2; exit 1; }
-echo "deploy $job_id started"
-
-# 3. Wait. With wait=true TierPlan holds the request until the job ends or the timeout is up.
+# 2. Start the deploy and wait for it, with one request that is safe to send again. The key names
+# this deploy: TierPlan answers a repeat for the deploy the first request started.
+key=${DEPLOY_KEY:-deploy-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')}
+body=$(jq -cn --argjson v "$version" '{draftVersion: $v}')
+job_id=
 refused=0
 while :; do
-  call GET "$ORIGIN$status_url?wait=true&timeout=30"
-  case $status in
-    200) break ;;                                  # the job has ended
-    202) refused=0                                 # still running: ask again
-         sleep "$(retry_after)" ;;
-    429 | 503)                                     # not now: ask again after the pause it names
-         refused=$((refused + 1))
-         [ "$refused" -lt 20 ] ||
-           { echo "gave up waiting for job $job_id: HTTP $status 20 times in a row. The deploy may still be running." >&2; exit 1; }
-         sleep "$(retry_after)" ;;
-    404) echo "TierPlan no longer knows job $job_id: it expired, TierPlan restarted, or you cannot see it." >&2
-         echo "Look at the stack's page in TierPlan to see how the deploy ended." >&2
-         exit 1 ;;
-    *)   echo "waiting for job $job_id failed: HTTP $status $(problem)" >&2; exit 1 ;;
+  call POST "$BASE/api/env/$ENV_ID/stacks/$STACK_ID/deploys?wait=true&timeout=30" "$body" "$key"
+  code=$(jq -r '.type // empty' "$tmp/b" 2>/dev/null || true)
+  case $status:$code in
+    200:*) break ;;                              # the deploy has ended
+    202:* | 409:job_running)                     # it runs: send the same request again
+      refused=0
+      [ -n "$job_id" ] || { job_id=$(jq -r '.jobId' "$tmp/b"); echo "deploy $job_id is running"; }
+      sleep "$(retry_after)" ;;
+    429:* | 502:* | 503:* | 504:* | 000:*)       # not now, or no answer
+      refused=$((refused + 1))
+      if [ "$refused" -ge 20 ]; then
+        echo "gave up: HTTP $status $(problem) 20 times in a row. The deploy may still be running." >&2
+        echo "Run this again with DEPLOY_KEY=$key to ask about it instead of starting another." >&2
+        exit 1
+      fi
+      sleep "$(retry_after)" ;;
+    *)
+      echo "the deploy was refused: HTTP $status $(problem)" >&2
+      [ -z "$job_id" ] || echo "deploy $job_id may still be running." >&2
+      exit 1 ;;
   esac
 done
 
-# 4. Done only if the state is done. Anything else lists the items that did not finish.
-state=$(jq -r '.state' "$tmp/b")
+# 3. Done only if the state is done. Anything else lists the items that did not finish.
+job_id=$(jq -r '.jobId' "$tmp/b")
+state=$(jq -r '.job.state // "unknown"' "$tmp/b")
 echo "deploy $job_id ended: $state"
 [ "$state" = done ] && exit 0
-jq -r '.items[] | select(.state != "done") | "  \(.label // .id): \(.state) \(.code // "") \(.message // "")"' "$tmp/b" >&2 || true
+jq -r '.job.items[]? | select(.state != "done") | "  \(.label // .id): \(.state) \(.code // "") \(.message // "")"' "$tmp/b" >&2 || true
 exit 1
 ```
 
 How it behaves:
 
-- **202 from the start** means the deploy started. The answer holds `jobId`, `statusUrl` and the revision it took. The start also answers `Location` and `Retry-After` headers with the same address and the seconds to wait before a first look; with `?wait=true` you do not need to wait first.
-- **`?wait=true`** holds the request until the job ends, for 30 seconds here (the most is 50). A **200** is the job as it ended. A **202** is the job as it stands when the time ran out: it is still running, so ask again after `Retry-After`. A timeout is not an error.
-- **429 and 503 with `Retry-After`** mean "not now". The script waits that many seconds and asks again, and gives up after 20 such answers in a row to the wait, so it cannot hold a CI job for ever. A 503 `jobs_unavailable` does not mean the job is gone.
-- **404** means TierPlan does not know the job: it ended more than 7 days ago, it was one of the older jobs beyond the newest 5,000 (a job that ended in the last 24 hours is never dropped for that), or the job is not one this token can see. A restart of TierPlan does not lose a job. The script stops and tells you where to look.
+- **200** means the deploy has ended, and `job` in the answer holds it. It is 200 whatever the job's state, a failed one too, so check `job.state` for `done`. A stack deploy in which one service was rejected and the rest was applied ends `partial`, not `failed`.
+- **202** means the deploy started and was still running when the 30 seconds of `?wait=true&timeout=30` ran out (the most is 50). It is not an error. The script waits `Retry-After` seconds and sends the same request again.
+- **409 `job_running`** is the answer to that repeat while the deploy still runs: TierPlan knows the key, waits again, and starts nothing. **A repeat never starts a second deploy**, and once the deploy has ended it answers 200 with what the first request would have said and the ended job.
+- **429, 502, 503, 504 or no answer** mean "not now". The script waits and sends the same request again, and gives up after 20 of these in a row, so it cannot hold a CI job for ever. A 502 or 504 is usually a reverse proxy that cannot reach TierPlan just then.
+- **Anything else is a refusal**, printed with its code and sentence, and the script stops. A `422 idempotency_key_mismatch` means the key was already used for another request, for example when `DEPLOY_KEY` is the same as last time and someone has saved the draft since: use a new key.
+- **A new deploy needs a new key.** With the same key TierPlan answers for the earlier deploy, a failed or interrupted one too. In a CI system, a key made of the stack and the run number, such as `DEPLOY_KEY="$STACK_ID-run-1234"`, makes a retried job follow the deploy the first try started, or read its result, instead of starting a second one. If a retry should deploy again, put the attempt number in the key too. Quotes around a key count as part of it.
+- **Reading the job yourself.** The answers name the job in `jobId` and `statusUrl`: `GET /api/jobs/{jobId}` answers the same job and takes `?wait=true` too (`statusUrl` starts with TierPlan's base path, so join it to the scheme and host only).
+- **404** from that address means TierPlan does not know the job: it ended more than 7 days ago, it was one of the older jobs beyond the newest 5,000 (a job that ended in the last 24 hours is never dropped for that), or the job is not one this token can see. A restart of TierPlan does not lose a job.
 
 The states of a finished job:
 
@@ -206,11 +204,23 @@ The states of a finished job:
 
 An `interrupted` job was cut off because TierPlan stopped. When TierPlan was stopped cleanly, an item that had finished keeps its state and the others read `failed` with the code `interrupted`. After a crash nothing that happened after the start was recorded, so every item reads so. A job without items carries no sentence about how far it got: the state alone tells it. Look at the stack's page before you run the script again.
 
-**Stopping the script does not stop the deploy.** The deploy is a job inside TierPlan. If you press Ctrl-C, or the wait ends for any reason, it carries on. **Running the script again while that deploy runs starts nothing**: TierPlan refuses it with `409 operation_locked`, because only one stack operation runs at a time on an environment, and the script prints the refusal and exits 1. To follow the deploy that is already running, ask for its status at the address the first run printed.
+**Stopping the script does not stop the deploy.** The deploy is a job inside TierPlan. If you press Ctrl-C, or the script gives up, it carries on. **Run the script again with the same `DEPLOY_KEY` to follow it.** With another key it is a new deploy, and while the first still runs TierPlan refuses that with `409 operation_locked`, because only one stack operation runs at a time on an environment.
 
 **The stack must exist already.** No token can create a stack, so create it in TierPlan first and save the draft you want deployed.
 
 **On a machine that other people use,** a token on a command line can show in the process list. The examples here avoid that by giving curl the header on standard input (`-H @-`). In your own one-off commands do the same, or put the header line in a file that only you can read and use `-H @"$HOME/.tierplan-header"`.
+
+### Sending a start again
+
+Every call that starts a job, not only a deploy, takes `?wait=true` and an `Idempotency-Key` header: stack deploy, start, stop, roll back and remove, service changes, image pulls, update runs, vulnerability scans, cleanups and the fleet update run (which has no wait). [The API reference](#the-api-reference) lists both on each. Restoring a backup takes neither.
+
+- **The key** is 1 to 255 visible ASCII characters without spaces, sent once. A UUID will do.
+- **A repeat** is the same method, path, query (`wait` and `timeout` aside) and body, byte for byte: the same JSON with other white space is another request, and answers `422 idempotency_key_mismatch`.
+- **What it answers.** While the job runs, `409 job_running` with `jobId`, `statusUrl`, `Location` and `Retry-After`. Once it has ended, interrupted included, `200` with the first answer and, in `job`, the ended job. If TierPlan lost the first answer, that 200 has `jobId`, `statusUrl` and `job`, and its other fields are empty. A repeat never answers 202, carries `Idempotency-Replayed: true`, and passes the same access checks as the first request.
+- **Whose key it is.** It belongs to the API token that sent it, or to the person for a signed-in browser. A rotated token keeps its keys. Another token that sends the same key starts its own job.
+- **How long.** TierPlan knows a key for 24 hours from its first use, also when the job still runs then. After that the same request starts again. Changing the master key with `tierplan key rotate`, or restoring a backup, makes TierPlan forget the earlier keys.
+- **Only a start that made a job is remembered.** After a refusal, or an answer that needed no job (a service change that could be written at once, a certificate that was already good), nothing is kept, so sending the request again applies it again.
+- **A fleet update run** (`POST /api/fleet/updates/run`) starts one job per environment under one key, and takes no `wait` or `timeout`. A repeat answers `409 job_running` while any of them runs, with the jobs named in `jobs`, and 200 with the first answer (the same `jobs` and `skipped`) once they have all ended. The selection is not judged again, so use a new key to try what was skipped. A repeat names only the environments you can see now.
 
 ### Calls that answer when they are done
 
@@ -246,7 +256,7 @@ An error answers with a status and a JSON body of type `application/problem+json
 | 409 | `job_running` | This request was sent before with this `Idempotency-Key`, and its job still runs. Nothing new was started. | Ask again after `Retry-After` seconds, or read the job at `statusUrl`. A fleet update run names its jobs in `jobs`. |
 | 422 | `idempotency_key_mismatch` | This `Idempotency-Key` was already used for another request. Nothing was started. | Use a new key for each new start, and send the same bytes when you repeat one. |
 | 429 | `rate_limited` | Too many failed token attempts from this address. | Wait `Retry-After` seconds, and fix the token. |
-| 429 | `too_many_deploys` | The owner already has the most jobs running at once. | Wait `Retry-After` seconds and start it again. |
+| 429 | `too_many_deploys` | The owner, or this API token, already has the most jobs running at once. The `detail` says which. | Wait `Retry-After` seconds and start it again. |
 | 429 | `too_many_streams` | The owner already has the most waits and event streams open. | Close one, or wait `Retry-After` seconds. |
 | 503 | `jobs_unavailable` | The job's status could not be checked just now. This does not mean the job is gone. | Ask again after `Retry-After` seconds. |
 | 504 | `check_timed_out` | An update check took longer than 60 seconds. What it learned is kept. | It is safe to try again. |
@@ -259,10 +269,11 @@ An error answers with a status and a JSON body of type `application/problem+json
 |---|---|
 | Failed token attempts | Each address may make 10 failed attempts, then one more every 6 seconds. When an address has none left, every request it sends with a token, a good one too, answers `429 rate_limited` with `Retry-After`, before any lookup. This limit is separate from the sign-in limit and does not affect signing in. Behind a proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every client looks like the proxy, so they share one budget and a few bad attempts from anyone can make the proxy's address answer `429` for every token. |
 | Successful requests | Not limited. There is no rate limit on a token's successful calls. |
-| Running jobs | At most 5 jobs running at once for one owner, the owner's browser included. A service account has its own 5. The sixth start answers `429 too_many_deploys` with `Retry-After`. |
-| Waits | At most 8 waits at once for one owner. Open event streams have a count of their own, so neither takes a place from the other. The ninth answers `429 too_many_streams` with `Retry-After`. |
+| Running jobs | At most 5 jobs running at once for one owner, the owner's browser included. A service account has its own 5. At most 3 of them for one API token, a service account's token too: a script that started more with one token needs a second token or has to wait. A start beyond either answers 429 with `Retry-After` and the route's code (`too_many_deploys`, `too_many_pulls`, `too_many_scans` or `too_many_jobs`). A fleet update run lists what it could not start under `skipped`, as `too_many_jobs`. |
+| Waits | At most 8 waits at once for one owner, starts with `wait=true` included. Open event streams have a count of their own, so neither takes a place from the other. The ninth answers `429 too_many_streams` with `Retry-After`, and a start so refused starts nothing. |
 | Length of a wait | From 1 to 50 seconds with `?wait=true&timeout=`, 30 by default. |
-| Finished jobs | A job's status is kept for 7 days after it ends, a restart of TierPlan included. Only the 5,000 newest ended jobs are kept, so an older one can be dropped sooner, but never one that ended in the last 24 hours. A job whose items come to above 256 KiB of JSON is stored without its detail texts, and if that is not enough without its results; read from the record, it says `"shortened": true`. No item, state, code or message is left out. None of this is a setting. |
+| Finished jobs | A job's status is kept for 7 days after it ends, a restart of TierPlan included. Only the 5,000 newest ended jobs are kept, so an older one can be dropped sooner, but never one that ended in the last 24 hours. A job whose items come to above 256 KiB of JSON is stored without its detail texts, and if that is not enough without its results; read from the record, it says `"shortened": true`. No item, state, code or message is left out. What is kept of a service change has secret values in Docker's words masked, so once the job has left memory, 10 minutes after it ends or at a restart, its starter reads the masked text too. None of this is a setting. |
+| Idempotency keys | A key is known for 24 hours from its first use, also when its job still runs then. Changing the master key or restoring a backup forgets it sooner. |
 | Live tokens | At most 50 live tokens for one owner. An expired token does not count. |
 
 Also:
